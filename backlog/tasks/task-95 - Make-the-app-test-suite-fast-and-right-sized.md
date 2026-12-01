@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder-task95'
 created_date: '2026-12-01 20:04'
-updated_date: '2026-12-01 21:58'
+updated_date: '2026-12-01 22:02'
 labels: []
 dependencies: []
 priority: high
@@ -51,8 +51,9 @@ All runs used the slot script with TMPDIR and --basetemp in /dev/shm, on a host 
 | Before, serial | 9e4ff2d | 687 s | 2.9-11.8 (5.9) | 2,353 MB |
 | After, serial (-n 0) | 8ef480c | 416 s | 2.9-7.3 (4.2) | 2,353 MB |
 | After, parallel (-n 4, worksteal) | 8ef480c | 114 s | 4.1-5.7 (4.7) | 2,377 MB |
+| After, `mise run test` on the merge with impl2 | 1214b6e | 113 s | 1.5-4.6 (3.5) | 2,398 MB |
 
-- The "before" run had 2 setup errors (sqlite "disk I/O error": the /dev/shm quota) and 1 failure (test_a_chain_of_more_than_256_calls_works passed its 60 s wall time under load). All "after" runs passed: 4,195 passed, 11 skipped.
+- The "before" run had 2 setup errors (sqlite "disk I/O error": the /dev/shm quota) and 1 failure (test_a_chain_of_more_than_256_calls_works passed its 60 s wall time under load). All "after" runs passed: 4,195 passed and 11 skipped before the merge, 4,243 passed and 11 skipped after the merge with impl2 (4,254 collected).
 - A run on the main disk (97 % full) ran at less than half the speed. Do not compare on-disk times with /dev/shm times.
 - A full run keeps every tmp_path folder: about 2.4 GB for each run, serial or parallel. Size each parallel slot for 2.5 GB.
 
@@ -75,19 +76,19 @@ All runs used the slot script with TMPDIR and --basetemp in /dev/shm, on a host 
 | 13.0 s | test_sandbox::test_wall_time_limit_stops_the_run_and_every_process | A fixed wait to 13 s (real sleep). | A child writes a heartbeat file. The test checks that the file stops growing. Now 1.5 s. |
 | 6.1 s x 4 | test_providers_streaming (read and request timeouts) | Wall-time waits for real HTTP timeouts of 5 and 6 s. | None. The file header sets 5 s as the margin for a timeout that must not fire. They use no CPU, so under xdist they only hold a worker. See P5. |
 | 5.6 s | test_code_cli::test_processes_above_the_open_cap_wait_for_a_place | 12 Python processes (subprocess) with a 2 s sleep. | None. |
-| 5.1 s | test_code_repack::test_due_after_the_commit_count | Not profiled. Probably: git commits (subprocess). | None. |
-| 5.1 s, 2.3 s | test_rule_render_pool (2 tests) | Not profiled. Probably: Worker processes and a kill timeout. | None. |
-| 4.9 s | test_code_calls::test_replies_that_the_worker_does_not_read_stop_it | Not profiled. Probably: 12 sandbox processes (subprocess). | None. |
-| 3.2 s | test_backtest::test_backtest_renders_have_the_worker_limits | Not profiled. Probably: Worker limits (wall time). | None. |
-| 2.6 s, 2.0 s | test_main (2 tests) | Not profiled. Probably: The app process (subprocess) and its reconnect backoff. | None. |
-| 2.3 s, 2.0 s, 1.7 s | test_code_wakes (3 tests) | Not profiled. Probably: DB setup (1.7 s and 1.2 s are setup) and 1,000 rows. | The template database cuts the setup. |
-| 2.1 s | test_approvals::test_review_l4_answer_after_expires_at_is_late | A real 2 s approval timeout (timeout_seconds=2); a fake clock covers only the later answer. | None yet: a shorter timeout or a fake clock is possible. |
-| 1.9 s | test_json_schema::test_the_step_budget_stops_a_branching_chain | Not profiled. Probably: CPU: the step budget. | None. |
-| 1.8 s, 1.6 s, 1.6 s | test_code_runtime (3 tests) | Not profiled. Probably: Worker start in the sandbox, CPU and quota limits (subprocess). | None. |
-| 1.7 s | test_collapse::test_collapse_cuts_the_sent_tokens_of_a_long_turn[80] | Not profiled. Probably: A long turn. | None. |
-| 1.7 s | test_skills::test_deep_yaml_fails_cleanly | Not profiled. Probably: CPU: deep YAML. | None. |
-| 1.6 s | test_non_finite::test_no_route_calls_web_json_response | Not profiled. Probably: Reads all routes. | None. |
-| 1.5 s | test_code_brain::test_the_history_is_in_the_tree_and_a_restart_continues | Not profiled. Probably: git (subprocess). | None. |
+| 5.1 s | test_code_repack::test_due_after_the_commit_count | 200 git commits (subprocess; REPACK_COMMITS = 100) and a repack. | None. |
+| 5.1 s, 2.3 s | test_rule_render_pool (2 tests) | Real wall-time limits: the greedy renders hold their workers for 2 s by design; the second test waits for a kill. | None. |
+| 4.9 s | test_code_calls::test_replies_that_the_worker_does_not_read_stop_it | A sandbox worker (subprocess) whose pipe fills up to the reply buffer cap. | None. |
+| 3.2 s | test_backtest::test_backtest_renders_have_the_worker_limits | Real wall time: two template renders killed after the 1 s limit plus grace. | None. |
+| 2.6 s, 2.0 s | test_main (2 tests) | The app as a subprocess (`python -m hagent_app`): interpreter start, imports and a reconnect. | None. |
+| 2.3 s, 2.0 s, 1.7 s | test_code_wakes (3 tests) | DB and rig setup (1.7 s and 1.2 s of the times are setup) and 1,000 invocations. | The template database cuts the setup. |
+| 2.1 s | test_approvals::test_review_l4_answer_after_expires_at_is_late | A real 2 s approval timeout (timeout_seconds=2). A patched clock makes the answer late. | timeout_seconds=0.5, as the other approval tests use. Now 0.56 s. |
+| 1.9 s | test_json_schema::test_the_step_budget_stops_a_branching_chain | CPU: a branching schema chain until the step budget stops it. | None. |
+| 1.8 s, 1.6 s, 1.6 s | test_code_runtime (3 tests) | Sandbox workers (subprocess) with CPU limits of 1 s, a fake prlimit that sleeps, and the quota guard. | None. |
+| 1.7 s | test_collapse::test_collapse_cuts_the_sent_tokens_of_a_long_turn[80] | A long turn of 80 steps, run twice (collapse off and on). | None. |
+| 1.7 s | test_skills::test_deep_yaml_fails_cleanly | CPU: YAML with 3,500 nested brackets. | None. |
+| 1.6 s | test_non_finite::test_no_route_calls_web_json_response | Parses all app source files with ast. | None. |
+| 1.5 s | test_code_brain::test_the_history_is_in_the_tree_and_a_restart_continues | A turn, its history in git (subprocess), and a second turn after a new runner. | None. |
 
 By file (before, serial): test_code_cli 78 s, test_pydantic_ai_private 60 s, test_tool_executor 48 s, test_code_memory 45 s, test_code_conversation 32 s, test_providers_streaming 31 s, test_sandbox 19 s, test_code_compaction 19 s, test_code_runtime 17 s, test_code_files 17 s, test_code_calls 16 s, test_import_cycles 14 s.
 
@@ -98,6 +99,8 @@ By file (before, serial): test_code_cli 78 s, test_pydantic_ai_private 60 s, tes
 - xdist gives each worker its own folder under --basetemp (popen-gw0 to gw3). The collection order is the same with each PYTHONHASHSEED, so the workers agree. The one process-wide cache in the helpers (the client site copy, helpers/code.py) is per process and uses mkdtemp. No test uses a fixed port or a fixed temp path.
 - conftest.py: a session fixture replaces `database.migrate` (the name that Database.open calls). A new, empty database gets a copy of a migrated in-memory template (SQLite backup API). Then the real migrate runs and applies nothing. A database with any table runs the real migrations. test_migrations.py and test_migration_*.py call migrate directly. test_database_open_runs_migrations uses the real migrate.
 - test_code_cli_channel: the `_call` helper read no reply when the app sent channel_busy and closed the stream before the test wrote its frame (BrokenPipeError). This race showed once under xdist load. The helper now reads the reply after a broken pipe, as hagent._socket does.
+- test_approvals::test_review_l4_answer_after_expires_at_is_late: the approval timeout is 0.5 s, not 2 s. A real expiry before the answer also gives `late`.
+- AC5 is partly open: the 4 streaming timeout tests (P5) and the long-turn tests (P4) still wait on real time or do real work. They need the lead's decision.
 - Per-test time of the scope matrix after the changes: test_tool_executor 281 cases 44.8 s to 4.5 s.
 
 ## Size evaluation (AC2)
@@ -122,5 +125,6 @@ I found no test that only repeats another test line for line. The overlap is in 
 - P2. Keep G1, G2, G4, G5 and G7 as they are.
 - P3. Delete G5 only with the migration that drops the private stores of code agents (a separate task).
 - P4. test_code_memory::test_a_long_turn_fits_in_the_default_tool_call_limit: cut the turn from 335 calls to about 60 calls (3 times the old limit of 20). It stays above the old limit. The time goes from 44 s to about 3 s (an estimate), because the step persistence cost grows with the square of the steps. A parallel run then ends near 100 s. Also report the quadratic cost of pydantic_ai_harness step persistence: a long production turn pays it too. That is a separate task.
+- P6. Sizing: 3 test slots with `-n 4` each make 12 workers on 6 cores. The lead can lower the default HAGENT_TEST_WORKERS or the slot count.
 - P5. test_providers_streaming: the 4 timeout tests could use 2 s and 2.5 s in place of 5 s and 6 s. That saves 14 s of idle worker time. The file chose 5 s as the margin for a loaded host, so I left it.
 <!-- SECTION:NOTES:END -->
