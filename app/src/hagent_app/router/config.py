@@ -17,8 +17,11 @@ class RouterConfig:
     - ``retry_attempts``: the maximum attempts of one chat model request,
       the first included (design section 18).
     - ``retry_base_delay``: the wait before the second attempt, in seconds.
-      Each later wait doubles.
-    - ``retry_max_delay``: the longest wait between two attempts.
+      Each later wait doubles. An agent run takes up to half of each wait
+      off at random (jitter), so that runs do not retry at the same time.
+    - ``retry_max_delay``: the longest wait between two attempts. An agent
+      run does not retry an error that asks for a longer wait
+      (``retry_after``).
     - ``state_wait_seconds``: after an app start, an invocation waits at
       most this long for the first load of the HA state cache before it
       collects its inputs.

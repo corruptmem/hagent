@@ -70,6 +70,7 @@ from hagent_app.guardrails.runtime import GuardrailError
 from hagent_app.json_schema import SchemaRefusedError, safe_validator, schema_errors
 from hagent_app.providers.errors import BudgetExceededError, ProviderError
 from hagent_app.providers.meter import current_purpose
+from hagent_app.providers.retry import agent_model
 
 if TYPE_CHECKING:
     from hagent_app.agents.models import Agent
@@ -228,12 +229,16 @@ class ModelAccess:
         """
         self.check_chat_model(agent, ref)
         factory = self._factory()
-        model_agent: ModelAgent[None, str] = ModelAgent(
+        model, retries = agent_model(
             factory(
                 ref, agent.id, cache_lifetime=agent.definition.models.cache_lifetime
-            ),
+            )
+        )
+        model_agent: ModelAgent[None, str] = ModelAgent(
+            model,
             instructions=instructions or None,
             output_type=str,
+            capabilities=retries,
         )
         token = current_purpose.set(ASK_PURPOSE)
         try:
@@ -304,12 +309,15 @@ class ModelAccess:
                 agent, ctx, state.turn_id, source, handler, action, prompt
             )
         tools = [self._tool(spec, ctx, executor, state) for spec in specs]
-        model_agent: ModelAgent[None, HandlerAnswer | HandlerDecline] = ModelAgent(
+        model, retries = agent_model(
             factory(
                 action.model,
                 agent.id,
                 cache_lifetime=agent.definition.models.cache_lifetime,
-            ),
+            )
+        )
+        model_agent: ModelAgent[None, HandlerAnswer | HandlerDecline] = ModelAgent(
+            model,
             instructions=instructions,
             tools=tools,
             output_type=[
@@ -317,6 +325,7 @@ class ModelAccess:
                 ToolOutput(HandlerDecline, name="decline"),
             ],
             retries={"tools": 1, "output": 1},
+            capabilities=retries,
         )
         if validator is not None:
             check = validator

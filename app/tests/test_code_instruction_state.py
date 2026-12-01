@@ -15,8 +15,9 @@ The tests prove the acceptance criteria:
 
 - AC1 and AC2: a code turn with each capability on continues from a history
   in the step store (``FileStepStore``) with instruction state. It runs
-  through the real models: ``CompactionPurposeModel``, ``RetryingModel``,
-  ``MeteredModel`` and ``HagentResponsesModel`` on a fake OpenAI API. The
+  through the real models: ``CompactionPurposeModel``, ``MeteredModel``
+  and ``HagentResponsesModel`` on a fake OpenAI API, with the retry
+  capability (``model_retries``). The
   provider compaction runs, and the turn ends ok. A narrow test calls the
   compaction of the same model chain on a persisted history. The advisor
   path runs on a continued turn. The other paths have tests elsewhere:
@@ -41,8 +42,8 @@ from hagent_app.code.capabilities import (
 )
 from hagent_app.code.history import history_store
 from hagent_app.providers.chat import MeteredModel
+from hagent_app.providers.retry import RetryingModel, RetryPolicy, model_retries
 from hagent_app.router.component import RetryingChatModels
-from hagent_app.router.retry import RetryingModel
 from hagent_app.turns import TurnHistory, TurnInput, TurnRunner, TurnsConfig
 from hagent_app.turns.component import provider_chat_model
 from helpers.fake_providers import FakeProviders, Reply, route
@@ -130,7 +131,8 @@ async def _env(providers_env: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
 
 def _factory(env: Any) -> Callable[..., Any]:
     """The model factory of the turns: ``RetryingModel`` around the metered
-    model of the providers component, as ``RetryingChatModels`` builds it."""
+    model of the providers component, as ``RetryingChatModels`` builds it.
+    The code turn takes the retries off and gives them to the agent."""
 
     def model_for(ref: Any, agent_id: str, /, *, cache_lifetime: Any = None) -> Any:
         metered = env.component.chat_model(
@@ -227,7 +229,7 @@ async def test_the_compaction_of_the_model_chain_projects_the_history(
     assert snapshot is not None
     history = list(snapshot.messages)
     assert _has_instruction_state(history)
-    chain = CompactionPurposeModel(RetryingModel(model), PURPOSE_COMPACTION)
+    chain = CompactionPurposeModel(model, PURPOSE_COMPACTION)
     context = ModelRequestContext(
         model=chain,
         messages=[*history, ModelRequest.user_text_prompt("next")],
@@ -252,9 +254,9 @@ async def test_native_compaction_on_the_model_chain_continues(
     env = await _env(providers_env, monkeypatch)
     model = env.component.chat_model("openai", MODEL, agent_id="a1")
     agent = Agent(
-        RetryingModel(model),
+        model,
         instructions="Answer in one word.",
-        capabilities=[CurrentTime(), NativeCompaction()],
+        capabilities=[CurrentTime(), NativeCompaction(), model_retries(RetryPolicy())],
     )
     first = await agent.run("Name a primary colour.")
     assert _has_instruction_state(first.all_messages())
