@@ -1844,7 +1844,21 @@ holds the runner. The app binds it to the wake service at start.
      the step. So a recovery sends at most about log2(n) + 2 probes for n
      messages. Each probe goes through the meter with the purpose
      `refusal_probe`: the budgets apply, and a spent budget ends the turn.
-     A probe error that is not a refusal stops the search.
+     A probe goes through the retries of the app (`retrying_like`), with
+     thinking off and no reasoning settings. A probe error that is not a
+     refusal stops the search. When that error is transient (`retryable`:
+     a rate limit, a server error, a lost connection), the turn ends with
+     the refusal and no fallback (event `stopped`): the next turn searches
+     again. Another error gives `no_trigger` and the fallback. The search
+     runs only on the chat model.
+     Each probe sends the prefix as input, so one probe can cost up to one
+     full input of the context; the prompt cache lowers the cost of a long
+     prefix.
+     The probes read `ctx.messages` (the history of the run), not the
+     messages of the request, so a change that a capability makes only to
+     one request (for example a nudge) is not in the probes; with OpenAI
+     native compaction, a prefix before the compaction item sends the older
+     history in full.
   2. **Removal.** The capability replaces the content of each trigger
      message with a short note, in the message objects of the run. A tool
      call keeps its ID with empty arguments, and a tool return keeps its
@@ -1854,7 +1868,8 @@ holds the runner. The app binds it to the wake service at start.
      kinds of the messages, never their text. Then it raises
      `RetryModelRequest`: Pydantic AI sends the request once more on the
      same model.
-  3. **Fallback.** The capability `ModelFallback` of Pydantic AI holds the
+  3. **Fallback.** `WarmFallback` (`code/refusal.py`), a subclass of the
+     capability `ModelFallback` of Pydantic AI, holds the
      **refusal fallback model**: `models.refusal_fallback` of the
      definition, else the installation setting `refusal_fallback_model`
      (default OpenRouter `anthropic/claude-opus-5.5`, with the Anthropic
@@ -1866,17 +1881,35 @@ holds the runner. The app binds it to the wake service at start.
      another model, it removes thinking and compaction items of another
      provider that hold no text (encrypted reasoning, OpenAI compaction).
      Pydantic AI also checks the provider data of each part per model
-     (`accepts_stateless_artifacts`). `sticky=True`: the conversation stays
-     on the fallback model in later turns. The chat model gets a request
-     again only when the fallback model fails, or in a new conversation. That is a choice: a conversation that the chat model
-     refuses as a whole would otherwise pay for a refused request and a
-     new bisection in each step. A new conversation starts on the chat
-     model again. Without a refusal fallback model, the turn fails as
+     (`accepts_stateless_artifacts`).
+  4. **Return.** `WarmFallback` sets `sticky` of `ModelFallback` for each
+     request step. It is on only while the prompt cache of the fallback
+     model is warm: the time since the request of the newest answer is
+     less than the **cache window**. The cache window is the cache lifetime
+     that the app uses for the fallback model (`MeteredModel.cache`, from
+     the lifetime table of `providers/cache.py`, `LIFETIME_SECONDS`). The
+     fallback model gets no lifetime of the agent, so the setting
+     `default_cache_lifetime` applies if the model takes it, else the
+     provider default. For OpenRouter `anthropic/claude-opus-5.5` that is
+     5 minutes (the `anthropic_cache_control` form; the `Caching`
+     capability sets the markers), or 1 hour with
+     `default_cache_lifetime` `1h`. A model with no known lifetime has a
+     window of zero. So the conversation stays on the fallback model while
+     a later request reads its cache, and a refused conversation does not
+     pay for a refused request and a new bisection in each step. After the
+     window, the next step starts on the chat model. When it refuses
+     again, the recovery runs again. A new conversation also starts on the
+     chat model. In a step that starts on the fallback model, a refusal or
+     another provider error of that model (not a spent budget) sends the
+     request back to the chat model (event `returned`, which names the
+     chat model). Each turn that starts on the fallback model records the
+     event `sticky`, so the chat shows a note in each such turn. Without a refusal fallback model, the turn fails as
      before, with the `refusal: ` error and the hint. When the fallback
      model also refuses, the turn fails with the first error of the
      `FallbackExceptionGroup`, so the hint still applies.
 
-  Pydantic AI parts used: `ModelFallback` (`fallback_on`, `sticky`),
+  Pydantic AI parts used: `ModelFallback` (`fallback_on`, `sticky`, set
+  per step by the subclass `WarmFallback`),
   `RetryModelRequest`, the hooks `on_model_request_error` and
   `prepare_model_request`. A history processor does not fit: it runs
   before the request, and the trigger is only known after the refusal.

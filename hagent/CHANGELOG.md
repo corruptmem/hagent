@@ -13,8 +13,16 @@
   OpenRouter `anthropic/claude-opus-5.5`, or `off`). An agent can replace
   it with `models.refusal_fallback` (the agent form has a control for
   it). The probes and the fallback model are
-  metered, so the budgets apply. The chat shows each step as a note. The
-  new conversation stays the manual last resort.
+  metered, so the budgets apply. The chat shows each step as a note, also
+  each turn that runs on the refusal fallback model. The conversation stays
+  on the refusal fallback model only while its prompt cache is warm (the
+  cache lifetime that the app uses for it: 5 minutes for an Anthropic model
+  through OpenRouter, or 1 hour with `default_cache_lifetime` `1h`). Then
+  the chat model gets the requests again. When the refusal fallback model
+  fails, the request goes back to the chat model. A probe gets the
+  retries of the app and sends no thinking; when a probe fails with a
+  temporary error, the turn ends with the refusal and the next turn
+  searches again. The new conversation stays the manual last resort.
 - Code agents: a code agent can have a goal (TASK-80.1). The operator sets
   `turns.goal`, or the agent declares `[goal]` in `agent.toml`. The
   operator goal wins. The `goal` capability must be on. With a goal, a

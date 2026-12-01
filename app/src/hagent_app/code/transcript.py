@@ -582,29 +582,49 @@ def update_source(
     return {"kind": "agent_toml", "events": events} if events else None
 
 
+_REFUSAL_TEXTS = {
+    "removed": (
+        "The provider refused a request. {probes} probe requests found the "
+        "cause: {count} messages of the history. The app replaced their "
+        "content with a note and sent the request again."
+    ),
+    "no_trigger": (
+        "The provider refused a request. {probes} probe requests found no "
+        "single message that causes it."
+    ),
+    "stopped": (
+        "The provider refused a request. A probe request failed with a "
+        "temporary error after {probes} probes, so the search stopped. The "
+        "turn ended with the refusal. The next turn searches again."
+    ),
+    "fallback": (
+        "The provider refused the request again. The request went to the "
+        "refusal fallback model {model}."
+    ),
+    "sticky": (
+        "This turn runs on the refusal fallback model {model}, because its "
+        "prompt cache is still warm. The chat model gets the requests again "
+        "when the cache window ends."
+    ),
+    "returned": (
+        "The refusal fallback model failed ({reason}). The request went back "
+        "to the chat model {model}."
+    ),
+}
+
+
 def refusal_text(detail: Mapping[str, Any]) -> str:
     """The text of the note of one ``refusal_recovery`` event."""
-    action = detail.get("action")
-    probes = detail.get("probes")
-    if action == "removed":
-        messages = detail.get("messages")
-        count = len(messages) if isinstance(messages, list) else 0
-        return (
-            f"The provider refused a request. {probes} probe requests found the "
-            f"cause: {count} messages of the history. The app replaced their "
-            "content with a note and sent the request again."
-        )
-    if action == "no_trigger":
-        return (
-            f"The provider refused a request. {probes} probe requests found no "
-            "single message that causes it."
-        )
-    if action == "fallback":
-        return (
-            "The provider refused the request again. The request went to the "
-            f"refusal fallback model {detail.get('model')}."
-        )
-    return "The app recovered a request from a provider refusal."
+    template = _REFUSAL_TEXTS.get(str(detail.get("action")))
+    if template is None:
+        return "The app recovered a request from a provider refusal."
+    messages = detail.get("messages")
+    return template.format(
+        probes=detail.get("probes"),
+        count=len(messages) if isinstance(messages, list) else 0,
+        model=detail.get("model"),
+        reason=detail.get("reason"),
+    )
 
 
 def refusal_notes(

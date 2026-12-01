@@ -1589,7 +1589,10 @@ refusal, the app recovers the turn (TASK-90):
    bisection finds the shortest refused prefix. The bound is about
    log2(n) + 2 probes for n messages. Each probe is a metered provider
    call with the purpose `refusal_probe`, so the budgets apply. A spent
-   budget ends the turn.
+   budget ends the turn. A probe gets the retries of the app and sends no
+   thinking. When a probe still fails with a temporary error (a rate
+   limit, a server error), the turn ends with the refusal error and no
+   fallback; the next turn searches again.
 2. The app replaces the content of the trigger message with a short note
    in the stored history. A tool call keeps its ID with empty arguments,
    and a tool return keeps its ID. So the later turns do not send the
@@ -1598,16 +1601,29 @@ refusal, the app recovers the turn (TASK-90):
    the request goes to the refusal fallback model (`models.refusal_fallback`
    of the definition, else the setting `refusal_fallback_model`). The
    request then holds no encrypted reasoning or compaction item of the
-   other provider. The conversation then stays on that model in later turns.
-   `models.chat` gets a request again only when that model fails, or in a
-   new conversation.
+   other provider.
+4. The conversation stays on the refusal fallback model only while its
+   prompt cache is warm: the time since the last request to it is less
+   than the cache lifetime that the app uses for it (5 minutes for an
+   Anthropic model through OpenRouter, or 1 hour when the setting
+   `default_cache_lifetime` is `1h`; zero for a model with no known
+   lifetime). After that, the next request goes to `models.chat`. When it
+   refuses again, the recovery runs again. A new conversation also starts
+   on `models.chat`. In a turn that starts on the refusal fallback model,
+   a refusal or another provider error of that model (not a spent budget)
+   sends the request back to `models.chat`.
    Without a refusal fallback model, or when it refuses too, the turn fails
    with the `refusal: ` error, and the hint of a new conversation applies.
 
 The app records each step as the repository event `refusal_recovery`
-(`detail`: `turn_id`, `action` (`removed`, `no_trigger` or `fallback`),
-`probes`, `model`, and for `removed` the `messages`, each with `index`,
-`kind` and the part kinds, never their text). The turn shows each step as
+(`detail`: `turn_id`, `action`, `probes`, `model`, and for `removed` the
+`messages`, each with `index`,
+`kind` and the part kinds, never their text). The actions: `removed` and
+`no_trigger` (the result of a search), `stopped` (a probe failed with a
+temporary error), `fallback` (to the refusal fallback model), `sticky` (a
+turn starts on the refusal fallback model; once in each such turn) and
+`returned` (back to `models.chat`, with `reason`). `model` names the model
+that the request went to, or the model of the probes. The turn shows each step as
 a `note` part with the name `refusal_recovery`. A code turn streams its
 requests: only a refusal that arrives as an error starts the recovery. A
 streamed response that ends with the finish reason `content_filter` ends

@@ -108,11 +108,12 @@ merged wake reasons. The runner runs one Pydantic AI agent run:
 - **Refusals (TASK-90).** ``RefusalRecovery`` (``code/refusal.py``) finds and
   removes the message that makes the provider refuse a request, and retries
   once. With a refusal fallback model (the definition, else the
-  installation setting), the Pydantic AI capability ``ModelFallback`` then
-  sends a request that is still refused to that model. ``sticky``: the
-  conversation stays on the model that answered while its newest answers
-  come from it, so each later request does not pay for a new bisection. A
-  new conversation (TASK-88) starts on the chat model again. When each
+  installation setting), ``WarmFallback`` (the Pydantic AI capability
+  ``ModelFallback``) then sends a request that is still refused to that
+  model. The conversation stays on that model while its prompt cache is
+  warm (the cache window of the model), so each later request does not pay
+  for a new bisection. After the window, a new conversation (TASK-88) or a
+  failure of that model, the next request goes to the chat model again. When each
   model refuses, the turn fails with the first refusal error.
 """
 
@@ -132,7 +133,7 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 from pydantic_ai import Agent as ModelAgent
 from pydantic_ai import Tool as ModelTool
 from pydantic_ai import capture_run_messages
-from pydantic_ai.capabilities import AbstractCapability, Caching, ModelFallback
+from pydantic_ai.capabilities import AbstractCapability, Caching
 from pydantic_ai.exceptions import (
     AgentRunError,
     FallbackExceptionGroup,
@@ -199,7 +200,7 @@ from hagent_app.code.history import (
 )
 from hagent_app.code.memory_store import TreeMemoryStore
 from hagent_app.code.refusal import EVENT as REFUSAL_EVENT
-from hagent_app.code.refusal import RefusalRecovery
+from hagent_app.code.refusal import RefusalRecovery, WarmFallback, cache_window
 from hagent_app.code.repo_tools import Gate, file_system, remove_tool, shell
 from hagent_app.code.repo_workspace import RepoWorkspace
 from hagent_app.code.tree_workspace import (
@@ -1113,6 +1114,8 @@ class ConversationParts:
     now: Callable[[], datetime] = lambda: datetime.now(UTC)
     inbox: Callable[[str, int], Awaitable[Wake | None]] | None = None
     refusal_fallback: Callable[[], ModelRef | None] = lambda: None
+    # The cache window of the refusal fallback model (``WarmFallback``).
+    refusal_window: Callable[[Model], timedelta] = cache_window
 
 
 @dataclass(frozen=True, slots=True)
@@ -1668,7 +1671,8 @@ class ConversationRunner:
         flags = definition.capabilities
         lifetime = definition.models.cache_lifetime
         # The agent retries a failed request (RetryOnModelErrors).
-        model, retries = agent_model(self._chat_model(agent))
+        chat = self._chat_model(agent)
+        model, retries = agent_model(chat)
         summary = self.parts.model_for(
             definition.models.summary_model, agent.id, cache_lifetime=lifetime
         )
@@ -1743,7 +1747,7 @@ class ConversationRunner:
             RepairToolArguments(),
             WakeInbox(take=self._inbox(agent.id, turn_id)),
             PlanSaver(plan=plan, tree=tree),
-            *self._refusal(agent, model, turn_id),
+            *self._refusal(agent, chat, model, turn_id),
             *retries,
         ]
         turn_tools = (
@@ -1799,15 +1803,18 @@ class ConversationRunner:
         return own if own is not None else self.parts.refusal_fallback()
 
     def _refusal(
-        self, agent: Agent, model: Model, turn_id: int
+        self, agent: Agent, chat: Model, model: Model, turn_id: int
     ) -> list[AbstractCapability[None]]:
         """The refusal recovery of a turn (TASK-90): ``RefusalRecovery``,
-        and ``ModelFallback`` with the refusal fallback model, if any.
+        and ``WarmFallback`` with the refusal fallback model, if any.
 
         The fallback model gets no cache lifetime of the agent: the
         lifetime of the chat model can be one that the form of the other
         provider does not take. Its retries come from the retry capability
-        of the turn (``agent_model``), as for the chat model."""
+        of the turn (``agent_model``), as for the chat model. The
+        conversation stays on it only for its cache window
+        (``WarmFallback``). The probes get the retries of ``chat`` (the
+        chat model before ``agent_model``)."""
         agent_id = agent.id
 
         async def record(detail: dict[str, Any]) -> None:
@@ -1824,13 +1831,26 @@ class ConversationRunner:
 
         ref = self._refusal_ref(agent)
         name = None if ref is None else f"{ref.provider}:{ref.model}"
-        recovery = RefusalRecovery(record=record, primary=model, fallback=name)
+        own = agent.definition.models.chat
+        recovery = RefusalRecovery(
+            record=record,
+            primary=model,
+            fallback=name,
+            primary_name=f"{own.provider}:{own.model}",
+            probe_model=lambda probed: retrying_like(chat, probed),
+        )
         if ref is None:
             return [recovery]
-        fallback, _ = agent_model(self._model_of(agent, ref, cache_lifetime=None))
+        built = self._model_of(agent, ref, cache_lifetime=None)
+        fallback, _ = agent_model(built)
         return [
             recovery,
-            ModelFallback(fallback, fallback_on=recovery.falls_back, sticky=True),
+            WarmFallback(
+                fallback,
+                fallback_on=recovery.falls_back,
+                window=self.parts.refusal_window(built),
+                clock=self.parts.now,
+            ),
         ]
 
     def _inbox(

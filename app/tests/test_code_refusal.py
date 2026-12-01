@@ -17,6 +17,9 @@ No test calls a provider.
 - AC4: a fake provider refuses each history that holds one marked message.
   A provider that refuses each request proves the fallback path. An error
   that is not a refusal starts no probe.
+- Return: the conversation stays on the refusal fallback model only for the
+  cache window of that model. After it, the chat model gets the request
+  again. A test clock moves the time; no test sleeps.
 - AC6: the installation setting defaults to openrouter /
   anthropic/claude-opus-5.5, and an agent can override it.
 """
@@ -26,6 +29,7 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -36,13 +40,19 @@ from hagent_app.code.refusal import (
     EVENT,
     PLACEHOLDER,
     PURPOSE_PROBE,
+    cache_window,
     cut_points,
     foreign_parts_removed,
+    last_answer_at,
+    lifetime_window,
     probe_bound,
+    probe_settings,
 )
 from hagent_app.code.transcript import refusal_notes
+from hagent_app.providers.cache import CacheTable
 from hagent_app.providers.errors import BudgetExceededError
 from hagent_app.providers.meter import current_purpose
+from hagent_app.providers.retry import RetryPolicy
 from hagent_app.settings.component import SettingsComponent
 from hagent_app.settings.model import DEFAULT_REFUSAL_FALLBACK_MODEL, parse_patch
 from pydantic import ValidationError
@@ -125,9 +135,25 @@ class FallbackScript(Script):
         )
 
 
-def _with_fallback(rig: Rig, fallback: Script) -> None:
+# The cache window of the fallback model in the tests: the provider default
+# of an Anthropic model through OpenRouter.
+WINDOW = timedelta(minutes=5)
+
+
+@dataclass
+class Clock:
+    """The clock of the runner: the real time plus ``offset``."""
+
+    offset: timedelta = timedelta(0)
+
+    def __call__(self) -> datetime:
+        return datetime.now(UTC) + self.offset
+
+
+def _with_fallback(rig: Rig, fallback: Script) -> Clock:
     """The refusal fallback model of the installation is ``FALLBACK``, and
-    the model factory gives the ``fallback`` script for it."""
+    the model factory gives the ``fallback`` script for it. Its cache window
+    is ``WINDOW``. Return the clock of the runner."""
     primary = rig.script.model_for
 
     def model_for(
@@ -139,6 +165,10 @@ def _with_fallback(rig: Rig, fallback: Script) -> None:
 
     rig.runner.parts.model_for = model_for
     rig.runner.parts.refusal_fallback = lambda: FALLBACK
+    rig.runner.parts.refusal_window = lambda _model: WINDOW
+    clock = Clock()
+    rig.runner.parts.now = clock
+    return clock
 
 
 async def _events(rig: Rig, agent: Agent) -> list[dict[str, Any]]:
@@ -310,6 +340,184 @@ async def test_a_provider_that_refuses_everything_goes_to_the_fallback(
     assert fallback.requests[-1][0]
 
 
+async def _on_the_fallback(rig: Rig, agent: Agent) -> tuple[Provider, Script, Clock]:
+    """A conversation that the chat model refuses as a whole, now on the
+    refusal fallback model."""
+    primary = _provider(rig)
+    fallback = FallbackScript(reply=lambda _m, _i: _text("from the fallback"))
+    clock = _with_fallback(rig, fallback)
+    assert (await rig.turn(agent, _chat("first"))).ok
+    primary.refuse_all = True
+    outcome = await rig.turn(agent, _chat("second"))
+    assert outcome.reply == "from the fallback", outcome.error
+    return primary, fallback, clock
+
+
+async def test_the_fallback_stays_while_its_cache_is_warm(rig: Rig) -> None:
+    agent = await rig.agent()
+    primary, _fallback, clock = await _on_the_fallback(rig, agent)
+    primary.refuse_all = False
+    clock.offset = WINDOW - timedelta(seconds=30)
+    before = len(rig.script.requests)
+    outcome = await rig.turn(agent, _chat("third"))
+    assert outcome.reply == "from the fallback", outcome.error
+    assert len(rig.script.requests) == before
+
+
+async def test_after_the_cache_window_the_chat_model_answers_again(
+    rig: Rig,
+) -> None:
+    agent = await rig.agent()
+    primary, fallback, clock = await _on_the_fallback(rig, agent)
+    primary.refuse_all = False
+    clock.offset = WINDOW + timedelta(seconds=1)
+    used = len(fallback.requests)
+    outcome = await rig.turn(agent, _chat("third"))
+    assert outcome.ok, outcome.error
+    assert outcome.reply == primary.reply_text
+    assert len(fallback.requests) == used
+    # The conversation is on the chat model again: the next turn too.
+    outcome = await rig.turn(agent, _chat("fourth"))
+    assert outcome.reply == primary.reply_text
+    assert len(fallback.requests) == used
+
+
+async def test_after_the_cache_window_a_new_refusal_recovers_again(
+    rig: Rig,
+) -> None:
+    agent = await rig.agent()
+    _primary, _fallback, clock = await _on_the_fallback(rig, agent)
+    clock.offset = WINDOW + timedelta(seconds=1)
+    before = len(rig.script.requests)
+    outcome = await rig.turn(agent, _chat("third"))
+    assert outcome.reply == "from the fallback", outcome.error
+    # The chat model got the request and the probes of a new recovery.
+    assert len(rig.script.requests) > before + 1
+    actions = [e["action"] for e in await _events(rig, agent)]
+    assert actions == ["no_trigger", "fallback", "no_trigger", "fallback"]
+
+
+async def test_each_turn_on_the_fallback_has_a_note(rig: Rig) -> None:
+    """S2: a turn that starts on the refusal fallback model records it."""
+    agent = await rig.agent()
+    _primary, _fallback, _clock = await _on_the_fallback(rig, agent)
+    for text in ("third", "fourth"):
+        assert (await rig.turn(agent, _chat(text))).ok
+    actions = [e["action"] for e in await _events(rig, agent)]
+    assert actions == ["no_trigger", "fallback", "sticky", "sticky"]
+    sticky = (await _events(rig, agent))[-1]
+    assert sticky["model"] == "openrouter:anthropic/claude-opus-5.5"
+    notes = await rig.h.db.run(lambda c: refusal_notes(c, agent.id, sticky["turn_id"]))
+    assert [n["text"] for n in notes] == [
+        "This turn runs on the refusal fallback model "
+        "openrouter:anthropic/claude-opus-5.5, because its prompt cache is "
+        "still warm. The chat model gets the requests again when the cache "
+        "window ends."
+    ]
+
+
+async def test_a_failed_fallback_sends_the_request_back_to_the_chat_model(
+    rig: Rig,
+) -> None:
+    """S1: a provider error of the refusal fallback model in a turn that
+    starts on it sends the request to the chat model."""
+    agent = await rig.agent()
+    primary, fallback, _clock = await _on_the_fallback(rig, agent)
+    primary.refuse_all = False
+
+    def down(_m: list[ModelMessage], _i: AgentInfo) -> ModelResponse:
+        raise ModelHTTPError(503, "fallback", {"message": "unavailable"})
+
+    fallback.reply = down
+    before = len(rig.script.requests)
+    outcome = await rig.turn(agent, _chat("third"))
+    assert outcome.ok, outcome.error
+    assert outcome.reply == primary.reply_text
+    assert len(rig.script.requests) == before + 1
+    last = (await _events(rig, agent))[-1]
+    assert last["action"] == "returned"
+    assert last["model"] == "openai:gpt-5-mini"
+    assert last["reason"] == "ModelHTTPError"
+
+
+async def test_a_refusing_fallback_returns_without_probes_on_it(rig: Rig) -> None:
+    """N1: the sticky fallback refuses; the note names the chat model, and
+    no probe goes to the fallback model."""
+    agent = await rig.agent()
+    primary, fallback, _clock = await _on_the_fallback(rig, agent)
+    primary.refuse_all = False
+    fallback.reply = lambda _m, _i: (_ for _ in ()).throw(_blocked())
+    used = len(fallback.requests)
+    outcome = await rig.turn(agent, _chat("third"))
+    assert outcome.reply == primary.reply_text, outcome.error
+    assert len(fallback.requests) == used + 1
+    last = (await _events(rig, agent))[-1]
+    assert (last["action"], last["model"], last["reason"]) == (
+        "returned",
+        "openai:gpt-5-mini",
+        "refusal",
+    )
+
+
+def _probe_errors(primary: Provider, errors: list[Exception]) -> None:
+    """The chat model refuses each request of the turn. Each probe raises
+    the next error of ``errors``, then answers."""
+    reply = primary.reply
+
+    def flaky(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if current_purpose.get() == PURPOSE_PROBE and errors:
+            primary.purposes.append(PURPOSE_PROBE)
+            raise errors.pop(0)
+        return reply(messages, info)
+
+    primary.script.reply = flaky
+
+
+async def test_a_probe_is_retried_on_a_transient_error(rig: Rig) -> None:
+    """S3: a rate limit on a probe gets the retries of the app."""
+    agent = await rig.agent()
+    rig.script.retry = RetryPolicy(attempts=3, base_delay=0, max_delay=0)
+    primary = _provider(rig)
+    fallback = FallbackScript(reply=lambda _m, _i: _text("from the fallback"))
+    _with_fallback(rig, fallback)
+    await _marked_history(rig, agent, in_reply=False)
+    primary.refusing = True
+    _probe_errors(primary, [ModelHTTPError(429, "gpt", {"message": "slow down"})])
+    outcome = await rig.turn(agent, _chat("next"))
+    assert outcome.ok, outcome.error
+    assert outcome.reply == "done"
+    assert [e["action"] for e in await _events(rig, agent)] == ["removed"]
+    assert fallback.requests == []
+
+
+async def test_a_transient_probe_failure_ends_the_turn_with_the_refusal(
+    rig: Rig,
+) -> None:
+    """S3: when the retries of a probe run out, the turn ends with the
+    refusal and no fallback. The next turn starts on the chat model."""
+    agent = await rig.agent()
+    rig.script.retry = RetryPolicy(attempts=2, base_delay=0, max_delay=0)
+    primary = _provider(rig)
+    fallback = FallbackScript(reply=lambda _m, _i: _text("from the fallback"))
+    _with_fallback(rig, fallback)
+    assert (await rig.turn(agent, _chat("first"))).ok
+    primary.refuse_all = True
+    _probe_errors(
+        primary, [ModelHTTPError(503, "gpt", {"message": "busy"}) for _ in range(2)]
+    )
+    outcome = await rig.turn(agent, _chat("second"))
+    assert not outcome.ok
+    assert (outcome.error or "").startswith(REFUSAL_PREFIX)
+    assert fallback.requests == []
+    events = await _events(rig, agent)
+    assert [e["action"] for e in events] == ["stopped"]
+    assert events[0]["probes"] == 1
+    primary.refuse_all = False
+    outcome = await rig.turn(agent, _chat("third"))
+    assert outcome.reply == "done", outcome.error
+    assert fallback.requests == []
+
+
 async def test_a_retry_that_is_refused_again_goes_to_the_fallback(rig: Rig) -> None:
     """The bisection finds a trigger, but the retry is refused too."""
     agent = await rig.agent()
@@ -445,6 +653,46 @@ def test_a_cut_point_keeps_each_tool_call_with_its_return() -> None:
         ModelRequest(parts=[ToolReturnPart("t", "r", tool_call_id="c3")]),
     ]
     assert cut_points(messages) == [1, 3, 7]
+
+
+def test_the_cache_window_comes_from_the_lifetime_of_the_model() -> None:
+    """The window is the cache lifetime that the app uses for the model
+    (``providers/cache.py``): 5 minutes for Anthropic through OpenRouter by
+    default, 1 hour when the settings ask for it."""
+    table = CacheTable()
+    opus = ("openrouter", "anthropic/claude-opus-5.5")
+    assert lifetime_window(table.resolve(*opus, None)) == timedelta(minutes=5)
+    assert lifetime_window(table.resolve(*opus, "1h")) == timedelta(hours=1)
+    assert lifetime_window(None) == timedelta(0)
+    # A model without a metered model has no known lifetime.
+    assert cache_window(Script(reply=lambda _m, _i: _text("x")).model()) == (
+        timedelta(0)
+    )
+
+
+def test_the_last_answer_counts_from_its_request() -> None:
+    sent = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+    answered = sent + timedelta(minutes=2)
+    messages: list[ModelMessage] = [
+        ModelRequest(parts=[UserPromptPart("a")], timestamp=sent),
+        ModelResponse(parts=[TextPart("b")], timestamp=answered),
+        ModelRequest(parts=[UserPromptPart("c")]),
+    ]
+    assert last_answer_at(messages) == sent
+    assert last_answer_at(messages[:1]) is None
+
+
+def test_a_probe_sends_no_thinking() -> None:
+    settings = probe_settings(
+        {
+            "thinking": "high",
+            "openai_reasoning_effort": "high",
+            "anthropic_thinking": {"type": "enabled", "budget_tokens": 1024},
+            "max_tokens": 4000,
+            "temperature": 0.5,
+        }
+    )
+    assert settings == {"thinking": False, "max_tokens": 16, "temperature": 0.5}
 
 
 def test_the_probe_bound_is_about_log2_plus_two() -> None:
