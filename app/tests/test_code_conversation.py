@@ -105,7 +105,14 @@ from test_code_shadow import (
     _rows,
     _set_definition,
 )
-from test_tool_executor import CASES, NOT_SCOPE_CODES, Case, _agent_for, _resolve_args
+from test_tool_executor import (
+    CASES,
+    NOT_SCOPE_CODES,
+    Case,
+    _agent_for,
+    _resolve_args,
+    one_per_code,
+)
 
 CONTROL_KITCHEN = {"level": "control", "scope": {"areas": ["kitchen"]}}
 OPERATOR = "OPERATOR_RULE: never switch the heating off."
@@ -651,7 +658,11 @@ def _tools(h: Harness, agent: Agent, **options: Any) -> ConversationTools:
     )
 
 
-@pytest.mark.parametrize("case", CONVERSATION_CASES, ids=lambda c: f"{c.tool}-{c.code}")
+# One case for each error code. The full set of the code tools runs in
+# test_code_calls.py, and the full set of all tools in test_tool_executor.py.
+@pytest.mark.parametrize(
+    "case", one_per_code(CONVERSATION_CASES), ids=lambda c: f"{c.tool}-{c.code}"
+)
 async def test_an_out_of_scope_call_of_the_conversation_never_reaches_ha_or_a_store(
     rig: Rig, case: Case
 ) -> None:

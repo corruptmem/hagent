@@ -48,6 +48,21 @@ class Case:
     setup: str = ""
 
 
+def one_per_code(cases: list[Case]) -> list[Case]:
+    """The first case of each error code, in the order of ``cases``.
+
+    A test that runs the cases through another caller of the executor uses
+    this sample. The full set runs in this file and in
+    ``test_code_calls.py``."""
+    seen: set[str] = set()
+    sample = []
+    for case in cases:
+        if case.code not in seen:
+            seen.add(case.code)
+            sample.append(case)
+    return sample
+
+
 READ_HALL = {"tools__ha": {"level": "read", "scope": {"entities": ["light.hall"]}}}
 CONTROL_KITCHEN = {"tools__ha": {"level": "control", "scope": {"areas": ["kitchen"]}}}
 SELF_READ_HALL = {"tools__self": True, **READ_HALL}

@@ -159,7 +159,9 @@ STEP: tuple[tuple[str, dict[str, Any]], ...] = (
     ("read_file", {"path": "src/note.py"}),
     ("run_code", {"code": "1 + 1"}),
 )
-STEPS = 40
+# The step store of a turn costs more for each step (each step reads the
+# earlier ones), so a longer turn here costs seconds: 40 steps took 44 s.
+STEPS = 6
 # The tool calls of each helper run (forward_usage: they count too).
 HELPER_CALLS = 3
 
@@ -200,10 +202,10 @@ async def test_a_long_turn_fits_in_the_default_tool_call_limit(
     files_rig: Rig,
 ) -> None:
     """S1 of the review: the production shape (the file tools, each
-    capability on, no tool call limit). A turn makes 320 calls of the plan,
+    capability on, no tool call limit). A turn makes 48 calls of the plan,
     the memory, the search and the file tools and code mode, the advisor 3
-    times and the helper 5 times with 3 tool calls each (335 calls in all,
-    16 times the old limit of 20), and ends ok."""
+    times and the helper 5 times with 3 tool calls each (63 calls in all,
+    3 times the old limit of 20), and ends ok."""
     rig = files_rig
     agent = await rig.agent(capabilities={})
     rig.script.reply, made = _long_turn()

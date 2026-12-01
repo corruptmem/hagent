@@ -55,6 +55,7 @@ from test_tool_executor import (
     _agent_for,
     _resolve_args,
     _ro_call,
+    one_per_code,
 )
 
 INVOCATION = "inv-shadow"
@@ -635,11 +636,16 @@ async def test_a_failed_record_fails_the_call(h: Harness) -> None:
 # ------------------------------------------------------------ AC4: checks
 
 
-@pytest.mark.parametrize("case", CODE_CASES, ids=lambda c: f"{c.tool}-{c.code}")
+# One case for each error code. The full set of the code tools runs in
+# test_code_calls.py, and the full set of all tools in test_tool_executor.py.
+@pytest.mark.parametrize(
+    "case", one_per_code(CODE_CASES), ids=lambda c: f"{c.tool}-{c.code}"
+)
 async def test_an_out_of_scope_call_in_shadow_mode_is_refused(
     h: Harness, gate: SpyGate, case: Case
 ) -> None:
-    """The cases of ``test_code_calls.py``, with the mode shadow."""
+    """A sample of the cases of ``test_code_calls.py``, with the mode
+    shadow."""
     shadow_case = Case(
         case.tool,
         case.args,
