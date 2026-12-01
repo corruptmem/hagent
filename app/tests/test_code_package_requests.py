@@ -509,6 +509,32 @@ async def test_the_operator_revokes_an_applied_request(rig: Rig) -> None:
     assert data["error"]["code"] == "not_revocable"
 
 
+async def test_a_revoke_is_refused_while_a_later_request_changed_the_same_package(
+    rig: Rig,
+) -> None:
+    agent = await rig.create()
+    first_id = await rig.ask(agent)
+    await rig.requests.idle()
+    second_id = await rig.ask(
+        agent, '[[package]]\nname = "rich"\nspecifier = ">=14"\nreason = "newer"\n'
+    )
+    await rig.requests.idle()
+    status, data = await rig.call("POST", _url(agent, f"/{first_id}/revoke"), {})
+    assert status == 409
+    assert data["error"]["code"] == "not_revocable"
+    assert second_id in data["error"]["message"]
+    # The later request can go first, then the earlier one.
+    rig.builder.next_lock = NEW_LOCK
+    status, _data = await rig.call("POST", _url(agent, f"/{second_id}/revoke"), {})
+    assert status == 202
+    await rig.requests.idle()
+    status, _data = await rig.call("POST", _url(agent, f"/{first_id}/revoke"), {})
+    assert status == 202
+    await rig.requests.idle()
+    _status, data = await rig.call("GET", _url(agent, f"/{first_id}"))
+    assert data["status"] == "revoked"
+
+
 async def test_a_failed_revoke_keeps_the_request_applied(rig: Rig) -> None:
     agent = await rig.create()
     request_id = await rig.ask(agent)

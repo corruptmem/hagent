@@ -873,6 +873,16 @@ class RequestDecisions:
                 raise RequestError(
                     409, "not_revocable", "the request holds no earlier requirements"
                 )
+            later = await self._later_overlap(row, set(previous))
+            if later is not None:
+                # A revoke would undo the package of a later applied
+                # request too.
+                raise RequestError(
+                    409,
+                    "not_revocable",
+                    f"the later package request {later} changed the same "
+                    "packages: revoke it first",
+                )
             return await self._start(
                 row,
                 note=note,
@@ -883,6 +893,28 @@ class RequestDecisions:
                 extra={},
                 revoke=True,
             )
+
+    async def _later_overlap(self, row: RequestRow, names: set[str]) -> str | None:
+        """The ID of a later applied package request of the same agent that
+        set one of ``names``, or ``None``."""
+        rows = await self._requests.database.run(
+            lambda c: [
+                RequestRow.from_row(r)
+                for r in c.execute(
+                    f"SELECT {_COLUMNS} FROM code_requests WHERE agent_id = ? "  # noqa: S608 - fixed columns
+                    "AND kind = 'packages' AND status IN ('approved', 'applying') "
+                    "AND id != ? AND (created_at > ? OR "
+                    "(created_at = ? AND rowid > (SELECT rowid FROM code_requests "
+                    "WHERE id = ?)))",
+                    (row.agent_id, row.id, row.created_at, row.created_at, row.id),
+                ).fetchall()
+            ]
+        )
+        for other in rows:
+            touched = other.detail.get("previous")
+            if isinstance(touched, dict) and names & set(touched):
+                return other.id
+        return None
 
     async def _start(
         self,

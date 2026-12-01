@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-30 22:06'
-updated_date: '2026-12-01 05:00'
+updated_date: '2026-12-01 05:12'
 labels:
   - code-first
 dependencies:
@@ -81,4 +81,6 @@ Decisions for the review:
 - A revoke restores only the requested names. Transitive packages follow from the new lock.
 
 Verified at commit 96e2cfe: mise run check passes (lint, mypy 420 files, app 3840 passed and 11 skipped, integration 57 and 10, frontend 469).
+
+Review fix: a revoke is refused (409 not_revocable) while a later applied or applying package request of the same agent changed one of the same packages; the later request must be revoked first. Without it, a revoke of an older request would undo the package of the newer one. Test: test_a_revoke_is_refused_while_a_later_request_changed_the_same_package. docs/design.md section 8 names the button-free notice of the approval notifier.
 <!-- SECTION:NOTES:END -->

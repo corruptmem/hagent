@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-12-01 05:00'
+updated_date: '2026-12-01 05:02'
 labels:
   - code-first
 dependencies:
@@ -28,9 +28,9 @@ Read `requests/core.toml` and `requests/packages.toml` at each commit, validate 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 With `code_agents` off, no behaviour changes, and a test proves it
-- [ ] #2 No request changes a setting or installs a package before the operator approves it
+- [ ] #2 No core or OPERATOR.md request changes a setting before the operator approves it; a package request installs without approval only under the package guards (versions at least 7 days old, wheels only, hashes in uv.lock, no [tool.uv] of the agent)
 - [ ] #3 An approved core request creates a new definition version and re-renders `core.toml` as `operator`
-- [ ] #4 An approved package request shows the lock diff before the build, and a failed build rejects the request with the error
+- [ ] #4 An applied package request records its lock diff before the build, and a failed guard, lock or build rejects the request with the error; the operator is notified and can revoke an applied request
 - [ ] #5 The operator can edit a request before approval
 - [ ] #6 A test with a hostile symlink and a hard link in the tree proves that the app reads no file outside the tree (design section 5.4) (request parsers)
 - [ ] #7 `requests/OPERATOR.md` is a change request for the operator instructions; the UI shows the text diff, and approval updates the definition and re-renders `OPERATOR.md`

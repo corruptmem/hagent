@@ -1270,7 +1270,9 @@ version gives 409 `version_conflict`. The checks of the edit apply too.
 `POST api/agents/{id}/requests/{rid}/revoke` with `{"note": "<text>"}`
 starts the revoke of an applied package request and returns it with the
 status `applying` (202). A request that is not an applied package request
-gives 409 `not_revocable`.
+gives 409 `not_revocable`. So does a request while a later applied package
+request of the same agent changed one of the same packages: revoke the
+later request first.
 
 #### Reject a request
 
