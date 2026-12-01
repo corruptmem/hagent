@@ -1,7 +1,7 @@
-"""Migration 1490: the run status ``skipped_agent_off`` (TASK-78).
+"""Migration 1500: the run status ``skipped_agent_off`` (TASK-78).
 
-The test builds a database at migration 1480 with two scheduler runs.
-Then it applies migration 1490 and checks that the runs stay with their
+The test builds a database at migration 1490 with two scheduler runs.
+Then it applies migration 1500 and checks that the runs stay with their
 IDs, that the new status inserts, that an unknown status still fails, and
 that the index stays.
 """
@@ -17,6 +17,7 @@ from hagent_app.agents import store
 from hagent_app.scheduler import store as sched_store
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
+from helpers.agents import old_agent
 
 NOW = "2026-11-30T00:00:00+00:00"
 DEFINITION = {
@@ -26,11 +27,11 @@ DEFINITION = {
 }
 
 
-def _db_at_1480(tmp_path: Path) -> sqlite3.Connection:
+def _db_at_1490(tmp_path: Path) -> sqlite3.Connection:
     early = tmp_path / "early"
     early.mkdir()
     for item in default_source().iterdir():
-        if item.name.endswith(".sql") and int(item.name[:4]) <= 1480:
+        if item.name.endswith(".sql") and int(item.name[:4]) <= 1490:
             (early / item.name).write_text(item.read_text())
     conn = connect(tmp_path / "db.sqlite")
     migrate(conn, early)
@@ -50,8 +51,8 @@ def _run(conn: sqlite3.Connection, agent_id: str, status: str) -> int:
 
 
 def test_the_runs_stay_and_the_new_status_inserts(tmp_path: Path) -> None:
-    conn = _db_at_1480(tmp_path)
-    agent = store.create_agent(conn, store.parse_definition(json.dumps(DEFINITION)))
+    conn = _db_at_1490(tmp_path)
+    agent = old_agent(conn, store.parse_definition(json.dumps(DEFINITION)))
     with pytest.raises(sqlite3.IntegrityError):
         _run(conn, agent.id, "skipped_agent_off")
     first = _run(conn, agent.id, "submitted")

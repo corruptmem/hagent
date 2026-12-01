@@ -203,8 +203,11 @@ async def scheduler_env(
         await app.stop()
 
 
-async def eventually(check: Callable[[], Awaitable[bool]], limit: float = 4.0) -> None:
-    """Poll the async ``check`` until it is true. Fail after ``limit`` seconds."""
+async def eventually(check: Callable[[], Awaitable[bool]], limit: float = 10.0) -> None:
+    """Poll the async ``check`` until it is true. Fail after ``limit`` seconds.
+
+    The limit is 10 s, as in ``helpers.wait``: parallel runs share the CPU.
+    """
     async with asyncio.timeout(limit):
         while not await check():  # noqa: ASYNC110 - polls the database
             await asyncio.sleep(0.01)
@@ -1032,7 +1035,9 @@ async def test_a_wake_up_of_a_turned_off_agent_is_skipped(
         agent = await env.agent(wake_up__min_interval_seconds=3600, **READ_HALL)
         await wait_until(lambda: env.job(f"wake:{agent.id}") is not None)
         await env.agents.set_enabled(agent.id, False)
-        clock.offset = timedelta(hours=2)
+        # A fixed clock: the due time check below needs no wall-time bound.
+        start = datetime.now(UTC)
+        clock.fixed = start + timedelta(hours=2)
         await env.scheduler.fire(f"wake:{agent.id}")
         assert env.router.requests == []
         runs = await env.runs(agent)
@@ -1042,12 +1047,12 @@ async def test_a_wake_up_of_a_turned_off_agent_is_skipped(
         # The skip counts as a wake-up: the next one is an interval later,
         # and a fire before that records nothing.
         due = _wake_due(env, agent)
-        assert abs((due - (clock() + timedelta(hours=1))).total_seconds()) < 1
+        assert due == start + timedelta(hours=3)
         await env.scheduler.fire(f"wake:{agent.id}")
         assert len(await env.runs(agent)) == 1
         # Turned on again, the next due wake-up invokes the fallback.
         await env.agents.set_enabled(agent.id, True)
-        clock.offset = timedelta(hours=3, seconds=1)
+        clock.fixed = start + timedelta(hours=3, seconds=1)
         await env.scheduler.fire(f"wake:{agent.id}")
         [request] = env.router.of("review")
         assert request.caller == {"review": "wake_up"}

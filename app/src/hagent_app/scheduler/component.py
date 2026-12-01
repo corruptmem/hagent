@@ -996,8 +996,9 @@ class SchedulerComponent:
         """Invoke the fallback if it had no invocation for the interval.
 
         A fallback invocation since the job was set moves the job instead.
-        The fire counts as a fallback invocation, so a refused wake-up (for
-        example, the agent is off) does not fire again at once.
+        The fire counts as a fallback invocation, so a refused wake-up does
+        not fire again at once. A turned-off agent gets no submit: the fire
+        records a ``skipped_agent_off`` run, which counts as a wake-up too.
         """
         agent = await self._reader.get(agent_id)
         interval = (
