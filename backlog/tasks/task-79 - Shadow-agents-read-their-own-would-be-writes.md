@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-30 23:01'
-updated_date: '2026-12-01 09:02'
+updated_date: '2026-12-01 10:35'
 labels:
   - code-first
   - shadow
@@ -54,4 +54,14 @@ Implemented in 9689d07.
 - mise run check passes (3848 passed).
 
 Review fixes (138e27d): a write to an entity in another domain (for example a group) now gives an applied:false entry. The homeassistant.turn_on, turn_off and toggle services map for input_boolean, switch, light and fan. The SQL entity filter (json_each) runs before the row limit (MAX_ROWS). The runtime no longer adds a shadow_overlay_error key; it logs the error and keeps the live data. Wakes carry no entity states, so they need no overlay. mise run check passes: 3853 passed, 11 skipped.
+
+Review fixes 2 (merge of impl2, then the fix commit):
+- Merged impl2 into task-79. The TASK-79 CHANGELOG entry is in the single Unreleased list.
+- S1: the app resolves a relative service (toggle, increment, decrement, select_next, select_previous) when it records the would-be write. It uses the overlay and live view of that moment (shadow.resolve_entries, shadow_overlay.resolve). The row stores the result in the column value as {"resolved": {entity: effect}}. A read uses the stored effect. A row without one (older rows) folds onto the live value of the read. A fault in the resolution logs and records the row without a resolved effect.
+- S2: design-code-first 16 and api.md state the rule. The overlay value stays after a later real HA change for up to 24 h. The marker key live shows the real value. A test pins it.
+- N3: HA refuses an input_number value out of min/max and an input_select option not in options. A would-be write with such a value keeps the earlier overlay value (marker refused true). With no earlier value, the read shows the live value (applied false, REFUSED_NOTE).
+- N4: climate temperature attributes are floats.
+- The test home has input_number.increment and decrement.
+- Downstream: ha_write rows of relative services now have a non-null value. The frontend does not read shadow writes. api.md describes the new value form.
+- Tests: test_shadow_overlay.py has 61 tests. mise run check passes: 3926 passed, 11 skipped; integration 57 + 10; frontend 464.
 <!-- SECTION:NOTES:END -->
