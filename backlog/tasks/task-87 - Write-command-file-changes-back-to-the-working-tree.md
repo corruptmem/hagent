@@ -4,7 +4,7 @@ title: Run commands in place on the working tree with protected files read-only
 status: To Do
 assignee: []
 created_date: '2026-12-01 01:10'
-updated_date: '2026-12-01 01:12'
+updated_date: '2026-12-01 01:14'
 labels:
   - code-first
 dependencies:
@@ -23,12 +23,14 @@ Commands of run_command run on a throwaway copy of the tree (code/test_runs.py, 
 <!-- AC:BEGIN -->
 - [ ] #1 A file that a command changes, creates or removes is changed, created or removed in the working tree after the command; a test runs a formatter-like script and checks the tree
 - [ ] #2 The run tree and the live worker do not change until the next reload point
-- [ ] #3 A runaway command (many processes) cannot exhaust the process limit of the worker; a test proves it
-- [ ] #4 A command cannot change core.toml, OPERATOR.md, env/ or .hagent/ (read-only binds); a test tries each and fails
+- [ ] #3 A command cannot change core.toml, OPERATOR.md, env/ or .hagent/ (read-only binds); a test tries each and fails
+- [ ] #4 A command that starts many processes is stopped by the existing limits, and all its processes end with the command; the worker recovers without a restart
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Lead (2026-12-01): try a per-command cgroup with pids.max first. RLIMIT_NPROC counts every process of the real UID, so with a shared UID a busy worker blocks commands; a cgroup pids.max limit is per group and works with a shared UID. If the app container can create a cgroup and set pids.max (verify on the live HA app with a small probe at app start and report it in the sandbox self-check), run commands as the worker UID in place, each in its own cgroup. Only if that is not possible, keep a separate UID with the shared group (0660) approach. Record the evidence.
+
+Operator (2026-12-01): fork bombs are unlikely; do not build cgroup or shared-group machinery for them. Run commands in place as the worker UID, with the existing per-process RLIMIT_NPROC and the PID namespace (everything dies when the command ends or times out). Replace AC #3 accordingly.
 <!-- SECTION:NOTES:END -->
