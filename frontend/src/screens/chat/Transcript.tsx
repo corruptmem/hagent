@@ -183,7 +183,7 @@ export function Transcript({
       {head.data ? (
         <NewConversation
           agentId={agentId}
-          disabled={disabled || head.data.running}
+          disabled={head.data.running}
           hint={head.data.new_conversation_hint}
         />
       ) : null}
