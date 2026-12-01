@@ -121,9 +121,9 @@ every default value.
 | `guardrails.max_chain_depth` | integer | 10 | 1 to 50. The most handlers that run in one invocation. A handler whose match is false does not count. The next handler gets the step outcome `skipped`, and the fallback gets the invocation. |
 | `guardrails.max_model_calls` | integer or null | null | 0 to 200, or null. The most model calls of handlers in one invocation. null sets no limit for one invocation: the daily budget and the price limits still apply. Each retry is a call. The fallback turn does not count. Migration 1350 changes a stored value of exactly 10 (the old default) to null. |
 | `guardrails.max_pipeline_changes_per_day` | integer | 50 | 0 to 1000. The most pipeline versions that the agent itself makes in the last 24 hours: author `agent`, and `agent:<its own ID>` for its `manage` item tools on itself. Changes by other agents through the `manage` tools, by the user and by the app do not count. |
-| `guardrails.max_outputs` | integer | 100 | 0 to 500. The most managed outputs that the agent defines with its `self` tools or in `agent.toml` (see "Managed outputs"). 0 refuses each new output. |
-| `guardrails.output_keys` | list of key patterns | `[]` | The **outputs allowlist** of keys: at most 50 patterns of the characters `a-z`, `0-9`, `_`, `*` and `?` (shell patterns). A new output needs a key that matches one pattern. `[]` permits each key. The outputs store refuses another key with `not_allowed`. |
-| `guardrails.output_platforms` | list of platforms | `[]` | The outputs allowlist of platforms: `sensor`, `binary_sensor` or both. `[]` permits both. The outputs store refuses another platform with `not_allowed`. |
+| `guardrails.max_outputs` | integer | 100 | 0 to 500. The most managed outputs that the agent defines with its `self` tools or in `agent.toml` (see "Managed outputs"). The declared inputs of a code agent count too: the outputs and the inputs together have at most this number (see "agent.toml"). 0 refuses each new output and each input. |
+| `guardrails.output_keys` | list of key patterns | `[]` | The **outputs allowlist** of keys: at most 50 patterns of the characters `a-z`, `0-9`, `_`, `*` and `?` (shell patterns). A new output or a declared input needs a key that matches one pattern. `[]` permits each key. The outputs store refuses another key with `not_allowed`, and the check of `agent.toml` refuses another input key. |
+| `guardrails.output_platforms` | list of platforms | `[]` | The outputs allowlist of platforms: `sensor` and `binary_sensor` for outputs, `button`, `select`, `number`, `text` and `switch` for the declared inputs of a code agent. `[]` permits each platform. The outputs store refuses another platform with `not_allowed`, and the check of `agent.toml` refuses an input on another platform. |
 | `guardrails.sub_agent_depth` | integer | 0 | 0 to 3. The nesting depth of sub-agents. 0: no sub-agents. A value of 1 or more needs `budget.daily_usd`: the spend of the sub-agents counts toward it. |
 | `guardrails.rollback.enabled` | boolean | `true` | The automatic pipeline rollback (see "Automatic rollback"). |
 | `guardrails.rollback.window_seconds` | integer | 86400 | 600 to 2592000. How long the app watches an agent change of the pipeline. |
@@ -666,8 +666,9 @@ default `agent:handle`, the function `handle` of the module `agent` in
 function is `def` or `async def`.
 
 - The runtime runs the sources `event`, `schedule`, `invoke`, `ai_task`,
-  `ai_task_evaluate`, `assist` and `peer`. The invocation kind is
-  `event`, `schedule`, `call` (the four call sources) or `peer`. A chat
+  `ai_task_evaluate`, `assist`, `peer` and `input`. The invocation kind is
+  `event`, `schedule`, `call` (the four call sources), `peer` or `input`
+  (a change of a declared input, see "Input invocations"). A chat
   message (source `chat`) goes to the conversation of the agent (see
   "Chat"). A test invocation runs on a one-off worker as a dry run (see
   "Test invocation"). Each other source (`review`, `system`, `fork`,
@@ -677,10 +678,13 @@ function is `def` or `async def`.
   `now` (an ISO time in the HA time zone), `mode` (`live` or `shadow`, from
   the definition), `commit`
   (`sha` and `dirty` of the run tree), `text`, `data` (the caller data of
-  the router), `caller` and `result_schema`. With `invocation = "typed"`
+  the router), `caller`, `result_schema` and `inputs` (the current value
+  of each declared input, by key; see "Input invocations"). With
+  `invocation = "typed"`
   in `agent.toml`, the entry function gets the typed `hagent.Invocation`
   instead: a union on `kind` (`EventInvocation`, `ScheduleInvocation`,
-  `CallInvocation`, `PeerInvocation`, `TestInvocation`). The typed form
+  `CallInvocation`, `PeerInvocation`, `InputInvocation`,
+  `TestInvocation`). The typed form
   needs the client library in the environment; without it the import of
   the worker fails. Without the line, the function gets the JSON object,
   and `hagent.parse_invocation(invocation)` gives the typed value.
@@ -758,6 +762,43 @@ function is `def` or `async def`.
   `limit:thread_start:event` (a timeout after a failed thread start) or
   `invalid_result:unknown_output:outputs.flow`.
 
+### Input invocations
+
+A **declared input** is an HA entity that a code agent declares in
+`[inputs]` of `agent.toml` (see "agent.toml"). The integration creates it
+on the agent device (`docs/link.md`, "Declared inputs"). A press, a
+selection, a new number or text, and a toggle in HA each start one
+invocation with the source `input` and the kind `input`. The router does
+not merge input invocations.
+
+The app checks each change against the declaration, stores the value, and
+then starts the invocation. `data.input` of the invocation data holds the
+change:
+
+| Field | Content |
+|---|---|
+| `id` | The key of the input in `agent.toml`. |
+| `platform` | `button`, `select`, `number`, `text` or `switch`. |
+| `value` | The new value: `null` for a button, an option for a select, a number for a number (an integer when it has no fraction), a text for a text, `true` or `false` for a switch. |
+| `user_id` | The HA user who acted, or `null` for a change without a user (an automation). |
+| `context_id` | The HA context ID of the change, or `null`. |
+| `at` | The time when the app stored the change. |
+
+Only the app sets `data.input`: the router drops the key from the caller
+data of each other source. `caller` holds `input`, `user_id` and
+`context_id` too.
+
+The value stays readable. Each invocation of the agent (each kind, also a
+test invocation and `python.run`) has `inputs`: the current value of each
+declared input except the buttons, by key. Before the first change, the
+value is `initial` of the declaration, or `null`. In the client library,
+`invocation.inputs` holds the map, and `InputInvocation.input` gives the
+change as `hagent.InputRef`.
+
+A shadow agent keeps its inputs, and their invocations run in shadow mode.
+A disabled agent keeps the value of a change, but the router refuses the
+invocation (`agent_off`).
+
 ### agent.toml
 
 `agent.toml` at the top of the working tree holds the **declarations** of a
@@ -802,6 +843,17 @@ llm_hidden = ["ha.get_history"]
 
 [index]
 exclude = ["workspace/raw/**"]
+
+[inputs.too_cold]               # the table name is the input key
+platform = "button"             # button | select | number | text | switch
+name = "Too cold"
+icon = "mdi:snowflake"
+
+[inputs.mode]
+platform = "select"
+name = "Mode"
+options = ["eco", "comfort"]
+initial = "eco"
 ```
 
 - **Form.** Unknown keys fail. An `id` is 1 to 64 characters of `a-z`,
@@ -812,8 +864,9 @@ exclude = ["workspace/raw/**"]
   `kind = "state"` with `entities`. A schedule sets exactly
   one of `cron` (5 fields, local time zone) and `every_seconds` (1 to
   31622400). An output has the fields of the `self.create` output spec
-  without `key`. `[tools].llm_hidden` and `[index].exclude` hold at most
-  200 entries each. The file has at most 64 KiB, is UTF-8, nests arrays
+  without `key`. An input has the fields of its platform (see the table
+  below) and no `key`. `[tools].llm_hidden` and `[index].exclude` hold at
+  most 200 entries each. The file has at most 64 KiB, is UTF-8, nests arrays
   and tables at most 32 levels deep, and holds no NaN, no infinite number
   and no TOML date or time.
 - **Core.** The declarations stay inside the core of the agent. A
@@ -825,7 +878,10 @@ exclude = ["workspace/raw/**"]
   floor of each debounce. The outputs count toward
   `guardrails.max_outputs` and pass the outputs allowlist
   (`guardrails.output_keys`, `guardrails.output_platforms`). The platform
-  of an existing output cannot change. The `[wake]` schedule fires at most
+  of an existing output cannot change. The declared inputs count toward
+  `guardrails.max_outputs` together with the outputs, and pass the same
+  allowlist. The link form of the inputs has at most 1 MiB
+  (`inputs_too_large`). The `[wake]` schedule fires at most
   each 300 seconds. Each name in `llm_hidden` is a tool that the core
   turns on.
 - **Sync.** A valid file starts the worker with its entry function. After
@@ -836,7 +892,11 @@ exclude = ["workspace/raw/**"]
   item that the file does not declare goes. `self.create` refuses the
   kinds `subscription`, `schedule` and `output` for a code agent with
   `declared_in_agent_toml`. The app stores the file as the
-  **last valid version**. `[wake]`, `llm_hidden` and `exclude` are stored
+  **last valid version**. The declared inputs have no store of their own:
+  the last valid version holds them. When it adds, changes or removes an
+  input, the app deletes the stored value of each removed input and each
+  value that the new declaration refuses, and sends the agent snapshot to
+  the integration. The integration then adds or removes the entities. `[wake]`, `llm_hidden` and `exclude` are stored
   only; the conversation and the index use them in later versions.
 - **Invalid file.** A file that fails a check, a missing file and a file
   that the copy refused change nothing. The worker starts with the entry
@@ -850,6 +910,22 @@ exclude = ["workspace/raw/**"]
 - **Interval schedules.** The `interval` schedule type (`every_seconds`)
   exists only for `agent.toml`. `self.create` refuses it with
   `invalid_spec`.
+
+The fields of a declared input. Each input has `platform`, `name` (1 to
+64 characters, no control or format characters) and an optional `icon`
+(`mdi:<name>`). The key is 1 to 48 characters of `a-z`, `0-9` and `_`, and
+starts with a letter.
+
+| Platform | Fields | Value |
+|---|---|---|
+| `button` | `device_class`: `identify`, `restart` or `update`. | None. Each press starts an invocation. |
+| `select` | `options` (required): 1 to 100 unique texts of at most 100 characters, at most 4096 bytes together. `initial`: one of the options. | One of the options. |
+| `number` | `min` and `max` (required, `min` < `max`), `step` (default 1, more than 0), `unit`, `mode` (`auto`, `box` or `slider`), `initial`. Each number is finite and at most 10^15 in size. | A number from `min` to `max`. |
+| `text` | `min` (default 0) and `max` (default 100, at most 255): the length range. `initial`. There is no pattern: HA Core would run the pattern of agent code. | A text with a length from `min` to `max`. |
+| `switch` | `device_class`: `outlet` or `switch`. `initial`. | `true` or `false`. |
+
+A change line of an input has the form `- input added: mode (select
+'Mode')`, `- input changed: ...` or `- input removed: mode`.
 
 The repository events of `agent.toml`, with the path `agent.toml`:
 

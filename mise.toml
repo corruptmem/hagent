@@ -40,7 +40,7 @@ run = "uv run pytest"
 # because HA Core pins conflict with the app. Two environments:
 # integration/.venv (HA Core 2026.10.4 with pytest-homeassistant-custom-
 # component) and integration/.venv-ha2611 (HA Core 2026.11.1, for mypy and
-# the EVALUATE tests).
+# the EVALUATE and input tests).
 [tasks.test-integration]
 description = "Integration tests against HA Core in memory"
 dir = "integration"

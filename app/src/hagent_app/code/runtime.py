@@ -123,6 +123,8 @@ class RuntimeParts:
     - ``build``: the environment build in force of an agent
       (``EnvBuilder.current``), or ``None``.
     - ``specs`` and ``set_outputs``: the managed outputs of an agent.
+    - ``inputs``: the current values of the declared inputs of an agent
+      (TASK-83), for the invocation data.
     - ``uid_for``: the outer UID of an agent. ``None``: the app does not run
       as root, and each worker uses ``UID_BASE`` (development only).
     - ``quota``: the quota in bytes and the most entries of the tree.
@@ -149,6 +151,7 @@ class RuntimeParts:
     min_free_disk_bytes: Callable[[], int]
     specs: Callable[[str], Awaitable[Mapping[str, OutputSpec]]] | None = None
     set_outputs: Callable[[str, Mapping[str, Any]], Awaitable[Any]] | None = None
+    inputs: Callable[[str], Awaitable[Mapping[str, Any]]] | None = None
     uid_for: Callable[[str], Awaitable[int]] | None = None
     unavailable: Callable[[], str | None] = lambda: None
     executor: Callable[[], ToolExecutor | None] = lambda: None
@@ -269,6 +272,17 @@ class CodeRuntime:
             workers.append(worker)
         return {w.config.run_tree.name for w in workers}
 
+    async def _inputs(self, agent_id: str) -> Mapping[str, Any]:
+        """The current input values of the agent. A read failure gives no
+        values: the invocation still runs."""
+        if self.parts.inputs is None:
+            return {}
+        try:
+            return await self.parts.inputs(agent_id)
+        except Exception:
+            _LOG.warning("code agent %s: no input values", agent_id, exc_info=True)
+            return {}
+
     def _spawn(self, coro: Awaitable[Any]) -> None:
         task = asyncio.ensure_future(coro)
         self._tasks.add(task)
@@ -321,6 +335,7 @@ class CodeRuntime:
                 data=request.turn_data,
                 caller=request.caller,
                 result_schema=request.result_schema,
+                inputs=await self._inputs(agent.id),
             )
             executor = self.parts.executor()
             calls = CodeCalls(

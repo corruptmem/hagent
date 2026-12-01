@@ -114,7 +114,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "guardrails.output_platforms": {
     label: "Allowed output platforms (JSON)",
-    help: 'The platforms that a new managed output may have, as a JSON list: "sensor", "binary_sensor" or both. An empty list (the default) permits both. hagent refuses a new output on another platform, from the self tools and from agent.toml.',
+    help: 'The platforms that a new managed output or a declared input of a code agent may have, as a JSON list: "sensor" and "binary_sensor" for outputs, "button", "select", "number", "text" and "switch" for inputs. An empty list (the default) permits each platform. hagent refuses a new output on another platform, from the self tools and from agent.toml, and refuses such an input in agent.toml.',
     example: '["sensor"]',
   },
   "guardrails.rollback.enabled": {

@@ -10,13 +10,19 @@ At each reload point the code runtime makes a new run tree. Then it:
    check of each subscription (the check of the ``self`` tools), the
    scheduling limits (count, minimum interval), the outputs limit and the
    outputs allowlist, the fixed platform of an output, the minimum wake
-   interval, and the tool names of ``[tools].llm_hidden``.
+   interval, the tool names of ``[tools].llm_hidden``, and the declared
+   inputs (TASK-83): they count against the outputs limit together with
+   the outputs, pass the outputs allowlist, and their link form has at
+   most ``MAX_OUTPUTS_BYTES``.
 3. starts the worker with the entry function of the valid file. When the
    file is not valid, it uses the entry function of the last valid version.
 4. after the worker is ready, applies the difference (``apply``): it
    deletes, then changes, then creates the subscriptions, schedules and
    managed outputs that differ. The diff is against the current stores, so
-   a reload with no change writes nothing.
+   a reload with no change writes nothing. The declared inputs have no
+   store of their own: the last valid version holds them. After it stores
+   a version with changed inputs, the sync tells the inputs component,
+   which deletes stale values and publishes the change for the link.
 
 Terms:
 
@@ -63,6 +69,7 @@ from hagent_app.code.agent_toml import (
     parse,
 )
 from hagent_app.code.contract import AGENT_TOML_FINGERPRINT
+from hagent_app.inputs.component import link_size
 from hagent_app.scheduler.cron import cron_trigger, min_gap_seconds
 from hagent_app.tools.base import ToolContext
 from hagent_app.tools.scope import ScopeDeniedError
@@ -70,6 +77,7 @@ from hagent_app.tools.store_tools import SPEC_CHECKS
 from hagent_app.tools.stores import StoreError
 
 if TYPE_CHECKING:
+    from hagent_app.agents.definition import Guardrails
     from hagent_app.agents.models import Agent
     from hagent_app.code.runtree import RunTree
     from hagent_app.outputs.store import OutputRow
@@ -133,6 +141,12 @@ class Outputs(Protocol):
     ) -> dict[str, Any]: ...
 
     async def delete(self, agent_id: str, kind: Any, item_id: str) -> None: ...
+
+
+class Inputs(Protocol):
+    """The parts of ``InputsComponent`` that the sync uses."""
+
+    async def synced(self, agent_id: str) -> None: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -258,7 +272,7 @@ def _describe(kind: str, spec: Mapping[str, Any]) -> str:
     if kind == "subscription":
         entities = ", ".join(spec.get("entity_ids") or ())
         return f"{spec.get('event_type', 'state_changed')} {entities}".strip()
-    if kind == "output":
+    if kind in {"output", "input"}:
         return f"{spec.get('platform')} {spec.get('name')!r}"
     if spec.get("type") == "interval":
         return f"every {spec.get('every_seconds')} s"
@@ -268,7 +282,7 @@ def _describe(kind: str, spec: Mapping[str, Any]) -> str:
 class DeclarationSync:
     """Checks and applies the ``agent.toml`` of each code agent."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - one argument for each part of the app
         self,
         db: Database,
         *,
@@ -276,12 +290,14 @@ class DeclarationSync:
         outputs: Callable[[], Outputs | None],
         tool_names: Callable[[Agent], frozenset[str] | None],
         time_zone: Callable[[], tzinfo] = lambda: UTC,
+        inputs: Callable[[], Inputs | None] = lambda: None,
     ) -> None:
         self._db = db
         self._scheduler = scheduler
         self._outputs = outputs
         self._tool_names = tool_names
         self._time_zone = time_zone
+        self._inputs = inputs
 
     async def last_valid(self, agent_id: str) -> Declarations | None:
         """The last valid version of an agent, or ``None``."""
@@ -377,6 +393,18 @@ class DeclarationSync:
                     f"{guardrails.max_outputs} (guardrails.max_outputs)",
                 )
             )
+        found += _check_inputs(decl, guardrails)
+        last = await self.last_valid(agent.id)
+        for key, spec in decl.inputs.items():
+            before = None if last is None else last.inputs.get(key)
+            if before is not None and before.get("platform") != spec["platform"]:
+                found.append(
+                    _msg(
+                        f"inputs.{key}.platform",
+                        "fixed_field: the platform of an input cannot change; "
+                        "use a new key",
+                    )
+                )
         current = await outputs.specs(agent.id)
         for key, spec in decl.outputs.items():
             try:
@@ -542,6 +570,9 @@ class DeclarationSync:
             _LOG.info(
                 "code agent %s: agent.toml applied: %d changes", agent.id, len(lines)
             )
+        inputs = self._inputs()
+        if inputs is not None and any(x.startswith("- input ") for x in lines):
+            await inputs.synced(agent.id)
         return lines
 
     async def _apply_items(
@@ -580,6 +611,8 @@ class DeclarationSync:
                 await outputs.create(agent.id, "output", spec)
                 text = _describe("output", spec)
                 lines.append(f"- output added: {out_key} ({text})")
+        last = await self.last_valid(agent.id)
+        lines += _input_lines({} if last is None else last.inputs, decl.inputs)
 
     @staticmethod
     async def _changes(
@@ -593,6 +626,59 @@ class DeclarationSync:
             if not item.enabled:
                 await scheduler.set_item_enabled(agent.id, kind, item.id, True)
                 lines.append(f"- {kind} turned on: {item_id}")
+
+
+def _check_inputs(decl: Declarations, guardrails: Guardrails) -> list[Message]:
+    """The core limits of the declared inputs (TASK-83): the outputs limit
+    counts the outputs and the inputs together, each input passes the
+    outputs allowlist, and the link form stays below the link bound."""
+    from hagent_app.link.protocol import MAX_OUTPUTS_BYTES  # noqa: PLC0415 - cycle
+
+    found: list[Message] = []
+    if not decl.inputs:
+        return found
+    total = len(decl.outputs) + len(decl.inputs)
+    if total > guardrails.max_outputs:
+        found.append(
+            _msg(
+                "inputs",
+                f"{len(decl.outputs)} outputs and {len(decl.inputs)} inputs; the "
+                f"core permits at most {guardrails.max_outputs} together "
+                "(guardrails.max_outputs)",
+            )
+        )
+    for key, spec in decl.inputs.items():
+        refused = guardrails.allows_output(key, str(spec["platform"]))
+        if refused is not None:
+            found.append(_msg(f"inputs.{key}", f"not_allowed: {refused}"))
+    size = link_size(decl.inputs)
+    if size > MAX_OUTPUTS_BYTES:
+        found.append(
+            _msg(
+                "inputs",
+                f"inputs_too_large: the inputs can have up to {size} bytes in "
+                f"the HA link, more than {MAX_OUTPUTS_BYTES}; declare fewer "
+                "inputs or shorten their options",
+            )
+        )
+    return found
+
+
+def _input_lines(
+    old: Mapping[str, Mapping[str, Any]], new: Mapping[str, Mapping[str, Any]]
+) -> list[str]:
+    """The change lines of the declared inputs: removed, changed, added."""
+    lines = [f"- input removed: {key}" for key in old if key not in new]
+    for key, spec in new.items():
+        before = old.get(key)
+        if before is not None and dict(before) != dict(spec):
+            lines.append(f"- input changed: {key} ({_describe('input', spec)})")
+    lines += [
+        f"- input added: {key} ({_describe('input', spec)})"
+        for key, spec in new.items()
+        if key not in old
+    ]
+    return lines
 
 
 @dataclass(frozen=True, slots=True)

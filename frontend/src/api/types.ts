@@ -149,7 +149,16 @@ export interface AgentDefinition {
     max_outputs: number;
     /** The outputs allowlist (task-66.6): key patterns and platforms. */
     output_keys: string[];
-    output_platforms: ("sensor" | "binary_sensor")[];
+    /** Output platforms, and the platforms of declared inputs (TASK-83). */
+    output_platforms: (
+      | "sensor"
+      | "binary_sensor"
+      | "button"
+      | "select"
+      | "number"
+      | "text"
+      | "switch"
+    )[];
   };
   inputs: { entities: string[]; devices: string[] };
   outputs: string[];

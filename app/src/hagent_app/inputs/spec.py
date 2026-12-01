@@ -1,0 +1,243 @@
+"""The spec and the values of a declared input (TASK-83).
+
+A **declared input** is an HA entity that a code agent declares in
+``[inputs]`` of ``agent.toml``. The hagent integration creates it under the
+device of the agent. A person, an automation or a dashboard changes it. The
+change starts an invocation of the agent code with the kind ``input``.
+
+Kinds (the ``platform`` field):
+
+- ``button``: no value. Each press starts an invocation.
+- ``select``: one of ``options``.
+- ``number``: a finite number from ``min`` to ``max``.
+- ``text``: a text of ``min`` to ``max`` characters (at most 255, the HA
+  limit). The spec has no ``pattern``: HA Core would compile and run the
+  pattern of untrusted agent code.
+- ``switch``: true or false.
+
+The spec model is strict: unknown keys fail. The key, the platform and the
+HA unique ID (``<agent ID>_input_<key>``) stay fixed for the life of the
+declaration, so the entity ID stays the same across restarts and reloads.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Annotated, Any, Literal, Self
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    model_validator,
+)
+
+from hagent_app.outputs.spec import (
+    MAX_OPTIONS,
+    MAX_OPTIONS_BYTES,
+    TEXT_MAX_CHARS,
+    Icon,
+    Key,
+    Option,
+    OutputName,
+    SafeText,
+    Unit,
+)
+
+type InputPlatform = Literal["button", "select", "number", "text", "switch"]
+INPUT_PLATFORMS: tuple[InputPlatform, ...] = (
+    "button",
+    "select",
+    "number",
+    "text",
+    "switch",
+)
+# The largest absolute bound of a number input. HA shows the state as text,
+# so a bound keeps each value short.
+NUMBER_LIMIT = 1e15
+
+
+class _Spec(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    key: Key
+    name: OutputName
+    icon: Icon | None = None
+
+    def to_data(self) -> dict[str, Any]:
+        """The JSON form that the declarations keep."""
+        return self.model_dump(mode="json", exclude_none=True)
+
+
+class ButtonSpec(_Spec):
+    """A button. It has no value: each press starts an invocation."""
+
+    platform: Literal["button"]
+    device_class: Literal["identify", "restart", "update"] | None = None
+
+
+class SelectSpec(_Spec):
+    """A select: the value is one of ``options``."""
+
+    platform: Literal["select"]
+    options: Annotated[list[Option], Field(min_length=1, max_length=MAX_OPTIONS)]
+    initial: Option | None = None
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if len(set(self.options)) != len(self.options):
+            msg = "options must be unique"
+            raise ValueError(msg)
+        if sum(len(o.encode()) for o in self.options) > MAX_OPTIONS_BYTES:
+            msg = f"the options have at most {MAX_OPTIONS_BYTES} bytes in total"
+            raise ValueError(msg)
+        if self.initial is not None and self.initial not in self.options:
+            msg = "initial must be one of the options"
+            raise ValueError(msg)
+        return self
+
+
+def _finite(value: float, name: str) -> None:
+    if not math.isfinite(value) or abs(value) > NUMBER_LIMIT:
+        msg = f"{name} must be a finite number of at most {NUMBER_LIMIT:g}"
+        raise ValueError(msg)
+
+
+class NumberSpec(_Spec):
+    """A number from ``min`` to ``max``. ``step`` sets the HA input step.
+    ``mode`` is the HA display mode: ``auto``, ``box`` or ``slider``."""
+
+    platform: Literal["number"]
+    min: float
+    max: float
+    step: Annotated[float, Field(gt=0)] = 1.0
+    unit: Unit | None = None
+    mode: Literal["auto", "box", "slider"] = "auto"
+    initial: float | None = None
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        for name in ("min", "max", "step"):
+            _finite(getattr(self, name), name)
+        if self.min >= self.max:
+            msg = "min must be less than max"
+            raise ValueError(msg)
+        if self.initial is not None and not self.min <= self.initial <= self.max:
+            msg = "initial must be from min to max"
+            raise ValueError(msg)
+        return self
+
+
+class TextSpec(_Spec):
+    """A text of ``min`` to ``max`` characters."""
+
+    platform: Literal["text"]
+    min: Annotated[int, Field(ge=0, le=TEXT_MAX_CHARS)] = 0
+    max: Annotated[int, Field(ge=1, le=TEXT_MAX_CHARS)] = 100
+    # The agent code sets ``initial``, and HA shows it as the state: it must
+    # hold no control or format character.
+    initial: Annotated[str, SafeText] | None = None
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.min > self.max:
+            msg = "min must not be more than max"
+            raise ValueError(msg)
+        if self.initial is not None and not self.min <= len(self.initial) <= self.max:
+            msg = "initial must have from min to max characters"
+            raise ValueError(msg)
+        return self
+
+
+class SwitchSpec(_Spec):
+    """A switch: true (on) or false (off)."""
+
+    platform: Literal["switch"]
+    device_class: Literal["outlet", "switch"] | None = None
+    initial: bool | None = None
+
+
+type InputSpec = Annotated[
+    ButtonSpec | SelectSpec | NumberSpec | TextSpec | SwitchSpec,
+    Field(discriminator="platform"),
+]
+_ADAPTER: TypeAdapter[InputSpec] = TypeAdapter(InputSpec)
+
+
+def parse_spec(data: Any) -> InputSpec:
+    """Validate a spec. Raise ``ValidationError``."""
+    return _ADAPTER.validate_python(data)
+
+
+class InputValueError(ValueError):
+    """A value does not fit its input."""
+
+
+def check_value(spec: InputSpec, value: Any) -> Any:
+    """Return ``value`` in its stored form. Raise ``InputValueError``.
+
+    A button takes ``None`` only. Each other kind refuses ``None``: a
+    person always sets a value.
+    """
+    match spec:
+        case ButtonSpec():
+            if value is not None:
+                msg = f"{spec.key}: a button has no value"
+                raise InputValueError(msg)
+            return None
+        case SwitchSpec():
+            if not isinstance(value, bool):
+                msg = f"{spec.key}: a switch takes true or false"
+                raise InputValueError(msg)
+            return value
+        case SelectSpec():
+            if not isinstance(value, str) or value not in spec.options:
+                msg = f"{spec.key}: the value must be one of the options"
+                raise InputValueError(msg)
+            return value
+        case NumberSpec():
+            if isinstance(value, bool) or not isinstance(value, int | float):
+                msg = f"{spec.key}: this input takes a number"
+                raise InputValueError(msg)
+            try:
+                number = float(value)
+            except OverflowError:
+                msg = f"{spec.key}: the number is too large"
+                raise InputValueError(msg) from None
+            if not math.isfinite(number) or not spec.min <= number <= spec.max:
+                msg = (
+                    f"{spec.key}: the number must be from {spec.min:g} to {spec.max:g}"
+                )
+                raise InputValueError(msg)
+            return int(number) if number.is_integer() else number
+        case TextSpec():
+            if not isinstance(value, str) or not spec.min <= len(value) <= spec.max:
+                msg = (
+                    f"{spec.key}: the text must have from {spec.min} to "
+                    f"{spec.max} characters"
+                )
+                raise InputValueError(msg)
+            return value
+
+
+def initial_value(spec: InputSpec) -> Any:
+    """The value of an input before the first change: ``initial``, else
+    ``None`` (HA shows ``unknown``)."""
+    return getattr(spec, "initial", None)
+
+
+__all__ = [
+    "INPUT_PLATFORMS",
+    "ButtonSpec",
+    "InputPlatform",
+    "InputSpec",
+    "InputValueError",
+    "NumberSpec",
+    "SelectSpec",
+    "SwitchSpec",
+    "TextSpec",
+    "check_value",
+    "initial_value",
+    "parse_spec",
+]
