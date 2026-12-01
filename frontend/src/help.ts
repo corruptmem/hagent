@@ -411,7 +411,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "capabilities.background_tools": {
     label: "Background tools",
-    help: "Code agents only. Slow tools (run_command, code.test_invoke, python.run) can run in the background while the model works on. Each call still goes through the tool executor. On by default.",
+    help: "Code agents only. Slow tools (run_command, which also runs hagent invoke) can run in the background while the model works on. Each call still goes through the tool executor. On by default.",
   },
   "capabilities.file_understanding": {
     label: "File understanding",

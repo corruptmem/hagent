@@ -1,5 +1,8 @@
 """Tests of the hagent tools of code turns (TASK-66.8.4): ``git.*``,
-``logs.*``, ``code.reload``, ``code.test_invoke`` and ``python.run``.
+``logs.*``, ``code.reload`` and ``code.test_invoke``. ``code.test_invoke``
+runs through the channel of a command since TASK-84 (``Turn.cli``);
+``test_code_cli.py`` tests the channel, the ``hagent`` program and the client
+library in commands, which replace ``python.run``.
 
 The tests prove the acceptance criteria:
 
@@ -33,6 +36,7 @@ import pytest
 from hagent_app.agents.models import Agent
 from hagent_app.code import records
 from hagent_app.code.calls import CodeCalls
+from hagent_app.code.cli_channel import cli_calls
 from hagent_app.code.conversation import (
     PREAMBLE,
     ConversationParts,
@@ -53,6 +57,7 @@ from hagent_app.router.models import InvocationRequest
 from hagent_app.sandbox.service import Sandbox, SandboxUids
 from hagent_app.tools.base import ToolContext, ToolResult
 from hagent_app.tools.conversation_tools import (
+    CLI_TOOLS,
     SERVICES,
     TURN_TOOL_NAMES,
     TURN_TOOLS,
@@ -65,7 +70,6 @@ from helpers.code import PLAIN_CAPABILITIES, make_rig
 from helpers.code import Rig as CodeRig
 from helpers.legacy import with_legacy_private_store
 from helpers.tools import Harness, harness
-from test_code_calls import TURN_ON
 from test_code_conversation import OPERATOR, FakeRuntime, Script, _chat
 from test_code_files import _calls as _turn_calls
 from test_code_shadow import (
@@ -155,6 +159,23 @@ class Turn:
         finally:
             SERVICES.reset(token)
 
+    async def cli(  # noqa: PLR0913 - keyword-only options
+        self,
+        agent: Agent,
+        name: str,
+        arguments: dict[str, Any],
+        *,
+        live: bool = False,
+        shadow: bool = False,
+        services: TurnServices | None = None,
+    ) -> ToolResult:
+        """One call as the channel of a command makes it (``cli_calls``)."""
+        tools = ConversationTools(
+            self.h.executor, agent, TURN, frozenset(), shadow=shadow
+        )
+        handler = cli_calls(tools, agent, TURN, services or self.services(agent))
+        return await handler.run(name, arguments, live=live)
+
     async def head(self, agent: Agent) -> str | None:
         return await self.repos.git(agent.id).head()
 
@@ -193,19 +214,23 @@ def test_no_other_executor_knows_the_turn_tools() -> None:
         "logs.errors",
         "code.reload",
         "code.test_invoke",
-        "python.run",
     } == TURN_TOOL_NAMES
+    # The model gets code.test_invoke only through the channel of a command.
+    assert "code.test_invoke" not in {t.name for t in TURN_TOOLS}
 
 
 async def test_a_pipeline_agent_cannot_use_the_turn_tools(turn: Turn) -> None:
     """AC1: each tool is off for a pipeline agent, also through an executor
     that knows it."""
     agent = await turn.h.agent()
-    executor = turn.h.executor.with_tools(TURN_TOOLS)
+    executor = turn.h.executor.with_tools((*TURN_TOOLS, *CLI_TOOLS))
     assert executor.tools_for(agent.definition) == []
-    for name in sorted(TURN_TOOL_NAMES):
-        result = await turn.call(agent, name, {})
-        assert result.error_code == "tool_off", name
+    for tool in TURN_TOOLS:
+        result = await turn.call(agent, tool.name, {})
+        assert result.error_code == "tool_off", tool.name
+    for tool in CLI_TOOLS:
+        result = await turn.cli(agent, tool.name, {})
+        assert result.error_code == "tool_off", tool.name
 
 
 async def test_a_call_outside_a_turn_is_unavailable(turn: Turn) -> None:
@@ -632,10 +657,13 @@ async def test_services_of_another_agent_are_refused(turn: Turn, name: str) -> N
         "git.commit": {"message": "x"},
         "git.restore": {"ref": "main", "paths": ["src"]},
         "logs.read": {"invocation_id": "x"},
-        "python.run": {"code": "print(1)"},
     }
     args = cases.get(name, {})
-    result = await turn.call(caller, name, args, services=turn.services(owner))
+    services = turn.services(owner)
+    if name in {t.name for t in TURN_TOOLS}:
+        result = await turn.call(caller, name, args, services=services)
+    else:
+        result = await turn.cli(caller, name, args, services=services)
     assert result.error_code == "out_of_scope", result
     assert await turn.head(owner) == head
     assert turn.runtime.calls == []
@@ -735,12 +763,8 @@ async def test_code_reload_makes_a_reload_point(turn: Turn) -> None:
 
 async def test_one_off_tools_without_a_runner_are_unavailable(turn: Turn) -> None:
     agent = await turn.agent()
-    for name, args in (
-        ("code.test_invoke", {}),
-        ("python.run", {"code": "print(1)"}),
-    ):
-        result = await turn.call(agent, name, args)
-        assert result.error_code == "unavailable", (name, result)
+    result = await turn.cli(agent, "code.test_invoke", {})
+    assert result.error_code == "unavailable", result
 
 
 # ------------------------------------------------------------ AC3: shadow
@@ -750,7 +774,7 @@ def _turn_write_tools() -> set[str]:
     """Each write tool that a conversation turn can reach."""
     core = {t.name for t in ALL_TOOLS if t.writes and t.name in CODE_TOOL_NAMES}
     files = {t.name for t in TREE_TOOLS if t.writes}
-    hagent = {t.name for t in TURN_TOOLS if t.writes}
+    hagent = {t.name for t in (*TURN_TOOLS, *CLI_TOOLS) if t.writes}
     return core | files | hagent
 
 
@@ -772,7 +796,6 @@ _HAGENT_CASES = {
     "git.restore",
     "code.reload",
     "code.test_invoke",
-    "python.run",
 }
 
 
@@ -861,9 +884,9 @@ async def test_a_turn_commits_through_the_model_tool(tmp_path: Path) -> None:
         assert {
             "git__commit",
             "logs__read",
-            "python__run",
-            "code__test_invoke",
+            "code__reload",
         } <= names
+        assert not {"python__run", "code__test_invoke"} & names
         log = await repos.git(agent.id).text(
             "log", "-2", "--format=%an %s", "refs/heads/main"
         )
@@ -873,7 +896,8 @@ async def test_a_turn_commits_through_the_model_tool(tmp_path: Path) -> None:
             f"{agent.id} From the turn",
         ]
         assert (agent.id, "commit", False) in runtime.calls
-        assert "git__commit" in PREAMBLE and "python__run" in PREAMBLE
+        assert "git__commit" in PREAMBLE and "hagent-cli" in PREAMBLE
+        assert "python__run" not in PREAMBLE
 
 
 # ------------------------------------------------------------ one-off runs
@@ -974,11 +998,11 @@ async def test_test_invoke_runs_in_test_mode_with_dry_run_writes(real: Real) -> 
     agent = await _code_agent(real, tools__ha=CONTROL_KITCHEN)
     real.turn.write(agent, "src/agent/__init__.py", HANDLER)
     real.h.reset()
-    result = await real.turn.call(
+    result = await real.turn.cli(
         agent, "code.test_invoke", {"kind": "event", "text": "hello"}
     )
     assert result.ok, result
-    data = unframe(result.data)
+    data = result.data
     assert data["status"] == "ok", json.dumps(data)
     assert "mode test event" in data["stdout"]
     assert data["result"]["log"] == {"text": "hello"}
@@ -1016,12 +1040,12 @@ async def test_test_invoke_of_a_recorded_invocation(real: Real) -> None:
 
     await real.h.db.run(lambda c: insert(c, agent, "rec-a", "again"))
     await real.h.db.run(lambda c: insert(c, other, "rec-b", "SECRET OF OTHER"))
-    result = await real.turn.call(agent, "code.test_invoke", {"invocation_id": "rec-a"})
-    data = unframe(result.data)
+    result = await real.turn.cli(agent, "code.test_invoke", {"invocation_id": "rec-a"})
+    data = result.data
     assert data["status"] == "ok", data
     assert data["result"]["log"] == {"text": "again"}
     assert "mode test call" in data["stdout"]
-    denied = await real.turn.call(agent, "code.test_invoke", {"invocation_id": "rec-b"})
+    denied = await real.turn.cli(agent, "code.test_invoke", {"invocation_id": "rec-b"})
     assert denied.error_code == "not_found"
     assert real.sandbox.runs_in(TURN) == 1
 
@@ -1032,10 +1056,10 @@ async def test_test_invoke_of_a_shadow_agent_records_nothing(real: Real) -> None
     agent = await _code_agent(real, mode="shadow", tools__ha=CONTROL_KITCHEN)
     real.turn.write(agent, "src/agent/__init__.py", HANDLER)
     real.h.reset()
-    result = await real.turn.call(
+    result = await real.turn.cli(
         agent, "code.test_invoke", {"kind": "event"}, shadow=True
     )
-    data = unframe(result.data)
+    data = result.data
     assert data["status"] == "ok", data
     assert [w["tool"] for w in data["would_be_writes"]] == ["ha.call_service"]
     assert _effects(real.h) == NO_EFFECTS
@@ -1077,8 +1101,8 @@ async def test_test_invoke_never_reaches_another_store_or_agent(real: Real) -> N
         ),
     )
     real.h.reset()
-    result = await real.turn.call(agent, "code.test_invoke", {"kind": "event"})
-    data = unframe(result.data)
+    result = await real.turn.cli(agent, "code.test_invoke", {"kind": "event"})
+    data = result.data
     assert data["status"] == "ok", data
     lines = data["stdout"].splitlines()
     assert not [line for line in lines if line.endswith(" ok")], lines
@@ -1097,115 +1121,43 @@ async def test_test_invoke_out_of_scope_calls_never_reach_ha(real: Real) -> None
         HANDLER.replace("light.kitchen", "light.lounge"),
     )
     real.h.reset()
-    result = await real.turn.call(agent, "code.test_invoke", {})
-    data = unframe(result.data)
+    result = await real.turn.cli(agent, "code.test_invoke", {})
+    data = result.data
     assert data["status"] == "failed", data
     assert data["calls"][0]["error"] == "out_of_scope"
     assert data["would_be_writes"] == []
     assert real.h.ha.commands_of("call_service") == []
 
 
-SNIPPET = """\
-from hagent import ha, knowledge, peer
-
-for name, call in [
-    ("in_scope", lambda: ha.call_service(domain="light", service="turn_on",
-                                         target={"entity_id": "light.kitchen"})),
-    ("out_of_scope", lambda: ha.call_service(domain="light", service="turn_on",
-                                             target={"entity_id": "light.lounge"})),
-    ("store", lambda: knowledge.write(store_id="STORE", path="a.md",
-                                      mode="create", content="x")),
-    ("peer", lambda: peer.send(to="PEER", text="hi")),
-]:
-    try:
-        call()
-        print(name, "ok")
-    except Exception as err:
-        print(name, "error", getattr(err, "code", type(err).__name__))
-"""
-
-
-def _snippet(real: Real, other: Agent) -> str:
-    assert other.private_store is not None
-    return SNIPPET.replace("STORE", other.private_store.id).replace("PEER", other.id)
-
-
-@pytest.mark.parametrize("live", [False, True])
-async def test_python_run_scope_in_both_modes(real: Real, live: bool) -> None:
-    """AC4: in both modes, an out-of-scope service call, a store that the
-    agent cannot reach and a peer that is not a peer never reach HA, the
-    store or the other agent. AC3: by default the in-scope write is only
-    recorded; with live it reaches HA."""
-    other = await with_legacy_private_store(
-        real.h.db, await _code_agent(real, name="Other")
-    )
-    assert other.private_store is not None
-    real.h.knowledge.owners[other.private_store.id] = other.id
-    agent = await _code_agent(real, tools__ha=CONTROL_KITCHEN, tools__peer=True)
-    real.h.reset()
-    result = await real.turn.call(
-        agent, "python.run", {"code": _snippet(real, other), "live": live}
-    )
-    assert result.ok, result
-    data = unframe(result.data)
-    assert data["status"] == "ok", data
-    lines = data["stdout"].splitlines()
-    assert "in_scope ok" in lines
-    assert "out_of_scope error out_of_scope" in lines
-    assert not [line for line in lines if line.startswith(("store ok", "peer ok"))]
-    effects = _effects(real.h)
-    assert effects["knowledge_writes"] == []
-    assert effects["peer_sends"] == [] and effects["peer_invocations"] == []
-    sent = real.h.ha.commands_of("call_service")
-    if live:
-        assert data["mode"] == "live"
-        assert [c["target"]["entity_id"] for c in sent] == [["light.kitchen"]]
-        assert data["would_be_writes"] == []
-    else:
-        assert data["mode"] == "shadow"
-        assert sent == []
-        assert [w["tool"] for w in data["would_be_writes"]] == ["ha.call_service"]
-    # No row in the comparison table of shadow mode.
-    assert await _rows(real.h, agent) == []
-    entries = await _audit(real.turn, agent, "python.run")
-    assert entries and "code" not in entries[0].request
-
-
-async def test_python_run_live_for_a_shadow_agent_stays_shadow(real: Real) -> None:
-    """AC3: live true cannot leave shadow mode: the would-be write is
-    recorded and HA gets nothing."""
-    agent = await _code_agent(real, mode="shadow", tools__ha=CONTROL_KITCHEN)
-    real.h.reset()
-    code = f"from hagent import ha\nprint(ha.call_service(**{TURN_ON!r}))\n"
-    result = await real.turn.call(
-        agent, "python.run", {"code": code, "live": True}, shadow=True
-    )
-    data = unframe(result.data)
-    assert data["status"] == "ok", data
-    assert data["mode"] == "shadow"
-    assert real.h.ha.commands_of("call_service") == []
-    assert _effects(real.h) == NO_EFFECTS
-    assert [w["tool"] for w in data["would_be_writes"]] == ["ha.call_service"]
-
-
 async def test_one_off_runs_keep_the_run_limit(real: Real) -> None:
     agent = await _code_agent(real)
+    real.turn.write(agent, "src/agent/__init__.py", PRINT_RAN)
     real.rig.settings["runs_per_turn"] = 1
-    first = await real.turn.call(agent, "python.run", {"code": "print(1)"})
+    first = await real.turn.cli(agent, "code.test_invoke", {})
     assert first.ok, first
-    second = await real.turn.call(agent, "python.run", {"code": "print(2)"})
+    second = await real.turn.cli(agent, "code.test_invoke", {})
     assert second.error_code == "sandbox_run_limit", second
 
 
-async def test_python_run_error_shows_the_traceback(real: Real) -> None:
+PRINT_RAN = """\
+def handle(invocation):
+    print("ran")
+    return {"response": "done"}
+"""
+
+
+async def test_test_invoke_error_shows_the_traceback(real: Real) -> None:
     agent = await _code_agent(real)
-    result = await real.turn.call(
-        agent, "python.run", {"code": "raise ValueError('boom')"}
+    real.turn.write(
+        agent,
+        "src/agent/__init__.py",
+        "def handle(invocation):\n    raise ValueError('boom')\n",
     )
-    data = unframe(result.data)
-    assert data["status"] == "failed"
+    result = await real.turn.cli(agent, "code.test_invoke", {})
+    data = result.data
+    assert data["status"] == "failed", data
     assert "ValueError: boom" in data["exception"]
-    assert "<python.run>" in data["traceback"]
+    assert "agent/__init__.py" in data["traceback"]
 
 
 @pytest.mark.skipif(os.geteuid() != 0, reason="needs root (the app image)")
@@ -1234,8 +1186,9 @@ async def test_one_off_runs_on_the_test_uid_as_root(
     test_uid = await uids.uid_for(uid_key_of_test_runs(agent.id))
     worker_uid = await uids.uid_for(agent.id)
     assert test_uid != worker_uid
-    result = await real.turn.call(agent, "python.run", {"code": "print('ran')"})
-    data = unframe(result.data)
+    real.turn.write(agent, "src/agent/__init__.py", PRINT_RAN)
+    result = await real.turn.cli(agent, "code.test_invoke", {})
+    data = result.data
     assert data["status"] == "ok", data
     assert "ran" in data["stdout"]
     assert seen == [test_uid]
@@ -1257,7 +1210,7 @@ def _one_frame(text: str) -> None:
 async def test_test_invoke_takes_no_result_schema(turn: Turn) -> None:
     """B1: the model cannot give a result schema."""
     agent = await turn.agent()
-    result = await turn.call(
+    result = await turn.cli(
         agent,
         "code.test_invoke",
         {"kind": "call", "result_schema": {"$ref": "http://127.0.0.1:9/x"}},
@@ -1395,39 +1348,6 @@ async def test_a_fifo_mailmap_does_not_stall_git_log_or_show(turn: Turn) -> None
         assert result.ok, (name, result)
 
 
-OWN_STORE_WRITE = """\
-from hagent import knowledge
-
-knowledge.write(store_id="STORE", path="model.md", mode="create", content="x")
-print("write ok")
-"""
-
-
-@pytest.mark.parametrize("live", [False, True])
-async def test_python_run_records_own_store_writes_by_default(
-    real: Real, live: bool
-) -> None:
-    """N1: the default python.run changes no data: a write to the agent's
-    own private store is only recorded. With live, it runs."""
-    agent = await with_legacy_private_store(real.h.db, await _code_agent(real))
-    assert agent.private_store is not None
-    real.h.knowledge.owners[agent.private_store.id] = agent.id
-    real.h.reset()
-    code = OWN_STORE_WRITE.replace("STORE", agent.private_store.id)
-    result = await real.turn.call(agent, "python.run", {"code": code, "live": live})
-    data = unframe(result.data)
-    assert data["status"] == "ok", data
-    assert "write ok" in data["stdout"]
-    writes = _effects(real.h)["knowledge_writes"]
-    if live:
-        assert len(writes) == 1
-        assert data["would_be_writes"] == []
-    else:
-        assert writes == []
-        assert [w["tool"] for w in data["would_be_writes"]] == ["knowledge.write"]
-    assert await _rows(real.h, agent) == []
-
-
 async def test_a_failed_copy_leaves_no_one_off_folder(
     real: Real, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1439,7 +1359,7 @@ async def test_a_failed_copy_leaves_no_one_off_folder(
 
     monkeypatch.setattr(oneoff, "copy_tree_for_test", fail)
     agent = await _code_agent(real)
-    result = await real.turn.call(agent, "python.run", {"code": "print(1)"})
+    result = await real.turn.cli(agent, "code.test_invoke", {})
     assert result.error_code == "os_error", result
     root = real.sandbox.scratch_root
     # make() creates scratch_root before the copy.

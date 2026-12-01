@@ -165,7 +165,8 @@ async def _shadow_store_action(
     owner = await _knowledge(env).private_owner(store_id)
     if owner != ctx.agent.id:
         return "refuse"
-    # The default python.run of the conversation records its own writes too.
+    # The default call of a command of the conversation (a dry run) records
+    # its own writes too.
     return "record" if ctx.record_own else "run"
 
 

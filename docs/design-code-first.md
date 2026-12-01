@@ -790,7 +790,7 @@ Pydantic discriminated union on `kind` (`EventInvocation`,
 | `schedule` | A schedule of `agent.toml`. | The schedule ID, the due time, the missed count and the schedule data. Merged fires as today. |
 | `call` | `hagent.invoke`, the AI Task entity, or Assist with code answers on (section 18). | The caller data, the inputs, and the expected result type or JSON schema. |
 | `peer` | A peer message (`docs/design.md` section 7.7). | The sender, the message and the depth. |
-| `test` | The conversation (`code.test_invoke`) or the management UI. | One of the kinds above, marked as a test. |
+| `test` | The conversation (`hagent invoke`) or the management UI. | One of the kinds above, marked as a test. |
 
 Each invocation also has `id`, `agent_id`, `now` (time zone aware, in the
 HA time zone), `mode` (`live`, `shadow` or `test`) and `commit` (the SHA
@@ -1057,7 +1057,7 @@ stopped.
 
 ### 9.5 Test runs
 
-`code.test_invoke` and `shell` test commands (for example `pytest`) run
+`hagent invoke` and `shell` test commands (for example `pytest`) run
 in a **new** sandbox process on the working tree, not in the worker. A
 test run cannot disturb the live worker, and it sees the latest edits.
 Test runs use the same limits, with the mode `test`: each write is a dry
@@ -1069,9 +1069,9 @@ uses an outer UID of its own, not the outer UID of the worker. Otherwise
 the tasks of the test run count toward the process limit of the worker.
 
 **As built (TASK-66.8.3).** `app/src/hagent_app/code/test_runs.py` holds
-the test runner. `run_command` uses it. `code.test_invoke` and
-`python.run` use a one-off worker (TASK-66.8.4, section 11.4): they need
-the channel of a worker, and the test runner has none. The one-off worker
+the test runner. `run_command` uses it. `code.test_invoke` (`hagent
+invoke`) uses a one-off worker (TASK-66.8.4, section 11.4): it needs the
+channel of a worker. The one-off worker
 has the outer UID, the copy of the tree, the limits and the priority of a
 test run. It differs in two points: it has a channel to the app, and it
 keeps the seccomp rule of a worker, so it cannot start a child process.
@@ -1092,9 +1092,13 @@ keeps the seccomp rule of a worker, so it cannot start a child process.
 - The file changes of a command stay in the copy. The copy goes away after
   the run. The result names the changed files. The file tools change the
   tree.
-- `HAGENT_MODE` is `test`. The run has no channel to the app, so each call
-  of the client library fails with `no_channel`. So a command cannot reach
-  HA, a store or another agent, in live and in shadow mode.
+- `HAGENT_MODE` is `test`. Since TASK-84, a command of a turn has a
+  channel to the app (section 10.4). The `hagent` program and the
+  client library call the tools through it, with the rules of a call from
+  code. Each write is a dry run unless the command asks for real writes,
+  and a shadow agent stays in shadow mode. A test run with no channel (for
+  example the import check of an environment) has no channel: each call
+  of the client library fails with `no_channel`.
 - `/env` is the current build, read-only. `python` and `python3` are the
   Python of the sandbox root. `PYTHONPATH` holds `/repo/src` and the site
   packages of `/env`, so `python -m pytest` imports the code of the tree
@@ -1126,9 +1130,11 @@ files. The rules:
 
 ### 10.1 Channel
 
-The seccomp filter of the sandbox refuses `connect` on each socket,
-including Unix sockets. So the channel uses two pipes that the app
-creates before the start. The app passes them to the worker with
+The worker has no network: it has its own network namespace, and the
+seccomp filter of the harness refuses `connect`, `bind`, `listen` and
+`accept` on each socket, Unix sockets too. It allows only `AF_UNIX` stream
+sockets and socket pairs. So the worker channel uses two pipes that the
+app creates before the start. The app passes them to the worker with
 `pass_fds` and gives their file descriptor numbers to the bootstrap as
 an argument, for example `--channel 7,9` (worker to app, then app to
 worker). The numbers are not fixed. `subprocess` and `asyncio` keep the
@@ -1275,6 +1281,82 @@ answer = llm.decide(
 agent, off for each pipeline agent, with the approval rules of the `self`
 group and of the `self` tool. `output.set` needs the `self` group, and the peer tools need the
 `peer` group, as for a turn.
+
+### 10.4 Channel of a command (TASK-84)
+
+A command of a turn (`run_command`) is a test run (section 9.5) with a
+**channel** to the app. The `hagent` program and the client library in the
+command call the tools through it.
+
+**Decision.** The lead asked for a socket for each run, bound into the
+sandbox at a fixed path (2026-12-01). A command can start several
+processes, and on one shared pipe pair the frames of two processes can mix.
+A spike showed that a bound socket cannot work: the seccomp filter of the
+harness refuses `connect` on each socket, Unix sockets too (EPERM). The
+filter stays as it is. The channel uses descriptor passing instead, which
+the filter allows:
+
+- **Control socket.** For each command the app makes a `SOCK_SEQPACKET`
+  socket pair. The command inherits one end (`pass_fds`, launch option
+  `inherit_fds`). `HAGENT_CHANNEL_FD` holds its number. Each process of the
+  command, also a child of the shell, has the same descriptor. The app
+  closes both ends when the command ends.
+- **Stream of a process.** A process makes its own stream socket pair
+  (`socketpair(AF_UNIX, SOCK_STREAM)`) and sends one end to the app over the
+  control socket (`sendmsg` with `SCM_RIGHTS`). It then sends its calls on
+  the other end. Each process has its own stream, so the frames of two
+  processes never mix. `SOCK_SEQPACKET` keeps the control messages apart.
+- **Checks of the app.** The sender is untrusted. A control message must
+  carry exactly one descriptor, and it must be a Unix stream socket.
+  Else the app closes each descriptor of the message. A command has at
+  most 8 streams at the same time and 256 in all.
+- **Network.** The sandbox keeps its own network namespace and the same
+  seccomp filter. The channel is the only way out of the sandbox.
+- **Client.** The filter also refuses `sendto` and `getsockopt`. So the
+  client library writes and reads with `os.write` and `os.read`, and it
+  names the family, the type and the protocol of the control socket. A
+  Python `subprocess` child loses the descriptor unless the parent passes
+  it on (`pass_fds`).
+- **Override.** The lead can choose a bound socket instead. That needs
+  `connect` in the filter of test runs: a change of the sandbox boundary.
+- **Frames.** Each frame has the form of section 10.1 (4-byte length,
+  UTF-8 JSON, at most 4 MiB). A `call` frame holds a sequence number, the
+  tool name, the arguments and `live`. It has no field for the agent, the
+  turn or the mode: the app takes them from the control socket, because it
+  made it for one command of one turn.
+- **Tools.** The executor of the channel knows the code tools of section
+  10.2 and the CLI tools of the turn: `logs.invocations`, `logs.read`,
+  `logs.errors` and `code.test_invoke`. The tools of `agent.toml` that the
+  model does not see stay available, as for `python.run` before (C4).
+- **Rules.** Each call is a call from code (origin `code`): the scope
+  check, an audit row for each call, the budget, and `approval_required`
+  for a call that needs approval. The audit rows have the turn as their
+  invocation ID. One command makes at most `worker.tool_calls` calls and
+  `worker.model_calls` model calls. The calls run one at a time. A command
+  has at most 8 open connections and 256 connections in all.
+- **Mode.** Without `live`, a call is a dry run: reads and LLM calls run,
+  and the executor records each write and does not carry it out, also a
+  write to the agent's own private store (`ToolContext.record_own`). With
+  `live`, the write is real, under the normal checks. The mode of the agent
+  caps `live`: a shadow agent stays in shadow mode, and the current mode is
+  read before each call (fail closed). `HAGENT_MODE=test` does not cap
+  `live`: it only tells the code that it runs in a command. The audit
+  request of each call holds `live`, so the audit log keeps the choice.
+  The would-be writes go back to the command, not into
+  `code_shadow_writes`: a command is no invocation.
+- **Opt-in.** The `hagent` program asks for real writes with `--live`. The
+  client library asks for them when the process has `HAGENT_LIVE=1`.
+- **Program.** The `hagent` program is `python -m hagent` (`hagent/cli.py`
+  in the client library). The test run puts a small `hagent` script in
+  `/tmp/hagent-bin`, because the scripts of `/env/bin` do not work in the
+  sandbox (section 9.5). Each subcommand sends one call. The options come
+  from `hagent/_commands.py`, which the generator of section 10.3 writes
+  from the tool registry. An environment with an older client library has
+  no program: the script says so, and the operator approves the new lock
+  (TASK-66.9).
+- **Nested runs.** `hagent invoke` starts a one-off worker (section 11.4)
+  while the command runs. Both use the outer UID `<agent ID>/test`, so they
+  share its process limit. Each counts toward `runs_per_turn`.
 
 ## 11. Conversation
 
@@ -1529,7 +1611,7 @@ holds the runner. The app binds it to the wake service at start.
 |---|---|---|
 | `read_file`, `write_file`, `edit_file`, `list_files`, `grep` | harness `FileSystem` on a sandbox workspace backend | Edit the working tree. Protected files are read-only. |
 | `run_command` | harness `Shell` on the same backend | Run commands in a new sandbox process: `pytest`, `python`, `rg`. No network. |
-| `code.test_invoke` | hagent | Run the entry function on a synthetic invocation, or on a recorded one by ID, in test mode. Returns the result, the would-be writes, the logs and the time. |
+| `code.test_invoke` | hagent, channel only | `hagent invoke` in a command (section 10.4). Run the entry function on a synthetic invocation, or on a recorded one by ID, in test mode. Returns the result, the would-be writes, the logs and the time. |
 | `code.reload` | hagent | Make a reload point now. |
 | `git.status`, `git.diff`, `git.log`, `git.show` | hagent | Read the repository. |
 | `git.commit` | hagent | Commit with a message. Optional paths; default all. |
@@ -1537,7 +1619,6 @@ holds the runner. The app binds it to the wake service at start.
 | `search` | hagent | Hybrid search over the tree, the invocation records and the turns (section 14). |
 | `logs.invocations`, `logs.read` | hagent | List invocations with filters; read one in full with its tool calls and its output. |
 | `logs.errors` | hagent | List the error fingerprints with counts. |
-| `python.run` | hagent | Run a short Python snippet with the client library in a new sandbox process. By default it changes no data (each write is recorded); `live: true` makes writes real, under the normal checks. |
 | hagent tools | the core | The tools of the core that `agent.toml` does not hide. |
 | `load_capability` | harness `Skills` | Load a private or shared skill. |
 
@@ -1593,13 +1674,12 @@ holds the runner. The app binds it to the wake service at start.
   tool groups of the client library. A follow-up task adds the groups
   `tree` and `shell` to the definition.
 
-`python.run` lets the agent use a tool that is hidden from the LLM (C4):
-the agent writes Python that calls the client library. The harness
-`CodeMode` (Monty) does not replace it: Monty does not run the agent
-environment. `IPythonCodeMode` is not a sandbox, and its kernel needs
-Unix sockets that the sandbox refuses. Since TASK-66.19, `CodeMode` runs
-next to `python.run` for scripts over the hagent tools of the core
-(section 19.1).
+A command with the `hagent` program or the client library lets the agent
+use a tool that is hidden from the LLM (C4, section 10.4). It replaces
+`python.run` since TASK-84. The harness `CodeMode` (Monty) does not replace
+it: Monty does not run the agent environment. `IPythonCodeMode` is not a
+sandbox. Since TASK-66.19, `CodeMode` runs next to it for scripts over the
+hagent tools of the core (section 19.1).
 
 **As built (TASK-66.8.4).** The hagent tools of the table, except
 `search` (TASK-66.10):
@@ -1628,7 +1708,7 @@ next to `python.run` for scripts over the hagent tools of the core
   that names the path) is `tool_error`, with its details in the frame too.
 - `code.reload` makes the reload point `code_reload`.
 - A **one-off worker** (`app/src/hagent_app/code/oneoff.py`) runs
-  `code.test_invoke` and `python.run`. It is a worker that runs one
+  `code.test_invoke`. It is a worker that runs one
   invocation and then stops. It has the channel of a worker, so each call
   of the client library goes through the tool executor. It runs as the
   outer UID `<agent ID>/test`, with nice 19 and SCHED_IDLE. It keeps the
@@ -1697,8 +1777,9 @@ next to `python.run` for scripts over the hagent tools of the core
   stored schema that a later rule refuses still loads. Its pipeline calls
   fail with the code `invalid_schema` and the reason, and the app accepts
   no answer with no check.
-- `python.run` runs the snippet in the entry function of a module of the
-  run tree. By default it changes no data. The calls are shadow calls with
+- **Retired (TASK-84).** `python.run` ran a snippet in the entry function
+  of a module of the run tree. A command with the client library replaces
+  it (section 10.4), with the same mode rules. By default it changed no data. The calls are shadow calls with
   `record_own` (`ToolContext.record_own`): reads and LLM calls run, and
   the executor records each write and does not carry it out. This includes
   a write to a private store of the agent from an earlier version, which a
@@ -1958,6 +2039,16 @@ later.
   it and commits. Each agent sees it read-only.
 - The harness `Skills` capability reads both libraries. A private skill
   with the name of a shared skill wins.
+- **App skills (TASK-84).** Until the shared repository exists
+  (TASK-66.12), the app ships its skills in
+  `app/src/hagent_app/code/skills/`: `hagent-cli` (the `hagent` program of
+  section 10.4, its safety rules and workflows) and `model-calls` (how and
+  when the code calls `llm.ask` and `llm.decide`). Each turn of each code
+  agent reads them with a second `Skills` source after the private skills
+  (`turn_skills`, `duplicate_names="keep_first"`). The source reads the app
+  folder, not the tree, so the agent cannot change the skills. A private
+  skill of the same name wins, and the prompt does not list the app skill
+  as skipped. The skills move to the shared repository with TASK-66.12.
 
 ## 16. Shadow mode
 
@@ -2114,7 +2205,7 @@ to the conversation, so that the new agent can study the difference.
   agent with `output_file_retired` (`workspace/output.py`). The check is
   in `authorize`, after the scope check and before each read. So it
   applies to the conversation, to code, to shadow calls, to
-  `python.run` and to `code.test_invoke`. The message names the tree
+  the commands of a turn and to `code.test_invoke`. The message names the tree
   tools (`write_file`, `edit_file`) and `hagent.files.write_atomic`.
   `workspace_of` refuses a code agent too, as a second guard.
 - A write into the tree from a data tool is not the choice. It needs a
@@ -2172,7 +2263,7 @@ turn from the flags. A pipeline agent ignores the table.
 | Pydantic AI `NativeCompaction` | yes | `capabilities.native_compaction` | On a model that compacts on demand (the OpenAI Responses API), the provider compacts the history when the context is above the target. The context is the reported usage of the last response, or an estimate of the history, the instructions and the tool definitions when that is larger. It then replaces `TieredCompaction`. Each compaction call goes through the meter (purpose `code_compaction`). Other models (OpenRouter) keep `TieredCompaction`. |
 | harness `Memory` | yes | `capabilities.memory` | The notebook in `knowledge/memory/`, behind the tool executor (section 11.3). Only with the file tools. |
 | harness `Advisor` | yes | `capabilities.advisor` | The model asks the summary model for advice, at most 3 times in a turn. Local only, so the call goes through the meter (purpose `code_advisor`). |
-| harness `BackgroundTools` | yes | `capabilities.background_tools` | `run_command`, `code.test_invoke` and `python.run` run in the background. Each call still goes through the tool executor. |
+| harness `BackgroundTools` | yes | `capabilities.background_tools` | `run_command` (also with `hagent invoke`) runs in the background. Each call still goes through the tool executor. |
 | Pydantic AI `FileUnderstanding` | yes | `capabilities.file_understanding` | A file that the chat model cannot read goes to the summary model (purpose `code_file_understanding`). |
 | Pydantic AI `WebSearch` | yes | `capabilities.web_search` | Runs at the provider. The native tool is optional: a model without it leaves it out, and the turn does not fail. No local fallback. |
 | Pydantic AI `WebFetch` | yes | `capabilities.web_fetch` | As `WebSearch`. OpenAI and OpenRouter do not offer it today, so it has no effect there. |
@@ -2211,13 +2302,12 @@ Rules:
   replacement of `python.run`. `IPythonCodeMode` is not a sandbox: the
   model code would run in a kernel as the app process, with administrator
   access to HA, the secrets and the database. That breaks the safety rule
-  of `AGENTS.md`. The kernel also cannot run in the sandbox: it talks over
-  Unix sockets, and the seccomp filter refuses them. So the code mode is
-  the harness `CodeMode` (Monty). `python.run` stays, because Monty does
-  not run the environment of the agent and the client library. The
-  review of TASK-66.19 confirmed this: the harness 0.77 has no sandboxed
-  code mode with full CPython. So `IPythonCodeMode` is rejected for
-  safety, and `python.run` stays.
+  of `AGENTS.md`. So the code mode is the harness `CodeMode` (Monty).
+  Monty does not run the environment of the agent and the client library:
+  commands with the `hagent` program do (section 10.4, TASK-84; before,
+  `python.run`). The review of TASK-66.19 confirmed this: the harness 0.77
+  has no sandboxed code mode with full CPython. So `IPythonCodeMode` is
+  rejected for safety.
 
 hagent keeps its own code for the parts that the harness does not cover,
 or that must stay under the app's control: the scope check, the budget

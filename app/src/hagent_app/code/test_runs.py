@@ -23,9 +23,15 @@ worker:
 - The writes of the command stay in the copy, and the copy goes away after
   the run. The result names the changed files. The file tools change the
   tree.
-- It has no channel to the app, so a call of the client library fails with
-  ``no_channel``: nothing reaches HA, a store or another agent, in live and
-  in shadow mode. ``HAGENT_MODE`` is ``test``.
+- The run of a command of a turn gets a channel to the app: it inherits
+  a control socket (``code/cli_channel.py``, TASK-84). The ``hagent``
+  program and the client library call the tools through it, with the rules
+  of a call from code: scope check, audit row, no approval, dry-run writes
+  unless the process asks for ``live``, and shadow stays shadow. A run
+  without it has no channel: a call of the client library fails with
+  ``no_channel``. ``HAGENT_MODE`` is ``test``.
+- ``hagent`` in ``BIN_DIR`` runs ``python -m hagent``: the scripts of
+  ``/env/bin`` do not work in the sandbox.
 - ``/env`` is the current environment build, read-only. ``python`` and
   ``python3`` are the Python of the sandbox, with ``/repo/src`` and the
   site packages of ``/env`` on ``PYTHONPATH``. So ``python -m pytest``
@@ -48,6 +54,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic_ai.workspaces import CommandResult, WorkspaceTimeoutError
 
+from hagent_app.code.cli_channel import CHANNEL_ENV, open_channel
 from hagent_app.code.runtree import MAX_FILES
 from hagent_app.repos.brain import is_brain_path
 from hagent_app.repos.render import PROTECTED_PATHS
@@ -64,6 +71,7 @@ from hagent_app.sandbox.service import SandboxUnavailableError
 if TYPE_CHECKING:
     from hagent_app.agents.definition import AgentDefinition
     from hagent_app.agents.models import Agent
+    from hagent_app.code.cli_channel import CallHandler
     from hagent_app.repos.service import RepoService
     from hagent_app.sandbox.service import EffectiveLimits, Sandbox
 
@@ -103,13 +111,28 @@ def env_of_test_runs(extra: Mapping[str, str] | None = None) -> dict[str, str]:
     return env
 
 
+# The ``hagent`` program in ``BIN_DIR``. An environment with an older client
+# library has no ``hagent.__main__``: the program then says so.
+HAGENT_SCRIPT = f"""#!/bin/sh
+if [ ! -f {ENV_SITE}/hagent/__main__.py ]; then
+  echo 'hagent: the client library of this environment has no hagent CLI;' \\
+    'ask the operator to approve the new environment lock' >&2
+  exit 127
+fi
+exec python -m hagent "$@"
+"""
+
+
 def script_of_test_run(command: str, interpreter: str) -> str:
-    """The bash code of one test run: the ``python`` links, then the
-    command, from ``/repo``."""
+    """The bash code of one test run: the ``python`` links and the
+    ``hagent`` program, then the command, from ``/repo``."""
     python = shlex.quote(interpreter)
+    hagent = shlex.quote(HAGENT_SCRIPT)
     return (
         f"mkdir -p {BIN_DIR} && ln -sf {python} {BIN_DIR}/python "
-        f"&& ln -sf {python} {BIN_DIR}/python3 || exit 125\n"
+        f"&& ln -sf {python} {BIN_DIR}/python3 "
+        f"&& printf '%s' {hagent} > {BIN_DIR}/hagent "
+        f"&& chmod 755 {BIN_DIR}/hagent || exit 125\n"
         f"cd {REPO_MOUNT} || exit 125\n"
         f"{command}\n"
     )
@@ -292,10 +315,14 @@ class TestRunner:
         timeout: float | None = None,  # noqa: ASYNC109 - a wall time, not a wait
         env: Mapping[str, str] | None = None,
         stdin: bytes | None = None,
+        channel: CallHandler | None = None,
     ) -> dict[str, Any]:
         """Run the bash code ``command`` in a new sandbox process on a copy
         of the tree. Return the sandbox result with the notes of the copy.
-        Raise ``TestRunError``."""
+        Raise ``TestRunError``.
+
+        With ``channel``, the run inherits the control socket of a channel
+        whose calls go to ``channel`` (``code/cli_channel.py``)."""
         sandbox = self._sandbox()
         repos = self.parts.repos()
         if repos is None:
@@ -332,21 +359,35 @@ class TestRunner:
             copy.bytes = found.bytes
             copy.refused = found.refused
 
-        data = await sandbox.run_scratch(
-            agent.id,
-            limits,
-            "bash",
-            script_of_test_run(command, self.parts.interpreter),
-            stdin=stdin,
-            ro_binds=((build, ENV_MOUNT),),
-            uid_key=uid_key_of_test_runs(agent.id),
-            fill=fill,
-            # The copy and the new files of the command share the quota.
-            quota_bytes=2 * quota,
-            max_entries=2 * entries,
-            workspace_mount=REPO_MOUNT,
-            extra_env=env_of_test_runs(env),
-        )
+        uid_key = uid_key_of_test_runs(agent.id)
+
+        async def launch(
+            fds: tuple[int, ...], extra: Mapping[str, str]
+        ) -> dict[str, Any]:
+            return await sandbox.run_scratch(
+                agent.id,
+                limits,
+                "bash",
+                script_of_test_run(command, self.parts.interpreter),
+                stdin=stdin,
+                ro_binds=((build, ENV_MOUNT),),
+                uid_key=uid_key,
+                fill=fill,
+                # The copy and the new files of the command share the quota.
+                quota_bytes=2 * quota,
+                max_entries=2 * entries,
+                workspace_mount=REPO_MOUNT,
+                extra_env=env_of_test_runs(extra),
+                inherit_fds=fds,
+            )
+
+        if channel is None:
+            data = await launch((), env or {})
+        else:
+            async with open_channel(channel) as fd:
+                # The variable of the app wins over a variable of the model.
+                extra = {**(env or {}), CHANNEL_ENV: str(fd)}
+                data = await launch((fd,), extra)
         data["notes"] = _notes(data, copy)
         data["copied_files"] = copy.files
         data["mode"] = TEST_MODE
@@ -367,7 +408,7 @@ class TestRunner:
             names = [n for n in out.split(b"\0") if n]
         return names, approved
 
-    async def command(
+    async def command(  # noqa: PLR0913 - keyword-only options
         self,
         agent: Agent,
         command: str,
@@ -375,12 +416,18 @@ class TestRunner:
         invocation_id: str | None,
         timeout: float | None = None,  # noqa: ASYNC109 - a wall time, not a wait
         env: Mapping[str, str] | None = None,
+        channel: CallHandler | None = None,
     ) -> CommandResult:
         """Run ``command`` for the ``Shell`` tool. A run past its wall time
         raises ``WorkspaceTimeoutError``. The notes go after the error
         output."""
         data = await self.run(
-            agent, command, invocation_id=invocation_id, timeout=timeout, env=env
+            agent,
+            command,
+            invocation_id=invocation_id,
+            timeout=timeout,
+            env=env,
+            channel=channel,
         )
         stdout = str(data.get("stdout", ""))
         stderr = str(data.get("stderr", ""))

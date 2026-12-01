@@ -200,7 +200,7 @@ class WorkerConfig:
     # rename it. The folder must exist. A one-off worker runs on a copy of
     # the tree without them, so it has none.
     app_folders: tuple[str, ...] = ()
-    # A one-off worker of ``code.test_invoke`` or ``python.run``
+    # A one-off worker of ``code.test_invoke``
     # (``code/oneoff.py``): it runs one invocation, with the priority of a
     # one-off run (nice 19 and SCHED_IDLE, design-code-first 9.2). It keeps
     # the worker seccomp rule (no child process), so the process CPU clock

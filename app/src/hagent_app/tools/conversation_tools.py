@@ -1,6 +1,5 @@
 """The hagent tools of the conversation of a code agent (design-code-first
-11.4): ``git.*``, ``logs.*``, ``code.reload``, ``code.test_invoke`` and
-``python.run``.
+11.4): ``git.*``, ``logs.*``, ``code.reload`` and ``code.test_invoke``.
 
 Each tool is an executor tool, so each call gets the scope check, the
 approval check, the audit log and the shadow step (``ToolExecutor``):
@@ -16,37 +15,35 @@ approval check, the audit log and the shadow step (``ToolExecutor``):
   reads the files with the rules of design-code-first 5.4 and refuses a
   changed protected file (``repos/agent_git.py``). A commit is a reload
   point (design-code-first 9.3, reason ``commit``).
-- **Runs.** ``code.test_invoke`` and ``python.run`` run the code on a
-  one-off worker (``code/oneoff.py``): a new process as the outer UID
-  ``<agent ID>/test`` on a copy of the tree, counted toward
-  ``runs_per_turn``.
-
-  - ``code.test_invoke`` has the mode ``test``: each write of the code is a
-    dry run (``CodeCalls`` with ``dry_run``), and LLM calls do not run. The
-    result lists the would-be writes. No output is set.
-  - ``python.run`` changes no data by default: reads and LLM calls run,
-    and the executor records each write and does not carry it out, also a
-    write to the agent's own private store (``ToolContext.record_own``).
-    With ``live``, the writes are real, under the normal checks. A shadow
-    agent stays in shadow mode: the context of the turn says ``shadow``, and
-    the current mode is read before each call (fail closed). A call that
-    needs approval fails with ``approval_required``, as each call from code.
-    The would-be writes go back to the conversation, not into
-    ``code_shadow_writes``: a run of the conversation is no invocation.
+- **Runs.** ``code.test_invoke`` runs the code on a one-off worker
+  (``code/oneoff.py``): a new process as the outer UID ``<agent ID>/test``
+  on a copy of the tree, counted toward ``runs_per_turn``. It has the mode
+  ``test``: each write of the code is a dry run (``CodeCalls`` with
+  ``dry_run``), and LLM calls do not run. The result lists the would-be
+  writes. No output is set. The would-be writes go back to the caller, not
+  into ``code_shadow_writes``: a run of the conversation is no invocation.
+- **CLI tools (TASK-84).** The model reaches ``code.test_invoke`` only
+  through the ``hagent`` program in a command (``hagent invoke``). The
+  channel of the command (``code/cli_channel.py``) knows ``CLI_TOOLS``: the
+  ``logs.*`` tools and ``code.test_invoke``, next to the code tools. The
+  model tools of a turn are ``TURN_TOOLS``.
 - **Shadow mode.** The write tools here act on the agent's own repository
   and worker, or they run code whose calls get the shadow step themselves.
   So each one runs in shadow mode (``shadow_action`` ``run``).
 - **Text of the agent.** The output of each tool that holds text of the
   agent code (diffs, files, file names, commit messages, logs, results,
-  tracebacks) is in a ``hagent_data`` frame. The details of an error are in
-  a frame too (``framed_error``).
-- **Schemas.** The model gives no result schema to ``code.test_invoke``.
+  tracebacks) is in a ``hagent_data`` frame for the model. A call from a
+  command gets the plain data: the output of a command is data for the
+  model as a whole. The details of an error are in a frame too
+  (``framed_error``).
+- **Schemas.** The caller gives no result schema to ``code.test_invoke``.
   Each schema check uses the safe validator (``json_schema.py``).
 
 Only code agents have these tools (``available``). They are not in
 ``ALL_TOOLS`` and not in ``CODE_TOOL_NAMES``: a pipeline agent never sees
-them, and the code of an agent cannot call them through the client library.
-A call outside a turn has no services and fails with ``unavailable``.
+them, and the code of an agent cannot call them through the client library
+in its worker. A call outside a turn has no services and fails with
+``unavailable``.
 """
 
 from __future__ import annotations
@@ -103,7 +100,6 @@ DATA = register_tag("hagent_data")
 # The most characters of the JSON of one tool result. It stays under the
 # band of ``ToolOutputLimits`` in ``code/conversation.py``.
 MAX_RESULT_CHARS = 7_000
-MAX_SNIPPET_CHARS = 20_000
 MAX_ROWS = 50
 MAX_TEXT = 300
 # The most characters of the details of a failure.
@@ -269,7 +265,7 @@ class _TurnTool(Tool):
             # names the path) gets the frame too.
             _LOG.exception("the turn tool %s failed", self.name)
             raise framed_error(self.name, "tool_error", str(err)) from err
-        if self.frame_output:
+        if self.frame_output and ctx.origin is None:
             return framed(self.name, data)
         return fit(data)
 
@@ -747,7 +743,6 @@ LOGS_TOOLS: tuple[_TurnTool, ...] = (LogsInvocations(), LogsRead(), LogsErrors()
 # ------------------------------------------------------------------ code
 
 CODE_GROUP = "code"
-PYTHON_GROUP = "python"
 
 
 class CodeReloadArgs(Args):
@@ -972,91 +967,14 @@ class CodeTestInvoke(_TurnTool):
         }
 
 
-class PythonRunArgs(Args):
-    code: str = Field(min_length=1, max_length=MAX_SNIPPET_CHARS)
-    live: bool = False
-
-
-class PythonRun(_TurnTool):
-    name = "python.run"
-    group = PYTHON_GROUP
-    description = (
-        "Run a short Python snippet with the client library hagent (for "
-        "example a tool that agent.toml hides from you) in a new sandbox "
-        "process on a copy of the tree. By default it changes no data: reads "
-        "and LLM calls run, and each write is only recorded. State files are "
-        "in the copy, which goes away. live true makes the writes real, under "
-        "the normal checks (a shadow agent stays in shadow mode); a call that "
-        "needs approval fails. print() goes to stdout."
-    )
-    args_model = PythonRunArgs
-    writes = True
-    audited = True
-
-    def audit_request(self, arguments: Mapping[str, Any]) -> dict[str, Any]:
-        code = arguments.get("code")
-        text = code if isinstance(code, str) else ""
-        return {
-            "chars": len(text),
-            "sha256": hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest(),
-            "live": arguments.get("live") is True,
-        }
-
-    async def act(
-        self, ctx: ToolContext, services: TurnServices, payload: Any
-    ) -> dict[str, Any]:
-        args: PythonRunArgs = payload
-        agent = ctx.agent
-        run_id = f"pyrun-{secrets.token_hex(8)}"
-        # Shadow by default. With live, the turn keeps its own mode: a
-        # shadow agent stays in shadow mode (fail closed).
-        shadow = ctx.shadow or not args.live
-        mode: Literal["live", "shadow"] = "shadow" if shadow else "live"
-        invocation = invocation_data(
-            invocation_id=run_id,
-            agent_id=agent.id,
-            kind="call",
-            now=datetime.now(services.time_zone()),
-            mode=mode,
-            commit=None,
-            dirty=False,
-            text=None,
-            data={},
-            caller={"source": "python.run"},
-            result_schema=None,
-        )
-        # The default run changes no data: a write to the agent's own private
-        # store is recorded too. State files are in the copy of the tree,
-        # which goes away after the run.
-        capture = _calls(
-            services,
-            agent,
-            run_id,
-            dry_run=False,
-            shadow=shadow,
-            record_own=not args.live,
-        )
-        outcome = await _runner(services).run(
-            agent,
-            turn_id=services.turn_id,
-            invocation_id=run_id,
-            invocation=invocation,
-            calls=capture,  # type: ignore[arg-type]
-            kind="call",
-            snippet=args.code,
-        )
-        outcome.pop("result", None)
-        return outcome | {
-            "run_id": run_id,
-            "mode": mode,
-            "would_be_writes": capture.writes,
-            "calls": capture.calls,
-        }
-
-
-CODE_TOOLS: tuple[_TurnTool, ...] = (CodeReload(), CodeTestInvoke(), PythonRun())
+TEST_INVOKE = CodeTestInvoke()
+CODE_TOOLS: tuple[_TurnTool, ...] = (CodeReload(),)
+# The model tools of a turn.
 TURN_TOOLS: tuple[_TurnTool, ...] = GIT_TOOLS + LOGS_TOOLS + CODE_TOOLS
-TURN_TOOL_NAMES: frozenset[str] = frozenset(t.name for t in TURN_TOOLS)
+# The tools of the turn that the channel of a command knows (TASK-84), next to
+# the code tools.
+CLI_TOOLS: tuple[_TurnTool, ...] = (*LOGS_TOOLS, TEST_INVOKE)
+TURN_TOOL_NAMES: frozenset[str] = frozenset(t.name for t in (*TURN_TOOLS, *CLI_TOOLS))
 
 
 def model_name(name: str) -> str:

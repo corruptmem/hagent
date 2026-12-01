@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+- Code agents: commands of the conversation (`run_command`) now reach the
+  app through a channel for each command (TASK-84). The sandbox keeps its
+  network block and its seccomp filter. The new `hagent`
+  program in the sandbox calls the tools of the agent: `hagent ha state`,
+  `hagent ha call`, `hagent llm ask`, `hagent logs errors`, `hagent invoke`
+  and more. `hagent --help` lists them. The client library in a Python
+  program of a command (`python`, `pytest`) uses the same channel.
+- Code agents: each call from a command goes through the tool executor:
+  scope check, audit row, budget. A call that needs approval fails. A write
+  is a dry run unless the command asks for `--live` (or sets
+  `HAGENT_LIVE=1`). A shadow agent stays in shadow mode. The audit request
+  of each call records the choice (`live`).
+- Code agents: `hagent invoke` replaces the tool `code.test_invoke`, and
+  the `hagent` program and the client library in commands replace
+  `python.run`. The model no longer has these two tools.
+- Code agents: two read-only skills come with the app for each code agent:
+  `hagent-cli` (the program, its safety rules and workflows) and
+  `model-calls` (how and when the code calls `llm.ask` and `llm.decide`).
+  A private skill with the same name wins.
+- Code agents: the client library has a new version. An agent keeps its
+  current environment until the operator approves the new lock. Until
+  then, `hagent` in a command says that the program is missing.
+
 ## 0.5.10
 
 - Code agents: the sandbox now has ripgrep (`rg`). The `smart_search` tool needs it and failed without it.

@@ -483,8 +483,8 @@ class CodeComponent:
         )
 
     def _oneoff(self, ctx: AppContext) -> Any:
-        """The runner of the one-off workers of ``code.test_invoke`` and
-        ``python.run`` (design-code-first 9.5 and 11.4)."""
+        """The runner of the one-off workers of ``code.test_invoke``
+        (design-code-first 9.5 and 11.4)."""
         from hagent_app.code.oneoff import OneOffParts, OneOffRunner  # noqa: PLC0415
 
         runtime = self._runtime

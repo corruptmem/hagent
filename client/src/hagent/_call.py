@@ -4,6 +4,10 @@ The bootstrap of the worker puts the module ``_hagent_channel`` in
 ``sys.modules``. Its function ``call(tool, args)`` sends one ``call`` frame
 and returns the reply of the app. The frame holds the tool name and the
 arguments only: the app takes the agent and the invocation from the channel.
+
+Outside a worker, in a command of a code turn (``run_command``), the library
+uses the channel of the command (``hagent._socket``). There a write
+is a dry run unless the process sets ``HAGENT_LIVE=1``.
 """
 
 import enum
@@ -11,6 +15,8 @@ import sys
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
+
+from hagent import _socket
 
 CHANNEL_MODULE = "_hagent_channel"
 
@@ -49,12 +55,27 @@ def call(tool: str, model: type[BaseModel], arguments: dict[str, Any]) -> Any:
         model.model_validate(args)
     except ValidationError as err:
         raise ToolError("invalid_arguments", str(err)) from None
+    return send(tool, args)
+
+
+def send(tool: str, args: dict[str, Any], *, live: bool | None = None) -> Any:
+    """Send checked arguments and return the data of the result. Raise
+    ``ToolError``. ``live`` applies to the channel of a command only:
+    ``None`` reads ``HAGENT_LIVE``."""
     channel = sys.modules.get(CHANNEL_MODULE)
-    if channel is None:
-        msg = "the client library works only in the worker of a code agent"
-        raise ToolError("no_channel", msg)
     try:
-        reply = channel.call(tool, args)
+        if channel is not None:
+            reply = channel.call(tool, args)
+        elif _socket.channel_fd() is not None:
+            if live is None:
+                live = _socket.live_from_env()
+            reply = _socket.request(tool, args, live=live)
+        else:
+            msg = (
+                "the client library works only in the worker of a code agent "
+                "or in a command of its conversation"
+            )
+            raise ToolError("no_channel", msg)
     except ValueError as err:
         msg = f"the arguments are not valid JSON: {err}"
         raise ToolError("invalid_arguments", msg) from None

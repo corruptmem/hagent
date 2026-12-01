@@ -28,8 +28,9 @@ Safety rules:
   out, and the turn does not fail.
 - **Code mode.** The harness ``CodeMode`` (Monty), not ``IPythonCodeMode``.
   ``IPythonCodeMode`` is not a sandbox: the model code would run as the app
-  process, with administrator access to HA. ``python.run`` stays: Monty
-  does not run the environment of the agent and the client library.
+  process, with administrator access to HA. Monty does not run the
+  environment of the agent and the client library: the ``hagent`` program
+  and the client library in ``run_command`` do (TASK-84).
 """
 
 from __future__ import annotations
@@ -126,7 +127,7 @@ HELPER_TIMEOUT_SECONDS = 600.0
 WORKFLOW_MAX_AGENT_CALLS = 8
 # The tools that can run in the background: slow, and with a result that
 # the model can wait for.
-BACKGROUND_TOOLS = ("run_command", "code__test_invoke", "python__run")
+BACKGROUND_TOOLS = ("run_command",)
 # The tools that stay hidden until the model searches for them: rarely
 # used, and each request then sends a shorter tool list.
 DEFERRED_PREFIXES = ("logs__", "git__show", "git__restore")

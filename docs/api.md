@@ -908,6 +908,14 @@ the agent environments names this path and pins the hash of the wheel.
 - The audit log records each call from code, also a read, with the origin
   `code` and the invocation ID. Past a call limit, only the first refused
   call of each limit in an invocation gets a row.
+- A command of a code turn (`run_command`) calls the same tools over the
+  channel of the command: the `hagent` program and the client library
+  (TASK-84).
+  These calls have the origin `code` and the turn as their invocation ID.
+  Their audit request also holds `live`: `false` for a dry run (the
+  default) and `true` when the command asked for real writes (`--live` or
+  `HAGENT_LIVE=1`). The channel also knows `logs.invocations`, `logs.read`,
+  `logs.errors` and `code.test_invoke`.
 - A worker that does not read its replies stops when more than 8 MiB of
   replies wait in the app (`reply_buffer`). A frame with a number that is
   NaN or infinite stops the worker (`frame_invalid`).
@@ -1831,7 +1839,7 @@ Errors: `agent_not_found`, `definition_invalid`, `invalid_body`, and 503
 
 TASK-68. With `code_agents` on, a test invocation of a code agent runs its
 entry function once on a **one-off worker**: a new sandbox process on a
-copy of the working tree, as the conversation tool `code.test_invoke`
+copy of the working tree, as `hagent invoke` in a command of the conversation
 does. It never uses the warm worker of the agent.
 
 - The invocation has the kind `call` and the mode `test`. `input.text` and

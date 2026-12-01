@@ -1,9 +1,11 @@
 ---
 id: TASK-84
 title: 'hagent CLI in the sandbox over a channel, with a shared skill'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-01 00:47'
+updated_date: '2026-12-01 01:25'
 labels:
   - code-first
   - tools
@@ -27,3 +29,28 @@ Operator decision 2026-12-01: replace the custom turn tools python.run and code.
 - [ ] #5 The hagent-cli skill loads for every code agent read-only and the agent cannot change it; a private skill of the same name wins
 - [ ] #6 The turn preamble points to the skill instead of describing python.run and code.test_invoke
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Lead design (2026-12-01): a per-run Unix socket, not the worker pipe pair.
+1. App: code/cli_channel.py. For each run_command the app opens a new Unix socket in a new scratch folder and binds it into the sandbox at /run/hagent.sock (new small tmpfs at /run, read-only after the bind). Each process connects on its own. The app takes agent, turn and mode from the socket, never from the frame. The frame is call + seq + tool + args + live. The socket goes away when the command ends. The network block stays: the harness seccomp filter allows only AF_UNIX, and the sandbox has its own net namespace.
+2. Handler: one CodeCalls per command (limits worker.tool_calls and worker.model_calls), origin code, so every call is audited and approval_required fails at once. Without live: shadow + record_own (dry run, as python.run). With live: the turn mode; a shadow agent stays shadow (shadow_now, fail closed). Executor = for_code plus the CLI turn tools logs.invocations, logs.read, logs.errors, code.test_invoke. MemoryShadow recorder. Calls run one at a time.
+3. Launcher/sandbox/test runner: thread a socket bind through launcher.run, Sandbox.run_scratch and TestRunner; HAGENT_SOCKET in the env; a hagent wrapper in /tmp/hagent-bin.
+4. Client: hagent/_socket.py (frames over the socket), _call.py falls back to it when _hagent_channel is not loaded; HAGENT_LIVE=1 opts in to real writes. hagent/__main__.py + hagent/cli.py: argparse subcommands for every exposed tool (ha, knowledge, llm, output, peer, logs, invoke), --help with arguments, defaults, live rule and example, --json, --live on write commands. The generator (code/library.py) writes _commands.py with the tool specs. New wheel hash in the template lock.
+5. Turn tools: remove python.run; code.test_invoke leaves the turn tools and stays an executor tool for the CLI only.
+6. Skill hagent-cli shipped in the app, loaded read-only for each code agent with a second Skills source after the private one (private name wins, keep_first).
+7. Preamble: a short pointer to the skill and the CLI in place of python.run/code.test_invoke text.
+8. Tests: real-sandbox tests for CLI and library over the socket (out-of-scope never reaches HA, dry run default, live, shadow stays shadow, audit row per call), help coverage test, skill precedence test.
+9. Docs: design-code-first 9.5, 10.1/10.2, 11.4, 15 (record the socket choice); api.md and frontend help if they name python.run; CHANGELOG.
+<!-- SECTION:PLAN:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: @claude
+created: 2026-12-01 01:25
+---
+Finding (spike, real sandbox): connect() on a Unix socket in the sandbox fails with EPERM. The harness seccomp filter (pydantic_ai_harness bubblewrap _seccomp) denies connect, bind, listen, accept, sendto and get/setsockopt on every socket, Unix sockets included, on purpose. It allows socket/socketpair(AF_UNIX, SOCK_STREAM), sendmsg and recvmsg. So the bound socket at /run/hagent.sock cannot work without loosening the sandbox. Chosen alternative (keeps the filter unchanged): the app passes one end of a SOCK_SEQPACKET socketpair into each run (pass_fds). Each process makes its own socketpair(AF_UNIX, SOCK_STREAM) and sends one end to the app with SCM_RIGHTS (sendmsg). Each process then has its own stream, so frames never mix. Agent, turn and mode still come only from the control socket, never from the frame. Override for the lead: allow connect for test runs (a change of the sandbox boundary); I did not make it. Reading of 'run mode caps --live': the agent mode (shadow stays shadow); HAGENT_MODE=test does not cap it. ha services maps to ha.admin_read get_services (admin level only); no new tool added.
+---
+<!-- COMMENTS:END -->

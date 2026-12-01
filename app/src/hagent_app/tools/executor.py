@@ -218,6 +218,15 @@ def _audit_request(tool: Tool | None, arguments: object) -> dict[str, Any] | Non
         return None
 
 
+def _with_live(ctx: ToolContext, request: Any) -> Any:
+    """The audit request with the ``live`` choice of a call from a command
+    of a code turn (``ToolContext.live``, TASK-84). Other calls keep their
+    request."""
+    if ctx.live is None or not isinstance(request, Mapping):
+        return request
+    return {**request, "live": ctx.live}
+
+
 class ToolExecutor:
     """Run tool calls for agent turns, with the scope check first."""
 
@@ -255,26 +264,29 @@ class ToolExecutor:
 
     def with_shadow(self, recorder: ShadowRecorder) -> ToolExecutor:
         """A copy of this executor whose shadow calls go to ``recorder``. The
-        one-off runs of the conversation use it (``python.run``,
-        ``code.test_invoke``): their would-be writes go back to the
-        conversation, not into ``code_shadow_writes``. The tools, the audit
-        log and the approval gate stay the same."""
+        one-off runs and the commands of the conversation use it
+        (``code.test_invoke``, ``code/cli_channel.py``): their would-be
+        writes go back to the conversation, not into ``code_shadow_writes``.
+        The tools, the audit log and the approval gate stay the same."""
         copy = ToolExecutor(
             replace(self._env, shadow=recorder), self._audit, approval=self._approval
         )
         copy._tools = self._tools
         return copy
 
-    def for_code(self) -> ToolExecutor:
+    def for_code(self, extra: Iterable[Tool] = ()) -> ToolExecutor:
         """A copy of this executor for the calls from code.
 
-        It knows only the tools of ``CODE_TOOL_NAMES``: a call of any other
-        tool fails with ``unknown_tool``. It has no approval gate. The calls
-        must have the origin ``code``, so a call that needs approval fails
-        with ``approval_required``.
+        It knows only the tools of ``CODE_TOOL_NAMES``, and ``extra``: a
+        call of any other tool fails with ``unknown_tool``. The socket of a
+        command of a code turn adds the CLI tools of the turn
+        (``conversation_tools.CLI_TOOLS``). It has no approval gate. The
+        calls must have the origin ``code``, so a call that needs approval
+        fails with ``approval_required``.
         """
         copy = ToolExecutor(self._env, self._audit, approval=None)
         copy._tools = {n: t for n, t in self._tools.items() if n in CODE_TOOL_NAMES}
+        copy._tools |= {t.name: t for t in extra}
         return copy
 
     async def refuse(
@@ -289,7 +301,7 @@ class ToolExecutor:
             invocation_id=ctx.invocation_id,
             tool=name,
             level=tool.level(ctx.definition) if tool else "unknown",
-            request=_audit_request(tool, arguments),
+            request=_with_live(ctx, _audit_request(tool, arguments)),
             origin=ctx.origin,
         )
         return await self._deny(call, code, message)
@@ -345,7 +357,7 @@ class ToolExecutor:
             invocation_id=ctx.invocation_id,
             tool=name,
             level=tool.level(ctx.definition) if tool else "unknown",
-            request=_audit_request(tool, arguments),
+            request=_with_live(ctx, _audit_request(tool, arguments)),
             origin=ctx.origin,
         )
         if tool is None:
@@ -385,7 +397,7 @@ class ToolExecutor:
             call.invocation_id,
             call.tool,
             prepared.audit_level or call.level,
-            dict(prepared.request),
+            _with_live(ctx, dict(prepared.request)),
             ctx.origin,
         )
         from_code = ctx.origin == CODE_ORIGIN
