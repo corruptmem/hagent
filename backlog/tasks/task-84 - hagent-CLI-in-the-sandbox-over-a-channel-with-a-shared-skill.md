@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-01 00:47'
-updated_date: '2026-12-01 09:20'
+updated_date: '2026-12-01 11:05'
 labels:
   - code-first
   - tools
@@ -61,6 +61,18 @@ Turn tools: python.run and code.test_invoke left the model tools. hagent invoke 
 Skills: hagent-cli and model-calls ship read-only from the app. A private skill of the same name wins (keep_first). Tests check both skills for each code agent. The preamble points to them.
 
 Limits: nested hagent invoke shares the process limit of the test UID. Old environments have no hagent program until the operator approves the new lock. A subprocess started from Python needs pass_fds to keep the channel (the skill says so).
+
+Review fixes (review84: S1, S2, S3, N1, N2, N3). Merged impl2 (TASK-67, 77, 78, 81, 85). The CHANGELOG keeps one Unreleased section.
+
+S1: a control message without exactly one descriptor is a bad message. The app skips it. A read of 0 bytes is the end of the stream only when poll reports a hang-up. The app holds the run end of the control socket until the command ends, so an empty message also reads as 0 bytes. The review's wording ('a zero-byte read is the end') would keep the empty-message hang.
+
+S2: TestRunner.command puts the stdout and the stderr of a command with a channel in hagent_data frames (frame_streams). Each frame keeps the end of its stream. Both frames fit in 6,300 characters with the notes. So the 7,000-character limit of run_command never cuts the start of a frame. The notes of the app stay outside the frames. The docstring of conversation_tools is corrected.
+
+S3: removed MAX_CONNECTIONS; worker.tool_calls counts the calls. The app serves 8 streams at the same time. Other streams wait in a queue of up to 64, for at most 10 s (WAIT_SECONDS). A stream above the queue or past its wait gets a call_result frame with channel_busy (seq 0). The client tries a busy call again (from 0.05 s to 1 s, at most 30 s in all). The client reads a pending busy frame after EPIPE. Client errors name the cause: EBADF or ENOTSOCK names pass_fds and close_fds=False; EPIPE, ECONNRESET or an early end says that the app closed the stream. The client checks the control descriptor before socketpair. Without that check, a closed descriptor number could be reused by the new pair. The skill states the call cost (about 0.3 s), the 60 s wall time, the library for many calls, and the cap of 8 for long-lived processes. Design 10.4 is updated. The client wheel hash in the template lock is updated.
+
+N2: close() closes waiting streams and streams whose task never started.
+
+Tests: test_code_cli_channel.py has fast unit tests: S1 messages, hostile descriptors with no leak (N1), a 2^31 frame header, queue and serve, busy above the queue, busy after the wait, close, client retry, and client errors. test_code_cli.py has real-sandbox tests: 12 processes that keep their streams, and 300 calls through xargs -P 6. Both fail on the old channel code (4 of 12 failed with Broken pipe) and pass now. A framing test is also added. Not done: N4 (pytest opt-out) and N8 (a test of the skipped-path filter).
 <!-- SECTION:NOTES:END -->
 
 ## Comments

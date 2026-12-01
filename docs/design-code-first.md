@@ -1308,15 +1308,34 @@ the filter allows:
   processes never mix. `SOCK_SEQPACKET` keeps the control messages apart.
 - **Checks of the app.** The sender is untrusted. A control message must
   carry exactly one descriptor, and it must be a Unix stream socket.
-  Else the app closes each descriptor of the message. A command has at
-  most 8 streams at the same time and 256 in all.
+  Else the app closes each descriptor of the message and skips the
+  message. An empty message is a bad message too: the app holds the other
+  end of the control socket, so a read of 0 bytes is the end of the stream
+  only when the socket reports a hang-up.
+- **Streams of a command.** The app serves at most 8 streams of a command
+  at the same time. A stream above that cap waits in a queue of at most 64
+  streams, for at most 10 s. A stream above the queue, or past its wait,
+  gets one `call_result` frame with the error `channel_busy`, and then the
+  app closes it. Its call did not run. The client tries the call again on
+  a new stream after a short wait (from 0.05 s to 1 s), for at most 30 s.
+  The app does not count the streams in all: `worker.tool_calls` counts
+  the calls.
 - **Network.** The sandbox keeps its own network namespace and the same
   seccomp filter. The channel is the only way out of the sandbox.
 - **Client.** The filter also refuses `sendto` and `getsockopt`. So the
   client library writes and reads with `os.write` and `os.read`, and it
   names the family, the type and the protocol of the control socket. A
   Python `subprocess` child loses the descriptor unless the parent passes
-  it on (`pass_fds`).
+  it on (`pass_fds`). The client names that fix when the descriptor is not
+  open or not a socket (`EBADF`, `ENOTSOCK`). When the app closes a stream
+  before its answer (`EPIPE`, `ECONNRESET`, an early end), the client says
+  so in its `no_channel` error.
+- **Output.** The stdout and the stderr of a command with a channel can
+  hold text of HA, of the logs and of model replies. The runner puts each
+  one in a `hagent_data` frame. Each frame keeps the end of its stream, and
+  both frames stay under the output limit of `run_command`, so the tool
+  never cuts the start of a frame. The notes of the app stay outside the
+  frames.
 - **Override.** The lead can choose a bound socket instead. That needs
   `connect` in the filter of test runs: a change of the sandbox boundary.
 - **Frames.** Each frame has the form of section 10.1 (4-byte length,
@@ -1332,8 +1351,7 @@ the filter allows:
   check, an audit row for each call, the budget, and `approval_required`
   for a call that needs approval. The audit rows have the turn as their
   invocation ID. One command makes at most `worker.tool_calls` calls and
-  `worker.model_calls` model calls. The calls run one at a time. A command
-  has at most 8 open connections and 256 connections in all.
+  `worker.model_calls` model calls. The calls run one at a time.
 - **Mode.** Without `live`, a call is a dry run: reads and LLM calls run,
   and the executor records each write and does not carry it out, also a
   write to the agent's own private store (`ToolContext.record_own`). With

@@ -33,9 +33,10 @@ approval check, the audit log and the shadow step (``ToolExecutor``):
 - **Text of the agent.** The output of each tool that holds text of the
   agent code (diffs, files, file names, commit messages, logs, results,
   tracebacks) is in a ``hagent_data`` frame for the model. A call from a
-  command gets the plain data: the output of a command is data for the
-  model as a whole. The details of an error are in a frame too
-  (``framed_error``).
+  command gets the plain data: the process reads it, not the model. The
+  runner of the command puts the stdout and the stderr of the command in
+  ``hagent_data`` frames (``code/test_runs.py``, ``frame_streams``). The
+  details of an error are in a frame too (``framed_error``).
 - **Schemas.** The caller gives no result schema to ``code.test_invoke``.
   Each schema check uses the safe validator (``json_schema.py``).
 

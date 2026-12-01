@@ -104,11 +104,22 @@ EOF
   Python starts with `subprocess` loses it, because `subprocess` closes
   inherited descriptors. Pass the descriptor on:
   `subprocess.run([...], pass_fds=[int(os.environ["HAGENT_CHANNEL_FD"])])`.
+  Without it, the call fails with `no_channel` and names this fix.
 
 ## Limits
 
 - One command can make at most `worker.tool_calls` calls, and at most
   `worker.model_calls` LLM and decision calls.
+- Each `hagent` run starts Python: about 0.3 s for each call. A command
+  has a wall time (60 s by default, `limits.wall_seconds`). So a shell loop
+  of 300 `hagent` calls does not finish in time. For many calls, use the
+  client library in one Python process: one start, one stream.
+- You can chain `hagent` calls freely: pipes, `&&`, `$( … )`, background
+  jobs and `xargs -P`. The app serves 8 processes of a command at the same
+  time. Other processes wait for a free place, and the client tries again
+  when the app is busy. A long-lived Python process keeps its place for its
+  whole life, so do not keep more than 8 of them (for example `pytest -n`
+  with more than 8 workers) when each one calls the app.
 - The command and `hagent invoke` count toward the sandbox runs of the
   turn (`runs_per_turn`).
 - The channel closes when the command ends. A background process that

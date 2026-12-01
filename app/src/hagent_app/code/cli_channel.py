@@ -19,9 +19,20 @@ program and the client library in that process call the app through the
   two processes never mix. The sandbox keeps its own network namespace,
   and the filter stays as it is: the channel is the only way out.
 - The app checks each received descriptor: one descriptor in each message,
-  a Unix stream socket, else the app closes it. A command has at most
-  ``MAX_OPEN_CONNECTIONS`` streams at the same time and ``MAX_CONNECTIONS``
-  in all.
+  a Unix stream socket, else the app closes it. A message without exactly
+  one descriptor is a bad message: the app skips it and serves the next
+  message. The app holds the other end of the control socket until the
+  command ends, so a read of 0 bytes is the end of the stream only when the
+  socket also reports a hang-up. Else it is an empty message.
+- The app serves at most ``MAX_OPEN_CONNECTIONS`` streams of a command at
+  the same time. A stream above that cap waits in a queue of at most
+  ``MAX_WAITING`` streams, for at most ``WAIT_SECONDS``. A stream above the
+  queue, or past its wait, gets one ``call_result`` frame with the error
+  ``channel_busy`` (sequence number 0), and then the app closes it. The
+  call of that stream never ran, so the client tries it again. The calls
+  of a command run one at a time (``CliCalls``), so the queue costs no
+  throughput. The app does not count the streams in all: the call limit
+  ``worker.tool_calls`` counts the calls of the command.
 - Each frame is a 4-byte big-endian length and UTF-8 JSON, as on the
   channel of a worker (``code/channel.py``). The app reads the length first
   and checks it against the frame limit. A frame holds a sequence number,
@@ -45,8 +56,11 @@ import asyncio
 import contextlib
 import logging
 import os
+import select
 import socket
 import stat
+import time
+from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -67,9 +81,15 @@ _LOG = logging.getLogger(__name__)
 # The variable that names the control socket in the sandbox: a descriptor
 # number.
 CHANNEL_ENV = "HAGENT_CHANNEL_FD"
-# The most streams of one command at the same time, and in all.
+# The most streams of one command that the app serves at the same time.
 MAX_OPEN_CONNECTIONS = 8
-MAX_CONNECTIONS = 256
+# The most streams of one command that wait for a free place, and the
+# longest wait of one stream in seconds. A long-lived process keeps its
+# stream, so a wait has an end: the stream then gets ``channel_busy``.
+MAX_WAITING = 64
+WAIT_SECONDS = 10.0
+# The error code of a stream that the app does not serve.
+BUSY = "channel_busy"
 # The most descriptors that one control message can carry before the app
 # sees a truncated message.
 _MAX_FDS = 4
@@ -158,20 +178,71 @@ def cli_calls(
     return CliCalls(calls, services)
 
 
+def _busy(stream: socket.socket, why: str) -> None:
+    """Send the ``channel_busy`` frame on ``stream`` and close it. The frame
+    is small, so it fits in the buffer of a new socket: the send does not
+    block."""
+    frame = call_result(0, {"ok": False, "error": {"code": BUSY, "message": why}})
+    with contextlib.suppress(OSError):
+        stream.setblocking(False)
+        stream.send(frame)
+    stream.close()
+
+
 @dataclass(slots=True)
 class _Server:
     handler: CallHandler
     open: int = 0
-    total: int = 0
+    closing: bool = False
     tasks: set[asyncio.Task[None]] = field(default_factory=set)
+    # The streams that a task serves, and the streams that wait for a
+    # place with the time at which they came.
+    streams: set[socket.socket] = field(default_factory=set)
+    waiting: deque[tuple[float, socket.socket]] = field(default_factory=deque)
+
+    def offer(self, stream: socket.socket) -> None:
+        """Serve ``stream`` now, or queue it, or refuse it with
+        ``channel_busy``."""
+        if self.closing:
+            stream.close()
+        elif self.open < MAX_OPEN_CONNECTIONS:
+            self.start(stream)
+        elif len(self.waiting) < MAX_WAITING:
+            self.waiting.append((time.monotonic(), stream))
+            asyncio.get_running_loop().call_later(WAIT_SECONDS + 0.05, self.expire)
+        else:
+            _busy(stream, "the channel has too many waiting streams")
 
     def start(self, stream: socket.socket) -> None:
         """Serve one stream in a task of its own."""
-        self.total += 1
         self.open += 1
+        self.streams.add(stream)
         task = asyncio.get_running_loop().create_task(self.connection(stream))
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
+
+    def next_waiting(self) -> None:
+        """Start the streams that wait, while there is a place. A stream
+        that waited longer than ``WAIT_SECONDS`` gets ``channel_busy``."""
+        now = time.monotonic()
+        while not self.closing and self.waiting and self.open < MAX_OPEN_CONNECTIONS:
+            since, stream = self.waiting.popleft()
+            if now - since > WAIT_SECONDS:
+                _busy(stream, "the stream waited too long for a free place")
+                continue
+            self.start(stream)
+
+    def expire(self) -> None:
+        """Refuse each stream at the head of the queue that waited longer
+        than ``WAIT_SECONDS``: all places stay taken, for example by
+        long-lived processes."""
+        now = time.monotonic()
+        while not self.closing and self.waiting:
+            since, stream = self.waiting[0]
+            if now - since < WAIT_SECONDS:
+                return
+            self.waiting.popleft()
+            _busy(stream, "the stream waited too long for a free place")
 
     async def connection(self, stream: socket.socket) -> None:
         writer: asyncio.StreamWriter | None = None
@@ -189,13 +260,22 @@ class _Server:
                     await writer.wait_closed()
             else:
                 stream.close()
+            self.streams.discard(stream)
+            self.next_waiting()
 
     async def close(self) -> None:
-        """Stop each stream and wait for its task."""
+        """Stop each stream and wait for its task. Close each stream that
+        waits, and each stream whose task never started."""
+        self.closing = True
+        while self.waiting:
+            self.waiting.popleft()[1].close()
         for task in list(self.tasks):
             task.cancel()
         if self.tasks:
             await asyncio.wait(set(self.tasks))
+        for stream in list(self.streams):
+            stream.close()
+        self.streams.clear()
 
     async def _serve(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
@@ -264,7 +344,7 @@ class _Control:
         """Take each waiting control message and serve its stream."""
         while not self.closed:
             try:
-                _, fds, flags, _ = socket.recv_fds(
+                data, fds, flags, _ = socket.recv_fds(
                     self.sock,
                     16,
                     _MAX_FDS,
@@ -275,20 +355,25 @@ class _Control:
             except OSError:
                 self.stop()
                 return
-            if not fds and not flags:
+            if not data and not fds and not flags and self._hung_up():
                 # The end of the stream: no process holds the control socket.
                 self.stop()
                 return
             stream = _stream_of(fds, flags)
             if stream is None:
+                # A bad message (no descriptor, an empty message, more than
+                # one descriptor): skip it, serve the next message.
                 continue
-            if (
-                self.server.total >= MAX_CONNECTIONS
-                or self.server.open >= MAX_OPEN_CONNECTIONS
-            ):
-                stream.close()
-                continue
-            self.server.start(stream)
+            self.server.offer(stream)
+
+    def _hung_up(self) -> bool:
+        """True when the other end of the control socket is closed. A read
+        of 0 bytes is also an empty message of a process."""
+        poll = select.poll()
+        poll.register(self.sock.fileno(), select.POLLIN | select.POLLRDHUP)
+        return any(
+            events & (select.POLLHUP | select.POLLRDHUP) for _, events in poll.poll(0)
+        )
 
     def stop(self) -> None:
         if not self.closed:

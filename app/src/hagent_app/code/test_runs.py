@@ -30,6 +30,10 @@ worker:
   unless the process asks for ``live``, and shadow stays shadow. A run
   without it has no channel: a call of the client library fails with
   ``no_channel``. ``HAGENT_MODE`` is ``test``.
+- The stdout and the stderr of a command with a channel hold text of HA,
+  of the logs and of model replies. So ``command`` puts each one in a
+  ``hagent_data`` frame for the model (``frame_streams``). The notes of
+  the app go after the frames.
 - ``hagent`` in ``BIN_DIR`` runs ``python -m hagent``: the scripts of
   ``/env/bin`` do not work in the sandbox.
 - ``/env`` is the current environment build, read-only. ``python`` and
@@ -52,6 +56,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from pydantic_ai.framing import register_tag, wrap
 from pydantic_ai.workspaces import CommandResult, WorkspaceTimeoutError
 
 from hagent_app.code.cli_channel import CHANNEL_ENV, open_channel
@@ -86,6 +91,17 @@ BIN_DIR = "/tmp/hagent-bin"  # noqa: S108 - a private tmpfs inside the sandbox
 ENV_SITE = f"{ENV_MOUNT}/lib/python3.14/site-packages"
 # The most changed paths that a note names.
 MAX_NOTED = 20
+# The data frame of the output of a command (the same tag as in
+# ``code/conversation.py``; a second registration returns the same tag).
+DATA = register_tag("hagent_data")
+# The most characters of the framed stdout and stderr of one command, with
+# the notes of the app. The ``run_command`` tool keeps the last
+# ``MAX_OUTPUT_CHARS`` (7 000) characters of its output (``code/repo_tools.py``),
+# so the frames stay under that limit with room for the labels and the exit
+# code: the tool never cuts the start of a frame.
+MAX_FRAMED_CHARS = 6_300
+# The least characters that the frames keep when the notes are long.
+MIN_FRAMED_CHARS = 1_000
 _DIR_MODE = 0o700
 _FILE_MODE = 0o600
 _NEW = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -217,6 +233,43 @@ def copy_tree_for_test(  # noqa: PLR0913 - one argument for each part of the cop
     for path, data in approved.items():
         _write_new(folder, path, data)
     return result
+
+
+def _frame_one(text: str, source: str, limit: int) -> str:
+    if not text:
+        return ""
+    if len(text) <= limit:
+        return wrap(DATA, text, source=source)
+    tail = text[-limit:] if limit > 0 else ""
+    return (
+        f"[hagent] the {source} was cut: the last {len(tail)} characters follow\n"
+        + wrap(DATA, tail, source=source)
+    )
+
+
+def frame_streams(stdout: str, stderr: str, budget: int) -> tuple[str, str]:
+    """The stdout and the stderr of a command, each in a ``hagent_data``
+    frame, with at most ``budget`` characters in all. Each stream keeps its
+    end. The stderr keeps at least a third of the budget when both are
+    long. ``wrap`` escapes each tag in a body, so a body can grow: the cut
+    is made again on the framed length."""
+    if len(stdout) + len(stderr) <= budget:
+        out_limit, err_limit = len(stdout), len(stderr)
+    else:
+        err_limit = min(len(stderr), max(budget // 3, budget - len(stdout)))
+        out_limit = budget - err_limit
+    out = _frame_one(stdout, "stdout", out_limit)
+    err = _frame_one(stderr, "stderr", err_limit)
+    for _ in range(8):
+        size = len(out) + len(err)
+        if size <= budget:
+            break
+        scale = budget / size
+        out_limit = max(0, int(out_limit * scale) - 100)
+        err_limit = max(0, int(err_limit * scale) - 100)
+        out = _frame_one(stdout, "stdout", out_limit)
+        err = _frame_one(stderr, "stderr", err_limit)
+    return out, err
 
 
 def _notes(data: Mapping[str, Any], copy: TreeCopy) -> list[str]:
@@ -420,7 +473,8 @@ class TestRunner:
     ) -> CommandResult:
         """Run ``command`` for the ``Shell`` tool. A run past its wall time
         raises ``WorkspaceTimeoutError``. The notes go after the error
-        output."""
+        output. With ``channel``, the stdout and the stderr are in
+        ``hagent_data`` frames (``frame_streams``)."""
         data = await self.run(
             agent,
             command,
@@ -432,8 +486,13 @@ class TestRunner:
         stdout = str(data.get("stdout", ""))
         stderr = str(data.get("stderr", ""))
         notes = data.get("notes") or []
+        tail = "\n".join(f"[hagent] {n}" for n in notes)
+        if channel is not None:
+            if len(tail) > MAX_FRAMED_CHARS - MIN_FRAMED_CHARS:
+                tail = tail[: MAX_FRAMED_CHARS - MIN_FRAMED_CHARS] + " [cut]"
+            budget = max(MIN_FRAMED_CHARS, MAX_FRAMED_CHARS - len(tail))
+            stdout, stderr = frame_streams(stdout, stderr, budget)
         if notes:
-            tail = "\n".join(f"[hagent] {n}" for n in notes)
             stderr = f"{stderr.rstrip()}\n{tail}" if stderr.strip() else tail
         if data.get("limit") == "wall_time":
             msg = "the command passed its wall time"

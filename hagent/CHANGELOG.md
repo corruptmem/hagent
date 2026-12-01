@@ -24,6 +24,17 @@
 - Code agents: the client library has a new version. An agent keeps its
   current environment until the operator approves the new lock. Until
   then, `hagent` in a command says that the program is missing.
+- Code agents: the channel of a command serves 8 processes at the same
+  time. Other processes wait in a queue of up to 64. A process above the
+  queue, or that waits more than 10 s, gets the error `channel_busy`, and
+  the client tries the call again for up to 30 s. A command has no cap on
+  its streams in all: `worker.tool_calls` counts its calls. A control
+  message without a descriptor no longer stops the channel. The errors of
+  the client name the cause: a `subprocess` child without `pass_fds`, or a
+  stream that the app closed.
+- Code agents: the stdout and the stderr of a command are in `hagent_data`
+  frames for the model, because they can hold text of HA, of the logs and
+  of model replies.
 - Providers: chat requests that reason ask OpenAI for a reasoning summary (TASK-81): a model with a reasoning effort, or a code agent turn with the Thinking capability. The chat of a code agent shows the summary as a Thinking step, not "Thinking (hidden by the provider)". When OpenAI refuses summaries (an organization that is not verified), the request runs again without the summary, and later requests to that model do not ask for it until the app restarts. The cost record does not change.
 - Code agents: the column Changed of the agents list now shows the time of the last commit by the agent, when it is later than the last definition change (TASK-85). Commits of the app and of the operator do not count. The agent page shows the time and the short SHA of that commit next to the version. The API adds `changed_at` and `code_commit` to the agent object.
 - Providers: an agent run retries a failed chat request with the Pydantic AI capability `RetryOnModelErrors` (TASK-77). The options `router.retry_attempts`, `retry_base_delay` and `retry_max_delay` stay. In an agent run, each wait now has a random part (up to half of it). When the provider asks for a wait (`retry_after`), an agent run waits that long. It does not retry when that wait is longer than `retry_max_delay`. The models that Pydantic AI capabilities give to agents of their own (for example Advisor) keep the old waits. The cost records of the attempts stay the same.
