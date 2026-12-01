@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-30 22:06'
-updated_date: '2026-12-01 00:34'
+updated_date: '2026-12-01 01:07'
 labels:
   - code-first
 dependencies:
@@ -64,4 +64,19 @@ Decisions for the review:
 - Approval of package requests ignores base_version (the definition does not change).
 - The operator UI to change the environment directly (8.3 last line) is not built.
 - No real uv lock test against an index: the env tests use local wheels with uv sync --frozen; a resolution needs an index. The fake uv test proves the flags.
+
+Policy rework (commit 252159b and the fix after it), per the operator decision of 2026-12-01:
+
+- No approval for package requests. The intake stores the request as pending and publishes the change event; RequestsComponent._on_event starts RequestDecisions.auto_apply. The event keeps the intake (reachable from git.commit) free of the definition writer. The start scan also applies pending package requests left by an app stop. The approve route gives 409 applies_without_approval for packages; reject still works while pending.
+- Guards: uv lock --exclude-newer <now - 7 days> (EnvService.min_age, clock injectable); lock_problems: each index package needs wheels, each wheel a hash (step guard); --no-build in lock and sync; a [tool] table of packages.toml is dropped (detail.dropped), other unknown tables are refused.
+- EnvService.apply_requirements(name -> requirement or None) replaces apply_packages; it returns lock_diff and previous (requirement of each name before the change). set_requirements also removes lines.
+- After the change: a warning log line for each new package, and a notice to the approvers with the new packages (no notice at intake for packages).
+- Revoke: POST .../requests/{rid}/revoke (202) on an applied package request: sets detail.previous again, same lock, guard, build, check; status revoked with a new decision file and wake. A failed revoke goes back to approved with "revoke failed: ...". Migration 1490 (not on main) has the statuses applying and revoked.
+- UI: no Approve for package requests, a Revoke button with a note on applied ones, help texts.
+- Tests: test_code_package_requests.py (apply without approval with the 7-day cutoff, lock diff before the build, notice, failed lock/guard/build, dropped tool table, revoke, failed revoke, interrupted), test_code_requests.py (approve refused, tool table dropped in the parser), frontend Requests.test.tsx (revoke).
+
+Decisions for the review:
+- --exclude-newer applies to all pins of the lock, not only the new packages. A pin of the old lock newer than the cutoff can change; the lock diff shows it.
+- The 7-day rule uses the upload time of the index (uv --exclude-newer), not a separate check per package.
+- A revoke restores only the requested names. Transitive packages follow from the new lock.
 <!-- SECTION:NOTES:END -->

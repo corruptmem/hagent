@@ -55,7 +55,7 @@ import signal
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 from hagent_app.envs.files import LOCK_NAME, PYPROJECT_NAME, EnvFiles, normalize
@@ -441,10 +441,22 @@ class EnvBuilder:
         build: ``--no-build`` (a resolution never builds an sdist to read
         its metadata), ``--no-config``, ``--no-python-downloads``, the
         sandbox interpreter and the shared cache. A cached wheel of a built
-        sdist can then never enter the cache (TASK-66.3 review N5)."""
+        sdist can then never enter the cache (TASK-66.3 review N5).
+
+        ``exclude_newer`` makes uv use only versions that the index
+        published before that time: the minimum age of a package."""
+        age = (
+            [
+                "--exclude-newer",
+                exclude_newer.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            ]
+            if exclude_newer is not None
+            else []
+        )
         return [
             uv,
             "lock",
+            *age,
             "--no-build",
             "--no-config",
             "--no-python-downloads",
