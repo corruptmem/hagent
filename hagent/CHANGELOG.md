@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Providers: chat requests that reason ask OpenAI for a reasoning summary (TASK-81): a model with a reasoning effort, or a code agent turn with the Thinking capability. The chat of a code agent shows the summary as a Thinking step, not "Thinking (hidden by the provider)". When OpenAI refuses summaries (an organization that is not verified), the request runs again without the summary, and later requests to that model do not ask for it until the app restarts. The cost record does not change.
+- Code agents: the column Changed of the agents list now shows the time of the last commit by the agent, when it is later than the last definition change (TASK-85). Commits of the app and of the operator do not count. The agent page shows the time and the short SHA of that commit next to the version. The API adds `changed_at` and `code_commit` to the agent object.
 
 ## 0.5.10
 

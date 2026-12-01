@@ -27,6 +27,32 @@ describe("agents list", () => {
     });
   });
 
+  it("shows the later of the definition change and the code commit in Changed", async () => {
+    const commitAt = "2026-11-20T09:30:00+00:00";
+    fakeApi((call) =>
+      call.method === "GET" && call.path === "/api/agents"
+        ? {
+            status: 200,
+            body: {
+              agents: [
+                {
+                  ...makeAgent(),
+                  definition: undefined,
+                  changed_at: commitAt,
+                  code_commit: { sha: "a".repeat(40), at: commitAt },
+                },
+              ],
+            },
+          }
+        : undefined,
+    );
+    const { container } = renderApp("/agents");
+    await screen.findByRole("link", { name: "Test agent" });
+    expect(container.querySelector(`time[datetime="${commitAt}"]`)).not.toBe(
+      null,
+    );
+  });
+
   it("asks what to do with the private store before it deletes", async () => {
     const api = fakeApi((call) =>
       call.method === "DELETE"
