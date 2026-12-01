@@ -1931,6 +1931,15 @@ type.
 schedule runs once when the app starts, if it is less than 10 minutes late.
 Otherwise the runtime skips it and records the skip.
 
+**Turned-off agents.** When a schedule or the minimum wake-up of a
+turned-off agent is due, the runtime does not invoke the agent. It records
+one run with the status `skipped_agent_off` (migration 1500). The skip
+uses up a timer. The skip counts as a wake-up, so the next wake-up
+comes one interval later. A run that waits for the minimum interval is
+also skipped when the agent is off at its time. When the agent is on again,
+the next due run fires normally. Event deliveries to a turned-off agent
+drop with `agent_unavailable`.
+
 APScheduler runs timers and cron schedules. APScheduler is a Python library
 for scheduled jobs. It keeps jobs in SQLite through its SQLAlchemy job store,
 and restores them when the app starts. hagent runs event subscriptions
