@@ -951,6 +951,40 @@ mode lets a new code agent run beside an old agent before a switch.
   writes: the code writes them for real.
 - **Reads and LLM calls** run for real. LLM calls cost money under the
   budget of the agent.
+- **Shadow overlay.** A shadow agent reads its own would-be writes. The
+  **shadow overlay** is the set of values that the would-be calls of
+  `ha.call_service` of one agent would set in HA. `ha.get_state` (one
+  entity and a list) and `ha.find_entities` show the overlay value in
+  place of the live HA value, for the entities that the agent wrote. The
+  `latest` map of the invocation data of an event shows the same values.
+  `data.changes` stays the record of the real HA events. `ha.get_history`
+  and `ha.get_statistics` read the real HA data. The scope check reads the
+  real states.
+  - The overlay uses only the would-be writes since the last change of the
+    definition to `shadow`, and of the last 24 hours. A change to live
+    ends it at once: the first live invocation reads the real HA value. A
+    change back to shadow starts an empty overlay.
+  - These services set a value: `input_number.set_value`, `increment` and
+    `decrement` (the state, as HA writes it, for example `"62.0"`);
+    `input_select.select_option`, `select_first`, `select_last`,
+    `select_next` and `select_previous`; `input_text.set_value`;
+    `turn_on`, `turn_off` and `toggle` of `input_boolean`, `switch`,
+    `light` and `fan` (the state `on` or `off`); `climate.set_temperature`
+    (the attributes `temperature`, `target_temp_high` and
+    `target_temp_low`, and the state from `hvac_mode`);
+    `climate.set_hvac_mode` (the state). Only entities of the domain of
+    the service get a value.
+  - A state with an overlay has the key `shadow`: `at` (the time of the
+    newest would-be write), `service`, and `applied`. With `applied`
+    true, it also has `state` (true if the overlay sets the state),
+    `attributes` (the overlay attribute keys) and `live` (the live HA
+    state and the live values of these attributes). `last_changed` and
+    `last_updated` get the time of the would-be write. When the newest
+    would-be write uses another service, `applied` is false, `note` says
+    why, and the state is the live HA value. The key stays when
+    `attributes` or `times` is false.
+  - Only the agent that wrote sees its overlay. A live agent, another
+    shadow agent and a test invocation read the live HA values.
 - **Other write tools.** A write tool that the list above does not name is
   recorded and does not run.
 - **Audit.** Each recorded call has an audit row with the status

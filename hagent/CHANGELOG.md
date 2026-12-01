@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Code agents in shadow mode read their own would-be writes (TASK-79).
+  `ha.get_state`, `ha.find_entities` and the `latest` map of an event
+  show the value that a would-be service call would set, with the key
+  `shadow`. Before, a shadow agent read the value of the live agent on
+  each run, so a control loop that steps from the current value made the
+  same step again and again. A change to live ends the overlay at once.
+  Other agents never see it.
+
 ## 0.5.9
 
 - Code agents: the default of `turns.turns_per_day` is now 288 (was 24), and the maximum is 1440. The hourly schedule plus chat and failed turns used up 24 turns, and the agent then skipped its schedule. The budget limits the cost; this limit only stops a runaway wake loop.

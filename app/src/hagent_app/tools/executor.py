@@ -53,6 +53,7 @@ import contextlib
 import logging
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from pydantic import ValidationError
@@ -85,6 +86,7 @@ from hagent_app.tools.pipeline_tools import PIPELINE_TOOLS
 from hagent_app.tools.registry import RegistryUnavailableError
 from hagent_app.tools.sandbox_tools import SANDBOX_TOOLS
 from hagent_app.tools.scope import ScopeDeniedError
+from hagent_app.tools.shadow_overlay import apply_latest, latest_ids, overlay_for
 from hagent_app.tools.skill_tools import SKILL_TOOLS
 from hagent_app.tools.store_tools import STORE_TOOLS
 from hagent_app.tools.stores import ShadowRecorder, StoreError
@@ -276,6 +278,20 @@ class ToolExecutor:
         copy = ToolExecutor(self._env, self._audit, approval=None)
         copy._tools = {n: t for n, t in self._tools.items() if n in CODE_TOOL_NAMES}
         return copy
+
+    async def shadow_latest(
+        self, ctx: ToolContext, data: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Put the shadow overlay of the context agent into the ``latest``
+        map of invocation data (TASK-79). The same overlay as the read tools:
+        empty for a live call and for a test call."""
+        ids = latest_ids(data)
+        if not ids:
+            return data
+        overlay = await overlay_for(
+            ctx, self._env.shadow_overlay, self._env.states, ids, datetime.now(UTC)
+        )
+        return apply_latest(data, overlay)
 
     async def refuse(
         self, ctx: ToolContext, name: str, arguments: Any, code: str, message: str

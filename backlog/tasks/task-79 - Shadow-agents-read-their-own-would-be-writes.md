@@ -1,9 +1,11 @@
 ---
 id: TASK-79
 title: Shadow agents read their own would-be writes
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-11-30 23:01'
+updated_date: '2026-11-30 23:06'
 labels:
   - code-first
   - shadow
@@ -27,3 +29,14 @@ A shadow code agent reads the live HA value of each entity it would write. When 
 - [ ] #5 The overlay ends when the mode changes to live, and a test proves that the first live run reads the real HA value
 - [ ] #6 docs/design-code-first.md section 16 and docs/api.md describe the overlay
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. New module tools/shadow_overlay.py: derive the overlay of one agent from code_shadow_writes (ha_write rows of ha.call_service), only rows since the start of the current shadow period (agent_versions) and not older than the age limit. Map the common services to state or attribute; mark other services as not applied.
+2. ShadowLog implements the overlay read; new ToolEnv field shadow_overlay, wired in tools/component.py and the test harness.
+3. Apply the overlay to read results only (ha.get_state single and bulk, ha.find_entities), before the projection. Never to the scope checks. Gate on the definition mode shadow, not on a dry run.
+4. Code runtime: overlay data.latest of the invocation data for a shadow agent. changes stays the real event record.
+5. Tests for each read path, unmapped service, other agents, shadow to live and back.
+6. Docs: design-code-first 16, api.md, CHANGELOG.
+<!-- SECTION:PLAN:END -->

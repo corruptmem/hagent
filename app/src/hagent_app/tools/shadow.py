@@ -23,13 +23,19 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from hagent_app import json_text
 from hagent_app.tools.output_tools import output_entries
+from hagent_app.tools.shadow_overlay import (
+    DEFAULT_MAX_AGE,
+    MAX_ROWS,
+    SHADOW_TOOL,
+    WouldBeWrite,
+)
 
 if TYPE_CHECKING:
     from hagent_app.storage import Database
@@ -166,11 +172,112 @@ def list_writes(conn: sqlite3.Connection, query: ShadowQuery) -> list[dict[str, 
     return [_row(r) for r in rows]
 
 
-class ShadowLog:
-    """The store of would-be writes (``ShadowRecorder``)."""
+def _time(text: str) -> datetime | None:
+    try:
+        value = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
 
-    def __init__(self, db: Database) -> None:
+
+def shadow_since(conn: sqlite3.Connection, agent_id: str) -> datetime | None:
+    """The start of the current shadow period of the agent, or ``None``.
+
+    The period starts at the oldest version of the newest unbroken run of
+    versions with ``mode = "shadow"``. ``None``: the current version is not
+    in shadow mode, so a change to live ends the overlay at once.
+    """
+    rows = conn.execute(
+        "SELECT definition, created_at FROM agent_versions WHERE agent_id = ?"
+        " ORDER BY version DESC",
+        (agent_id,),
+    )
+    since: str | None = None
+    for definition, created_at in rows:
+        try:
+            mode = json.loads(definition).get("mode", "live")
+        except ValueError, AttributeError:
+            break
+        if mode != "shadow":
+            break
+        since = created_at
+    return None if since is None else _time(since)
+
+
+def _write(at: datetime, target: Any, ents: str, args: str) -> WouldBeWrite | None:
+    try:
+        entities = json.loads(ents)
+        arguments = json.loads(args)
+    except ValueError:
+        return None
+    if not isinstance(entities, list) or not isinstance(arguments, dict):
+        return None
+    domain, service = arguments.get("domain"), arguments.get("service")
+    name = f"{domain}.{service}" if domain and service else target
+    if not isinstance(name, str):
+        return None
+    data = arguments.get("data")
+    return WouldBeWrite(
+        at=at,
+        service=name,
+        entities=tuple(e for e in entities if isinstance(e, str)),
+        data=data if isinstance(data, dict) else {},
+        complete=arguments.get("cut") is not True,
+    )
+
+
+def overlay_writes(
+    conn: sqlite3.Connection,
+    agent_id: str,
+    entity_ids: Collection[str],
+    now: datetime,
+    max_age: timedelta = DEFAULT_MAX_AGE,
+) -> list[WouldBeWrite]:
+    """The would-be service calls of the shadow overlay, oldest first.
+
+    Only rows of the current shadow period and of the last ``max_age``
+    count, and only rows that name one of ``entity_ids``.
+    """
+    since = shadow_since(conn, agent_id)
+    if since is None:
+        return []
+    cutoff = max(since, now - max_age)
+    # The text compare is a coarse filter only: the parsed time decides.
+    coarse = (cutoff - timedelta(seconds=1)).isoformat()
+    rows = conn.execute(
+        "SELECT created_at, target, entities, arguments FROM code_shadow_writes"
+        " WHERE agent_id = ? AND kind = 'ha_write' AND tool = ? AND created_at >= ?"
+        " ORDER BY id DESC LIMIT ?",
+        (agent_id, SHADOW_TOOL, coarse, MAX_ROWS),
+    ).fetchall()
+    wanted = set(entity_ids)
+    found: list[WouldBeWrite] = []
+    for created_at, target, ents, args in reversed(rows):
+        at = _time(created_at)
+        if at is None or at < cutoff:
+            continue
+        write = _write(at, target, ents, args)
+        if write is not None and wanted.intersection(write.entities):
+            found.append(write)
+    return found
+
+
+class ShadowLog:
+    """The store of would-be writes (``ShadowRecorder``) and the source of
+    the shadow overlay (``OverlaySource``)."""
+
+    def __init__(self, db: Database, *, max_age: timedelta = DEFAULT_MAX_AGE) -> None:
         self._db = db
+        self._max_age = max_age
+
+    async def would_be_writes(
+        self, agent_id: str, entity_ids: Collection[str], now: datetime
+    ) -> list[WouldBeWrite]:
+        """The would-be service calls of the overlay (``overlay_writes``)."""
+        ids = frozenset(entity_ids)
+        return await self._db.run(
+            lambda conn: overlay_writes(conn, agent_id, ids, now, self._max_age)
+        )
 
     async def record(
         self,

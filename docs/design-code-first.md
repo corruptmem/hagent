@@ -1994,6 +1994,39 @@ applies to the outputs of the result.
   money, under the budget. `llm.ask` and `llm.decide` are write tools for
   a dry run (a test invocation skips them for their cost), but they run in
   shadow mode.
+- **Shadow overlay** (TASK-79). A shadow agent reads its own would-be
+  writes. Otherwise an agent that plans in steps from the current value
+  reads the value of a live agent on each run, and makes the same step
+  again and again. The **shadow overlay** is the set of values that the
+  would-be calls of `ha.call_service` of one agent would set in HA.
+  `tools/shadow_overlay.py` builds it, and every read path uses it:
+  `ha.get_state` (one entity and a list), `ha.find_entities`, and the
+  `latest` map of the invocation data of `handle()`. `data.changes` stays
+  the record of the real HA events. `ha.get_history` and
+  `ha.get_statistics` read the real HA data. The scope check, the group
+  check and the data scan read the real state cache.
+  - Each read derives the overlay from `code_shadow_writes`. There is no
+    other copy, so the overlay survives a restart of the app. The agent
+    ID comes from the tool context, never from the arguments: no other
+    agent sees the overlay. A live agent and a test invocation get none.
+  - A would-be write counts if it is in the current **shadow period** and
+    not older than 24 hours. The shadow period starts at the oldest version
+    of the newest unbroken run of definition versions with `mode =
+    "shadow"`. A change to live ends the period at once, so the first live
+    invocation reads the real HA value. A change back to shadow starts a
+    new, empty period.
+  - A service map sets the state or an attribute: the set, step and select
+    services of `input_number`, `input_select` and `input_text`;
+    `turn_on`, `turn_off` and `toggle` of `input_boolean`, `switch`,
+    `light` and `fan`; `climate.set_temperature` (the temperature
+    attributes, and the state from `hvac_mode`) and
+    `climate.set_hvac_mode`. The writes fold in time order, so a toggle
+    acts on the last would-be value. When the newest would-be write to an
+    entity uses another service, the read shows the live HA value and says
+    so: the app cannot tell what that service sets.
+  - A state with an overlay has the key `shadow`: the time and the service
+    of the newest would-be write, whether the overlay applies, and the
+    live HA value that it replaces (`docs/api.md`, "Shadow mode").
 - **Knowledge writes and state files** run for real, in the agent's own
   repository only. A code agent has no private store (section 18). A
   private store from an earlier version, until the start-up migration of
