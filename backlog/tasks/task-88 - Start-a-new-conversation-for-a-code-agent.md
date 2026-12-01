@@ -1,11 +1,11 @@
 ---
 id: TASK-88
 title: Start a new conversation for a code agent
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-01 01:20'
-updated_date: '2026-12-01 12:08'
+updated_date: '2026-12-01 12:37'
 labels:
   - code-first
 dependencies: []
@@ -21,11 +21,11 @@ A code agent continues its conversation from the newest complete snapshot in .ha
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The operator can start a new conversation for a code agent through the API and the UI; the next turn sends no earlier messages
-- [ ] #2 The old conversation stays in git and remains searchable with search_conversation_history
-- [ ] #3 The persisted plan, knowledge/ and state/ are unchanged
-- [ ] #4 Two provider content refusals in a row show the operator a hint with the action
-- [ ] #5 docs/api.md and the design describe the route
+- [x] #1 The operator can start a new conversation for a code agent through the API and the UI; the next turn sends no earlier messages
+- [x] #2 The old conversation stays in git and remains searchable with search_conversation_history
+- [x] #3 The persisted plan, knowledge/ and state/ are unchanged
+- [x] #4 Two provider content refusals in a row show the operator a hint with the action
+- [x] #5 docs/api.md and the design describe the route
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -62,3 +62,9 @@ Merged impl2 (TASK-80 final, 0.5.11) into task-88.
 - Review should-fix 2: test_an_ok_turn_between_two_refusals_shows_no_hint.
 - CHANGELOG entry under Unreleased. mise run check passes.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Merged into impl2 after review; released in 0.5.12.
+<!-- SECTION:FINAL_SUMMARY:END -->

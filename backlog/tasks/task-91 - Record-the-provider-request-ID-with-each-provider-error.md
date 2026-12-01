@@ -1,11 +1,11 @@
 ---
 id: TASK-91
 title: Record the provider request ID with each provider error
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-01 09:48'
-updated_date: '2026-12-01 11:15'
+updated_date: '2026-12-01 12:37'
 labels:
   - providers
 dependencies: []
@@ -21,10 +21,10 @@ OpenAI (and OpenRouter) return a request ID header (x-request-id) with each resp
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A failed provider request records the provider request ID (when the response has one) with the error: in the turn error, the invocation detail and provider_calls
-- [ ] #2 The code agent chat and the invocation view show the ID next to the error, so the operator can copy it
-- [ ] #3 Tests with a fake transport cover a 400 refusal, a 5xx and a streamed failure; a response without the header records no ID
-- [ ] #4 docs/api.md and the CHANGELOG describe the new field
+- [x] #1 A failed provider request records the provider request ID (when the response has one) with the error: in the turn error, the invocation detail and provider_calls
+- [x] #2 The code agent chat and the invocation view show the ID next to the error, so the operator can copy it
+- [x] #3 Tests with a fake transport cover a 400 refusal, a 5xx and a streamed failure; a response without the header records no ID
+- [x] #4 docs/api.md and the CHANGELOG describe the new field
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -63,3 +63,9 @@ Review fixes (second commit):
 - Remaining private dependency: MeteredModel reads stream._response.source.response.headers for a mid-stream error; test_provider_request_id pins it.
 - mise run check: all passed (3944 passed, 11 skipped; frontend 468; integration 74 + 15).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Merged into impl2 after review; released in 0.5.12.
+<!-- SECTION:FINAL_SUMMARY:END -->

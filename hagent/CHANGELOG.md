@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.12
 
 - Code agents: a code agent can have a goal (TASK-80.1). The operator sets
   `turns.goal`, or the agent declares `[goal]` in `agent.toml`. The
