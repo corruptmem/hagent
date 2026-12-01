@@ -1,4 +1,4 @@
-"""Messages of the integration link, version 1, revision 3. See ``docs/link.md``.
+"""Messages of the integration link, version 1, revision 4. See ``docs/link.md``.
 
 Each message is one JSON object in one WebSocket text frame. ``type`` names
 the message. A command from the integration has an integer ``id``. The app
@@ -22,9 +22,10 @@ from hagent_app.turns.models import Attachment
 # An integration closes the link when ``protocol`` is not the number that it
 # knows. A change that an old integration can ignore therefore raises the
 # revision only (task-64: revision 2 adds the managed outputs; TASK-66.8.1:
-# revision 3 adds the blocked fingerprints of a code agent).
+# revision 3 adds the blocked fingerprints of a code agent; TASK-83:
+# revision 4 adds the declared inputs and the command ``input``).
 PROTOCOL_VERSION = 1
-PROTOCOL_REVISION = 3
+PROTOCOL_REVISION = 4
 LINK_PATH = "/api/link/ws"
 # Attachments travel as base64 inside an invoke command. The app accepts
 # 8 MiB of attachments (``ATTACHMENT_MAX_BYTES``), which is 11 MiB as base64.
@@ -215,6 +216,7 @@ def agent_snapshot(  # noqa: PLR0913
     last_result: Mapping[str, Any] | None,
     outputs: list[dict[str, Any]] | None = None,
     blocked: tuple[str, ...] = (),
+    inputs: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """The ``agent`` object of the ``hello`` and ``agent`` messages.
 
@@ -227,6 +229,10 @@ def agent_snapshot(  # noqa: PLR0913
     the integration then changes no output entity. The app sends ``None``
     when it cannot read the outputs, so that a read failure never deletes
     the output entities (review M1).
+
+    ``inputs`` is the complete list of the declared inputs of a code agent,
+    with their values (revision 4, TASK-83). ``None`` leaves the field out
+    for the same reason.
     """
     definition = agent.definition
     snapshot = {
@@ -246,4 +252,49 @@ def agent_snapshot(  # noqa: PLR0913
         snapshot["outputs"] = list(outputs)
     if definition.kind == "code":
         snapshot["blocked"] = list(blocked)
+    if inputs is not None:
+        snapshot["inputs"] = list(inputs)
     return snapshot
+
+
+@dataclass(frozen=True, slots=True)
+class InputCommand:
+    """A parsed ``input`` command (revision 4, TASK-83)."""
+
+    agent_id: str
+    key: str
+    value: Any
+    user_id: str | None
+    context_id: str | None
+
+
+_INPUT_KEY = re.compile(r"[a-z][a-z0-9_]{0,47}")
+_HA_ID = re.compile(r"[A-Za-z0-9_\-]{1,64}")
+
+
+def _ha_id(msg: Mapping[str, Any], name: str) -> str | None:
+    value = msg.get(name)
+    if value is None:
+        return None
+    if not isinstance(value, str) or not _HA_ID.fullmatch(value):
+        raise LinkError(INVALID_MESSAGE, f"{name!r} must be an HA ID or null")
+    return value
+
+
+def parse_input(msg: Mapping[str, Any]) -> InputCommand:
+    """Parse an ``input`` command. Raise ``LinkError`` if it is not valid.
+    The app checks the value against the declared spec later."""
+    agent_id = msg.get("agent_id")
+    if not isinstance(agent_id, str) or not agent_id:
+        raise LinkError(INVALID_MESSAGE, "'agent_id' must be a text")
+    key = msg.get("key")
+    if not isinstance(key, str) or not _INPUT_KEY.fullmatch(key):
+        raise LinkError(INVALID_MESSAGE, "'key' must be an input key")
+    value = msg.get("value")
+    if value is not None and not isinstance(value, bool | int | float | str):
+        raise LinkError(
+            INVALID_MESSAGE, "'value' must be null, a bool, a number or a text"
+        )
+    return InputCommand(
+        agent_id, key, value, _ha_id(msg, "user_id"), _ha_id(msg, "context_id")
+    )

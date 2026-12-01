@@ -79,6 +79,7 @@ if TYPE_CHECKING:
     from hagent_app.code.test_invocation import CodeTestRun
     from hagent_app.envs.component import EnvsComponent
     from hagent_app.http.events import ChangeEvent, ChangeEvents
+    from hagent_app.inputs.component import InputsComponent
     from hagent_app.outputs.component import OutputsComponent
     from hagent_app.repos.component import ReposComponent
     from hagent_app.router.models import InvocationRequest
@@ -118,6 +119,7 @@ class CodeComponent:
         envs: EnvsComponent | None = None,
         outputs: OutputsComponent | None = None,
         tools: ToolsComponent | None = None,
+        inputs: InputsComponent | None = None,
         idle_check_seconds: float = IDLE_CHECK_SECONDS,
         running_poll_seconds: float = RUNNING_POLL_SECONDS,
         wake_seconds: tuple[float, float, float] = (
@@ -136,6 +138,7 @@ class CodeComponent:
         self._repos = repos
         self._envs = envs
         self._outputs = outputs
+        self._inputs = inputs
         self._tools = tools
         self._idle_check_seconds = idle_check_seconds
         self._running_poll_seconds = running_poll_seconds
@@ -319,6 +322,7 @@ class CodeComponent:
             return None if service is None else service.builder.current(agent_id)
 
         outputs = self._outputs
+        inputs = self._inputs
 
         async def set_outputs(agent_id: str, values: Mapping[str, Any]) -> Any:
             assert outputs is not None  # noqa: S101 - set only with outputs
@@ -359,6 +363,7 @@ class CodeComponent:
             outputs=lambda: outputs,
             tool_names=tool_names,
             time_zone=lambda: self._time_zone,
+            inputs=lambda: inputs,
         )
 
         return RuntimeParts(
@@ -377,6 +382,7 @@ class CodeComponent:
             min_free_disk_bytes=min_free,
             specs=outputs.output_specs if outputs is not None else None,
             set_outputs=set_outputs if outputs is not None else None,
+            inputs=inputs.values if inputs is not None else None,
             # As root, each worker runs as the outer UID of its agent, which
             # owns the working tree (design-code-first 5.1).
             uid_for=SandboxUids(ctx.db).uid_for if os.geteuid() == 0 else None,

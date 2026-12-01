@@ -27,6 +27,12 @@ sends. It keeps HA in step with the app:
   non-empty list, and removes it when the list is empty, when the agent
   goes, and when the config entry is removed. A snapshot without the field
   (an older app) changes no issue.
+- Declared inputs (link revision 4, TASK-83): each snapshot of a code agent
+  holds the complete list of its declared inputs. The runtime removes the
+  entity of each input that left the list, and after a connect each input
+  entity that no agent lists. A snapshot without the field ``inputs``
+  changes no input entity: the runtime keeps the last list. A change of an
+  input entity in HA sends the command ``input``.
 """
 
 from __future__ import annotations
@@ -36,7 +42,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import Context, HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
@@ -46,6 +52,7 @@ from .const import (
     COMMAND_TIMEOUT,
     DOMAIN,
     EVENT_RESULT,
+    INPUTS_REVISION,
     ISSUE_BLOCKED,
     OUTPUTS_REVISION,
     TRANSPORT_GRACE,
@@ -59,6 +66,7 @@ _LOGGER = logging.getLogger(__name__)
 type Agent = dict[str, Any]
 
 OUTPUT_PLATFORMS = ("sensor", "binary_sensor")
+INPUT_PLATFORMS = ("button", "select", "number", "text", "switch")
 
 
 def output_unique_id(agent_id: str, key: str) -> str:
@@ -78,6 +86,34 @@ def output_ids(agent: Mapping[str, Any]) -> set[tuple[str, str]] | None:
         for o in outputs
         if isinstance(o, Mapping)
     }
+
+
+def input_unique_id(agent_id: str, key: str) -> str:
+    """The unique ID of a declared input entity."""
+    return f"{agent_id}_input_{key}"
+
+
+def input_ids(agent: Mapping[str, Any]) -> set[tuple[str, str]] | None:
+    """The (platform, unique ID) of each declared input of the agent, or
+    ``None`` if the snapshot has no input list (an app before revision 4,
+    or an app that could not read the inputs)."""
+    inputs = agent.get("inputs")
+    if not isinstance(inputs, list):
+        return None
+    agent_id = str(agent["id"])
+    return {
+        (str(i.get("platform")), input_unique_id(agent_id, str(i.get("key"))))
+        for i in inputs
+        if isinstance(i, Mapping)
+    }
+
+
+def find_input(agent: Mapping[str, Any], key: str) -> dict[str, Any] | None:
+    """The declared input ``key`` of the agent snapshot, or ``None``."""
+    for item in agent.get("inputs") or ():
+        if isinstance(item, Mapping) and item.get("key") == key:
+            return dict(item)
+    return None
 
 
 def find_output(agent: Mapping[str, Any], key: str) -> dict[str, Any] | None:
@@ -145,6 +181,7 @@ class HagentRuntime:
         agents = {str(a["id"]): dict(a) for a in hello.get("agents") or []}
         for agent_id, agent in agents.items():
             self._keep_outputs(self.agents.get(agent_id), agent)
+            self._keep_inputs(self.agents.get(agent_id), agent)
         for agent_id in set(self.agents) - set(agents):
             self._forget(agent_id)
         for agent_id, agent in agents.items():
@@ -154,6 +191,7 @@ class HagentRuntime:
         self.agents = agents
         self._remove_stale_devices()
         self._remove_stale_outputs()
+        self._remove_stale_inputs()
         self._remove_stale_issues()
         for agent in agents.values():
             self._update_device(agent)
@@ -171,9 +209,11 @@ class HagentRuntime:
             if old is not None and old.get("assist") and not agent.get("assist"):
                 self._remove_conversation(agent_id)
             self._keep_outputs(old, agent)
+            self._keep_inputs(old, agent)
             self.agents[agent_id] = agent
             if old is not None:
                 self._remove_gone_outputs(old, agent)
+                self._remove_gone_inputs(old, agent)
             self._update_device(agent)
             self._sync_issue(agent)
             async_dispatcher_send(self.hass, signal_agents(self.entry.entry_id))
@@ -195,6 +235,16 @@ class HagentRuntime:
         ):
             new["outputs"] = old["outputs"]
 
+    def _keep_inputs(self, old: Agent | None, new: dict[str, Any]) -> None:
+        """Keep the last input list if an app of revision 4 left it out."""
+        if (
+            self.revision >= INPUTS_REVISION
+            and "inputs" not in new
+            and old is not None
+            and "inputs" in old
+        ):
+            new["inputs"] = old["inputs"]
+
     # ---------------------------------------------------------- registry
 
     def _forget(self, agent_id: str) -> None:
@@ -205,8 +255,8 @@ class HagentRuntime:
         )
         for ids in self.added.values():
             ids.discard(agent_id)
-            prefix = output_unique_id(agent_id, "")
-            ids.difference_update({i for i in ids if i.startswith(prefix)})
+            prefixes = (output_unique_id(agent_id, ""), input_unique_id(agent_id, ""))
+            ids.difference_update({i for i in ids if i.startswith(prefixes)})
         devices = dr.async_get(self.hass)
         device = devices.async_get_device_by_identifier(
             (DOMAIN, agent_id), self.entry.entry_id
@@ -310,6 +360,46 @@ class HagentRuntime:
             if (entry.domain, entry.unique_id) not in wanted:
                 self._remove_output_entity(entry.domain, entry.unique_id)
 
+    def _remove_input_entity(self, platform: str, unique_id: str) -> None:
+        self.tracked(f"input_{platform}").discard(unique_id)
+        entities = er.async_get(self.hass)
+        entity_id = entities.async_get_entity_id(platform, DOMAIN, unique_id)
+        if entity_id is not None:
+            entities.async_remove(entity_id)
+
+    def _remove_gone_inputs(self, old: Agent, new: Agent) -> None:
+        """Remove the entity of each input that the new snapshot dropped."""
+        before, after = input_ids(old), input_ids(new)
+        if before is None or after is None:
+            return
+        for platform, unique_id in before - after:
+            self._remove_input_entity(platform, unique_id)
+
+    def _remove_stale_inputs(self) -> None:
+        """Remove input entities that the full agent list does not name.
+
+        Only the entities with an input unique ID count, so the enabled
+        switch of an agent (``<agent ID>_enabled``) never goes. An agent
+        without the field ``inputs`` keeps the input entities of its own
+        device."""
+        wanted: set[tuple[str, str]] = set()
+        kept: list[str] = []
+        for agent_id, agent in self.agents.items():
+            ids = input_ids(agent)
+            if ids is None:
+                kept.append(input_unique_id(agent_id, ""))
+            else:
+                wanted |= ids
+        entities = er.async_get(self.hass)
+        for entry in er.async_entries_for_config_entry(entities, self.entry.entry_id):
+            unique_id = entry.unique_id or ""
+            if "_input_" not in unique_id or entry.domain not in INPUT_PLATFORMS:
+                continue
+            if unique_id.startswith(tuple(kept)):
+                continue
+            if (entry.domain, unique_id) not in wanted:
+                self._remove_input_entity(entry.domain, unique_id)
+
     def _remove_stale_devices(self) -> None:
         """Remove agent devices that HA kept from an earlier run."""
         devices = dr.async_get(self.hass)
@@ -346,6 +436,26 @@ class HagentRuntime:
         """Turn an agent on or off in the app."""
         await self._client().call(
             "set_enabled", {"agent_id": agent_id, "enabled": enabled}, COMMAND_TIMEOUT
+        )
+
+    async def set_input(
+        self, agent_id: str, key: str, value: Any, context: Context | None
+    ) -> Any:
+        """Send the change of a declared input: the command ``input``.
+
+        ``context`` is the HA context of the change. Its user ID is the user
+        who acted, or ``None`` for an automation.
+        """
+        return await self._client().call(
+            "input",
+            {
+                "agent_id": agent_id,
+                "key": key,
+                "value": value,
+                "user_id": None if context is None else context.user_id,
+                "context_id": None if context is None else context.id,
+            },
+            COMMAND_TIMEOUT,
         )
 
     def agent_for_device(self, device_id: str) -> str | None:

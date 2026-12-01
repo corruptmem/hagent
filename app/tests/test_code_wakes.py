@@ -861,6 +861,59 @@ async def test_an_invalid_agent_toml_adds_an_error_reason(
     assert wake.failures["agent_toml:invalid"].source == "agent_toml"
 
 
+class _Scheduler:
+    """The scheduler part of the core check: no subscription, no schedule."""
+
+    def tool_env(self) -> object:
+        return object()
+
+
+class _Outputs:
+    async def specs(self, agent_id: str) -> dict[str, Any]:
+        return {}
+
+
+async def test_inputs_over_the_limit_start_an_error_turn(
+    rig_env: tuple[Rig, Env],
+) -> None:
+    """TASK-83 AC3: a declaration of inputs past guardrails.max_outputs is
+    refused. The last valid version stays, and an error turn shows the
+    message."""
+    from hagent_app.code.declarations import DeclarationSync  # noqa: PLC0415
+
+    rig, env = rig_env
+    sync = DeclarationSync(
+        rig.db,
+        scheduler=_Scheduler,  # type: ignore[arg-type]
+        outputs=_Outputs,  # type: ignore[arg-type]
+        tool_names=lambda _agent: frozenset(),
+    )
+    rig.runtime.parts = type(rig.runtime.parts)(
+        **{
+            name: getattr(rig.runtime.parts, name)
+            for name in rig.runtime.parts.__dataclass_fields__
+        }
+        | {"declarations": lambda: sync}
+    )
+    agent = await rig.add_agent(guardrails={"max_outputs": 1})
+    rig.handler(agent, "def handle(inv):\n    return {}\n")
+    rig.write(
+        agent,
+        "agent.toml",
+        "[inputs.a]\nplatform = 'button'\nname = 'A'\n"
+        "[inputs.b]\nplatform = 'switch'\nname = 'B'\n",
+    )
+    assert (await rig.invoke(agent, "a")).ok
+    assert await sync.last_valid(agent.id) is None
+    [(_, wake, _)] = await env.turn()
+    entry = wake.failures["agent_toml:invalid"]
+    assert entry.source == "agent_toml"
+    # The turn shows the location and the message of the check.
+    assert entry.case is not None
+    assert "inputs" in entry.case
+    assert "at most 1 together (guardrails.max_outputs)" in entry.case
+
+
 # ------------------------------------------------------------------ API
 
 

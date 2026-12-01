@@ -2,7 +2,8 @@
 
 ``agent.toml`` belongs to the agent. It declares the entry function, the
 subscriptions, the schedules, the managed outputs, the own wake schedule,
-the tools hidden from the LLM and the index excludes. This module checks
+the tools hidden from the LLM, the index excludes and the declared inputs
+(TASK-83). This module checks
 the form of the file only. ``declarations.py`` checks it against the core
 and syncs it.
 
@@ -14,7 +15,8 @@ Terms:
   subscription becomes a ``StateSubscriptionSpec`` or an
   ``EventSubscriptionSpec``, a schedule a ``CronScheduleSpec`` or an
   ``IntervalScheduleSpec``, and an output an ``OutputSpec``. These are the
-  spec models of the ``self`` tools, so one check serves both.
+  spec models of the ``self`` tools, so one check serves both. An input
+  becomes an ``InputSpec`` (``inputs/spec.py``).
 
 The parser reads only the copy in the run tree. The copy follows the read
 rules of design-code-first 5.4, so a symlink or a hard link never reaches
@@ -39,7 +41,7 @@ import hashlib
 import math
 import tomllib
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
@@ -54,6 +56,7 @@ from pydantic import (
 )
 
 from hagent_app.agents.definition import Cron
+from hagent_app.inputs.spec import parse_spec as parse_input_spec
 from hagent_app.outputs.spec import OutputSpec
 from hagent_app.tools.store_tools import (
     CronScheduleSpec,
@@ -279,6 +282,9 @@ class AgentToml(_Strict):
     ] = Field(default_factory=dict)
     tools: ToolsSection = ToolsSection()
     index: IndexSection = IndexSection()
+    inputs: Annotated[
+        dict[str, dict[str, JsonValue]], Field(max_length=MAX_OUTPUTS)
+    ] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _check_ids(self) -> Self:
@@ -299,7 +305,8 @@ class Declarations:
     """A valid ``agent.toml`` in its checked form.
 
     ``subscriptions`` and ``schedules`` map each declared ID to its spec,
-    ``outputs`` each key to its spec. ``sha256`` is the hash of the bytes.
+    ``outputs`` and ``inputs`` each key to its spec. ``sha256`` is the
+    hash of the bytes.
     """
 
     sha256: str
@@ -311,6 +318,7 @@ class Declarations:
     outputs: Mapping[str, Mapping[str, Any]]
     llm_hidden: tuple[str, ...]
     index_exclude: tuple[str, ...]
+    inputs: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
 
     def to_data(self) -> dict[str, Any]:
         """The JSON form that the app stores as the last valid version."""
@@ -323,6 +331,7 @@ class Declarations:
             "outputs": {k: dict(v) for k, v in self.outputs.items()},
             "tools": {"llm_hidden": list(self.llm_hidden)},
             "index": {"exclude": list(self.index_exclude)},
+            "inputs": {k: dict(v) for k, v in self.inputs.items()},
         }
 
     @classmethod
@@ -339,6 +348,7 @@ class Declarations:
             outputs=dict(data.get("outputs") or {}),
             llm_hidden=tuple((data.get("tools") or {}).get("llm_hidden") or ()),
             index_exclude=tuple((data.get("index") or {}).get("exclude") or ()),
+            inputs=dict(data.get("inputs") or {}),
         )
 
 
@@ -528,6 +538,15 @@ def _checked(digest: str, model: AgentToml) -> Declarations | Invalid:
                 else Message(f"outputs.{key}.{m.loc}", m.msg)
                 for m in messages_of(err)
             ]
+    inputs: dict[str, dict[str, Any]] = {}
+    for key, fields in model.inputs.items():
+        if "key" in fields:
+            found.append(Message(f"inputs.{key}.key", "the table name is the key"))
+            continue
+        try:
+            inputs[key] = parse_input_spec({"key": key, **fields}).to_data()
+        except ValidationError as err:
+            found += _table_messages("inputs", key, err)
     if found:
         return Invalid(digest, tuple(found[:MAX_MESSAGES]))
     return Declarations(
@@ -540,4 +559,22 @@ def _checked(digest: str, model: AgentToml) -> Declarations | Invalid:
         outputs=outputs,
         llm_hidden=tuple(dict.fromkeys(model.tools.llm_hidden)),
         index_exclude=tuple(dict.fromkeys(model.index.exclude)),
+        inputs=inputs,
     )
+
+
+def _table_messages(section: str, key: str, err: ValidationError) -> list[Message]:
+    """The messages of the spec of one table. The table name is the key: an
+    error of the key or of the whole spec names the table. The union of the
+    input specs adds the platform to each location: the message drops it."""
+    found = []
+    for m in messages_of(err):
+        loc = m.loc
+        for platform in ("button", "select", "number", "text", "switch"):
+            if loc == platform or loc.startswith(f"{platform}."):
+                loc = loc.removeprefix(platform).removeprefix(".") or FILE_NAME
+        if loc in {"key", FILE_NAME}:
+            found.append(Message(f"{section}.{key}", m.msg))
+        else:
+            found.append(Message(f"{section}.{key}.{loc}", m.msg))
+    return found

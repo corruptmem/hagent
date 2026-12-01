@@ -31,7 +31,7 @@ from hagent_app.json_schema import SchemaRefusedError, safe_validator, schema_er
 from hagent_app.outputs.spec import OutputSpec, OutputValueError, check_value
 from hagent_app.sandbox.launcher import CODE_MOUNT, hint_in
 
-type InvocationKind = Literal["event", "schedule", "call", "peer", "test"]
+type InvocationKind = Literal["event", "schedule", "call", "peer", "input", "test"]
 type Mode = Literal["live", "shadow", "test"]
 
 # The router source of each invocation kind that the runtime runs now.
@@ -46,6 +46,8 @@ SOURCE_KINDS: dict[str, InvocationKind] = {
     "ai_task_evaluate": "call",
     "assist": "call",
     "peer": "peer",
+    # A change of a declared input in HA (TASK-83).
+    "input": "input",
 }
 # The largest result (design-code-first 9.1).
 MAX_RESULT_BYTES = 1024 * 1024
@@ -84,12 +86,15 @@ def invocation_data(  # noqa: PLR0913 - one argument for each field
     data: Mapping[str, Any],
     caller: Mapping[str, Any],
     result_schema: Mapping[str, Any] | None,
+    inputs: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The invocation data of design-code-first 9.1.
 
     ``data`` is the caller data of the router (``turn_data``): for an event
     the merged changes, for a schedule the schedule data, for a peer the
-    sender block. ``caller`` is the metadata of the source.
+    sender block, for an input the input block. ``caller`` is the metadata
+    of the source. ``inputs`` holds the current value of each declared
+    input of the agent (TASK-83), by key.
     """
     return {
         "id": invocation_id,
@@ -102,6 +107,7 @@ def invocation_data(  # noqa: PLR0913 - one argument for each field
         "data": dict(data),
         "caller": dict(caller),
         "result_schema": None if result_schema is None else dict(result_schema),
+        "inputs": dict(inputs or {}),
     }
 
 

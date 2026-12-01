@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { keys } from "./api/queries";
+import { requestKeys } from "./api/requests";
 import { transcriptKeys } from "./api/transcript";
 import { wsUrl } from "./base";
 
@@ -132,6 +133,12 @@ export function useChangeEvents(): EventsStatus {
           // (TASK-71): the lists, the traces and the cost change.
           if (event.action === "turn_started" || event.action === "turn_ended")
             void client.invalidateQueries({ queryKey: keys.inspect });
+        } else if (event.topic === "code_requests") {
+          // A change request of a code agent was added or decided
+          // (TASK-66.9.1).
+          const agent = event.data?.agent_id;
+          if (typeof agent === "string")
+            void client.invalidateQueries({ queryKey: requestKeys.all(agent) });
         } else if (event.topic === "tools") {
           void client.invalidateQueries({ queryKey: keys.inspect });
         }

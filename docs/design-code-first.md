@@ -427,6 +427,10 @@ llm_hidden = ["ha.history_stats"]   # offered to Python only
 
 [index]
 exclude = ["workspace/raw/**"]
+
+[inputs.too_cold]               # a declared input (TASK-83)
+platform = "button"             # button | select | number | text | switch
+name = "Too cold"
 ```
 
 The schema reuses the current spec models where they exist:
@@ -446,6 +450,40 @@ The schema reuses the current spec models where they exist:
   `guardrails.output_platforms`).
 - `[tools]` can only narrow the tool set of the core. A tool in
   `llm_hidden` stays available to Python.
+- An input is a **declared input** (TASK-83): an HA entity that people
+  use to tell the agent something, for example a comfort report button.
+  The kinds are `button`, `select`, `number`, `text` and `switch`. A
+  strict model for each kind checks the fields: the options of a select,
+  the range and step of a number, the length range of a text (at most
+  255 characters, and no pattern), and an `initial` value. The inputs
+  count toward `guardrails.max_outputs` together with the outputs, and
+  pass the outputs allowlist. The input platforms are valid values of
+  `guardrails.output_platforms`. The link form of the inputs of one agent
+  has at most 1 MiB.
+
+**Declared inputs.** The last valid version of `agent.toml` holds the
+input specs. The app keeps no other spec store for them. The table
+`code_input_values` (migration 1495) holds the value of each input: the
+value, the time, the HA user and the HA context of the last change. The
+integration creates one entity for each input on the agent device. Its
+unique ID is `<agent ID>_input_<key>`, so the entity ID stays the same
+across restarts and reloads. A removed declaration removes the entity at
+the next reload point. A changed spec that refuses the stored value
+deletes the value, so the input shows `initial` again.
+
+A change in HA sends the link command `input` (`docs/link.md`). The app
+checks the key and the value against the last valid version, stores the
+value, and starts one invocation with the source and the kind `input`.
+`data.input` names the input, the value, the HA user and the context. The
+router never merges such invocations. Each invocation of the agent has
+`inputs`, the current value of each input except the buttons, so the code
+reads a select or a switch also in a schedule invocation.
+
+Any HA user who may use the entity may change an input, also a user who
+is not an admin. This is an exception to the admin rule of the other
+invocation paths (`docs/link.md`, "Who can call an agent"). The agent
+declares the input for people. The value is bounded and checked, and it
+reaches the code as data, not as a request to an LLM.
 
 **Sync.** At a reload point, the app validates `agent.toml` with a strict
 Pydantic model, and then against the core. It reads the copy in the new
@@ -627,6 +665,57 @@ in the management UI does. The app then renders `core.toml` or
 `OPERATOR.md` again. Section
 8.3 describes the package flow.
 
+**As built (TASK-66.9.1).** `hagent_app/change_requests/` holds the
+parsers, the service and the routes (`docs/api.md`, "Change requests of a
+code agent"). The management UI shows the requests in the Requests tab of
+a code agent.
+
+- **Read.** The intake runs after each agent commit
+  (`RepoService.after_commit`, called by `agent_git.commit`), and once on
+  `main` at app start. It reads the three request files from the new
+  commit with `ls-tree` and `cat-file`, never from the working tree. It
+  accepts a blob with the mode of a regular file and at most 256 KiB. A
+  symlink of the commit is invalid. The agent commit holds only bytes that
+  the app read with the rules of section 5.4, so a hostile symlink or hard
+  link in the tree cannot bring a file from outside the tree into a
+  request.
+- **Change detection.** A file with the same git object name as the last
+  request of its kind adds nothing. After a decision commit removed that
+  file, the same file is a new request. A changed file replaces the
+  pending request (status `superseded`). A removed file withdraws it
+  (status `withdrawn`).
+- **Invalid requests.** An invalid request gets the status `invalid`, with
+  its problems. The `git.commit` result names them, so the agent learns
+  at once. The app sends no notice and writes no decision file for it.
+- **Validation.** A core patch merges into the JSON data of the current
+  definition (`AgentDefinition.to_data`). The result must pass
+  `parse_definition` and the outside check of the agents service, as an
+  edit in the management UI does. A patch cannot change `kind`,
+  `instructions` or `operator_instructions`. A request to `OPERATOR.md`
+  loses a copy of the header that the app renders, so the instructions do
+  not grow at each approval.
+- **Notice.** The approval notifier sends a notice with no action buttons
+  to the current approvers. A failed notice does not fail the request.
+- **Approval.** The approval sends the definition version of the preview
+  (`base_version`). A newer version refuses it. The new definition goes
+  through `AgentService.update`, and the app runs the repository sync at
+  once, so `core.toml` or `OPERATOR.md` has an operator commit before the
+  decision commit.
+- **Decision commit.** The app writes the decision file to the tree and to
+  `main`, and removes the request file from both when it still holds the
+  decided content. A failed decision commit is logged, and the next intake
+  tries it again.
+- **No writer on the agent path.** The `git.commit` tool reaches the
+  intake through the commit hook. So `ChangeRequestService` (the intake,
+  the reads and the edits) holds only an `AgentReader` and the outside
+  definition check (`DefinitionChecker`). `RequestDecisions` (approve and
+  reject) holds the agents service, the wake service and the environment
+  service. Only the management routes reach it. The test
+  `test_tools_no_writer.py` proves that no agent tool reaches a definition
+  writer.
+- With the setting `code_agents` off, the intake reads nothing, and the
+  routes refuse with `code_agents_off`.
+
 ## 8. Python environment
 
 ### 8.1 Interpreter and base libraries
@@ -749,6 +838,40 @@ A failed lock or a failed check rejects the request with the error text.
 The old environment stays. The operator can also change the environment
 directly in the management UI, with the same steps from step 3.
 
+**As built (TASK-66.9.2): package policy.** The operator decided
+(2026-12-01) that package requests are default-permissive: steps 1 to 5
+above run without approval when the guards hold. Core and `OPERATOR.md`
+requests keep approval (section 7.3).
+
+- **Guards.** `uv lock` gets `--exclude-newer` with the time 7 days ago
+  (`EnvService.min_age`), so each version that it picks is at least 7
+  days old. The lock must hold wheels with a hash for each package from
+  an index (`envs/packages.lock_problems`); else the step `guard` fails.
+  The build installs with `--no-build`. The parser drops a `[tool]` table
+  of the request file, so no `[tool.uv]` table of the agent reaches the
+  stored files. It refuses a URL, a marker, an extra, `pip` and `uv`.
+- **Flow.** The intake stores the request as `pending` and publishes the
+  change event. The change requests component then starts
+  `RequestDecisions.auto_apply`. The event keeps the intake free of the
+  definition writer (section 7.3 as built). The request is `applying`
+  while `EnvService.apply_requirements` runs under the build lock: the
+  merge, the lock, the guard, the lock diff (stored before the build), the
+  build with the import check, then `EnvStore.approve`. The approved files
+  change only after the check passes. The repository sync then commits
+  `env/` as `operator`, and the worker reloads.
+- **Notice.** The app logs each new package with a warning, and sends the
+  approvers a notice with the new packages after the change.
+- **Revoke.** `detail.previous` holds the requirement of each requested
+  name before the change. A revoke sets these again (it removes a new
+  package) and runs the same steps. A failed revoke leaves the request
+  `approved`, with the error.
+- An app stop cancels the steps. The next start rejects each request that
+  is still `applying` (a revoke goes back to `approved`), and applies each
+  package request that is still `pending`.
+- `uv lock --exclude-newer` also applies to the pins of the old lock. A
+  pin newer than the time limit can change. The lock diff shows it.
+- The UI to change the environment directly is not built.
+
 ## 9. Invocation and worker
 
 ### 9.1 Contract
@@ -782,7 +905,7 @@ def handle(invocation: Invocation) -> Result:
 The entry function can be `def` or `async def`. `Invocation` is a
 Pydantic discriminated union on `kind` (`EventInvocation`,
 `ScheduleInvocation`, `CallInvocation`, `PeerInvocation`,
-`TestInvocation`):
+`InputInvocation`, `TestInvocation`):
 
 | Kind | Source | Data |
 |---|---|---|
@@ -790,11 +913,13 @@ Pydantic discriminated union on `kind` (`EventInvocation`,
 | `schedule` | A schedule of `agent.toml`. | The schedule ID, the due time, the missed count and the schedule data. Merged fires as today. |
 | `call` | `hagent.invoke`, the AI Task entity, or Assist with code answers on (section 18). | The caller data, the inputs, and the expected result type or JSON schema. |
 | `peer` | A peer message (`docs/design.md` section 7.7). | The sender, the message and the depth. |
+| `input` | A change of a declared input in HA (section 6, TASK-83). | The input ID, the platform, the new value, the HA user who acted, the HA context ID and the time. |
 | `test` | The conversation (`hagent invoke`) or the management UI. | One of the kinds above, marked as a test. |
 
 Each invocation also has `id`, `agent_id`, `now` (time zone aware, in the
-HA time zone), `mode` (`live`, `shadow` or `test`) and `commit` (the SHA
-of the run tree, with a dirty flag).
+HA time zone), `mode` (`live`, `shadow` or `test`), `commit` (the SHA
+of the run tree, with a dirty flag) and `inputs` (the current value of
+each declared input, by key).
 
 `Result` has these fields. Each is optional:
 
@@ -2103,6 +2228,62 @@ applies to the outputs of the result.
   money, under the budget. `llm.ask` and `llm.decide` are write tools for
   a dry run (a test invocation skips them for their cost), but they run in
   shadow mode.
+- **Shadow overlay** (TASK-79). A shadow agent reads its own would-be
+  writes. Otherwise an agent that plans in steps from the current value
+  reads the value of a live agent on each run, and makes the same step
+  again and again. The **shadow overlay** is the set of values that the
+  would-be calls of `ha.call_service` of one agent would set in HA.
+  `tools/shadow_overlay.py` builds it, and every read path uses it:
+  `ha.get_state` (one entity and a list), `ha.find_entities`, and the
+  `latest` map of the invocation data of `handle()`. `data.changes` stays
+  the record of the real HA events. `ha.get_history` and
+  `ha.get_statistics` read the real HA data. The scope check, the group
+  check and the data scan read the real state cache.
+  - Each read derives the overlay from `code_shadow_writes`. There is no
+    other copy, so the overlay survives a restart of the app. The agent
+    ID comes from the tool context, never from the arguments: no other
+    agent sees the overlay. A live agent and a test invocation get none.
+  - A would-be write counts if it is in the current **shadow period** and
+    not older than 24 hours. The shadow period starts at the oldest version
+    of the newest unbroken run of definition versions with `mode =
+    "shadow"`. A change to live ends the period at once, so the first live
+    invocation reads the real HA value. A change back to shadow starts a
+    new, empty period.
+  - A service map sets the state or an attribute: the set, step and select
+    services of `input_number`, `input_select` and `input_text`;
+    `turn_on`, `turn_off` and `toggle` of `input_boolean`, `switch`,
+    `light` and `fan`; `climate.set_temperature` (the temperature
+    attributes, and the state from `hvac_mode`) and
+    `climate.set_hvac_mode`. `homeassistant.turn_on`, `turn_off` and
+    `toggle` act as the service of the entity domain, for these four
+    switching domains. The writes fold in time order, so a toggle acts on
+    the last would-be value. When the newest would-be write to an entity
+    uses another service, or a service of another domain (for example on
+    a group), the read shows the live HA value and says so: the app
+    cannot tell what that service sets. HA refuses an `input_number` value
+    out of `min` and `max` and an `input_select` option that is not in
+    `options`, and keeps the value that it had. So a would-be write with
+    such a value keeps the earlier overlay value, and the marker has
+    `refused` true. With no earlier overlay value, the read shows the live
+    HA value. A temperature attribute is a float, as in HA.
+  - A **relative service** sets a value from the current value: `toggle`,
+    `input_number.increment` and `decrement`, `input_select.select_next`
+    and `select_previous`. The app resolves its effect when it records the
+    would-be write, from the overlay and live view of that moment. It
+    stores the result in the column `value` of the row. Each read uses the
+    stored result, so a later real HA change does not move it, and two
+    reads with no new write give the same value. A row without a stored
+    result (from an older version) folds onto the live value of the read.
+  - The overlay value stays after a later real HA change, by a person or
+    by another agent, until the would-be write is older than 24 hours.
+    The key `live` of the marker shows the real HA value. This rule suits
+    the shadow comparison: the live agent writes the same entities on each
+    run, so a rule "a real change ends the overlay" ends it at once.
+  - The entity filter comes before the row limit (2000 rows), so the
+    writes of other entities cannot push an older write out.
+  - A state with an overlay has the key `shadow`: the time and the service
+    of the newest would-be write, whether the overlay applies, and the
+    live HA value that it replaces (`docs/api.md`, "Shadow mode").
 - **Knowledge writes and state files** run for real, in the agent's own
   repository only. A code agent has no private store (section 18). A
   private store from an earlier version, until the start-up migration of
@@ -2114,6 +2295,9 @@ applies to the outputs of the result.
   shadow call does (`Tool.shadow_action`: `record`, `run` or `refuse`).
   The default is `record`, so a new write tool cannot reach HA in shadow
   mode by mistake.
+- **Declared inputs** stay in HA. A change of an input is the input of a
+  person, not a write of the agent. The link sends the inputs of a shadow
+  agent, and each change starts an invocation in shadow mode.
 - **A call response** of a `call` invocation goes back to the caller as in
   live mode. The caller named the shadow agent, and the response is not a
   write of the app.

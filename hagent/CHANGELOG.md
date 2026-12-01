@@ -35,11 +35,59 @@
 - Code agents: the stdout and the stderr of a command are in `hagent_data`
   frames for the model, because they can hold text of HA, of the logs and
   of model replies.
+
+## 0.5.11
+
 - Providers: chat requests that reason ask OpenAI for a reasoning summary (TASK-81): a model with a reasoning effort, or a code agent turn with the Thinking capability. The chat of a code agent shows the summary as a Thinking step, not "Thinking (hidden by the provider)". When OpenAI refuses summaries (an organization that is not verified), the request runs again without the summary, and later requests to that model do not ask for it until the app restarts. The cost record does not change.
+- Code agents: an agent can declare its own input entities in `[inputs]`
+  of `agent.toml` (TASK-83). The kinds are button, select, number, text
+  and switch. The integration creates them on the agent device. A press or
+  a change starts one invocation of the agent code with the kind `input`,
+  the input ID, the value and the HA user who acted. Each invocation also
+  gets the current input values (`inputs`). The inputs count toward
+  `guardrails.max_outputs` with the outputs and pass the outputs
+  allowlist. A removed declaration removes the entity. Inputs also work in
+  shadow mode. A user who is not an admin can use an input. The link
+  protocol is now at revision 4: update the integration with the app.
+  A press or a change that the app or the router refuses (for example
+  `agent_off` or `queue_full`) raises an HA error.
+- Code agents: the app now owns `data.input` for each source, as it owns
+  `peer` and `review` (TASK-83). An `hagent.invoke` call or a schedule
+  that sends `data.input` loses that field without an error. Use another
+  field name.
+- Code agents: change requests (TASK-66.9.1). An agent asks for a change of
+  its core settings with `requests/core.toml` (a merge patch), or of its
+  operator instructions with `requests/OPERATOR.md`, and commits the file.
+  The app checks each request, notifies the approvers (a notice with no
+  buttons) and shows it in the new Requests tab of the agent: the changed
+  fields, or a text diff for `OPERATOR.md`. You can edit the request text,
+  then approve or reject it. An approval makes a new definition version.
+  Each decision goes to `requests/decisions/` in the repository and starts
+  a turn of the agent.
+- Code agents: package requests (TASK-66.9.2). An agent adds Python
+  packages with `requests/packages.toml`, with no approval. The app adds a
+  package only when the version is at least 7 days old, it installs from
+  wheels only, and `uv.lock` pins each wheel by its hash. A `[tool.uv]`
+  table of the agent is dropped. The app builds and checks the new
+  environment, and the agent keeps the old one until the check passes.
+  You get a notice with the new packages, and you can revoke the request
+  in the Requests tab: the app then restores the earlier packages.
 - Code agents: the column Changed of the agents list now shows the time of the last commit by the agent, when it is later than the last definition change (TASK-85). Commits of the app and of the operator do not count. The agent page shows the time and the short SHA of that commit next to the version. The API adds `changed_at` and `code_commit` to the agent object.
 - Providers: an agent run retries a failed chat request with the Pydantic AI capability `RetryOnModelErrors` (TASK-77). The options `router.retry_attempts`, `retry_base_delay` and `retry_max_delay` stay. In an agent run, each wait now has a random part (up to half of it). When the provider asks for a wait (`retry_after`), an agent run waits that long. It does not retry when that wait is longer than `retry_max_delay`. The models that Pydantic AI capabilities give to agents of their own (for example Advisor) keep the old waits. The cost records of the attempts stay the same.
 - Safety: the tool executor refuses a call whose arguments hold `NaN`, `Infinity` or `-Infinity` (`invalid_arguments`, TASK-67). The rule applies to calls from a model turn, from code and from a rule, and the audit log records each refusal. Before, a model call ran with such a number, but its audit row recorded `null`. The rule store refuses such a spec (`invalid_spec`), and an invocation refuses such caller data. The API refuses a body with these tokens (`invalid_json`), and no API response holds them.
 - Scheduler: a schedule run or a minimum wake-up of a turned-off agent no longer goes to the router (TASK-78). Each one records a run with the status `skipped_agent_off`. Before, each run showed as a refused invocation with the error `agent_off`. When the agent is on again, the next due run fires normally.
+- Code agents in shadow mode read their own would-be writes (TASK-79).
+  `ha.get_state`, `ha.find_entities` and the `latest` map of an event
+  show the value that a would-be service call would set, with the key
+  `shadow`. Before, a shadow agent read the value of the live agent on
+  each run, so a control loop that steps from the current value made the
+  same step again and again. A change to live ends the overlay at once.
+  Other agents never see it. The app resolves a relative service (`toggle`,
+  `increment`, `decrement`, `select_next`, `select_previous`) when it
+  records the call. The overlay value stays after a later real HA change,
+  for up to 24 hours; the key `live` of the marker shows the real value.
+
+- Integration 0.5.0: link revision 4 (input entities of code agents). Copy it to `custom_components` and restart Home Assistant to get the input entities. The app and the integration work in either order.
 
 ## 0.5.10
 
