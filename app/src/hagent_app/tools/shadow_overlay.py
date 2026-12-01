@@ -18,7 +18,24 @@ needs no clean-up.
 
 ``SERVICE_EFFECTS`` maps the common write services to the state or the
 attribute that they set. A would-be write with another service makes the
-read show the live HA value and say so (``applied`` false).
+read show the live HA value and say so (``applied`` false). HA refuses a
+value out of ``min`` and ``max`` or an option not in ``options``, and keeps
+the value that it had. So a would-be write with such a value keeps the
+earlier overlay value, and the marker says so (``refused``). With no
+earlier overlay value, the read shows the live HA value (``applied``
+false).
+
+A **relative service** sets a value from the current value: ``toggle``,
+``input_number.increment`` and ``decrement``, ``input_select.select_next``
+and ``select_previous``. The app resolves its effect when it records the
+write, from the overlay and live view of that moment, and stores the result
+with the row (``Resolved``). A later read uses the stored result, so a later
+real HA change does not move it. An absolute service sets the same value at
+each read.
+
+The overlay value stays after a later real HA change, by a person or by
+another agent, until the would-be write is older than the age limit. The
+key ``live`` of the marker shows the real HA value.
 
 The overlay changes read results only. The scope check, the group check
 and the data scan read the real state cache. The read paths are:
@@ -51,7 +68,13 @@ UNMAPPED_NOTE = (
     "hagent cannot tell the value that this service sets; the state is the "
     "live HA value"
 )
+REFUSED_NOTE = "HA would refuse this value; the state is the live HA value"
+REFUSED_KEPT_NOTE = (
+    "HA would refuse this value; the state is the value of the earlier would-be write"
+)
 SHADOW_TOOL = "ha.call_service"
+# The key of the resolved effects in the column ``value`` of a row.
+RESOLVED_KEY = "resolved"
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +87,9 @@ class WouldBeWrite:
     data: Mapping[str, Any]
     # False when the row kept only the size of large arguments.
     complete: bool = True
+    # The effects that the app resolved when it recorded a relative service,
+    # for each entity (``None``: no effect). ``None``: not resolved.
+    resolved: Mapping[str, Effect | None] | None = None
 
 
 class OverlaySource(Protocol):
@@ -91,10 +117,41 @@ class _Value:
 
 @dataclass(frozen=True, slots=True)
 class Effect:
-    """What one service call sets: the state, attributes, or both."""
+    """What one service call sets: the state, attributes, or both.
+
+    ``refused`` is true when HA would refuse the call. The call then sets
+    nothing.
+    """
 
     state: str | None = None
     attributes: Mapping[str, Any] = field(default_factory=dict)
+    refused: bool = False
+
+    def to_data(self) -> dict[str, Any]:
+        """The JSON form, for the column ``value`` of a row."""
+        data: dict[str, Any] = {
+            "state": self.state,
+            "attributes": dict(self.attributes),
+        }
+        if self.refused:
+            data["refused"] = True
+        return data
+
+    @classmethod
+    def from_data(cls, data: Any) -> Effect | None:
+        """The effect of a JSON form, or ``None`` for no effect."""
+        if not isinstance(data, Mapping):
+            return None
+        state = data.get("state")
+        attributes = data.get("attributes")
+        return cls(
+            state=state if isinstance(state, str) else None,
+            attributes=dict(attributes) if isinstance(attributes, Mapping) else {},
+            refused=data.get("refused") is True,
+        )
+
+
+REFUSED = Effect(refused=True)
 
 
 type EffectFn = Callable[[Mapping[str, Any], _Value], Effect | None]
@@ -127,10 +184,16 @@ def _toggle(_data: Mapping[str, Any], now: _Value) -> Effect | None:
     return None
 
 
-def _number_set(data: Mapping[str, Any], _now: _Value) -> Effect | None:
+def _number_set(data: Mapping[str, Any], now: _Value) -> Effect | None:
     # HA keeps the value of an input_number as a float.
     value = _number(data.get("value"))
-    return None if value is None else Effect(state=str(value))
+    if value is None:
+        return None
+    low = _number(now.attributes.get("min"))
+    high = _number(now.attributes.get("max"))
+    if (low is not None and value < low) or (high is not None and value > high):
+        return REFUSED
+    return Effect(state=str(value))
 
 
 def _number_step(sign: int) -> EffectFn:
@@ -163,9 +226,14 @@ def _options(now: _Value) -> list[str] | None:
     return [str(o) for o in options]
 
 
-def _select_option(data: Mapping[str, Any], _now: _Value) -> Effect | None:
+def _select_option(data: Mapping[str, Any], now: _Value) -> Effect | None:
     option = data.get("option")
-    return None if not isinstance(option, str) else Effect(state=option)
+    if not isinstance(option, str):
+        return None
+    options = _options(now)
+    if options is not None and option not in options:
+        return REFUSED
+    return Effect(state=option)
 
 
 def _select_end(index: int) -> EffectFn:
@@ -195,8 +263,11 @@ _TEMPERATURE_KEYS = ("temperature", "target_temp_high", "target_temp_low")
 
 
 def _set_temperature(data: Mapping[str, Any], _now: _Value) -> Effect | None:
+    # HA keeps a temperature as a float.
     attributes = {
-        k: data[k] for k in _TEMPERATURE_KEYS if _number(data.get(k)) is not None
+        k: number
+        for k in _TEMPERATURE_KEYS
+        if (number := _number(data.get(k))) is not None
     }
     mode = data.get("hvac_mode")
     state = mode if isinstance(mode, str) else None
@@ -236,6 +307,18 @@ SERVICE_EFFECTS: Mapping[str, EffectFn] = {
     "climate.set_hvac_mode": _set_hvac_mode,
 }
 
+# The services that set a value from the current value. The app resolves
+# them when it records the write.
+RELATIVE_SERVICES = frozenset(
+    {
+        "input_number.increment",
+        "input_number.decrement",
+        "input_select.select_next",
+        "input_select.select_previous",
+        *(f"{d}.toggle" for d in ("input_boolean", "switch", "light", "fan")),
+    }
+)
+
 
 # ------------------------------------------------------------ the overlay
 
@@ -245,13 +328,18 @@ class OverlayEntry:
     """The overlay of one entity: the values that the would-be writes set.
 
     ``applied`` is false when the newest would-be write used a service that
-    ``SERVICE_EFFECTS`` does not map. The read then shows the live value.
+    ``SERVICE_EFFECTS`` does not map, or a value that HA would refuse. The
+    read then shows the live value, and ``note`` says why. ``refused`` is
+    true when the newest would-be write used a value that HA would refuse,
+    and the entry keeps the value of an earlier write.
     """
 
     entity_id: str
     at: datetime
     service: str
     applied: bool = True
+    note: str = UNMAPPED_NOTE
+    refused: bool = False
     state: str | None = None
     attributes: dict[str, Any] = field(default_factory=dict)
 
@@ -264,8 +352,11 @@ class OverlayEntry:
             "applied": self.applied,
         }
         if not self.applied:
-            marker["note"] = UNMAPPED_NOTE
+            marker["note"] = self.note
             return marker
+        if self.refused:
+            marker["refused"] = True
+            marker["note"] = REFUSED_KEPT_NOTE
         live_attributes = live.get("attributes") or {}
         marker["state"] = self.state is not None
         marker["attributes"] = sorted(self.attributes)
@@ -322,8 +413,9 @@ _GENERIC = "homeassistant"
 _GENERIC_SERVICES = ("turn_on", "turn_off", "toggle")
 
 
-def effect_of(service: str, entity_id: str) -> EffectFn | None:
-    """The effect of ``service`` on ``entity_id``, or ``None`` (unmapped).
+def mapped_service(service: str, entity_id: str) -> str | None:
+    """The key of ``SERVICE_EFFECTS`` for ``service`` on ``entity_id``, or
+    ``None`` (unmapped).
 
     A service acts through the map on an entity of its own domain. The
     generic ``homeassistant.turn_on``, ``turn_off`` and ``toggle`` act as
@@ -332,14 +424,45 @@ def effect_of(service: str, entity_id: str) -> EffectFn | None:
     domain, _, name = service.partition(".")
     entity_domain = entity_id.split(".", 1)[0]
     if domain == entity_domain:
-        return SERVICE_EFFECTS.get(service)
+        return service if service in SERVICE_EFFECTS else None
     if (
         domain == _GENERIC
         and name in _GENERIC_SERVICES
         and entity_domain in SWITCHING_DOMAINS
     ):
-        return SERVICE_EFFECTS.get(f"{entity_domain}.{name}")
+        return f"{entity_domain}.{name}"
     return None
+
+
+def effect_of(service: str, entity_id: str) -> EffectFn | None:
+    """The effect of ``service`` on ``entity_id``, or ``None`` (unmapped)."""
+    key = mapped_service(service, entity_id)
+    return None if key is None else SERVICE_EFFECTS.get(key)
+
+
+def is_relative(service: str, entity_ids: Collection[str]) -> bool:
+    """True if ``service`` sets a value from the current value of one of
+    ``entity_ids`` (``RELATIVE_SERVICES``)."""
+    return any(mapped_service(service, e) in RELATIVE_SERVICES for e in entity_ids)
+
+
+def _view(entry: OverlayEntry | None, live: _Value) -> _Value:
+    """The current value of an entity: the overlay entry on the live value."""
+    if entry is None or not entry.applied:
+        return live
+    return _Value(
+        entry.state if entry.state is not None else live.state,
+        {**live.attributes, **entry.attributes},
+    )
+
+
+def _effect(write: WouldBeWrite, entity_id: str, now: _Value) -> Effect | None:
+    """The effect of one write on one entity. A stored resolved effect wins
+    over the service map."""
+    if write.resolved is not None and entity_id in write.resolved:
+        return write.resolved[entity_id]
+    effect_fn = effect_of(write.service, entity_id) if write.complete else None
+    return None if effect_fn is None else effect_fn(write.data, now)
 
 
 def build(states: StateView, writes: Sequence[WouldBeWrite]) -> Overlay:
@@ -353,21 +476,24 @@ def build(states: StateView, writes: Sequence[WouldBeWrite]) -> Overlay:
     entries: dict[str, OverlayEntry] = {}
     for write in writes:
         for entity_id in write.entities:
-            effect_fn = effect_of(write.service, entity_id) if write.complete else None
             live = _live(states, entity_id)
             if live is None:
                 continue
             entry = entries.get(entity_id)
-            now = live
-            if entry is not None and entry.applied:
-                now = _Value(
-                    entry.state if entry.state is not None else live.state,
-                    {**live.attributes, **entry.attributes},
-                )
-            effect = None if effect_fn is None else effect_fn(write.data, now)
-            if effect is None:
+            effect = _effect(write, entity_id, _view(entry, live))
+            if effect is not None and effect.refused and entry and entry.applied:
+                # HA keeps the value that it had: the earlier overlay value.
+                entry.at = write.at
+                entry.service = write.service
+                entry.refused = True
+                continue
+            if effect is None or effect.refused:
                 entries[entity_id] = OverlayEntry(
-                    entity_id, write.at, write.service, applied=False
+                    entity_id,
+                    write.at,
+                    write.service,
+                    applied=False,
+                    note=REFUSED_NOTE if effect is not None else UNMAPPED_NOTE,
                 )
                 continue
             if entry is None or not entry.applied:
@@ -375,10 +501,48 @@ def build(states: StateView, writes: Sequence[WouldBeWrite]) -> Overlay:
                 entries[entity_id] = entry
             entry.at = write.at
             entry.service = write.service
+            entry.refused = False
             if effect.state is not None:
                 entry.state = effect.state
             entry.attributes.update(effect.attributes)
     return Overlay(entries)
+
+
+def resolve(
+    states: StateView, writes: Sequence[WouldBeWrite], write: WouldBeWrite
+) -> dict[str, Effect | None]:
+    """The effect of ``write`` on each of its entities, from the overlay of
+    the earlier ``writes`` on the live states. The app stores the result
+    with the row of a relative service. An entity that HA does not know
+    gets no key, so that a later read resolves it then."""
+    prior = build(states, writes)
+    found: dict[str, Effect | None] = {}
+    for entity_id in write.entities:
+        live = _live(states, entity_id)
+        if live is not None:
+            found[entity_id] = _effect(
+                write, entity_id, _view(prior.entries.get(entity_id), live)
+            )
+    return found
+
+
+def resolved_value(effects: Mapping[str, Effect | None]) -> dict[str, Any]:
+    """The JSON form of resolved effects, for the column ``value``."""
+    return {
+        RESOLVED_KEY: {
+            k: (None if v is None else v.to_data()) for k, v in sorted(effects.items())
+        }
+    }
+
+
+def resolved_of(value: Any) -> dict[str, Effect | None] | None:
+    """The resolved effects of the column ``value``, or ``None``."""
+    if not isinstance(value, Mapping):
+        return None
+    found = value.get(RESOLVED_KEY)
+    if not isinstance(found, Mapping):
+        return None
+    return {k: Effect.from_data(v) for k, v in found.items() if isinstance(k, str)}
 
 
 def latest_ids(data: Mapping[str, Any]) -> list[str]:

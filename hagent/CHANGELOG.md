@@ -12,7 +12,10 @@
   `shadow`. Before, a shadow agent read the value of the live agent on
   each run, so a control loop that steps from the current value made the
   same step again and again. A change to live ends the overlay at once.
-  Other agents never see it.
+  Other agents never see it. The app resolves a relative service (`toggle`,
+  `increment`, `decrement`, `select_next`, `select_previous`) when it
+  records the call. The overlay value stays after a later real HA change,
+  for up to 24 hours; the key `live` of the marker shows the real value.
 
 ## 0.5.10
 

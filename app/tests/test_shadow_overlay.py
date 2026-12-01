@@ -28,10 +28,18 @@ from hagent_app.code.calls import CodeCalls
 from hagent_app.ha.state_cache import State
 from hagent_app.router.models import InvocationRequest
 from hagent_app.tools.base import ToolContext
-from hagent_app.tools.shadow import ShadowLog, overlay_writes, shadow_since
+from hagent_app.tools.shadow import (
+    ShadowLog,
+    ShadowQuery,
+    overlay_writes,
+    shadow_since,
+)
 from hagent_app.tools.shadow_overlay import (
+    REFUSED_KEPT_NOTE,
+    REFUSED_NOTE,
     SERVICE_EFFECTS,
     UNMAPPED_NOTE,
+    Effect,
     WouldBeWrite,
     build,
 )
@@ -211,6 +219,142 @@ async def test_find_entities_shows_the_overlay(h: Harness) -> None:
     assert found["state"] == "on"
     assert found["shadow"]["applied"] is True
     assert found["shadow"]["live"]["state"] == "off"
+
+
+async def test_a_relative_write_keeps_its_value_after_a_live_change(
+    h: Harness,
+) -> None:
+    """S1: the app resolves a relative service when it records the write.
+    A later real HA change does not move the overlay value."""
+    agent = await _shadow_agent(h)
+    await _write(h, agent, "input_number", "increment", FLOW)
+    assert (await _read(h, agent, FLOW))["state"] == "66.0"
+    await h.ha.set_state(FLOW, "62.0", FLOW_ATTRIBUTES)
+    await _wait_for(h, FLOW, "62.0")
+    state = await _read(h, agent, FLOW)
+    assert state["state"] == "66.0"
+    assert state["shadow"]["live"]["state"] == "62.0"
+    # The next relative write steps from the overlay value.
+    await _write(h, agent, "input_number", "increment", FLOW)
+    assert (await _read(h, agent, FLOW))["state"] == "67.0"
+    [row, _] = await ShadowLog(h.db).list(ShadowQuery(agent.id))
+    assert row["value"] == {"resolved": {FLOW: {"state": "67.0", "attributes": {}}}}
+
+
+async def test_a_toggle_does_not_flip_with_the_live_value(h: Harness) -> None:
+    agent = await _shadow_agent(h)
+    await _write(h, agent, "light", "toggle", LIGHT)
+    assert (await _read(h, agent, LIGHT))["state"] == "on"
+    for live in ("on", "off", "on"):
+        await h.ha.set_state(LIGHT, live)
+        await _wait_for(h, LIGHT, live)
+        state = await _read(h, agent, LIGHT)
+        assert state["state"] == "on"
+        assert state["shadow"]["live"]["state"] == live
+
+
+async def test_the_overlay_value_stays_after_a_real_change(h: Harness) -> None:
+    """S2: a real HA change after a would-be write does not end the
+    overlay. The key ``live`` of the marker shows the real value."""
+    agent = await _shadow_agent(h)
+    await _write(h, agent, "input_number", "set_value", FLOW, value=62)
+    await h.ha.set_state(FLOW, "70.0", FLOW_ATTRIBUTES)
+    await _wait_for(h, FLOW, "70.0")
+    state = await _read(h, agent, FLOW)
+    assert state["state"] == "62.0"
+    assert state["shadow"]["applied"] is True
+    assert state["shadow"]["live"]["state"] == "70.0"
+
+
+def test_a_stored_effect_wins_over_the_service_map() -> None:
+    states = _view(FLOW, "62.0", {"step": 1})
+    stored = Effect(state="66.0")
+    writes = [
+        WouldBeWrite(AT, "input_number.increment", (FLOW,), {}, resolved={FLOW: stored})
+    ]
+    assert build(states, writes).entries[FLOW].state == "66.0"
+    # A row of an older version has no stored effect: the map resolves it.
+    old = [WouldBeWrite(AT, "input_number.increment", (FLOW,), {})]
+    assert build(states, old).entries[FLOW].state == "63.0"
+    # A stored "no effect" shows the live value.
+    none = [WouldBeWrite(AT, "light.toggle", (LIGHT,), {}, resolved={LIGHT: None})]
+    assert build(_view(LIGHT, "off", {}), none).entries[LIGHT].applied is False
+
+
+@pytest.mark.parametrize(
+    ("service", "entity", "live", "attributes", "data"),
+    [
+        ("input_number.set_value", FLOW, "65.0", FLOW_ATTRIBUTES, {"value": 81}),
+        ("input_number.set_value", FLOW, "65.0", FLOW_ATTRIBUTES, {"value": 19}),
+        (
+            "input_select.select_option",
+            "input_select.m",
+            "eco",
+            {"options": ["eco", "boost"]},
+            {"option": "x"},
+        ),
+    ],
+)
+def test_a_value_that_ha_would_refuse_keeps_the_live_value(
+    service: str,
+    entity: str,
+    live: str,
+    attributes: dict[str, Any],
+    data: dict[str, Any],
+) -> None:
+    """N3: HA refuses a value out of range or an unknown option."""
+    states = _view(entity, live, attributes)
+    entry = build(states, [WouldBeWrite(AT, service, (entity,), data)]).entries[entity]
+    assert entry.applied is False
+    marked = entry.apply({"state": live, "attributes": dict(attributes)})
+    assert marked["state"] == live
+    assert marked["shadow"]["note"] == REFUSED_NOTE
+
+
+async def test_a_refused_write_keeps_the_earlier_overlay_value(h: Harness) -> None:
+    """N3: HA keeps its value when it refuses a call. The overlay does the
+    same, and the next relative write steps from that value."""
+    agent = await _shadow_agent(h)
+    await _write(h, agent, "input_number", "set_value", FLOW, value=62)
+    await _write(h, agent, "input_number", "set_value", FLOW, value=15)
+    state = await _read(h, agent, FLOW)
+    assert state["state"] == "62.0"
+    marker = state["shadow"]
+    assert marker["applied"] is True
+    assert marker["refused"] is True
+    assert marker["note"] == REFUSED_KEPT_NOTE
+    assert marker["live"]["state"] == "65.0"
+    await _write(h, agent, "input_number", "decrement", FLOW)
+    state = await _read(h, agent, FLOW)
+    assert state["state"] == "61.0"
+    assert "refused" not in state["shadow"]
+
+
+async def test_a_resolve_fault_still_records_the_write(
+    h: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hagent_app.tools.executor as executor_module  # noqa: PLC0415
+
+    async def broken(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError
+
+    monkeypatch.setattr(executor_module, "resolve_entries", broken)
+    agent = await _shadow_agent(h)
+    await _write(h, agent, "input_number", "increment", FLOW)
+    [row] = await ShadowLog(h.db).list(ShadowQuery(agent.id))
+    assert row["value"] is None
+    # The read resolves the row from the live value.
+    assert (await _read(h, agent, FLOW))["state"] == "66.0"
+
+
+def test_a_climate_temperature_is_a_float() -> None:
+    """N4: HA keeps a temperature as a float."""
+    states = _view(THERMO, "heat", {"temperature": 21.0})
+    data = {"temperature": "19.5", "target_temp_low": 17}
+    writes = [WouldBeWrite(AT, "climate.set_temperature", (THERMO,), data)]
+    entry = build(states, writes).entries[THERMO]
+    assert entry.attributes == {"temperature": 19.5, "target_temp_low": 17.0}
+    assert all(isinstance(v, float) for v in entry.attributes.values())
 
 
 # ------------------------------------------------------------ AC2: services

@@ -2026,7 +2026,25 @@ applies to the outputs of the result.
     the last would-be value. When the newest would-be write to an entity
     uses another service, or a service of another domain (for example on
     a group), the read shows the live HA value and says so: the app
-    cannot tell what that service sets.
+    cannot tell what that service sets. HA refuses an `input_number` value
+    out of `min` and `max` and an `input_select` option that is not in
+    `options`, and keeps the value that it had. So a would-be write with
+    such a value keeps the earlier overlay value, and the marker has
+    `refused` true. With no earlier overlay value, the read shows the live
+    HA value. A temperature attribute is a float, as in HA.
+  - A **relative service** sets a value from the current value: `toggle`,
+    `input_number.increment` and `decrement`, `input_select.select_next`
+    and `select_previous`. The app resolves its effect when it records the
+    would-be write, from the overlay and live view of that moment. It
+    stores the result in the column `value` of the row. Each read uses the
+    stored result, so a later real HA change does not move it, and two
+    reads with no new write give the same value. A row without a stored
+    result (from an older version) folds onto the live value of the read.
+  - The overlay value stays after a later real HA change, by a person or
+    by another agent, until the would-be write is older than 24 hours.
+    The key `live` of the marker shows the real HA value. This rule suits
+    the shadow comparison: the live agent writes the same entities on each
+    run, so a rule "a real change ends the overlay" ends it at once.
   - The entity filter comes before the row limit (2000 rows), so the
     writes of other entities cannot push an older write out.
   - A state with an overlay has the key `shadow`: the time and the service

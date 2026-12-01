@@ -89,7 +89,13 @@ from hagent_app.tools.pipeline_tools import PIPELINE_TOOLS
 from hagent_app.tools.registry import RegistryUnavailableError
 from hagent_app.tools.sandbox_tools import SANDBOX_TOOLS
 from hagent_app.tools.scope import ScopeDeniedError
-from hagent_app.tools.shadow_overlay import apply_latest, latest_ids, overlay_for
+from hagent_app.tools.shadow import resolve_entries
+from hagent_app.tools.shadow_overlay import (
+    applies,
+    apply_latest,
+    latest_ids,
+    overlay_for,
+)
 from hagent_app.tools.skill_tools import SKILL_TOOLS
 from hagent_app.tools.store_tools import STORE_TOOLS
 from hagent_app.tools.stores import ShadowRecorder, StoreError
@@ -619,10 +625,21 @@ class ToolExecutor:
             return ToolResult(
                 False, error_code="audit_failed", error="the audit log failed"
             )
+        entries = tool.shadow_entries(prepared)
         try:
-            await recorder.record(
-                ctx, tool.name, tool.shadow_entries(prepared), audit_id
+            entries = await resolve_entries(
+                ctx,
+                self._env.shadow_overlay if applies(ctx) else None,
+                self._env.states,
+                tool=tool.name,
+                entries=entries,
+                now=datetime.now(UTC),
             )
+        except Exception:
+            # The row stays without a resolved effect: a read resolves it.
+            _LOG.exception("cannot resolve the shadow write of %s", tool.name)
+        try:
+            await recorder.record(ctx, tool.name, entries, audit_id)
         except Exception as err:
             _LOG.exception("cannot record the shadow write of %s", tool.name)
             await self._finish(audit_id, "error", f"the shadow record failed: {err}")

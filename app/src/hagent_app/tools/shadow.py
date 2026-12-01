@@ -24,7 +24,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -34,12 +34,17 @@ from hagent_app.tools.shadow_overlay import (
     DEFAULT_MAX_AGE,
     MAX_ROWS,
     SHADOW_TOOL,
+    OverlaySource,
     WouldBeWrite,
+    is_relative,
+    resolve,
+    resolved_of,
+    resolved_value,
 )
 
 if TYPE_CHECKING:
     from hagent_app.storage import Database
-    from hagent_app.tools.base import ShadowEntry, ToolContext
+    from hagent_app.tools.base import ShadowEntry, StateView, ToolContext
 
 # The tool name of the rows for the outputs of a result.
 RESULT_TOOL = "result"
@@ -204,12 +209,21 @@ def shadow_since(conn: sqlite3.Connection, agent_id: str) -> datetime | None:
     return None if since is None else _time(since)
 
 
-def _write(at: datetime, target: Any, ents: str, args: str) -> WouldBeWrite | None:
+def _write(
+    at: datetime, target: Any, ents: str, args: str, value: str | None = None
+) -> WouldBeWrite | None:
     try:
         entities = json.loads(ents)
         arguments = json.loads(args)
+        stored = None if value is None else json.loads(value)
     except ValueError:
         return None
+    return _write_of(at, target, entities, arguments, stored)
+
+
+def _write_of(
+    at: datetime, target: Any, entities: Any, arguments: Any, stored: Any = None
+) -> WouldBeWrite | None:
     if not isinstance(entities, list) or not isinstance(arguments, dict):
         return None
     domain, service = arguments.get("domain"), arguments.get("service")
@@ -223,6 +237,7 @@ def _write(at: datetime, target: Any, ents: str, args: str) -> WouldBeWrite | No
         entities=tuple(e for e in entities if isinstance(e, str)),
         data=data if isinstance(data, dict) else {},
         complete=arguments.get("cut") is not True,
+        resolved=resolved_of(stored),
     )
 
 
@@ -251,7 +266,8 @@ def overlay_writes(
     # of other entities cannot push an older write of a wanted entity out.
     # The IDs go in as one JSON array: no limit on the number of parameters.
     rows = conn.execute(
-        "SELECT created_at, target, entities, arguments FROM code_shadow_writes"
+        "SELECT created_at, target, entities, arguments, value"
+        " FROM code_shadow_writes"
         " WHERE agent_id = ? AND kind = 'ha_write' AND tool = ? AND created_at >= ?"
         " AND EXISTS (SELECT 1 FROM json_each(entities) AS e"
         " WHERE e.value IN (SELECT value FROM json_each(?)))"
@@ -259,13 +275,51 @@ def overlay_writes(
         (agent_id, SHADOW_TOOL, coarse, json.dumps(sorted(wanted)), MAX_ROWS),
     ).fetchall()
     found: list[WouldBeWrite] = []
-    for created_at, target, ents, args in reversed(rows):
+    for created_at, target, ents, args, value in reversed(rows):
         at = _time(created_at)
         if at is None or at < cutoff:
             continue
-        write = _write(at, target, ents, args)
+        write = _write(at, target, ents, args, value)
         if write is not None and wanted.intersection(write.entities):
             found.append(write)
+    return found
+
+
+async def resolve_entries(  # noqa: PLR0913 - the parts of one record
+    ctx: ToolContext,
+    source: OverlaySource | None,
+    states: StateView,
+    *,
+    tool: str,
+    entries: Sequence[ShadowEntry],
+    now: datetime,
+) -> list[ShadowEntry]:
+    """Store the resolved effect with each would-be write of a relative
+    service (``shadow_overlay.RELATIVE_SERVICES``).
+
+    The effect comes from the overlay and live view of this moment, so a
+    later real HA change does not move it. The agent ID comes from the
+    context. Other entries stay the same.
+    """
+    if tool != SHADOW_TOOL or source is None:
+        return list(entries)
+    found: list[ShadowEntry] = []
+    for entry in entries:
+        # The same form as the stored row: a cut call has no data.
+        arguments = json.loads(_arguments(entry.arguments))
+        write = _write_of(now, entry.target, sorted(entry.entities), arguments)
+        if (
+            entry.kind != "ha_write"
+            or entry.value is not None
+            or write is None
+            or not write.complete
+            or not is_relative(write.service, write.entities)
+        ):
+            found.append(entry)
+            continue
+        earlier = await source.would_be_writes(ctx.agent.id, write.entities, now)
+        effects = resolve(states, earlier, write)
+        found.append(replace(entry, value=resolved_value(effects)))
     return found
 
 

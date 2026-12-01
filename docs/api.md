@@ -975,11 +975,24 @@ mode lets a new code agent run beside an old agent before a switch.
     `light` and `fan` (the state `on` or `off`); `climate.set_temperature`
     (the attributes `temperature`, `target_temp_high` and
     `target_temp_low`, and the state from `hvac_mode`);
-    `climate.set_hvac_mode` (the state). `homeassistant.turn_on`,
-    `turn_off` and `toggle` act as the service of the entity domain, for
-    `input_boolean`, `switch`, `light` and `fan`. Only these entities get
-    a value. Every other entity that a would-be write names, for example a
-    group, gets the marker with `applied` false.
+    `climate.set_hvac_mode` (the state). A temperature is a float.
+    `homeassistant.turn_on`, `turn_off` and `toggle` act as the service of
+    the entity domain, for `input_boolean`, `switch`, `light` and `fan`.
+    Only these entities get a value. Every other entity that a would-be
+    write names, for example a group, gets the marker with `applied`
+    false. HA refuses an `input_number` value out of `min` and `max` and
+    an option that is not in `options`, and keeps its value. A would-be
+    write with such a value keeps the earlier overlay value: the marker
+    has `refused` true and a `note`. With no earlier overlay value, the
+    marker has `applied` false and a `note`, and the state is the live HA
+    value.
+  - A relative service (`toggle`, `increment`, `decrement`, `select_next`,
+    `select_previous`) gets its value when the app records the call, from
+    the overlay and live value of that moment. A later real HA change does
+    not move it.
+  - The overlay value stays after a later real HA change, by a person or
+    by another agent, for up to 24 hours. The key `live` of the marker
+    shows the real HA value.
   - A state with an overlay has the key `shadow`: `at` (the time of the
     newest would-be write), `service`, and `applied`. With `applied`
     true, it also has `state` (true if the overlay sets the state),
@@ -1028,7 +1041,7 @@ is one row for each target:
 | `target` | The service (`climate.set_temperature`), the admin command type, the output key, or the peer agent ID. `null` when a call names no single target. |
 | `entities` | The HA entities that the call names, sorted. |
 | `arguments` | The call in the form of its audit request. A peer message also has `text`. An output has `key` and `value`. A call with more than 64 KiB of arguments has `{"cut": true, "chars": <length>}`. |
-| `value` | The value of an output, else `null`. |
+| `value` | The value of an output. For a would-be call of a relative service (`toggle`, `increment`, `decrement`, `select_next`, `select_previous`), `{"resolved": {"<entity_id>": {"state", "attributes"} or null}}`: the value that the shadow overlay uses. Else `null`. |
 | `audit_id` | The audit row of the call, or `null` for the outputs of a result. |
 
 The query parameters are optional:
