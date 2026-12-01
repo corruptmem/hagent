@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-01 00:47'
-updated_date: '2026-12-01 01:25'
+updated_date: '2026-12-01 09:20'
 labels:
   - code-first
   - tools
@@ -44,6 +44,24 @@ Lead design (2026-12-01): a per-run Unix socket, not the worker pipe pair.
 8. Tests: real-sandbox tests for CLI and library over the socket (out-of-scope never reaches HA, dry run default, live, shadow stays shadow, audit row per call), help coverage test, skill precedence test.
 9. Docs: design-code-first 9.5, 10.1/10.2, 11.4, 15 (record the socket choice); api.md and frontend help if they name python.run; CHANGELOG.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Implemented in commit f28687e (branch task-84). mise run check passes.
+
+Channel: the lead's bound socket (/run/hagent.sock) cannot work. The harness seccomp filter refuses connect() on Unix sockets too (EPERM, checked in a real sandbox run). Built instead: the app makes a SOCK_SEQPACKET socket pair for each command and passes one end into the sandbox (pass_fds, HAGENT_CHANNEL_FD). Each process makes its own SOCK_STREAM socket pair and sends one end over the control socket (SCM_RIGHTS). The app takes the agent, the turn and the mode from the control socket, never from the frame. The network block stays. The seccomp filter is unchanged. Override option for the lead: allow connect for test runs, then a bound socket works. Design doc section 10.4 records the choice.
+
+Rules: writes are dry runs unless --live or HAGENT_LIVE=1. A shadow agent stays shadow. The audit request records "live". No schema change (tool_audit.origin stays 'code').
+
+CLI: hagent has a subcommand for each code tool, the logs tools and invoke. Each --help gives the arguments, the defaults, the live rule and an example. A test checks that each exposed tool has a subcommand.
+
+Turn tools: python.run and code.test_invoke left the model tools. hagent invoke covers code.test_invoke. The client library replaces python.run.
+
+Skills: hagent-cli and model-calls ship read-only from the app. A private skill of the same name wins (keep_first). Tests check both skills for each code agent. The preamble points to them.
+
+Limits: nested hagent invoke shares the process limit of the test UID. Old environments have no hagent program until the operator approves the new lock. A subprocess started from Python needs pass_fds to keep the channel (the skill says so).
+<!-- SECTION:NOTES:END -->
 
 ## Comments
 
