@@ -153,11 +153,8 @@ GOAL = (
 # is a progress report.
 GOAL_FRAME = (
     "First handle each wake reason of the prompt. Then keep working on "
-    "{owner} until it is met:\n{goal}\n"
-    "Keep a plan of the work for the goal with the plan tools. Mark a step "
-    "completed when it is done, or cancelled with the reason when you cannot "
-    "do it. Give the final text only when the plan has no open steps. The "
-    "final text is then a short progress report: what you did, what you "
+    "{owner} until it is met:\n{goal}\n{plan}"
+    "The final text is then a short progress report: what you did, what you "
     "found, and what is next. Leave the code of the agent running, and commit "
     "the work when it is done."
 )
@@ -169,6 +166,15 @@ JUDGE_GOAL_FOCUS = (
     "plan and the work disagree: for example a step marked completed with no "
     "sign of the work, or work on a step that the plan does not have. Do not "
     "judge whether the goal is met: another check decides that."
+)
+# The plan part of ``GOAL_FRAME``, with and without the plan tools.
+GOAL_PLAN = (
+    "Keep a plan of the work for the goal with the plan tools. Mark a step "
+    "completed when it is done, or cancelled with the reason when you cannot "
+    "do it. Give the final text only when the plan has no open steps. "
+)
+GOAL_NO_PLAN = (
+    "Give the final text only when the goal is met, or when you cannot go on. "
 )
 # The most output retries of a turn with an operator goal: each rejection of
 # the goal check uses one.
@@ -410,10 +416,14 @@ GOAL_OWNERS = {
 }
 
 
-def goal_text(goal: str, owner: str = "operator") -> str:
+def goal_text(goal: str, owner: str = "operator", *, planning: bool = True) -> str:
     """The goal of the ``Goal`` capability for an operator goal or for the
-    own goal of the agent."""
-    return GOAL_FRAME.format(goal=goal.strip(), owner=GOAL_OWNERS[owner])
+    own goal of the agent. Without the plan tools, the text names none."""
+    return GOAL_FRAME.format(
+        goal=goal.strip(),
+        owner=GOAL_OWNERS[owner],
+        plan=GOAL_PLAN if planning else GOAL_NO_PLAN,
+    )
 
 
 def plan_gap(items: Sequence[PlanItem]) -> str | None:
@@ -453,7 +463,8 @@ def goal_capability(parts: CapabilityParts) -> Goal[None]:
     verify: GoalVerifier[None] | None = None
     if flags.planning and parts.plan is not None:
         verify = PlanVerifier(parts.plan)
-    return Goal(goal=goal_text(parts.goal, parts.goal_owner), verify=verify)
+    text = goal_text(parts.goal, parts.goal_owner, planning=flags.planning)
+    return Goal(goal=text, verify=verify)
 
 
 def judge_focus(goal: str) -> str | None:

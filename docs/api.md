@@ -1033,7 +1033,10 @@ limits. A wake reason that arrives while a turn runs joins that turn
 before its next model request (TASK-80.3), under the same rate limits. The
 turn record (`reasons`, `wake`) and the source of its invocation row then
 hold it, and a chat message that joins gets the final text of the turn as
-its reply. While the daily budget of the agent is spent, no turn starts: the
+its reply. The chat waits for the end of the turn. With a goal
+(design-code-first 11.2), a turn can run long, so the reply can come late.
+A cancel of the wait drops the message from later turns. A turn that the
+message already joined still acts on it. While the daily budget of the agent is spent, no turn starts: the
 pending wake stays, and the next check (every 30 seconds) tries again. A
 turn that the budget stops during the run fails with an `error` that
 starts with `budget: `. It puts its chat messages back without a count

@@ -1553,3 +1553,69 @@ async def test_the_plan_is_saved_before_the_next_request(rig: Rig) -> None:
     assert outcome.ok, outcome.error
     assert seen[0] == []
     assert [i["content"] for i in seen[1]] == ["Read the logs"]
+
+
+async def test_a_stopped_turn_resumes_from_its_last_safe_step(rig: Rig) -> None:
+    """TASK-80.4 AC1: an app stop cancels turn 1 during its second model
+    request. Turn 2 continues from the complete snapshot after the first
+    tool cycle of turn 1 (harness ``continue_run``)."""
+    agent = await rig.agent(tools__ha=CONTROL_KITCHEN)
+    waiting = asyncio.Event()
+    never = asyncio.Event()
+    call = ToolCallPart(
+        model_tool_name("ha.get_state"),
+        {"entity_id": "light.kitchen"},
+        tool_call_id="first-cycle",
+    )
+
+    async def answer(messages: list[ModelMessage], _i: AgentInfo) -> ModelResponse:
+        if not _tool_returns(messages):
+            return ModelResponse(parts=[call])
+        waiting.set()
+        await never.wait()
+        return _text("late")
+
+    async def stream(
+        messages: list[ModelMessage], info: AgentInfo
+    ) -> AsyncIterator[Any]:
+        response = await answer(messages, info)
+        for index, part in enumerate(response.parts):
+            if isinstance(part, ToolCallPart):
+                yield {
+                    index: DeltaToolCall(
+                        name=part.tool_name,
+                        json_args=part.args_as_json_str(),
+                        tool_call_id=part.tool_call_id,
+                    )
+                }
+            elif isinstance(part, TextPart):
+                yield part.content
+
+    model_for = rig.runner.parts.model_for
+    rig.runner.parts.model_for = lambda *_a, **_k: FunctionModel(
+        answer, stream_function=stream
+    )
+    first = asyncio.ensure_future(rig.turn(agent))
+    await asyncio.wait_for(waiting.wait(), timeout=30)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    rig.runner.parts.model_for = model_for
+    wake = Wake()
+    wake.add_resume({"turn_id": 1, "cause": "interrupted", "at": "t", "attempt": 1})
+    outcome = await rig.turn(agent, wake)
+    assert outcome.ok, outcome.error
+    messages, _info = rig.script.requests[0]
+    returns = _tool_returns(messages)
+    assert [r.tool_call_id for r in returns] == ["first-cycle"]
+
+
+async def test_an_own_goal_of_only_spaces_is_no_goal(rig: Rig) -> None:
+    agent = await rig.agent(capabilities=GOAL_CAPABILITIES)
+    decl = Declarations.from_data(
+        "sha", {"entry": "agent:handle", "goal": {"text": "   ", "done": False}}
+    )
+    await rig.h.db.run(lambda c: _put_last_valid(c, agent.id, decl))
+    outcome = await rig.turn(agent)
+    assert outcome.ok, outcome.error
+    assert CHAT_ANSWER in rig.script.instructions

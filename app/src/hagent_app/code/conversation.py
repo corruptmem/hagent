@@ -366,8 +366,9 @@ CHAT_ANSWER = (
 CHAT_ANSWER_GOAL = (
     "Do what it asks within these rules, then go on with the work on the "
     "goal. The final text of the turn answers it: the chat shows that text as "
-    "your reply. Give the final text only when the plan of the goal has no "
-    "open steps. It is then a progress report that also answers each message."
+    "your reply. Give the final text only when the work on the goal is done "
+    "or cannot go on. It is then a progress report that also answers each "
+    "message."
 )
 
 
@@ -1185,9 +1186,9 @@ class ConversationRunner:
         owner, done = "operator", False
         if not text:
             decl = await self.parts.db.run(lambda c: get_last_valid(c, agent.id))
-            if decl is None or decl.goal is None:
+            if decl is None or decl.goal is None or not decl.goal.strip():
                 return None
-            text, owner, done = decl.goal, "agent", decl.goal_done
+            text, owner, done = decl.goal.strip(), "agent", decl.goal_done
         items = [] if plan is None else await plan.get_items()
         if done and (not items or plan_gap(items) is None):
             return None

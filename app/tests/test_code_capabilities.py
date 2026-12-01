@@ -715,3 +715,9 @@ def test_the_judge_gets_a_goal_focus_only_with_a_goal() -> None:
         c for c in turn_capabilities(parts) if type(c).__name__ == "TrajectoryJudge"
     )
     assert judge.instructions == focus  # type: ignore[attr-defined]
+
+
+def test_without_planning_the_goal_text_names_no_plan_tools() -> None:
+    goal = caps.goal_capability(_goal_parts("Keep it warm", planning=False))
+    assert "plan tools" not in goal.goal
+    assert "Keep it warm" in goal.goal
