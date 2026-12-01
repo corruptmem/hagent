@@ -18,7 +18,8 @@ The SDK clients do not retry (``max_retries=0``). The runtime retries a
 failed request around ``MeteredModel`` (``providers/retry.py``): an agent
 run with the Pydantic AI capability ``RetryOnModelErrors``, a model that a
 capability gives to its own agent with ``RetryingModel``. So the meter
-records each attempt.
+records each attempt. The one exception is the summary fallback (below):
+it sends a refused request again inside one metered call.
 
 ``stream`` (TASK-76) makes ``request`` send a streamed request and read it
 to the end. The read timeout of the HTTP client (model setting
@@ -64,6 +65,11 @@ capability), a provider cache setting, or a ``CachePoint`` in the messages.
 ``reasoning_effort`` is the reasoning effort of the model reference
 (``reasoning.py``). ``reasoning_effort_sent`` is true when the requests
 carry it. The meter records both for each request.
+
+``ProvidersComponent.chat_model`` puts a ``SummaryFallbackModel``
+(``reasoning.py``) between ``MeteredModel`` and the provider model. It asks
+for a reasoning summary and sends a refused request again without it, in
+the same metered call.
 
 ``MeteredModel.compact_messages`` projects the instruction state of the
 history (``prepare_messages``) before the provider compaction. The
