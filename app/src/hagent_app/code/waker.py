@@ -88,6 +88,7 @@ from hagent_app.agents.service import AgentReader
 from hagent_app.code import history, wake_store
 from hagent_app.code.wake_store import FingerprintRow
 from hagent_app.code.wakes import DAY, Failure, Wake, admit
+from hagent_app.providers.errors import provider_request_id
 from hagent_app.scheduler.cron import cron_trigger
 from hagent_app.storage.database import transaction
 
@@ -168,6 +169,9 @@ class TurnOutcome:
     # The daily budget stopped the turn. Its error starts with
     # ``BUDGET_PREFIX``, so it does not count toward ``MAX_REQUEUES``.
     held: bool = field(default=False, compare=False)
+    # The provider request ID of the provider error that ended the turn
+    # (TASK-91), or None.
+    request_id: str | None = field(default=None, compare=False)
     # The goal of the turn stays active (review B2): ``"open"`` with a step
     # to do. ``None``: no goal, or the plan says the goal is met.
     goal: str | None = field(default=None, compare=False)
@@ -1060,7 +1064,11 @@ class Waker:
             raise
         except Exception as err:
             _LOG.exception("code agent %s: the conversation turn failed", agent.id)
-            outcome = TurnOutcome(ok=False, error=f"{type(err).__name__}: {err}"[:2000])
+            outcome = TurnOutcome(
+                ok=False,
+                error=f"{type(err).__name__}: {err}"[:2000],
+                request_id=provider_request_id(err),
+            )
         state = self._state(agent.id)
         state.ending = True
         try:
@@ -1106,6 +1114,7 @@ class Waker:
                         else outcome.error
                     ),
                     reply=outcome.reply if outcome.ok else None,
+                    request_id=None if outcome.ok else outcome.request_id,
                 )
                 if not outcome.ok:
                     kept = _requeue(conn, agent.id, kept_wake, ended)

@@ -1502,7 +1502,8 @@ The page:
       "run_id": "code-<agent ID>-13",
       "started_at": "...", "ended_at": "...",
       "reasons": ["chat"], "status": "ok", "reloaded": false,
-      "error": null, "reply": "...", "reply_size": 120, "reply_cut": false,
+      "error": null, "request_id": null,
+      "reply": "...", "reply_size": 120, "reply_cut": false,
       "cost": {"cost_usd": 0.012, "model_calls": 2, "input_tokens": 5100,
                "output_tokens": 240},
       "history": "ok", "start_lost": false,
@@ -1533,6 +1534,8 @@ The page:
   of such a turn starts with `refusal: `. A **content refusal** is a
   `ContentFilterError` of Pydantic AI, or a provider error with a refusal
   text, for example "This request was blocked by our safety systems".
+- `request_id` is the provider request ID of the provider error that
+  ended a failed turn (see "List invocations"), or `null`.
 - `reply` is the final text of a turn that ended ok, at most 16,000
   characters. `reply_size` is the length of the full reply (null with no
   reply). `reply_cut` is true when `reply` holds only its start.
@@ -5121,8 +5124,8 @@ uses `now` as `since`, so that the client clock never counts:
   "source": "invoke", "source_key": "invoke", "conversation_id": null,
   "dry_run": false, "created_at": "...", "started_at": "...",
   "finished_at": "...", "status": "ok", "path": "agent_turn",
-  "fallback_reason": null, "error_code": null, "agent_version": 3,
-  "rule_id": null, "rule_version": null, "rule_detail": null,
+  "fallback_reason": null, "error_code": null, "request_id": null,
+  "agent_version": 3, "rule_id": null, "rule_version": null, "rule_detail": null,
   "pipeline_version": 4, "coalesced_into": null,
   "turn_id": "<turn ID>", "result_preview": "21.5",
   "cost_usd": 0.0021, "input_tokens": 900, "uncached_input_tokens": 300,
@@ -5147,6 +5150,15 @@ reads the first 2000 characters after the leading white space, replaces
 each whole secret, and then drops the end of a cut text that can hold a
 part of a secret. It is `null` when the
 invocation has no result and no error, for example while it runs.
+
+`request_id` is the provider request ID of the provider error that ended
+the invocation (TASK-91). A **provider request ID** is the value of the
+response header `x-request-id` that OpenAI and OpenRouter send. The
+support of the provider finds a request by it. It is `null` when the
+invocation did not end with a provider error, or when the response had no
+such header. Only the conversation turns of code agents set it. The
+provider calls of every invocation have their own `request_id` (see
+"Read an invocation trace").
 
 `coalesced_into` is the ID of the head of a part (see "Event and schedule
 data"): the invocation that answered a `coalesced` part, or the cancelled
@@ -5292,7 +5304,8 @@ conversation turn of a code agent has the differences in the list below.
  "audit": [<audit entry>],
  "provider_calls": [{"id": 1, "started_at": "...", "finished_at": "...",
    "call_type": "chat", "purpose": "turn", "provider": "openai",
-   "model": "...", "status": "ok", "error": null, "input_tokens": 900,
+   "model": "...", "status": "ok", "error": null, "request_id": null,
+   "input_tokens": 900,
    "uncached_input_tokens": 300, "cache_read_tokens": 600,
    "cache_write_tokens": 0, "output_tokens": 40, "reasoning_tokens": 12,
    "cache_hit_ratio": 0.667, "cache_lifetime": "12h",
@@ -5356,7 +5369,8 @@ conversation turn of a code agent has the differences in the list below.
   `python: the script exited with code 1: ...`.
 - `tool_calls[].audit` is the audit row of the call, or `null`.
 - The trace of a conversation turn (TASK-71) has one entry in `turns`. Its
-  `id` is the invocation ID, `input` is the wake of the turn, `result` is
+  `request_id` is the `request_id` of the invocation. Its `id` is the
+  invocation ID, `input` is the wake of the turn, `result` is
   its final text, `prompt` is empty and `messages` is `null`: the tree of
   the agent holds the messages (`.hagent/history/`). `usage.requests` is
   the count of provider calls. `tool_calls` lists each tool call of the
@@ -5428,6 +5442,10 @@ conversation turn of a code agent has the differences in the list below.
   with cache markers. `cache_lifetime` is `null` when the lifetime is not
   known, when the call did not cache, and for calls from before this
   field.
+- `request_id` is the provider request ID of a failed call (see "List
+  invocations"). It is `null` for a call that did not fail, for a
+  response without the header, and for calls from before this field. A
+  call that failed inside an open stream has the ID of the stream.
 - `reasoning_effort` is the requested reasoning effort: the effort of the
   model reference of the call (see "Agent definition"). It is not the
   level that went out: Pydantic AI can send the nearest level that the

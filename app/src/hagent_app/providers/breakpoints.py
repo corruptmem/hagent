@@ -46,13 +46,17 @@ from collections.abc import Mapping, Sequence
 from contextvars import ContextVar
 from typing import Any, cast
 
+from openai import AsyncStream
 from openai.types import chat
 from pydantic_ai.messages import ModelMessage
 from pydantic_ai.models import Model, ModelRequestParameters
 from pydantic_ai.models._prompt_cache import LOOKBACK_SAFE_BLOCKS
+from pydantic_ai.models.openai import OpenAIChatModelSettings, OpenAIStreamedResponse
 from pydantic_ai.models.openrouter import OpenRouterModel
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.settings import ModelSettings
+
+from hagent_app.providers.errors import attach_request_id, request_id_of
 
 __all__ = [
     "OpenRouterChatModel",
@@ -157,7 +161,27 @@ def _blocks(message: Mapping[str, Any]) -> int:
 
 
 class OpenRouterChatModel(OpenRouterModel):
-    """``OpenRouterModel`` with the moving breakpoint for collapsed turns."""
+    """``OpenRouterModel`` with the moving breakpoint for collapsed turns.
+
+    It also attaches the provider request ID (TASK-91) to an error in the
+    first chunk of a stream. Pydantic AI reads that chunk while it opens
+    the stream, so ``MeteredModel`` gets no stream to read the ID from.
+    """
+
+    async def _process_streamed_response(
+        self,
+        response: AsyncStream[chat.ChatCompletionChunk],
+        model_request_parameters: ModelRequestParameters,
+        model_settings: OpenAIChatModelSettings | None = None,
+    ) -> OpenAIStreamedResponse:
+        try:
+            return await super()._process_streamed_response(
+                response, model_request_parameters, model_settings
+            )
+        except Exception as err:
+            headers = getattr(getattr(response, "response", None), "headers", None)
+            attach_request_id(err, request_id_of(headers))
+            raise
 
     async def _map_messages(
         self,

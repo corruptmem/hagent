@@ -76,7 +76,9 @@ def test_the_invocations_stay_and_take_the_code_path(tmp_path: Path) -> None:
     before = conn.execute("SELECT rowid, * FROM invocations ORDER BY rowid").fetchall()
     migrate(conn, default_source())
     after = conn.execute("SELECT rowid, * FROM invocations ORDER BY rowid").fetchall()
-    assert [tuple(r) for r in after] == [tuple(r) for r in before]
+    # Later migrations add columns at the end (1520: request_id).
+    width = len(before[0])
+    assert [tuple(r)[:width] for r in after] == [tuple(r) for r in before]
     names = {
         r[0]
         for r in conn.execute(

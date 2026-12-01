@@ -61,6 +61,8 @@ class Reply:
     json_body: Any = None
     text: str | None = None
     gate: asyncio.Event | None = None
+    # Extra response headers, for example ``x-request-id``.
+    headers: dict[str, str] | None = None
 
 
 @dataclass
@@ -101,6 +103,13 @@ class FakeProviders:
         if reply.gate is not None:
             await reply.gate.wait()
         streamed = isinstance(body, dict) and body.get("stream") is True
+        response = self._response(reply, streamed=streamed)
+        if reply.headers:
+            response.headers.update(reply.headers)
+        return response
+
+    @staticmethod
+    def _response(reply: Reply, *, streamed: bool) -> httpx2.Response:
         if reply.fixture is not None:
             data = fixture(reply.fixture)
             if "response" in data:

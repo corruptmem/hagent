@@ -1043,6 +1043,30 @@ async def test_a_code_turn_retries_in_one_layer(rig: Rig) -> None:
     assert calls == 3
 
 
+async def test_a_failed_turn_keeps_the_provider_request_id(rig: Rig) -> None:
+    """TASK-91: a provider error ends the turn. The outcome holds the
+    request ID of the response; an error without one holds none."""
+    agent = await rig.agent()
+
+    def refused(_m: list[ModelMessage], _i: AgentInfo) -> ModelResponse:
+        raise ModelHTTPError(
+            400, "chat", body="blocked", headers={"x-request-id": "req_turn"}
+        )
+
+    rig.script.reply = refused
+    outcome = await rig.turn(agent)
+    assert not outcome.ok
+    assert outcome.request_id == "req_turn"
+
+    def bare(_m: list[ModelMessage], _i: AgentInfo) -> ModelResponse:
+        raise ModelHTTPError(400, "chat", body="blocked")
+
+    rig.script.reply = bare
+    outcome = await rig.turn(agent)
+    assert not outcome.ok
+    assert outcome.request_id is None
+
+
 @pytest.mark.parametrize("case", ["duplicate", "front_matter", "large_agents_md"])
 async def test_a_bad_file_of_the_agent_does_not_stop_the_turn(
     rig: Rig, case: str

@@ -601,7 +601,10 @@ def turn_cost(conn: sqlite3.Connection, invocation_id: str) -> dict[str, Any] | 
 # ------------------------------------------------------------ the rows
 
 
-_COLUMNS = "id, started_at, ended_at, reasons, status, reloaded, error, reply, wake"
+_COLUMNS = (
+    "id, started_at, ended_at, reasons, status, reloaded, error, reply, wake,"
+    " request_id"
+)
 
 
 def _row_data(r: Any) -> dict[str, Any]:
@@ -615,6 +618,7 @@ def _row_data(r: Any) -> dict[str, Any]:
         "error": r[6],
         "reply": r[7],
         "wake": json.loads(r[8]),
+        "request_id": r[9],
     }
 
 

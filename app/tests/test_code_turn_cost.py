@@ -224,6 +224,34 @@ async def test_each_turn_of_any_reason_is_an_invocation_row(wenv: Env) -> None:
     assert turn["usage"]["requests"] == 2
 
 
+async def test_a_failed_turn_stores_its_request_id(wenv: Env) -> None:
+    """TASK-91: the turn row, the invocation row and the trace of a turn
+    that a provider error ended hold the provider request ID."""
+    agent = await wenv.agent()
+    starter = MeteredStarter(
+        wenv.db,
+        [TurnOutcome(ok=False, error="ModelHTTPError: 400", request_id="req_t")],
+    )
+    wenv.waker.starter = starter
+    await wenv.fail(agent, "fp-1")
+    await wenv.turn()
+    ident = run_id(agent.id, 1)
+    row = await wenv.db.run(
+        lambda c: c.execute(
+            "SELECT t.request_id, i.request_id FROM code_turns t"
+            " JOIN invocations i ON i.id = ? WHERE t.id = 1",
+            (ident,),
+        ).fetchone()
+    )
+    assert tuple(row) == ("req_t", "req_t")
+    trace = await wenv.db.run(lambda c: queries.invocation_trace(c, ident))
+    assert trace is not None
+    assert trace["invocation"]["request_id"] == "req_t"
+    assert trace["turns"][0]["request_id"] == "req_t"
+    items = {i["id"]: i for i in await _list(wenv.db, agent.id)}
+    assert items[ident]["request_id"] == "req_t"
+
+
 async def test_the_trace_of_a_turn_holds_its_tool_calls(rig: Rig) -> None:
     """AC2 with the real runner: the model calls a tool outside the scope.
     The trace of the turn row shows the call, denied, with its audit row,

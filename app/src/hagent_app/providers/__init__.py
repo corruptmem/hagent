@@ -36,6 +36,7 @@ from hagent_app.providers.errors import (
     ProviderError,
     ProviderHTTPError,
     ProviderResponseError,
+    provider_request_id,
 )
 from hagent_app.providers.meter import BudgetState, CallSpec, Meter
 from hagent_app.providers.prices import PriceTable, TokenUsage
@@ -78,4 +79,5 @@ __all__ = [
     "YesNoQuestion",
     "build_chat_model",
     "current_invocation",
+    "provider_request_id",
 ]

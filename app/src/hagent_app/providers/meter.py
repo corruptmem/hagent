@@ -19,7 +19,9 @@ async with meter.call(spec, estimate) as call:
 
 ``call`` reserves the cost first. It raises ``BudgetExceededError`` when the
 reservation does not fit. On exit it writes one ``provider_calls`` row and
-deletes the reservation in one transaction.
+deletes the reservation in one transaction. The row of a failed call keeps
+the provider request ID of the error (``request_id``, TASK-91), when the
+response had one (``errors.provider_request_id``).
 
 The reservation check and insert run in one ``BEGIN IMMEDIATE`` transaction
 on the single database thread, so two reservations never interleave.
@@ -46,7 +48,11 @@ import anyio
 from hagent_app.guardrails import runtime as guardrails_runtime
 from hagent_app.providers.cache import CacheUse
 from hagent_app.providers.config import KeySource, ProvidersConfig, redact
-from hagent_app.providers.errors import BudgetExceededError, PriceUnknownError
+from hagent_app.providers.errors import (
+    BudgetExceededError,
+    PriceUnknownError,
+    provider_request_id,
+)
 from hagent_app.providers.prices import (
     PricedCost,
     PriceTable,
@@ -330,19 +336,22 @@ class Meter:
             yield call
         except BaseException as err:
             error = redact(f"{type(err).__name__}: {err}", self._keys)
+            request_id = provider_request_id(err)
             # Shield the record, so a cancelled call still frees its
             # reservation. An anyio scope, because an anyio deadline
             # (``request_timeout``) cancels each await again until its scope
             # ends, and ``asyncio.shield`` would then detach the record.
             with anyio.CancelScope(shield=True):
-                await self._finish(call, error=error)
+                await self._finish(call, error=error, request_id=request_id)
             raise
         if call.usage is None:
             await self._finish(call, error="the provider did not report usage")
         else:
             await self._finish(call, error=None)
 
-    async def _finish(self, call: MeteredCall, error: str | None) -> None:
+    async def _finish(
+        self, call: MeteredCall, error: str | None, request_id: str | None = None
+    ) -> None:
         spec = call.spec
         usage = call.usage or TokenUsage()
         computed: PricedCost | None = None
@@ -420,6 +429,7 @@ class Meter:
             int(spec.cache is not None and spec.cache.sent),
             spec.reasoning_effort,
             int(spec.reasoning_effort_sent),
+            request_id,
         )
         reservation_id = call.reservation.id
 
@@ -440,9 +450,10 @@ _INSERT_CALL = (
     " computed_cost_pusd, provider_cost_pusd, drift, price_source, price_version,"
     " reserved_pusd, invocation_id, reasoning_tokens, purpose, input_rate_pusd,"
     " cache_read_rate_pusd, cache_write_rate_pusd, output_rate_pusd,"
-    " cache_lifetime, cache_lifetime_sent, reasoning_effort, reasoning_effort_sent)"
+    " cache_lifetime, cache_lifetime_sent, reasoning_effort, reasoning_effort_sent,"
+    " request_id)"
     " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
-    " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
 
 

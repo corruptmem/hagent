@@ -1573,6 +1573,12 @@ export const NOTES = {
   newConversation:
     "The next turn starts with no earlier messages. It keeps the instructions, AGENTS.md, the plan, knowledge/ and state/. The old turns stay in git, in this chat and in the conversation search of the agent.",
   transcriptReplyCut: "The chat shows only the start of this reply",
+  requestId: "Provider request ID",
+  requestIdHelp:
+    "The provider sent this ID with the failed request. Give it to the support of the provider, so that it can find the request.",
+  requestIdCopied: "Copied the request ID.",
+  requestIdCopyFailed:
+    "The browser did not copy the request ID. Select the ID and copy it.",
   transcriptWaiting:
     "The message waits for a turn. A turn starts when no other turn runs and the budget of the agent allows it.",
   chatActions:

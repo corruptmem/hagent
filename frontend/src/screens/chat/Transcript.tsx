@@ -32,6 +32,7 @@ import {
 } from "../../api/transcript";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { Markdown } from "../../components/Markdown";
+import { RequestId } from "../../components/RequestId";
 import {
   CodeBlock,
   EmptyState,
@@ -452,6 +453,7 @@ function TurnView({
         {turn.error ? (
           <p className="error">The turn ended with an error: {turn.error}</p>
         ) : null}
+        {turn.error ? <RequestId id={turn.request_id} /> : null}
         <div className="chat-meta chat-foot">
           {turn.status === "ok" ? null : (
             <StatusChip tone={statusTone(turn.status)}>

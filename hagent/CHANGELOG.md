@@ -90,6 +90,16 @@
   `knowledge/` and `state/`. The old turns stay in git, in the chat and in
   `search_conversation_history`. When the provider refuses two turns in a
   row (a content refusal), the chat shows a hint with this action.
+- Providers: a failed provider request now records the provider request ID
+  (TASK-91). OpenAI and OpenRouter send it in the response header
+  `x-request-id`. The support of the provider finds a request by it, for
+  example a request that the provider refused as unsafe. The ID goes into
+  the provider call record, the failed conversation turn of a code agent
+  and its invocation. The chat of a code agent and the invocation trace
+  show the ID next to the error, with a copy button. The API adds
+  `request_id` to the invocation, the provider calls of a trace and the
+  conversation turns. Pipeline agent invocations show the ID only on their
+  provider calls.
 
 ## 0.5.11
 

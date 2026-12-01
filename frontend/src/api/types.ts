@@ -940,6 +940,8 @@ export interface InvocationSummary {
   path: InvocationPath | null;
   fallback_reason: string | null;
   error_code: string | null;
+  /** The provider request ID of the error that ended it (TASK-91). */
+  request_id?: string | null;
   agent_version: number | null;
   rule_id: string | null;
   rule_version: number | null;
@@ -1082,6 +1084,8 @@ export interface TraceTurn {
   status: string;
   stop_reason: string | null;
   error: string | null;
+  /** A conversation turn: the provider request ID of its error (TASK-91). */
+  request_id?: string | null;
   input: unknown;
   prompt: string;
   result: unknown;
@@ -1121,6 +1125,8 @@ export interface ProviderCall extends BilledTokens {
   model: string;
   status: string;
   error: string | null;
+  /** The provider request ID of a failed call (TASK-91). */
+  request_id?: string | null;
   /** Cache-read tokens as a share of input tokens; null without input. */
   cache_hit_ratio: number | null;
   /** The cache lifetime of the call; null when not known (TASK-29). */

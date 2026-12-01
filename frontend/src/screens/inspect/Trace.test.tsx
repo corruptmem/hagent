@@ -194,6 +194,42 @@ describe("invocation trace", () => {
     expect(cells).toEqual(["high", "low (not sent)", "–"]);
   });
 
+  it("shows the provider request ID of the error and of a failed call", async () => {
+    const base = makeTrace({
+      provider_calls: [
+        makeProviderCall({
+          status: "error",
+          error: "ModelHTTPError: status_code: 400",
+          request_id: "req_call_1",
+        }),
+        makeProviderCall({ id: 2 }),
+      ],
+    });
+    const trace: Trace = {
+      ...base,
+      invocation: {
+        ...base.invocation,
+        status: "error",
+        error: "ModelHTTPError: status_code: 400",
+        request_id: "req_inv_1",
+      },
+    };
+    fakeApi((call) =>
+      call.path === `/api/inspect/invocations/${INV_ID}`
+        ? { status: 200, body: trace }
+        : undefined,
+    );
+    renderApp(`/inspect/invocations/${INV_ID}`);
+    expect((await screen.findByText("req_inv_1")).tagName).toBe("CODE");
+    const table = await screen.findByRole("table", { name: "Provider calls" });
+    expect(within(table).getByText("req_call_1").tagName).toBe("CODE");
+    expect(
+      within(table).getAllByRole("button", {
+        name: "Copy provider request id",
+      }),
+    ).toHaveLength(1);
+  });
+
   it("shows the spec of the rule version that answered", async () => {
     const trace = makeTrace({ turns: [] });
     trace.invocation = {
