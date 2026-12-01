@@ -32,9 +32,12 @@ run = ["uv run ruff format .", "uv run ruff check --fix ."]
 description = "Static type checking"
 run = "uv run mypy"
 
+# pytest-xdist runs the app tests in HAGENT_TEST_WORKERS processes (default
+# 4). Each worker gets its own folder under the base temp folder. Set
+# HAGENT_TEST_WORKERS=0 to run in one process.
 [tasks.test]
 description = "Run tests"
-run = "uv run pytest"
+run = "uv run pytest -n ${HAGENT_TEST_WORKERS:-4} --dist worksteal"
 
 # The HA integration has its own uv project (integration/pyproject.toml),
 # because HA Core pins conflict with the app. Two environments:
