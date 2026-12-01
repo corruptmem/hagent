@@ -1890,8 +1890,9 @@ holds the runner. The app binds it to the wake service at start.
      provider default. For OpenRouter `anthropic/claude-opus-5.5` that is
      5 minutes (the `anthropic_cache_control` form; the `Caching`
      capability sets the markers), or 1 hour with
-     `default_cache_lifetime` `1h`. A model with no known lifetime has a
-     window of zero. So the conversation stays on the fallback model while
+     `default_cache_lifetime` `1h`. A model with no known lifetime gets
+     `UNKNOWN_CACHE_WINDOW` (5 minutes, the shortest common provider cache
+     lifetime). So the conversation stays on the fallback model while
      a later request reads its cache, and a refused conversation does not
      pay for a refused request and a new bisection in each step. After the
      window, the next step starts on the chat model. When it refuses

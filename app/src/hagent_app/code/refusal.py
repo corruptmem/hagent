@@ -47,7 +47,7 @@ Terms:
   table of ``providers/cache.py``). For an Anthropic model through
   OpenRouter it is the provider default of 5 minutes, or 1 hour when the
   setting ``default_cache_lifetime`` is ``1h``. A model with no known
-  lifetime has a window of zero: each request step starts on the chat model.
+  lifetime has the window ``UNKNOWN_CACHE_WINDOW`` (5 minutes).
 
 Limits:
 
@@ -119,6 +119,12 @@ PLACEHOLDER = (
     "[hagent: the provider refused a request that held this message. The app "
     "replaced its content with this note.]"
 )
+
+# The cache window of a fallback model with no known cache lifetime: 5
+# minutes, the shortest common provider cache lifetime (Anthropic 5m, OpenAI
+# in_memory 5 to 10 minutes). A zero window would send each later step to
+# the chat model, which refuses again and bisects again.
+UNKNOWN_CACHE_WINDOW = timedelta(minutes=5)
 
 type Record = Callable[[dict[str, Any]], Awaitable[None]]
 
@@ -530,10 +536,10 @@ class RefusalRecovery(AbstractCapability[None]):
 
 
 def lifetime_window(use: CacheUse | None) -> timedelta:
-    """The cache window of a cache lifetime, or zero for no known lifetime."""
-    if use is None:
-        return timedelta(0)
-    return timedelta(seconds=LIFETIME_SECONDS.get(use.lifetime, 0))
+    """The cache window of a cache lifetime, or ``UNKNOWN_CACHE_WINDOW`` for
+    no known lifetime."""
+    seconds = None if use is None else LIFETIME_SECONDS.get(use.lifetime)
+    return UNKNOWN_CACHE_WINDOW if seconds is None else timedelta(seconds=seconds)
 
 
 def cache_window(model: Model) -> timedelta:
@@ -541,7 +547,7 @@ def cache_window(model: Model) -> timedelta:
     inner: Model = model
     while not isinstance(inner, MeteredModel):
         if not isinstance(inner, WrapperModel):
-            return timedelta(0)
+            return UNKNOWN_CACHE_WINDOW
         inner = inner.wrapped
     return lifetime_window(inner.cache)
 
@@ -609,6 +615,7 @@ __all__ = [
     "PLACEHOLDER",
     "PROBE_MAX_TOKENS",
     "PURPOSE_PROBE",
+    "UNKNOWN_CACHE_WINDOW",
     "RefusalRecovery",
     "WarmFallback",
     "blank",

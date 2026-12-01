@@ -1607,8 +1607,8 @@ refusal, the app recovers the turn (TASK-90):
    prompt cache is warm: the time since the last request to it is less
    than the cache lifetime that the app uses for it (5 minutes for an
    Anthropic model through OpenRouter, or 1 hour when the setting
-   `default_cache_lifetime` is `1h`). For a model with no known lifetime
-   the time is zero, so each request step starts on `models.chat`. After that, the next request goes to `models.chat`. When it
+   `default_cache_lifetime` is `1h`). A model with no known lifetime gets
+   5 minutes, the shortest common provider cache lifetime. After that, the next request goes to `models.chat`. When it
    refuses again, the recovery runs again. A new conversation also starts
    on `models.chat`. In a turn that starts on the refusal fallback model,
    a refusal or another provider error of that model (not a spent budget)

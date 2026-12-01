@@ -40,6 +40,7 @@ from hagent_app.code.refusal import (
     EVENT,
     PLACEHOLDER,
     PURPOSE_PROBE,
+    UNKNOWN_CACHE_WINDOW,
     cache_window,
     cut_points,
     foreign_parts_removed,
@@ -664,10 +665,15 @@ def test_the_cache_window_comes_from_the_lifetime_of_the_model() -> None:
     opus = ("openrouter", "anthropic/claude-opus-5.5")
     assert lifetime_window(table.resolve(*opus, None)) == timedelta(minutes=5)
     assert lifetime_window(table.resolve(*opus, "1h")) == timedelta(hours=1)
-    assert lifetime_window(None) == timedelta(0)
+    # No known lifetime: the shortest common provider lifetime.
+    assert timedelta(minutes=5) == UNKNOWN_CACHE_WINDOW
+    assert lifetime_window(None) == UNKNOWN_CACHE_WINDOW
+    unknown = table.resolve("openai", "gpt-5-mini", None)
+    assert unknown is None
+    assert lifetime_window(unknown) == UNKNOWN_CACHE_WINDOW
     # A model without a metered model has no known lifetime.
     plain = Script(reply=lambda _m, _i: _text("x")).model()
-    assert cache_window(plain) == timedelta(0)
+    assert cache_window(plain) == UNKNOWN_CACHE_WINDOW
     # The window of the production model: the cache use of its
     # ``MeteredModel``, under the retry wrapper of the app.
     meter: Any = None
