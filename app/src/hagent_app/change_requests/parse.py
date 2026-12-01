@@ -57,6 +57,8 @@ PACKAGE_NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?")
 _CLAUSE = r"(?:===|~=|==|!=|<=|>=|<|>)\s*[A-Za-z0-9.*+!_-]+"
 SPECIFIER = re.compile(rf"\s*{_CLAUSE}\s*(?:,\s*{_CLAUSE}\s*)*")
 PACKAGE_KEYS = frozenset({"name", "specifier", "reason"})
+# The tables of requests/packages.toml that the app drops (TASK-66.9.2).
+DROPPED_TABLES = frozenset({"tool"})
 
 
 class RequestInvalidError(ValueError):
@@ -267,6 +269,9 @@ class PackagesRequest:
 
     reason: str
     packages: tuple[PackageItem, ...]
+    # The tables of the file that the app dropped (``tool``): no [tool.uv]
+    # table of the agent reaches the environment.
+    dropped: tuple[str, ...] = ()
 
 
 def _package(index: int, item: object) -> PackageItem:
@@ -311,10 +316,14 @@ def parse_packages(text: str) -> PackagesRequest:
     """Parse ``requests/packages.toml``: one ``[[package]]`` table for each
     package. Raise ``RequestInvalidError``.
 
-    The file holds nothing else. So a request cannot bring a ``[tool.uv]``
-    table (an index, a source or a find-links entry) into the environment.
+    The app drops a ``[tool]`` table (for example ``[tool.uv]``: an index, a
+    source or a find-links entry), so it never reaches the environment. The
+    file holds nothing else.
     """
     data = _toml(text)
+    dropped = tuple(sorted(DROPPED_TABLES & set(data)))
+    for name in dropped:
+        del data[name]
     extra = sorted(set(data) - {"package"})
     if extra:
         msg = f"the file can hold [[package]] tables only, not {', '.join(extra)[:200]}"
@@ -332,4 +341,4 @@ def parse_packages(text: str) -> PackagesRequest:
         msg = "a package name occurs twice"
         raise _invalid(msg)
     reason = "; ".join(p.reason for p in packages)[:MAX_REASON_CHARS]
-    return PackagesRequest(reason, packages)
+    return PackagesRequest(reason, packages, dropped)

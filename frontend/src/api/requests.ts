@@ -10,6 +10,7 @@ export type RequestStatus =
   | "applying"
   | "approved"
   | "rejected"
+  | "revoked"
   | "superseded"
   | "withdrawn"
   | "invalid";
@@ -98,6 +99,12 @@ export const requestsApi = {
       "POST",
       `${base(id)}/${encodeURIComponent(requestId)}/approve`,
       { base_version: baseVersion, note },
+    ),
+  revoke: (id: string, requestId: string, note: string) =>
+    request<ChangeRequest>(
+      "POST",
+      `${base(id)}/${encodeURIComponent(requestId)}/revoke`,
+      { note },
     ),
   reject: (id: string, requestId: string, note: string) =>
     request<ChangeRequest>(

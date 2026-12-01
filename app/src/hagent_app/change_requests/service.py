@@ -100,17 +100,21 @@ _LOG = logging.getLogger(__name__)
 
 TOPIC = "code_requests"
 PENDING = "pending"
-DECIDED = frozenset({"approved", "rejected"})
+DECIDED = frozenset({"approved", "rejected", "revoked"})
 APPLYING = "applying"
 STATUSES = (
     PENDING,
     APPLYING,
     "approved",
     "rejected",
+    "revoked",
     "superseded",
     "withdrawn",
     "invalid",
 )
+# The note of a package request that the app applied without approval
+# (operator policy, TASK-66.9.2).
+POLICY_NOTE = "Applied without approval: the package policy allows it."
 # The error of a package request that an app stop interrupted.
 INTERRUPTED = "the app stopped before the package change ended; ask again"
 # The git modes of a regular file. A symlink has 120000, a submodule 160000.
@@ -453,7 +457,9 @@ class ChangeRequestService:
         if last is not None and last.status == PENDING and status == PENDING:
             self.publish("superseded", await self.row(last.id))
         self.publish("created", row)
-        if status == PENDING:
+        if status == PENDING and kind != "packages":
+            # A package request applies without approval; the operator gets
+            # a notice after the change (RequestDecisions).
             await self._send_notice(agent, row)
         return row
 
@@ -567,6 +573,17 @@ class ChangeRequestService:
             return [RequestRow.from_row(r) for r in rows]
 
         return [r.to_json() for r in await self._db.run(run)]
+
+    async def pending_packages(self) -> tuple[str, ...]:
+        """The IDs of the pending package requests of all agents, oldest
+        first."""
+        rows = await self._db.run(
+            lambda c: c.execute(
+                "SELECT id FROM code_requests WHERE kind = 'packages' "
+                "AND status = 'pending' ORDER BY created_at, rowid"
+            ).fetchall()
+        )
+        return tuple(str(r[0]) for r in rows)
 
     async def pending_count(self, agent_id: str) -> int:
         """The count of pending requests of ``agent_id``."""
@@ -690,7 +707,7 @@ class ChangeRequestService:
                 RequestRow.from_row(r)
                 for r in c.execute(
                     f"SELECT {_COLUMNS} FROM code_requests WHERE agent_id = ? "  # noqa: S608 - fixed columns
-                    "AND status IN ('approved', 'rejected') "
+                    "AND status IN ('approved', 'rejected', 'revoked') "
                     "AND decision_commit IS NULL",
                     (agent_id,),
                 ).fetchall()
@@ -792,81 +809,208 @@ class RequestDecisions:
                 # change event does the same again and finds no change.
                 await self._requests.repos.sync(agent_id)
             else:
-                assert parsed.packages is not None  # noqa: S101 - packages kind
-                return await self._start_packages(row, parsed.packages, note)
+                raise RequestError(
+                    409,
+                    "applies_without_approval",
+                    "a package request applies without approval; "
+                    "revoke it after it applied, or reject it now",
+                )
             decided = await self._decide(row, "approved", note, version=version)
         return decided.to_json()
 
-    async def _start_packages(
-        self, row: RequestRow, packages: PackagesRequest, note: str
+    async def auto_apply(self, request_id: str) -> None:
+        """Apply a pending package request without approval (operator
+        policy, TASK-66.9.2). The component calls it after the intake. A
+        request that is no longer pending is left as it is."""
+        try:
+            row = await self._requests.row(request_id)
+        except RequestError:
+            return
+        if row.kind != "packages":
+            return
+        async with self._requests.lock(row.agent_id):
+            try:
+                _agent, row = await self._requests.pending(row.agent_id, request_id)
+            except RequestError:
+                return
+            try:
+                parsed = parse_packages(row.current_text)
+            except RequestInvalidError as err:
+                await self._decide(row, "rejected", "", error="; ".join(err.problems))
+                return
+            if self.envs is None:
+                _LOG.warning(
+                    "package request %s stays pending: no environment service",
+                    request_id,
+                )
+                return
+            await self._start(
+                row,
+                note=POLICY_NOTE,
+                wanted={p.name: p.requirement for p in parsed.packages},
+                extra={"dropped": list(parsed.dropped)} if parsed.dropped else {},
+                revoke=False,
+            )
+
+    async def revoke(
+        self, agent_id: str, request_id: str, *, note: str
     ) -> dict[str, Any]:
-        """Mark an approved package request ``applying`` and start the
-        change in the background: lock, lock diff, build, check, render.
-        The caller holds the agent lock."""
+        """Revoke an applied package request: restore the requirements of
+        before it, lock, build and check (in the background). Raise
+        ``RequestError``."""
+        async with self._requests.lock(agent_id):
+            row = await self._requests.row(request_id)
+            if row.agent_id != agent_id:
+                raise RequestError(404, "request_not_found", "no request with this ID")
+            previous = row.detail.get("previous")
+            if row.kind != "packages" or row.status != "approved":
+                raise RequestError(
+                    409,
+                    "not_revocable",
+                    "only an applied package request can be revoked",
+                )
+            if not isinstance(previous, dict) or not previous:
+                raise RequestError(
+                    409, "not_revocable", "the request holds no earlier requirements"
+                )
+            return await self._start(
+                row,
+                note=note,
+                wanted={
+                    str(k): v if isinstance(v, str) else None
+                    for k, v in previous.items()
+                },
+                extra={},
+                revoke=True,
+            )
+
+    async def _start(
+        self,
+        row: RequestRow,
+        *,
+        note: str,
+        wanted: dict[str, str | None],
+        extra: dict[str, Any],
+        revoke: bool,
+    ) -> dict[str, Any]:
+        """Mark the request ``applying`` and start the environment change in
+        the background. The caller holds the agent lock."""
         envs = self.envs
         if envs is None:
             raise RequestError(
-                409, "not_supported", "the app cannot apply package requests now"
+                409, "not_supported", "the app cannot change environments now"
             )
         now = _now()
+        merged = json.dumps({**row.detail, **extra})
+        old = row.status
         await self._requests.database.run(
             lambda c: c.execute(
                 "UPDATE code_requests SET status = 'applying', note = ?, "
-                "updated_at = ? WHERE id = ? AND status = 'pending'",
-                (note or None, now, row.id),
+                "detail = ?, updated_at = ? WHERE id = ? AND status = ?",
+                (note or None, merged, now, row.id, old),
             )
         )
         started = await self._requests.row(row.id)
         self._requests.publish("applying", started)
         task = asyncio.get_running_loop().create_task(
-            self._apply_packages(envs, started, packages)
+            self._apply(envs, started, wanted, revoke=revoke)
         )
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         return started.to_json()
 
-    async def _apply_packages(
-        self, envs: EnvService, row: RequestRow, packages: PackagesRequest
+    async def _apply(
+        self,
+        envs: EnvService,
+        row: RequestRow,
+        wanted: dict[str, str | None],
+        *,
+        revoke: bool,
     ) -> None:
-        """The change of an approved package request (design-code-first
-        8.3). A failed lock or build rejects the request with the error."""
+        """The environment change of a package request or of its revoke
+        (design-code-first 8.3). A failed step rejects the request (a failed
+        revoke leaves it approved, with the error)."""
 
         async def locked(diff: dict[str, Any]) -> None:
             # The lock diff shows before the build starts.
-            await self._set_detail(row.id, {"lock_diff": diff})
+            key = "revoke_lock_diff" if revoke else "lock_diff"
+            await self._set_detail(row.id, {key: diff})
 
         try:
-            diff = await envs.apply_packages(row.agent_id, packages.packages, locked)
-        except BuildError as err:
-            text = f"{err.stage}: {err.text}"[-4000:]
-            async with self._requests.lock(row.agent_id):
-                await self._decide(
-                    await self._requests.row(row.id),
-                    "rejected",
-                    row.note or "",
-                    error=text,
-                    detail={"stage": err.stage},
-                )
-            return
+            result = await envs.apply_requirements(row.agent_id, wanted, locked)
         except Exception as err:
-            _LOG.exception("code agent %s: the package change failed", row.agent_id)
+            if isinstance(err, BuildError):
+                text = f"{err.stage}: {err.text}"[-4000:]
+                stage: dict[str, Any] = {"stage": err.stage}
+            else:
+                _LOG.exception("code agent %s: the package change failed", row.agent_id)
+                text = f"the package change failed: {type(err).__name__}"
+                stage = {}
             async with self._requests.lock(row.agent_id):
-                await self._decide(
-                    await self._requests.row(row.id),
-                    "rejected",
-                    row.note or "",
-                    error=f"the package change failed: {type(err).__name__}",
-                )
+                current = await self._requests.row(row.id)
+                if revoke:
+                    await self._back_to_approved(current, f"revoke failed: {text}")
+                else:
+                    await self._decide(
+                        current, "rejected", row.note or "", error=text, detail=stage
+                    )
             return
         # Render env/pyproject.toml and env/uv.lock as operator.
         await self._requests.repos.sync(row.agent_id)
         async with self._requests.lock(row.agent_id):
-            await self._decide(
-                await self._requests.row(row.id),
-                "approved",
-                row.note or "",
-                detail={"lock_diff": diff},
+            current = await self._requests.row(row.id)
+            if revoke:
+                decided = await self._decide(
+                    current,
+                    "revoked",
+                    row.note or "",
+                    detail={"revoke_lock_diff": result["lock_diff"]},
+                )
+            else:
+                decided = await self._decide(
+                    current,
+                    "approved",
+                    row.note or "",
+                    detail={
+                        "lock_diff": result["lock_diff"],
+                        "previous": result["previous"],
+                    },
+                )
+        if not revoke:
+            await self._notice_applied(decided)
+
+    async def _back_to_approved(self, row: RequestRow, error: str) -> None:
+        now = _now()
+        await self._requests.database.run(
+            lambda c: c.execute(
+                "UPDATE code_requests SET status = 'approved', error = ?, "
+                "updated_at = ? WHERE id = ? AND status = 'applying'",
+                (error[:4000], now, row.id),
             )
+        )
+        self._requests.publish("revoke_failed", await self._requests.row(row.id))
+
+    async def _notice_applied(self, row: RequestRow) -> None:
+        """Tell the operator about the new packages of an applied request."""
+        notify = self._requests.notify
+        if notify is None:
+            return
+        diff = row.detail.get("lock_diff")
+        added = diff.get("added", []) if isinstance(diff, dict) else []
+        names = (
+            ", ".join(f"{a.get('name')} {a.get('version')}" for a in added[:20])
+            or "no new package"
+        )
+        agent = await self._requests.code_agent(row.agent_id)
+        who = agent.definition.name if agent is not None else row.agent_id
+        message = (
+            f"The agent {who} added Python packages without approval: {names}. "
+            "Open the Requests tab of the agent in hagent to revoke them."
+        )
+        try:
+            await notify(row.id, "hagent: new packages", message)
+        except Exception:
+            _LOG.exception("cannot send the notice of change request %s", row.id)
 
     async def _set_detail(self, request_id: str, detail: dict[str, Any]) -> None:
         row = await self._requests.row(request_id)
@@ -888,7 +1032,8 @@ class RequestDecisions:
 
     async def close(self) -> None:
         """Stop each running package change. Its request stays
-        ``applying``; the next start rejects it (``INTERRUPTED``)."""
+        ``applying``; the next start rejects it (``INTERRUPTED``), or puts a
+        revoke back to ``approved``."""
         for task in list(self._tasks):
             task.cancel()
         await asyncio.gather(*list(self._tasks), return_exceptions=True)
@@ -906,7 +1051,13 @@ class RequestDecisions:
         )
         for row in rows:
             async with self._requests.lock(row.agent_id):
-                await self._decide(row, "rejected", row.note or "", error=INTERRUPTED)
+                if "previous" in row.detail:
+                    # A revoke: the applied change stays in force.
+                    await self._back_to_approved(row, f"revoke failed: {INTERRUPTED}")
+                else:
+                    await self._decide(
+                        row, "rejected", row.note or "", error=INTERRUPTED
+                    )
 
     async def reject(
         self, agent_id: str, request_id: str, *, note: str

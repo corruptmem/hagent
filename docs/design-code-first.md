@@ -800,33 +800,38 @@ A failed lock or a failed check rejects the request with the error text.
 The old environment stays. The operator can also change the environment
 directly in the management UI, with the same steps from step 3.
 
-**As built (TASK-66.9.2).** `EnvService.apply_packages` runs the steps
-under the build lock of the environment service, so no other build runs
-at the same time.
+**As built (TASK-66.9.2): package policy.** The operator decided
+(2026-12-01) that package requests are default-permissive: steps 1 to 5
+above run without approval when the guards hold. Core and `OPERATOR.md`
+requests keep approval (section 7.3).
 
-- The approval sets the request to `applying` and returns. The steps run
-  in the background, because a build can take minutes.
-- The merge edits only the `project.dependencies` array of the stored
-  `pyproject.toml` (`envs/packages.py`). The `[tool.uv]` tables of the
-  stored copy stay. The request parser accepts `[[package]]` tables with
-  a name, a version specifier and a reason only, so no `[tool.uv]` table,
-  URL, marker or extra comes from a request.
-- `uv lock` runs on a scratch project with the old lock, so each pin that
-  the change does not touch stays. It has the flags and the environment
-  of the build (`EnvBuilder.lock_argv`, `uv_env`), and the same uv cache.
-  So no built wheel can enter the cache (TASK-66.3 review N5).
-- The app stores the lock diff (added, removed and changed packages with
-  their versions) in the request before the build starts. The UI shows
-  it.
-- The build is the normal build of section 8.2, with the import check in
-  the sandbox. It switches `current` only after the check passes. Then the
-  app stores the new files as approved, with the build in force, in one
-  step (`EnvStore.approve`). A failed build therefore leaves the approved
-  files and the environment as they were.
-- The repository sync then commits `env/` as `operator`, and the code
-  runtime reloads the worker (`EnvService.on_built`).
+- **Guards.** `uv lock` gets `--exclude-newer` with the time 7 days ago
+  (`EnvService.min_age`), so each version that it picks is at least 7
+  days old. The lock must hold wheels with a hash for each package from
+  an index (`envs/packages.lock_problems`); else the step `guard` fails.
+  The build installs with `--no-build`. The parser drops a `[tool]` table
+  of the request file, so no `[tool.uv]` table of the agent reaches the
+  stored files. It refuses a URL, a marker, an extra, `pip` and `uv`.
+- **Flow.** The intake stores the request as `pending` and publishes the
+  change event. The change requests component then starts
+  `RequestDecisions.auto_apply`. The event keeps the intake free of the
+  definition writer (section 7.3 as built). The request is `applying`
+  while `EnvService.apply_requirements` runs under the build lock: the
+  merge, the lock, the guard, the lock diff (stored before the build), the
+  build with the import check, then `EnvStore.approve`. The approved files
+  change only after the check passes. The repository sync then commits
+  `env/` as `operator`, and the worker reloads.
+- **Notice.** The app logs each new package with a warning, and sends the
+  approvers a notice with the new packages after the change.
+- **Revoke.** `detail.previous` holds the requirement of each requested
+  name before the change. A revoke sets these again (it removes a new
+  package) and runs the same steps. A failed revoke leaves the request
+  `approved`, with the error.
 - An app stop cancels the steps. The next start rejects each request that
-  is still `applying`.
+  is still `applying` (a revoke goes back to `approved`), and applies each
+  package request that is still `pending`.
+- `uv lock --exclude-newer` also applies to the pins of the old lock. A
+  pin newer than the time limit can change. The lock diff shows it.
 - The UI to change the environment directly is not built.
 
 ## 9. Invocation and worker

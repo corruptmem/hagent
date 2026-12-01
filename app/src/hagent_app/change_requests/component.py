@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 from hagent_app.change_requests.api import RequestsApi
 from hagent_app.change_requests.service import (
+    TOPIC,
     ChangeRequestService,
     RequestDecisions,
 )
@@ -33,7 +34,7 @@ if TYPE_CHECKING:
     from hagent_app.approvals.component import ApprovalsComponent
     from hagent_app.code.component import CodeComponent
     from hagent_app.envs.component import EnvsComponent
-    from hagent_app.http.events import ChangeEvents
+    from hagent_app.http.events import ChangeEvent, ChangeEvents
     from hagent_app.repos.component import ReposComponent
 
 _LOG = logging.getLogger(__name__)
@@ -65,6 +66,8 @@ class RequestsComponent:
         self._service: ChangeRequestService | None = None
         self._decisions: RequestDecisions | None = None
         self._scan: asyncio.Task[Any] | None = None
+        self._tasks: set[asyncio.Task[None]] = set()
+        self._unsubscribe: Callable[[], None] | None = None
 
     @property
     def service(self) -> ChangeRequestService | None:
@@ -114,7 +117,26 @@ class RequestsComponent:
             envs=self._envs.service if self._envs is not None else None,
         )
         repos.after_commit = self._service.intake
+        if self._events is not None:
+            self._unsubscribe = self._events.subscribe(self._on_event)
         self._scan = asyncio.create_task(self._first_scan())
+
+    def _on_event(self, event: ChangeEvent) -> None:
+        """A new pending package request applies without approval
+        (operator policy, TASK-66.9.2)."""
+        if (
+            event.topic != TOPIC
+            or event.action != "created"
+            or event.data.get("kind") != "packages"
+            or event.data.get("status") != "pending"
+        ):
+            return
+        decisions = self._decisions
+        if decisions is None:
+            return
+        task = asyncio.get_running_loop().create_task(decisions.auto_apply(event.id))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
 
     async def scan(self) -> int:
         """Reject the package requests that an app stop left ``applying``,
@@ -125,7 +147,11 @@ class RequestsComponent:
         if service is None or decisions is None or not service.enabled():
             return 0
         await decisions.interrupted()
-        return await service.scan()
+        count = await service.scan()
+        # A package request that an app stop left pending.
+        for request_id in await service.pending_packages():
+            await decisions.auto_apply(request_id)
+        return count
 
     async def _first_scan(self) -> None:
         try:
@@ -134,12 +160,24 @@ class RequestsComponent:
             _LOG.exception("the first scan of change requests failed")
 
     async def idle(self) -> None:
-        """Wait for the first scan. For tests."""
+        """Wait for the first scan, the started changes and the package
+        changes. For tests."""
         if self._scan is not None:
             await asyncio.gather(self._scan, return_exceptions=True)
+        while self._tasks:
+            await asyncio.gather(*list(self._tasks), return_exceptions=True)
+            await asyncio.sleep(0)
+        if self._decisions is not None:
+            await self._decisions.idle()
 
     async def stop(self) -> None:
         """Unbind the intake and stop the first scan."""
+        if self._unsubscribe is not None:
+            self._unsubscribe()
+            self._unsubscribe = None
+        for task in list(self._tasks):
+            task.cancel()
+        await asyncio.gather(*list(self._tasks), return_exceptions=True)
         if self._scan is not None:
             self._scan.cancel()
             await asyncio.gather(self._scan, return_exceptions=True)

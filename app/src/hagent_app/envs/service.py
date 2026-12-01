@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
 from hagent_app.agents.service import AgentReader
@@ -20,9 +21,10 @@ from hagent_app.envs.builder import BuildError
 from hagent_app.envs.files import EnvFiles
 from hagent_app.envs.packages import (
     MergeError,
-    Requirement,
+    current_requirements,
     lock_diff,
-    merge_requirements,
+    lock_problems,
+    set_requirements,
 )
 from hagent_app.envs.store import EnvStore
 
@@ -31,6 +33,8 @@ if TYPE_CHECKING:
     from hagent_app.storage import Database
 
 _LOG = logging.getLogger(__name__)
+
+MIN_PACKAGE_AGE = timedelta(days=7)
 
 type Outcome = Literal["off", "not_code", "current", "failed_before", "built", "failed"]
 
@@ -56,23 +60,31 @@ class EnvService:
         # Called with the agent ID after each good build (task-66.4: the code
         # runtime reloads the worker). A listener must not block.
         self.on_built: list[Callable[[str], None]] = []
+        # The minimum age of a package version that a package request can
+        # add (TASK-66.9.2): uv lock --exclude-newer <now - min_age>.
+        self.min_age = MIN_PACKAGE_AGE
+        self.clock: Callable[[], datetime] = lambda: datetime.now(UTC)
 
-    async def apply_packages(
+    async def apply_requirements(
         self,
         agent_id: str,
-        packages: Sequence[Requirement],
+        wanted: Mapping[str, str | None],
         on_locked: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
-        """Add ``packages`` to the approved files of ``agent_id``
-        (design-code-first 8.3). Return the lock diff.
+        """Set the requirements ``wanted`` (normalized name to requirement,
+        or ``None`` to remove it) in the approved files of ``agent_id``
+        (design-code-first 8.3, TASK-66.9.2). Return ``lock_diff`` and
+        ``previous`` (the requirement of each name before the change, or
+        ``None``).
 
-        The steps run under the build lock: merge the requirements into the
-        stored ``pyproject.toml``, ``uv lock``, report the lock diff
-        (``on_locked``), build and check a new environment, then store the
-        new files as approved. The approved files change only after the
-        build and its import check passed, so a failure keeps the old files
-        and the old environment. Raise ``BuildError`` with the step and the
-        error text.
+        The steps run under the build lock: merge into the stored
+        ``pyproject.toml``, ``uv lock`` with the minimum package age
+        (``min_age``), the guard of the lock (``lock_problems``), report
+        the lock diff (``on_locked``), build and check a new environment,
+        then store the new files as approved. The approved files change
+        only after the build and its import check passed, so a failure keeps
+        the old files and the old environment. Raise ``BuildError`` with the
+        step and the error text.
         """
         if not self._enabled():
             raise BuildError("off", "the setting code_agents is off")
@@ -82,10 +94,17 @@ class EnvService:
                 raise BuildError("files", "the agent is not a code agent")
             files = await self.store.ensure(agent_id)
             try:
-                pyproject = merge_requirements(files.pyproject, packages)
+                previous = current_requirements(files.pyproject, list(wanted))
+                pyproject = set_requirements(files.pyproject, wanted)
             except MergeError as err:
                 raise BuildError("files", str(err)) from err
-            lock = await self.builder.lock(agent_id, EnvFiles(pyproject, files.lock))
+            cutoff = self.clock() - self.min_age
+            lock = await self.builder.lock(
+                agent_id, EnvFiles(pyproject, files.lock), cutoff
+            )
+            problems = lock_problems(lock)
+            if problems:
+                raise BuildError("guard", "; ".join(problems[:20]))
             new = EnvFiles(pyproject, lock)
             diff = lock_diff(files.lock, lock)
             if on_locked is not None:
@@ -96,13 +115,20 @@ class EnvService:
             if result.build is None:
                 raise BuildError(result.stage or "build", result.error or "")
             await self.store.approve(agent_id, new, result.build)
-            _LOG.info("code agent %s: environment %s in force", agent_id, result.build)
+            for item in diff["added"]:
+                _LOG.warning(
+                    "code agent %s: new package %s %s in environment %s",
+                    agent_id,
+                    item["name"],
+                    item["version"],
+                    result.build,
+                )
             for listener in list(self.on_built):
                 try:
                     listener(agent_id)
                 except Exception:
                     _LOG.exception("a build listener failed")
-            return diff
+            return {"lock_diff": diff, "previous": previous}
 
     async def cleanup(self) -> int:
         """Remove half-built folders, under the build lock. No build runs

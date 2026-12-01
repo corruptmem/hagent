@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-30 22:06'
+updated_date: '2026-12-01 00:34'
 labels:
   - code-first
 dependencies:
@@ -48,4 +48,6 @@ Read `requests/core.toml` and `requests/packages.toml` at each commit, validate 
 From the TASK-66.3 review (N5):
 - Do not share /data/uv-cache with a uv run that does not use --no-build. uv reuses cached wheels of built sdists also with --no-build. Today only the builder writes the cache, always with --no-build. If uv lock runs with the same cache and without --no-build, a built wheel can enter the cache, and a later sync can install it. Give uv lock the same flags as the builder: --no-build, --no-config, a clean environment.
 - --no-config turns off uv.toml discovery only. uv still reads [tool.uv] and [tool.uv.sources] in the stored pyproject.toml. When the app merges a package request into the stored copy, it must not carry [tool.uv] tables from the request (indexes, sources, find-links).
+
+Operator decision (2026-12-01, lead): package requests are default-permissive with guards (7-day minimum age, wheels only, hashes in uv.lock, [tool.uv] of the agent dropped); the operator is notified and can revoke. Core and OPERATOR.md requests keep approval. TASK-66.9.2 changed to match. Parent AC #2 and #4 now read for packages as in TASK-66.9.2.
 <!-- SECTION:NOTES:END -->

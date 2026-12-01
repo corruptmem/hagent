@@ -1090,7 +1090,10 @@ export const REQUEST_TEXT = {
   approve: "Approve",
   reject: "Reject",
   packagesNote:
-    "An approval adds the packages to env/pyproject.toml, locks the environment, builds it and checks the imports. This can take some minutes. The agent keeps the old environment until the check passes. A failed step rejects the request with the error.",
+    "A package request needs no approval. The app adds the packages when each version is at least 7 days old, installs from wheels only and pins each wheel by its hash. It builds and checks the new environment, and the agent keeps the old one until the check passes. You get a notice, and you can revoke the request here. You can reject it while it waits.",
+  revoke: "Revoke",
+  revokeNote:
+    "The agent added these packages without approval. Revoke restores the earlier requirements, then locks, builds and checks the environment again.",
   applying:
     "The app locks, builds and checks the new environment. The lock change shows when the lock is done.",
   lockChange: "Lock change",
@@ -1222,7 +1225,7 @@ export const INTROS = {
     all: "The git repository of this code agent, read-only. Files shows the working tree: open a folder in the tree or the table, and select a file to read it. Commits shows the history of the branch main, newest first, and the diff of one commit. Uncommitted changes shows the files that no commit holds, with the diff against the last commit. The repository replaces the analysis workspace of a pipeline agent.",
   },
   requests: {
-    all: "The change requests of this code agent. The agent cannot change its protected files: core.toml (the core settings), OPERATOR.md (your instructions) and env/ (its Python packages). To ask for a change, it commits a file in requests/. Select a request to see the change against the current definition. You can edit the request text, then approve or reject it. An approval of a core or OPERATOR.md request makes a new definition version. An approval of a package request builds a new environment. Each decision goes back to the agent in requests/decisions/ and starts a turn.",
+    all: "The change requests of this code agent. The agent cannot change its protected files: core.toml (the core settings), OPERATOR.md (your instructions) and env/ (its Python packages). To ask for a change, it commits a file in requests/. Select a request to see the change against the current definition. You can edit the request text, then approve or reject it. An approval of a core or OPERATOR.md request makes a new definition version. A package request needs no approval: the app adds the packages under the package rules and tells you, and you can revoke it. Each decision goes back to the agent in requests/decisions/ and starts a turn.",
   },
   settings: {
     all: "The settings of the whole installation. A changed setting shows the Modified mark and a reset action. The settings history records each change, and Undo returns to an earlier state.",

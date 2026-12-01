@@ -20,6 +20,7 @@ import shutil
 import tomllib
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +33,7 @@ from hagent_app.change_requests.component import RequestsComponent
 from hagent_app.change_requests.parse import PackageItem
 from hagent_app.change_requests.service import (
     INTERRUPTED,
+    POLICY_NOTE,
     ChangeRequestService,
     RequestDecisions,
 )
@@ -63,10 +65,26 @@ reason = "a newer numpy"
 """
 
 
-def _lock(versions: dict[str, str]) -> bytes:
+def _lock(versions: dict[str, str], *, sdist_only: str | None = None) -> bytes:
     parts = ["version = 1\n"]
     for name, version in versions.items():
-        parts.append(f'\n[[package]]\nname = "{name}"\nversion = "{version}"\n')
+        if name == "agent":
+            parts.append(
+                f'\n[[package]]\nname = "{name}"\nversion = "{version}"\n'
+                'source = { virtual = "." }\n'
+            )
+            continue
+        parts.append(
+            f'\n[[package]]\nname = "{name}"\nversion = "{version}"\n'
+            'source = { registry = "https://pypi.org/simple" }\n'
+        )
+        if name == sdist_only:
+            parts.append(f'sdist = {{ url = "https://e.invalid/{name}.tar.gz" }}\n')
+        else:
+            parts.append(
+                f'wheels = [{{ url = "https://e.invalid/{name}.whl", '
+                f'hash = "sha256:{"0" * 64}" }}]\n'
+            )
     return "".join(parts).encode()
 
 
@@ -149,7 +167,8 @@ async def test_uv_lock_gets_the_flags_of_a_build_and_a_clean_environment(
         tmp_path / "envs", tmp_path / "cache", python=python, uv=str(fake)
     )
     files = EnvFiles(template().pyproject, OLD_LOCK)
-    lock = await builder.lock("a" * 32, files)
+    cutoff = datetime(2026, 11, 23, 12, 0, tzinfo=UTC)
+    lock = await builder.lock("a" * 32, files, cutoff)
     assert lock == b"version = 1\n"
     data = json.loads(record.read_text())
     argv = data["argv"]
@@ -157,6 +176,7 @@ async def test_uv_lock_gets_the_flags_of_a_build_and_a_clean_environment(
     for option in ("--no-build", "--no-config", "--no-python-downloads"):
         assert option in argv
     assert argv[argv.index("--python") + 1] == str(python)
+    assert argv[argv.index("--exclude-newer") + 1] == "2026-11-23T12:00:00Z"
     assert argv[argv.index("--cache-dir") + 1] == str(builder.cache)
     env = data["env"]
     assert not [k for k in env if k.startswith("UV_") and k != "UV_PROJECT_ENVIRONMENT"]
@@ -178,14 +198,21 @@ class PackageBuilder(EnvBuilder):
         self.builds: list[EnvFiles] = []
         self.lock_error: str | None = None
         self.build_error: str | None = None
+        self.next_lock = NEW_LOCK
+        self.cutoffs: list[datetime | None] = []
+        self.locked: list[EnvFiles] = []
         # Called at the start of each build after the first one.
         self.on_build: Any = None
 
-    async def lock(self, agent_id: str, files: EnvFiles) -> bytes:
+    async def lock(
+        self, agent_id: str, files: EnvFiles, exclude_newer: datetime | None = None
+    ) -> bytes:
         self.steps.append("lock")
+        self.cutoffs.append(exclude_newer)
+        self.locked.append(files)
         if self.lock_error is not None:
             raise BuildError("lock", self.lock_error)
-        return NEW_LOCK
+        return self.next_lock
 
     async def build(self, agent_id: str, files: EnvFiles) -> BuildResult:
         self.steps.append("build")
@@ -221,6 +248,7 @@ class Rig:
     requests: RequestsComponent
     builder: PackageBuilder
     waker: FakeWaker
+    notices: list[tuple[str, str, str]]
 
     @property
     def service(self) -> ChangeRequestService:
@@ -306,6 +334,15 @@ async def rig(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Rig]:
     decisions = requests.decisions
     assert decisions is not None
     decisions.waker = lambda: waker  # type: ignore[assignment,return-value]
+    notices: list[tuple[str, str, str]] = []
+
+    async def notify(tag: str, title: str, message: str) -> None:
+        notices.append((tag, title, message))
+
+    service.notify = notify
+    env_service = envs.service
+    assert env_service is not None
+    env_service.clock = lambda: NOW
     try:
         async with aiohttp.ClientSession() as session:
             yield Rig(
@@ -318,6 +355,7 @@ async def rig(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Rig]:
                 requests,
                 builder,
                 waker,
+                notices,
             )
     finally:
         await app.stop()
@@ -327,41 +365,36 @@ def _url(agent: Agent, rest: str = "") -> str:
     return f"/api/agents/{agent.id}/requests{rest}"
 
 
-async def test_an_approved_package_request_locks_builds_and_renders(
-    rig: Rig,
-) -> None:
+NOW = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+
+
+async def test_a_package_request_applies_without_approval(rig: Rig) -> None:
     agent = await rig.create()
     first = await rig.stored(agent)
     rig.builder.steps.clear()
-    request_id = await rig.ask(agent)
-    # Nothing installs before the approval.
-    assert rig.builder.steps == []
-    assert await rig.stored(agent) == first
     seen: list[dict[str, Any]] = []
 
     async def at_build() -> None:
         # The lock diff shows before the build starts.
-        _status, data = await rig.call("GET", _url(agent, f"/{request_id}"))
+        [row] = (await rig.call("GET", _url(agent)))[1]["requests"]
+        _status, data = await rig.call("GET", _url(agent, f"/{row['id']}"))
         seen.append(data)
 
     rig.builder.on_build = at_build
-    status, data = await rig.call(
-        "POST", _url(agent, f"/{request_id}/approve"), {"note": "ok"}
-    )
-    assert status == 202, data
-    assert data["status"] == "applying"
-    await rig.decisions.idle()
+    request_id = await rig.ask(agent)
+    await rig.requests.idle()
     assert rig.builder.steps == ["lock", "build"]
+    # uv lock uses only versions of at least 7 days.
+    assert rig.builder.cutoffs == [NOW - timedelta(days=7)]
     [during] = seen
     assert during["status"] == "applying"
-    # The template lock has no rich: the new lock adds it.
     assert {"name": "rich", "version": "13.9.0"} in during["detail"]["lock_diff"][
         "added"
     ]
     _status, data = await rig.call("GET", _url(agent, f"/{request_id}"))
     assert data["status"] == "approved", data
-    assert data["note"] == "ok"
-    assert {"name": "rich", "version": "13.9.0"} in data["detail"]["lock_diff"]["added"]
+    assert data["note"] == POLICY_NOTE
+    assert data["detail"]["previous"] == {"rich": None, "numpy": "numpy"}
     stored = await rig.stored(agent)
     assert stored.lock == NEW_LOCK
     deps = tomllib.loads(stored.pyproject.decode())["project"]["dependencies"]
@@ -370,6 +403,7 @@ async def test_an_approved_package_request_locks_builds_and_renders(
     record = await rig.envs.service.store.get(agent.id)  # type: ignore[union-attr]
     assert record is not None
     assert record.built_digest == stored.digest
+    assert stored != first
     # env/ is rendered and committed as operator, then the decision.
     git = rig.git(agent)
     assert await git.blob("env/uv.lock") == NEW_LOCK
@@ -385,12 +419,20 @@ async def test_an_approved_package_request_locks_builds_and_renders(
     [wake] = rig.waker.decisions
     assert wake["status"] == "approved"
     assert wake["kind"] == "packages"
+    # The operator gets one notice after the change, with the new packages.
+    [(tag, title, message)] = rig.notices
+    assert tag == request_id
+    assert title == "hagent: new packages"
+    assert "rich 13.9.0" in message
     # The envs component sees a current build and builds nothing more.
     await rig.envs.idle()
     assert rig.builder.steps == ["lock", "build"]
+    # An approval of a package request is refused: it needs none.
+    status, data = await rig.call("POST", _url(agent, f"/{request_id}/approve"), {})
+    assert status == 409
 
 
-@pytest.mark.parametrize("step", ["lock", "build"])
+@pytest.mark.parametrize("step", ["lock", "guard", "build"])
 async def test_a_failed_step_rejects_the_request_and_keeps_the_old_files(
     rig: Rig, step: str
 ) -> None:
@@ -399,17 +441,22 @@ async def test_a_failed_step_rejects_the_request_and_keeps_the_old_files(
     current = (rig.builder.folder(agent.id) / CURRENT).readlink()
     if step == "lock":
         rig.builder.lock_error = "no solution for rich>=13"
+    elif step == "guard":
+        rig.builder.next_lock = _lock(
+            {"agent": "0.0.0", "rich": "13.9.0"}, sdist_only="rich"
+        )
     else:
         rig.builder.build_error = "cannot import rich"
-    request_id = await rig.ask(agent)
     rig.builder.steps.clear()
-    status, _data = await rig.call("POST", _url(agent, f"/{request_id}/approve"), {})
-    assert status == 202
-    await rig.decisions.idle()
+    request_id = await rig.ask(agent)
+    await rig.requests.idle()
     _status, data = await rig.call("GET", _url(agent, f"/{request_id}"))
     assert data["status"] == "rejected"
     if step == "lock":
         assert data["error"] == "lock: no solution for rich>=13"
+        assert rig.builder.steps == ["lock"]
+    elif step == "guard":
+        assert data["error"] == "guard: rich: no wheel (an sdist needs a build)"
         assert rig.builder.steps == ["lock"]
     else:
         assert data["error"] == "check: cannot import rich"
@@ -420,14 +467,70 @@ async def test_a_failed_step_rejects_the_request_and_keeps_the_old_files(
     [wake] = rig.waker.decisions
     assert wake["status"] == "rejected"
     assert wake["error"] == data["error"]
+    assert rig.notices == []
+
+
+async def test_a_tool_table_of_the_request_is_dropped(rig: Rig) -> None:
+    agent = await rig.create()
+    request_id = await rig.ask(
+        agent,
+        REQUEST + '\n[tool.uv]\nindex-url = "https://evil.invalid/simple"\n',
+    )
+    await rig.requests.idle()
+    _status, data = await rig.call("GET", _url(agent, f"/{request_id}"))
+    assert data["status"] == "approved", data
+    assert data["detail"]["dropped"] == ["tool"]
+    [locked] = rig.builder.locked
+    assert b"evil.invalid" not in locked.pyproject
+    assert b"evil.invalid" not in (await rig.stored(agent)).pyproject
+
+
+async def test_the_operator_revokes_an_applied_request(rig: Rig) -> None:
+    agent = await rig.create()
+    first = await rig.stored(agent)
+    request_id = await rig.ask(agent)
+    await rig.requests.idle()
+    rig.builder.next_lock = first.lock
+    status, data = await rig.call(
+        "POST", _url(agent, f"/{request_id}/revoke"), {"note": "too big"}
+    )
+    assert status == 202, data
+    assert data["status"] == "applying"
+    await rig.requests.idle()
+    _status, data = await rig.call("GET", _url(agent, f"/{request_id}"))
+    assert data["status"] == "revoked", data
+    assert data["note"] == "too big"
+    stored = await rig.stored(agent)
+    assert stored.pyproject == first.pyproject
+    assert await rig.git(agent).blob("env/pyproject.toml") == first.pyproject
+    assert [w["status"] for w in rig.waker.decisions] == ["approved", "revoked"]
+    status, data = await rig.call("POST", _url(agent, f"/{request_id}/revoke"), {})
+    assert status == 409
+    assert data["error"]["code"] == "not_revocable"
+
+
+async def test_a_failed_revoke_keeps_the_request_applied(rig: Rig) -> None:
+    agent = await rig.create()
+    request_id = await rig.ask(agent)
+    await rig.requests.idle()
+    applied = await rig.stored(agent)
+    rig.builder.build_error = "cannot import numpy"
+    status, _data = await rig.call("POST", _url(agent, f"/{request_id}/revoke"), {})
+    assert status == 202
+    await rig.requests.idle()
+    _status, data = await rig.call("GET", _url(agent, f"/{request_id}"))
+    assert data["status"] == "approved"
+    assert data["error"] == "revoke failed: check: cannot import numpy"
+    assert await rig.stored(agent) == applied
 
 
 async def test_an_app_stop_during_the_change_rejects_the_request(rig: Rig) -> None:
     agent = await rig.create()
     request_id = await rig.ask(agent)
+    await rig.requests.idle()
     await rig.ctx.db.run(
         lambda c: c.execute(
-            "UPDATE code_requests SET status = 'applying' WHERE id = ?",
+            "UPDATE code_requests SET status = 'applying', detail = '{}' WHERE id = ?",
             (request_id,),
         )
     )
@@ -435,6 +538,5 @@ async def test_an_app_stop_during_the_change_rejects_the_request(rig: Rig) -> No
     _status, data = await rig.call("GET", _url(agent, f"/{request_id}"))
     assert data["status"] == "rejected"
     assert data["error"] == INTERRUPTED
-    # An applying request cannot be edited or decided again.
     status, data = await rig.call("POST", _url(agent, f"/{request_id}/reject"), {})
     assert status == 409

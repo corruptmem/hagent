@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import re
 import tomllib
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any, Protocol
 
 from hagent_app.envs.files import normalize
@@ -64,6 +64,14 @@ def merge_requirements(pyproject: bytes, packages: Sequence[Requirement]) -> byt
     ``MergeError`` when the file has no multi-line ``dependencies`` array
     in ``[project]``, or when the result does not parse as expected.
     """
+    return set_requirements(pyproject, {p.name: p.requirement for p in packages})
+
+
+def set_requirements(pyproject: bytes, wanted: Mapping[str, str | None]) -> bytes:
+    """The stored ``pyproject.toml`` with one requirement for each name of
+    ``wanted`` (a normalized name): a text sets the requirement line (a new
+    line at the end of the array when the file does not name it), ``None``
+    removes the line. Raise ``MergeError``."""
     try:
         text = pyproject.decode()
         before = _dependencies(text)
@@ -72,24 +80,30 @@ def merge_requirements(pyproject: bytes, packages: Sequence[Requirement]) -> byt
         raise MergeError(msg) from err
     lines = text.splitlines(keepends=True)
     start, end = _array_bounds(lines)
-    wanted = {p.name: p.requirement for p in packages}
     done: set[str] = set()
     indent = "    "
-    for index in range(start + 1, end):
+    for index in range(end - 1, start, -1):
         match = _ENTRY.match(lines[index].rstrip("\n"))
         if match is None:
             continue
         indent = match.group(1)
         name = normalize(match.group(2))
         if name in wanted:
-            lines[index] = f'{indent}"{wanted[name]}",\n'
+            requirement = wanted[name]
+            if requirement is None:
+                del lines[index]
+                end -= 1
+            else:
+                lines[index] = f'{indent}"{requirement}",\n'
             done.add(name)
-    added = [f'{indent}"{req}",\n' for name, req in wanted.items() if name not in done]
-    lines[end:end] = added
+    new = [req for name, req in wanted.items() if name not in done and req]
+    lines[end:end] = [f'{indent}"{req}",\n' for req in new]
     result = "".join(lines)
-    expected = [wanted.get(_name(item), item) for item in before] + [
-        req for name, req in wanted.items() if name not in done
-    ]
+    expected = [
+        wanted.get(_name(item), item)
+        for item in before
+        if not (_name(item) in wanted and wanted[_name(item)] is None)
+    ] + new
     try:
         after = _dependencies(result)
     except tomllib.TOMLDecodeError as err:
@@ -99,6 +113,47 @@ def merge_requirements(pyproject: bytes, packages: Sequence[Requirement]) -> byt
         msg = "the merge did not give the expected dependencies"
         raise MergeError(msg)
     return result.encode()
+
+
+def current_requirements(
+    pyproject: bytes, names: Sequence[str]
+) -> dict[str, str | None]:
+    """The requirement of each normalized name in ``project.dependencies``
+    of the stored ``pyproject.toml``, or ``None`` for a name that it does
+    not hold. A revoke restores these (TASK-66.9.2)."""
+    try:
+        items = _dependencies(pyproject.decode())
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as err:
+        msg = f"the stored pyproject.toml is not valid: {err}"
+        raise MergeError(msg) from err
+    found = {_name(item): item for item in items}
+    return {name: found.get(name) for name in names}
+
+
+def lock_problems(lock: bytes) -> list[str]:
+    """The problems of a lock against the package guard (TASK-66.9.2):
+    each package from a registry must have wheels, and each wheel a hash.
+    A package with no wheel would need a build from its sdist."""
+    try:
+        data = tomllib.loads(lock.decode())
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as err:
+        return [f"uv.lock is not valid TOML: {err}"]
+    problems: list[str] = []
+    for item in data.get("package") or []:
+        if not isinstance(item, dict):
+            continue
+        source = item.get("source")
+        if not isinstance(source, dict) or "registry" not in source:
+            # The project itself and the path wheel of the app library.
+            continue
+        name = str(item.get("name"))
+        wheels = item.get("wheels")
+        if not isinstance(wheels, list) or not wheels:
+            problems.append(f"{name}: no wheel (an sdist needs a build)")
+            continue
+        if not all(isinstance(w, dict) and w.get("hash") for w in wheels):
+            problems.append(f"{name}: a wheel has no hash")
+    return problems
 
 
 def _array_bounds(lines: list[str]) -> tuple[int, int]:

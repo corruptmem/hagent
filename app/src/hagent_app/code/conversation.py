@@ -303,9 +303,12 @@ change of them, write a change request in `requests/` and commit it:
 - `requests/OPERATOR.md`: the first line `Reason: <text>`, then the full \
 new text.
 - `requests/packages.toml`: one `[[package]]` table for each package, with \
-`name`, `specifier` (for example `>=1.2,<2`) and `reason`.
+`name`, `specifier` (for example `>=1.2,<2`) and `reason`. It needs no \
+approval: the app adds the packages when each version is at least 7 days \
+old and has wheels with hashes. The operator can revoke it.
 The commit result shows each request as pending or invalid. The operator \
-decides it, and a later turn shows the decision. The app writes it to \
+decides a core or `OPERATOR.md` request, and a later turn shows each \
+decision. The app writes it to \
 `requests/decisions/<request ID>.toml` and removes the request file.
 
 Rules:

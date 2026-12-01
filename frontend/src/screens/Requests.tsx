@@ -27,6 +27,7 @@ const TONES: Record<RequestStatus, Tone> = {
   applying: "info",
   approved: "success",
   rejected: "error",
+  revoked: "neutral",
   invalid: "warning",
   superseded: "neutral",
   withdrawn: "neutral",
@@ -172,7 +173,7 @@ function RequestDetail({
       {request.status === "pending" ? (
         <Decide agentId={agentId} request={request} />
       ) : request.status === "applying" ? null : (
-        <Decided request={request} />
+        <Decided agentId={agentId} request={request} />
       )}
     </section>
   );
@@ -342,16 +343,18 @@ function Decide({
       </div>
       {packages ? <p className="muted">{REQUEST_TEXT.packagesNote}</p> : null}
       <div className="actions">
-        <button
-          type="button"
-          className="primary"
-          disabled={busy || changed || !!request.preview?.error}
-          onClick={() => {
-            approve.mutate();
-          }}
-        >
-          {REQUEST_TEXT.approve}
-        </button>
+        {packages ? null : (
+          <button
+            type="button"
+            className="primary"
+            disabled={busy || changed || !!request.preview?.error}
+            onClick={() => {
+              approve.mutate();
+            }}
+          >
+            {REQUEST_TEXT.approve}
+          </button>
+        )}
         <button
           type="button"
           className="danger"
@@ -420,10 +423,72 @@ function LockChange({ request }: { request: ChangeRequest }) {
   );
 }
 
-function Decided({ request }: { request: ChangeRequest }) {
+function Revoke({
+  agentId,
+  request,
+}: {
+  agentId: string;
+  request: ChangeRequest;
+}) {
+  const client = useQueryClient();
+  const [note, setNote] = useState("");
+  const revoke = useMutation({
+    mutationFn: () => requestsApi.revoke(agentId, request.id, note),
+    onSuccess: async () => {
+      await client.invalidateQueries({ queryKey: requestKeys.all(agentId) });
+    },
+  });
+  return (
+    <>
+      <p className="muted">{REQUEST_TEXT.revokeNote}</p>
+      <div className="field">
+        <label htmlFor="revoke-note">{REQUEST_TEXT.note}</label>
+        <textarea
+          id="revoke-note"
+          rows={2}
+          value={note}
+          aria-describedby="revoke-note-help"
+          onChange={(e) => {
+            setNote(e.target.value);
+          }}
+        />
+        <small className="help" id="revoke-note-help">
+          {REQUEST_TEXT.noteHelp}
+        </small>
+      </div>
+      <div className="actions">
+        <button
+          type="button"
+          className="danger"
+          disabled={revoke.isPending}
+          onClick={() => {
+            revoke.mutate();
+          }}
+        >
+          {REQUEST_TEXT.revoke}
+        </button>
+      </div>
+      <ErrorMessage error={revoke.error} />
+    </>
+  );
+}
+
+function Decided({
+  agentId,
+  request,
+}: {
+  agentId: string;
+  request: ChangeRequest;
+}) {
+  const revocable =
+    request.kind === "packages" &&
+    request.status === "approved" &&
+    typeof request.detail.previous === "object" &&
+    request.detail.previous !== null;
   return (
     <>
       <p>{REQUEST_TEXT.decided(request.status)}</p>
+      {revocable ? <Revoke agentId={agentId} request={request} /> : null}
       {request.result_version !== null ? (
         <p>{REQUEST_TEXT.version(String(request.result_version))}</p>
       ) : null}

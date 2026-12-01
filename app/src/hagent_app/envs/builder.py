@@ -55,6 +55,7 @@ import signal
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from hagent_app.envs.files import LOCK_NAME, PYPROJECT_NAME, EnvFiles, normalize
@@ -433,7 +434,9 @@ class EnvBuilder:
             "never",
         ]
 
-    def lock_argv(self, uv: str, project: Path) -> list[str]:
+    def lock_argv(
+        self, uv: str, project: Path, exclude_newer: datetime | None = None
+    ) -> list[str]:
         """The uv command of a lock (TASK-66.9.2). It has the flags of a
         build: ``--no-build`` (a resolution never builds an sdist to read
         its metadata), ``--no-config``, ``--no-python-downloads``, the
@@ -456,7 +459,9 @@ class EnvBuilder:
             "never",
         ]
 
-    async def lock(self, agent_id: str, files: EnvFiles) -> bytes:
+    async def lock(
+        self, agent_id: str, files: EnvFiles, exclude_newer: datetime | None = None
+    ) -> bytes:
         """Run ``uv lock`` on a scratch copy of ``files`` and return the new
         ``uv.lock``. The old lock of ``files`` keeps each pin that the
         change does not touch. Raise ``BuildError`` (stage ``lock``)."""
@@ -469,7 +474,7 @@ class EnvBuilder:
         try:
             await asyncio.to_thread(self._prepare, folder, project, files)
             code, text = await self._run(
-                self.lock_argv(uv, project),
+                self.lock_argv(uv, project, exclude_newer),
                 # uv lock makes no environment; the scratch path keeps the
                 # variable away from each real build.
                 self.uv_env(project / ".venv"),

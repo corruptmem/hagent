@@ -15,12 +15,15 @@
 --
 -- status:
 -- - 'pending': the operator did not decide yet.
--- - 'applying': the operator approved a package request, and the app
---   locks, builds and checks the new environment (TASK-66.9.2). It ends
---   as 'approved' or 'rejected'.
+-- - 'applying': the app locks, builds and checks the new environment of a
+--   package request (TASK-66.9.2), or of its revoke. A package request
+--   needs no approval: it ends as 'approved' (applied) or 'rejected'. A
+--   revoke ends as 'revoked', or back as 'approved' with the error.
 -- - 'approved': the operator approved it. result_version is the new
 --   definition version.
 -- - 'rejected': the operator rejected it, or the change failed (error).
+-- - 'revoked': the operator revoked an applied package request; the app
+--   restored the earlier requirements.
 -- - 'superseded': a later commit changed the file before a decision.
 -- - 'withdrawn': a later commit removed the file before a decision.
 -- - 'invalid': the request did not pass the validation (error). The
@@ -30,7 +33,9 @@
 -- operator commit of requests/decisions/<id>.toml, or NULL while that
 -- commit is not made: the app then tries again at the next intake. detail
 -- is JSON for the kind: for packages, lock_diff (the added, removed and
--- changed packages of uv.lock) and stage (the failed build step).
+-- changed packages of uv.lock), previous (the requirement of each
+-- requested name before the change, or null), dropped (the dropped tables)
+-- and stage (the failed build step).
 
 CREATE TABLE code_requests (
     id TEXT PRIMARY KEY,
@@ -38,8 +43,8 @@ CREATE TABLE code_requests (
     kind TEXT NOT NULL CHECK (kind IN ('core', 'operator', 'packages')),
     status TEXT NOT NULL CHECK (
         status IN (
-            'pending', 'applying', 'approved', 'rejected', 'superseded',
-            'withdrawn', 'invalid'
+            'pending', 'applying', 'approved', 'rejected', 'revoked',
+            'superseded', 'withdrawn', 'invalid'
         )
     ),
     commit_sha TEXT NOT NULL,

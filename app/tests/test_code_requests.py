@@ -260,8 +260,14 @@ def test_parse_packages_accepts_specifiers_only() -> None:
         'reason = "a model"\n'
     )
     assert [p.requirement for p in parsed.packages] == ["scikit-learn>=1.5,<2"]
+    assert parsed.dropped == ()
+    dropped = parse_packages(
+        '[[package]]\nname = "rich"\nreason = "r"\n[tool.uv]\nindex-url = "x"\n'
+    )
+    assert dropped.dropped == ("tool",)
     for text, problem in [
-        ('[tool.uv]\nindex-url = "x"\n', "[[package]] tables only"),
+        ('[tool.uv]\nindex-url = "x"\n', "at least one [[package]]"),
+        ('[project]\nname = "x"\n', "[[package]] tables only"),
         ('[[package]]\nname = "pip"\nreason = "r"\n', "must not hold pip"),
         (
             '[[package]]\nname = "x"\nspecifier = "@ https://e.invalid/x.whl"\n'
@@ -541,6 +547,12 @@ async def test_a_package_request_is_stored_and_can_be_rejected(rig: Rig) -> None
         {"name": "rich", "specifier": ">=13", "reason": "tables"}
     ]
     before = await rig.main_file(agent, "env/pyproject.toml")
+    # A package request needs no approval (TASK-66.9.2).
+    status, data = await rig.call("POST", rig.url(agent, f"/{entry['id']}/approve"), {})
+    assert status == 409
+    assert data["error"]["code"] == "applies_without_approval"
+    # This rig has no environment service: the request stays pending, and
+    # the operator can still reject it.
     status, data = await rig.call(
         "POST", rig.url(agent, f"/{entry['id']}/reject"), {"note": "no"}
     )

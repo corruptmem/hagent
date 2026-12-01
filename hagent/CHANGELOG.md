@@ -11,12 +11,14 @@
   then approve or reject it. An approval makes a new definition version.
   Each decision goes to `requests/decisions/` in the repository and starts
   a turn of the agent.
-- Code agents: package requests (TASK-66.9.2). An agent asks for Python
-  packages with `requests/packages.toml`. When you approve it, the app adds
-  the packages, runs `uv lock`, shows the lock change in the Requests tab,
-  builds the new environment and checks the imports. The agent keeps its
-  old environment until the check passes. A failed step rejects the
-  request with the error.
+- Code agents: package requests (TASK-66.9.2). An agent adds Python
+  packages with `requests/packages.toml`, with no approval. The app adds a
+  package only when the version is at least 7 days old, it installs from
+  wheels only, and `uv.lock` pins each wheel by its hash. A `[tool.uv]`
+  table of the agent is dropped. The app builds and checks the new
+  environment, and the agent keeps the old one until the check passes.
+  You get a notice with the new packages, and you can revoke the request
+  in the Requests tab: the app then restores the earlier packages.
 - Code agents: the default of `turns.turns_per_day` is now 288 (was 24), and the maximum is 1440. The hourly schedule plus chat and failed turns used up 24 turns, and the agent then skipped its schedule. The budget limits the cost; this limit only stops a runaway wake loop.
 
 ## 0.5.8

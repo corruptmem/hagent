@@ -1147,24 +1147,42 @@ core or `OPERATOR.md` request makes a new definition version, as "Edit an
 agent" does. The app then renders `core.toml` or `OPERATOR.md` and commits
 it with the author `operator`.
 
-An approved package request (TASK-66.9.2, design-code-first 8.3) gets the
-status `applying`, and the app goes on in the background:
+A package request (TASK-66.9.2, design-code-first 8.3) needs no
+approval: this is the package policy of the operator. The app applies a
+valid package request at once, in the background (status `applying`):
 
 1. It adds each package to its stored copy of `pyproject.toml` (a new line
    in `project.dependencies`, or the new specifier in the line of the
-   package). No other line changes.
+   package). No other line changes. A `[tool]` table of the request file
+   (for example `[tool.uv]`) is dropped (`detail.dropped`).
 2. It runs `uv lock` on a scratch copy with the flags of a build:
    `--no-build`, `--no-config`, `--no-python-downloads`, the sandbox
-   interpreter, the shared uv cache and a clean environment. It stores the
-   lock diff in `detail.lock_diff` before the build starts.
-3. It builds the new environment and runs the import check in the sandbox.
-4. Only then it stores the new files as approved, renders `env/` with an
-   operator commit, and reloads the worker. The request is `approved`.
+   interpreter, the shared uv cache and a clean environment. It adds
+   `--exclude-newer` with the time 7 days ago, so each version that uv
+   picks is at least 7 days old.
+3. It checks the lock: each package from an index must have wheels, and
+   each wheel a hash. A failure stops with the step `guard`.
+4. It stores the lock diff in `detail.lock_diff`, then builds the new
+   environment and runs the import check in the sandbox.
+5. Only then it stores the new files as approved, renders `env/` with an
+   operator commit, and reloads the worker. The request is `approved`,
+   with the note "Applied without approval: the package policy allows
+   it." and `detail.previous`. The app logs each new package and sends the
+   approvers a notice with the new packages.
 
 A failed step makes the request `rejected`, with `error` (`<step>:
 <text>`) and `detail.stage`. The approved files and the environment in
 force stay. A request that is `applying` at an app stop is `rejected` at
-the next start.
+the next start. The operator can reject a package request while it is
+still `pending`. An approval of a package request gives 409
+`applies_without_approval`.
+
+The operator can **revoke** an applied package request. The app restores
+the requirement of each requested package from `detail.previous` (it
+removes a package that was new), and runs the same lock, guard, build and
+check (`detail.revoke_lock_diff`). The request is then `revoked`, with a
+new decision file and a `request_decision` wake. A failed revoke leaves
+the request `approved`, with the error `revoke failed: <step>: <text>`.
 
 Each decision writes `requests/decisions/<request ID>.toml` (the fields
 `id`, `kind`, `path`, `status`, `request_commit`, `decided_at`, `reason`,
@@ -1181,7 +1199,7 @@ route gives 409 `code_agents_off`. An unknown agent gives 404
 events have the topic `code_requests`, the action `created`, `edited`,
 `superseded`, `withdrawn` or `decided`, the request ID, and the data
 `agent_id`, `kind` and `status`. A package request also has the actions
-`applying` and `locked` (the lock diff is ready).
+`applying`, `locked` (the lock diff is ready) and `revoke_failed`.
 
 #### Request object
 
@@ -1191,7 +1209,7 @@ events have the topic `code_requests`, the action `created`, `edited`,
 | `agent_id` | The agent. |
 | `kind` | `core`, `operator` or `packages`. |
 | `path` | The request file. |
-| `status` | `pending`, `applying` (a package request after its approval, while the app builds), `approved`, `rejected`, `superseded`, `withdrawn` or `invalid`. |
+| `status` | `pending`, `applying` (a package request or its revoke while the app builds), `approved`, `rejected`, `revoked`, `superseded`, `withdrawn` or `invalid`. |
 | `commit` | The agent commit that held the file. |
 | `text` | The text of the file. |
 | `edited` | The text after an edit of the operator, or `null`. An approval applies this text. |
@@ -1200,7 +1218,7 @@ events have the topic `code_requests`, the action `created`, `edited`,
 | `result_version` | The new definition version of an approved core or `OPERATOR.md` request, or `null`. |
 | `note` | The text of the operator for the agent, or `null`. |
 | `error` | The problems of an invalid request, or the error of a failed change, or `null`. |
-| `detail` | Data of the kind. A package request has `lock_diff` (`added` and `removed`: `[{"name", "version"}]`, `changed`: `[{"name", "old", "new"}]`) after its lock, and `stage` after a failed step. |
+| `detail` | Data of the kind. A package request has `lock_diff` (`added` and `removed`: `[{"name", "version"}]`, `changed`: `[{"name", "old", "new"}]`) after its lock, `previous` (the requirement of each requested name before the change, or `null`) after it applied, `dropped` (dropped tables), `revoke_lock_diff` after a revoke, and `stage` after a failed step. |
 | `created_at`, `updated_at`, `decided_at` | ISO 8601 times in UTC. |
 | `decision_commit` | The operator commit of the decision file, or `null` while the app did not make it. |
 
@@ -1242,11 +1260,17 @@ pending gives 409 `not_pending`. A text above 256 KiB gives 400
 
 `POST api/agents/{id}/requests/{rid}/approve` with
 `{"base_version": <n>, "note": "<text>"}` applies a pending request and
-returns the decided request (200). A package request returns 202 with the
-status `applying`: the change goes on in the background. Both fields are
-optional. A package request ignores `base_version`. `note` has at most
+returns the decided request. Both fields are optional. A package request
+gives 409 `applies_without_approval`. `note` has at most
 4000 characters. A `base_version` that is not the current definition
 version gives 409 `version_conflict`. The checks of the edit apply too.
+
+#### Revoke a package request
+
+`POST api/agents/{id}/requests/{rid}/revoke` with `{"note": "<text>"}`
+starts the revoke of an applied package request and returns it with the
+status `applying` (202). A request that is not an applied package request
+gives 409 `not_revocable`.
 
 #### Reject a request
 

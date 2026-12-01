@@ -1,11 +1,11 @@
 ---
 id: TASK-66.9.2
-title: 'Package requests: lock, lock diff, build and approval'
+title: 'Package requests: default-permissive install with guards, operator revoke'
 status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-30 22:06'
-updated_date: '2026-11-30 22:32'
+updated_date: '2026-12-01 00:34'
 labels:
   - code-first
 dependencies:
@@ -21,27 +21,30 @@ ordinal: 118000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-An approved `requests/packages.toml` adds the packages to the stored copy of `env/pyproject.toml`, runs `uv lock --no-build` on it, shows the lock diff, builds and checks a candidate environment, and only then stores the new approved files, re-renders `env/` as `operator` and reloads the worker (design-code-first 8.3). A failed lock or build rejects the request with the error. uv lock uses the builder flags and the same cache (N5 notes of TASK-66.9), and no `[tool.uv]` table ever comes from a request.
+Operator decision (2026-12-01, lead): package requests are default-permissive. After an agent commits `requests/packages.toml`, the app adds the packages without operator approval when the guards hold: each resolved version was published at least 7 days ago (uv `--exclude-newer`), the install uses wheels only (`--no-build`), `uv.lock` pins each registry package with hashes, and no `[tool.uv]` table from the agent is used (it is dropped). The app merges the packages into the stored `env/pyproject.toml`, runs `uv lock`, records the lock diff, builds and checks a candidate environment, and only then stores the new approved files, renders `env/` as `operator` and reloads the worker (design-code-first 8.3). A failed guard, lock or build rejects the request with the error. The app logs each new package and notifies the operator, who can revoke the request in the management UI: a revoke restores the previous requirements, locks and rebuilds. Core and `OPERATOR.md` requests keep operator approval (TASK-66.9.1).
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 No package request installs a package before the operator approves it
-- [ ] #2 An approved package request shows the lock diff before the build, and a failed lock or build rejects the request with the error
-- [ ] #3 `uv lock` runs with `--no-build`, `--no-config`, `--no-python-downloads`, the sandbox interpreter, the shared cache and the clean uv environment; a test proves the flags
-- [ ] #4 A request cannot add a direct reference, `pip`, `uv` or a `[tool.uv]` table
+- [ ] #1 A valid package request installs without operator approval only when each resolved registry version is at least 7 days old, the lock pins each registry package with wheel hashes, and the install uses wheels only; a failed guard rejects it with the error
+- [ ] #2 The lock diff is recorded before the build, and a failed lock or build rejects the request with the error and keeps the old files and environment
+- [ ] #3 `uv lock` runs with `--no-build`, `--no-config`, `--no-python-downloads`, `--exclude-newer` (7 days), the sandbox interpreter, the shared cache and the clean uv environment; a test proves the flags
+- [ ] #4 A `[tool.uv]` table in the request is dropped and never reaches the stored files; a direct reference, a marker, `pip` and `uv` are refused
 - [ ] #5 The approved files change only after the import check of the candidate build passes
+- [ ] #6 The app logs each new package and notifies the operator; the operator can revoke an applied request, which restores the previous requirements, locks and rebuilds
+- [ ] #7 Core and OPERATOR.md requests still need operator approval
 <!-- AC:END -->
 
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-1. envs/packages.py: merge the requested requirements into the project.dependencies array of the stored pyproject.toml (line edit, other lines and [tool.uv] stay); lock diff of two uv.lock files.
-2. EnvBuilder.lock: uv lock on a scratch project with the build flags, the shared cache and uv_env.
-3. EnvStore.approve and EnvService.apply_packages under the build lock: merge, lock, report the lock diff, build and check, then store the approved files with the build in force, then on_built.
-4. Request service: an approved package request becomes applying (migration 1490 changed in place, not on main) and runs in the background; the lock diff goes into detail before the build; the end is approved or rejected with the step and error; an app stop rejects it at the next start. Route returns 202.
-5. UI: approval of package requests, the applying state and the lock change table.
-6. Tests: merge, lock diff, uv lock flags and environment with a fake uv, the flow with a fake builder (nothing before approval, lock diff before the build, approved files only after the check, failed lock or build rejects and keeps the old files, interrupted). Docs.
+1. Done before the decision: envs/packages.py merge and lock diff, EnvBuilder.lock, EnvStore.approve, EnvService.apply_packages, applying status, lock diff before the build, UI lock change table.
+2. Policy change: a valid package request starts applying at intake (no approval route for packages). uv lock gets --exclude-newer <now - 7 days>. After the lock, check the lock: each registry package has wheels with hashes and no sdist-only pin; a failure rejects.
+3. Parser: a tool table in packages.toml is dropped (noted in the request), not refused.
+4. detail.previous stores the earlier requirement line of each requested name (or none). Notice to the operator and a log line for each new package. Status approved with note "applied without approval (policy)".
+5. Revoke: POST .../requests/{rid}/revoke on an approved package request: restore the previous requirements, lock, build, store; status revoked (migration 1490 in place). Decision file and request_decision wake.
+6. UI: no approve for packages; a Revoke button on applied package requests; help texts.
+7. Tests and docs (api.md, design 8.3, CHANGELOG).
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes

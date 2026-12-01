@@ -11,6 +11,8 @@
   apply a pending request (``{"base_version": ..., "note": ...}``).
 - ``POST api/agents/{agent_id}/requests/{rid}/reject``: reject a
   pending request (``{"note": ...}``).
+- ``POST api/agents/{agent_id}/requests/{rid}/revoke``: revoke an applied
+  package request (``{"note": ...}``). The change runs in the background.
 
 With the setting ``code_agents`` off, each route refuses with
 ``code_agents_off``.
@@ -44,6 +46,7 @@ LIST = f"/api/agents/{_ID}/requests"
 ONE = f"/api/agents/{_ID}/requests/{_REQUEST}"
 APPROVE = f"{ONE}/approve"
 REJECT = f"{ONE}/reject"
+REVOKE = f"{ONE}/revoke"
 
 
 def _body(data: Any) -> dict[str, Any]:
@@ -83,6 +86,7 @@ class RequestsApi:
             web.put(ONE, self.edit),
             web.post(APPROVE, self.approve),
             web.post(REJECT, self.reject),
+            web.post(REVOKE, self.revoke),
         ]
 
     async def _agent(self, request: web.Request) -> tuple[ChangeRequestService, str]:
@@ -182,3 +186,15 @@ class RequestsApi:
             lambda: decisions.reject(agent_id, request_id, note=note)
         )
         return web.json_response(data)
+
+    async def revoke(self, request: web.Request) -> web.Response:
+        """Revoke an applied package request (in the background)."""
+        _service, agent_id = await self._agent(request)
+        body = _body(await read_json(request))
+        note = _note(body)
+        request_id = request.match_info["rid"]
+        decisions = self._running_decisions()
+        data = await self._call(
+            lambda: decisions.revoke(agent_id, request_id, note=note)
+        )
+        return web.json_response(data, status=202)

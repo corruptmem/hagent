@@ -130,7 +130,53 @@ const PACKAGES: ChangeRequestWithPreview = {
   preview: null,
 };
 
+const APPLIED_ID = "e".repeat(32);
+const APPLIED: ChangeRequestWithPreview = {
+  ...request(APPLIED_ID, {
+    kind: "packages",
+    path: "requests/packages.toml",
+    status: "approved",
+    text: '[[package]]\nname = "rich"\nreason = "tables"\n',
+    reason: "tables",
+    note: "Applied without approval: the package policy allows it.",
+    detail: {
+      lock_diff: {
+        added: [{ name: "rich", version: "13.9.0" }],
+        removed: [],
+        changed: [],
+      },
+      previous: { rich: null },
+    },
+  }),
+  preview: null,
+};
+
 describe("requests tab", () => {
+  it("revokes an applied package request", async () => {
+    const { calls } = fakeApi((call: Call) => {
+      if (call.path === `/api/agents/${AGENT_ID}`) {
+        return { status: 200, body: codeAgent() };
+      }
+      if (call.path === BASE) {
+        return { status: 200, body: { requests: [APPLIED], pending: 0 } };
+      }
+      if (call.path === `${BASE}/${APPLIED_ID}`) {
+        return { status: 200, body: APPLIED };
+      }
+      if (call.path === `${BASE}/${APPLIED_ID}/revoke`) {
+        return { status: 202, body: { ...APPLIED, status: "applying" } };
+      }
+      return undefined;
+    });
+    renderApp(`/agents/${AGENT_ID}/requests?request=${APPLIED_ID}`);
+    await screen.findByRole("table", { name: "Lock change" });
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Revoke" }));
+    await waitFor(() => {
+      expect(calls.some((c) => c.path.endsWith("/revoke"))).toBe(true);
+    });
+  });
+
   it("shows the lock change of a package request that applies", async () => {
     fakeApi((call: Call) => {
       if (call.path === `/api/agents/${AGENT_ID}`) {
