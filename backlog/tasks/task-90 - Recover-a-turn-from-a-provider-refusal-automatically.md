@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-01 09:46'
-updated_date: '2026-12-01 20:16'
+updated_date: '2026-12-01 21:08'
 labels:
   - code-first
   - providers
@@ -65,4 +65,6 @@ Cache-window fallback and review fixes (commit 01e9686):
 - N1: the returned note names the chat model. N3 and N4 are in design-code-first 11.3.
 - Correction to the earlier note: the full mise run check that I reported had 4201 passed and 1 failed (the stale frontend defaults fixture), not a clean pass. The reviewer found that the old regex guard did not finish on refusal.py in their run.
 - Tests: touched suites via pytest-slot.sh (test_code_refusal 34, test_code_conversation, transcript tests, test_pydantic_ai_private: 253 passed), ruff, mypy (repo), npm run check (477 passed). The full check was not run, per the lead.
+
+Follow-up (after 6d86273): help text and CHANGELOG now say a failed fallback returns to the chat model only in a later turn; a retried probe counts as one probe (each attempt metered); no duplicate sticky note in the switch turn; a cache_window test through RetryingModel and MeteredModel. Touched suites (all test_code_*, providers_cache, settings, turns, inspect, agents_api, router_test_api, pydantic_ai_private, frontend_fixture) via pytest-slot.sh with the on-disk basetemp: 1541 passed, 6 skipped. npm run check: 477 passed. Open point for the lead: a refusal fallback model with no known cache lifetime (for example an OpenAI model on the retention form, or a model not in the lifetime table) gets a window of zero, so each later step starts on the chat model again, refuses and bisects again.
 <!-- SECTION:NOTES:END -->
