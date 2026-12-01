@@ -2,15 +2,50 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable
+import sqlite3
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import httpx2
 import pytest
+from hagent_app.storage import database
+from hagent_app.storage.migrate import migrate
 from helpers.fake_ha import FakeHA
 from helpers.providers_env import ProvidersEnv
+
+# A migrated in-memory database, made once per test process: (connection,
+# the versions that its migrate call applied).
+_TEMPLATE: list[tuple[sqlite3.Connection, list[int]]] = []
+
+
+def _migrate_from_template(conn: sqlite3.Connection) -> list[int]:
+    """``migrate`` for ``Database.open`` in the tests.
+
+    The migrations of a new database take about 40 ms, and the suite opens
+    about 2,700 new databases. So a new, empty database gets a copy of a
+    migrated template (SQLite backup API). A database with any table runs
+    the real migrations. ``test_migrations.py`` and the
+    ``test_migration_*.py`` files call ``migrate`` directly.
+    """
+    if conn.execute("SELECT count(*) FROM sqlite_master").fetchone()[0] != 0:
+        return migrate(conn)
+    if not _TEMPLATE:
+        template = database.connect(":memory:")
+        _TEMPLATE.append((template, migrate(template)))
+    template, applied = _TEMPLATE[0]
+    template.backup(conn)
+    # The copy has every migration, so this applies none.
+    assert migrate(conn) == []
+    return list(applied)
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _template_database() -> Iterator[None]:
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(database, "migrate", _migrate_from_template)
+        yield
 
 
 @pytest.fixture

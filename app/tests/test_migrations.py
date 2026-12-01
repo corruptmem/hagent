@@ -2,7 +2,7 @@ import sqlite3
 from pathlib import Path
 
 import pytest
-from hagent_app.storage import Database, MigrationError, connect, migrate
+from hagent_app.storage import Database, MigrationError, connect, database, migrate
 from hagent_app.storage.migrate import default_source, discover
 
 
@@ -136,7 +136,11 @@ def test_migrate_needs_autocommit() -> None:
         migrate(conn)
 
 
-async def test_database_open_runs_migrations(tmp_path: Path) -> None:
+async def test_database_open_runs_migrations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The real migrations, not the copy of the test template (conftest.py).
+    monkeypatch.setattr(database, "migrate", migrate)
     path = tmp_path / "hagent.db"
     db = await Database.open(path)
     try:

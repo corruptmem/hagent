@@ -417,23 +417,40 @@ async def test_processes_above_the_open_cap_wait_for_a_place(real: Real) -> None
     assert lines.count("ok") == 12, result.stdout
 
 
+# One Python process forks 300 children, 6 at a time. A forked child gets
+# a stream of its own (hagent._socket), so the command opens 300 streams
+# without 300 interpreter starts.
 CHAIN = """\
-seq 300 | xargs -P 6 -I{} hagent logs errors --json | grep -c '"ok": true'
-echo "xargs ${PIPESTATUS[1]}"
+python - <<'PY'
+import os
+from hagent._call import send
+ok = 0
+for _ in range(50):
+    children = []
+    for _ in range(6):
+        pid = os.fork()
+        if pid == 0:
+            try:
+                send("logs.errors", {})
+            except BaseException:
+                os._exit(1)
+            os._exit(0)
+        children.append(pid)
+    for pid in children:
+        ok += os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
+print(ok)
+PY
 """
 
 
 async def test_a_chain_of_more_than_256_calls_works(real: Real) -> None:
-    """300 hagent runs of one command (xargs -P 6): one stream each, so
+    """300 processes of one command, 6 at a time: one stream each, so
     more streams than the old cap of 256 in all. Each call works, because
     only worker.tool_calls counts the calls."""
     agent = await _code_agent(real)
     result = await _command(real, agent, CHAIN)
     assert result.exit_code == 0, result.stderr
-    assert result.stdout.split() == ["300", "xargs", "0"], (
-        result.stdout,
-        result.stderr,
-    )
+    assert result.stdout.split() == ["300"], (result.stdout, result.stderr)
 
 
 async def test_the_output_of_a_command_is_in_data_frames(real: Real) -> None:

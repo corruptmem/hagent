@@ -508,21 +508,21 @@ async def test_wall_time_limit_stops_the_run_and_every_process(
 ) -> None:
     sandbox = await sandbox_for(runtime, tmp_path / "data", db)
     workspace = workspaces.get(AGENT_A)
-    started = time.monotonic()
     data = await sandbox.run(
         workspace,
         limits(wall_seconds=1),
         "bash",
-        "(sleep 12; touch late.txt) & sleep 30",
+        "(while :; do date +%s%N >> beat.txt; sleep 0.05; done) & sleep 30",
     )
     assert data["limit"] == "wall_time"
     # Loose bound for a loaded host. A run without the kill takes 30 s.
-    # The run ends before the child wakes (12 s), so a slow kill cannot
-    # let a killed child write late.txt.
     assert data["seconds"] < 10
-    # A child that survived the kill writes late.txt at 12 s.
-    await asyncio.sleep(max(0.0, started + 13 - time.monotonic()))
-    assert not (workspace.root / "late.txt").exists()
+    # The child writes a beat every 0.05 s. A child that survived the kill
+    # keeps on writing.
+    beats = (workspace.root / "beat.txt").read_text()
+    assert beats
+    await asyncio.sleep(0.5)
+    assert (workspace.root / "beat.txt").read_text() == beats
 
 
 async def test_memory_limit_stops_a_large_allocation(

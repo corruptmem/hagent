@@ -81,7 +81,11 @@ async def _call(control: socket.socket, seq: int = 1) -> dict[str, Any]:
 
     def run() -> dict[str, Any]:
         with _stream(control) as mine:
-            mine.sendall(_frame(seq))
+            # The app can send channel_busy and close the stream before the
+            # frame goes. The reply is still there to read, as the client
+            # library reads it (hagent._socket).
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                mine.sendall(_frame(seq))
             return _read_reply(mine)
 
     return await asyncio.wait_for(asyncio.to_thread(run), BOUND)

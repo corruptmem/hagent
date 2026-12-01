@@ -17,6 +17,7 @@ dev = [
     "mypy>=1.18",
     "pytest>=8.4",
     "pytest-asyncio>=1.2",
+    "pytest-xdist>=3.8",
     "pyyaml>=6.0.3",
     "ruff>=0.14",
     "types-jsonschema>=4.26",
@@ -61,3 +62,6 @@ addopts = "-ra"
 pythonpath = ["app/tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+# A passing test leaves no temporary folder: a full run would keep about
+# 2.4 GB. The folder of a failed test stays for the analysis.
+tmp_path_retention_policy = "failed"
