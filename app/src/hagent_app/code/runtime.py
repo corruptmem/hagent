@@ -1040,13 +1040,14 @@ async def _shadow_latest(
     """The invocation data with the shadow overlay in ``latest`` (TASK-79).
 
     The same overlay as ``ha.get_state``. A failure keeps the live values
-    and says so in the data: the invocation still runs.
+    and goes to the log: the invocation still runs, and a read of
+    ``ha.get_state`` in the invocation fails on the same cause.
     """
     try:
         return await executor.shadow_latest(calls.context, data)
     except Exception:
         _LOG.exception("cannot read the shadow overlay of agent %s", calls.agent.id)
-        return data | {"shadow_overlay_error": "the app cannot read the shadow overlay"}
+        return data
 
 
 def quota_of(

@@ -379,10 +379,53 @@ def test_an_unmapped_write_after_a_mapped_write_shows_the_live_value() -> None:
     assert data["shadow"]["note"] == UNMAPPED_NOTE
 
 
-def test_another_domain_and_an_unknown_entity_get_no_overlay() -> None:
+def test_another_domain_says_live_and_an_unknown_entity_gets_none() -> None:
+    """A group of another domain keeps its live value, and the read says
+    so. An entity that HA does not know has no overlay."""
     states = _view("group.lights", "off", {})
     writes = [WouldBeWrite(AT, "light.turn_on", ("group.lights", "light.gone"), {})]
-    assert build(states, writes).entries == {}
+    entries = build(states, writes).entries
+    assert list(entries) == ["group.lights"]
+    assert entries["group.lights"].applied is False
+
+
+@pytest.mark.parametrize(
+    ("service", "live", "state"),
+    [
+        ("homeassistant.turn_on", "off", "on"),
+        ("homeassistant.turn_off", "on", "off"),
+        ("homeassistant.toggle", "on", "off"),
+    ],
+)
+def test_the_generic_switch_services_act_on_each_domain(
+    service: str, live: str, state: str
+) -> None:
+    for entity in (KETTLE, LIGHT, "fan.f", "input_boolean.g"):
+        entry = build(
+            _view(entity, live, {}), [WouldBeWrite(AT, service, (entity,), {})]
+        )
+        assert entry.entries[entity].applied is True, entity
+        assert entry.entries[entity].state == state, entity
+
+
+def test_a_generic_service_on_another_domain_says_live() -> None:
+    writes = [WouldBeWrite(AT, "homeassistant.turn_on", (THERMO,), {})]
+    entry = build(_view(THERMO, "off", {}), writes).entries[THERMO]
+    assert (entry.applied, entry.service) == (False, "homeassistant.turn_on")
+
+
+async def test_writes_of_other_entities_do_not_push_out_an_old_write(
+    h: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The row limit applies after the entity filter."""
+    import hagent_app.tools.shadow as shadow_module  # noqa: PLC0415
+
+    monkeypatch.setattr(shadow_module, "MAX_ROWS", 3)
+    agent = await _shadow_agent(h)
+    await _write(h, agent, "input_number", "set_value", FLOW, value=62)
+    for _ in range(5):
+        await _write(h, agent, "light", "turn_on", LIGHT)
+    assert (await _read(h, agent, FLOW))["state"] == "62.0"
 
 
 def test_cut_arguments_keep_the_live_value() -> None:

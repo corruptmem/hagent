@@ -317,20 +317,43 @@ def _live(states: StateView, entity_id: str) -> _Value | None:
     return _Value(state.state, dict(state.attributes))
 
 
+SWITCHING_DOMAINS = ("input_boolean", "switch", "light", "fan")
+_GENERIC = "homeassistant"
+_GENERIC_SERVICES = ("turn_on", "turn_off", "toggle")
+
+
+def effect_of(service: str, entity_id: str) -> EffectFn | None:
+    """The effect of ``service`` on ``entity_id``, or ``None`` (unmapped).
+
+    A service acts through the map on an entity of its own domain. The
+    generic ``homeassistant.turn_on``, ``turn_off`` and ``toggle`` act as
+    the service of the entity domain, for the switching domains.
+    """
+    domain, _, name = service.partition(".")
+    entity_domain = entity_id.split(".", 1)[0]
+    if domain == entity_domain:
+        return SERVICE_EFFECTS.get(service)
+    if (
+        domain == _GENERIC
+        and name in _GENERIC_SERVICES
+        and entity_domain in SWITCHING_DOMAINS
+    ):
+        return SERVICE_EFFECTS.get(f"{entity_domain}.{name}")
+    return None
+
+
 def build(states: StateView, writes: Sequence[WouldBeWrite]) -> Overlay:
     """Fold the would-be writes, oldest first, onto the live states.
 
-    Only an entity of the domain of the service counts: a group or a target
-    of another domain keeps its live value. An entity that HA does not know
-    has no overlay.
+    An entity that the map does not cover for the service (another domain,
+    a group, an unknown service) gets an entry with ``applied`` false, so
+    that the read says that it shows the live value. An entity that HA does
+    not know has no overlay.
     """
     entries: dict[str, OverlayEntry] = {}
     for write in writes:
-        domain = write.service.split(".", 1)[0]
-        effect_fn = SERVICE_EFFECTS.get(write.service) if write.complete else None
         for entity_id in write.entities:
-            if entity_id.split(".", 1)[0] != domain:
-                continue
+            effect_fn = effect_of(write.service, entity_id) if write.complete else None
             live = _live(states, entity_id)
             if live is None:
                 continue

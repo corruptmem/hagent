@@ -244,13 +244,20 @@ def overlay_writes(
     cutoff = max(since, now - max_age)
     # The text compare is a coarse filter only: the parsed time decides.
     coarse = (cutoff - timedelta(seconds=1)).isoformat()
+    wanted = set(entity_ids)
+    if not wanted:
+        return []
+    # The entity filter is in SQL, before the row limit, so that the writes
+    # of other entities cannot push an older write of a wanted entity out.
+    # The IDs go in as one JSON array: no limit on the number of parameters.
     rows = conn.execute(
         "SELECT created_at, target, entities, arguments FROM code_shadow_writes"
         " WHERE agent_id = ? AND kind = 'ha_write' AND tool = ? AND created_at >= ?"
+        " AND EXISTS (SELECT 1 FROM json_each(entities) AS e"
+        " WHERE e.value IN (SELECT value FROM json_each(?)))"
         " ORDER BY id DESC LIMIT ?",
-        (agent_id, SHADOW_TOOL, coarse, MAX_ROWS),
+        (agent_id, SHADOW_TOOL, coarse, json.dumps(sorted(wanted)), MAX_ROWS),
     ).fetchall()
-    wanted = set(entity_ids)
     found: list[WouldBeWrite] = []
     for created_at, target, ents, args in reversed(rows):
         at = _time(created_at)

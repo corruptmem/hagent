@@ -2020,10 +2020,15 @@ applies to the outputs of the result.
     `turn_on`, `turn_off` and `toggle` of `input_boolean`, `switch`,
     `light` and `fan`; `climate.set_temperature` (the temperature
     attributes, and the state from `hvac_mode`) and
-    `climate.set_hvac_mode`. The writes fold in time order, so a toggle
-    acts on the last would-be value. When the newest would-be write to an
-    entity uses another service, the read shows the live HA value and says
-    so: the app cannot tell what that service sets.
+    `climate.set_hvac_mode`. `homeassistant.turn_on`, `turn_off` and
+    `toggle` act as the service of the entity domain, for these four
+    switching domains. The writes fold in time order, so a toggle acts on
+    the last would-be value. When the newest would-be write to an entity
+    uses another service, or a service of another domain (for example on
+    a group), the read shows the live HA value and says so: the app
+    cannot tell what that service sets.
+  - The entity filter comes before the row limit (2000 rows), so the
+    writes of other entities cannot push an older write out.
   - A state with an overlay has the key `shadow`: the time and the service
     of the newest would-be write, whether the overlay applies, and the
     live HA value that it replaces (`docs/api.md`, "Shadow mode").

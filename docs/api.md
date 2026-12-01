@@ -972,8 +972,11 @@ mode lets a new code agent run beside an old agent before a switch.
     `light` and `fan` (the state `on` or `off`); `climate.set_temperature`
     (the attributes `temperature`, `target_temp_high` and
     `target_temp_low`, and the state from `hvac_mode`);
-    `climate.set_hvac_mode` (the state). Only entities of the domain of
-    the service get a value.
+    `climate.set_hvac_mode` (the state). `homeassistant.turn_on`,
+    `turn_off` and `toggle` act as the service of the entity domain, for
+    `input_boolean`, `switch`, `light` and `fan`. Only these entities get
+    a value. Every other entity that a would-be write names, for example a
+    group, gets the marker with `applied` false.
   - A state with an overlay has the key `shadow`: `at` (the time of the
     newest would-be write), `service`, and `applied`. With `applied`
     true, it also has `state` (true if the overlay sets the state),
