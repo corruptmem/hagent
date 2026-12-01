@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-01 09:46'
-updated_date: '2026-12-01 12:59'
+updated_date: '2026-12-01 15:03'
 labels:
   - code-first
   - providers
@@ -48,4 +48,11 @@ A provider can refuse a whole conversation (OpenAI: 'blocked by our safety syste
 Operator decision (2026-12-01): the default fallback model across the app is Claude Opus 5.5 through OpenRouter: provider openrouter, model anthropic/claude-opus-5.5 (checked on the OpenRouter model list). Make it an installation setting with that default, overridable per agent, and usable for the refusal fallback of every agent kind that the recovery covers. The live install has an OpenRouter key. Opus costs more per token than the usual models; the agent and installation budgets still bound it. Use the Anthropic cache form (anthropic_cache_control) that the app already supports for OpenRouter.
 
 Implemented code/refusal.py (RefusalRecovery), the setting refusal_fallback_model, the definition field models.refusal_fallback, the runner wiring, transcript notes, settings UI, docs and tests (tests/test_code_refusal.py, 23 cases). Findings during the build: code turns stream their requests, so only a refusal that arrives as an error recovers in-run; RefusalRecovery must be ordered inside ModelFallback (error hooks run innermost first) so that a search with no trigger still reaches the fallback; a both-refused turn ends with a FallbackExceptionGroup, which the runner now unwraps to keep the refusal: prefix, the request ID and held.
+
+Implementation (commit c570a12 on task-90):
+- New module app/src/hagent_app/code/refusal.py. RefusalRecovery is a capability. On a refusal error it bisects ctx.messages over the cut points. A cut point ends at a request where each tool call has its return, so tool call/return pairs stay valid. The search uses at most ceil(log2 n) + 2 probes. Each probe has max_tokens 16, the meter purpose refusal_probe and the budget check (BudgetExceededError holds the turn). The trigger gets a placeholder in place: text, tool returns (same tool_call_id) and tool call args. A repo event refusal_recovery (removed / no_trigger / fallback; part kinds only, no text) is the audit record, and the transcript shows each event as a note. Then RetryModelRequest() retries once on the same model.
+- Refusal fallback model: the new setting refusal_fallback_model (default openrouter anthropic/claude-opus-5.5, or off) and models.refusal_fallback of the definition (model, off or null). The UI shows both: the Settings code-agents section and the agent form. Without a fallback, or when the fallback refuses too, the turn fails with the refusal error and the TASK-88 hint. FallbackExceptionGroup is unwrapped in _turn.
+- Pydantic AI built-ins used: ModelFallback (fallback_on = RefusalRecovery.falls_back, sticky=True), RetryModelRequest, the on_model_request_error and prepare_model_request hooks, and CapabilityOrdering (innermost, wrapped by ModelFallback). prepare_model_request strips encrypted thinking and compaction parts of another provider for the fallback model.
+- Where built-ins do not fit: a history processor runs before the request and cannot see the refusal. FallbackModel switches on any error and has no hook to change the history first. A content_filter finish cannot recover, because code turns stream and the streamed response has started. Only a refusal that arrives as an error recovers. The docs (design-code-first 11.3) state these limits.
+- Tests: app/tests/test_code_refusal.py (23 tests, fake provider). The full mise run check passed except the frontend defaults fixture, which then got updated (fixture test, refusal tests and npm run check pass).
 <!-- SECTION:NOTES:END -->
