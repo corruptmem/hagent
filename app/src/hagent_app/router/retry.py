@@ -5,8 +5,11 @@ never a whole agent turn: a turn can change HA before a request fails, and
 a new turn would repeat those changes. Each attempt goes through the meter,
 so ``provider_calls`` records each attempt with its cost.
 
-The SDK clients do not retry (``providers/chat.py``), so this is the only
-retry layer.
+The SDK clients do not retry (``providers/chat.py``). This is the only
+layer that retries a failed request. One exception is inside the meter:
+``SummaryFallbackModel`` (``providers/reasoning.py``) sends a request again
+once without the reasoning summary when the provider refuses the summary.
+The meter records the two sends as one call. A refused request has no cost.
 
 The model setting ``request_timeout`` limits one request with all its
 attempts. This model enforces it (TASK-76), and a spent deadline is not

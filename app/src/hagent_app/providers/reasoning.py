@@ -44,18 +44,20 @@ provider:
 The provider-specific setting ``openai_reasoning_summary`` is not used.
 
 OpenAI can refuse a summary: an organization must be verified to get
-summaries. The refusal is an HTTP 400 error that names the summary
-(``refused_summary``). ``SummaryFallbackModel`` then sends the request again
-once without the summary. When that request gets past the error, the model
-adds the provider and the model to ``SummaryRefusals``. The providers
-component keeps one ``SummaryRefusals`` for all chat models, so later
-requests to that model do not ask for a summary. An app restart clears it.
-The meter wraps ``SummaryFallbackModel``, so it records one call for the
-request. A refused request has no cost.
+summaries. The refusal is an HTTP 400 error with the parameter
+``reasoning.summary`` (``refused_summary``). ``SummaryFallbackModel``
+then sends the request again once without the summary. When that request
+gets past the error, the model adds the provider and the model to
+``SummaryRefusals`` and logs one warning. The providers component keeps
+one ``SummaryRefusals`` for all chat models, so later requests to that
+model do not ask for a summary. An app restart clears it. The meter wraps
+``SummaryFallbackModel``, so it records one call for the request. A
+refused request has no cost.
 """
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any, Literal, get_args
@@ -66,6 +68,8 @@ from pydantic_ai.models import Model, ModelRequestParameters, StreamedResponse
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.tools import RunContext
+
+_LOG = logging.getLogger(__name__)
 
 ReasoningEffort = Literal["minimal", "low", "medium", "high"]
 EFFORTS: tuple[ReasoningEffort, ...] = get_args(ReasoningEffort)
@@ -95,21 +99,23 @@ _HTTP_BAD_REQUEST = 400
 def refused_summary(err: BaseException) -> bool:
     """True when ``err`` is a provider refusal of the reasoning summary.
 
-    That is an HTTP 400 error whose body names the ``reasoning.summary``
-    parameter, or whose message names reasoning summaries.
+    That is an HTTP 400 error with a JSON error body. When the body has a
+    ``param``, the decision uses only the ``param``: it must be
+    ``reasoning.summary``. When the body has no ``param``, the ``message``
+    of the body must name summaries. The full text of ``err.message`` is
+    not used: it holds the full body, so other fields can match.
     """
     if not isinstance(err, ModelHTTPError) or err.status_code != _HTTP_BAD_REQUEST:
         return False
     body = err.body
     if isinstance(body, dict) and isinstance(body.get("error"), dict):
         body = body["error"]
-    if isinstance(body, dict):
-        if body.get("param") == "reasoning.summary":
-            return True
-        text = str(body.get("message") or "")
-    else:
-        text = str(body or "")
-    text = f"{text} {err.message}".lower()
+    if not isinstance(body, dict):
+        return False
+    param = body.get("param")
+    if param:
+        return bool(param == "reasoning.summary")
+    text = str(body.get("message") or "").lower()
     return "summary" in text or "summaries" in text
 
 
@@ -167,7 +173,16 @@ class SummaryFallbackModel(WrapperModel):
         return _without_summary(settings)
 
     def _remember(self) -> None:
-        self.refusals.add(self._summary_provider, self.wrapped.model_name)
+        provider, model = self._summary_provider, self.wrapped.model_name
+        if self.refusals.refused(provider, model):
+            return
+        self.refusals.add(provider, model)
+        _LOG.warning(
+            "%s refused reasoning summaries for model %s; later requests "
+            "to this model do not ask for a summary until the app restarts",
+            provider,
+            model,
+        )
 
     async def request(
         self,

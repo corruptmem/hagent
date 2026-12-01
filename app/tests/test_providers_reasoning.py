@@ -8,6 +8,7 @@ JSON body. No test calls a provider API.
 from __future__ import annotations
 
 import copy
+import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -288,7 +289,7 @@ async def test_openrouter_gets_no_summary_field(providers_env: StartEnv) -> None
 
 
 async def test_a_refused_summary_is_retried_without_it_and_remembered(
-    providers_env: StartEnv,
+    providers_env: StartEnv, caplog: pytest.LogCaptureFixture
 ) -> None:
     env = await providers_env(unknown_price_reserve_usd=0.01)
     env.fake.reply(
@@ -321,6 +322,9 @@ async def test_a_refused_summary_is_retried_without_it_and_remembered(
     assert _summary(fourth) == "auto"
     assert env.component.summary_refusals.refused("openai", "gpt-5.4")
     assert not env.component.summary_refusals.refused("openai", "gpt-6-luna")
+    logged = [r for r in caplog.records if "refused reasoning summaries" in r.message]
+    assert len(logged) == 1
+    assert logged[0].levelno == logging.WARNING
 
 
 async def test_a_refused_summary_is_retried_in_an_unstreamed_request(
@@ -385,6 +389,19 @@ def test_refused_summary_reads_the_error_body() -> None:
         err(400, {"message": "Reasoning summaries need a verified organization."})
     )
     assert not refused_summary(err(400, {"message": "Invalid input."}))
+    # A param decides alone: a replayed reasoning item has a summary field.
+    assert not refused_summary(
+        err(
+            400,
+            {
+                "error": {
+                    "message": "Missing required parameter: summary.",
+                    "param": "input[3].summary",
+                }
+            },
+        )
+    )
+    assert not refused_summary(err(400, "reasoning summary refused"))
     assert not refused_summary(err(403, _REFUSAL))
     assert not refused_summary(ValueError("summary"))
 

@@ -16,7 +16,8 @@ model requests, so the meter works per request, not per run. The agent turn
 
 The SDK clients do not retry (``max_retries=0``). The runtime retries a
 failed request around ``MeteredModel`` (``router/retry.py``), so that the
-meter records each attempt.
+meter records each attempt. The one exception is the summary fallback
+(below): it sends a refused request again inside one metered call.
 
 ``stream`` (TASK-76) makes ``request`` send a streamed request and read it
 to the end. The read timeout of the HTTP client (model setting
