@@ -464,6 +464,9 @@ class RefusalRecovery(AbstractCapability[None]):
             if self._fallback_tried or not (self._settled and is_refusal(error)):
                 return False
             await self._record({"action": "fallback", "model": self.fallback})
+            # The later steps of this turn start on the fallback model: the
+            # fallback note covers them.
+            self._sticky_noted = True
             return True
         if not self._sticky_step:
             return False

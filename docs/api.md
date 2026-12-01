@@ -1590,9 +1590,10 @@ refusal, the app recovers the turn (TASK-90):
    log2(n) + 2 probes for n messages. Each probe is a metered provider
    call with the purpose `refusal_probe`, so the budgets apply. A spent
    budget ends the turn. A probe gets the retries of the app and sends no
-   thinking. When a probe still fails with a temporary error (a rate
+   thinking. A retried probe counts as one probe, and the meter records
+   each attempt. When a probe still fails with a temporary error (a rate
    limit, a server error), the turn ends with the refusal error and no
-   fallback; the next turn searches again.
+   fallback. The next turn searches again.
 2. The app replaces the content of the trigger message with a short note
    in the stored history. A tool call keeps its ID with empty arguments,
    and a tool return keeps its ID. So the later turns do not send the
@@ -1606,8 +1607,8 @@ refusal, the app recovers the turn (TASK-90):
    prompt cache is warm: the time since the last request to it is less
    than the cache lifetime that the app uses for it (5 minutes for an
    Anthropic model through OpenRouter, or 1 hour when the setting
-   `default_cache_lifetime` is `1h`; zero for a model with no known
-   lifetime). After that, the next request goes to `models.chat`. When it
+   `default_cache_lifetime` is `1h`). For a model with no known lifetime
+   the time is zero, so each request step starts on `models.chat`. After that, the next request goes to `models.chat`. When it
    refuses again, the recovery runs again. A new conversation also starts
    on `models.chat`. In a turn that starts on the refusal fallback model,
    a refusal or another provider error of that model (not a spent budget)

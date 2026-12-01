@@ -1851,14 +1851,11 @@ holds the runner. The app binds it to the wake service at start.
      the refusal and no fallback (event `stopped`): the next turn searches
      again. Another error gives `no_trigger` and the fallback. The search
      runs only on the chat model.
-     Each probe sends the prefix as input, so one probe can cost up to one
-     full input of the context; the prompt cache lowers the cost of a long
-     prefix.
+     A retried probe counts as one probe, and the meter records each
+     attempt.
+     Each probe can cost up to one full input of the context.
      The probes read `ctx.messages` (the history of the run), not the
-     messages of the request, so a change that a capability makes only to
-     one request (for example a nudge) is not in the probes; with OpenAI
-     native compaction, a prefix before the compaction item sends the older
-     history in full.
+     messages of the request.
   2. **Removal.** The capability replaces the content of each trigger
      message with a short note, in the message objects of the run. A tool
      call keeps its ID with empty arguments, and a tool return keeps its

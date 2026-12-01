@@ -50,9 +50,10 @@ from hagent_app.code.refusal import (
 )
 from hagent_app.code.transcript import refusal_notes
 from hagent_app.providers.cache import CacheTable
+from hagent_app.providers.chat import MeteredModel
 from hagent_app.providers.errors import BudgetExceededError
 from hagent_app.providers.meter import current_purpose
-from hagent_app.providers.retry import RetryPolicy
+from hagent_app.providers.retry import RetryingModel, RetryPolicy
 from hagent_app.settings.component import SettingsComponent
 from hagent_app.settings.model import DEFAULT_REFUSAL_FALLBACK_MODEL, parse_patch
 from pydantic import ValidationError
@@ -665,9 +666,21 @@ def test_the_cache_window_comes_from_the_lifetime_of_the_model() -> None:
     assert lifetime_window(table.resolve(*opus, "1h")) == timedelta(hours=1)
     assert lifetime_window(None) == timedelta(0)
     # A model without a metered model has no known lifetime.
-    assert cache_window(Script(reply=lambda _m, _i: _text("x")).model()) == (
-        timedelta(0)
+    plain = Script(reply=lambda _m, _i: _text("x")).model()
+    assert cache_window(plain) == timedelta(0)
+    # The window of the production model: the cache use of its
+    # ``MeteredModel``, under the retry wrapper of the app.
+    meter: Any = None
+    metered = MeteredModel(
+        plain,
+        meter,
+        provider="openrouter",
+        agent_id=None,
+        max_output_tokens=100,
+        cache=table.resolve(*opus, None),
     )
+    wrapped = RetryingModel(metered, RetryPolicy())
+    assert cache_window(wrapped) == timedelta(minutes=5)
 
 
 def test_the_last_answer_counts_from_its_request() -> None:

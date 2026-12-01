@@ -19,7 +19,7 @@
   cache lifetime that the app uses for it: 5 minutes for an Anthropic model
   through OpenRouter, or 1 hour with `default_cache_lifetime` `1h`). Then
   the chat model gets the requests again. When the refusal fallback model
-  fails, the request goes back to the chat model. A probe gets the
+  fails in a later turn, the request goes back to the chat model. A probe gets the
   retries of the app and sends no thinking; when a probe fails with a
   temporary error, the turn ends with the refusal and the next turn
   searches again. The new conversation stays the manual last resort.
