@@ -1,11 +1,11 @@
 ---
 id: TASK-84
 title: 'hagent CLI in the sandbox over a channel, with a shared skill'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-01 00:47'
-updated_date: '2026-12-01 11:05'
+updated_date: '2026-12-01 12:25'
 labels:
   - code-first
   - tools
@@ -22,12 +22,12 @@ Operator decision 2026-12-01: replace the custom turn tools python.run and code.
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 run_command processes get a channel; every CLI request goes through the tool executor and writes one audit row like a tool call; a test proves an out-of-scope call never reaches HA
-- [ ] #2 Writes are dry runs unless --live; a shadow agent stays in shadow with --live; a test covers both
-- [ ] #3 hagent --help lists every subcommand, and each subcommand has --help with arguments, defaults and an example; a test checks that every executor tool exposed has a help entry
-- [ ] #4 hagent invoke covers what code.test_invoke does (synthetic and recorded invocations, dry-run writes, result check), and python.run and code.test_invoke are removed from the turn tools
-- [ ] #5 The hagent-cli skill loads for every code agent read-only and the agent cannot change it; a private skill of the same name wins
-- [ ] #6 The turn preamble points to the skill instead of describing python.run and code.test_invoke
+- [x] #1 run_command processes get a channel; every CLI request goes through the tool executor and writes one audit row like a tool call; a test proves an out-of-scope call never reaches HA
+- [x] #2 Writes are dry runs unless --live; a shadow agent stays in shadow with --live; a test covers both
+- [x] #3 hagent --help lists every subcommand, and each subcommand has --help with arguments, defaults and an example; a test checks that every executor tool exposed has a help entry
+- [x] #4 hagent invoke covers what code.test_invoke does (synthetic and recorded invocations, dry-run writes, result check), and python.run and code.test_invoke are removed from the turn tools
+- [x] #5 The hagent-cli skill loads for every code agent read-only and the agent cannot change it; a private skill of the same name wins
+- [x] #6 The turn preamble points to the skill instead of describing python.run and code.test_invoke
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -84,3 +84,9 @@ created: 2026-12-01 01:25
 Finding (spike, real sandbox): connect() on a Unix socket in the sandbox fails with EPERM. The harness seccomp filter (pydantic_ai_harness bubblewrap _seccomp) denies connect, bind, listen, accept, sendto and get/setsockopt on every socket, Unix sockets included, on purpose. It allows socket/socketpair(AF_UNIX, SOCK_STREAM), sendmsg and recvmsg. So the bound socket at /run/hagent.sock cannot work without loosening the sandbox. Chosen alternative (keeps the filter unchanged): the app passes one end of a SOCK_SEQPACKET socketpair into each run (pass_fds). Each process makes its own socketpair(AF_UNIX, SOCK_STREAM) and sends one end to the app with SCM_RIGHTS (sendmsg). Each process then has its own stream, so frames never mix. Agent, turn and mode still come only from the control socket, never from the frame. Override for the lead: allow connect for test runs (a change of the sandbox boundary); I did not make it. Reading of 'run mode caps --live': the agent mode (shadow stays shadow); HAGENT_MODE=test does not cap it. ha services maps to ha.admin_read get_services (admin level only); no new tool added.
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Merged into impl2. hagent CLI and import hagent in the sandbox over a per-command channel (control socket fd, one stream per process); writes are dry runs unless --live; python.run and code.test_invoke removed; output framed as hagent_data. Chains, pipes, xargs bursts and 300-call loops tested in a real sandbox.
+<!-- SECTION:FINAL_SUMMARY:END -->
