@@ -202,7 +202,7 @@ every default value.
 | `turns.attention_interval_minutes` | integer | `60` | 0 to 1440. Code agents only. The minimum time between two attention turns. |
 | `turns.attention_turns_per_day` | integer | `6` | 0 to 288. Code agents only. The most attention turns in the last 24 hours. |
 | `turns.commit_reminder_hours` | integer | `6` | 1 to 168. Code agents only. A working tree that stays dirty for this time adds the wake reason `commit_reminder`. |
-| `turns.goal` | string | `""` | At most 4,000 characters. Code agents only. A goal that each conversation turn works on (design-code-first section 11.2). The turn handles its wake reasons first, then works on the goal until its plan has no open steps. Its final text is then a progress report. This goal wins over the `[goal]` of `agent.toml`. Empty: the `[goal]` of `agent.toml` applies, if any. |
+| `turns.goal` | string | `""` | At most 4,000 characters. Code agents only. A goal that each conversation turn works on (design-code-first section 11.2). The `goal` capability must be on. The turn handles its wake reasons first, then works on the goal while its plan is empty or has open steps. Its final text is a progress report. The plan is self-reported: the agent writes it with the plan tools. With `capabilities.planning` off, the goal has no check. After 3 rejected answers, the turn ends ok with its last answer, and a `resume` reason with `cause` `goal` starts the next turn when the turn changed the plan. When the turn did not change the plan, the goal waits for the next wake reason. A step that waits for time or outside data stays `pending`. This goal wins over the `[goal]` of `agent.toml`. Empty: the `[goal]` of `agent.toml` applies, if any. |
 | `capabilities.thinking` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.announce_working_directory` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.report_stale_files` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
@@ -1045,11 +1045,25 @@ minutes.
 
 A turn that something outside the agent stopped gets the wake reason
 `resume` (TASK-80.4): an app stop or crash (`cause` `interrupted`) or the
-daily budget (`cause` `budget`). The next turn continues the work of the
-stopped turn from its last safe step: the newest complete snapshot of its
-run in the history. A budget stop resumes when the budget is free again.
-After 3 app stops in a row of the same work, the app adds no more
-`resume` reason. A turn that fails for another reason does not resume.
+daily budget of the agent or of the installation (`cause` `budget`). The
+next turn continues the work of the stopped turn from its last safe step:
+the newest complete snapshot of its run in the history. Its prompt lists
+each tool call of the stopped turn that started and did not end
+(`unresolved`: the tool, the call with its arguments, an idempotency key
+and the start time). The agent must check the state before it repeats
+such a call. A budget stop resumes when the budget is free again. After 3
+app stops in a row of the same work, the app adds no more `resume`
+reason. A turn that fails for another reason does not resume.
+
+A turn that ends ok with its goal open gets the `resume` reason with
+`cause` `goal`: the next turn continues the goal (see `turns.goal`).
+
+When the operator turns an agent off or deletes it, or turns the setting
+`code_agents` off, the app stops the running turn of the agent. The turn
+ends `interrupted` with the `error` `stopped: disabled`, `stopped:
+deleted` or `stopped: code_agents_off`. It puts its chat messages and
+request decisions back, and it gets no `resume` reason. Each write call
+of a turned-off agent is a shadow call.
 
 A **chat message** of a code agent (TASK-68) is a `chat` wake reason with
 the invocation ID and the text. The prompt shows the text as the message
@@ -1111,7 +1125,7 @@ drops them and logs a warning. Failed turns of other reasons do not count.
 
 | Field | Meaning |
 |---|---|
-| `pending` | The pending wake. `schedule`, `failures` (one object for each fingerprint: `fingerprint`, `kind`, `count`, `first_at`, `last_at`, `source`, `commit`, `dirty`, `case`, `validation_errors`, `result`, `invocation_ids`), `attention` (one object for each text: `text`, `count`, `first_at`, `last_at`, `invocation_ids`), `commit_reminder` (`dirty_since`, `count`, `files`), `request_decisions`, `chat`, `resume` (`turn_id`, `cause`: `interrupted` or `budget`, `at`, `attempt`) and `dropped` (the failures and texts past the limit of 50 entries). A field with no content is left out. |
+| `pending` | The pending wake. `schedule`, `failures` (one object for each fingerprint: `fingerprint`, `kind`, `count`, `first_at`, `last_at`, `source`, `commit`, `dirty`, `case`, `validation_errors`, `result`, `invocation_ids`), `attention` (one object for each text: `text`, `count`, `first_at`, `last_at`, `invocation_ids`), `commit_reminder` (`dirty_since`, `count`, `files`), `request_decisions`, `chat`, `resume` (`turn_id`, `cause`: `interrupted`, `budget` or `goal`, `at`, `attempt`) and `dropped` (the failures and texts past the limit of 50 entries). A field with no content is left out. |
 | `reasons` | The wake reason kinds of `pending`. |
 | `dirty_since` | The first time when the 15-minute check saw a dirty tree, or `null`. |
 | `fingerprints` | The fix attempts of each blocked fingerprint, then of the 100 other fingerprints with the newest `last_at`: `fingerprint`, `failed_attempts`, `attempt_at`, `attempt_turn`, `adopted_at` (the time when the new worker of the attempt took over), `blocked_at`, `blocked_count`, `last_at`, `attempt_code` (the code identity at the reload point of the open attempt) and `failed_code` (the code identity of the last failed attempt). A code identity is one git object ID for each of `src`, `agent.toml` and `env`, with the changes that no commit holds. A fingerprint has a row only from its first fix attempt on. Each part of a fingerprint (a class, file or function name, a result path) has at most 120 characters: a longer part ends with `~` and a hash. |

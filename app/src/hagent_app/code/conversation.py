@@ -146,6 +146,7 @@ from pydantic_ai_harness.step_persistence import (
     RunRecord,
     StepPersistence,
     StepStore,
+    annotate_tool_effect,
     continue_run,
 )
 from pydantic_ai_harness.system_reminders import Reminder, SystemReminders
@@ -160,6 +161,7 @@ from hagent_app.code.capabilities import (
     CapabilityParts,
     CompactionPurposeModel,
     PurposeModel,
+    goal_state,
     native_compaction,
     output_limits,
     plan_gap,
@@ -236,6 +238,10 @@ SKILLS_FOLDER = ".agents/skills"
 MAX_DIRTY_FILES = 50
 # The most bytes of the final text of a turn that the chat shows.
 MAX_REPLY_BYTES = 64 * 1024
+# The most bytes of the summary of one write call in the tool effect ledger.
+MAX_EFFECT_BYTES = 1024
+# The most cut-off calls of a stopped turn that the resume reason lists.
+MAX_UNRESOLVED = 20
 # The most characters of one data block of the prompt.
 MAX_BLOCK_CHARS = 12_000
 # The context size from which TieredCompaction compacts.
@@ -478,6 +484,24 @@ def _plan_items(data: Sequence[Mapping[str, Any]]) -> list[PlanItem]:
     return items
 
 
+async def _plan_data(plan: InMemoryPlanStore | None) -> list[dict[str, Any]]:
+    """The steps of a plan as JSON data, to see if a turn changed it."""
+    if plan is None:
+        return []
+    return [i.model_dump(mode="json") for i in await plan.get_items()]
+
+
+async def _goal_end(
+    plan: InMemoryPlanStore | None, before: list[dict[str, Any]]
+) -> tuple[str | None, bool]:
+    """The state of the goal at the end of an ok goal turn (``goal_state``),
+    and whether the turn changed the plan. Without a plan, the goal has no
+    check, and no follow-up comes."""
+    if plan is None:
+        return None, False
+    return goal_state(await plan.get_items()), await _plan_data(plan) != before
+
+
 @dataclass(frozen=True, slots=True)
 class Update:
     """One repository event with change lines."""
@@ -605,8 +629,17 @@ def state_text(state: TurnState) -> str:
 
 RESUME_CAUSES = {
     "interrupted": "the app stopped during it",
-    "budget": "the daily budget of the agent was spent",
+    "budget": "the daily budget of the agent or of the installation was spent",
 }
+GOAL_RESUME = (
+    "### resume\n\nTurn {turn} ended with the goal open. Continue the work "
+    "on the goal from its plan.\n\n"
+)
+UNRESOLVED_TEXT = (
+    "The `unresolved` calls started and did not end. They can have changed "
+    "Home Assistant or a store. Read the current state before you repeat "
+    "one of them."
+)
 
 
 def wake_text(wake: Wake) -> str:
@@ -636,13 +669,7 @@ def wake_text(wake: Wake) -> str:
         for decision in wake.request_decisions
     )
     if wake.resume is not None:
-        cause = RESUME_CAUSES.get(str(wake.resume.get("cause")), "it stopped")
-        parts.append(
-            f"### resume\n\nTurn {wake.resume.get('turn_id')} did not end: "
-            f"{cause}. The history holds its work up to its last safe step. "
-            "Check what it did, and continue that work.\n\n"
-            + _block(_json(wake.resume), "resume")
-        )
+        parts.append(_resume_text(wake.resume))
     for message in wake.chat:
         # The text of the operator in the chat of the management UI. It is
         # a request of a person, so it is not in a data frame. Its own frame
@@ -655,6 +682,23 @@ def wake_text(wake: Wake) -> str:
             head += f", sent {at}"
         parts.append(head + "\n\n" + wrap(CHAT, body))
     return "\n\n".join(parts)
+
+
+def _resume_text(resume: Mapping[str, Any]) -> str:
+    """The ``### resume`` part of the wake reasons."""
+    turn = resume.get("turn_id")
+    if resume.get("cause") == "goal":
+        head = GOAL_RESUME.format(turn=turn)
+    else:
+        cause = RESUME_CAUSES.get(str(resume.get("cause")), "it stopped")
+        head = (
+            f"### resume\n\nTurn {turn} did not end: {cause}. The history "
+            "holds its work up to its last safe step. Check what it did, and "
+            "continue that work.\n\n"
+        )
+        if resume.get("unresolved"):
+            head += UNRESOLVED_TEXT + "\n\n"
+    return head + _block(_json(dict(resume)), "resume")
 
 
 INBOX_HEAD = (
@@ -768,6 +812,9 @@ class ConversationTools:
     shadow_now: Callable[[], Awaitable[bool]] | None = None
     shadow: bool = False
     calls: int = 0
+    # The step store of the turn: each write call is marked in its tool
+    # effect ledger (review B4).
+    store: StepStore | None = None
 
     def context(self) -> ToolContext:
         """The tool context of each call: never from the model arguments."""
@@ -802,6 +849,32 @@ class ConversationTools:
             self.shadow = await _shadow_now(self.shadow_now)
         return await executor.execute(self.context(), name, arguments)
 
+    async def mark(
+        self,
+        ctx: RunContext[None],
+        executor: ToolExecutor,
+        name: str,
+        arguments: Mapping[str, Any],
+    ) -> None:
+        """Mark a call of a write tool in the tool effect ledger of the step
+        store, before it runs (review B4). The harness records each call as
+        ``started`` and then as ``completed`` or ``failed``. A call that a
+        stop of the app cut off stays ``started``: the resumed turn lists it,
+        with its key and its arguments, so that the model checks the state
+        before it repeats the call."""
+        if self.store is None or not executor.writes(name):
+            return
+        args = json.dumps(dict(arguments), ensure_ascii=False, default=str)
+        try:
+            await annotate_tool_effect(
+                self.store,
+                ctx,
+                idempotency_key=f"{self.invocation_id}:{ctx.tool_call_id}",
+                effect_summary=cut_utf8(f"{name} {args}", MAX_EFFECT_BYTES),
+            )
+        except Exception:
+            _LOG.exception("cannot mark the write call %s of %s", name, self.agent.id)
+
     def model_tools(self) -> list[ModelTool[None]]:
         """The Pydantic AI tools of the allowed set."""
         specs = [
@@ -814,7 +887,9 @@ class ConversationTools:
     def _model_tool(
         self, name: str, description: str, parameters: Mapping[str, Any]
     ) -> ModelTool[None]:
-        async def call(**arguments: Any) -> str:
+        async def call(ctx: RunContext[None], **arguments: Any) -> str:
+            if name in self.allowed:
+                await self.mark(ctx, self.executor, name, arguments)
             result = await self.run(name, arguments)
             return json.dumps(result.to_data(), ensure_ascii=False, default=str)
 
@@ -823,7 +898,7 @@ class ConversationTools:
             name=model_tool_name(name),
             description=description,
             json_schema=dict(parameters),
-            takes_ctx=False,
+            takes_ctx=True,
         )
 
 
@@ -1055,7 +1130,7 @@ class ConversationRunner:
             current_invocation.reset(invocation)
             current_purpose.reset(purpose)
 
-    async def _turn(
+    async def _turn(  # noqa: PLR0915 - one linear turn
         self, agent: Agent, wake: Wake, turn_id: int, rid: str
     ) -> TurnOutcome:
         executor = self.parts.executor()
@@ -1078,12 +1153,14 @@ class ConversationRunner:
         hidden = await self._hidden(agent.id)
         plan = await self._load_plan(agent, tree)
         goal = await self._goal(agent, plan)
+        plan_before = await _plan_data(plan)
         tools = ConversationTools(
             executor,
             agent,
             rid,
             allowed_tools(executor, agent, hidden),
             shadow_now=self._shadow_check(agent.id),
+            store=store,
         )
         model_agent = self._agent(
             agent,
@@ -1104,18 +1181,23 @@ class ConversationRunner:
         # The messages of the run, also of a run that fails, for the tool
         # calls of the trace (TASK-71).
         captured: list[ModelMessage] = []
+        prompt = turn_prompt(
+            state, updates, await self._unresolved(agent.id, store, wake), files
+        )
         try:
             with capture_run_messages() as captured:
                 # No stop limit of the turn (TASK-80.2). ``request_limit``
                 # None turns off the default limit of 50 requests.
                 run = await model_agent.run(
-                    turn_prompt(state, updates, wake, files),
+                    prompt,
                     message_history=history.messages or None,
                     conversation_id=conversation_id(agent.id),
                     usage_limits=UsageLimits(request_limit=None),
                 )
             reply = run.output if isinstance(run.output, str) else None
         except asyncio.CancelledError:
+            # The trace keeps the calls of a stopped turn too (review B4).
+            await asyncio.shield(self._save_tool_calls(rid, captured))
             raise
         except UsageLimitExceeded as err:
             error = f"limit: {err}"
@@ -1131,6 +1213,11 @@ class ConversationRunner:
             error = f"{type(err).__name__}: {err}"
         ok = error is None
         reply = cut_utf8(reply, MAX_REPLY_BYTES) if reply else None
+        goal_open, progress = (
+            await _goal_end(plan, plan_before)
+            if ok and goal is not None
+            else (None, False)
+        )
         await self._save_tool_calls(rid, captured)
         if plan is not None:
             await self._save_plan(agent.id, tree, plan)
@@ -1149,7 +1236,36 @@ class ConversationRunner:
             error=error and error[:2000],
             reply=reply,
             held=held,
+            goal=goal_open,
+            progress=progress,
         )
+
+    async def _unresolved(self, agent_id: str, store: StepStore, wake: Wake) -> Wake:
+        """``wake`` with the cut-off calls of the stopped turn of its
+        ``resume`` reason (review B4): the harness tool effect ledger lists
+        each call that started and did not end. The wake of the turn stays
+        as it is: only the prompt gets the list."""
+        resume = wake.resume
+        if resume is None or resume.get("cause") == "goal":
+            return wake
+        try:
+            stopped = run_id(agent_id, int(resume["turn_id"]))
+            effects = await store.list_unresolved_tool_effects(run_id=stopped)
+        except Exception:
+            _LOG.exception("code agent %s: cannot read the cut-off calls", agent_id)
+            return wake
+        if not effects:
+            return wake
+        listed = [
+            {
+                "tool": e.tool_name,
+                "call": e.effect_summary,
+                "key": e.idempotency_key,
+                "started_at": e.started_at.isoformat(),
+            }
+            for e in effects[:MAX_UNRESOLVED]
+        ]
+        return replace(wake, resume={**resume, "unresolved": listed})
 
     async def _load_plan(self, agent: Agent, tree: Path) -> InMemoryPlanStore | None:
         """The plan store of the turn, or ``None`` with the ``planning``
@@ -1200,7 +1316,7 @@ class ConversationRunner:
         """Write the plan of the turn to ``.hagent/plan.json``. A failure is
         logged: the next turn then sees the older plan."""
         try:
-            items = [i.model_dump(mode="json") for i in await plan.get_items()]
+            items = await _plan_data(plan)
             await asyncio.to_thread(brain.write_plan, tree, items)
         except Exception:
             _LOG.exception("code agent %s: the plan write failed", agent_id)
@@ -1407,9 +1523,13 @@ class ConversationRunner:
             # The hard stop of a runaway loop (TASK-80.2): a turn has no
             # request or tool call limit, and a nudge does not stop a model
             # that ignores it. The thresholds are higher than the nudge.
+            # It checks only loops across responses: a loop in one response
+            # (the stream check, parallel calls) gets the nudge only.
             DetectLoops(
                 action="error",
                 window=LOOP_WINDOW,
+                stream_detector=None,
+                repeated_parallel_call_threshold=None,
                 repeated_call_threshold=LOOP_STOP_REPEATS,
                 repeated_result_threshold=LOOP_STOP_REPEATS,
                 alternating_calls_threshold=LOOP_STOP_REPEATS,
@@ -1632,7 +1752,8 @@ class ConversationRunner:
         def model_tool(
             name: str, description: str, parameters: Mapping[str, Any]
         ) -> ModelTool[None]:
-            async def call(**arguments: Any) -> str:
+            async def call(ctx: RunContext[None], **arguments: Any) -> str:
+                await tools.mark(ctx, executor, name, arguments)
                 token = SERVICES.set(services)
                 try:
                     result = await tools.run_on(executor, name, arguments)
@@ -1645,7 +1766,7 @@ class ConversationRunner:
                 name=model_tool_name(name),
                 description=description,
                 json_schema=dict(parameters),
-                takes_ctx=False,
+                takes_ctx=True,
             )
 
         return [
@@ -1804,8 +1925,12 @@ class ConversationRunner:
 
         async def check() -> bool:
             current = await reader.get(agent_id)
-            # A deleted agent: fail closed.
-            return current is None or current.definition.mode == "shadow"
+            # A deleted or turned-off agent: fail closed (review B3).
+            return (
+                current is None
+                or not current.enabled
+                or current.definition.mode == "shadow"
+            )
 
         return check
 

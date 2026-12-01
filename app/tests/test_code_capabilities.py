@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -58,6 +59,7 @@ from pydantic_ai.capabilities import (
 from pydantic_ai.messages import (
     ModelMessage,
     ModelResponse,
+    TextPart,
     ToolCallPart,
     ToolReturnPart,
 )
@@ -548,6 +550,31 @@ async def test_a_runaway_loop_of_a_turn_stops_at_the_loop_check(rig: Rig) -> Non
     assert outcome.error.startswith("LoopDetectedError")
 
 
+async def test_a_loop_in_one_response_gets_a_nudge_not_a_stop(rig: Rig) -> None:
+    """Review B1: the hard stop checks only loops across responses. Five
+    identical calls in one response get the nudge of the first
+    ``DetectLoops``, and the turn goes on."""
+    seen: list[int] = []
+
+    def reply(messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        seen.append(len(messages))
+        if len(seen) == 1:
+            return ModelResponse(
+                parts=[
+                    ToolCallPart(CALL_SERVICE, TURN_ON, tool_call_id=f"c{i}")
+                    for i in range(5)
+                ]
+            )
+        return ModelResponse(parts=[TextPart("done")])
+
+    rig.script.reply = reply
+    agent = await rig.agent(tools__ha=CONTROL_KITCHEN, capabilities=PLAIN_CAPABILITIES)
+    outcome = await rig.turn(agent)
+    assert outcome.ok, outcome.error
+    assert outcome.reply == "done"
+    assert len(seen) == 2
+
+
 def test_thinking_sends_the_default_effort_when_none_is_set() -> None:
     """S2: Pydantic AI sends ``Thinking(True)`` as medium to OpenAI and to
     OpenRouter. hagent names that effort, so the meter records it."""
@@ -698,9 +725,12 @@ def test_with_planning_off_a_goal_has_no_verifier() -> None:
 async def test_the_plan_verifier_reads_the_store_of_the_turn() -> None:
     store = InMemoryPlanStore()
     verify = caps.PlanVerifier(store)
-    assert await verify(None, "done") == caps.NO_PLAN  # type: ignore[arg-type]
+    ctx = SimpleNamespace(retry=0, max_retries=3)
+    assert await verify(ctx, "done") == caps.NO_PLAN  # type: ignore[arg-type]
+    last = SimpleNamespace(retry=3, max_retries=3)
+    assert await verify(last, "done") is None  # type: ignore[arg-type]
     await store.set_items([_step("Fit the model", "completed")])
-    assert await verify(None, "done") is None  # type: ignore[arg-type]
+    assert await verify(ctx, "done") is None  # type: ignore[arg-type]
 
 
 def test_the_judge_gets_a_goal_focus_only_with_a_goal() -> None:

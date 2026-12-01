@@ -39,7 +39,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, tzinfo
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic_ai import Agent as ModelAgent
 from pydantic_ai import Tool as ModelTool
@@ -436,20 +436,41 @@ def plan_gap(items: Sequence[PlanItem]) -> str | None:
         return None
     lines = "\n".join(f"- [{i.status.value}] {i.content}" for i in open_items)
     return (
-        f"These steps of the plan are open:\n{lines}\nDo them, or mark a step "
-        "cancelled with the reason when you cannot do it."
+        f"These steps of the plan are open:\n{lines}\nDo them. Mark a step "
+        "cancelled with the reason when it cannot be done. A step that waits "
+        "for time or for data from outside stays pending: say so in the "
+        "report. A later turn continues it."
     )
+
+
+GoalState = Literal["open"]
+
+
+def goal_state(items: Sequence[PlanItem]) -> GoalState | None:
+    """The state of a goal at the end of a turn (review B2): ``None`` when
+    the plan has steps and none of them is open, else ``"open"`` (an empty
+    plan is open). pydantic-ai-harness accepts the ``blocked`` status only
+    for a step with a dependency, so a step that waits for outside data
+    stays ``pending``."""
+    return None if plan_gap(items) is None else "open"
 
 
 @dataclass(frozen=True, slots=True)
 class PlanVerifier:
     """The verify callable of the ``Goal`` capability: the plan in the store
-    of the turn decides, not the claim of the model."""
+    of the turn decides, not the claim of the model. The plan is
+    self-reported: the model writes it with the plan tools.
+
+    At the last output retry the verifier accepts the answer (review B2):
+    the turn then ends ok with the answer as its progress report, and the
+    goal stays active for a later turn."""
 
     store: PlanStore
 
-    async def __call__(self, _ctx: RunContext[None], _output: object, /) -> str | None:
+    async def __call__(self, ctx: RunContext[None], _output: object, /) -> str | None:
         """What remains by the plan, or ``None``."""
+        if ctx.retry >= ctx.max_retries:
+            return None
         return plan_gap(await self.store.get_items())
 
 

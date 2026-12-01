@@ -62,6 +62,8 @@ CHAT_FILE = f"{BRAIN_DIR}/chat.jsonl"
 PLAN_FILE = f"{BRAIN_DIR}/plan.json"
 # The largest plan file that a turn reads.
 MAX_PLAN_BYTES = 1024 * 1024
+# The temporary files of ``write_plan``, in the folder of ``PLAN_FILE``.
+PLAN_TEMPS = ".plan-*.tmp"
 # The first parts of the brain paths, in lower case. The compare ignores
 # case, as the protected parts do.
 BRAIN_TOPS: frozenset[str] = frozenset({BRAIN_DIR})
@@ -356,9 +358,22 @@ def append_chat(tree: Path, entries: Iterable[Mapping[str, Any]]) -> int:
     return len(lines)
 
 
+def drop_plan_temps(tree: Path) -> None:
+    """Remove the temporary plan files that a stop of the app left in the
+    brain folder (review N6), so that no brain commit holds them."""
+    folder = (tree / PLAN_FILE).parent
+    if not folder.is_dir() or folder.is_symlink():
+        return
+    for temp in folder.glob(PLAN_TEMPS):
+        with contextlib.suppress(OSError):
+            if stat.S_ISREG(os.lstat(temp).st_mode):
+                temp.unlink()
+
+
 def read_plan(tree: Path) -> list[dict[str, Any]]:
     """The steps of the plan file of ``tree``. A missing, refused or bad
     file gives no steps. A step that is not a JSON object is skipped."""
+    drop_plan_temps(tree)
     data = read_file(tree, PLAN_FILE, MAX_PLAN_BYTES, any_mode=True)
     if isinstance(data, Refusal):
         return []
@@ -385,6 +400,7 @@ def write_plan(tree: Path, items: Iterable[Mapping[str, Any]]) -> None:
     if info is not None and not stat.S_ISREG(info.st_mode):
         msg = f"{PLAN_FILE} is not a regular file"
         raise TreeError(msg)
+    drop_plan_temps(tree)
     temp = path.with_name(f".plan-{secrets.token_hex(4)}.tmp")
     fd = os.open(
         temp,

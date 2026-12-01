@@ -339,7 +339,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "turns.goal": {
     label: "Goal",
-    help: "Only for a code agent. A goal that the agent works on in each conversation turn, at most 4,000 characters. The turn handles its wake reasons first. Then it keeps working on the goal until its plan has no open steps. The final text is then a progress report. This goal wins over the own goal that the agent declares in agent.toml. Empty: the own goal of the agent applies, if any.",
+    help: "Only for a code agent. A goal that the agent works on in each conversation turn, at most 4,000 characters. The goal capability must be on. The turn handles its wake reasons first. Then it keeps working on the goal while its plan is empty or has open steps. The final text is a progress report. The plan is self-reported: the agent writes it. With the planning capability off, the goal has no check. After 3 rejected answers, the turn ends with its last answer. When the turn changed the plan, the next turn continues the goal at once. Else the goal waits for the next wake reason: a schedule, an event or a message. This goal wins over the own goal that the agent declares in agent.toml. Empty: the own goal of the agent applies, if any.",
   },
   "capabilities.thinking": {
     label: "Thinking",

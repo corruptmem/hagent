@@ -163,6 +163,11 @@ class TurnOutcome:
     # The daily budget stopped the turn. Its error starts with
     # ``BUDGET_PREFIX``, so it does not count toward ``MAX_REQUEUES``.
     held: bool = field(default=False, compare=False)
+    # The goal of the turn stays active (review B2): ``"open"`` with a step
+    # to do. ``None``: no goal, or the plan says the goal is met.
+    goal: str | None = field(default=None, compare=False)
+    # The turn changed its plan.
+    progress: bool = field(default=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -253,6 +258,10 @@ class _State:
     # After a turn that the daily budget stopped, no turn starts before
     # this time.
     budget_wait: datetime | None = None
+    # Why the app cancels the running turn on purpose (review B3): the
+    # agent went off or away, or ``code_agents`` went off. Such a turn
+    # does not resume.
+    stop: str | None = None
 
 
 def failure_of(record: CodeRecord) -> Failure | None:
@@ -333,14 +342,15 @@ def _resume(  # noqa: PLR0913 - one argument for each part of the reason
 ) -> bool:
     """Add the ``resume`` reason for a turn that something outside the agent
     stopped (TASK-80.4): an app stop (``interrupted``) or the daily budget
-    (``budget``). The next turn continues its work from the last safe step
-    of the history. A turn that resumes and stops again counts one more
-    attempt; after ``MAX_RESUMES`` app stops in a row, the app adds no more.
+    of the agent or of the installation (``budget``). The next turn
+    continues its work from the last safe step of the history. A turn that
+    resumes and stops again counts one more attempt; after ``MAX_RESUMES``
+    app stops in a row, the app adds no more.
     A budget stop adds no attempt: the budget holds the next turn until it
     is free again. The caller holds a transaction. Return True if it added
     the reason."""
     attempt = 1
-    if wake.resume is not None:
+    if wake.resume is not None and wake.resume.get("cause") != "goal":
         attempt = int(wake.resume.get("attempt", 1))
         if cause == "interrupted":
             attempt += 1
@@ -356,6 +366,40 @@ def _resume(  # noqa: PLR0913 - one argument for each part of the reason
     row = wake_store.load(conn, agent_id)
     row.wake.add_resume(
         {"turn_id": turn_id, "cause": cause, "at": now, "attempt": attempt}
+    )
+    wake_store.save(conn, agent_id, row, now)
+    return True
+
+
+def _follow_goal(  # noqa: PLR0913 - one argument for each part of the reason
+    conn: sqlite3.Connection,
+    agent_id: str,
+    turn_id: int,
+    wake: Wake,
+    *,
+    progress: bool,
+    now: str,
+) -> bool:
+    """Add the ``resume`` reason with the cause ``goal`` after a turn that
+    ended ok with its goal open and changed its plan (review B2): the next
+    turn continues the work on the goal. A turn that did not change its
+    plan adds no reason: the goal waits for the next other wake reason (a
+    schedule, an event or a message). ``attempt`` counts the goal turns in
+    a row. The daily budgets bound a chain. The caller holds a transaction.
+    Return True if it added the reason."""
+    if not progress:
+        _LOG.info(
+            "code agent %s: the goal turn did not change the plan; "
+            "the goal waits for the next wake reason",
+            agent_id,
+        )
+        return False
+    attempt = 1
+    if wake.resume is not None and wake.resume.get("cause") == "goal":
+        attempt = int(wake.resume.get("attempt", 1)) + 1
+    row = wake_store.load(conn, agent_id)
+    row.wake.add_resume(
+        {"turn_id": turn_id, "cause": "goal", "at": now, "attempt": attempt}
     )
     wake_store.save(conn, agent_id, row, now)
     return True
@@ -382,6 +426,14 @@ def _requeue(conn: sqlite3.Connection, agent_id: str, wake: Wake, now: str) -> b
     row.wake.requeue(wake)
     wake_store.save(conn, agent_id, row, now)
     return True
+
+
+def _without(wake: Wake, dropped: frozenset[str]) -> Wake:
+    """``wake`` without the chat messages in ``dropped``."""
+    if not dropped:
+        return wake
+    chat = [m for m in wake.chat if m.get("invocation_id") not in dropped]
+    return replace(wake, chat=chat)
 
 
 def _chat_ids(wake: Wake) -> list[str]:
@@ -672,9 +724,33 @@ class Waker:
         """``wake`` without the chat messages that their caller dropped."""
         if not self._dropped:
             return wake
-        chat = [m for m in wake.chat if m.get("invocation_id") not in self._dropped]
+        kept = _without(wake, frozenset(self._dropped))
         self._dropped.difference_update(_chat_ids(wake))
-        return replace(wake, chat=chat)
+        return kept
+
+    async def stop_turn(self, agent_id: str, cause: str) -> bool:
+        """Cancel the running turn of an agent on purpose (review B3): the
+        agent went off or away, or ``code_agents`` went off. The turn ends
+        ``interrupted`` and puts its chat messages and request decisions
+        back, but it does not resume. Return True if a turn stopped."""
+        state = self._states.get(agent_id)
+        task = None if state is None else state.task
+        if state is None or task is None or task.done():
+            return False
+        state.stop = cause
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        _LOG.info(
+            "code agent %s: the app stopped the running turn (%s)", agent_id, cause
+        )
+        self._publish(agent_id, "turn_ended")
+        return True
+
+    async def stop_turns(self, cause: str) -> int:
+        """Stop the running turn of each agent (``stop_turn``)."""
+        running = [a for a in self._states if self.running(a)]
+        stopped = [await self.stop_turn(a, cause) for a in running]
+        return sum(stopped)
 
     async def check_chats(self) -> None:
         """End each chat ticket that waits for a turn that cannot come: the
@@ -707,7 +783,7 @@ class Waker:
         if self.running(agent_id):
             return (
                 "a turn of the agent runs; the message joins it before its next "
-                "model request"
+                "model request, or starts the next turn"
             )
         state = self._states.get(agent_id)
         if state is not None and state.held is not None:
@@ -888,26 +964,47 @@ class Waker:
             outcome = await starter(agent, started.wake, started.turn_id)
         except asyncio.CancelledError:
             ended = self._iso()
-
-            kept_wake = self._kept(started.wake)
+            state = self._state(agent.id)
+            stop = state.stop
+            dropped = frozenset(self._dropped)
 
             def interrupt(conn: sqlite3.Connection) -> bool:
                 with transaction(conn):
+                    # The stored wake of the turn, not ``started.wake``: a
+                    # cancel during ``deliver`` can stop the merge in memory
+                    # after the database took the reasons (review S2).
+                    stored = wake_store.get_turn(conn, agent.id, started.turn_id)
+                    wake = (
+                        started.wake
+                        if stored is None
+                        else Wake.from_data(stored["wake"])
+                    )
                     wake_store.end_turn(
-                        conn, started.turn_id, ended, "interrupted", reloaded=False
-                    )
-                    kept = _requeue(conn, agent.id, kept_wake, ended)
-                    _resume(
                         conn,
-                        agent.id,
                         started.turn_id,
-                        started.wake,
-                        cause="interrupted",
-                        now=ended,
+                        ended,
+                        "interrupted",
+                        reloaded=False,
+                        error=None if stop is None else f"stopped: {stop}",
                     )
+                    kept = _requeue(conn, agent.id, _without(wake, dropped), ended)
+                    if stop is None:
+                        _resume(
+                            conn,
+                            agent.id,
+                            started.turn_id,
+                            wake,
+                            cause="interrupted",
+                            now=ended,
+                        )
                     return kept
 
             kept = await asyncio.shield(self.parts.db.run(interrupt))
+            self._dropped.difference_update(dropped)
+            if state.turn is started:
+                state.turn = None
+                state.reloaded = False
+            state.stop = None
             self._settle_chat(started, TurnOutcome(ok=False, error="interrupted"), kept)
             raise
         except Exception as err:
@@ -964,6 +1061,17 @@ class Waker:
                         started.turn_id,
                         started.wake,
                         cause="budget",
+                        now=ended,
+                    )
+                if outcome.ok and outcome.goal == "open":
+                    # A turn that did not change its plan waits for the
+                    # next wake reason: a schedule, an event or a message.
+                    _follow_goal(
+                        conn,
+                        agent.id,
+                        started.turn_id,
+                        started.wake,
+                        progress=outcome.progress,
                         now=ended,
                     )
                 if started.wake.commit_reminder is not None:

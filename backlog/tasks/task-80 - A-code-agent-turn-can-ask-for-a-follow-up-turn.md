@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-11-30 23:52'
-updated_date: '2026-12-01 00:24'
+updated_date: '2026-12-01 06:11'
 labels:
   - code-first
 dependencies: []
@@ -43,4 +43,16 @@ Build the subtasks in order: 80.1 goal and verifier, 80.2 removal of the per-tur
 
 <!-- SECTION:NOTES:BEGIN -->
 All four subtasks landed in two commits on task-80 (deb74ea, a05b3c2), not one per subtask: their changes share the same files (definition, conversation, waker, wakes, docs, frontend). The first commit message lists each subtask.
+
+Review fixes (review80, lead decisions):
+- B1: the hard-stop DetectLoops sets stream_detector=None and repeated_parallel_call_threshold=None. A loop in one response gets the nudge only.
+- B2: at the last output retry the PlanVerifier accepts. The turn ends ok with its last answer as the progress report. TurnOutcome.goal ('open' or 'blocked') and progress carry the state. An open goal adds the resume reason with cause 'goal' and the next turn starts at once. Only blocked steps: no follow-up. After MAX_GOAL_IDLE (3) goal turns in a row without a plan change, no follow-up.
+- B3: Waker.stop_turn / stop_turns cancel the running turn when the agent goes off (update event with enabled false) or is deleted, or code_agents goes off. No resume. The shadow check fails closed for a turned-off agent.
+- B4: each write call marks itself with annotate_tool_effect (key '<run>:<tool_call_id>', summary with the arguments). A resumed turn lists list_unresolved_tool_effects of the stopped run in its resume block. A cancelled turn now stores its trace of tool calls.
+- S2: the cancel path requeues from the stored turn wake, not from the in-memory copy.
+- S1, S5: docs state that the plan is self-reported and that planning off gives no check; the budget cause names the agent or the installation budget.
+- N4, N6, N7: held text; stale plan temp files are removed at read and write; test comment fixed.
+- Follow-up (out of scope): an operator 'stop turn' action in the API and UI that stops a running turn with no resume.
+
+- B2 change after a test run: pydantic-ai-harness accepts the blocked status only for a step with depends_on (write_plan rejects it otherwise, also with enable_subtasks). So the goal logic has no blocked state. TurnOutcome.goal is 'open' or None. The bound is now: a goal follow-up comes at once only when the turn changed its plan (progress). A turn without a plan change adds no follow-up; the goal waits for the next wake reason. MAX_GOAL_IDLE is gone; attempt counts the goal turns in a row, and the daily budgets bound a chain. A step that waits for time or outside data stays pending.
 <!-- SECTION:NOTES:END -->

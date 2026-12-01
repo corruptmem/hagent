@@ -25,14 +25,15 @@ import json
 import os
 import shutil
 import warnings
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import pytest
+from hagent_app.agents import store as agent_store
 from hagent_app.agents.models import Agent
-from hagent_app.code import records, wake_store
+from hagent_app.code import records, turn_rows, wake_store
 from hagent_app.code.agent_toml import Declarations
 from hagent_app.code.capabilities import GOAL, GOAL_RETRIES
 from hagent_app.code.conversation import (
@@ -42,6 +43,7 @@ from hagent_app.code.conversation import (
     COMMIT_REMINDER,
     MAX_UPDATE_CHARS,
     PREAMBLE,
+    UNRESOLVED_TEXT,
     ConversationParts,
     ConversationRunner,
     ConversationTools,
@@ -62,7 +64,7 @@ from hagent_app.code.wakes import Failure, Wake
 from hagent_app.providers.errors import BudgetExceededError
 from hagent_app.repos.git import APP
 from hagent_app.repos.service import RepoService
-from hagent_app.tools.executor import CODE_TOOL_NAMES
+from hagent_app.tools.executor import CODE_TOOL_NAMES, ToolExecutor
 from helpers.code import PLAIN_CAPABILITIES
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
@@ -714,6 +716,19 @@ async def test_a_switch_to_shadow_during_a_turn_takes_effect_at_the_next_call(
     assert h.ha.commands_of("call_service") == []
 
 
+async def test_a_turned_off_agent_calls_in_shadow_mode(rig: Rig) -> None:
+    """Review B3: the mode check of a running turn fails closed for an
+    agent that the operator turned off."""
+    h = rig.h
+    agent = await rig.agent(tools__ha=CONTROL_KITCHEN)
+    tools = _tools(h, agent, shadow_now=rig.runner._shadow_check(agent.id))
+    await h.db.run(lambda c: agent_store.set_enabled(c, agent.id, False))
+    h.reset()
+    result = await tools.run("ha.call_service", dict(TURN_ON))
+    assert result.data["shadow"] is True
+    assert h.ha.commands_of("call_service") == []
+
+
 async def test_a_shadow_agent_turn_records_the_write_of_the_model(rig: Rig) -> None:
     agent = await rig.agent(tools__ha=CONTROL_KITCHEN, mode="shadow")
     rig.script.reply = _call_then_done(model_tool_name("ha.call_service"), TURN_ON)
@@ -894,7 +909,6 @@ async def test_with_the_flag_off_no_turn_runs_and_no_store_opens(
 ) -> None:
     """AC1: the component binds the runner, but with code_agents off no turn
     starts, no model call happens and the step store tables never appear."""
-    from hagent_app.agents import store as agent_store  # noqa: PLC0415
     from hagent_app.code import CodeComponent  # noqa: PLC0415
     from hagent_app.storage import Database  # noqa: PLC0415
     from helpers.code import CODE_DEFINITION  # noqa: PLC0415
@@ -1371,17 +1385,48 @@ async def test_the_next_turn_sees_the_plan_of_the_goal(rig: Rig) -> None:
     assert len(rig.script.requests) == before + 1
 
 
-async def test_a_goal_turn_that_never_closes_its_plan_fails_at_the_retries(
+async def test_a_goal_turn_that_never_closes_its_plan_ends_ok_with_the_goal_open(
     rig: Rig,
 ) -> None:
+    """Review B2: when the output retries are spent, the last answer is the
+    progress report of an ok turn, and the goal stays open."""
     agent = await rig.agent(
         capabilities=GOAL_CAPABILITIES, turns__goal="Keep the house warm"
     )
     rig.script.reply = lambda _m, _i: _text("done")
     outcome = await rig.turn(agent)
-    assert not outcome.ok
+    assert outcome.ok, outcome.error
+    assert outcome.reply == "done"
+    assert (outcome.goal, outcome.progress) == ("open", False)
     # The last request holds one rejection for each output retry.
     assert len(_retries(rig.script.requests[-1][0])) == GOAL_RETRIES
+
+
+async def test_a_goal_turn_that_writes_an_open_plan_ends_with_progress(
+    rig: Rig,
+) -> None:
+    """Review B2: a step that waits for outside data stays pending. The
+    turn ends ok with the goal open, and the changed plan counts as
+    progress, so the app starts a follow-up turn."""
+    agent = await rig.agent(
+        capabilities=GOAL_CAPABILITIES, turns__goal="Keep the house warm"
+    )
+    rig.script.reply = _plan_then_report("pending")
+    outcome = await rig.turn(agent)
+    assert outcome.ok, outcome.error
+    assert outcome.reply == "report"
+    assert (outcome.goal, outcome.progress) == ("open", True)
+    assert _plan_file(rig, agent)[0]["status"] == "pending"
+
+
+async def test_a_met_goal_ends_the_turn_with_no_open_goal(rig: Rig) -> None:
+    agent = await rig.agent(
+        capabilities=GOAL_CAPABILITIES, turns__goal="Keep the house warm"
+    )
+    rig.script.reply = _plan_then_report()
+    outcome = await rig.turn(agent)
+    assert outcome.ok, outcome.error
+    assert outcome.goal is None
 
 
 async def test_the_instructions_with_and_without_a_goal(rig: Rig) -> None:
@@ -1556,6 +1601,31 @@ async def test_the_plan_is_saved_before_the_next_request(rig: Rig) -> None:
     assert [i["content"] for i in seen[1]] == ["Read the logs"]
 
 
+Answer = Callable[[list[ModelMessage], AgentInfo], Awaitable[ModelResponse]]
+
+
+def _streaming(answer: Answer) -> FunctionModel:
+    """A function model that also streams the responses of ``answer``."""
+
+    async def stream(
+        messages: list[ModelMessage], info: AgentInfo
+    ) -> AsyncIterator[Any]:
+        response = await answer(messages, info)
+        for index, part in enumerate(response.parts):
+            if isinstance(part, ToolCallPart):
+                yield {
+                    index: DeltaToolCall(
+                        name=part.tool_name,
+                        json_args=part.args_as_json_str(),
+                        tool_call_id=part.tool_call_id,
+                    )
+                }
+            elif isinstance(part, TextPart):
+                yield part.content
+
+    return FunctionModel(answer, stream_function=stream)
+
+
 async def test_a_stopped_turn_resumes_from_its_last_safe_step(rig: Rig) -> None:
     """TASK-80.4 AC1: an app stop cancels turn 1 during its second model
     request. Turn 2 continues from the complete snapshot after the first
@@ -1576,26 +1646,8 @@ async def test_a_stopped_turn_resumes_from_its_last_safe_step(rig: Rig) -> None:
         await never.wait()
         return _text("late")
 
-    async def stream(
-        messages: list[ModelMessage], info: AgentInfo
-    ) -> AsyncIterator[Any]:
-        response = await answer(messages, info)
-        for index, part in enumerate(response.parts):
-            if isinstance(part, ToolCallPart):
-                yield {
-                    index: DeltaToolCall(
-                        name=part.tool_name,
-                        json_args=part.args_as_json_str(),
-                        tool_call_id=part.tool_call_id,
-                    )
-                }
-            elif isinstance(part, TextPart):
-                yield part.content
-
     model_for = rig.runner.parts.model_for
-    rig.runner.parts.model_for = lambda *_a, **_k: FunctionModel(
-        answer, stream_function=stream
-    )
+    rig.runner.parts.model_for = lambda *_a, **_k: _streaming(answer)
     first = asyncio.ensure_future(rig.turn(agent))
     await asyncio.wait_for(waiting.wait(), timeout=30)
     first.cancel()
@@ -1620,3 +1672,67 @@ async def test_an_own_goal_of_only_spaces_is_no_goal(rig: Rig) -> None:
     outcome = await rig.turn(agent)
     assert outcome.ok, outcome.error
     assert CHAT_ANSWER in rig.script.instructions
+
+
+async def test_a_resume_lists_a_write_that_a_stop_cut_off(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review B4: an app stop cancels turn 1 during a write call. The tool
+    effect ledger keeps the call as ``started``, with its key. Turn 2 gets
+    the call in its ``resume`` reason, so that the model checks the state
+    before it repeats the write."""
+    agent = await rig.agent(tools__ha=CONTROL_KITCHEN)
+    waiting = asyncio.Event()
+    never = asyncio.Event()
+    execute = ToolExecutor.execute
+
+    async def slow(self: ToolExecutor, ctx: Any, name: str, arguments: Any) -> Any:
+        if name == "ha.call_service":
+            waiting.set()
+            await never.wait()
+        return await execute(self, ctx, name, arguments)
+
+    monkeypatch.setattr(ToolExecutor, "execute", slow)
+    call = ToolCallPart(model_tool_name("ha.call_service"), TURN_ON, tool_call_id="w1")
+
+    async def answer(_m: list[ModelMessage], _i: AgentInfo) -> ModelResponse:
+        return ModelResponse(parts=[call])
+
+    model_for = rig.runner.parts.model_for
+    rig.runner.parts.model_for = lambda *_a, **_k: _streaming(answer)
+    first = asyncio.ensure_future(rig.turn(agent))
+    await asyncio.wait_for(waiting.wait(), timeout=30)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    monkeypatch.setattr(ToolExecutor, "execute", execute)
+    rig.runner.parts.model_for = model_for
+    stopped = run_id(agent.id, 1)
+    [effect] = await rig.runner.store(agent.id).list_unresolved_tool_effects(
+        run_id=stopped
+    )
+    assert (effect.status, effect.idempotency_key) == ("started", f"{stopped}:w1")
+    assert effect.effect_summary is not None
+    assert effect.effect_summary.startswith("ha.call_service ")
+    # The trace of the stopped turn keeps its call.
+    calls = await rig.h.db.run(lambda c: turn_rows.tool_calls(c, stopped))
+    assert [c["tool_call_id"] for c in calls] == ["w1"]
+    wake = Wake()
+    wake.add_resume({"turn_id": 1, "cause": "interrupted", "at": "t", "attempt": 1})
+    outcome = await rig.turn(agent, wake)
+    assert outcome.ok, outcome.error
+    prompt = rig.script.prompt
+    assert UNRESOLVED_TEXT in prompt
+    assert f"{stopped}:w1" in prompt
+    # Only the prompt gets the list: the wake of the turn stays as it was.
+    assert wake.resume is not None
+    assert "unresolved" not in wake.resume
+
+
+async def test_a_goal_follow_up_tells_the_agent_to_go_on(rig: Rig) -> None:
+    agent = await rig.agent()
+    wake = Wake()
+    wake.add_resume({"turn_id": 4, "cause": "goal", "at": "t", "attempt": 1})
+    outcome = await rig.turn(agent, wake)
+    assert outcome.ok, outcome.error
+    assert "Turn 4 ended with the goal open" in rig.script.prompt

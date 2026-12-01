@@ -1304,26 +1304,35 @@ these wake reasons:
 | `commit_reminder` | A dirty tree for too long (section 13). |
 | `request_decision` | The operator decided a change request (section 7.3). |
 | `chat` | A message of the user in the management UI chat. |
-| `resume` | An app stop, a crash or the daily budget stopped a turn (TASK-80.4). |
+| `resume` | An app stop, a crash or a budget stopped a turn (TASK-80.4), or a turn ended with its goal open (`cause` `goal`). |
 
 One turn runs at a time for each agent. Wake reasons that arrive while a
 turn waits for its rate limit merge into that turn.
 
 **Resume (TASK-80.4).** Only a stop from outside the agent continues a
 turn in a later turn: an app stop or crash (an interrupted turn) and a
-stop by the daily budget. The wake service then adds the `resume` reason
+stop by the daily budget of the agent or of the installation. A stop by
+the operator (the agent goes off or away, or `code_agents` goes off) puts
+the reasons of the turn back, but adds no `resume` reason. The wake
+service then adds the `resume` reason
 with the ID of the stopped turn. The next turn continues the work from the
 last safe step: the runner continues each turn from the newest complete
 snapshot of the conversation (harness `continue_run`), and the stopped run
 holds that snapshot. A complete snapshot is a point after a tool cycle
-whose calls all returned, so no tool call runs twice. The prompt tells
-the agent that the turn did not end and why. The turn writes its plan
+whose calls all returned. A call after that point can have run before
+the stop. Each write call marks itself in the tool effect ledger of the
+harness step store (`annotate_tool_effect`) with an idempotency key and
+its arguments. The ledger keeps a cut-off call as `started`. The resumed
+turn reads `list_unresolved_tool_effects` of the stopped run and lists
+these calls in its `resume` reason, so the model checks the state before
+it repeats one. The prompt tells the agent that the turn did not end and
+why. The turn writes its plan
 before each model request when it changed, so the resumed turn sees the
 plan of the stopped turn. A budget stop resumes when the budget is free
 again: no turn starts while the budget is spent. A resumed turn that the
 app stops again counts one more attempt. After 3 attempts, the app adds no
 more `resume` reason. A turn that fails for another reason (a provider
-error, the loop check, the output retries of the goal) does not resume.
+error, the loop check) does not resume.
 
 **Reasons during a turn (TASK-80.3).** A long turn does not hold back new
 wake reasons. Before each model request, the `WakeInbox` capability of
@@ -1427,12 +1436,23 @@ With an active goal:
   with a plan. The `Goal` capability adds its own unattended guidance.
 - The verifier of `Goal` reads the plan store of the turn. A final answer
   with no plan, or with open steps, goes back to the model with the list
-  of open steps. The output retries (3) bound the rejections. After the
-  last one, the turn fails. With the `planning` capability off, `Goal`
-  states the goal and has no verifier.
+  of open steps. The plan is self-reported: the model writes it with the
+  plan tools. The output retries (3) bound the rejections. At the last
+  one, the verifier accepts the answer: the turn ends ok with the answer
+  as its progress report, and the goal stays active. With the `planning`
+  capability off, `Goal` states the goal and has no verifier.
+- After an ok turn with the goal open and a changed plan, the wake
+  service adds the `resume` reason with the cause `goal`, and the next
+  turn starts at once. Its `attempt` counts the goal turns in a row. The
+  daily budgets bound a chain. A goal turn that does not change the plan
+  adds no reason: the goal waits for the agent's own schedule, the next
+  event or a message. A step that waits for time or outside data stays
+  `pending`. pydantic-ai-harness accepts `blocked` only for a step that
+  depends on another step.
 - The preamble changes the chat rule: the agent goes on with the goal
-  after a chat message. The final text is a progress report, given only
-  when the plan has no open steps. It also answers each chat message.
+  after a chat message. The final text is a progress report, given when
+  the plan has no open steps or the work cannot go on. It also answers
+  each chat message.
 - The trajectory judge gets the goal as its review focus. It steers when
   the work drifts from the goal or the plan, or when the plan and the
   work disagree. It only advises: the verifier decides completion.
@@ -1510,7 +1530,11 @@ holds the runner. The app binds it to the wake service at start.
   `turns.max_tool_calls` and `turns.turns_per_day` are gone. These stay:
   the daily budget of the agent, the budget of the installation,
   `DetectLoops` (a loop of the same tool call), and the error and
-  attention limits of section 12. An old definition with a removed field
+  attention limits of section 12. A first `DetectLoops` sends a warning.
+  A second one ends the turn at 12 repeats in the last 30 tool calls. The
+  second one checks only loops across responses: a loop in one response
+  gets the warning only. The operator stops a turn when the agent goes
+  off or away, or when `code_agents` goes off. An old definition with a removed field
   still loads: the app ignores the field, and the next save drops it.
   `budget.max_tokens` and `budget.max_tool_calls` do not apply to turns.
   The context compacts from 60,000 tokens on.

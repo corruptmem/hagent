@@ -696,6 +696,10 @@ class CodeComponent:
             self._track(waker.check_chats())
         if event.topic == "settings":
             if not self._code_agents():
+                if waker is not None:
+                    # A running turn stops too, and does not resume
+                    # (review B3).
+                    self._track(waker.stop_turns("code_agents_off"))
                 self._track(runtime.stop_all("code_agents_off"))
             elif self._ctx is not None and self._ctx.ha.connected:
                 # The flag may be new: read the time zone now.
@@ -703,6 +707,10 @@ class CodeComponent:
             return
         if event.topic != "agents":
             return
+        if waker is not None and event.action == "deleted":
+            self._track(waker.stop_turn(event.id, "deleted"))
+        elif waker is not None and event.data.get("enabled") is False:
+            self._track(waker.stop_turn(event.id, "disabled"))
         if event.action == "deleted":
             self._track(runtime.stop_worker(event.id, "deleted"))
         elif event.action in _RELOAD_ACTIONS and runtime.enabled():
