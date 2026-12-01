@@ -1002,7 +1002,9 @@ async def test_review_l4_answer_after_expires_at_is_late(
 ) -> None:
     import hagent_app.approvals.service as svc  # noqa: PLC0415
 
-    async with approval_env(tmp_path, timeout_seconds=2) as env:
+    # The call waits out the real timeout. The patched clock makes the answer
+    # late before that.
+    async with approval_env(tmp_path, timeout_seconds=0.5) as env:
         task = env.start_call(await env.agent())
         await env.sent()
         record = await env.record()
