@@ -5,8 +5,11 @@ names the app file that depends on it. When a test here fails, read the
 new Pydantic AI source and change that file. Then change the entry.
 
 The app imports one private module: ``pydantic_ai.models._prompt_cache``
-(``providers/breakpoints.py``). It imports no other private module. The
-last test checks that with the source of the app.
+(``providers/breakpoints.py``). The last test reads the import statements of
+the app source. It fails when an import names another private ``pydantic_ai``
+module in the module path, or a private name after ``import``. It does not check
+``pydantic_ai_harness`` or a private name that the app reads with
+``getattr``.
 """
 
 from __future__ import annotations
@@ -79,13 +82,27 @@ def test_private_method_signatures() -> None:
 
 def test_no_other_private_import() -> None:
     """A new private import must get an entry in this file."""
-    pattern = re.compile(
+    # A private module in the module path: ``from pydantic_ai.models._x import y``
+    # or ``import pydantic_ai._x``.
+    in_path = re.compile(
         r"^\s*(?:from|import)\s+(pydantic_ai(?:\.[A-Za-z]\w*)*\._\w+(?:\.\w+)*)",
+        re.MULTILINE,
+    )
+    # A private module after ``import``: ``from pydantic_ai.models import _x``
+    # or ``from pydantic_ai import (\n    _x,``.
+    after_import = re.compile(
+        r"^\s*from\s+(pydantic_ai(?:\.[A-Za-z]\w*)*)\s+import\s+"
+        r"\(?\s*((?:[\w ]+,\s*)*_\w+)",
         re.MULTILINE,
     )
     found: dict[str, list[str]] = {}
     for path in SRC.rglob("*.py"):
-        for module in pattern.findall(path.read_text(encoding="utf-8")):
+        text = path.read_text(encoding="utf-8")
+        modules = list(in_path.findall(text))
+        for package, names in after_import.findall(text):
+            private = [n.split()[0] for n in names.split(",") if n.strip()]
+            modules += [f"{package}.{n}" for n in private if n.startswith("_")]
+        for module in modules:
             found.setdefault(module, []).append(str(path.relative_to(SRC)))
     unlisted = {m: files for m, files in found.items() if m not in PRIVATE_IMPORTS}
     assert not unlisted, f"private Pydantic AI imports with no entry: {unlisted}"

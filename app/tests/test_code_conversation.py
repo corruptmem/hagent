@@ -58,12 +58,14 @@ from hagent_app.code.wake_store import FingerprintRow
 from hagent_app.code.waker import TurnOutcome, WakeParts, Waker
 from hagent_app.code.wakes import Failure, Wake
 from hagent_app.providers.errors import BudgetExceededError
+from hagent_app.providers.retry import RetryingModel, RetryPolicy
 from hagent_app.repos.git import APP
 from hagent_app.repos.service import RepoService
 from hagent_app.tools.executor import CODE_TOOL_NAMES
 from helpers.code import PLAIN_CAPABILITIES
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
+from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -118,6 +120,7 @@ class Script:
     reply: Reply = lambda _m, _i: _text("done")
     requests: list[tuple[list[ModelMessage], AgentInfo]] = field(default_factory=list)
     refs: list[tuple[str, str]] = field(default_factory=list)
+    retry: RetryPolicy | None = None
 
     def _answer(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         self.requests.append((list(messages), info))
@@ -146,6 +149,9 @@ class Script:
         self, ref: Any, agent_id: str, /, *, cache_lifetime: str | None = None
     ) -> Model:
         self.refs.append((ref.model, agent_id))
+        if self.retry is not None:
+            # The app factory gives a RetryingModel (RetryingChatModels).
+            return RetryingModel(self.model(), self.retry)
         return self.model()
 
     @property
@@ -989,6 +995,27 @@ async def test_a_turn_after_a_failed_model_run_works(rig: Rig) -> None:
     assert "NEXT_PROMPT" in text
     # The update of the failed prompt shows once in the history.
     assert text.count("schedule night: created") == 1
+
+
+async def test_a_code_turn_retries_in_one_layer(rig: Rig) -> None:
+    """The code turn takes the RetryingModel off and retries with the
+    capability (TASK-77). A model that fails 5 times with a policy of 3
+    attempts gets 3 requests, not 3 x 3 (``test_retry_layers.py``)."""
+    agent = await rig.agent()
+    calls = 0
+
+    def flaky(_m: list[ModelMessage], _i: AgentInfo) -> ModelResponse:
+        nonlocal calls
+        calls += 1
+        if calls <= 5:
+            raise ModelHTTPError(503, "chat", body="unavailable")
+        return _text("done")
+
+    rig.script.reply = flaky
+    rig.script.retry = RetryPolicy(attempts=3, base_delay=0)
+    outcome = await rig.turn(agent)
+    assert not outcome.ok
+    assert calls == 3
 
 
 @pytest.mark.parametrize("case", ["duplicate", "front_matter", "large_agents_md"])

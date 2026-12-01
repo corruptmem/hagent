@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-30 16:08'
-updated_date: '2026-12-01 01:13'
+updated_date: '2026-12-01 06:36'
 labels:
   - providers
 dependencies: []
@@ -55,4 +55,11 @@ AC #2: router/retry.py is gone, with its imports of pydantic_ai._fallback and mo
 Behaviour changes (CHANGELOG): each wait has jitter (up to half off). The runtime honours retry_after and does not retry when that wait is longer than retry_max_delay. The per-attempt cost records stay the same.
 
 Environment: a first full check hung, probably because /dev/shm filled (1.9 GB of pytest temp folders); I stopped it and deleted the folders. The integration venv of this worktree had a broken homeassistant install; uv sync --reinstall-package homeassistant fixed it.
+
+Review fixes (review77 should-fix 1-3):
+- The private-import guard (tests/test_pydantic_ai_private.py) also finds a private name after import, for example from pydantic_ai.models import _request_timeout, also in a bracketed list. The module docstring states what the test checks and what it does not check (pydantic_ai_harness, getattr).
+- docs/design.md section 18 and the CHANGELOG: jitter and retry_after apply to an agent run. RetryingModel adds no jitter and does not read retry_after.
+- tests/test_retry_layers.py: one test per agent_model site (self.ask_model, handler decision, epoch summary, tool result summary, helper agent). A model fails 5 times, the policy has 3 attempts, and the provider gets exactly 3 requests. test_code_conversation.py has the same check for the code turn. With a temporary change that keeps RetryingModel in agent_model, all 6 tests fail (9 calls or an ok turn).
+- mise run check passes (app 3836 passed, 11 skipped; integration 57 + 10; frontend 462).
+- Not done: review note 11 (three private pydantic_ai_harness imports with no canary). It was there before TASK-77 and is outside AC #2.
 <!-- SECTION:NOTES:END -->
