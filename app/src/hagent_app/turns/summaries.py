@@ -29,6 +29,7 @@ from hagent_app.agents.prompts import (
     summary_instructions_text,
 )
 from hagent_app.providers.meter import current_purpose
+from hagent_app.providers.retry import agent_model
 from hagent_app.turns.models import EpochReason, HistoryEntry
 from hagent_app.turns.prompt import clip
 
@@ -88,10 +89,14 @@ async def summarize_epoch(  # noqa: PLR0913
     function never formats it, so braces in a custom text are safe.
     """
     ref = summary_model_ref(agent)
+    model, retries = agent_model(
+        model_for(ref, agent.id, cache_lifetime=agent.definition.models.cache_lifetime)
+    )
     model_agent = ModelAgent(
-        model_for(ref, agent.id, cache_lifetime=agent.definition.models.cache_lifetime),
+        model,
         instructions=summary_instructions_text(instructions, limit),
         output_type=str,
+        capabilities=retries,
     )
     lines = ["Reasons for the new epoch: " + ", ".join(reasons) + "."]
     if "instructions" in reasons:

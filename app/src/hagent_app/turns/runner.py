@@ -72,6 +72,7 @@ from hagent_app.json_schema import SchemaRefusedError, safe_validator, schema_er
 from hagent_app.providers.breakpoints import collapse_keep, collapse_unverified
 from hagent_app.providers.errors import BudgetExceededError, ProviderError
 from hagent_app.providers.meter import current_purpose
+from hagent_app.providers.retry import agent_model
 from hagent_app.settings.model import (
     DEFAULT_TOOL_RESULT_RETENTION_DAYS,
     DEFAULT_TOOL_RESULT_THRESHOLD_CHARS,
@@ -630,8 +631,11 @@ class TurnRunner:
         reducer.names = {model_tool_name(spec.name): spec.name for spec in specs}
         limits = ToolResultLimits(reducer=reducer)
         ref = turn_model_ref(agent, turn)
-        model = self._model_for(
-            ref, agent.id, cache_lifetime=definition.models.cache_lifetime
+        # The agent retries a failed request (RetryOnModelErrors).
+        model, retries = agent_model(
+            self._model_for(
+                ref, agent.id, cache_lifetime=definition.models.cache_lifetime
+            )
         )
         # The history with the replayed reasoning of earlier turns, for the
         # same provider and model only (task-60).
@@ -662,7 +666,7 @@ class TurnRunner:
             retries={"tools": 1, "output": 1},
             # The collapse runs before TieredCompaction, so that the
             # compaction measures the compacted context.
-            capabilities=[*early, *self._capabilities(), limits],
+            capabilities=[*early, *self._capabilities(), limits, *retries],
         )
         if validator is not None:
             check = validator

@@ -33,7 +33,7 @@ code of its own. It only has to run inside the handler stage, or inside
 ``guarded``.
 
 ``GuardrailError`` is a ``ProviderError`` that the retry policy does not
-retry (``router/retry.py``).
+retry (``providers/retry.py``).
 
 **Sub-agents** (task-51.5). The guard of a sub-agent invocation links to a
 guard of its parent (``InvocationGuard.parent``), and that one to the guard

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Providers: an agent run retries a failed chat request with the Pydantic AI capability `RetryOnModelErrors` (TASK-77). The options `router.retry_attempts`, `retry_base_delay` and `retry_max_delay` stay. Each wait now has a random part (up to half of it). When the provider asks for a wait (`retry_after`), the runtime waits that long. It does not retry when that wait is longer than `retry_max_delay`. The cost records of the attempts stay the same.
 - Code agents: the default of `turns.turns_per_day` is now 288 (was 24), and the maximum is 1440. The hourly schedule plus chat and failed turns used up 24 turns, and the agent then skipped its schedule. The budget limits the cost; this limit only stops a runaway wake loop.
 
 ## 0.5.8

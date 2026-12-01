@@ -57,6 +57,7 @@ from hagent_app.http.errors import ApiError
 from hagent_app.peers.rules import link_refusal, sender_refusal
 from hagent_app.providers.meter import current_invocation
 from hagent_app.providers.prices import from_pusd
+from hagent_app.providers.retry import RetryingModel, RetryPolicy
 from hagent_app.router import coalesce, store
 from hagent_app.router.api import RouterApi
 from hagent_app.router.config import REMOVED_OPTIONS, RouterConfig
@@ -97,7 +98,6 @@ from hagent_app.router.models import (
     InvocationResult,
 )
 from hagent_app.router.overlay import StateOverlay, sample_state
-from hagent_app.router.retry import RetryingModel, RetryPolicy
 from hagent_app.router.rules import (
     HandlerStep,
     NoRules,
