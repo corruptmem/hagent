@@ -1,11 +1,11 @@
 ---
 id: TASK-78
 title: Skip schedule runs of a turned-off agent instead of submitting them
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-30 22:01'
-updated_date: '2026-12-01 06:04'
+updated_date: '2026-12-01 07:01'
 labels:
   - scheduler
 dependencies: []
@@ -21,7 +21,7 @@ The scheduler fires the schedule items and the minimum wake-up of a turned-off a
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A schedule item or minimum wake-up of a turned-off agent submits nothing to the router and records one skipped run,A test covers a schedule item and the minimum wake-up of a turned-off agent,Turning the agent back on makes the next due run fire normally
+- [x] #1 A schedule item or minimum wake-up of a turned-off agent submits nothing to the router and records one skipped run,A test covers a schedule item and the minimum wake-up of a turned-off agent,Turning the agent back on makes the next due run fire normally
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -49,3 +49,9 @@ Implemented.
 - Checks: lint, mypy, integration tests and frontend pass. App pytest: failures in full runs came only from /dev/shm user quota (disk I/O error, Disk quota exceeded) while other builders ran; all 166 such tests pass on re-run (--lf).
 - Review fixes: merged impl2 (TASK-85 took migration 1490), so the migration is now 1500_scheduler_run_agent_off.sql and its test test_migration_1500.py starts from a database at 1490 (old_agent helper). CHANGELOG keeps both Unreleased lines. eventually() in test_scheduler.py waits up to 10 s. The wake-up skip test uses a fixed clock and checks the exact due time. The _fire_wake docstring names the skip path.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Merged into impl2. The scheduler records skipped_agent_off runs for schedule items, waiting runs, timers and minimum wake-ups of a turned-off agent (migration 1500).
+<!-- SECTION:FINAL_SUMMARY:END -->
