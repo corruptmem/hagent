@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-01 00:25'
-updated_date: '2026-12-01 06:54'
+updated_date: '2026-12-01 09:42'
 labels:
   - code-first
   - integration
@@ -57,4 +57,17 @@ Design decisions:
 - Entity IDs stay fixed: unique ID <agent>_input_<key>. The integration removes the entity of a removed declaration. It keeps the entities when a snapshot has no inputs field.
 - test_invocation.py passes no inputs (data.inputs is {} there). code.test_invoke and python.run pass the current values.
 - The client wheel hash in envs/template/uv.lock changed because the client types changed.
+
+Review fixes (review of b3c69a5..365e941):
+- Merged impl2 into task-83. The CHANGELOG keeps one Unreleased section. Migration 1495 stays: the runner applies each missing version below the highest.
+- S1: the input entity raises HomeAssistantError when the router refuses the invocation at once (status error or cancelled, for example agent_off or queue_full). Tests in tests/ and tests_ha2611/. docs/link.md, command input, step 4, says what HA shows.
+- S2: TextSpec.initial passes SafeText. Test: a control or format character in initial fails the file.
+- S3: tests_ha2611/test_inputs.py calls each input kind directly against HA Core 2026.11.1: properties, the sent value and context, and both refusal paths.
+- N1: check_value catches OverflowError (invalid_value). Link test with 10**400.
+- N2: the app refuses a platform change of an input key (fixed_field), as it does for outputs. Test.
+- N3: docs/link.md says that HA Core writes the button state before the command, so a refused press still changes it.
+- N4: a new input entity seeds value_at from its first snapshot. After an HA restart, the first state has no old context. Test.
+- N6: the disabled-agent link test also deletes the agent and asserts that code_input_values has no row.
+- N12: the CHANGELOG says that the app owns data.input for each source.
+- mypy on the HA Core 2026.11.1 environment, run by typecheck-integration, also checks the new tests_ha2611 test.
 <!-- SECTION:NOTES:END -->

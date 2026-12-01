@@ -199,6 +199,60 @@ async def test_a_refused_change_raises_an_ha_error(
     assert value(hass, "select", "mode") == "eco"
 
 
+async def test_a_press_that_the_router_refuses_raises_an_ha_error(
+    hass: HomeAssistant, fake_app: FakeApp
+) -> None:
+    """The app stores the change, but the router refuses the invocation at
+    once. A press has no value, so HA shows the error to the person."""
+    await _ready(hass, fake_app, ALL)
+    sent: list[dict[str, Any]] = []
+
+    async def agent_off(command: dict[str, Any]) -> dict[str, Any]:
+        sent.append(command)
+        return {
+            "type": "response",
+            "success": True,
+            "data": {
+                "invocation_id": "inv-1",
+                "status": "error",
+                "result": None,
+                "writes": [],
+                "path": None,
+                "cost_usd": 0.0,
+                "error": {"code": "agent_off", "message": "the agent is off"},
+            },
+        }
+
+    fake_app.handlers["input"] = agent_off
+    with pytest.raises(HomeAssistantError, match="agent_off"):
+        await hass.services.async_call(
+            "button",
+            "press",
+            {"entity_id": input_entity(hass, "button", "too_cold")},
+            blocking=True,
+        )
+    assert len(sent) == 1
+
+
+async def test_the_first_snapshot_after_a_restart_has_no_old_context(
+    hass: HomeAssistant, fake_app: FakeApp
+) -> None:
+    """The stored context belongs to the last change. The state that a new
+    entity writes from its first snapshot is no new action."""
+    changed = MODE | {
+        "value": "comfort",
+        "value_at": "2026-01-01T09:00:00+00:00",
+        "user_id": "0123456789abcdef0123456789abcdef",
+        "context_id": "01JZZZZZZZZZZZZZZZZZZZZZZZ",
+    }
+    await _ready(hass, fake_app, [COLD, changed, TARGET, NOTE, BOOST])
+    mode = state_of(hass, "select", "mode")
+    assert mode is not None
+    assert mode.state == "comfort"
+    assert mode.context.id != "01JZZZZZZZZZZZZZZZZZZZZZZZ"
+    assert mode.context.user_id is None
+
+
 async def test_a_new_value_shows_with_the_context_of_the_change(
     hass: HomeAssistant, fake_app: FakeApp
 ) -> None:

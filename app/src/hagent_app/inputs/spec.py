@@ -41,6 +41,7 @@ from hagent_app.outputs.spec import (
     Key,
     Option,
     OutputName,
+    SafeText,
     Unit,
 )
 
@@ -134,7 +135,9 @@ class TextSpec(_Spec):
     platform: Literal["text"]
     min: Annotated[int, Field(ge=0, le=TEXT_MAX_CHARS)] = 0
     max: Annotated[int, Field(ge=1, le=TEXT_MAX_CHARS)] = 100
-    initial: str | None = None
+    # The agent code sets ``initial``, and HA shows it as the state: it must
+    # hold no control or format character.
+    initial: Annotated[str, SafeText] | None = None
 
     @model_validator(mode="after")
     def _check(self) -> Self:
@@ -197,7 +200,11 @@ def check_value(spec: InputSpec, value: Any) -> Any:
             if isinstance(value, bool) or not isinstance(value, int | float):
                 msg = f"{spec.key}: this input takes a number"
                 raise InputValueError(msg)
-            number = float(value)
+            try:
+                number = float(value)
+            except OverflowError:
+                msg = f"{spec.key}: the number is too large"
+                raise InputValueError(msg) from None
             if not math.isfinite(number) or not spec.min <= number <= spec.max:
                 msg = (
                     f"{spec.key}: the number must be from {spec.min:g} to {spec.max:g}"

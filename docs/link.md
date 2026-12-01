@@ -230,7 +230,9 @@ The integration does this:
   its input is gone.
 - A press, a selection, a new number or text, and a toggle send the
   command `input`. A refused command raises an HA error, and the entity
-  keeps the value of the app.
+  keeps the value of the app. A button is the exception: HA Core writes
+  the time of the press as the button state before the entity sends the
+  command. A refused press thus still changes the button state.
 
 A shadow agent keeps its inputs. A change of an input is the input of a
 person, not a write of the agent. The invocation runs in shadow mode as
@@ -380,6 +382,8 @@ The app does this:
 4. It answers at once: `{"invocation_id": "<ID>", "status": "queued"}`.
    If the router refuses the invocation at once (for example
    `agent_off`), the data is the result instead. The value stays stored.
+   The integration raises an HA error for a result with the status
+   `error` or `cancelled`, so HA shows the refusal to the person.
 
 An agent that is not a code agent, and a sub-agent, has no inputs:
 `unknown_input` and `agent_not_found`.

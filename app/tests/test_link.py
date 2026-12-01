@@ -1222,6 +1222,8 @@ async def test_each_input_change_starts_one_invocation(
         ("mode", "hot", "invalid_value"),
         ("target", 30, "invalid_value"),
         ("target", True, "invalid_value"),
+        # Review N1: float() of this int raises OverflowError.
+        ("target", 10**400, "invalid_value"),
         ("note", "x" * 41, "invalid_value"),
         ("boost", "on", "invalid_value"),
         ("too_cold", 1, "invalid_value"),
@@ -1312,6 +1314,14 @@ async def test_a_disabled_agent_keeps_the_value_and_refuses_the_run(
     assert resp["data"]["status"] == "error"
     assert code.requests == []
     assert (await env.inputs.values(agent.id))["boost"] is True
+    # An agent delete removes the stored input values (review N6).
+    await env.agents.delete(agent.id, "delete")
+    rows = await env.ctx.db.run(
+        lambda c: c.execute(
+            "SELECT COUNT(*) FROM code_input_values WHERE agent_id = ?", (agent.id,)
+        ).fetchone()
+    )
+    assert rows[0] == 0
 
 
 async def test_an_invoke_cannot_forge_the_input_block(env: Env) -> None:

@@ -394,6 +394,17 @@ class DeclarationSync:
                 )
             )
         found += _check_inputs(decl, guardrails)
+        last = await self.last_valid(agent.id)
+        for key, spec in decl.inputs.items():
+            before = None if last is None else last.inputs.get(key)
+            if before is not None and before.get("platform") != spec["platform"]:
+                found.append(
+                    _msg(
+                        f"inputs.{key}.platform",
+                        "fixed_field: the platform of an input cannot change; "
+                        "use a new key",
+                    )
+                )
         current = await outputs.specs(agent.id)
         for key, spec in decl.outputs.items():
             try:

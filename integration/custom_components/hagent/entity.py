@@ -20,6 +20,7 @@ from .const import (
     signal_agents,
     signal_connection,
 )
+from .invoke import result_data
 from .link import LinkCommandError, LinkError
 from .runtime import (
     Agent,
@@ -229,7 +230,10 @@ class HagentInputEntity(HagentAgentEntity):
     def __init__(self, runtime: HagentRuntime, agent_id: str, key: str) -> None:
         super().__init__(runtime, agent_id, f"input_{key}")
         self.key = key
-        self._value_at: Any = None
+        # The snapshot that adds the entity gives its first state. That state
+        # is no new action, so it gets no context: after an HA restart, the
+        # logbook must not name the user of the last change again.
+        self._value_at: Any = (self.spec or {}).get("value_at")
 
     @property
     def spec(self) -> dict[str, Any] | None:
@@ -258,15 +262,25 @@ class HagentInputEntity(HagentAgentEntity):
         return str(icon) if icon else None
 
     async def _send(self, value: Any) -> None:
-        """Send the change with the context of the action that made it."""
+        """Send the change with the context of the action that made it.
+
+        Raise ``HomeAssistantError`` when the app refuses the change, and
+        when the router refuses the invocation at once (for example
+        ``agent_off`` or ``queue_full``): the app keeps the value, but a
+        press has no value, so HA shows the error to the person.
+        """
         try:
-            await self.runtime.set_input(self.agent_id, self.key, value, self._context)
+            data = await self.runtime.set_input(
+                self.agent_id, self.key, value, self._context
+            )
         except LinkCommandError as err:
             msg = f"hagent: {err.message}"
             raise HomeAssistantError(msg) from err
         except LinkError as err:
             msg = f"hagent: {err}"
             raise HomeAssistantError(msg) from err
+        if isinstance(data, dict):
+            result_data(data)
 
     @callback
     def _async_changed(self) -> None:

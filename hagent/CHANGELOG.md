@@ -12,6 +12,12 @@
   allowlist. A removed declaration removes the entity. Inputs also work in
   shadow mode. A user who is not an admin can use an input. The link
   protocol is now at revision 4: update the integration with the app.
+  A press or a change that the app or the router refuses (for example
+  `agent_off` or `queue_full`) raises an HA error.
+- Code agents: the app now owns `data.input` for each source, as it owns
+  `peer` and `review` (TASK-83). An `hagent.invoke` call or a schedule
+  that sends `data.input` loses that field without an error. Use another
+  field name.
 - Code agents: the column Changed of the agents list now shows the time of the last commit by the agent, when it is later than the last definition change (TASK-85). Commits of the app and of the operator do not count. The agent page shows the time and the short SHA of that commit next to the version. The API adds `changed_at` and `code_commit` to the agent object.
 - Providers: an agent run retries a failed chat request with the Pydantic AI capability `RetryOnModelErrors` (TASK-77). The options `router.retry_attempts`, `retry_base_delay` and `retry_max_delay` stay. In an agent run, each wait now has a random part (up to half of it). When the provider asks for a wait (`retry_after`), an agent run waits that long. It does not retry when that wait is longer than `retry_max_delay`. The models that Pydantic AI capabilities give to agents of their own (for example Advisor) keep the old waits. The cost records of the attempts stay the same.
 - Safety: the tool executor refuses a call whose arguments hold `NaN`, `Infinity` or `-Infinity` (`invalid_arguments`, TASK-67). The rule applies to calls from a model turn, from code and from a rule, and the audit log records each refusal. Before, a model call ran with such a number, but its audit row recorded `null`. The rule store refuses such a spec (`invalid_spec`), and an invocation refuses such caller data. The API refuses a body with these tokens (`invalid_json`), and no API response holds them.

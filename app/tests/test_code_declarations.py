@@ -985,6 +985,38 @@ async def test_inputs_and_outputs_share_the_outputs_limit(s: Sync) -> None:
     assert set(last.inputs) == {"b"}
 
 
+async def test_the_platform_of_an_input_cannot_change(s: Sync) -> None:
+    """Review N2: a new platform gives a new entity ID. As for an output,
+    the agent must use a new key."""
+    agent = await s.agent()
+    await s.apply(agent, "[inputs.b]\nplatform='button'\nname='B'")
+    found = await _refused_inputs(s, agent, "[inputs.b]\nplatform='switch'\nname='B'")
+    assert found == [
+        (
+            "inputs.b.platform",
+            "fixed_field: the platform of an input cannot change; use a new key",
+        )
+    ]
+    last = await s.sync.last_valid(agent.id)
+    assert last is not None
+    assert last.inputs["b"]["platform"] == "button"
+
+
+@pytest.mark.parametrize("bad", ["a\x00b", "line\nbreak", "x\u202ey"])
+async def test_the_initial_text_of_an_input_is_safe_text(s: Sync, bad: str) -> None:
+    """Review S2: the agent sets ``initial``, and HA shows it as the state.
+    A control or format character fails like in a name or an option."""
+    agent = await s.agent()
+    text = f"[inputs.note]\nplatform='text'\nname='Note'\ninitial={json.dumps(bad)}"
+    plan, _ = await s.prepare(agent, text)
+    assert plan.declarations is None
+    assert plan.invalid is not None
+    assert any(
+        m.loc.startswith("inputs") and "control or format character" in m.msg
+        for m in plan.invalid.messages
+    ), plan.invalid.messages
+
+
 async def _refused_inputs(s: Sync, agent: Agent, text: str) -> list[tuple[str, str]]:
     plan, _ = await s.prepare(agent, text)
     assert plan.declarations is None
