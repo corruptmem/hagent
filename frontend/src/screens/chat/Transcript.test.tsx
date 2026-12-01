@@ -221,6 +221,21 @@ describe("chat of a code agent", () => {
     });
   });
 
+  it("shows a reasoning summary as a Thinking step, else the hidden label", async () => {
+    const parts: TranscriptPart[] = [
+      { kind: "thinking", index: 0, hidden: false, text: "I check the rule." },
+      { kind: "thinking", index: 1, hidden: true, text: "" },
+    ];
+    transcriptApi(codeAgent(), page({ turns: [turn({ parts })] }));
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const steps = await screen.findByRole("list", { name: "Steps of turn 7" });
+    expect(within(steps).getByText("Thinking")).toBeInTheDocument();
+    expect(within(steps).getByText("I check the rule.")).toBeInTheDocument();
+    expect(
+      within(steps).getByText("Thinking (hidden by the provider)"),
+    ).toBeInTheDocument();
+  });
+
   it("shows a turn with no history in the tree with its reply", async () => {
     transcriptApi(
       codeAgent(),

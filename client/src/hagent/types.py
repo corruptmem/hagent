@@ -1,10 +1,11 @@
 """The types of the entry function (design-code-first 9.1).
 
 ``Invocation`` is a discriminated union on ``kind``: ``EventInvocation``,
-``ScheduleInvocation``, ``CallInvocation``, ``PeerInvocation`` and
-``TestInvocation``. With ``invocation = "typed"`` in ``agent.toml``, the
-entry function gets one of these values. Without it, the entry function
-gets the plain JSON object; ``parse_invocation`` gives the typed value::
+``ScheduleInvocation``, ``CallInvocation``, ``PeerInvocation``,
+``InputInvocation`` and ``TestInvocation``. With ``invocation = "typed"``
+in ``agent.toml``, the entry function gets one of these values. Without
+it, the entry function gets the plain JSON object; ``parse_invocation``
+gives the typed value::
 
     from hagent import Invocation, Result
 
@@ -20,7 +21,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
 
-type InvocationKind = Literal["event", "schedule", "call", "peer", "test"]
+type InvocationKind = Literal["event", "schedule", "call", "peer", "input", "test"]
 type Mode = Literal["live", "shadow", "test"]
 
 
@@ -37,7 +38,9 @@ class Commit(_Model):
 
 
 class _Base(_Model):
-    """The fields of each invocation."""
+    """The fields of each invocation. ``inputs`` holds the current value of
+    each declared input of ``agent.toml`` (``[inputs]``), by key. A button
+    has no value, so it is not in ``inputs``."""
 
     id: str
     agent_id: str
@@ -48,6 +51,7 @@ class _Base(_Model):
     data: dict[str, Any] = Field(default_factory=dict)
     caller: dict[str, Any] = Field(default_factory=dict)
     result_schema: dict[str, Any] | None = None
+    inputs: dict[str, Any] = Field(default_factory=dict)
 
 
 class SubscriptionRef(_Model):
@@ -135,6 +139,36 @@ class PeerInvocation(_Base):
     kind: Literal["peer"]
 
 
+class InputRef(_Model):
+    """The input change of an input invocation.
+
+    ``id`` is the key of the input in ``agent.toml``. ``value`` is the new
+    value: ``None`` for a button, true or false for a switch, an option for
+    a select, a number for a number and a text for a text. ``user_id`` is
+    the HA user who acted, or ``None`` for a change without a user (an
+    automation). ``context_id`` is the HA context of the change.
+    """
+
+    id: str
+    platform: str
+    value: Any = None
+    user_id: str | None = None
+    context_id: str | None = None
+    at: str | None = None
+
+
+class InputInvocation(_Base):
+    """A person or an automation changed a declared input in HA."""
+
+    kind: Literal["input"]
+
+    @property
+    def input(self) -> InputRef | None:
+        """The input change, or ``None``."""
+        found = self.data.get("input")
+        return None if found is None else InputRef.model_validate(found)
+
+
 class TestInvocation(_Base):
     """A test run of the conversation or the management UI."""
 
@@ -146,6 +180,7 @@ type Invocation = Annotated[
     | ScheduleInvocation
     | CallInvocation
     | PeerInvocation
+    | InputInvocation
     | TestInvocation,
     Field(discriminator="kind"),
 ]

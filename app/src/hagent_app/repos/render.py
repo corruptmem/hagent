@@ -33,10 +33,10 @@ PROTECTED_PATHS = (CORE, OPERATOR_FILE, PYPROJECT, LOCK)
 
 # Definition fields that hold free JSON. TOML has no null, so core.toml
 # holds each of them as JSON text.
-_JSON_FIELDS = (("result", "schema"), ("on_failure", "value"))
+JSON_FIELDS = (("result", "schema"), ("on_failure", "value"))
 # Definition fields that are not in core.toml: AGENTS.md and OPERATOR.md
 # hold them.
-_NOT_IN_CORE = ("instructions", "operator_instructions")
+NOT_IN_CORE = ("instructions", "operator_instructions")
 
 _BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
 _ESCAPES = {
@@ -128,9 +128,9 @@ def core_data(definition: AgentDefinition) -> dict[str, Any]:
     """The data of ``core.toml``: the definition without the instruction
     texts, with each free JSON field as JSON text."""
     data = definition.to_data()
-    for name in _NOT_IN_CORE:
+    for name in NOT_IN_CORE:
         data.pop(name, None)
-    for section, field in _JSON_FIELDS:
+    for section, field in JSON_FIELDS:
         value = data[section].get(field)
         if value is not None:
             data[section][field] = json.dumps(value, sort_keys=True, ensure_ascii=False)
@@ -153,7 +153,7 @@ def core_toml(definition: AgentDefinition) -> bytes:
     return (_CORE_HEADER + toml_document(core_data(definition))).encode()
 
 
-_OPERATOR_HEADER = """\
+OPERATOR_HEADER = """\
 <!--
 OPERATOR.md: the instructions of the operator. The agent must follow them.
 hagent writes this file from the agent definition. The agent cannot change
@@ -169,7 +169,7 @@ def operator_md(definition: AgentDefinition) -> bytes:
     body = text if text is not None else "The operator gave no instructions."
     if not body.endswith("\n"):
         body += "\n"
-    return (_OPERATOR_HEADER + body).encode()
+    return (OPERATOR_HEADER + body).encode()
 
 
 def protected_files(definition: AgentDefinition, env: EnvFiles) -> dict[str, bytes]:

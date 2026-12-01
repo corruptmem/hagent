@@ -7,6 +7,7 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import Context, HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import Entity
@@ -19,11 +20,15 @@ from .const import (
     signal_agents,
     signal_connection,
 )
+from .invoke import result_data
+from .link import LinkCommandError, LinkError
 from .runtime import (
     Agent,
     HagentRuntime,
     device_version,
+    find_input,
     find_output,
+    input_unique_id,
     output_unique_id,
 )
 
@@ -207,6 +212,132 @@ def setup_output_platform(
         async_dispatcher_connect(hass, signal_agents(entry.entry_id), add_new)
     )
     add_new()
+
+
+class HagentInputEntity(HagentAgentEntity):
+    """A declared input of a code agent (link revision 4, TASK-83).
+
+    The agent declares it in ``agent.toml``. A person, an automation or a
+    dashboard changes it. The entity sends the change to the app with the
+    command ``input``, and the app starts one invocation of the agent code.
+    The app holds the value: the entity shows the value of the snapshot, so
+    a refused change never shows in HA.
+
+    Each value change of the snapshot carries the HA context of the change,
+    so the logbook names the user who acted.
+    """
+
+    def __init__(self, runtime: HagentRuntime, agent_id: str, key: str) -> None:
+        super().__init__(runtime, agent_id, f"input_{key}")
+        self.key = key
+        # The snapshot that adds the entity gives its first state. That state
+        # is no new action, so it gets no context: after an HA restart, the
+        # logbook must not name the user of the last change again.
+        self._value_at: Any = (self.spec or {}).get("value_at")
+
+    @property
+    def spec(self) -> dict[str, Any] | None:
+        """The input in the agent snapshot, or ``None`` if it is gone."""
+        return find_input(self.agent, self.key)
+
+    @property
+    def input_value(self) -> Any:
+        """The value of the input from the app."""
+        return (self.spec or {}).get("value")
+
+    @property
+    def available(self) -> bool:
+        """Available while the link is open and the agent has the input."""
+        return super().available and self.spec is not None
+
+    @property
+    def name(self) -> str | None:
+        """The name that the agent gave the input."""
+        return str((self.spec or {}).get("name") or self.key)
+
+    @property
+    def icon(self) -> str | None:
+        """The icon of the input, if the agent set one."""
+        icon = (self.spec or {}).get("icon")
+        return str(icon) if icon else None
+
+    async def _send(self, value: Any) -> None:
+        """Send the change with the context of the action that made it.
+
+        Raise ``HomeAssistantError`` when the app refuses the change, and
+        when the router refuses the invocation at once (for example
+        ``agent_off`` or ``queue_full``): the app keeps the value, but a
+        press has no value, so HA shows the error to the person.
+        """
+        try:
+            data = await self.runtime.set_input(
+                self.agent_id, self.key, value, self._context
+            )
+        except LinkCommandError as err:
+            msg = f"hagent: {err.message}"
+            raise HomeAssistantError(msg) from err
+        except LinkError as err:
+            msg = f"hagent: {err}"
+            raise HomeAssistantError(msg) from err
+        if isinstance(data, dict):
+            result_data(data)
+
+    @callback
+    def _async_changed(self) -> None:
+        spec = self.spec
+        if spec is not None and spec.get("value_at") != self._value_at:
+            self._value_at = spec.get("value_at")
+            context_id = spec.get("context_id")
+            if context_id:
+                user_id = spec.get("user_id")
+                self.async_set_context(
+                    Context(
+                        id=str(context_id), user_id=str(user_id) if user_id else None
+                    )
+                )
+        self.async_write_ha_state()
+
+
+def setup_input_platform(
+    hass: HomeAssistant,
+    entry: HagentConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
+    platform: str,
+    factory: Callable[[HagentRuntime, str, str], Entity],
+) -> None:
+    """Add an entity for each new declared input of ``platform``."""
+    runtime = entry.runtime_data
+
+    @callback
+    def add_new() -> None:
+        tracked = runtime.tracked(f"input_{platform}")
+        new: list[Entity] = []
+        for agent_id, agent in runtime.agents.items():
+            for item in agent.get("inputs") or ():
+                if not isinstance(item, dict) or item.get("platform") != platform:
+                    continue
+                key = str(item.get("key"))
+                unique_id = input_unique_id(agent_id, key)
+                if unique_id not in tracked:
+                    tracked.add(unique_id)
+                    new.append(factory(runtime, agent_id, key))
+        if new:
+            async_add_entities(new)
+
+    entry.async_on_unload(
+        async_dispatcher_connect(hass, signal_agents(entry.entry_id), add_new)
+    )
+    add_new()
+
+
+def ha_enum[T](kind: type[T], value: Any) -> T | None:
+    """``kind(value)``, or ``None`` for a value that this HA Core lacks."""
+    if value is None:
+        return None
+    try:
+        return kind(value)  # type: ignore[call-arg]
+    except ValueError:
+        return None
 
 
 def short(value: Any, limit: int) -> str | None:

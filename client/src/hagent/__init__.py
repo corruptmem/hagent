@@ -30,6 +30,8 @@ from hagent._call import ToolError
 from hagent.types import (
     CallInvocation,
     EventInvocation,
+    InputInvocation,
+    InputRef,
     Invocation,
     PeerInvocation,
     Result,
@@ -41,6 +43,8 @@ from hagent.types import (
 __all__ = [
     "CallInvocation",
     "EventInvocation",
+    "InputInvocation",
+    "InputRef",
     "Invocation",
     "PeerInvocation",
     "Result",

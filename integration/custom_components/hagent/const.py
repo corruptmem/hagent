@@ -15,6 +15,9 @@ OUTPUTS_REVISION: Final = 2
 # The link revision that added the blocked fingerprints of a code agent
 # (TASK-66.8.1). The field ``blocked`` lists them.
 BLOCKED_REVISION: Final = 3
+# The link revision that added the declared inputs of a code agent (TASK-83):
+# the snapshot field ``inputs`` and the command ``input``.
+INPUTS_REVISION: Final = 4
 # The translation key and the issue ID prefix of the repair issue of a code
 # agent with blocked fingerprints.
 ISSUE_BLOCKED: Final = "code_agent_blocked"

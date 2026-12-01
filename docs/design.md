@@ -963,6 +963,12 @@ a chat request. If the person closes the chat, the request stays open
 until it expires, and the chat shows it again when the person reopens the
 chat. The approvals screen lists chat requests too.
 
+The approval notifier can also send a **notice**: an HA notification with
+no action buttons (`ApprovalService.notice`). A notice decides nothing. The
+change requests of code agents use it to tell the approvers about a new
+request, or about packages that the app added (`docs/design-code-first.md`
+section 7.3).
+
 **Audit.** The runtime records every call that changes HA, every denied
 call and every `manage` call, also each change. It writes the row before
 the call runs. If the write fails, the call does not run. For `admin` changes, it also saves
@@ -3323,6 +3329,27 @@ the summary model copies the chat effort into the new model, so
 the effort that applies stays the same. The trace of
 an invocation shows both. The Cost view shows the reasoning tokens next to
 the output tokens.
+
+Reasoning summaries (TASK-81). A **reasoning summary** is a readable
+summary of the reasoning of a model. Without it, OpenAI returns the
+reasoning only in encrypted form, and the chat transcript of a code agent
+shows "Thinking (hidden by the provider)". Each chat request therefore
+carries the unified Pydantic AI setting `thinking_summary=True`. Pydantic
+AI sends it to OpenAI (Responses API) as `reasoning.summary="auto"`, only
+when the request reasons: the model reference sets an effort, the code
+turn has the `thinking` capability, or the model reasons by default.
+GPT-5.1 and later do not reason by default, so with no effort they get no
+summary. OpenRouter gets nothing for it. The adapter does
+not use the provider-specific setting `openai_reasoning_summary`.
+
+OpenAI refuses a summary when the organization is not verified. The
+refusal is an HTTP 400 error that names the summary. The chat adapter
+then sends the request again once without the summary. When that request
+gets past the error, the adapter remembers the provider and the model
+until the app restarts, so later requests to that model do not ask for a
+summary. The meter records one call for the request, and a refused
+request costs nothing. The turn history keeps the summary text in its
+thinking parts, and the transcript shows it as a Thinking step.
 
 The user enters API keys in the management UI settings. The app never sends
 keys to HA and never writes them to logs.

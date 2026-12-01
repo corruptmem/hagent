@@ -67,6 +67,7 @@ from pydantic_ai.framing import register_tag, wrap
 
 from hagent_app.code.contract import invocation_data, invocation_kind
 from hagent_app.code.oneoff import OneOffError
+from hagent_app.inputs.component import current_values
 from hagent_app.repos import agent_git
 from hagent_app.repos.agent_git import AgentGitError
 from hagent_app.repos.git import GitError
@@ -480,12 +481,17 @@ class GitCommit(_TurnTool):
         if result.sha is None:
             return {"commit": None, "note": "nothing to commit"}
         reload = await _reload(services, COMMIT_RELOAD, start=False)
-        return {
+        out: dict[str, Any] = {
             "commit": result.sha,
             "files": result.files,
             "removed": result.removed,
             "reload": reload,
         }
+        if result.requests:
+            # Each change request of the commit: pending (the operator
+            # decides it), invalid (with its problems) or withdrawn.
+            out["requests"] = list(result.requests)
+        return out
 
 
 class GitRestoreArgs(Args):
@@ -953,6 +959,7 @@ class CodeTestInvoke(_TurnTool):
             data=data,
             caller=caller,
             result_schema=schema,
+            inputs=await services.db.run(lambda c: current_values(c, agent.id)),
         )
         capture = _calls(services, agent, test_id, dry_run=True, shadow=ctx.shadow)
         outcome = await _runner(services).run(
@@ -1024,6 +1031,7 @@ class PythonRun(_TurnTool):
             data={},
             caller={"source": "python.run"},
             result_schema=None,
+            inputs=await services.db.run(lambda c: current_values(c, agent.id)),
         )
         # The default run changes no data: a write to the agent's own private
         # store is recorded too. State files are in the copy of the tree,

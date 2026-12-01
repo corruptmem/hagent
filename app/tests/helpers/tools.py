@@ -814,6 +814,7 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 forks=forks,
                 outputs=outputs,
                 shadow=ShadowLog(db),
+                shadow_overlay=ShadowLog(db),
             )
             audit = AuditLog(db)
             executor = ToolExecutor(env, audit, **executor_options)

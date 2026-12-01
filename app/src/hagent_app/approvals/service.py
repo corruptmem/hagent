@@ -317,6 +317,32 @@ class ApprovalService:
         app_user = self._app_user()
         return frozenset(a for a in self._config.approvers if a != app_user)
 
+    async def notice(self, tag: str, title: str, message: str) -> Delivery:
+        """Send an information notice with no action buttons to the current
+        approvers. The notice decides nothing. Never raise: a problem is
+        logged and returned."""
+        approvers = sorted(self.current_approvers())
+        if not approvers:
+            _LOG.info("no approver gets the notice %s: the list is empty", tag)
+            return Delivery((), ("no approvers",))
+        notice = ApprovalMessage(
+            request_id=tag,
+            tag=f"hagent-notice-{tag}",
+            title=title,
+            message=message,
+            accept_action="",
+            reject_action="",
+            buttons=False,
+        )
+        try:
+            delivery = await self._notifier.send(notice, approvers)
+        except Exception as err:
+            _LOG.exception("cannot send the notice %s", tag)
+            return Delivery((), (str(err),))
+        for problem in delivery.problems:
+            _LOG.warning("notice %s: %s", tag, problem)
+        return delivery
+
     # -- the gate
 
     async def request(
