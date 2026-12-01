@@ -1,11 +1,11 @@
 ---
 id: TASK-95
 title: Make the app test suite fast and right-sized
-status: In Progress
+status: Done
 assignee:
   - '@builder-task95'
 created_date: '2026-12-01 20:04'
-updated_date: '2026-12-01 22:06'
+updated_date: '2026-12-01 22:09'
 labels: []
 dependencies: []
 priority: high
@@ -139,3 +139,9 @@ Final full run: `mise run test` (4 workers, worksteal) through the slot script, 
 
 Acceptance criteria: AC1, AC2 and AC6 from the report above. AC3: the lead approved P1 and P4 before the change, and no test was deleted outright. AC4: mise run test uses pytest-xdist; the full run above passed. AC5: real sleeps fixed in test_sandbox, test_approvals, test_code_cli, test_import_cycles and test_code_memory; P5 stays by the lead's decision.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Full app suite 687 s -> about 100-130 s: pytest-xdist (4 workers, HAGENT_TEST_WORKERS), a migrated template database per worker, fixes for the slowest tests (chain 60->0.8 s, import cycles 14->5 s, sandbox 13->1.5 s, long turn 44->2.6 s), and tmp_path_retention_policy=failed (2.4 GB -> 50 MB temp per run). Size evaluation: the count of tests is not the cost (30 slowest = 46 %, 3,388 tests under 0.1 s = 17 %); duplicated scope replays cut 194 -> 46 with the lead's approval; no test deleted outright. Follow-ups: TASK-97 (quadratic step cost in the harness), TASK-98 (old private store). Full check after merge: 4095 passed, 134 s.
+<!-- SECTION:FINAL_SUMMARY:END -->
