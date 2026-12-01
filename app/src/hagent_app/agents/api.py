@@ -21,7 +21,7 @@ from hagent_app.agents.models import (
 from hagent_app.agents.prompts import PromptSettings, effective_prompts
 from hagent_app.agents.service import AgentService
 from hagent_app.agents.store import parse_definition
-from hagent_app.http.errors import ApiError, read_json
+from hagent_app.http.errors import ApiError, json_response, read_json
 
 _STATUS = {
     "agent_not_found": 404,
@@ -47,7 +47,9 @@ def agent_json(agent: Agent, settings: PromptSettings | None = None) -> dict[str
     ``prompts`` holds the effective wake-up note (``review_prompt``) and
     summary instructions and the level that supplied each
     (``agents/prompts.py``). ``pipeline_version`` is the current version of
-    the agent-owned pipeline.
+    the agent-owned pipeline. ``changed_at`` is the later of
+    ``updated_at`` and the time of the last commit by the agent
+    (``code_commit``, TASK-85).
     """
     return {
         "id": agent.id,
@@ -56,6 +58,12 @@ def agent_json(agent: Agent, settings: PromptSettings | None = None) -> dict[str
         "version": agent.version,
         "created_at": agent.created_at,
         "updated_at": agent.updated_at,
+        "changed_at": agent.changed_at,
+        "code_commit": (
+            {"sha": agent.code_commit_sha, "at": agent.code_commit_at}
+            if agent.code_commit_sha is not None and agent.code_commit_at is not None
+            else None
+        ),
         "private_store": (
             {"id": agent.private_store.id, "name": agent.private_store.name}
             if agent.private_store
@@ -183,7 +191,7 @@ class AgentsApi:
 
     async def schema(self, _request: web.Request) -> web.Response:
         """GET /api/agents/schema: the JSON schema of a definition."""
-        return web.json_response(
+        return json_response(
             AgentDefinition.model_json_schema(by_alias=True, mode="validation")
         )
 
@@ -217,7 +225,7 @@ class AgentsApi:
         The definition fields stay ``null``, so that the agent follows later
         changes of the settings.
         """
-        return web.json_response(
+        return json_response(
             {
                 "definition": self.new_agent_defaults(),
                 "prompts": effective_prompts(None, self._prompt_settings),
@@ -233,7 +241,7 @@ class AgentsApi:
         _, target, _ = await self._service().reset_target(
             request.match_info["agent_id"], self._reset_defaults(), ResetKeep()
         )
-        return web.json_response({"definition": target.to_data()})
+        return json_response({"definition": target.to_data()})
 
     async def reset(self, request: web.Request) -> web.Response:
         """POST /api/agents/{id}/reset: return the agent to its default."""
@@ -255,7 +263,7 @@ class AgentsApi:
             agent, target, changes = await self._service().reset_target(
                 agent_id, self._reset_defaults(), keep
             )
-            return web.json_response(
+            return json_response(
                 {
                     "preview": True,
                     "version": agent.version,
@@ -266,7 +274,7 @@ class AgentsApi:
         agent = await self._service().reset(
             agent_id, self._reset_defaults(), keep, _optional_int(body, "base_version")
         )
-        return web.json_response(agent_json(agent))
+        return json_response(agent_json(agent))
 
     async def cache_lifetimes(self, _request: web.Request) -> web.Response:
         """GET /api/agents/cache-lifetimes: the prompt cache lifetime table."""
@@ -278,23 +286,23 @@ class AgentsApi:
             }
         else:
             data = self._cache_lifetimes()
-        return web.json_response(data)
+        return json_response(data)
 
     async def index(self, _request: web.Request) -> web.Response:
         """GET /api/agents."""
         agents = await self._service().list_agents()
-        return web.json_response({"agents": [_summary_json(a) for a in agents]})
+        return json_response({"agents": [_summary_json(a) for a in agents]})
 
     async def create(self, request: web.Request) -> web.Response:
         """POST /api/agents."""
         body = _object(await read_json(request))
         agent = await self._service().create(_definition(body))
-        return web.json_response(self.agent_json(agent), status=201)
+        return json_response(self.agent_json(agent), status=201)
 
     async def get(self, request: web.Request) -> web.Response:
         """GET /api/agents/{id}."""
         agent = await self._service().get(request.match_info["agent_id"])
-        return web.json_response(self.agent_json(agent))
+        return json_response(self.agent_json(agent))
 
     async def update(self, request: web.Request) -> web.Response:
         """PUT /api/agents/{id}."""
@@ -304,7 +312,7 @@ class AgentsApi:
             _definition(body),
             _optional_int(body, "base_version"),
         )
-        return web.json_response(self.agent_json(agent))
+        return json_response(self.agent_json(agent))
 
     async def set_enabled(self, request: web.Request) -> web.Response:
         """PUT /api/agents/{id}/enabled."""
@@ -315,7 +323,7 @@ class AgentsApi:
         agent = await self._service().set_enabled(
             request.match_info["agent_id"], enabled
         )
-        return web.json_response(self.agent_json(agent))
+        return json_response(self.agent_json(agent))
 
     async def copy(self, request: web.Request) -> web.Response:
         """POST /api/agents/{id}/copy."""
@@ -324,7 +332,7 @@ class AgentsApi:
         if name is not None and not isinstance(name, str):
             raise ApiError(400, "invalid_body", "name must be a string")
         agent = await self._service().copy(request.match_info["agent_id"], name)
-        return web.json_response(self.agent_json(agent), status=201)
+        return json_response(self.agent_json(agent), status=201)
 
     async def delete(self, request: web.Request) -> web.Response:
         """DELETE /api/agents/{id}?private_store=keep|delete."""
@@ -332,12 +340,12 @@ class AgentsApi:
         await self._service().delete(
             request.match_info["agent_id"], store_choice(choice)
         )
-        return web.json_response({"deleted": True, "private_store": choice})
+        return json_response({"deleted": True, "private_store": choice})
 
     async def versions(self, request: web.Request) -> web.Response:
         """GET /api/agents/{id}/versions."""
         versions = await self._service().versions(request.match_info["agent_id"])
-        return web.json_response(
+        return json_response(
             {"versions": [version_json(v, definition=False) for v in versions]}
         )
 
@@ -346,13 +354,13 @@ class AgentsApi:
         found = await self._service().version(
             request.match_info["agent_id"], int(request.match_info["version"])
         )
-        return web.json_response(version_json(found))
+        return json_response(version_json(found))
 
     async def diff(self, request: web.Request) -> web.Response:
         """GET /api/agents/{id}/diff?from=A&to=B."""
         old, new = _int_query(request, "from"), _int_query(request, "to")
         changes = await self._service().diff(request.match_info["agent_id"], old, new)
-        return web.json_response(
+        return json_response(
             {"from": old, "to": new, "changes": [_change_json(c) for c in changes]}
         )
 
@@ -364,7 +372,7 @@ class AgentsApi:
             int(request.match_info["version"]),
             _optional_int(body, "base_version"),
         )
-        return web.json_response(self.agent_json(agent))
+        return json_response(self.agent_json(agent))
 
 
 def store_choice(value: str | None) -> StoreChoice | None:

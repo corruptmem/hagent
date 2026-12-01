@@ -1931,6 +1931,15 @@ type.
 schedule runs once when the app starts, if it is less than 10 minutes late.
 Otherwise the runtime skips it and records the skip.
 
+**Turned-off agents.** When a schedule or the minimum wake-up of a
+turned-off agent is due, the runtime does not invoke the agent. It records
+one run with the status `skipped_agent_off` (migration 1500). The skip
+uses up a timer. The skip counts as a wake-up, so the next wake-up
+comes one interval later. A run that waits for the minimum interval is
+also skipped when the agent is off at its time. When the agent is on again,
+the next due run fires normally. Event deliveries to a turned-off agent
+drop with `agent_unavailable`.
+
 APScheduler runs timers and cron schedules. APScheduler is a Python library
 for scheduled jobs. It keeps jobs in SQLite through its SQLAlchemy job store,
 and restores them when the app starts. hagent runs event subscriptions
@@ -3315,6 +3324,27 @@ the effort that applies stays the same. The trace of
 an invocation shows both. The Cost view shows the reasoning tokens next to
 the output tokens.
 
+Reasoning summaries (TASK-81). A **reasoning summary** is a readable
+summary of the reasoning of a model. Without it, OpenAI returns the
+reasoning only in encrypted form, and the chat transcript of a code agent
+shows "Thinking (hidden by the provider)". Each chat request therefore
+carries the unified Pydantic AI setting `thinking_summary=True`. Pydantic
+AI sends it to OpenAI (Responses API) as `reasoning.summary="auto"`, only
+when the request reasons: the model reference sets an effort, the code
+turn has the `thinking` capability, or the model reasons by default.
+GPT-5.1 and later do not reason by default, so with no effort they get no
+summary. OpenRouter gets nothing for it. The adapter does
+not use the provider-specific setting `openai_reasoning_summary`.
+
+OpenAI refuses a summary when the organization is not verified. The
+refusal is an HTTP 400 error that names the summary. The chat adapter
+then sends the request again once without the summary. When that request
+gets past the error, the adapter remembers the provider and the model
+until the app restarts, so later requests to that model do not ask for a
+summary. The meter records one call for the request, and a refused
+request costs nothing. The turn history keeps the summary text in its
+thinking parts, and the transcript shows it as a Thinking step.
+
 The user enters API keys in the management UI settings. The app never sends
 keys to HA and never writes them to logs.
 
@@ -3359,7 +3389,7 @@ keys to HA and never writes them to logs.
 | HA Core restarts. | The app reconnects and restores subscriptions. Rules with template actions continue to work during the restart. |
 | The internet connection is down. | Template rules continue. Decision rules decline. Agent turns return the fallback (section 9.7). |
 | A decision call fails. | The runtime retries with backoff. If it still fails, the rule declines, and the router starts an agent turn. |
-| A chat model call fails. | The runtime retries with backoff. If it still fails, the router returns the fallback. |
+| A chat model call fails. | The runtime retries the request with backoff. It never repeats the whole turn. An agent run retries with the Pydantic AI capability `RetryOnModelErrors`. A model that a Pydantic AI capability gives to an agent of its own retries in `RetryingModel`. The wait doubles after each attempt. In an agent run, the wait has jitter. When the provider sends `retry_after`, an agent run waits that long. It does not retry when that wait is longer than `retry_max_delay`. `RetryingModel` adds no jitter and does not read `retry_after`. One `chat_request_timeout_seconds` deadline covers all attempts and waits. If the request still fails, the router returns the fallback. |
 | A chat model stream stops. | No chunk for `chat_read_timeout_seconds`: the call fails with a timeout and the runtime retries it. A request that runs longer than `chat_request_timeout_seconds` fails with `ModelRequestTimeout`, with no retry. After the first chunk, a stopped stream with no usage costs the reservation (section 16). |
 | The embedding provider fails. | Search falls back to keyword search. The runtime embeds the queued texts later. |
 | A rule fails. | The runtime records the error against the rule, and starts an agent turn. |

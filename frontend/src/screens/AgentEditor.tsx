@@ -16,6 +16,7 @@ import {
 import type { Agent, AgentDefinition } from "../api/types";
 import { DefinitionForm } from "../components/DefinitionForm";
 import { DefaultsProvider } from "../components/defaults";
+import { ago, when } from "./inspect/format";
 import { pickerOptions } from "../components/pickerOptions";
 import { ErrorMessage } from "../components/ErrorMessage";
 import { issuePath } from "../definition";
@@ -160,6 +161,18 @@ function Editor({ initial, defaults, agent, onReload }: EditorProps) {
         {agent ? (
           <span className="muted">
             Version {agent.version}
+            {agent.code_commit ? (
+              <>
+                {" · code commit "}
+                <time
+                  dateTime={agent.code_commit.at}
+                  title={when(agent.code_commit.at)}
+                >
+                  {ago(agent.code_commit.at)}
+                </time>{" "}
+                <code>{agent.code_commit.sha.slice(0, 7)}</code>
+              </>
+            ) : null}
             {dirty ? " · unsaved changes" : ""}
           </span>
         ) : null}

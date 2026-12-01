@@ -14,7 +14,7 @@ from aiohttp import web
 
 from hagent_app.backtest import store
 from hagent_app.backtest.runner import BacktestError, BacktestOptions
-from hagent_app.http.errors import ApiError, read_json
+from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.pipeline.author import authored
 from hagent_app.rules.templates import TemplateError, check_template
 from hagent_app.tools.stores import StoreError
@@ -112,8 +112,8 @@ class RulesApi:
         try:
             check_template(template)
         except TemplateError as err:
-            return web.json_response({"ok": False, "error": str(err)})
-        return web.json_response({"ok": True, "error": None})
+            return json_response({"ok": False, "error": str(err)})
+        return json_response({"ok": True, "error": None})
 
     async def list_rules(self, request: web.Request) -> web.Response:
         """The rules of the agent in order, with the current spec."""
@@ -121,7 +121,7 @@ class RulesApi:
         component = self._component()
         assert component.rules is not None  # noqa: S101 - set when running
         items = await component.rules.store.list_items(agent.id, "rule")
-        return web.json_response({"rules": items})
+        return json_response({"rules": items})
 
     async def get_rule(self, request: web.Request) -> web.Response:
         """One rule: state, current spec and the statistics of each version."""
@@ -132,7 +132,7 @@ class RulesApi:
         spec = await component.rules.store.get_spec(
             agent.id, stats["rule_id"], int(stats["current_version"])
         )
-        return web.json_response({**stats, "id": stats["rule_id"], "spec": spec})
+        return json_response({**stats, "id": stats["rule_id"], "spec": spec})
 
     async def get_version(self, request: web.Request) -> web.Response:
         """The spec of one version."""
@@ -147,7 +147,7 @@ class RulesApi:
             raise ApiError(
                 404, "version_not_found", f"the rule has no version {version}"
             )
-        return web.json_response({"rule_id": rule_id, "version": version, "spec": spec})
+        return json_response({"rule_id": rule_id, "version": version, "spec": spec})
 
     async def rollback(self, request: web.Request) -> web.Response:
         """Make an older version the current version (design 10.6)."""
@@ -171,7 +171,7 @@ class RulesApi:
         component.publish(
             "updated", rule_id, {"agent_id": agent.id, "version": version}
         )
-        return web.json_response(result)
+        return json_response(result)
 
     async def set_state(self, request: web.Request) -> web.Response:
         """Set a rule ``off``, ``shadow`` or ``active`` (design 7.2, 10.9).
@@ -205,7 +205,7 @@ class RulesApi:
         component.publish(
             "updated", rule_id, {"agent_id": agent.id, "version": version}
         )
-        return web.json_response({"id": rule_id, "version": version, "state": state})
+        return json_response({"id": rule_id, "version": version, "state": state})
 
     async def delete_rule(self, request: web.Request) -> web.Response:
         """Delete a rule. Its versions and statistics stay for history."""
@@ -220,7 +220,7 @@ class RulesApi:
         except StoreError as err:
             raise ApiError(404, "rule_not_found", err.message) from err
         component.publish("deleted", rule_id, {"agent_id": agent.id})
-        return web.json_response({"deleted": rule_id})
+        return json_response({"deleted": rule_id})
 
     async def backtest(self, request: web.Request) -> web.Response:
         """Run one backtest and return it with its cases."""
@@ -247,7 +247,7 @@ class RulesApi:
             result["rule_id"],
             {"agent_id": agent.id, "backtest_id": result["id"]},
         )
-        return web.json_response(result)
+        return json_response(result)
 
     async def list_backtests(self, request: web.Request) -> web.Response:
         """The backtests of the rule, newest first, without cases."""
@@ -257,7 +257,7 @@ class RulesApi:
         def run(conn: sqlite3.Connection) -> list[dict[str, Any]]:
             return store.list_backtests(conn, agent.id, rule_id)
 
-        return web.json_response({"backtests": await self._component().db_run(run)})
+        return json_response({"backtests": await self._component().db_run(run)})
 
     async def get_backtest(self, request: web.Request) -> web.Response:
         """One backtest with its cases."""
@@ -271,7 +271,7 @@ class RulesApi:
         found = await self._component().db_run(run)
         if found is None or found["rule_id"] != rule_id:
             raise ApiError(404, "backtest_not_found", "no backtest with this ID")
-        return web.json_response(found)
+        return json_response(found)
 
     async def list_trials(self, request: web.Request) -> web.Response:
         """The trials of the rule, newest first."""
@@ -281,7 +281,7 @@ class RulesApi:
         def run(conn: sqlite3.Connection) -> list[dict[str, Any]]:
             return store.list_trials(conn, agent.id, rule_id)
 
-        return web.json_response({"trials": await self._component().db_run(run)})
+        return json_response({"trials": await self._component().db_run(run)})
 
     async def list_shadow_runs(self, request: web.Request) -> web.Response:
         """The shadow runs of the rule, newest first (design 10.9)."""
@@ -291,7 +291,7 @@ class RulesApi:
         def run(conn: sqlite3.Connection) -> list[dict[str, Any]]:
             return store.list_shadow_runs(conn, agent.id, rule_id)
 
-        return web.json_response({"shadow_runs": await self._component().db_run(run)})
+        return json_response({"shadow_runs": await self._component().db_run(run)})
 
     async def coverage(self, request: web.Request) -> web.Response:
         """The rule coverage of the agent over ``days`` days (design 10.9)."""
@@ -302,4 +302,4 @@ class RulesApi:
         component = self._component()
         assert component.rules is not None  # noqa: S101 - set when running
         found = await component.rules.store.coverage(agent.id, int(text))
-        return web.json_response(found)
+        return json_response(found)

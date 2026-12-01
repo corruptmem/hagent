@@ -18,6 +18,7 @@ from hagent_app.agents import store
 from hagent_app.storage import Database, connect, migrate
 from hagent_app.storage.migrate import default_source
 from hagent_app.tools.audit import AuditCall, AuditLog
+from helpers.agents import old_agent
 
 NOW = "2026-11-28T00:00:00+00:00"
 DEFINITION = {
@@ -51,7 +52,7 @@ def _row(conn: sqlite3.Connection, agent_id: str, decision: str) -> None:
 async def test_the_audit_rows_stay_and_take_an_origin(tmp_path: Path) -> None:
     path = tmp_path / "db.sqlite"
     conn = _db_at_1410(path)
-    agent = store.create_agent(conn, store.parse_definition(json.dumps(DEFINITION)))
+    agent = old_agent(conn, store.parse_definition(json.dumps(DEFINITION)))
     _row(conn, agent.id, "allowed")
     _row(conn, agent.id, "denied")
     conn.commit()

@@ -3,7 +3,9 @@
 ``ToolExecutor.execute`` runs these steps for each call, in this order:
 
 1. Find the tool. Check that the definition turns on the tool.
-2. Validate the arguments. Unknown arguments fail.
+2. Validate the arguments. Unknown arguments fail. Arguments that hold
+   ``NaN``, ``Infinity`` or ``-Infinity`` fail with ``invalid_arguments``
+   for each origin (task-67).
 3. ``authorize``: the scope check. It returns a prepared request.
 4. A dry run of a call that writes or needs approval stops here. It records
    the call and returns the prepared request, with no approval request.
@@ -57,6 +59,7 @@ from typing import Any, Protocol
 
 from pydantic import ValidationError
 
+from hagent_app import json_text
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.ha.client import HAError
 from hagent_app.pipeline.author import authored
@@ -143,6 +146,11 @@ CODE_TOOL_NAMES: frozenset[str] = frozenset(
 # keeps the same value: it cannot import this module (an import cycle).
 CODE_ORIGIN = "code"
 APPROVAL_REQUIRED = "approval_required"
+# The refusal of arguments with NaN, Infinity or -Infinity (task-67).
+NON_FINITE_MESSAGE = (
+    "the arguments hold a number that is not finite (NaN or Infinity); "
+    "JSON has no such numbers"
+)
 # The refusals of a shadow write (design-code-first 16).
 SHADOW_READ_ONLY = "shadow_read_only"
 SHADOW_UNAVAILABLE = "shadow_unavailable"
@@ -366,6 +374,12 @@ class ToolExecutor:
             return await self._deny(
                 call, "tool_off", f"the definition does not turn on {name}"
             )
+        # The model parser and the parser of JSON keep NaN and Infinity, but
+        # JSON has no such numbers. The audit row records them as null, so
+        # a call with them would run other arguments than its row holds.
+        # One rule for each origin: such a call never runs (task-67).
+        if json_text.has_non_finite(arguments):
+            return await self._deny(call, "invalid_arguments", NON_FINITE_MESSAGE)
         try:
             args = tool.args_model.model_validate(arguments)
         except ValidationError as err:

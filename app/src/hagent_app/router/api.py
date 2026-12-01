@@ -10,7 +10,7 @@ from aiohttp import web
 
 from hagent_app.agents.models import AgentError
 from hagent_app.agents.store import parse_definition
-from hagent_app.http.errors import ApiError, read_json
+from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.router.errors import RouterNotRunningError
 
 if TYPE_CHECKING:
@@ -61,7 +61,7 @@ class RouterApi:
         except AgentError as err:
             status = _STATUS.get(err.code, 400)
             raise ApiError(status, err.code, err.message, err.details) from err
-        return web.json_response(test_json(outcome))
+        return json_response(test_json(outcome))
 
 
 def _input(value: Any) -> tuple[str | None, dict[str, Any]]:

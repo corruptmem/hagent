@@ -43,6 +43,9 @@ sets the UI stack. Design section 7 sets the data that the API manages.
 - A field name in this document uses dots for nested fields. For example,
   `tools.ha.level` is the field `level` in the object `ha` in the object
   `tools`.
+- JSON has no `NaN`, `Infinity` or `-Infinity`. The API refuses a body
+  with these tokens (`invalid_json`). A response never holds them: the app
+  writes a number that is not finite as `null`.
 
 ## Errors
 
@@ -58,7 +61,7 @@ Each error response has this body:
 
 | Status | Code | Cause |
 |---|---|---|
-| 400 | `invalid_json` | The body is not JSON. |
+| 400 | `invalid_json` | The body is not JSON, or it holds `NaN`, `Infinity` or `-Infinity`. |
 | 400 | `invalid_body` | The body is JSON, but a field is missing or has the wrong type. |
 | 400 | `invalid_query` | A query parameter is missing or is not valid. |
 | 400 | `private_store_choice_required` | A delete request did not say what to do with the private store. `details.choices` lists the values. |
@@ -1454,6 +1457,8 @@ The API returns an agent as this object:
   "version": 3,
   "created_at": "<time>",
   "updated_at": "<time>",
+  "changed_at": "<time>",
+  "code_commit": {"sha": "<commit SHA>", "at": "<time>"},
   "private_store": {"id": "<store ID>", "name": "heating_private"},
   "definition": {"name": "Heating", "...": "..."},
   "pipeline_version": 4,
@@ -1468,6 +1473,13 @@ The API returns an agent as this object:
 - `version` is the current version.
 - `enabled` is not part of the definition. A change to it adds no version.
 - `private_store` is `null` only if the store is missing.
+- `updated_at` moves when the definition, the name or `enabled` changes.
+- `code_commit` is the last commit by a code agent to its repository: the
+  full SHA and the time. A commit of the app (the brain) or of the
+  operator (the rendered protected files) does not set it. It is `null`
+  until the first commit by the agent, and for a pipeline agent.
+- `changed_at` is the later of `updated_at` and `code_commit.at`. The
+  agents list shows it in the column Changed.
 - `pipeline_version` is the current version of the pipeline of the agent
   (see "Pipeline"). 0 means that the agent has no pipeline version yet.
 - `parent_agent_id` names the parent agent of a **sub-agent**: an agent

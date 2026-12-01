@@ -188,6 +188,7 @@ from hagent_app.providers.chat import MeteredModel
 from hagent_app.providers.errors import BudgetExceededError, ProviderError
 from hagent_app.providers.meter import current_invocation, current_purpose
 from hagent_app.providers.reasoning import effort_applies
+from hagent_app.providers.retry import agent_model, retrying_like
 from hagent_app.repos import brain
 from hagent_app.tools.base import ToolContext, ToolResult
 from hagent_app.tools.conversation_tools import SERVICES, TURN_TOOLS, TurnServices
@@ -1212,7 +1213,8 @@ class ConversationRunner:
         definition = agent.definition
         flags = definition.capabilities
         lifetime = definition.models.cache_lifetime
-        model = self._chat_model(agent)
+        # The agent retries a failed request (RetryOnModelErrors).
+        model, retries = agent_model(self._chat_model(agent))
         summary = self.parts.model_for(
             definition.models.summary_model, agent.id, cache_lifetime=lifetime
         )
@@ -1270,6 +1272,7 @@ class ConversationRunner:
                 ]
             ),
             RepairToolArguments(),
+            *retries,
         ]
         turn_tools = (
             []
@@ -1278,8 +1281,12 @@ class ConversationRunner:
         )
         core_tools = tools.model_tools()
 
+        # The retries stay outside the purpose, so that agent_model can
+        # take them off for the helper agent (code/capabilities.py).
+        plain_summary, _ = agent_model(summary)
+
         def side_model(purpose: str) -> Model:
-            return PurposeModel(summary, purpose)
+            return retrying_like(summary, PurposeModel(plain_summary, purpose))
 
         capabilities.extend(
             turn_capabilities(
