@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-01 09:46'
-updated_date: '2026-12-01 15:03'
+updated_date: '2026-12-01 20:16'
 labels:
   - code-first
   - providers
@@ -55,4 +55,14 @@ Implementation (commit c570a12 on task-90):
 - Pydantic AI built-ins used: ModelFallback (fallback_on = RefusalRecovery.falls_back, sticky=True), RetryModelRequest, the on_model_request_error and prepare_model_request hooks, and CapabilityOrdering (innermost, wrapped by ModelFallback). prepare_model_request strips encrypted thinking and compaction parts of another provider for the fallback model.
 - Where built-ins do not fit: a history processor runs before the request and cannot see the refusal. FallbackModel switches on any error and has no hook to change the history first. A content_filter finish cannot recover, because code turns stream and the streamed response has started. Only a refusal that arrives as an error recovers. The docs (design-code-first 11.3) state these limits.
 - Tests: app/tests/test_code_refusal.py (23 tests, fake provider). The full mise run check passed except the frontend defaults fixture, which then got updated (fixture test, refusal tests and npm run check pass).
+
+Cache-window fallback and review fixes (commit 01e9686):
+- Cache window: the conversation stays on the refusal fallback model only while the time since the request of the newest answer is less than the cache lifetime that the app uses for that model. Source: MeteredModel.cache, which ProvidersComponent.chat_model resolves from the lifetime table (providers/cache.py). The fallback model gets no agent lifetime, so the setting default_cache_lifetime applies if the model takes it, else the provider default. openrouter:anthropic/claude-opus-5.5 has the form anthropic_cache_control with the default 5m (the Caching capability sets the markers), or 1h with default_cache_lifetime 1h. LIFETIME_SECONDS (cache.py) maps a lifetime to seconds. A model with no known lifetime gets a window of zero. WarmFallback (refusal.py) subclasses ModelFallback and sets sticky per step. The clock is parts.now; the window is parts.refusal_window (tests inject both, no sleeps).
+- B1: test_pydantic_ai_private reads imports with ast, with a regression case of 500 names.
+- S1: in a step that starts on the fallback, a refusal or a ModelAPIError of the fallback (not a spent budget) goes back to the chat model (event returned).
+- S2: each turn that starts on the fallback records the event sticky, and the chat shows a note.
+- S3: probes go through retrying_like (the app retries) with thinking False and no thinking or reasoning keys. A transient probe failure records stopped and ends the turn with the refusal, with no fallback. The bisection runs only on the chat model.
+- N1: the returned note names the chat model. N3 and N4 are in design-code-first 11.3.
+- Correction to the earlier note: the full mise run check that I reported had 4201 passed and 1 failed (the stale frontend defaults fixture), not a clean pass. The reviewer found that the old regex guard did not finish on refusal.py in their run.
+- Tests: touched suites via pytest-slot.sh (test_code_refusal 34, test_code_conversation, transcript tests, test_pydantic_ai_private: 253 passed), ruff, mypy (repo), npm run check (477 passed). The full check was not run, per the lead.
 <!-- SECTION:NOTES:END -->
