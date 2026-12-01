@@ -760,7 +760,9 @@ pytest and hypothesis. TASK-66.5 adds the client library `hagent`
 lives in `app/src/hagent_app/envs/template/`. Its lock holds wheels for
 Linux x86-64 only. A new agent gets a copy of the template in the
 database, once. An app update with a new template does not change the
-copy of an existing agent, so an update never installs a package.
+copy of an existing agent, so an update never installs a new package.
+The one exception is the hash of the client wheel `hagent`: the app
+keeps it current in each copy (TASK-93, section 10.3).
 
 The environment of the base template uses 952 MB on disk (274 MB
 compressed). It is not in the image. It is in `/data/envs`, and the uv
@@ -1408,10 +1410,13 @@ answer = llm.decide(
   app builds the wheel itself with fixed bytes
   (`python -m hagent_app.code.wheel`): stored entries, fixed time stamps
   and modes. The image build stops when the hash in the template lock is
-  not the hash of the wheel. Each agent keeps its own approved lock: after
-  a change of the library, an agent with an older lock keeps its current
-  build, and a new build of it fails on the hash until the operator
-  approves a new lock (TASK-66.9).
+  not the hash of the wheel. Each agent keeps its own approved lock. The
+  wheel belongs to the app, so at each start the app writes the wheel
+  hash of the template into the `hagent` entry of each approved lock and
+  builds the environment again (TASK-93). The other pins do not change,
+  and the update needs no approval. A failed build keeps the old lock and
+  the old environment. The event `client_updated` tells the agent in its
+  next turn prompt.
 
 `llm.ask` (text) and `llm.decide` (a decision model) are the two LLM functions. They are the `self.ask_model` and
 `self.decide` tools for code agents (group `llm`): on for each code

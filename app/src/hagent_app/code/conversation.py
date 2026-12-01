@@ -19,9 +19,10 @@ merged wake reasons. The runner runs one Pydantic AI agent run:
   ``AGENTS_MAX_BYTES`` of ``AGENTS.md`` into the instructions, and reads
   no nested ``AGENTS.md``.
 - **Prompt.** The parts that change at each turn go into the user prompt,
-  not into the instructions: the agent.toml update entries since the last
-  turn, the current state, the problems of the agent files (``AGENTS.md``
-  cut or absent, skipped skills) and the wake reasons. A change of the
+  not into the instructions: the update entries since the last turn
+  (agent.toml changes and app notes such as ``client_updated``), the
+  current state, the problems of the agent files (``AGENTS.md`` cut or
+  absent, skipped skills) and the wake reasons. A change of the
   instructions would make the provider read the whole history again. Text
   that the agent code controls (tracebacks, attention texts, results, paths
   and change lines) goes in a data frame (``hagent_data``).
@@ -197,6 +198,7 @@ from hagent_app.code.tree_workspace import (
     check_file,
 )
 from hagent_app.code.waker import TurnOutcome
+from hagent_app.envs.store import CLIENT_UPDATED
 from hagent_app.guardrails.runtime import clear_context, start_invocation
 from hagent_app.providers.chat import MeteredModel
 from hagent_app.providers.errors import (
@@ -244,8 +246,9 @@ TURN_END = "turn_end"
 # The run metadata keys.
 META_TURN = "hagent_turn_id"
 META_CURSOR = "hagent_event_cursor"
-# The repository events whose change lines become update entries.
-UPDATE_KINDS = (APPLIED, APPLY_FAILED)
+# The repository events whose change lines become update entries. The app
+# note ``client_updated`` (TASK-93) tells the agent about a new client wheel.
+UPDATE_KINDS = (APPLIED, APPLY_FAILED, CLIENT_UPDATED)
 # The most update events in one prompt, and the most characters of all of
 # them. Older ones stay out, and a line gives their count.
 MAX_UPDATES = 50

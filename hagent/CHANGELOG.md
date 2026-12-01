@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- Code agents: the environment of each code agent now gets the client
+  library `hagent` of the app (TASK-93). Before, an app update did not
+  change the approved lock of an agent, so an existing agent kept the old
+  client: since 0.5.12 it had no `hagent` program to test-invoke its code.
+  At app start, the app writes the wheel hash of the base template into
+  the `hagent` entry of each approved lock. The other pins do not change.
+  Then the app builds the environment again. A good build stores the lock,
+  renders `env/uv.lock` with the author `operator`, reloads the worker and
+  records the event `client_updated`. The next turn prompt and the chat
+  show that event as an app note. A failed build keeps the old lock and
+  the old environment, records `env_build_failed`, and the next start
+  tries again. The update is no package request and needs no approval. An
+  agent with a package request in `applying` keeps its lock until the next
+  start.
+
 ## 0.5.12
 
 - Code agents: a code agent can have a goal (TASK-80.1). The operator sets

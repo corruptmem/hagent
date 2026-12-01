@@ -41,7 +41,7 @@ from hagent_app.change_requests.service import (
 from hagent_app.config import Config
 from hagent_app.envs import EnvsComponent
 from hagent_app.envs.builder import CURRENT, BuildError, BuildResult, EnvBuilder
-from hagent_app.envs.files import EnvFiles, template
+from hagent_app.envs.files import EnvFiles, lock_entry, set_lock_hash, template
 from hagent_app.envs.packages import (
     MergeError,
     lock_diff,
@@ -795,3 +795,164 @@ async def test_an_app_stop_after_the_store_step_of_a_revoke_finishes_it(
     _status, data = await rig.call("GET", _url(agent, f"/{request_id}"))
     assert data["status"] == "revoked", data
     assert (await rig.stored(agent)).pyproject == first.pyproject
+
+
+# ------------------------------------------------------ the client wheel
+
+
+OLD_HASH = "sha256:" + "1" * 64
+
+
+async def _old_client(rig: Rig, agent: Agent) -> EnvFiles:
+    """Put an older client wheel hash into the approved lock of ``agent``,
+    as an approved copy from an earlier app version has. Return the files."""
+    base = await rig.stored(agent)
+    entry = lock_entry(base.lock.decode())
+    assert entry is not None
+    old = EnvFiles(
+        base.pyproject, set_lock_hash(base.lock.decode(), entry[0], OLD_HASH).encode()
+    )
+    await rig.ctx.db.run(
+        lambda c: c.execute(
+            "UPDATE code_envs SET lock = ?, digest = ? WHERE agent_id = ?",
+            (old.lock, old.digest, agent.id),
+        )
+    )
+    # The tree holds the old lock too, as after a sync of the earlier app.
+    await rig.repo.sync(agent.id)
+    assert await rig.git(agent).blob("env/uv.lock") == old.lock
+    return old
+
+
+async def _events(rig: Rig, agent: Agent, kind: str) -> list[dict[str, Any]]:
+    rows = await rig.ctx.db.run(
+        lambda c: c.execute(
+            "SELECT detail FROM code_repo_events WHERE agent_id = ? AND kind = ? "
+            "ORDER BY id",
+            (agent.id, kind),
+        ).fetchall()
+    )
+    return [json.loads(r[0]) for r in rows]
+
+
+def _with_rich() -> bytes:
+    """The template lock with one more pin, as after a package request."""
+    rich = _lock({"rich": "13.9.0"}).removeprefix(b"version = 1\n")
+    return template().lock + rich
+
+
+def _changed_lines(old: bytes, new: bytes) -> list[tuple[str, str]]:
+    a, b = old.decode().splitlines(), new.decode().splitlines()
+    assert len(a) == len(b)
+    return [(x, y) for x, y in zip(a, b, strict=True) if x != y]
+
+
+async def test_an_older_client_wheel_gets_the_new_hash_and_a_build(rig: Rig) -> None:
+    agent = await rig.create()
+    target = lock_entry(template().lock.decode())
+    assert target is not None
+    old = await _old_client(rig, agent)
+    rig.builder.steps.clear()
+    reloaded: list[str] = []
+    rig.envs.service.on_built.append(reloaded.append)  # type: ignore[union-attr]
+
+    # The start scan runs the client update.
+    await rig.requests.scan()
+
+    assert rig.builder.steps == ["build"]
+    stored = await rig.stored(agent)
+    assert stored.pyproject == old.pyproject
+    # Only the hash of the hagent wheel entry changes; each other pin stays.
+    [(before, after)] = _changed_lines(old.lock, stored.lock)
+    assert OLD_HASH in before
+    assert target[1] in after
+    assert target[0] in after
+    assert stored == template()
+    record = await rig.envs.service.store.get(agent.id)  # type: ignore[union-attr]
+    assert record is not None
+    assert record.built_digest == stored.digest
+    # The event is an update entry with a change line: the app note.
+    [event] = await _events(rig, agent, "client_updated")
+    assert event["old_hash"] == OLD_HASH
+    assert event["hash"] == target[1]
+    assert event["changes"]
+    # The worker reloads, and env/ is rendered and committed as operator.
+    assert reloaded == [agent.id]
+    assert await rig.git(agent).blob("env/uv.lock") == stored.lock
+    log = await rig.git(agent).text(
+        "log", "-1", "--format=%an", BRANCH_REF, "--", "env/uv.lock"
+    )
+    assert log.strip() == "operator"
+    # No package request: the update needs no approval.
+    _status, data = await rig.call("GET", _url(agent))
+    assert data["requests"] == []
+
+
+async def test_a_current_client_wheel_is_not_built_again(rig: Rig) -> None:
+    agent = await rig.create()
+    first = await rig.stored(agent)
+    rig.builder.steps.clear()
+    assert await rig.decisions.update_clients() == {agent.id: "current"}
+    assert rig.builder.steps == []
+    assert await rig.stored(agent) == first
+    assert await _events(rig, agent, "client_updated") == []
+
+
+async def test_a_failed_client_build_keeps_the_old_files(rig: Rig) -> None:
+    agent = await rig.create()
+    old = await _old_client(rig, agent)
+    rig.builder.build_error = "no module hagent"
+    assert await rig.decisions.update_clients() == {agent.id: "failed"}
+    assert await rig.stored(agent) == old
+    [failed] = await _events(rig, agent, "env_build_failed")
+    assert failed["digest"] == template().digest
+    assert failed["error"] == "no module hagent"
+    assert await _events(rig, agent, "client_updated") == []
+    # The next start tries again.
+    rig.builder.build_error = None
+    assert await rig.decisions.update_clients() == {agent.id: "built"}
+    assert await rig.stored(agent) == template()
+
+
+async def test_the_client_update_keeps_a_pending_request(rig: Rig) -> None:
+    agent = await rig.create()
+    rig.builder.next_lock = _with_rich()
+    request_id = await rig.ask(agent)
+    await rig.requests.idle()
+    await rig.ctx.db.run(
+        lambda c: c.execute(
+            "UPDATE code_requests SET status = 'pending' WHERE id = ?", (request_id,)
+        )
+    )
+    _status, before = await rig.call("GET", _url(agent, f"/{request_id}"))
+    after_request = await rig.stored(agent)
+    old = await _old_client(rig, agent)
+    rig.builder.steps.clear()
+    assert await rig.decisions.update_clients() == {agent.id: "built"}
+    _status, after = await rig.call("GET", _url(agent, f"/{request_id}"))
+    assert after == before
+    # The pins of the applied request stay; only the client hash changes.
+    stored = await rig.stored(agent)
+    assert stored.pyproject == old.pyproject == after_request.pyproject
+    assert b'name = "rich"' in stored.lock
+    [(before_line, _after_line)] = _changed_lines(old.lock, stored.lock)
+    assert OLD_HASH in before_line
+
+
+async def test_the_client_update_skips_an_agent_with_an_applying_request(
+    rig: Rig,
+) -> None:
+    agent = await rig.create()
+    rig.builder.next_lock = _with_rich()
+    request_id = await rig.ask(agent)
+    await rig.requests.idle()
+    old = await _old_client(rig, agent)
+    await rig.ctx.db.run(
+        lambda c: c.execute(
+            "UPDATE code_requests SET status = 'applying' WHERE id = ?", (request_id,)
+        )
+    )
+    rig.builder.steps.clear()
+    assert await rig.decisions.update_clients() == {agent.id: "busy"}
+    assert rig.builder.steps == []
+    assert await rig.stored(agent) == old

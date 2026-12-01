@@ -65,6 +65,8 @@ from hagent_app.code.tree_workspace import ROOT, TreeBackend, TreeWorkspace
 from hagent_app.code.wake_store import FingerprintRow
 from hagent_app.code.waker import TurnOutcome, WakeParts, Waker
 from hagent_app.code.wakes import Failure, Wake
+from hagent_app.envs.service import CLIENT_LINE
+from hagent_app.envs.store import CLIENT_UPDATED
 from hagent_app.providers.errors import BudgetExceededError
 from hagent_app.providers.retry import RetryingModel, RetryPolicy
 from hagent_app.repos.git import APP
@@ -443,6 +445,26 @@ async def test_agent_toml_changes_reach_the_history_as_update_entries(
     await rig.turn(agent)
     assert "output room: created" in rig.script.prompt
     assert "schedule morning" not in rig.script.prompt
+
+
+async def _client_updated(rig: Rig, agent: Agent) -> None:
+    detail = {"digest": "d", "build": "b", "changes": [CLIENT_LINE]}
+    await rig.h.db.run(
+        lambda c: records.insert_event(c, agent.id, CLIENT_UPDATED, None, detail)
+    )
+
+
+async def test_a_new_client_wheel_reaches_the_prompt_as_an_update(
+    rig: Rig,
+) -> None:
+    """TASK-93: the app note of a new client wheel is an update entry."""
+    agent = await rig.agent()
+    await _client_updated(rig, agent)
+    await rig.turn(agent)
+    assert "### Update |" in rig.script.prompt
+    assert CLIENT_LINE in rig.script.prompt
+    await rig.turn(agent)
+    assert CLIENT_LINE not in rig.script.prompt
 
 
 async def test_a_failed_turn_does_not_use_up_an_update(rig: Rig) -> None:

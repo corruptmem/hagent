@@ -1222,6 +1222,49 @@ class RequestDecisions:
         """Reject each package request that an app stop left ``applying``."""
         await self._interrupted()
 
+    async def update_clients(self) -> dict[str, str]:
+        """Bring the client wheel of the app into the environment of each
+        code agent (TASK-93, ``EnvService.update_client``). Return the
+        outcome for each agent.
+
+        The start scan calls it after ``interrupted``, so that the digest
+        check of an interrupted package change sees the old files. It holds
+        the request lock of the agent, as a decision does, and skips an
+        agent with an ``applying`` package request. A pending request stays
+        pending; its apply later starts from the updated lock. After a new
+        environment, the app renders env/ as operator.
+        """
+        envs = self.envs
+        if envs is None:
+            return {}
+        out: dict[str, str] = {}
+        for agent in await AgentReader(self._requests.database).list_agents():
+            if agent.definition.kind != "code":
+                continue
+            try:
+                async with self._requests.lock(agent.id):
+                    if await self._applying(agent.id):
+                        out[agent.id] = "busy"
+                        continue
+                    out[agent.id] = await envs.update_client(agent.id)
+            except Exception:
+                _LOG.exception("code agent %s: the client update failed", agent.id)
+                out[agent.id] = "error"
+                continue
+            if out[agent.id] == "built":
+                await self._sync(agent.id)
+        return out
+
+    async def _applying(self, agent_id: str) -> bool:
+        found = await self._requests.database.run(
+            lambda c: c.execute(
+                "SELECT 1 FROM code_requests WHERE agent_id = ? "
+                "AND kind = 'packages' AND status = 'applying' LIMIT 1",
+                (agent_id,),
+            ).fetchone()
+        )
+        return found is not None
+
 
 def _entry(row: RequestRow) -> dict[str, Any]:
     """The entry of a request for the commit result of the agent."""
