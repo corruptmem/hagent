@@ -3,11 +3,11 @@ id: TASK-77
 title: >-
   Replace RetryingModel's private Pydantic AI hooks with RetryOnModelErrors
   where possible
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-30 16:08'
-updated_date: '2026-12-01 06:36'
+updated_date: '2026-12-01 06:37'
 labels:
   - providers
 dependencies: []
@@ -24,8 +24,8 @@ TASK-76 made router/retry.py import pydantic_ai._fallback.request_stream_until_f
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Agent runs use RetryOnModelErrors or the notes explain why not
-- [ ] #2 No private pydantic_ai import remains, or each is listed with a test that fails loudly on a change
+- [x] #1 Agent runs use RetryOnModelErrors or the notes explain why not
+- [x] #2 No private pydantic_ai import remains, or each is listed with a test that fails loudly on a change
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -63,3 +63,9 @@ Review fixes (review77 should-fix 1-3):
 - mise run check passes (app 3836 passed, 11 skipped; integration 57 + 10; frontend 462).
 - Not done: review note 11 (three private pydantic_ai_harness imports with no canary). It was there before TASK-77 and is outside AC #2.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Merged into impl2. Agent runs retry with RetryOnModelErrors; RetryingModel stays for capability-owned models. One-retry-layer tests for each site; wider private-import guard. Follow-up: three private pydantic_ai_harness imports have no guard test.
+<!-- SECTION:FINAL_SUMMARY:END -->
