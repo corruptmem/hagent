@@ -1,11 +1,11 @@
 ---
 id: TASK-81
 title: Show reasoning summaries instead of hidden thinking
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-01 00:09'
-updated_date: '2026-12-01 04:52'
+updated_date: '2026-12-01 09:44'
 labels:
   - providers
 dependencies: []
@@ -21,10 +21,10 @@ The chat transcript shows 'Thinking (hidden by the provider)' for OpenAI reasoni
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Requests that think send thinking_summary=True; a test checks the request body of the OpenAI Responses model (reasoning.summary=auto)
-- [ ] #2 A provider error that refuses reasoning summaries makes the request retry once without them, and later requests to the same provider and model skip the summary; a test with a fake transport covers it
-- [ ] #3 The chat transcript shows the summary text as a Thinking step when the provider returns one, and still shows the hidden label when it does not
-- [ ] #4 Metering is unchanged: a test shows the same usage record with and without a summary
+- [x] #1 Requests that think send thinking_summary=True; a test checks the request body of the OpenAI Responses model (reasoning.summary=auto)
+- [x] #2 A provider error that refuses reasoning summaries makes the request retry once without them, and later requests to the same provider and model skip the summary; a test with a fake transport covers it
+- [x] #3 The chat transcript shows the summary text as a Thinking step when the provider returns one, and still shows the hidden label when it does not
+- [x] #4 Metering is unchanged: a test shows the same usage record with and without a summary
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -48,3 +48,9 @@ Implemented in commit 4b85f0d.
 - Tests: test_providers_reasoning.py (request body, OpenRouter body, streamed and unstreamed fallback, refusal remembered per provider and model, other 400 not retried, failed retry not remembered, transcript with and without a summary, same usage record). Transcript.test.tsx covers summary and hidden label.
 - Docs: design.md section 16, reasoning.py and chat.py docstrings, CHANGELOG Unreleased.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Merged into impl2. OpenAI reasoning requests ask for a summary; the chat shows it as a Thinking step. A 400 that refuses reasoning.summary (param match) retries once without it and the model is remembered until restart, with a log line.
+<!-- SECTION:FINAL_SUMMARY:END -->
