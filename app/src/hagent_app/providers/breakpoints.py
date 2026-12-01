@@ -179,7 +179,8 @@ class OpenRouterChatModel(OpenRouterModel):
                 response, model_request_parameters, model_settings
             )
         except Exception as err:
-            attach_request_id(err, request_id_of(response.response.headers))
+            headers = getattr(getattr(response, "response", None), "headers", None)
+            attach_request_id(err, request_id_of(headers))
             raise
 
     async def _map_messages(

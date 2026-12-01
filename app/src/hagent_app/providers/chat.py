@@ -66,9 +66,9 @@ A failed request records the provider request ID (TASK-91,
 ``errors.provider_request_id``). An HTTP error carries it in its headers.
 An error inside an open stream does not, so ``request_stream`` attaches
 the request ID of the stream to it (``stream_request_id``). Pydantic AI
-reads the first chunk of an OpenRouter stream while it opens the stream,
-so ``OpenRouterChatModel`` (``breakpoints.py``) attaches the ID to an
-error in that chunk.
+reads the first chunk of a stream while it opens the stream. So
+``OpenRouterChatModel`` (``breakpoints.py``) and ``HagentResponsesModel``
+attach the ID to an error in that chunk.
 
 ``reasoning_effort`` is the reasoning effort of the model reference
 (``reasoning.py``). ``reasoning_effort_sent`` is true when the requests
@@ -121,7 +121,11 @@ from pydantic_ai.models import (
     ModelRequestParameters,
     StreamedResponse,
 )
-from pydantic_ai.models.openai import OpenAIResponsesModel
+from pydantic_ai.models.openai import (
+    OpenAIResponsesModel,
+    OpenAIResponsesModelSettings,
+    OpenAIResponsesStreamedResponse,
+)
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.providers.openrouter import OpenRouterProvider
@@ -162,7 +166,30 @@ class HagentResponsesModel(OpenAIResponsesModel):
     (task-60) reached the model. An empty list means that no item was
     removed. The override uses the ``_process_provider_details`` hook,
     which Pydantic AI calls for plain and for streamed responses.
+
+    It also attaches the provider request ID (TASK-91) to an error in the
+    first event of a stream, like ``OpenRouterChatModel``. Pydantic AI reads
+    that event while it opens the stream, so ``MeteredModel`` gets no stream
+    to read the ID from.
     """
+
+    async def _process_streamed_response(
+        self,
+        response: Any,
+        model_settings: OpenAIResponsesModelSettings,
+        model_request_parameters: ModelRequestParameters,
+        **kwargs: Any,
+    ) -> OpenAIResponsesStreamedResponse:
+        # ``response`` is an SDK ``AsyncStream`` or a private WebSocket
+        # stream type. Only the SDK stream has the HTTP response.
+        try:
+            return await super()._process_streamed_response(
+                response, model_settings, model_request_parameters, **kwargs
+            )
+        except Exception as err:
+            headers = getattr(getattr(response, "response", None), "headers", None)
+            attach_request_id(err, request_id_of(headers))
+            raise
 
     def _process_provider_details(
         self, response: responses.Response

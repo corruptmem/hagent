@@ -9,7 +9,10 @@ The app imports one private module: ``pydantic_ai.models._prompt_cache``
 the app source. It fails when an import names another private ``pydantic_ai``
 module in the module path, or a private name after ``import``. It does not check
 ``pydantic_ai_harness`` or a private name that the app reads with
-``getattr``.
+``getattr``. ``stream_request_id`` (``providers/chat.py``) reads the private
+field ``_response.source`` of a streamed response with ``getattr``.
+``test_streamed_failure_records_the_request_id`` in
+``test_provider_request_id.py`` pins that read.
 """
 
 from __future__ import annotations
@@ -38,7 +41,9 @@ PRIVATE_METHODS = [
     (OpenRouterModel, "_map_messages", "providers/breakpoints.py"),
     (OpenRouterModel, "_add_cache_control_to_message", "providers/breakpoints.py"),
     (OpenRouterModel, "_limit_cache_points", "providers/breakpoints.py"),
+    (OpenRouterModel, "_process_streamed_response", "providers/breakpoints.py"),
     (OpenAIResponsesModel, "_process_provider_details", "providers/chat.py"),
+    (OpenAIResponsesModel, "_process_streamed_response", "providers/chat.py"),
 ]
 
 
@@ -61,22 +66,43 @@ def test_private_method_exists(cls: type, name: str, user: str) -> None:
 
 
 def test_private_method_signatures() -> None:
-    """breakpoints.py calls these with the arguments named here."""
-    expected = {
-        "_map_messages": [
-            "self",
-            "messages",
-            "model_request_parameters",
-            "model_settings",
-        ],
-        "_add_cache_control_to_message": ["self", "message", "ttl"],
-        "_limit_cache_points": ["self", "openai_messages", "has_tool_cache_point"],
-    }
-    for name, params in expected.items():
-        found = list(inspect.signature(getattr(OpenRouterModel, name)).parameters)
+    """The app calls these with the arguments named here."""
+    expected: list[tuple[type, str, list[str], str]] = [
+        (
+            OpenRouterModel,
+            "_map_messages",
+            ["self", "messages", "model_request_parameters", "model_settings"],
+            "providers/breakpoints.py",
+        ),
+        (
+            OpenRouterModel,
+            "_add_cache_control_to_message",
+            ["self", "message", "ttl"],
+            "providers/breakpoints.py",
+        ),
+        (
+            OpenRouterModel,
+            "_limit_cache_points",
+            ["self", "openai_messages", "has_tool_cache_point"],
+            "providers/breakpoints.py",
+        ),
+        (
+            OpenRouterModel,
+            "_process_streamed_response",
+            ["self", "response", "model_request_parameters", "model_settings"],
+            "providers/breakpoints.py",
+        ),
+        (
+            OpenAIResponsesModel,
+            "_process_streamed_response",
+            ["self", "response", "model_settings", "model_request_parameters"],
+            "providers/chat.py",
+        ),
+    ]
+    for cls, name, params, user in expected:
+        found = list(inspect.signature(getattr(cls, name)).parameters)
         assert found[: len(params)] == params, (
-            f"OpenRouterModel.{name} has new parameters {found}: "
-            "check providers/breakpoints.py"
+            f"{cls.__name__}.{name} has new parameters {found}: check {user}"
         )
 
 

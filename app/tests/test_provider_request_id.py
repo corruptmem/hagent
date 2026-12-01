@@ -64,6 +64,18 @@ def _failed_stream() -> str:
     )
 
 
+def _error_first_stream() -> str:
+    """A Responses stream with an error as its first event."""
+    error = {
+        "type": "error",
+        "sequence_number": 0,
+        "code": "server_error",
+        "message": "The server had an error.",
+        "param": None,
+    }
+    return f"event: error\ndata: {json.dumps(error)}\n\n"
+
+
 def _ids(rows: list[dict[str, Any]]) -> list[tuple[str, str | None]]:
     return [(row["status"], row["request_id"]) for row in rows]
 
@@ -105,18 +117,24 @@ async def test_each_retried_5xx_keeps_its_own_request_id(
     assert _ids(await env.calls()) == [("error", "req_1"), ("error", "req_2")]
 
 
-@pytest.mark.parametrize("provider", ["openai", "openrouter", "openrouter_first_chunk"])
+@pytest.mark.parametrize(
+    "provider",
+    ["openai", "openai_first_chunk", "openrouter", "openrouter_first_chunk"],
+)
 async def test_streamed_failure_records_the_request_id(
     providers_env: StartEnv, provider: str
 ) -> None:
     """Pydantic AI gives an error inside an open stream no headers. The
     meter takes the request ID from the SDK stream (``stream_request_id``).
-    The OpenRouter stream sends one chunk and then an error, or the error
-    as its first chunk (``OpenRouterChatModel`` attaches that ID)."""
+    Each stream sends one chunk and then an error, or the error as its
+    first chunk (``HagentResponsesModel`` and ``OpenRouterChatModel``
+    attach that ID)."""
     env = await providers_env()
-    vendor = "openai" if provider == "openai" else "openrouter"
+    vendor = provider.removesuffix("_first_chunk")
     if provider == "openai":
         path, model, text = "/responses", "gpt-4o-mini", _failed_stream()
+    elif provider == "openai_first_chunk":
+        path, model, text = "/responses", "gpt-4o-mini", _error_first_stream()
     else:
         path, model = "/chat/completions", "openai/gpt-4o-mini"
         first = fixture("chat-openrouter-stream")["response_text"].split("\n\n")[0]
