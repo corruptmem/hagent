@@ -1,10 +1,11 @@
 ---
 id: TASK-90
 title: Recover a turn from a provider refusal automatically
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder'
 created_date: '2026-12-01 09:46'
-updated_date: '2026-12-01 09:49'
+updated_date: '2026-12-01 12:59'
 labels:
   - code-first
   - providers
@@ -30,8 +31,21 @@ A provider can refuse a whole conversation (OpenAI: 'blocked by our safety syste
 - [ ] #6 The installation setting for the fallback model defaults to openrouter / anthropic/claude-opus-5.5; an agent can override it; the settings UI and docs show it
 <!-- AC:END -->
 
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Settings: new installation setting refusal_fallback_model ({provider, model} or "off"; default openrouter / anthropic/claude-opus-5.5). Agent override: models.refusal_fallback in the definition (ModelRef, "off", or absent = installation setting). Name chosen to avoid the existing term 'fallback model' (models.chat).
+2. New module code/refusal.py: capability RefusalRecovery. on_model_request_error (and after_model_request for an empty content_filter response): on is_refusal, once per request step, bisect request_context.messages with probe requests to request_context.model (cut points only where every tool call has its return; small max_tokens; meter purpose refusal_probe; budget errors propagate). Bound: ceil(log2(cuts)) + 1 disambiguation probe <= log2(n)+2. Replace the trigger parts in place with a placeholder (user prompt / tool return / retry content -> placeholder text, response text -> placeholder, thinking dropped, tool call args -> {} with the same ID), so ctx.messages, the retry and the step snapshot hold the placeholder. Record a code_repo_events row (kind refusal_recovery). Raise RetryModelRequest() for one retry on the same model.
+3. Fallback: Pydantic AI ModelFallback(fallback, fallback_on=[gated predicates], sticky=True). The predicate is true only for a refusal after the recovery of the step ran (removed+refused again, or no trigger). It records a refusal_recovery event (action fallback). Sticky keeps the conversation on the fallback model while its newest answers come from it; a new conversation (TASK-88) resets. Foreign encrypted reasoning and OpenAI compaction items: Pydantic AI accepts_stateless_artifacts per attempt; plus an explicit strip in prepare_model_request for an attempt on another model. No fallback model: no ModelFallback, the turn fails as now with refusal: and the TASK-88 hint.
+4. Runner wiring (conversation.py, component.py, app.py). Transcript: refusal_recovery events of a turn become note parts.
+5. Frontend settings field + help; docs design-code-first 11.3, api.md, help, CHANGELOG.
+6. Tests with FunctionModel fakes: marked-message refusal (bisection finds it, probe bound, retry ok, later turn does not send it, event recorded); refuse-all -> fallback with stripped parts; no fallback -> refusal error; non-refusal error -> no probes; budget during probes.
+<!-- SECTION:PLAN:END -->
+
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Operator decision (2026-12-01): the default fallback model across the app is Claude Opus 5.5 through OpenRouter: provider openrouter, model anthropic/claude-opus-5.5 (checked on the OpenRouter model list). Make it an installation setting with that default, overridable per agent, and usable for the refusal fallback of every agent kind that the recovery covers. The live install has an OpenRouter key. Opus costs more per token than the usual models; the agent and installation budgets still bound it. Use the Anthropic cache form (anthropic_cache_control) that the app already supports for OpenRouter.
+
+Implemented code/refusal.py (RefusalRecovery), the setting refusal_fallback_model, the definition field models.refusal_fallback, the runner wiring, transcript notes, settings UI, docs and tests (tests/test_code_refusal.py, 23 cases). Findings during the build: code turns stream their requests, so only a refusal that arrives as an error recovers in-run; RefusalRecovery must be ordered inside ModelFallback (error hooks run innermost first) so that a search with no trigger still reaches the fallback; a both-refused turn ends with a FallbackExceptionGroup, which the runner now unwraps to keep the refusal: prefix, the request ID and held.
 <!-- SECTION:NOTES:END -->

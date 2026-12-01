@@ -72,6 +72,7 @@ from hagent_app.settings.model import (
 from hagent_app.tools.component import ToolsUnavailableError
 
 if TYPE_CHECKING:
+    from hagent_app.agents.definition import ModelRef
     from hagent_app.agents.models import Agent
     from hagent_app.app import AppContext
     from hagent_app.code.declarations import Scheduler
@@ -114,6 +115,7 @@ class CodeComponent:
         sandbox_limits: Callable[[], Mapping[str, Any]],
         workspace_quota_mb: Callable[[], int | None],
         workspace_max_entries: Callable[[], int | None],
+        refusal_fallback: Callable[[], ModelRef | None] = lambda: None,
         sandbox: SandboxHandle | None = None,
         repos: ReposComponent | None = None,
         envs: EnvsComponent | None = None,
@@ -134,6 +136,7 @@ class CodeComponent:
         self._sandbox_limits = sandbox_limits
         self._quota_mb = workspace_quota_mb
         self._max_entries = workspace_max_entries
+        self._refusal_fallback = refusal_fallback
         self._sandbox = sandbox
         self._repos = repos
         self._envs = envs
@@ -489,6 +492,7 @@ class CodeComponent:
                 cost=self.cost,
                 files=self._file_tools(ctx),
                 oneoff=lambda: self._oneoff_runner,
+                refusal_fallback=self._refusal_fallback,
             )
         )
 

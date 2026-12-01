@@ -1830,6 +1830,66 @@ holds the runner. The app binds it to the wake service at start.
   refuses while a turn runs. The error of a turn that a provider content
   refusal failed starts with `refusal: `. After two such turns in a row,
   the chat shows the operator a hint with the action.
+- **Refusal recovery (TASK-90).** A refusal is rare, so the app recovers
+  from it automatically, and the new conversation stays the manual last
+  resort. The capability `RefusalRecovery` (`code/refusal.py`) acts when a
+  request of a turn fails with a content refusal (`is_refusal`):
+  1. **Bisection.** It sends probe requests to the same model. A probe
+     holds a prefix of the message history and asks for at most 16 output
+     tokens. A prefix ends only after a request message whose tool calls
+     all have their returns (a **cut point**). The full history is refused
+     already, so a binary search over the cut points needs
+     `ceil(log2(cuts))` probes. At most two more probes find the trigger in
+     the last step: first the request message alone, then each message of
+     the step. So a recovery sends at most about log2(n) + 2 probes for n
+     messages. Each probe goes through the meter with the purpose
+     `refusal_probe`: the budgets apply, and a spent budget ends the turn.
+     A probe error that is not a refusal stops the search.
+  2. **Removal.** The capability replaces the content of each trigger
+     message with a short note, in the message objects of the run. A tool
+     call keeps its ID with empty arguments, and a tool return keeps its
+     ID, so each pair stays valid. Thinking goes. The retry, the snapshot
+     of the turn and each later turn hold the note. The capability records
+     the repository event `refusal_recovery` with the indexes and part
+     kinds of the messages, never their text. Then it raises
+     `RetryModelRequest`: Pydantic AI sends the request once more on the
+     same model.
+  3. **Fallback.** The capability `ModelFallback` of Pydantic AI holds the
+     **refusal fallback model**: `models.refusal_fallback` of the
+     definition, else the installation setting `refusal_fallback_model`
+     (default OpenRouter `anthropic/claude-opus-5.5`, with the Anthropic
+     cache form of the lifetime table). Its `fallback_on` is
+     `RefusalRecovery.falls_back`: true for a refusal after the recovery of
+     the step ran. So a retry that is refused, or a search with no single
+     trigger, goes to that model. `RefusalRecovery` is ordered inside
+     `ModelFallback`, so it sees each error first. For an attempt at
+     another model, it removes thinking and compaction items of another
+     provider that hold no text (encrypted reasoning, OpenAI compaction).
+     Pydantic AI also checks the provider data of each part per model
+     (`accepts_stateless_artifacts`). `sticky=True`: the conversation stays
+     on the fallback model while its newest answers come from it, also in
+     later turns. That is a choice: a conversation that the chat model
+     refuses as a whole would otherwise pay for a refused request and a
+     new bisection in each step. A new conversation starts on the chat
+     model again. Without a refusal fallback model, the turn fails as
+     before, with the `refusal: ` error and the hint. When the fallback
+     model also refuses, the turn fails with the first error of the
+     `FallbackExceptionGroup`, so the hint still applies.
+
+  Pydantic AI parts used: `ModelFallback` (`fallback_on`, `sticky`),
+  `RetryModelRequest`, the hooks `on_model_request_error` and
+  `prepare_model_request`. A history processor does not fit: it runs
+  before the request, and the trigger is only known after the refusal.
+  `FallbackModel` does not fit inside an agent: `ModelFallback` is its
+  capability form.
+
+  Limits: a code turn streams its requests. A refusal that arrives as an
+  error (OpenAI blocks with HTTP 400) starts the recovery. A streamed
+  response with the finish reason `content_filter` reaches the caller
+  before any check, so it ends the turn as a refusal. When a turn fails
+  after a recovery, it leaves no complete snapshot: the next turn continues
+  from the older snapshot that still holds the trigger, and the recovery
+  runs again.
 - **Preparation.** Before the first turn of an agent, and at each app
   start with `code_agents` on, the runner prepares the history
   (`ConversationRunner.prepare`): it makes or checks the brain folder,

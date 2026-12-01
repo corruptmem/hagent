@@ -41,6 +41,7 @@ function makeSettings(
     code_agents: null,
     max_workers: null,
     repo_git_warning_mb: null,
+    refusal_fallback_model: null,
   };
   return {
     keys: {
@@ -223,6 +224,54 @@ describe("settings", () => {
         body: {
           review_prompt: "Check the rules.",
           summary_instructions: null,
+        },
+      });
+    });
+  });
+
+  it("shows the refusal fallback model and turns it off", async () => {
+    const fallback = {
+      provider: "openrouter" as const,
+      model: "anthropic/claude-opus-5.5",
+    };
+    const settings = makeSettings();
+    settings.defaults.refusal_fallback_model = fallback;
+    const api = fakeApi((call) => {
+      if (call.method === "GET" && call.path === "/api/settings")
+        return ok(settings);
+      if (call.method === "PATCH") return ok(settings);
+      if (call.path === "/api/knowledge/settings")
+        return ok({ embedding: null });
+      return undefined;
+    });
+    renderApp("/settings");
+    await screen.findByRole("heading", { name: "Settings" });
+    const section = (
+      await screen.findByText("Code agents", {
+        selector: "legend",
+      })
+    ).closest("fieldset");
+    if (!section) throw new Error("no code agents section");
+    const scope = within(section);
+    expect(scope.getByLabelText("Refusal fallback model")).toHaveValue(
+      "anthropic/claude-opus-5.5",
+    );
+    expect(scope.getByLabelText("Refusal fallback provider")).toHaveValue(
+      "openrouter",
+    );
+    await userEvent.click(
+      scope.getByRole("checkbox", { name: "Use a refusal fallback model" }),
+    );
+    expect(scope.getByLabelText("Refusal fallback model")).toBeDisabled();
+    await userEvent.click(scope.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(api.calls).toContainEqual({
+        method: "PATCH",
+        path: "/api/settings",
+        body: {
+          max_workers: null,
+          repo_git_warning_mb: null,
+          refusal_fallback_model: "off",
         },
       });
     });

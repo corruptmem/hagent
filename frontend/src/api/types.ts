@@ -135,6 +135,11 @@ export interface AgentDefinition {
     chat: ModelRef;
     summary: ModelRef | null;
     cache_lifetime: CacheLifetime | null;
+    /**
+     * The refusal fallback model of a code agent (TASK-90): a model, "off",
+     * or null/missing for the installation setting.
+     */
+    refusal_fallback?: ModelRef | "off" | null;
   };
   guardrails: {
     models: AllowedModel[];
@@ -767,6 +772,8 @@ export interface SettingValues {
   max_workers: number | null;
   /** The git size warning of an agent repository in MiB (task-66.20). */
   repo_git_warning_mb: number | null;
+  /** The refusal fallback model of code agents (TASK-90), or "off". */
+  refusal_fallback_model: DecisionModelRef | "off" | null;
 }
 
 /** One entry of an agent workspace (docs/api.md, "Workspaces"). */

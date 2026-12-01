@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
+from hagent_app.agents.definition import ModelRef
 from hagent_app.agents.prompts import PromptName
 from hagent_app.approvals.config import ApprovalsConfig
 from hagent_app.providers.config import ProvidersConfig
@@ -33,6 +34,7 @@ from hagent_app.settings.api import SettingsApi
 from hagent_app.settings.keys import SettingsKeySource
 from hagent_app.settings.model import (
     DEFAULT_MAX_WORKERS,
+    DEFAULT_REFUSAL_FALLBACK_MODEL,
     DEFAULT_REPO_GIT_WARNING_MB,
     DEFAULT_RULE_BACKTEST_CASES,
     DEFAULT_RULE_BACKTEST_SECONDS,
@@ -233,6 +235,22 @@ class SettingsComponent:
             return DEFAULT_REPO_GIT_WARNING_MB
         value = self._service.stored("repo_git_warning_mb")
         return value if isinstance(value, int) else DEFAULT_REPO_GIT_WARNING_MB
+
+    def refusal_fallback_model(self) -> ModelRef | None:
+        """The ``refusal_fallback_model`` setting of code agents (TASK-90):
+        the stored model, else the default (also before start). ``None``
+        when the setting is ``off``."""
+        value = (
+            None
+            if self._service is None
+            else self._service.stored("refusal_fallback_model")
+        )
+        if value == "off":
+            return None
+        data = value if isinstance(value, dict) else DEFAULT_REFUSAL_FALLBACK_MODEL
+        return ModelRef.model_validate(
+            {"provider": data["provider"], "model": data["model"]}
+        )
 
     def code_agents(self) -> bool:
         """The ``code_agents`` setting: False unless the user turned it on.

@@ -69,6 +69,13 @@ DEFAULT_REPO_GIT_WARNING_MB = 512
 # the most matched cases, and the most clock time of the whole backtest.
 DEFAULT_RULE_BACKTEST_CASES = 50
 DEFAULT_RULE_BACKTEST_SECONDS = 120
+# The default refusal fallback model of code agents (TASK-90): the model
+# that gets a turn request that the chat model refuses. "off" turns it off.
+DEFAULT_REFUSAL_FALLBACK_MODEL: dict[str, str] = {
+    "provider": "openrouter",
+    "model": "anthropic/claude-opus-5.5",
+}
+REFUSAL_FALLBACK_OFF = "off"
 
 # The names of the settings in SettingsPatch, in display order.
 SETTING_NAMES = (
@@ -93,6 +100,7 @@ SETTING_NAMES = (
     "code_agents",
     "max_workers",
     "repo_git_warning_mb",
+    "refusal_fallback_model",
 )
 # The settings that only a person changes (design-code-first section 17).
 # An agent cannot change them, also with the manage group and approval.
@@ -238,6 +246,8 @@ class SettingsPatch(_Strict):
     max_workers: Annotated[int, Field(ge=1, le=32)] | None = None
     # The git size warning of an agent repository (design-code-first 5.3).
     repo_git_warning_mb: Annotated[int, Field(ge=1, le=1_000_000)] | None = None
+    # The refusal fallback model of code agents (TASK-90): a model, or "off".
+    refusal_fallback_model: DecisionModelEntry | Literal["off"] | None = None
 
     @model_validator(mode="after")
     def _check(self) -> SettingsPatch:

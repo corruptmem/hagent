@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Code agents: a turn recovers from a provider refusal automatically
+  (TASK-90). When a provider refuses a request (for example "This request
+  was blocked by our safety systems"), the app finds the message that
+  causes it with at most about log2(n) + 2 short probe requests, replaces
+  its content with a note in the stored history, and sends the request
+  again. When the provider refuses again, or no single message causes it,
+  the request goes to the refusal fallback model. The new setting
+  `refusal_fallback_model` sets it for the installation (default
+  OpenRouter `anthropic/claude-opus-5.5`, or `off`). An agent can replace
+  it with `models.refusal_fallback` (the agent form has a control for
+  it). The probes and the fallback model are
+  metered, so the budgets apply. The chat shows each step as a note. The
+  new conversation stays the manual last resort.
 - Code agents: a code agent can have a goal (TASK-80.1). The operator sets
   `turns.goal`, or the agent declares `[goal]` in `agent.toml`. The
   operator goal wins. The `goal` capability must be on. With a goal, a

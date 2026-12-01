@@ -188,6 +188,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         sandbox_limits=settings.sandbox_limits,
         workspace_quota_mb=settings.workspace_quota_mb,
         workspace_max_entries=settings.workspace_max_entries,
+        refusal_fallback=settings.refusal_fallback_model,
         sandbox=sandbox.handle,
         repos=repos,
         envs=envs,
