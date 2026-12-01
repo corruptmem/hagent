@@ -105,33 +105,36 @@ async def test_each_retried_5xx_keeps_its_own_request_id(
     assert _ids(await env.calls()) == [("error", "req_1"), ("error", "req_2")]
 
 
-@pytest.mark.parametrize("provider", ["openai", "openrouter"])
+@pytest.mark.parametrize("provider", ["openai", "openrouter", "openrouter_first_chunk"])
 async def test_streamed_failure_records_the_request_id(
     providers_env: StartEnv, provider: str
 ) -> None:
     """Pydantic AI gives an error inside an open stream no headers. The
     meter takes the request ID from the SDK stream (``stream_request_id``).
-    The OpenRouter stream sends one chunk and then an error."""
+    The OpenRouter stream sends one chunk and then an error, or the error
+    as its first chunk (``OpenRouterChatModel`` attaches that ID)."""
     env = await providers_env()
+    vendor = "openai" if provider == "openai" else "openrouter"
     if provider == "openai":
         path, model, text = "/responses", "gpt-4o-mini", _failed_stream()
     else:
         path, model = "/chat/completions", "openai/gpt-4o-mini"
         first = fixture("chat-openrouter-stream")["response_text"].split("\n\n")[0]
         error = {"error": {"code": 502, "message": "Upstream error"}}
-        text = f"{first}\n\ndata: {json.dumps(error)}\n\n"
+        text = f": OPENROUTER PROCESSING\n\ndata: {json.dumps(error)}\n\n"
+        if provider == "openrouter":
+            text = f"{first}\n\n{text}"
     env.fake.reply(
-        route(provider, path),
+        route(vendor, path),
         Reply(
             text=text,
             headers={"content-type": "text/event-stream", "x-request-id": "req_s"},
         ),
     )
-    metered = env.component.chat_model(provider, model, agent_id="a1")  # type: ignore[arg-type]
+    metered = env.component.chat_model(vendor, model, agent_id="a1")  # type: ignore[arg-type]
     assert metered.stream
     with pytest.raises(ModelAPIError) as caught:
         await Agent(metered).run("Colour?")
-    assert caught.value.in_stream
     assert provider_request_id(caught.value) == "req_s"
     assert _ids(await env.calls()) == [("error", "req_s")]
 
@@ -193,6 +196,20 @@ def test_request_id_is_found_in_causes_and_groups() -> None:
     assert provider_request_id(ValueError("no ID")) is None
     assert request_id_of({"x-request-id": ""}) is None
     assert request_id_of(None) is None
+
+
+class _OtherError(Exception):
+    """An error that is not a provider error, with similar attributes."""
+
+    request_id = "approval-1"
+    headers = {"x-request-id": "not-a-provider"}  # noqa: RUF012
+
+
+def test_other_errors_give_no_request_id() -> None:
+    assert provider_request_id(_OtherError()) is None
+    outer = RuntimeError("turn failed")
+    outer.__cause__ = _OtherError()
+    assert provider_request_id(outer) is None
 
 
 def test_attached_id_does_not_replace_a_header_id() -> None:

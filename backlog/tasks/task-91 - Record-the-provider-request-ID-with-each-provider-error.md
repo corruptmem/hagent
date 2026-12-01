@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-01 09:48'
-updated_date: '2026-12-01 10:55'
+updated_date: '2026-12-01 11:15'
 labels:
   - providers
 dependencies: []
@@ -55,4 +55,11 @@ Implemented on branch task-91.
 - UI: RequestId component (ID in <code>, Copy button, status text) in the transcript turn error, the pending chat bubble, chat entries, trace invocation and turn, and trace provider calls.
 - Tests: test_provider_request_id.py (400 refusal plain and streamed, 5xx retried with two IDs, streamed failure OpenAI and OpenRouter, no header, ok call, direct HTTP), test_migration_1520.py, conversation and turn-row tests, vitest for Transcript and Trace. test_migration_1410 now compares the row prefix (new columns at the end).
 - mise run check: all passed after the 1410 test fix (3941 passed before the fix, 1 failure fixed and rerun).
+
+Review fixes (second commit):
+- Closed the OpenRouter first-chunk gap: OpenRouterChatModel._process_streamed_response (breakpoints.py) attaches the x-request-id of the SDK AsyncStream (public .response.headers) to an error in the first chunk. Test case openrouter_first_chunk. The earlier 'known gap' note no longer holds.
+- provider_request_id now reads only known provider errors (isinstance: ProviderHTTPError, openai.APIStatusError, ModelHTTPError) plus the attached attribute. An unrelated error with request_id/headers attributes gives None (test).
+- Scope: only conversation turns of code agents set invocations.request_id. Pipeline-agent invocations (router path) and code-agent chat invocations show the ID only on their provider calls in the trace. Removed the chat-entry and pending-bubble UI uses, which never rendered. Wiring the router path is possible follow-up work.
+- Remaining private dependency: MeteredModel reads stream._response.source.response.headers for a mid-stream error; test_provider_request_id pins it.
+- mise run check: all passed (3944 passed, 11 skipped; frontend 468; integration 74 + 15).
 <!-- SECTION:NOTES:END -->

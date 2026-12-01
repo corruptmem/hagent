@@ -18,7 +18,6 @@ import { forkOrigin, forkTitle, shortTask, startedForks } from "./forkInfo";
 import { ChangeDiff } from "../../components/ChangeDiff";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { Markdown } from "../../components/Markdown";
-import { RequestId } from "../../components/RequestId";
 import { cutMarkdown, cutText } from "../../components/markdownText";
 import { ShowMore } from "../../components/ShowMore";
 import {
@@ -418,10 +417,7 @@ function Reply({ message }: { message: ChatMessage }) {
           `reason ${message.fallback_reason}`)
         : null);
     return (
-      <>
-        <p className="error">The turn failed{detail ? `: ${detail}` : "."}</p>
-        <RequestId id={message.error?.request_id} />
-      </>
+      <p className="error">The turn failed{detail ? `: ${detail}` : "."}</p>
     );
   }
   if (message.status === "pending") {

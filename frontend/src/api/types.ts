@@ -1556,12 +1556,7 @@ export interface ChatMessage {
   invocation_status: InvocationStatus;
   path: InvocationPath | null;
   fallback_reason: string | null;
-  error: {
-    code: string | null;
-    message: string | null;
-    /** The provider request ID of the error (TASK-91). */
-    request_id?: string | null;
-  } | null;
+  error: { code: string | null; message: string | null } | null;
   reply: unknown;
   turn_id: string | null;
   stop_reason: string | null;

@@ -2106,10 +2106,6 @@ with `type` `epoch` marks the start of a history epoch.
 | `failed` | The invocation failed. `fallback_reason` and `error` say why. |
 | `cancelled` | The invocation was cancelled. |
 
-- `error` is `null` or `{"code", "message", "request_id"}`.
-  `request_id` is the provider request ID of the invocation (see "List
-  invocations"), or `null`.
-
 - `text` is the text of the request, or null if the request has no text
   (for example an automation).
 - `reply` is the result of the invocation. Its type follows `result.type`
@@ -4855,7 +4851,9 @@ the invocation (TASK-91). A **provider request ID** is the value of the
 response header `x-request-id` that OpenAI and OpenRouter send. The
 support of the provider finds a request by it. It is `null` when the
 invocation did not end with a provider error, or when the response had no
-such header. Today only the conversation turns of code agents set it.
+such header. Only the conversation turns of code agents set it. The
+provider calls of every invocation have their own `request_id` (see
+"Read an invocation trace").
 
 `coalesced_into` is the ID of the head of a part (see "Event and schedule
 data"): the invocation that answered a `coalesced` part, or the cancelled
@@ -5142,9 +5140,7 @@ conversation turn of a code agent has the differences in the list below.
 - `request_id` is the provider request ID of a failed call (see "List
   invocations"). It is `null` for a call that did not fail, for a
   response without the header, and for calls from before this field. A
-  call that failed inside an open stream has the ID of the stream. An
-  error in the first chunk of an OpenRouter stream has no ID: Pydantic AI
-  keeps no headers for it.
+  call that failed inside an open stream has the ID of the stream.
 - `reasoning_effort` is the requested reasoning effort: the effort of the
   model reference of the call (see "Agent definition"). It is not the
   level that went out: Pydantic AI can send the nearest level that the

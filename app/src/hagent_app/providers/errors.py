@@ -8,6 +8,9 @@ from __future__ import annotations
 
 from typing import Any
 
+from openai import APIStatusError
+from pydantic_ai.exceptions import ModelHTTPError
+
 # The response header with the request ID of OpenAI and of OpenRouter.
 REQUEST_ID_HEADER = "x-request-id"
 # The exception attribute that holds a request ID that the app attaches.
@@ -107,7 +110,8 @@ def provider_request_id(err: BaseException) -> str | None:
     exception group. Sources, in order: an attached ID
     (``attach_request_id``), ``ProviderHTTPError.request_id``, the
     ``x-request-id`` in the headers of a Pydantic AI ``ModelHTTPError``,
-    and the ``request_id`` of an OpenAI SDK error.
+    and the ``request_id`` of an OpenAI SDK ``APIStatusError``. Other
+    errors give no ID, also when they have such an attribute.
     """
     seen: set[int] = set()
     todo: list[BaseException] = [err]
@@ -116,14 +120,22 @@ def provider_request_id(err: BaseException) -> str | None:
         if id(current) in seen:
             continue
         seen.add(id(current))
-        found = (
-            _clean(getattr(current, _REQUEST_ID_ATTR, None))
-            or _clean(getattr(current, "request_id", None))
-            or request_id_of(getattr(current, "headers", None))
-        )
+        found = _own_request_id(current)
         if found is not None:
             return found
         if isinstance(current, BaseExceptionGroup):
             todo.extend(current.exceptions)
         todo.extend(e for e in (current.__cause__, current.__context__) if e)
+    return None
+
+
+def _own_request_id(err: BaseException) -> str | None:
+    """The request ID of ``err`` itself (see ``provider_request_id``)."""
+    found = _clean(getattr(err, _REQUEST_ID_ATTR, None))
+    if found is not None:
+        return found
+    if isinstance(err, ProviderHTTPError | APIStatusError):
+        return _clean(err.request_id)
+    if isinstance(err, ModelHTTPError):
+        return request_id_of(err.headers)
     return None

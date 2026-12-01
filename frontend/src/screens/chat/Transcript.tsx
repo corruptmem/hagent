@@ -290,7 +290,6 @@ function SentBubble({
                 {inv.status}
               </StatusChip>
               {inv.error ? <span className="error">{inv.error}</span> : null}
-              <RequestId id={inv.request_id} />
               {invocationId ? (
                 <InvocationLink invocationId={invocationId}>
                   Trace

@@ -65,10 +65,10 @@ capability), a provider cache setting, or a ``CachePoint`` in the messages.
 A failed request records the provider request ID (TASK-91,
 ``errors.provider_request_id``). An HTTP error carries it in its headers.
 An error inside an open stream does not, so ``request_stream`` attaches
-the request ID of the stream to it (``stream_request_id``). An error in
-the first chunk of an OpenRouter stream has no ID: Pydantic AI raises it
-while it opens the stream, before ``request_stream`` gets the stream, and
-the SDK error keeps no response.
+the request ID of the stream to it (``stream_request_id``). Pydantic AI
+reads the first chunk of an OpenRouter stream while it opens the stream,
+so ``OpenRouterChatModel`` (``breakpoints.py``) attaches the ID to an
+error in that chunk.
 
 ``reasoning_effort`` is the reasoning effort of the model reference
 (``reasoning.py``). ``reasoning_effort_sent`` is true when the requests
