@@ -251,7 +251,8 @@ export function AgentsList() {
           },
         }),
         column.accessor("version", { header: "Version", sortFn: "basic" }),
-        column.accessor("updated_at", {
+        column.accessor((row) => row.changed_at ?? row.updated_at, {
+          id: "changed_at",
           header: "Changed",
           sortFn: "alphanumeric",
           cell: (info) => (

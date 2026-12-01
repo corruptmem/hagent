@@ -15,6 +15,7 @@ from pathlib import Path
 from hagent_app.agents import store
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
+from helpers.agents import old_agent
 
 NOW = "2026-11-28T00:00:00+00:00"
 OLD_DEFINITION = {
@@ -37,9 +38,7 @@ def _db_at_1380(tmp_path: Path) -> sqlite3.Connection:
 
 def test_old_agents_stay_pipeline_agents_and_events_work(tmp_path: Path) -> None:
     conn = _db_at_1380(tmp_path)
-    created = store.create_agent(
-        conn, store.parse_definition(json.dumps(OLD_DEFINITION))
-    )
+    created = old_agent(conn, store.parse_definition(json.dumps(OLD_DEFINITION)))
     # An old version row holds no kind and no operator instructions.
     conn.execute(
         "UPDATE agent_versions SET definition = ? WHERE agent_id = ?",
