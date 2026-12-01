@@ -1931,6 +1931,15 @@ type.
 schedule runs once when the app starts, if it is less than 10 minutes late.
 Otherwise the runtime skips it and records the skip.
 
+**Turned-off agents.** When a schedule or the minimum wake-up of a
+turned-off agent is due, the runtime does not invoke the agent. It records
+one run with the status `skipped_agent_off` (migration 1500). The skip
+uses up a timer. The skip counts as a wake-up, so the next wake-up
+comes one interval later. A run that waits for the minimum interval is
+also skipped when the agent is off at its time. When the agent is on again,
+the next due run fires normally. Event deliveries to a turned-off agent
+drop with `agent_unavailable`.
+
 APScheduler runs timers and cron schedules. APScheduler is a Python library
 for scheduled jobs. It keeps jobs in SQLite through its SQLAlchemy job store,
 and restores them when the app starts. hagent runs event subscriptions
@@ -3359,7 +3368,7 @@ keys to HA and never writes them to logs.
 | HA Core restarts. | The app reconnects and restores subscriptions. Rules with template actions continue to work during the restart. |
 | The internet connection is down. | Template rules continue. Decision rules decline. Agent turns return the fallback (section 9.7). |
 | A decision call fails. | The runtime retries with backoff. If it still fails, the rule declines, and the router starts an agent turn. |
-| A chat model call fails. | The runtime retries with backoff. If it still fails, the router returns the fallback. |
+| A chat model call fails. | The runtime retries the request with backoff. It never repeats the whole turn. An agent run retries with the Pydantic AI capability `RetryOnModelErrors`. A model that a Pydantic AI capability gives to an agent of its own retries in `RetryingModel`. The wait doubles after each attempt. In an agent run, the wait has jitter. When the provider sends `retry_after`, an agent run waits that long. It does not retry when that wait is longer than `retry_max_delay`. `RetryingModel` adds no jitter and does not read `retry_after`. One `chat_request_timeout_seconds` deadline covers all attempts and waits. If the request still fails, the router returns the fallback. |
 | A chat model stream stops. | No chunk for `chat_read_timeout_seconds`: the call fails with a timeout and the runtime retries it. A request that runs longer than `chat_request_timeout_seconds` fails with `ModelRequestTimeout`, with no retry. After the first chunk, a stopped stream with no usage costs the reservation (section 16). |
 | The embedding provider fails. | Search falls back to keyword search. The runtime embeds the queued texts later. |
 | A rule fails. | The runtime records the error against the rule, and starts an agent turn. |

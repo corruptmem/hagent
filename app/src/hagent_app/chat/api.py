@@ -17,7 +17,7 @@ from aiohttp import web
 
 from hagent_app import json_text
 from hagent_app.chat import queries
-from hagent_app.http.errors import ApiError, read_json
+from hagent_app.http.errors import ApiError, json_response, read_json
 
 if TYPE_CHECKING:
     from hagent_app.chat.component import ChatComponent
@@ -54,7 +54,7 @@ class ChatApi:
         text = json_text.dumps(data, ensure_ascii=False, default=str)
         for secret in self._component.secrets():
             text = text.replace(json.dumps(secret)[1:-1], REDACTED)
-        return web.json_response(text=text, status=status)
+        return json_response(text=text, status=status)
 
     async def timeline(self, request: web.Request) -> web.Response:
         """GET: one page of the timeline of the agent, newest first."""

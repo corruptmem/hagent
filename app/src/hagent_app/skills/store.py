@@ -284,7 +284,9 @@ def _insert_version(  # noqa: PLR0913, PLR0917
             version,
             doc.description,
             doc.text,
-            json.dumps(dict(doc.files), sort_keys=True, ensure_ascii=False),
+            json.dumps(
+                dict(doc.files), sort_keys=True, ensure_ascii=False, allow_nan=False
+            ),
             extra_json(doc),
             doc.sha256(),
             doc.size,

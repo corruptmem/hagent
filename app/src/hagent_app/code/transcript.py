@@ -88,12 +88,13 @@ from pydantic_ai_harness.step_persistence import RunRecord, StepEvent
 # The capability parts register on import: a snapshot then parses also
 # when no runner ran since the app start.
 import hagent_app.code.capabilities  # noqa: F401
+from hagent_app import json_text
 from hagent_app.agents.store import find_agent
 from hagent_app.code.conversation import META_CURSOR, META_TURN, UPDATE_KINDS, run_id
 from hagent_app.code.declarations import APPLY_FAILED
 from hagent_app.code.history import conversation_id, history_store
 from hagent_app.code.wake_store import load as load_wake
-from hagent_app.http.errors import ApiError
+from hagent_app.http.errors import ApiError, json_response
 from hagent_app.providers.prices import from_pusd
 from hagent_app.repos import brain
 
@@ -1003,13 +1004,13 @@ class TranscriptApi:
         forms = secret_forms(self._secrets())
 
         def encode() -> str:
-            text = json.dumps(data, ensure_ascii=False, default=str)
+            text = json_text.dumps(data, ensure_ascii=False, default=str)
             for form in forms:
                 text = text.replace(form, REDACTED)
             return text
 
         text = await asyncio.to_thread(encode)
-        return web.Response(text=text, content_type="application/json")
+        return json_response(text=text)
 
     async def conversation(self, request: web.Request) -> web.Response:
         """One page of turns, newest last, and the chat messages that wait."""

@@ -15,7 +15,7 @@ from pydantic import ValidationError
 
 from hagent_app.agents.prompts import DEFAULTS
 from hagent_app.approvals.api import SUPERVISOR_ADDRESS, USER_HEADER
-from hagent_app.http.errors import ApiError, read_json
+from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.providers.config import PROVIDERS, Provider
 from hagent_app.providers.decisions import DEFAULT_DECISION_MODELS
 from hagent_app.settings.keys import KeyFormatError, check_key, hint
@@ -183,7 +183,7 @@ class SettingsApi:
             raise ApiError(503, "not_ready", "the settings are not loaded") from err
 
     async def get_settings(self, request: web.Request) -> web.Response:
-        return web.json_response(self._body())
+        return json_response(self._body())
 
     async def patch_settings(self, request: web.Request) -> web.Response:
         self._body()  # 503 before start
@@ -202,7 +202,7 @@ class SettingsApi:
         await apply_settings_change(
             self._component, patch.changes(), request_actor(request)
         )
-        return web.json_response(self._body())
+        return json_response(self._body())
 
     async def put_key(self, request: web.Request) -> web.Response:
         self._body()
@@ -216,14 +216,14 @@ class SettingsApi:
             raise ApiError(422, "invalid_key", str(err)) from None
         await self._component.service().set_key(provider, value, request_actor(request))
         self._component.publish_change()
-        return web.json_response(self._body())
+        return json_response(self._body())
 
     async def delete_key(self, request: web.Request) -> web.Response:
         self._body()
         provider = cast("Provider", request.match_info["provider"])
         await self._component.service().set_key(provider, None, request_actor(request))
         self._component.publish_change()
-        return web.json_response(self._body())
+        return json_response(self._body())
 
     async def reset(self, request: web.Request) -> web.Response:
         """POST /api/settings/reset: return settings to their defaults."""
@@ -250,7 +250,7 @@ class SettingsApi:
         chosen = list(SETTING_NAMES) if names is None else list(dict.fromkeys(names))
         if _flag(raw, "preview"):
             stored = body["settings"]
-            return web.json_response(
+            return json_response(
                 {
                     "preview": True,
                     "changes": [
@@ -273,7 +273,7 @@ class SettingsApi:
         )
         if changed:
             self._component.publish_change()
-        return web.json_response(self._body())
+        return json_response(self._body())
 
     async def history(self, request: web.Request) -> web.Response:
         """GET /api/settings/history?limit=N&before=ID: newest first."""
@@ -288,7 +288,7 @@ class SettingsApi:
             ) from err
         limit = max(1, min(limit, _MAX_HISTORY))
         entries = await self._component.service().history(limit, before)
-        return web.json_response({"entries": [history_json(e) for e in entries]})
+        return json_response({"entries": [history_json(e) for e in entries]})
 
     async def restore(self, request: web.Request) -> web.Response:
         """POST /api/settings/history/{id}/restore with {"to": before|after}."""
@@ -310,4 +310,4 @@ class SettingsApi:
             ) from err
         if changed:
             self._component.publish_change()
-        return web.json_response(self._body())
+        return json_response(self._body())

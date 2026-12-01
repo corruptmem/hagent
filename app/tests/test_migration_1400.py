@@ -18,6 +18,7 @@ from hagent_app.agents import store
 from hagent_app.envs import EnvFiles, EnvStore, template
 from hagent_app.storage import Database, connect, migrate
 from hagent_app.storage.migrate import default_source
+from helpers.agents import old_agent
 
 NOW = "2026-11-28T00:00:00+00:00"
 CODE_DEFINITION = {
@@ -43,9 +44,7 @@ async def test_code_agents_stay_and_get_the_template_on_first_use(
     tmp_path: Path,
 ) -> None:
     conn = _db_at_1390(tmp_path)
-    created = store.create_agent(
-        conn, store.parse_definition(json.dumps(CODE_DEFINITION))
-    )
+    created = old_agent(conn, store.parse_definition(json.dumps(CODE_DEFINITION)))
     conn.execute(
         "INSERT INTO code_repo_events (agent_id, kind, path, created_at)"
         " VALUES (?, 'protected_file_restored', 'env/uv.lock', ?)",

@@ -85,6 +85,7 @@ from pydantic_ai_harness.tool_output_limits import (
 from pydantic_ai_harness.trajectory_judge import TrajectoryJudge
 
 from hagent_app.providers.meter import current_purpose
+from hagent_app.providers.retry import agent_model
 
 if TYPE_CHECKING:
     from pydantic_ai import RunContext
@@ -384,7 +385,8 @@ class CapabilityParts:
     - ``flags``: the capability flags of the definition.
     - ``effort``: the reasoning effort that the requests carry
       (``thinking_effort``), or ``None``.
-    - ``side_model``: the summary model with a meter purpose.
+    - ``side_model``: the summary model with a meter purpose. It retries
+      at the model (``RetryingModel``) when the summary model does.
     - ``time_zone``: the time zone of HA.
     - ``tools``: the tools of the helper agent: the tool functions of the
       turn, each one through the tool executor.
@@ -501,8 +503,9 @@ def helper_agent(parts: CapabilityParts) -> ModelAgent[None, str]:
     """The helper agent of the sub-agents and of the dynamic workflow: the
     summary model, the tools of the turn, no persistence. Its tool results
     have the same size limit as the results of the turn."""
+    model, retries = agent_model(parts.side_model(PURPOSE_SUB_AGENT))
     return ModelAgent(
-        parts.side_model(PURPOSE_SUB_AGENT),
+        model,
         name="helper",
         description=(
             "A helper with the same tools as you. Give it a self-contained "
@@ -511,7 +514,7 @@ def helper_agent(parts: CapabilityParts) -> ModelAgent[None, str]:
         instructions=HELPER_INSTRUCTIONS,
         tools=list(parts.tools),
         output_type=str,
-        capabilities=output_limits(),
+        capabilities=[*output_limits(), *retries],
     )
 
 

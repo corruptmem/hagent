@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from hagent_app.agents.store import find_agent
-from hagent_app.http.errors import ApiError
+from hagent_app.http.errors import ApiError, json_response
 from hagent_app.outputs import store
 from hagent_app.outputs.spec import (
     KEY_PATTERN,
@@ -435,7 +435,7 @@ class OutputsComponent:
             items = await self.list_items(agent_id, "output")
         except StoreError as err:
             raise ApiError(503, err.code, err.message) from err
-        return web.json_response({"items": items})
+        return json_response({"items": items})
 
     async def _delete(self, request: web.Request) -> web.Response:
         key = request.match_info["key"]
@@ -448,7 +448,7 @@ class OutputsComponent:
             await self.delete(agent_id, "output", row.id)
         except StoreError as err:
             raise ApiError(503, err.code, err.message) from err
-        return web.json_response({"deleted": key})
+        return json_response({"deleted": key})
 
 
 __all__ = ["TOPIC", "OutputsComponent"]
