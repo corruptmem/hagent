@@ -1,11 +1,11 @@
 ---
 id: TASK-96
 title: Stop CHANGELOG and migration number clashes between branches
-status: In Progress
+status: Done
 assignee:
   - '@builder-task96'
 created_date: '2026-12-01 20:04'
-updated_date: '2026-12-01 21:46'
+updated_date: '2026-12-01 21:56'
 labels: []
 dependencies: []
 priority: medium
@@ -21,10 +21,10 @@ Parallel feature branches each edit the same '## Unreleased' block in the CHANGE
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each change adds its own CHANGELOG fragment file; the release step builds the version section from them; a test or check fails on an edit of Unreleased without a fragment
-- [ ] #2 New migrations use a collision-free number scheme; existing migrations keep their numbers and the live database needs no change
-- [ ] #3 A check fails when two migrations have the same number
-- [ ] #4 AGENTS.md and the release notes describe the new procedure
+- [x] #1 Each change adds its own CHANGELOG fragment file; the release step builds the version section from them; a test or check fails on an edit of Unreleased without a fragment
+- [x] #2 New migrations use a collision-free number scheme; existing migrations keep their numbers and the live database needs no change
+- [x] #3 A check fails when two migrations have the same number
+- [x] #4 AGENTS.md and the release notes describe the new procedure
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -51,3 +51,9 @@ Merge note: after merge, a branch with '## Unreleased' or a new 4-digit migratio
 
 Correction: the [tasks.release] block sits between package-app and smoke-app, not at the file end, so that it stays clear of the [tasks.check] depends list that TASK-95 edits.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+CHANGELOG entries are fragment files changes/TASK-N.md; mise run release X.Y.Z (scripts/release.py, standard library, run with uv) writes the version section and sets hagent/config.yaml. New migrations use a 14-digit UTC timestamp; the 54 four-digit files keep their numbers, so the live database needs no change. Tests fail on an Unreleased section, a bad fragment, a new four-digit migration and duplicate versions. Lead review; full check 4242 passed.
+<!-- SECTION:FINAL_SUMMARY:END -->
