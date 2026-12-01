@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-11-30 23:59'
-updated_date: '2026-12-01 00:20'
+updated_date: '2026-12-01 00:24'
 labels:
   - code-first
 dependencies:
@@ -38,3 +38,9 @@ Only a stop from outside the agent continues a turn: an app stop or crash (an in
 4. Prompt text for resume; transcript kind resume (API and UI).
 5. Tests, docs, changelog.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Built: wake reason resume {turn_id, cause interrupted|budget, at, attempt}. Added at load() for turns left running (crash), on cancel in Waker._run (app stop, the only path that cancels a turn: component.stop -> waker.close), and on a budget-held outcome. MAX_RESUMES = 3 app stops in a row; a budget stop adds no attempt. StepPersistence check: each turn already continues from the newest complete snapshot (continue_run), and the stopped run holds it, so no new resume code was needed in the runner; test_a_stopped_turn_resumes_from_its_last_safe_step proves it. PlanSaver writes the plan before each model request when it changed, so the stopped turn keeps its plan. Prompt part '### resume'; transcript kind resume (API and UI).
+<!-- SECTION:NOTES:END -->

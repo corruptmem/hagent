@@ -112,7 +112,7 @@ async def test_a_chat_message_waits_while_another_turn_runs(wenv: Env) -> None:
     future = await _ticket(wenv, agent, "inv-1")
     state = wenv.waker.chat_state("inv-1")
     assert state is not None and state["state"] == "pending"
-    assert "another turn" in (state["reason"] or "")
+    assert "a turn of the agent runs" in (state["reason"] or "")
     wenv.starter.gate.set()
     reply = await asyncio.wait_for(future, 5)
     assert reply.ok and reply.turn_id == 2
@@ -677,7 +677,7 @@ async def test_the_chat_response_says_that_the_message_waits(wenv: Env) -> None:
         chat = await _chat_component(wenv, router)
         sent = await chat.send(agent.id, "hello")
         assert sent["turn"]["state"] == "pending"
-        assert "another turn" in sent["turn"]["reason"]
+        assert "joins it before its next model request" in sent["turn"]["reason"]
         wenv.starter.gate.set()
         await wait_until(lambda: len(wenv.starter.turns) == 2)
     finally:

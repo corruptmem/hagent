@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-11-30 23:59'
-updated_date: '2026-12-01 00:12'
+updated_date: '2026-12-01 00:24'
 labels:
   - code-first
 dependencies:
@@ -38,3 +38,9 @@ The operator decided that a limit that ends a turn and then starts another turn 
 4. wakes.admit: no total limit.
 5. Frontend form, help, types, fixture; docs/api.md and design 11.3, 12, 19.1; tests.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Built: TurnLimits drops turns_per_day, max_tokens, max_minutes, max_tool_calls (REMOVED_TURN_FIELDS, before-validator, so old definitions load and the next save drops them). Runner: no asyncio.timeout; UsageLimits(request_limit=None) only; compaction target fixed at COMPACTION_TARGET_TOKENS (60,000). Runaway loops: a second DetectLoops(action='error', window 30, thresholds 12) after the nudging one, as the harness README suggests without UsageLimits; the turn ends with LoopDetectedError. wakes.admit has no total limit. Frontend form/help/types/fixture and docs updated. Tests: old definition loads; no total-turn limit; loop stops the turn.
+<!-- SECTION:NOTES:END -->

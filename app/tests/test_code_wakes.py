@@ -593,7 +593,7 @@ async def test_a_restart_keeps_the_counts_and_the_blocks(tmp_path: Path) -> None
     first = _make_env(db, tmp_path)
     await first.waker.load()
     agent = await first.agent(
-        turns={"fix_attempts": 1, "error_interval_minutes": 0, "error_turns_per_day": 2}
+        turns={"fix_attempts": 1, "error_interval_minutes": 0, "error_turns_per_day": 1}
     )
     first.starter.reload = first.waker
     await first.fail(agent, "a")

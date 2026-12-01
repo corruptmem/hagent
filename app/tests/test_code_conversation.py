@@ -70,7 +70,6 @@ from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
     ModelResponse,
-    RetryPromptPart,
     TextPart,
     ToolCallPart,
     ToolReturnPart,
@@ -1293,13 +1292,15 @@ async def test_the_waker_reads_the_code_identity_of_the_tree(rig: Rig) -> None:
 GOAL_CAPABILITIES = {**PLAIN_CAPABILITIES, "goal": True, "planning": True}
 
 
-def _retries(messages: Sequence[ModelMessage]) -> list[RetryPromptPart]:
+def _retries(messages: Sequence[ModelMessage]) -> list[UserPromptPart]:
+    """The rejections of the goal check. Pydantic AI sends the feedback of
+    an output hook as a user prompt of the application."""
     return [
         p
         for m in messages
         if isinstance(m, ModelRequest)
         for p in m.parts
-        if isinstance(p, RetryPromptPart)
+        if isinstance(p, UserPromptPart) and "Goal not met" in str(p.content)
     ]
 
 

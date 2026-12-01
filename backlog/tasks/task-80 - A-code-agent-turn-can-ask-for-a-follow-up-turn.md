@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-11-30 23:52'
-updated_date: '2026-11-30 23:59'
+updated_date: '2026-12-01 00:24'
 labels:
   - code-first
 dependencies: []
@@ -38,3 +38,9 @@ The work is split into ordered subtasks TASK-80.1 to TASK-80.4.
 <!-- SECTION:PLAN:BEGIN -->
 Build the subtasks in order: 80.1 goal and verifier, 80.2 removal of the per-turn stop limits, 80.3 wake reasons into a running turn, 80.4 resume of a stopped turn. One commit for each.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+All four subtasks landed in two commits on task-80 (deb74ea, a05b3c2), not one per subtask: their changes share the same files (definition, conversation, waker, wakes, docs, frontend). The first commit message lists each subtask.
+<!-- SECTION:NOTES:END -->
