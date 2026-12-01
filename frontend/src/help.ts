@@ -317,10 +317,6 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Error turns per day",
     help: "Code agents only. The most conversation turns that handle failures in 24 hours, 0 to 288. The default is 12.",
   },
-  "turns.turns_per_day": {
-    label: "Turns per day",
-    help: "Code agents only. The most conversation turns of all reasons in 24 hours, 1 to 1440. A chat turn counts, but this limit does not hold it back. The budget limits the cost. This limit only stops a runaway wake loop. The default is 288.",
-  },
   "turns.fix_attempts": {
     label: "Fix attempts",
     help: "Code agents only. The most failed fix attempts for one failure fingerprint, 1 to 20. After the last one, the app starts no more error turns for it and raises an HA repair issue. The default is 3.",
@@ -341,17 +337,9 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Commit reminder (h)",
     help: "Code agents only. A working tree with changes that no commit holds for this time adds a commit reminder to the next conversation turn, 1 to 168 hours. The default is 6.",
   },
-  "turns.max_tokens": {
-    label: "Tokens per turn",
-    help: "Code agents only. The most tokens of one conversation turn, over all of its model requests, 10,000 to 50,000,000. Each request counts its full input, also cached input. The token limit of the budget does not apply to conversation turns. The context of a turn compacts from a tenth of this value on. The default is 2,000,000.",
-  },
-  "turns.max_minutes": {
-    label: "Minutes per turn",
-    help: "Code agents only. The most wall time of one conversation turn, also approval waits, 1 to 240 minutes. The default is 30.",
-  },
-  "turns.max_tool_calls": {
-    label: "Tool calls per turn",
-    help: "Code agents only. The most tool calls of one conversation turn, 1 to 5000. The tool calls of the capabilities (plan, memory, tool search, advisor, code mode, helpers) count too. The tool call limit of the budget does not apply to conversation turns. The default is 400.",
+  "turns.goal": {
+    label: "Goal",
+    help: "Only for a code agent. A goal that the agent works on in each conversation turn, at most 4,000 characters. The goal capability must be on. The turn handles its wake reasons first. Then it keeps working on the goal while its plan is empty or has open steps. The final text is a progress report. The plan is self-reported: the agent writes it. With the planning capability off, the goal has no check. After 3 rejected answers, the turn ends with its last answer. When the turn closed a step or added a new step, the next turn continues the goal at once, at most 5 times in a row. Else the goal waits for the next wake reason: a schedule, an event or a message. This goal wins over the own goal that the agent declares in agent.toml. Empty: the own goal of the agent applies, if any.",
   },
   "capabilities.thinking": {
     label: "Thinking",
@@ -1068,6 +1056,44 @@ export const PIPELINE_TEXT = {
     "The list shows the newest 1000 entries. The app keeps the older entries.",
 } as const;
 
+// ------------------------------------------------------ change requests
+
+/** The texts of the Requests tab of a code agent (TASK-66.9.1). */
+export const REQUEST_TEXT = {
+  list: "Change requests",
+  none: "The agent made no change requests.",
+  pending: (count: string) => `${count} pending`,
+  select: "Select a request to see it.",
+  reason: "Reason",
+  change: "Change",
+  noApply: "The request does not apply to the current definition:",
+  text: "Request text",
+  textHelp:
+    "The text of the request file. Edit it to change what an approval applies. The app checks the edit as it checks the file.",
+  saveEdit: "Save the edit",
+  edited: "You edited this request. An approval applies the edited text.",
+  note: "Note to the agent",
+  noteHelp:
+    "Optional. The decision file and the next turn of the agent show this text.",
+  approve: "Approve",
+  reject: "Reject",
+  packagesNote:
+    "A package request needs no approval. The app adds the packages when each version is at least 7 days old, installs from wheels only and pins each wheel by its hash. It builds and checks the new environment, and the agent keeps the old one until the check passes. You get a notice, and you can revoke the request here. You can reject it while it waits.",
+  revoke: "Revoke",
+  revokeNote:
+    "The agent added these packages without approval. Revoke restores the earlier requirements, then locks, builds and checks the environment again.",
+  applying:
+    "The app locks, builds and checks the new environment. The lock change shows when the lock is done.",
+  lockChange: "Lock change",
+  noLockChange: "The lock changes no package.",
+  decided: (status: string) => `The request is ${status}.`,
+  version: (version: string) => `New definition version ${version}.`,
+  problems: "Problems",
+  core: "core.toml",
+  operator: "OPERATOR.md",
+  packages: "Packages",
+} as const;
+
 // ----------------------------------------------------------- test panel
 
 export const TEST_FIELDS = {
@@ -1185,6 +1211,9 @@ export const INTROS = {
   },
   code: {
     all: "The git repository of this code agent, read-only. Files shows the working tree: open a folder in the tree or the table, and select a file to read it. Commits shows the history of the branch main, newest first, and the diff of one commit. Uncommitted changes shows the files that no commit holds, with the diff against the last commit. The repository replaces the analysis workspace of a pipeline agent.",
+  },
+  requests: {
+    all: "The change requests of this code agent. The agent cannot change its protected files: core.toml (the core settings), OPERATOR.md (your instructions) and env/ (its Python packages). To ask for a change, it commits a file in requests/. Select a request to see the change against the current definition. You can edit the request text, then approve or reject it. An approval of a core or OPERATOR.md request makes a new definition version. A package request needs no approval: the app adds the packages under the package rules and tells you, and you can revoke it. Each decision goes back to the agent in requests/decisions/ and starts a turn.",
   },
   settings: {
     all: "The settings of the whole installation. A changed setting shows the Modified mark and a reset action. The settings history records each change, and Undo returns to an earlier state.",

@@ -15,6 +15,7 @@ import { TestPanel } from "./screens/TestPanel";
 import { Chat } from "./screens/Chat";
 import { Workspace } from "./screens/Workspace";
 import { CodeView, type CodeSection } from "./screens/CodeView";
+import { Requests } from "./screens/Requests";
 import { PipelineOnly } from "./screens/PipelineOnly";
 import { agentQuery } from "./api/queries";
 import { Loading } from "./components/ui";
@@ -227,6 +228,33 @@ const agentCodeRoute = createRoute({
           if (place.file) next.file = place.file;
           if (place.commit) next.commit = place.commit;
           void navigate({ search: next });
+        }}
+      />
+    );
+  },
+});
+
+// The change requests of a code agent (TASK-66.9.1). `?request=<ID>`
+// opens one request.
+const agentRequestsRoute = createRoute({
+  getParentRoute: () => agentRoute,
+  path: "/requests",
+  validateSearch: (search: Record<string, unknown>): { request?: string } => {
+    const value = search.request;
+    return typeof value === "string" && /^[0-9a-f]{32}$/.test(value)
+      ? { request: value }
+      : {};
+  },
+  component: function AgentRequestsPage() {
+    const { agentId } = agentRequestsRoute.useParams();
+    const search = agentRequestsRoute.useSearch();
+    const navigate = agentRequestsRoute.useNavigate();
+    return (
+      <Requests
+        agentId={agentId}
+        selected={search.request ?? null}
+        onSelect={(request) => {
+          void navigate({ search: request ? { request } : {} });
         }}
       />
     );
@@ -504,6 +532,7 @@ export const routeTree = rootRoute.addChildren([
     agentChatRoute,
     agentWorkspaceRoute,
     agentCodeRoute,
+    agentRequestsRoute,
     agentInvocationsRoute,
     agentTraceRoute,
     agentRulesRoute,

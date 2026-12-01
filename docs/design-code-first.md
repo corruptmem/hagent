@@ -405,6 +405,10 @@ invocation = "typed"            # typed hagent.Invocation; default "dict"
 cron = "0 5 * * *"              # own conversation schedule (C7)
 # no [wake] section: one turn each 24 h
 
+[goal]                          # own goal (TASK-80.1); optional
+text = "Fit the heat model of each room"
+done = false                    # true: the agent judges the goal met
+
 [[subscriptions]]
 id = "rooms"
 kind = "state"                  # state | event
@@ -533,6 +537,14 @@ with its entry function, and records `agent_toml_invalid` with the
 validation errors, once for each file. TASK-66.8 starts the error turn
 from that event (section 12). A message names the location and the kind of
 error. It never quotes a file that the copy refused.
+
+**Goal (TASK-80.1).** `[goal]` holds the own goal of the agent: `text`
+(1 to 4,000 characters) and `done` (default `false`). The goal applies
+from the reload point that stores the file. The preamble tells the agent
+to declare a goal before long work, to keep it current, and to set
+`done = true` or remove the table when the goal is met. An operator goal
+(`turns.goal` of the definition) wins over this goal. Section 11.2
+describes how a turn uses the goal.
 
 `[wake]`, `[tools].llm_hidden` and `[index].exclude` are checked and
 stored only. The conversation (TASK-66.8) and the index (TASK-66.10) use
@@ -665,6 +677,57 @@ in the management UI does. The app then renders `core.toml` or
 `OPERATOR.md` again. Section
 8.3 describes the package flow.
 
+**As built (TASK-66.9.1).** `hagent_app/change_requests/` holds the
+parsers, the service and the routes (`docs/api.md`, "Change requests of a
+code agent"). The management UI shows the requests in the Requests tab of
+a code agent.
+
+- **Read.** The intake runs after each agent commit
+  (`RepoService.after_commit`, called by `agent_git.commit`), and once on
+  `main` at app start. It reads the three request files from the new
+  commit with `ls-tree` and `cat-file`, never from the working tree. It
+  accepts a blob with the mode of a regular file and at most 256 KiB. A
+  symlink of the commit is invalid. The agent commit holds only bytes that
+  the app read with the rules of section 5.4, so a hostile symlink or hard
+  link in the tree cannot bring a file from outside the tree into a
+  request.
+- **Change detection.** A file with the same git object name as the last
+  request of its kind adds nothing. After a decision commit removed that
+  file, the same file is a new request. A changed file replaces the
+  pending request (status `superseded`). A removed file withdraws it
+  (status `withdrawn`).
+- **Invalid requests.** An invalid request gets the status `invalid`, with
+  its problems. The `git.commit` result names them, so the agent learns
+  at once. The app sends no notice and writes no decision file for it.
+- **Validation.** A core patch merges into the JSON data of the current
+  definition (`AgentDefinition.to_data`). The result must pass
+  `parse_definition` and the outside check of the agents service, as an
+  edit in the management UI does. A patch cannot change `kind`,
+  `instructions` or `operator_instructions`. A request to `OPERATOR.md`
+  loses a copy of the header that the app renders, so the instructions do
+  not grow at each approval.
+- **Notice.** The approval notifier sends a notice with no action buttons
+  to the current approvers. A failed notice does not fail the request.
+- **Approval.** The approval sends the definition version of the preview
+  (`base_version`). A newer version refuses it. The new definition goes
+  through `AgentService.update`, and the app runs the repository sync at
+  once, so `core.toml` or `OPERATOR.md` has an operator commit before the
+  decision commit.
+- **Decision commit.** The app writes the decision file to the tree and to
+  `main`, and removes the request file from both when it still holds the
+  decided content. A failed decision commit is logged, and the next intake
+  tries it again.
+- **No writer on the agent path.** The `git.commit` tool reaches the
+  intake through the commit hook. So `ChangeRequestService` (the intake,
+  the reads and the edits) holds only an `AgentReader` and the outside
+  definition check (`DefinitionChecker`). `RequestDecisions` (approve and
+  reject) holds the agents service, the wake service and the environment
+  service. Only the management routes reach it. The test
+  `test_tools_no_writer.py` proves that no agent tool reaches a definition
+  writer.
+- With the setting `code_agents` off, the intake reads nothing, and the
+  routes refuse with `code_agents_off`.
+
 ## 8. Python environment
 
 ### 8.1 Interpreter and base libraries
@@ -786,6 +849,40 @@ this stored copy. The two files in the tree are a rendering, the same as
 A failed lock or a failed check rejects the request with the error text.
 The old environment stays. The operator can also change the environment
 directly in the management UI, with the same steps from step 3.
+
+**As built (TASK-66.9.2): package policy.** The operator decided
+(2026-12-01) that package requests are default-permissive: steps 1 to 5
+above run without approval when the guards hold. Core and `OPERATOR.md`
+requests keep approval (section 7.3).
+
+- **Guards.** `uv lock` gets `--exclude-newer` with the time 7 days ago
+  (`EnvService.min_age`), so each version that it picks is at least 7
+  days old. The lock must hold wheels with a hash for each package from
+  an index (`envs/packages.lock_problems`); else the step `guard` fails.
+  The build installs with `--no-build`. The parser drops a `[tool]` table
+  of the request file, so no `[tool.uv]` table of the agent reaches the
+  stored files. It refuses a URL, a marker, an extra, `pip` and `uv`.
+- **Flow.** The intake stores the request as `pending` and publishes the
+  change event. The change requests component then starts
+  `RequestDecisions.auto_apply`. The event keeps the intake free of the
+  definition writer (section 7.3 as built). The request is `applying`
+  while `EnvService.apply_requirements` runs under the build lock: the
+  merge, the lock, the guard, the lock diff (stored before the build), the
+  build with the import check, then `EnvStore.approve`. The approved files
+  change only after the check passes. The repository sync then commits
+  `env/` as `operator`, and the worker reloads.
+- **Notice.** The app logs each new package with a warning, and sends the
+  approvers a notice with the new packages after the change.
+- **Revoke.** `detail.previous` holds the requirement of each requested
+  name before the change. A revoke sets these again (it removes a new
+  package) and runs the same steps. A failed revoke leaves the request
+  `approved`, with the error.
+- An app stop cancels the steps. The next start rejects each request that
+  is still `applying` (a revoke goes back to `approved`), and applies each
+  package request that is still `pending`.
+- `uv lock --exclude-newer` also applies to the pins of the old lock. A
+  pin newer than the time limit can change. The lock diff shows it.
+- The UI to change the environment directly is not built.
 
 ## 9. Invocation and worker
 
@@ -1332,9 +1429,55 @@ these wake reasons:
 | `commit_reminder` | A dirty tree for too long (section 13). |
 | `request_decision` | The operator decided a change request (section 7.3). |
 | `chat` | A message of the user in the management UI chat. |
+| `resume` | An app stop, a crash or a budget stopped a turn (TASK-80.4), or a turn ended with its goal open (`cause` `goal`). |
 
-One turn runs at a time for each agent. Wake reasons that arrive during a
-turn, or while a turn waits for its rate limit, merge into the next turn.
+One turn runs at a time for each agent. Wake reasons that arrive while a
+turn waits for its rate limit merge into that turn.
+
+**Resume (TASK-80.4).** Only a stop from outside the agent continues a
+turn in a later turn: an app stop or crash (an interrupted turn) and a
+stop by the daily budget of the agent or of the installation. A stop by
+the operator (the agent goes off or away, or `code_agents` goes off) puts
+the reasons of the turn back, but adds no `resume` reason. The wake
+service then adds the `resume` reason
+with the ID of the stopped turn. The next turn continues the work from the
+last safe step: the runner continues each turn from the newest complete
+snapshot of the conversation (harness `continue_run`), and the stopped run
+holds that snapshot. A complete snapshot is a point after a tool cycle
+whose calls all returned. A call after that point can have run before
+the stop. Each write call marks itself in the tool effect ledger of the
+harness step store (`annotate_tool_effect`) with an idempotency key and
+its arguments. The ledger keeps a cut-off call as `started`. The resumed
+turn reads `list_unresolved_tool_effects` of the stopped run and lists
+these calls in its `resume` reason (`unresolved`). Parallel calls of one
+response share one tool cycle, so a write that ended can also be after
+the snapshot. The resumed turn compares the stored tool calls of the
+stopped turn with the tool returns of its history. It reads each missing
+write call with `get_tool_effect` and lists it with its status (`ran`).
+The model then checks the state before it repeats one. The `earlier`
+field of the reason keeps the stopped turns before it in a row, and the
+lists cover them too. The prompt tells the agent that the turn did not end and
+why. The turn writes its plan
+before each model request when it changed, so the resumed turn sees the
+plan of the stopped turn. A budget stop resumes when the budget is free
+again: no turn starts while the budget is spent. A resumed turn that the
+app stops again counts one more attempt. After 3 attempts, the app adds no
+more `resume` reason. A turn that fails for another reason (a provider
+error, the loop check) does not resume.
+
+**Reasons during a turn (TASK-80.3).** A long turn does not hold back new
+wake reasons. Before each model request, the `WakeInbox` capability of
+the turn asks the wake service for the pending reasons
+(`Waker.deliver`). The rate policy decides as for a new turn: failures
+join only when the error limits pass, and attention requests only when
+the attention limits pass. The other reasons always join. The reasons go
+into the request with `RunContext.enqueue`, the built-in way of Pydantic
+AI to add a message mid-run, under the heading "New wake reasons during
+this turn". They join the wake of the turn: its `code_turns` row, the
+source of its invocation row, its `code_turn_chats` links, its chat
+tickets, and the put-back of a failed turn. A chat message that joins a
+turn gets the final text of the turn as its reply. A reason that arrives
+after the last model request of a turn starts the next turn.
 
 **Turn records (TASK-71).** Each turn has a row in `code_turns` and a row
 in `invocations`. The wake service writes both rows in one transaction
@@ -1396,6 +1539,62 @@ so that the provider prompt cache works:
    latest case, and the IDs of up to 5 invocations. For an invalid
    result: the validation errors and the result. For an attention
    request: each text with its count and the invocation IDs.
+
+**Goal and plan (TASK-80.1).** A turn has an **active goal** in these
+cases:
+
+- The operator set `turns.goal`. This goal always wins.
+- Else the last valid `agent.toml` has a `[goal]` table. With
+  `done = true`, the goal is active only while the plan has open steps:
+  the plan decides, not the flag.
+- The `goal` capability is on. With the capability off, no goal is
+  active.
+
+The **plan** is the task list of the harness `Planning` capability. A step
+is open when its status is `pending`, `in_progress` or `blocked`. The plan
+persists in the brain folder (`.hagent/plan.json`). Each turn with the
+`planning` capability loads it into the harness `InMemoryPlanStore` and
+writes it back at its end, before the brain commit. The app does not use
+the harness `SqlitePlanStore` or a table of the app database: the
+repository holds the full brain of the agent, so git versions the plan
+with each turn. One turn runs at a time for each agent, so a load at the
+start and a write at the end lose no change.
+
+With an active goal:
+
+- The harness `Goal` capability states the goal. Its text tells the agent
+  to handle the wake reasons first and then keep working on the goal,
+  with a plan. The `Goal` capability adds its own unattended guidance.
+- The verifier of `Goal` reads the plan store of the turn. A final answer
+  with no plan, or with open steps, goes back to the model with the list
+  of open steps. The plan is self-reported: the model writes it with the
+  plan tools. The output retries (3) bound the rejections. At the last
+  one, the verifier accepts the answer: the turn ends ok with the answer
+  as its progress report, and the goal stays active. With the `planning`
+  capability off, `Goal` states the goal and has no verifier.
+- After an ok turn with the goal open that moved the plan on, the wake
+  service adds the `resume` reason with the cause `goal`, and the next
+  turn starts at once. A turn moves the plan on when it closes a step
+  (`completed` or `cancelled`) or adds a step with new content. A new
+  step ID, a new `active_form` or a status change back and forth does not
+  count. Its `attempt` counts the goal turns in a row. After 5 follow-up
+  turns in a row, the goal waits. A goal turn that does not move the plan
+  on adds no reason: the goal waits for the agent's own schedule, the next
+  event or a message. A step that waits for time or outside data stays
+  `pending`. pydantic-ai-harness accepts `blocked` only for a step that
+  depends on another step.
+- The preamble changes the chat rule: the agent goes on with the goal
+  after a chat message. The final text is a progress report, given when
+  the plan has no open steps or the work cannot go on. It also answers
+  each chat message.
+- The trajectory judge gets the goal as its review focus. It steers when
+  the work drifts from the goal or the plan, or when the plan and the
+  work disagree. It only advises: the verifier decides completion.
+
+Without an active goal, a turn ends at its final answer. The app does not
+reuse the autonomy guidance of the harness `Coder` (`autonomy='max'`).
+That text is private to the `coder` package and is written for a general
+software agent, so it conflicts with the hagent preamble.
 
 ### 11.3 History
 
@@ -1459,12 +1658,20 @@ holds the runner. The app binds it to the wake service at start.
   code. The reload then gives that fingerprint its one more attempt.
   A turn with failures always makes it: the reload starts the fix
   attempts, and the same code then fails them.
-- The limits of a turn are `turns.max_tokens` (default 2,000,000 tokens
-  over all requests of the turn, also cached input), `turns.max_minutes`
-  (default 30 minutes of wall time), `turns.max_tool_calls` (default 400
-  tool calls, section 19.1) and the daily budget. `budget.max_tokens` does not apply to turns. The context
-  compacts from a tenth of `turns.max_tokens` on, at most 60,000 tokens,
-  so a turn can make about 10 requests at the full context size.
+- A turn has no stop limit of its own (TASK-80.2). The operator decided
+  that a limit that ends a turn and then starts another turn has no
+  point. So `turns.max_tokens`, `turns.max_minutes`,
+  `turns.max_tool_calls` and `turns.turns_per_day` are gone. These stay:
+  the daily budget of the agent, the budget of the installation,
+  `DetectLoops` (a loop of the same tool call), and the error and
+  attention limits of section 12. A first `DetectLoops` sends a warning.
+  A second one ends the turn at 12 repeats in the last 30 tool calls. The
+  second one checks only loops across responses: a loop in one response
+  gets the warning only. The operator stops a turn when the agent goes
+  off or away, or when `code_agents` goes off. An old definition with a removed field
+  still loads: the app ignores the field, and the next save drops it.
+  `budget.max_tokens` and `budget.max_tool_calls` do not apply to turns.
+  The context compacts from 60,000 tokens on.
 - The update part of the prompt shows the newest 50 events, with at most
   60,000 characters. A line gives the count of older events that did not
   fit.
@@ -1624,7 +1831,7 @@ holds the runner. The app binds it to the wake service at start.
   edit, new folder, removal and command has an audit row with the path,
   the size and the SHA-256 of new text, not the text itself. A denied
   call also has this form of row (`Tool.audit_request`). A read has no
-  audit row. Each call counts toward `turns.max_tool_calls` of the turn.
+  audit row.
 - In shadow mode, each of these tools runs for real: the tree is the own
   repository of the agent (section 16), and a command has no channel.
 - Only code agents have these tools. They are not in the tool set of the
@@ -1855,7 +2062,6 @@ and the latest case. One turn handles all fingerprints of the wake.
 |---|---|
 | Minimum time between two error turns | 15 min |
 | Error turns per day | 12 |
-| Turns of all reasons per day | 24 |
 | Fix attempts for one fingerprint | 3 |
 | Minimum time between two attention turns | 1 h |
 | Attention turns per day | 6 |
@@ -1870,8 +2076,8 @@ reason can fix it.
 
 Attention requests merge like errors: the fingerprint is the text, so
 the same text from many invocations makes one entry with a count. A
-request decision merges into any pending turn and counts toward the
-turns of all reasons.
+request decision merges into any pending turn. No limit holds back the
+turns of the other reasons (TASK-80.2): the budgets limit their cost.
 
 Each failure still ends with the on-failure result, so an error storm
 costs no model calls beyond these limits.
@@ -1898,8 +2104,8 @@ wake service, and `code/wakes.py` holds the merge and the rate policy:
   turn at once.
 - A turn takes the failures only when the error limits pass, and the
   attention requests only when the attention limits pass. The other
-  reasons merge into any turn. A chat turn counts toward the turns of all
-  reasons, but that limit does not hold it back.
+  reasons merge into any turn. No limit counts the turns of all reasons
+  (TASK-80.2).
 - The router coalescing of task-57 merges the HA state changes of queued
   invocations. A wake is not an invocation, so the wake service uses the
   same rule (one pending item for each agent) with its own data.
@@ -2034,6 +2240,62 @@ applies to the outputs of the result.
   money, under the budget. `llm.ask` and `llm.decide` are write tools for
   a dry run (a test invocation skips them for their cost), but they run in
   shadow mode.
+- **Shadow overlay** (TASK-79). A shadow agent reads its own would-be
+  writes. Otherwise an agent that plans in steps from the current value
+  reads the value of a live agent on each run, and makes the same step
+  again and again. The **shadow overlay** is the set of values that the
+  would-be calls of `ha.call_service` of one agent would set in HA.
+  `tools/shadow_overlay.py` builds it, and every read path uses it:
+  `ha.get_state` (one entity and a list), `ha.find_entities`, and the
+  `latest` map of the invocation data of `handle()`. `data.changes` stays
+  the record of the real HA events. `ha.get_history` and
+  `ha.get_statistics` read the real HA data. The scope check, the group
+  check and the data scan read the real state cache.
+  - Each read derives the overlay from `code_shadow_writes`. There is no
+    other copy, so the overlay survives a restart of the app. The agent
+    ID comes from the tool context, never from the arguments: no other
+    agent sees the overlay. A live agent and a test invocation get none.
+  - A would-be write counts if it is in the current **shadow period** and
+    not older than 24 hours. The shadow period starts at the oldest version
+    of the newest unbroken run of definition versions with `mode =
+    "shadow"`. A change to live ends the period at once, so the first live
+    invocation reads the real HA value. A change back to shadow starts a
+    new, empty period.
+  - A service map sets the state or an attribute: the set, step and select
+    services of `input_number`, `input_select` and `input_text`;
+    `turn_on`, `turn_off` and `toggle` of `input_boolean`, `switch`,
+    `light` and `fan`; `climate.set_temperature` (the temperature
+    attributes, and the state from `hvac_mode`) and
+    `climate.set_hvac_mode`. `homeassistant.turn_on`, `turn_off` and
+    `toggle` act as the service of the entity domain, for these four
+    switching domains. The writes fold in time order, so a toggle acts on
+    the last would-be value. When the newest would-be write to an entity
+    uses another service, or a service of another domain (for example on
+    a group), the read shows the live HA value and says so: the app
+    cannot tell what that service sets. HA refuses an `input_number` value
+    out of `min` and `max` and an `input_select` option that is not in
+    `options`, and keeps the value that it had. So a would-be write with
+    such a value keeps the earlier overlay value, and the marker has
+    `refused` true. With no earlier overlay value, the read shows the live
+    HA value. A temperature attribute is a float, as in HA.
+  - A **relative service** sets a value from the current value: `toggle`,
+    `input_number.increment` and `decrement`, `input_select.select_next`
+    and `select_previous`. The app resolves its effect when it records the
+    would-be write, from the overlay and live view of that moment. It
+    stores the result in the column `value` of the row. Each read uses the
+    stored result, so a later real HA change does not move it, and two
+    reads with no new write give the same value. A row without a stored
+    result (from an older version) folds onto the live value of the read.
+  - The overlay value stays after a later real HA change, by a person or
+    by another agent, until the would-be write is older than 24 hours.
+    The key `live` of the marker shows the real HA value. This rule suits
+    the shadow comparison: the live agent writes the same entities on each
+    run, so a rule "a real change ends the overlay" ends it at once.
+  - The entity filter comes before the row limit (2000 rows), so the
+    writes of other entities cannot push an older write out.
+  - A state with an overlay has the key `shadow`: the time and the service
+    of the newest would-be write, whether the overlay applies, and the
+    live HA value that it replaces (`docs/api.md`, "Shadow mode").
 - **Knowledge writes and state files** run for real, in the agent's own
   repository only. A code agent has no private store (section 18). A
   private store from an earlier version, until the start-up migration of
@@ -2205,10 +2467,10 @@ turn from the flags. A pipeline agent ignores the table.
 | harness `AnnounceWorkingDirectory` | yes | `capabilities.announce_working_directory` | Names `/repo` in the instructions. `FileSystem` and `Shell` add the same line; the lines merge. |
 | harness `ReportStaleFiles` | yes | `capabilities.report_stale_files` | Before each request, names the files that changed since the model read or wrote them, for example a `state/` file of the code. |
 | harness `CurrentTime` | yes | `capabilities.current_time` | The date and hour in the time zone of HA. A change of the hour is appended to the history, so the prompt cache stays valid. |
-| harness `Goal` | yes | `capabilities.goal` | The goal of a turn in the instructions. No verifier: the goal does not hold the turn back. |
+| harness `Goal` | yes | `capabilities.goal` | The goal of a turn in the instructions. Without an active goal (section 11.2): a generic goal and no verifier. With one: the goal text and a verifier on the plan (TASK-80.1). |
 | harness `ReportToolErrors` | yes | `capabilities.report_tool_errors` | An exception of a tool goes to the model as a failed result with the tool name and the exception type. A budget stop still ends the turn: the next chat request goes through the same meter. |
 | Pydantic AI `HandleDeferredToolCalls` | yes | `capabilities.handle_deferred_tool_calls` | Refuses each deferred call (an approval or an external call), so the turn continues. The approval rules stay in the tool executor. |
-| harness `Planning` | yes | `capabilities.planning` | Plan tools for the turn. The plan stays in the tool results, so the prompt cache stays valid. The plan is not stored across turns. |
+| harness `Planning` | yes | `capabilities.planning` | Plan tools for the turn. The plan stays in the tool results, so the prompt cache stays valid. The plan persists across turns in `.hagent/plan.json` (TASK-80.1). |
 | harness `SmartSearch` | yes | `capabilities.smart_search` | Code search by description in the tree. It needs a workspace with commands and `rg`, so it is offered only with `run_command`. Its file listing is a sandbox run of `rg`, which counts toward `sandbox.runs_per_turn`. The summary model judges up to 128 snippets for each search: one model call each (purpose `code_smart_search`). It covers the code search of TASK-66.10, not the search of the invocation records and of the turns. |
 | Pydantic AI `ToolSearch` | yes | `capabilities.tool_search` | Hides the rarely used tools (`logs.*`, `git.show`, `git.restore`) until the model searches for them. Native search where the provider has it. A found tool is the same function, so it goes through the tool executor. |
 | Pydantic AI `UseThreadExecutor` | yes | `capabilities.use_thread_executor` | Synchronous tool functions run in a pool of 4 threads of the app. The context of the turn (meter purpose, invocation) goes with each call. |
@@ -2222,7 +2484,7 @@ turn from the flags. A pipeline agent ignores the table.
 | harness `SubAgents` | yes | `capabilities.sub_agents` | `delegate_task` runs a helper agent on the summary model (purpose `code_sub_agent`) with the same tool functions as the turn, so each of its tool calls goes through the tool executor. At most 5 delegations, 20 requests and 10 minutes each, depth 2. |
 | harness `DynamicWorkflow` | yes | `capabilities.dynamic_workflow` | `run_workflow` runs a Monty script that calls the helper agent. At most 8 helper calls. The same tool rule as `SubAgents`. |
 | harness `CodeMode` | yes | `capabilities.code_mode` | `run_code` runs a Monty script that calls the hagent tools of the core (`ha.*`, `knowledge.*`, `llm.*`). Monty has no files and no network. Each tool call goes through the tool executor. These tools are then not offered as direct tool calls. |
-| harness `TrajectoryJudge` | yes | `capabilities.trajectory_judge` | Every 10 requests, the summary model reviews the recent turn and can steer it (purpose `code_judge`). |
+| harness `TrajectoryJudge` | yes | `capabilities.trajectory_judge` | Every 10 requests, the summary model reviews the recent turn and can steer it (purpose `code_judge`). With an active goal, its review focus is the goal and the plan. |
 | harness `RefineOutput` | yes | `capabilities.refine_output` | One more request before the turn ends: the model reviews its final text and gives it again. |
 
 Rules:
@@ -2237,15 +2499,14 @@ Rules:
 - **Budgets.** Each model call of a capability goes to a model of the
   model factory, so the meter counts it against the daily budget of the
   agent. Each one has its own purpose (`code_<capability>`). The calls of
-  the helper agent also count toward `turns.max_tokens`.
+  the helper agent also count toward the daily budget.
 - **Tool calls.** Pydantic AI counts each call of a function tool, and the
   tools of the capabilities are function tools: the plan tools, the memory
   tools, the tool search, the advisor, `run_code`, `delegate_task`,
   `run_workflow` and the background wait tools. Each tool call of a helper
-  agent counts too. So a code turn has its own limit,
-  `turns.max_tool_calls` (default 400). `budget.max_tool_calls` (default
-  20) stays the limit of a pipeline turn. `turns.max_tokens` and
-  `turns.max_minutes` are the main limits of a code turn.
+  agent counts too. A code turn has no tool call limit (TASK-80.2).
+  `budget.max_tool_calls` (default 20) stays the limit of a pipeline
+  turn. The budgets and `DetectLoops` stop a code turn.
 - **Result tools.** `ToolOutputLimits` has one `Truncate` band, so it
   spills no result. Its tools `read_tool_result` and `grep_tool_result`
   read only spills, so a filter (`PrepareTools`) hides them. The helper

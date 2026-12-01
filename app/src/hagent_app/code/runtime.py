@@ -346,6 +346,8 @@ class CodeRuntime:
                 shadow=agent.definition.mode == "shadow",
                 shadow_now=lambda: self._shadow_now(agent.id),
             )
+            if executor is not None and calls.shadow:
+                data["data"] = await _shadow_latest(executor, calls, data["data"])
             try:
                 out = await worker.invoke(invocation_id, data, calls)
             except asyncio.CancelledError:
@@ -1045,6 +1047,22 @@ class CodeRuntime:
             if outcome == "reloaded":
                 started += 1
         return started
+
+
+async def _shadow_latest(
+    executor: ToolExecutor, calls: CodeCalls, data: dict[str, Any]
+) -> dict[str, Any]:
+    """The invocation data with the shadow overlay in ``latest`` (TASK-79).
+
+    The same overlay as ``ha.get_state``. A failure keeps the live values
+    and goes to the log: the invocation still runs, and a read of
+    ``ha.get_state`` in the invocation fails on the same cause.
+    """
+    try:
+        return await executor.shadow_latest(calls.context, data)
+    except Exception:
+        _LOG.exception("cannot read the shadow overlay of agent %s", calls.agent.id)
+        return data
 
 
 def quota_of(

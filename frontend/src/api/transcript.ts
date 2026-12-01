@@ -36,7 +36,7 @@ export type TranscriptSource =
       invocation_ids: string[];
     }
   | {
-      kind: "schedule" | "commit_reminder" | "request_decision";
+      kind: "schedule" | "commit_reminder" | "request_decision" | "resume";
       data: unknown;
     }
   | { kind: "agent_toml"; events: TranscriptUpdate[] }

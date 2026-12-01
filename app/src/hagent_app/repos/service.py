@@ -106,6 +106,9 @@ REPACK_DAY = timedelta(hours=20)
 # The outer UID of an agent (``SandboxUids.uid_for``), or None: the files
 # then keep the UID of the app (tests and development).
 type OwnerSource = Callable[[str], Awaitable[int | None]]
+# The hook after an agent commit: agent ID and commit SHA to the entries of
+# the change requests of that commit.
+type AfterCommit = Callable[[str, str], Awaitable[list[dict[str, Any]]]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -306,6 +309,10 @@ class RepoService:
         self._reader = AgentReader(db)
         self._envs = envs or EnvStore(db)
         self._locks: dict[str, asyncio.Lock] = {}
+        # Called after each agent commit with the agent ID and the new
+        # commit SHA (``agent_git.commit``). It returns the entries of the
+        # change requests of the commit (TASK-66.9). It must not raise.
+        self.after_commit: AfterCommit | None = None
 
     @property
     def database(self) -> Database:
@@ -330,6 +337,11 @@ class RepoService:
         """The repository lock of ``agent_id``. The app holds it only for git
         commands and for the copy of a reload (design-code-first 9.4)."""
         return self._lock(agent_id)
+
+    async def owner_of(self, agent_id: str) -> int | None:
+        """The outer UID of ``agent_id`` for files that the app writes into
+        the tree, or ``None`` (the files keep the UID of the app)."""
+        return await self._owner(agent_id) if self._owner is not None else None
 
     async def approved_files(self, agent: Agent) -> dict[str, bytes]:
         """The approved content of each protected file of ``agent``."""

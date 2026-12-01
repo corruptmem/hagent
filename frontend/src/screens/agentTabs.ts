@@ -11,6 +11,7 @@ export type AgentTabPath =
   | "code"
   | "invocations"
   | "approvals"
+  | "requests"
   | "changes"
   | "cost"
   | "pipeline"
@@ -36,6 +37,7 @@ export const AGENT_TAB_GROUPS: {
     tabs: [
       ["invocations", "Invocations"],
       ["approvals", "Approvals"],
+      ["requests", "Requests"],
       ["changes", "Changes to HA"],
       ["cost", "Cost"],
     ],
@@ -70,12 +72,22 @@ export const PIPELINE_ONLY_TABS: ReadonlySet<AgentTabPath> = new Set([
 ]);
 
 /**
+ * The tabs that only a code agent has: its change requests (TASK-66.9.1).
+ */
+export const CODE_ONLY_TABS: ReadonlySet<AgentTabPath> = new Set(["requests"]);
+
+/**
  * The tab groups of an agent of the kind `kind`. A code agent has the Code
  * tab (its repository, TASK-66.13.1) in place of the analysis workspace,
- * and none of `PIPELINE_ONLY_TABS`. A group with no tab left goes away.
+ * and none of `PIPELINE_ONLY_TABS`. Another agent has none of
+ * `CODE_ONLY_TABS`. A group with no tab left goes away.
  */
 export function agentTabGroups(kind: string | undefined) {
-  if (kind !== "code") return AGENT_TAB_GROUPS;
+  if (kind !== "code")
+    return AGENT_TAB_GROUPS.map((group) => ({
+      ...group,
+      tabs: group.tabs.filter(([path]) => !CODE_ONLY_TABS.has(path)),
+    })).filter((group) => group.tabs.length > 0);
   return AGENT_TAB_GROUPS.map((group) => ({
     ...group,
     tabs: group.tabs

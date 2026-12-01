@@ -39,7 +39,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, tzinfo
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic_ai import Agent as ModelAgent
 from pydantic_ai import Tool as ModelTool
@@ -66,9 +66,9 @@ from pydantic_ai_harness.background_tools import BackgroundTools
 from pydantic_ai_harness.code_mode import CodeMode
 from pydantic_ai_harness.current_time import CurrentTime
 from pydantic_ai_harness.dynamic_workflow import DynamicWorkflow
-from pydantic_ai_harness.goal import Goal
+from pydantic_ai_harness.goal import Goal, GoalVerifier
 from pydantic_ai_harness.memory import Memory
-from pydantic_ai_harness.planning import Planning
+from pydantic_ai_harness.planning import Planning, PlanStore, TaskStatus
 from pydantic_ai_harness.refine_output import RefineOutput
 from pydantic_ai_harness.report_stale_files import ReportStaleFiles
 from pydantic_ai_harness.report_tool_errors import ReportToolErrors
@@ -99,6 +99,7 @@ if TYPE_CHECKING:
     from pydantic_ai.settings import ModelSettings
     from pydantic_ai.tools import DeferredToolRequests, ToolDefinition
     from pydantic_ai_harness.memory import MemoryStore
+    from pydantic_ai_harness.planning import PlanItem
 
     from hagent_app.agents.definition import Capabilities
 
@@ -142,6 +143,50 @@ THREADS = 4
 GOAL = (
     "Handle each wake reason of the prompt. Leave the code of the agent "
     "running, and commit the work when it is done."
+)
+# The goal text of a turn with an active goal (TASK-80.1). The harness
+# ``Goal`` adds its own unattended guidance after it. The harness ``Coder``
+# autonomy guidance (``autonomy='max'``) is not reused: it is private to
+# ``pydantic_ai_harness.coder._instructions``, and it is written for a
+# general software agent (a workspace to clean, heredocs, `read_file`),
+# which conflicts with the hagent preamble. The turn
+# handles its wake reasons first, and then works on the goal. The final text
+# is a progress report.
+GOAL_FRAME = (
+    "First handle each wake reason of the prompt. Then keep working on "
+    "{owner} until it is met:\n{goal}\n{plan}"
+    "The final text is then a short progress report: what you did, what you "
+    "found, and what is next. Leave the code of the agent running, and commit "
+    "the work when it is done."
+)
+# The review focus of the trajectory judge for a turn with a goal.
+JUDGE_GOAL_FOCUS = (
+    "The agent works on this goal:\n{goal}\n"
+    "Its plan is in the latest <plan_reminder> element of the trajectory. "
+    "Steer when the work drifts from the goal or from the plan, or when the "
+    "plan and the work disagree: for example a step marked completed with no "
+    "sign of the work, or work on a step that the plan does not have. Do not "
+    "judge whether the goal is met: another check decides that."
+)
+# The plan part of ``GOAL_FRAME``, with and without the plan tools.
+GOAL_PLAN = (
+    "Keep a plan of the work for the goal with the plan tools. Mark a step "
+    "completed when it is done, or cancelled with the reason when you cannot "
+    "do it. Give the final text only when the plan has no open steps. "
+)
+GOAL_NO_PLAN = (
+    "Give the final text only when the goal is met, or when you cannot go on. "
+)
+# The most output retries of a turn with an operator goal: each rejection of
+# the goal check uses one.
+GOAL_RETRIES = 3
+# The plan steps that are not done.
+OPEN_STATUSES = frozenset(
+    {TaskStatus.pending, TaskStatus.in_progress, TaskStatus.blocked}
+)
+NO_PLAN = (
+    "The plan is empty. Write a plan of the work for the goal with the plan "
+    "tools, and do the work. When the goal is met, mark each step completed."
 )
 DEFERRED_REFUSAL = (
     "This call needs an approval outside the tool executor, and a code turn "
@@ -349,6 +394,10 @@ class CapabilityParts:
       ``run_code``.
     - ``memory``: the memory store behind the tool executor, or ``None``
       (no file tools in the turn).
+    - ``goal``: the active goal of the turn, or empty. ``goal_owner``:
+      ``operator`` (``turns.goal``) or ``agent`` (``agent.toml``).
+    - ``plan``: the plan store of the turn, or ``None`` (a new plan for each
+      run). The runner loads it from the brain folder of the agent.
     """
 
     flags: Capabilities
@@ -358,6 +407,112 @@ class CapabilityParts:
     tools: Sequence[ModelTool[None]] = ()
     code_tools: frozenset[str] = frozenset()
     memory: MemoryStore | None = None
+    goal: str = ""
+    goal_owner: str = "operator"
+    plan: PlanStore | None = None
+
+
+GOAL_OWNERS = {
+    "operator": "this goal of the operator",
+    "agent": "your own goal from `agent.toml`",
+}
+
+
+def goal_text(goal: str, owner: str = "operator", *, planning: bool = True) -> str:
+    """The goal of the ``Goal`` capability for an operator goal or for the
+    own goal of the agent. Without the plan tools, the text names none."""
+    return GOAL_FRAME.format(
+        goal=goal.strip(),
+        owner=GOAL_OWNERS[owner],
+        plan=GOAL_PLAN if planning else GOAL_NO_PLAN,
+    )
+
+
+def plan_gap(items: Sequence[PlanItem]) -> str | None:
+    """What remains of the goal by the plan, or ``None`` when the plan has
+    steps and none of them is open."""
+    if not items:
+        return NO_PLAN
+    open_items = [i for i in items if i.status in OPEN_STATUSES]
+    if not open_items:
+        return None
+    lines = "\n".join(f"- [{i.status.value}] {i.content}" for i in open_items)
+    return (
+        f"These steps of the plan are open:\n{lines}\nDo them. Mark a step "
+        "cancelled with the reason when it cannot be done. A step that waits "
+        "for time or for data from outside stays pending: say so in the "
+        "report. A later turn continues it."
+    )
+
+
+GoalState = Literal["open"]
+
+
+def goal_state(items: Sequence[PlanItem]) -> GoalState | None:
+    """The state of a goal at the end of a turn (review B2): ``None`` when
+    the plan has steps and none of them is open, else ``"open"`` (an empty
+    plan is open). pydantic-ai-harness accepts the ``blocked`` status only
+    for a step with a dependency, so a step that waits for outside data
+    stays ``pending``."""
+    return None if plan_gap(items) is None else "open"
+
+
+CLOSED_STATUSES = frozenset({TaskStatus.completed, TaskStatus.cancelled})
+
+
+def plan_progress(before: Sequence[PlanItem], after: Sequence[PlanItem]) -> bool:
+    """Whether a turn moved its plan on (review B2-R1): more closed steps
+    (``completed`` or ``cancelled``), or a step with new content. A status
+    change back and forth, a new step ID or a new ``active_form`` does not
+    count."""
+
+    def closed(items: Sequence[PlanItem]) -> int:
+        return sum(i.status in CLOSED_STATUSES for i in items)
+
+    added = {i.content for i in after} - {i.content for i in before}
+    return closed(after) > closed(before) or bool(added)
+
+
+@dataclass(frozen=True, slots=True)
+class PlanVerifier:
+    """The verify callable of the ``Goal`` capability: the plan in the store
+    of the turn decides, not the claim of the model. The plan is
+    self-reported: the model writes it with the plan tools.
+
+    At the last output retry the verifier accepts the answer (review B2):
+    the turn then ends ok with the answer as its progress report, and the
+    goal stays active for a later turn."""
+
+    store: PlanStore
+
+    async def __call__(self, ctx: RunContext[None], _output: object, /) -> str | None:
+        """What remains by the plan, or ``None``."""
+        if ctx.retry >= ctx.max_retries:
+            return None
+        return plan_gap(await self.store.get_items())
+
+
+def goal_capability(parts: CapabilityParts) -> Goal[None]:
+    """The ``Goal`` capability of a turn. With an operator goal and a plan
+    store, its verifier checks the plan. Without an operator goal, it holds
+    the generic goal and never rejects an answer."""
+    flags = parts.flags
+    if not parts.goal.strip():
+        return Goal(goal=GOAL)
+    verify: GoalVerifier[None] | None = None
+    if flags.planning and parts.plan is not None:
+        verify = PlanVerifier(parts.plan)
+    text = goal_text(parts.goal, parts.goal_owner, planning=flags.planning)
+    return Goal(goal=text, verify=verify)
+
+
+def judge_focus(goal: str) -> str | None:
+    """The review focus of the trajectory judge for a turn with an active
+    goal, or ``None`` (the built-in focus). The judge only advises: the
+    verifier of ``Goal`` decides when the goal is met."""
+    if not goal.strip():
+        return None
+    return JUDGE_GOAL_FOCUS.format(goal=goal.strip())
 
 
 def helper_agent(parts: CapabilityParts) -> ModelAgent[None, str]:
@@ -401,13 +556,13 @@ def _prompt_capabilities(  # noqa: PLR0912 - one branch for each flag
     if flags.current_time:
         out.append(CurrentTime(timezone=parts.time_zone, precision="hour"))
     if flags.goal:
-        out.append(Goal(goal=GOAL))
+        out.append(goal_capability(parts))
     if flags.report_tool_errors:
         out.append(ReportToolErrors())
     if flags.handle_deferred_tool_calls:
         out.append(HandleDeferredToolCalls(handler=refuse_deferred))
     if flags.planning:
-        out.append(Planning())
+        out.append(Planning() if parts.plan is None else Planning(store=parts.plan))
     if flags.tool_search:
         out.append(ToolSearch(tools=_deferred))
     if flags.use_thread_executor:
@@ -472,7 +627,13 @@ def _model_capabilities(parts: CapabilityParts) -> list[AbstractCapability[None]
                 )
             )
     if flags.trajectory_judge:
-        out.append(TrajectoryJudge(model=side(PURPOSE_JUDGE), every=JUDGE_EVERY))
+        out.append(
+            TrajectoryJudge(
+                model=side(PURPOSE_JUDGE),
+                every=JUDGE_EVERY,
+                instructions=judge_focus(parts.goal),
+            )
+        )
     return out
 
 

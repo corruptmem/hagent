@@ -297,6 +297,33 @@ def test_an_event_subscription_of_state_changed_points_to_kind_state() -> None:
     assert any('kind = "state"' in msg for _, msg in found), found
 
 
+# ------------------------------------------------------------ goal (TASK-80.1)
+
+
+def test_the_goal_table_holds_the_own_goal_of_the_agent() -> None:
+    decl = valid('[goal]\ntext = "Tune the heating model"\n')
+    assert (decl.goal, decl.goal_done) == ("Tune the heating model", False)
+    done = valid('[goal]\ntext = "Tune the heating model"\ndone = true\n')
+    assert done.goal_done
+    assert valid("").goal is None
+
+
+def test_the_goal_survives_the_stored_form() -> None:
+    decl = valid('[goal]\ntext = "Tune it"\ndone = true\n')
+    back = Declarations.from_data(decl.sha256, decl.to_data())
+    assert (back.goal, back.goal_done) == ("Tune it", True)
+    old = Declarations.from_data("sha", {"entry": "agent:handle"})
+    assert (old.goal, old.goal_done) == (None, False)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ['[goal]\ntext = ""\n', "[goal]\ndone = true\n", '[goal]\ntext = "a"\nx = 1\n'],
+)
+def test_a_bad_goal_table_is_refused(text: str) -> None:
+    assert isinstance(parse(text.encode()), Invalid)
+
+
 def test_declared_inputs_map_to_their_specs() -> None:
     """TASK-83: each kind of input in its checked form. The stored form
     reads back the same, and an older stored form has no inputs."""

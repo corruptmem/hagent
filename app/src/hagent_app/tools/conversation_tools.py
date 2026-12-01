@@ -481,12 +481,17 @@ class GitCommit(_TurnTool):
         if result.sha is None:
             return {"commit": None, "note": "nothing to commit"}
         reload = await _reload(services, COMMIT_RELOAD, start=False)
-        return {
+        out: dict[str, Any] = {
             "commit": result.sha,
             "files": result.files,
             "removed": result.removed,
             "reload": reload,
         }
+        if result.requests:
+            # Each change request of the commit: pending (the operator
+            # decides it), invalid (with its problems) or withdrawn.
+            out["requests"] = list(result.requests)
+        return out
 
 
 class GitRestoreArgs(Args):

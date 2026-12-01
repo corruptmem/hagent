@@ -10,6 +10,10 @@ the parts that only the app writes in one folder at the top of the tree,
   snapshot.
 - ``.hagent/chat.jsonl``: the chat transcript. One JSON line for each chat
   message that a turn answered, with the reply.
+- ``.hagent/plan.json``: the plan of the goal (TASK-80). A turn of an agent
+  with an operator goal reads it at its start and writes it at its end, so
+  the next turn sees the plan. A JSON list of the steps of the harness
+  ``Planning`` capability.
 
 Terms:
 
@@ -55,6 +59,11 @@ _LOG = logging.getLogger(__name__)
 BRAIN_DIR = ".hagent"
 HISTORY_DIR = f"{BRAIN_DIR}/history"
 CHAT_FILE = f"{BRAIN_DIR}/chat.jsonl"
+PLAN_FILE = f"{BRAIN_DIR}/plan.json"
+# The largest plan file that a turn reads.
+MAX_PLAN_BYTES = 1024 * 1024
+# The temporary files of ``write_plan``, in the folder of ``PLAN_FILE``.
+PLAN_TEMPS = ".plan-*.tmp"
 # The first parts of the brain paths, in lower case. The compare ignores
 # case, as the protected parts do.
 BRAIN_TOPS: frozenset[str] = frozenset({BRAIN_DIR})
@@ -349,6 +358,69 @@ def append_chat(tree: Path, entries: Iterable[Mapping[str, Any]]) -> int:
     return len(lines)
 
 
+def drop_plan_temps(tree: Path) -> None:
+    """Remove the temporary plan files that a stop of the app left in the
+    brain folder (review N6), so that no brain commit holds them."""
+    folder = (tree / PLAN_FILE).parent
+    if not folder.is_dir() or folder.is_symlink():
+        return
+    for temp in folder.glob(PLAN_TEMPS):
+        with contextlib.suppress(OSError):
+            if stat.S_ISREG(os.lstat(temp).st_mode):
+                temp.unlink()
+
+
+def read_plan(tree: Path) -> list[dict[str, Any]]:
+    """The steps of the plan file of ``tree``. A missing, refused or bad
+    file gives no steps. A step that is not a JSON object is skipped."""
+    drop_plan_temps(tree)
+    data = read_file(tree, PLAN_FILE, MAX_PLAN_BYTES, any_mode=True)
+    if isinstance(data, Refusal):
+        return []
+    try:
+        items = json.loads(data)
+    except ValueError:
+        return []
+    if not isinstance(items, list):
+        return []
+    return [i for i in items if isinstance(i, dict)]
+
+
+def write_plan(tree: Path, items: Iterable[Mapping[str, Any]]) -> None:
+    """Replace the plan file of ``tree`` with ``items``. It runs in a
+    thread. Raise ``TreeError``. The write goes to a new file and then
+    replaces the old one, so a stop of the app leaves the old or the new
+    plan. The folder belongs to the app (``ensure``)."""
+    text = json.dumps([dict(i) for i in items], ensure_ascii=False, indent=1)
+    path = tree / PLAN_FILE
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        info = None
+    if info is not None and not stat.S_ISREG(info.st_mode):
+        msg = f"{PLAN_FILE} is not a regular file"
+        raise TreeError(msg)
+    drop_plan_temps(tree)
+    temp = path.with_name(f".plan-{secrets.token_hex(4)}.tmp")
+    fd = os.open(
+        temp,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+        0o644,
+    )
+    try:
+        view = memoryview((text + "\n").encode("utf-8"))
+        while view:
+            view = view[os.write(fd, view) :]
+    finally:
+        os.close(fd)
+    try:
+        temp.replace(path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            temp.unlink()
+        raise
+
+
 def read_chat(tree: Path) -> list[dict[str, Any]]:
     """The entries of the chat transcript of ``tree``, oldest first. A line
     that is not a JSON object is skipped."""
@@ -373,6 +445,7 @@ __all__ = [
     "HISTORY_DIR",
     "MAX_TOTAL_BYTES",
     "MAX_TREE_RUNS",
+    "PLAN_FILE",
     "BrainError",
     "BrainFiles",
     "RunSize",
@@ -386,5 +459,7 @@ __all__ = [
     "missing",
     "prune_runs",
     "read_chat",
+    "read_plan",
     "run_sizes",
+    "write_plan",
 ]
