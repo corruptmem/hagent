@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import Field, JsonValue, StringConstraints
@@ -39,6 +39,7 @@ from hagent_app.tools.scope import (
     check_read,
     check_service_call,
 )
+from hagent_app.tools.shadow_overlay import EMPTY, Overlay, overlay_for
 from hagent_app.workspace.output import (
     OUTPUT_FILE_HELP,
     WorkspacePath,
@@ -162,7 +163,9 @@ class GetState(_ReadTool):
         "also with the same value. An old last_changed with a recent "
         "last_reported means a live sensor with a steady value. last_reported "
         "can be up to one refresh interval late (the states option "
-        "report_refresh_seconds, 5 minutes by default)."
+        "report_refresh_seconds, 5 minutes by default). In shadow mode, an "
+        "entity that you wrote shows your newest would-be value, with the key "
+        "shadow (its time, the service, and the live HA value)."
     )
     args_model = GetStateArgs
 
@@ -192,14 +195,30 @@ class GetState(_ReadTool):
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
         query: _StateQuery = prepared.payload
-        states = [_one_state(env, e, query) for e in query.entity_ids]
+        overlay = await shadow_overlay(ctx, env, query.entity_ids)
+        states = [_one_state(env, e, query, overlay) for e in query.entity_ids]
         return states[0] if query.single else {"states": states}
 
 
-def _one_state(env: ToolEnv, entity_id: str, query: _StateQuery) -> dict[str, Any]:
+async def shadow_overlay(
+    ctx: ToolContext, env: ToolEnv, entity_ids: tuple[str, ...]
+) -> Overlay:
+    """The shadow overlay of the invocation agent (TASK-79). Empty for a
+    live call, a test call and another agent's would-be writes."""
+    return await overlay_for(
+        ctx, env.shadow_overlay, env.states, entity_ids, datetime.now(UTC)
+    )
+
+
+def _one_state(
+    env: ToolEnv, entity_id: str, query: _StateQuery, overlay: Overlay = EMPTY
+) -> dict[str, Any]:
     data = _state_data(env, entity_id)
     if data is None:
         return {"entity_id": entity_id, "state": None}
+    # The overlay comes before the projection, so that a list of attribute
+    # keys also shows an overlay attribute.
+    overlay.apply(entity_id, data)
     if query.attributes is False:
         del data["attributes"]
     elif query.attributes is not True:
@@ -290,16 +309,24 @@ class FindEntities(_ReadTool):
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
         results = []
+        overlay = await shadow_overlay(ctx, env, prepared.payload)
         for entity_id in prepared.payload:
             state = env.states.get(entity_id)
-            results.append(
-                {
-                    "entity_id": entity_id,
-                    "name": state.attributes.get("friendly_name") if state else None,
-                    "state": state.state if state else None,
-                    "last_reported": state.last_reported.isoformat() if state else None,
-                }
-            )
+            entry: dict[str, Any] = {
+                "entity_id": entity_id,
+                "name": state.attributes.get("friendly_name") if state else None,
+                "state": state.state if state else None,
+                "last_reported": state.last_reported.isoformat() if state else None,
+            }
+            if state is not None:
+                shown = overlay.apply(
+                    entity_id,
+                    {"state": state.state, "attributes": dict(state.attributes)},
+                )
+                entry["state"] = shown["state"]
+                if "shadow" in shown:
+                    entry["shadow"] = shown["shadow"]
+            results.append(entry)
         return results
 
 

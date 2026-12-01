@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from hagent_app.tools.manage import ManageReader
     from hagent_app.tools.manage_change import ManageWriter
     from hagent_app.tools.registry import HARegistry
+    from hagent_app.tools.shadow_overlay import OverlaySource
     from hagent_app.tools.stores import (
         AgentStateStore,
         EntitySearch,
@@ -218,7 +219,10 @@ class ToolEnv:
     of the ``self.fork`` tool (task-58), always for the invocation agent.
     ``outputs`` stores the values of ``output.set`` (task-64), always for
     the invocation agent. ``shadow`` stores the would-be writes of code
-    agents in shadow mode (task-66.7).
+    agents in shadow mode (task-66.7). ``shadow_overlay`` gives the read
+    tools of a shadow agent its own would-be writes (TASK-79,
+    ``tools/shadow_overlay.py``). It is not ``shadow``: a conversation copy
+    of the executor replaces ``shadow`` and keeps the overlay.
     """
 
     ha: HAClient
@@ -241,6 +245,7 @@ class ToolEnv:
     forks: ForkAccess | None = None
     outputs: OutputAccess | None = None
     shadow: ShadowRecorder | None = None
+    shadow_overlay: OverlaySource | None = None
 
 
 @dataclass(frozen=True, slots=True)

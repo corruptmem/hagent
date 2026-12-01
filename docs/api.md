@@ -1030,6 +1030,56 @@ mode lets a new code agent run beside an old agent before a switch.
   writes: the code writes them for real.
 - **Reads and LLM calls** run for real. LLM calls cost money under the
   budget of the agent.
+- **Shadow overlay.** A shadow agent reads its own would-be writes. The
+  **shadow overlay** is the set of values that the would-be calls of
+  `ha.call_service` of one agent would set in HA. `ha.get_state` (one
+  entity and a list) and `ha.find_entities` show the overlay value in
+  place of the live HA value, for the entities that the agent wrote. The
+  `latest` map of the invocation data of an event shows the same values.
+  `data.changes` stays the record of the real HA events. `ha.get_history`
+  and `ha.get_statistics` read the real HA data. The scope check reads the
+  real states.
+  - The overlay uses only the would-be writes since the last change of the
+    definition to `shadow`, and of the last 24 hours. A change to live
+    ends it at once: the first live invocation reads the real HA value. A
+    change back to shadow starts an empty overlay.
+  - These services set a value: `input_number.set_value`, `increment` and
+    `decrement` (the state, as HA writes it, for example `"62.0"`);
+    `input_select.select_option`, `select_first`, `select_last`,
+    `select_next` and `select_previous`; `input_text.set_value`;
+    `turn_on`, `turn_off` and `toggle` of `input_boolean`, `switch`,
+    `light` and `fan` (the state `on` or `off`); `climate.set_temperature`
+    (the attributes `temperature`, `target_temp_high` and
+    `target_temp_low`, and the state from `hvac_mode`);
+    `climate.set_hvac_mode` (the state). A temperature is a float.
+    `homeassistant.turn_on`, `turn_off` and `toggle` act as the service of
+    the entity domain, for `input_boolean`, `switch`, `light` and `fan`.
+    Only these entities get a value. Every other entity that a would-be
+    write names, for example a group, gets the marker with `applied`
+    false. HA refuses an `input_number` value out of `min` and `max` and
+    an option that is not in `options`, and keeps its value. A would-be
+    write with such a value keeps the earlier overlay value: the marker
+    has `refused` true and a `note`. With no earlier overlay value, the
+    marker has `applied` false and a `note`, and the state is the live HA
+    value.
+  - A relative service (`toggle`, `increment`, `decrement`, `select_next`,
+    `select_previous`) gets its value when the app records the call, from
+    the overlay and live value of that moment. A later real HA change does
+    not move it.
+  - The overlay value stays after a later real HA change, by a person or
+    by another agent, for up to 24 hours. The key `live` of the marker
+    shows the real HA value.
+  - A state with an overlay has the key `shadow`: `at` (the time of the
+    newest would-be write), `service`, and `applied`. With `applied`
+    true, it also has `state` (true if the overlay sets the state),
+    `attributes` (the overlay attribute keys) and `live` (the live HA
+    state and the live values of these attributes). `last_changed` and
+    `last_updated` get the time of the would-be write. When the newest
+    would-be write uses another service, `applied` is false, `note` says
+    why, and the state is the live HA value. The key stays when
+    `attributes` or `times` is false.
+  - Only the agent that wrote sees its overlay. A live agent, another
+    shadow agent and a test invocation read the live HA values.
 - **Other write tools.** A write tool that the list above does not name is
   recorded and does not run.
 - **Audit.** Each recorded call has an audit row with the status
@@ -1067,7 +1117,7 @@ is one row for each target:
 | `target` | The service (`climate.set_temperature`), the admin command type, the output key, or the peer agent ID. `null` when a call names no single target. |
 | `entities` | The HA entities that the call names, sorted. |
 | `arguments` | The call in the form of its audit request. A peer message also has `text`. An output has `key` and `value`. A call with more than 64 KiB of arguments has `{"cut": true, "chars": <length>}`. |
-| `value` | The value of an output, else `null`. |
+| `value` | The value of an output. For a would-be call of a relative service (`toggle`, `increment`, `decrement`, `select_next`, `select_previous`), `{"resolved": {"<entity_id>": {"state", "attributes"} or null}}`: the value that the shadow overlay uses. Else `null`. |
 | `audit_id` | The audit row of the call, or `null` for the outputs of a result. |
 
 The query parameters are optional:

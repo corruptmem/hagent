@@ -111,6 +111,7 @@ class ToolsComponent:
             known_entities=_StateIds(ctx),
         )
         self.registry.add_reload_listener(self.monitor.on_reload)
+        shadow_log = ShadowLog(ctx.db)
         env = ToolEnv(
             ha=ctx.ha,
             states=ctx.states,
@@ -131,7 +132,8 @@ class ToolsComponent:
             peers=self.peers,
             forks=self.forks,
             outputs=self.outputs,
-            shadow=ShadowLog(ctx.db),
+            shadow=shadow_log,
+            shadow_overlay=shadow_log,
         )
         self._executor = ToolExecutor(env, self.audit, approval=self.approval)
         await self.registry.start()
