@@ -57,8 +57,9 @@ Limits:
   ``content_filter`` reaches the caller before any check. It ends the turn
   as a refusal, with no recovery.
 - The recovery runs at most once in each request step. A probe that fails
-  with an error that is not a refusal stops the bisection: the step then
-  goes to the fallback.
+  with an error that is not a refusal stops the bisection. After the
+  retries, a transient error ends the turn with the refusal, so the next
+  turn searches again. Another error sends the step to the fallback.
 """
 
 from __future__ import annotations
