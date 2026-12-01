@@ -4,6 +4,7 @@ title: Recover a turn from a provider refusal automatically
 status: To Do
 assignee: []
 created_date: '2026-12-01 09:46'
+updated_date: '2026-12-01 09:49'
 labels:
   - code-first
   - providers
@@ -26,4 +27,11 @@ A provider can refuse a whole conversation (OpenAI: 'blocked by our safety syste
 - [ ] #3 When the retry is refused or no trigger is found, the turn retries on the operator fallback model with provider-specific parts removed; without a fallback model the turn fails as now with the refusal error and the TASK-88 hint
 - [ ] #4 Tests: a fake provider that refuses any history holding one marked message proves the bisection finds it, the retry succeeds, and later turns do not send it; a provider that refuses everything proves the fallback path; no extra probes on a non-refusal error
 - [ ] #5 Docs (design-code-first, api, help, CHANGELOG) describe the recovery, its cost bound and the fallback setting
+- [ ] #6 The installation setting for the fallback model defaults to openrouter / anthropic/claude-opus-5.5; an agent can override it; the settings UI and docs show it
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Operator decision (2026-12-01): the default fallback model across the app is Claude Opus 5.5 through OpenRouter: provider openrouter, model anthropic/claude-opus-5.5 (checked on the OpenRouter model list). Make it an installation setting with that default, overridable per agent, and usable for the refusal fallback of every agent kind that the recovery covers. The live install has an OpenRouter key. Opus costs more per token than the usual models; the agent and installation budgets still bound it. Use the Anthropic cache form (anthropic_cache_control) that the app already supports for OpenRouter.
+<!-- SECTION:NOTES:END -->
