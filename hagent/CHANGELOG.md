@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.11
+## Unreleased
 
 - Code agents: a code agent can have a goal (TASK-80.1). The operator sets
   `turns.goal`, or the agent declares `[goal]` in `agent.toml`. The
@@ -29,10 +29,6 @@
   call 12 times in its last 30 calls now ends with `LoopDetectedError`. A
   loop in one response gets a warning only. An old definition with a
   removed field still loads, and the next save drops the field.
-- Code agents: when the operator turns an agent off or deletes it, or turns
-  the setting `code_agents` off, the running turn of the agent now stops.
-  It puts its chat messages and request decisions back, and it does not
-  resume. A write call of a turned-off agent is a shadow call.
 - Code agents: a wake reason that arrives during a long turn (a chat
   message, an error, a schedule, an attention request, a request decision)
   now joins the running turn before its next model request (TASK-80.3). It
@@ -50,6 +46,13 @@
   turn in a row. A budget stop resumes
   when the budget is free again. A turn that fails for another reason does
   not resume.
+- Code agents: when the operator turns an agent off or deletes it, or turns
+  the setting `code_agents` off, the running turn of the agent now stops.
+  It puts its chat messages and request decisions back, and it does not
+  resume (TASK-80). A write call of a turned-off agent is a shadow call.
+
+## 0.5.11
+
 - Providers: chat requests that reason ask OpenAI for a reasoning summary (TASK-81): a model with a reasoning effort, or a code agent turn with the Thinking capability. The chat of a code agent shows the summary as a Thinking step, not "Thinking (hidden by the provider)". When OpenAI refuses summaries (an organization that is not verified), the request runs again without the summary, and later requests to that model do not ask for it until the app restarts. The cost record does not change.
 - Code agents: an agent can declare its own input entities in `[inputs]`
   of `agent.toml` (TASK-83). The kinds are button, select, number, text
