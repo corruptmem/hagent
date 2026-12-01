@@ -1529,6 +1529,8 @@ export const NOTES = {
   transcriptStartLost:
     "A compaction replaced the start of this turn. The summary holds the earlier steps.",
   transcriptOlder: "Load the older turns of the conversation.",
+  newConversation:
+    "The next turn starts with no earlier messages. It keeps the instructions, AGENTS.md, the plan, knowledge/ and state/. The old turns stay in git, in this chat and in the conversation search of the agent.",
   transcriptReplyCut: "The chat shows only the start of this reply",
   transcriptWaiting:
     "The message waits for a turn. A turn starts when no other turn runs and the budget of the agent allows it.",

@@ -3586,6 +3586,19 @@ td.token-cell .formula {
   list-style: none;
 }
 
+.transcript-divider {
+  margin: var(--hg-space-5) 0 0;
+  padding-top: var(--hg-space-2);
+  border-top: 1px dashed var(--hg-color-divider);
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+  text-align: center;
+}
+
+.transcript-new {
+  margin-bottom: var(--hg-space-3);
+}
+
 .transcript-turns {
   display: flex;
   flex-direction: column;

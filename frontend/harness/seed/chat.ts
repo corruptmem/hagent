@@ -477,6 +477,8 @@ export function conversation(
     pending_chat: [],
     turns: page,
     next_before: start > 0 ? (page[0]?.id ?? null) : null,
+    conversation_start: null,
+    new_conversation_hint: false,
   };
 }
 

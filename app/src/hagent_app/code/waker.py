@@ -83,7 +83,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from hagent_app import json_text
 from hagent_app.agents.service import AgentReader
-from hagent_app.code import wake_store
+from hagent_app.code import history, wake_store
 from hagent_app.code.wake_store import FingerprintRow
 from hagent_app.code.wakes import DAY, Failure, Wake, admit
 from hagent_app.scheduler.cron import cron_trigger
@@ -1142,6 +1142,35 @@ class Waker:
             self._publish(agent_id, "unblocked")
             _LOG.info("code agent %s: the block of %s is clear", agent_id, fingerprint)
         return done
+
+    async def new_conversation(self, agent_id: str) -> int | None:
+        """Start a new conversation of an agent (the operator, TASK-88).
+        Return the turn ID after which the new conversation starts, or
+        ``None`` while a turn runs. The next turn sends no earlier message.
+        The runs stay in the tree, in git and in the conversation search. A
+        pending ``resume`` reason goes: it would continue the old
+        conversation."""
+        now = self._iso()
+
+        def start(conn: sqlite3.Connection) -> int:
+            with transaction(conn):
+                row = wake_store.load(conn, agent_id)
+                if row.wake.resume is not None:
+                    row.wake.resume = None
+                    wake_store.save(conn, agent_id, row, now)
+                return history.start_conversation(conn, agent_id, now)
+
+        async with self._state(agent_id).lock:
+            if self.running(agent_id):
+                return None
+            after = await self.parts.db.run(start)
+        self._publish(agent_id, "new_conversation")
+        _LOG.info(
+            "code agent %s: the operator started a new conversation after turn %d",
+            agent_id,
+            after,
+        )
+        return after
 
     async def turn(self, agent_id: str, turn_id: int) -> dict[str, Any] | None:
         """One turn of an agent with its wake, or ``None``."""

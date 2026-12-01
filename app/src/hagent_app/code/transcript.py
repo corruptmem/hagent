@@ -91,7 +91,12 @@ import hagent_app.code.capabilities  # noqa: F401
 from hagent_app.agents.store import find_agent
 from hagent_app.code.conversation import META_CURSOR, META_TURN, UPDATE_KINDS, run_id
 from hagent_app.code.declarations import APPLY_FAILED
-from hagent_app.code.history import conversation_id, history_store
+from hagent_app.code.history import (
+    conversation_id,
+    conversation_start,
+    history_store,
+    refusal_hint,
+)
 from hagent_app.code.wake_store import load as load_wake
 from hagent_app.http.errors import ApiError
 from hagent_app.providers.prices import from_pusd
@@ -1021,12 +1026,13 @@ class TranscriptApi:
 
         def read(
             conn: sqlite3.Connection,
-        ) -> tuple[list[dict[str, Any]], bool, list[dict[str, Any]]]:
+        ) -> tuple[list[dict[str, Any]], bool, list[dict[str, Any]], int | None, bool]:
             rows, more = turn_rows(conn, agent_id, before, limit)
             pending = load_wake(conn, agent_id).wake.chat
-            return rows, more, pending
+            start = conversation_start(conn, agent_id)
+            return rows, more, pending, start, refusal_hint(conn, agent_id)
 
-        rows, more, pending = await db.run(read)
+        rows, more, pending, start, hint = await db.run(read)
         turns = [await reader.turn(row) for row in rows]
         waker = self._waker()
         return await self._json(
@@ -1043,6 +1049,8 @@ class TranscriptApi:
                 ],
                 "turns": turns,
                 "next_before": turns[0]["id"] if more and turns else None,
+                "conversation_start": start,
+                "new_conversation_hint": hint,
             }
         )
 

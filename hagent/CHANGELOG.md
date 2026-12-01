@@ -28,6 +28,13 @@
   `resume` starts that turn, and the turn continues from the last safe
   step of the history. A budget stop resumes when the budget is free
   again. A turn that fails for another reason does not resume.
+- Code agents: the operator can start a new conversation (TASK-88). The
+  chat of a code agent has the button "Start a new conversation", and the
+  API has `POST api/agents/{id}/conversation/new`. The next turn sends no
+  earlier message. It keeps the instructions, `AGENTS.md`, the plan,
+  `knowledge/` and `state/`. The old turns stay in git, in the chat and in
+  `search_conversation_history`. When the provider refuses two turns in a
+  row (a content refusal), the chat shows a hint with this action.
 
 ## 0.5.10
 

@@ -1,9 +1,11 @@
 ---
 id: TASK-88
 title: Start a new conversation for a code agent
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-01 01:20'
+updated_date: '2026-12-01 01:24'
 labels:
   - code-first
 dependencies: []
@@ -25,3 +27,15 @@ A code agent continues its conversation from the newest complete snapshot in .ha
 - [ ] #4 Two provider content refusals in a row show the operator a hint with the action
 - [ ] #5 docs/api.md and the design describe the route
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Record a reset boundary: a code_repo_events row 'conversation_new' with the newest turn ID. No run folder moves, so the old runs stay in git, in the tree and in search_conversation_history.
+2. ConversationRunner.history(): a run at or before the boundary gives no messages, but keeps its update cursor. The prompt of such a turn gets a note (new conversation, knowledge/, search).
+3. Waker.new_conversation under the agent lock: 409 while a turn runs; drops a pending resume reason.
+4. POST api/agents/{id}/conversation/new in CodeApi.
+5. Turn errors from a provider content refusal start with 'refusal: '. The conversation page gets new_conversation_hint (two newest ended turns after the boundary are refusals) and conversation_start.
+6. UI: button with inline confirm and the hint in the chat transcript; divider at the boundary.
+7. Tests, docs/api.md, design 11.3, CHANGELOG.
+<!-- SECTION:PLAN:END -->

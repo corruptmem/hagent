@@ -1557,6 +1557,21 @@ holds the runner. The app binds it to the wake service at start.
   only the runs and snapshots in the tree. A message that compaction
   dropped inside one turn is not in the newest snapshot of that turn, so
   the search does not find it. The operator can still find it with git.
+- **New conversation (TASK-88).** The operator can start a new
+  conversation (`POST api/agents/{id}/conversation/new`, and a button in
+  the chat). A provider can refuse each request of a stored conversation,
+  for example with "This request was blocked by our safety systems". The
+  agent then cannot run, so the operator needs this action. The app
+  records the repository event `conversation_new` with the newest turn ID
+  (`after_turn`). The runs stay in the tree, so git, the chat and
+  `ConversationSearch` still have them, and the prune rules do not change.
+  The next turn continues from no run up to `after_turn`, but it keeps the
+  event cursor of that run, so no old update entry shows again. Its prompt
+  starts with a note about the new conversation. The plan, `knowledge/`
+  and `state/` do not change. A pending `resume` reason goes. The route
+  refuses while a turn runs. The error of a turn that a provider content
+  refusal failed starts with `refusal: `. After two such turns in a row,
+  the chat shows the operator a hint with the action.
 - **Preparation.** Before the first turn of an agent, and at each app
   start with `code_agents` on, the runner prepares the history
   (`ConversationRunner.prepare`): it makes or checks the brain folder,

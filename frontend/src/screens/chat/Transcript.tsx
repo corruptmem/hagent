@@ -18,6 +18,7 @@ import { traceQuery } from "../../api/queries";
 import {
   POLL_MS,
   runningTurn,
+  transcriptApi,
   samePart,
   transcriptHeadQuery,
   transcriptKeys,
@@ -179,6 +180,13 @@ export function Transcript({
           agent, and a conversation turn answers it.
         </EmptyState>
       ) : null}
+      {head.data ? (
+        <NewConversation
+          agentId={agentId}
+          disabled={disabled || head.data.running}
+          hint={head.data.new_conversation_hint}
+        />
+      ) : null}
       <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
         <div className="chat-older">
           {older.isFetching ? (
@@ -202,6 +210,11 @@ export function Transcript({
           {turns.map((turn) => (
             <li key={turn.id}>
               <TurnView agentId={agentId} turn={turn} />
+              {turn.id === head.data?.conversation_start ? (
+                <p className="transcript-divider" role="separator">
+                  New conversation
+                </p>
+              ) : null}
             </li>
           ))}
           {pending
@@ -231,6 +244,86 @@ export function Transcript({
         onSubmit={submit}
       />
     </section>
+  );
+}
+
+/**
+ * "Start a new conversation" with an inline confirm (TASK-88). After two
+ * provider refusals in a row, a hint offers the same action.
+ */
+function NewConversation({
+  agentId,
+  disabled,
+  hint,
+}: {
+  agentId: string;
+  disabled: boolean;
+  hint: boolean;
+}) {
+  const client = useQueryClient();
+  const [confirm, setConfirm] = useState(false);
+  const start = useMutation({
+    mutationFn: () => transcriptApi.newConversation(agentId),
+    onSuccess: () => {
+      setConfirm(false);
+      void client.invalidateQueries({ queryKey: transcriptKeys.all });
+    },
+  });
+  const action = confirm ? (
+    <span
+      className="actions"
+      role="group"
+      aria-label="Confirm new conversation"
+    >
+      <span>Start a new conversation?</span>
+      <button
+        type="button"
+        className="primary"
+        disabled={disabled || start.isPending}
+        aria-busy={start.isPending}
+        onClick={() => {
+          start.mutate();
+        }}
+      >
+        Start
+      </button>
+      <button
+        type="button"
+        disabled={start.isPending}
+        onClick={() => {
+          setConfirm(false);
+        }}
+      >
+        Cancel
+      </button>
+    </span>
+  ) : (
+    <button
+      type="button"
+      className="small"
+      title={NOTES.newConversation}
+      disabled={disabled}
+      onClick={() => {
+        setConfirm(true);
+      }}
+    >
+      Start a new conversation
+    </button>
+  );
+  return (
+    <div className="transcript-new" role="group" aria-label="Conversation">
+      {hint ? (
+        <div className="warning-box" role="status">
+          <p>
+            The provider refused the last two turns. It can refuse each turn of
+            this conversation. Start a new conversation to continue without the
+            earlier messages.
+          </p>
+        </div>
+      ) : null}
+      <div className="chat-actions-row">{action}</div>
+      <ErrorMessage error={start.error} />
+    </div>
   );
 }
 

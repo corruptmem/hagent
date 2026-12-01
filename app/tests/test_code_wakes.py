@@ -1502,3 +1502,46 @@ async def test_a_turn_that_keeps_stopping_resumes_at_most_three_times(
         await env.waker.close()
         await db.close()
     assert attempts == [1, 2, 3, 0]
+
+
+# ------------------------------------------------ a new conversation (TASK-88)
+
+
+async def test_the_new_conversation_route(env: Env) -> None:
+    """The route records the start after the newest turn and drops a
+    pending resume reason. While a turn runs, it gives 409."""
+    from aiohttp.test_utils import TestClient, TestServer  # noqa: PLC0415
+    from hagent_app.code.api import CodeApi  # noqa: PLC0415
+    from hagent_app.code.history import conversation_start  # noqa: PLC0415
+    from hagent_app.http import HttpServer  # noqa: PLC0415
+
+    agent = await env.agent()
+    pipeline = await env.agent(kind="pipeline", name="Pipeline")
+    env.starter.gate = asyncio.Event()
+    await env.waker.request_decision(agent.id, {"request_id": "r1"})
+    await env.waker.tick()
+    await asyncio.sleep(0)
+    [(_, _, turn_id)] = env.starter.turns
+    http = HttpServer(host="127.0.0.1", port=0)
+    http.add_routes(CodeApi(lambda: env.db, lambda: env.waker).routes())
+    path = f"/api/agents/{agent.id}/conversation/new"
+    async with TestClient(TestServer(http.make_app())) as client:
+        resp = await client.post(path)
+        assert resp.status == 409
+        assert (await resp.json())["error"]["code"] == "turn_running"
+        env.starter.gate.set()
+        await env.waker.idle()
+        await env.waker._merge(
+            agent.id,
+            lambda w: w.add_resume({"turn_id": turn_id, "cause": "budget"}),
+        )
+        resp = await client.post(path)
+        assert resp.status == 200
+        assert await resp.json() == {"agent_id": agent.id, "after_turn": turn_id}
+        resp = await client.post(f"/api/agents/{pipeline.id}/conversation/new")
+        assert resp.status == 409
+        resp = await client.post(f"/api/agents/{'0' * 32}/conversation/new")
+        assert resp.status == 404
+    assert (await env.pending(agent)).resume is None
+    assert await env.db.run(lambda c: conversation_start(c, agent.id)) == turn_id
+    assert any(e.action == "new_conversation" for e in env.events)

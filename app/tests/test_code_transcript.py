@@ -17,6 +17,7 @@ turn), paging, a turn with no run in the tree and the redaction of secrets.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -27,7 +28,11 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents.models import Agent
 from hagent_app.code import wake_store
-from hagent_app.code.history import conversation_id, history_store
+from hagent_app.code.history import (
+    conversation_id,
+    history_store,
+    start_conversation,
+)
 from hagent_app.code.transcript import (
     MAX_PART_CHARS,
     SUMMARY_TIME,
@@ -43,6 +48,7 @@ from hagent_app.http import HttpServer
 from hagent_app.repos import brain
 from pydantic_ai import Tool
 from pydantic_ai.capabilities import Toolset
+from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import (
     CompactionPart,
     ModelMessage,
@@ -801,3 +807,48 @@ async def test_each_turn_shows_its_cost(api: Api) -> None:
         "input_tokens": 400,
         "output_tokens": 20,
     }
+
+
+# ------------------------------------------------ a new conversation (TASK-88)
+
+
+async def test_two_refusals_show_the_hint_and_a_new_conversation_clears_it(
+    api: Api,
+) -> None:
+    """AC1 and AC4 with the turn rows of the app: two provider refusals in a
+    row set the hint. A new conversation clears it, and the next turn sends
+    no message of the old conversation."""
+    rig = api.rig
+    agent = await rig.agent()
+    rig.script.reply = lambda _m, _i: _text("OLD_REPLY")
+    await api.turn(agent, _chat("OLD_MESSAGE"))
+
+    def refuse(_m: list[ModelMessage], _i: AgentInfo) -> ModelResponse:
+        msg = "This request was blocked by our safety systems."
+        raise ModelHTTPError(400, "gpt", {"message": msg})
+
+    rig.script.reply = refuse
+    first = await api.turn(agent)
+    page = await api.get(_path(agent))
+    assert page["new_conversation_hint"] is False
+    assert page["conversation_start"] is None
+    second = await api.turn(agent)
+    page = await api.get(_path(agent))
+    assert page["new_conversation_hint"] is True
+    assert [t["id"] for t in page["turns"]][-2:] == [first, second]
+    after = await rig.h.db.run(
+        lambda c: start_conversation(c, agent.id, datetime.now(UTC).isoformat())
+    )
+    assert after == second
+    page = await api.get(_path(agent))
+    assert page["new_conversation_hint"] is False
+    assert page["conversation_start"] == second
+    rig.script.reply = lambda _m, _i: _text("done")
+    await api.turn(agent, _chat("NEW_MESSAGE"))
+    messages, _info = rig.script.requests[-1]
+    sent = json.dumps([str(m) for m in messages])
+    assert "NEW_MESSAGE" in sent
+    assert "OLD_MESSAGE" not in sent
+    # The old turns stay on the page.
+    page = await api.get(_path(agent))
+    assert len(page["turns"]) == 4
