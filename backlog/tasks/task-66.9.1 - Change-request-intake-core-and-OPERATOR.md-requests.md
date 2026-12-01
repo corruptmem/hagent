@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-30 22:06'
-updated_date: '2026-12-01 05:00'
+updated_date: '2026-12-01 06:35'
 labels:
   - code-first
 dependencies: []
@@ -37,7 +37,7 @@ The app reads `requests/core.toml` and `requests/OPERATOR.md` from each agent co
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-1. Migration 1490: table code_requests (id, agent, kind core|operator|packages, status pending|approved|rejected|superseded|invalid|withdrawn, commit SHA, blob SHA, text, edited text, reason, base version, result version, note, error, decided by/at, decision commit). Upgrade test.
+1. Migration 1510: table code_requests (id, agent, kind core|operator|packages, status pending|approved|rejected|superseded|invalid|withdrawn, commit SHA, blob SHA, text, edited text, reason, base version, result version, note, error, decided by/at, decision commit). Upgrade test.
 2. change_requests/parse.py: pure parsers. Core: TOML merge patch; reason required; kind, instructions, operator_instructions refused; {} means the default (key removed); result.schema and on_failure.value as JSON text; merged into to_data() of the current definition, then parse_definition and the outside check of AgentService. OPERATOR.md: first line Reason:, the rendered header is stripped. Packages: [[package]] name, specifier, reason (stored only).
 3. Intake: after each agent commit (listener list on RepoService, called by agent_git.commit), read requests/core.toml, requests/OPERATOR.md, requests/packages.toml from the new commit of main: ls-tree mode 100644 only, cat-file with a size cap. A blob SHA equal to the last request of the kind adds nothing. A changed request supersedes the pending one. An invalid request is stored as invalid and the commit result names the error; no notification. A file gone from main withdraws the pending request. Also a scan at start (flag on).
 4. Notification: the approvals notifier sends an information-only message (no action buttons) to the current approvers; a failure only logs.
@@ -52,7 +52,7 @@ The app reads `requests/core.toml` and `requests/OPERATOR.md` from each agent co
 <!-- SECTION:NOTES:BEGIN -->
 Built (commit a6ad7c3, fixes in the TASK-66.9.2 commit):
 
-- Package hagent_app/change_requests/: parse.py (pure parsers), service.py (intake, preview, edit, approve, reject, decision commit, start scan), api.py (routes), component.py (RequestsComponent after the code component). Migration 1490: code_requests.
+- Package hagent_app/change_requests/: parse.py (pure parsers), service.py (intake, preview, edit, approve, reject, decision commit, start scan), api.py (routes), component.py (RequestsComponent after the code component). Migration 1510: code_requests.
 - Hook: RepoService.after_commit, called by agent_git.commit after the agent commit and outside the repository lock. The git.commit tool result has a requests list (pending, invalid with problems, withdrawn).
 - Read source: the new commit, with ls-tree (mode 100644 or 100755 only) and cat-file (size checked first, at most 256 KiB). Never the live tree. The decision step reads the tree only to remove the request file, with repos/tree.read_file (5.4 rules) and a blob-ID compare.
 - Notice: ApprovalService.notice sends a message with no action buttons (ApprovalMessage.buttons False). A failed notice only logs.
@@ -69,7 +69,7 @@ Decisions for the review:
 - decided_by is not stored: the management API has no trusted user for these routes yet.
 - A failed decision commit keeps decision_commit NULL; the next intake of the agent retries it.
 
-Tests: app/tests/test_code_requests.py (parsers, flag off, pipeline agent, core approval with version and operator commit, edit, version conflict, reject, OPERATOR.md, invalid/superseded/withdrawn, packages stored and rejected, start scan, hostile symlink and hard link with a symlink blob in main), app/tests/test_migration_1490.py, frontend Requests.test.tsx and the tab list of CodeAgentScreen.test.tsx.
+Tests: app/tests/test_code_requests.py (parsers, flag off, pipeline agent, core approval with version and operator commit, edit, version conflict, reject, OPERATOR.md, invalid/superseded/withdrawn, packages stored and rejected, start scan, hostile symlink and hard link with a symlink blob in main), app/tests/test_migration_1510.py, frontend Requests.test.tsx and the tab list of CodeAgentScreen.test.tsx.
 
 Verified at commit 96e2cfe: mise run check passes (lint, mypy 420 files, app 3840 passed and 11 skipped, integration 57 and 10, frontend 469).
 <!-- SECTION:NOTES:END -->
