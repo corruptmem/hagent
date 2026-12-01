@@ -129,6 +129,36 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+def _schedule_request(
+    item: store.Item, source: str, due: datetime, count: int
+) -> InvocationRequest:
+    """The invocation of one run of a schedule item."""
+    spec = item.spec
+    schedule = {
+        "id": item.id,
+        "type": spec["type"],
+        "due_at": _iso(due),
+        "missed_count": count,
+    }
+    if item.declared_id is not None:
+        # A code agent matches on the ID of its agent.toml.
+        schedule["id"] = item.declared_id
+        schedule["item_id"] = item.id
+    for key in ("cron", "every_seconds", "note"):
+        if key in spec:
+            schedule[key] = spec[key]
+    data: dict[str, Any] = {"schedule": schedule}
+    if "data" in spec:
+        data["data"] = spec["data"]
+    if spec.get("review"):
+        data[REVIEW_KEY] = {"reason": SCHEDULE_REVIEW}
+    caller: dict[str, Any] = {"schedule_id": item.id}
+    if spec.get("review"):
+        # The mark that the app wrote ``data.review`` (task-59).
+        caller[REVIEW_KEY] = SCHEDULE_REVIEW
+    return InvocationRequest(item.agent_id, source, data=data, caller=caller)
+
+
 def _iso(value: datetime) -> str:
     return value.astimezone(UTC).isoformat()
 
@@ -725,6 +755,14 @@ class SchedulerComponent:
                 return
             waiting = self._waiting.get(agent.id, {})
             held = waiting.get(item.id)
+            if not agent.enabled:
+                # A turned-off agent gets no run (TASK-78). A waiting run of
+                # the item goes too, so that ``_release`` ends.
+                if held is not None:
+                    waiting.pop(item.id, None)
+                    due, count = min(due, held.due), count + held.count
+                await self._skip_agent_off(agent.id, item.id, source, due, count)
+                return
             wait = await self._wait_for_slot(agent)
             if wait is not None:
                 waits = await self._hold(
@@ -736,29 +774,7 @@ class SchedulerComponent:
                 # takes it over, with the earlier due time.
                 waiting.pop(item.id, None)
                 due, count = min(due, held.due), count + held.count
-            schedule = {
-                "id": item.id,
-                "type": spec["type"],
-                "due_at": _iso(due),
-                "missed_count": count,
-            }
-            if item.declared_id is not None:
-                # A code agent matches on the ID of its agent.toml.
-                schedule["id"] = item.declared_id
-                schedule["item_id"] = item.id
-            for key in ("cron", "every_seconds", "note"):
-                if key in spec:
-                    schedule[key] = spec[key]
-            data: dict[str, Any] = {"schedule": schedule}
-            if "data" in spec:
-                data["data"] = spec["data"]
-            if spec.get("review"):
-                data[REVIEW_KEY] = {"reason": SCHEDULE_REVIEW}
-            caller: dict[str, Any] = {"schedule_id": item.id}
-            if spec.get("review"):
-                # The mark that the app wrote ``data.review`` (task-59).
-                caller[REVIEW_KEY] = SCHEDULE_REVIEW
-            request = InvocationRequest(item.agent_id, source, data=data, caller=caller)
+            request = _schedule_request(item, source, due, count)
             await self._submit(request, item.id, source, due, count)
         finally:
             if spec.get("type") == "timer" and not waits:
@@ -917,6 +933,29 @@ class SchedulerComponent:
         )
         self._spawn(self._await_result(handle, run_id))
 
+    async def _skip_agent_off(
+        self,
+        agent_id: str,
+        item_id: str | None,
+        source: str,
+        due: datetime,
+        count: int,
+    ) -> None:
+        """Record a run of a turned-off agent. The router gets nothing."""
+        await self._db.run(
+            lambda c: store.insert_run(
+                c,
+                agent_id=agent_id,
+                item_id=item_id,
+                source=source,
+                due_at=_iso(due),
+                at=_iso(self._clock()),
+                status="skipped_agent_off",
+                missed_count=count,
+            )
+        )
+        _LOG.info("skipped %s run of agent %s: the agent is off", source, agent_id)
+
     async def _await_result(self, handle: Handle, run_id: int) -> None:
         result = await handle.result()
         await self._db.run(
@@ -977,6 +1016,11 @@ class SchedulerComponent:
             return
         self._last_fallback[agent_id] = now
         self._sync_wake_job(agent)
+        if not agent.enabled:
+            # The skip counts as a wake-up too, so the next one comes an
+            # interval later, also after a restart (TASK-78).
+            await self._skip_agent_off(agent_id, None, WAKE_UP_SOURCE, due, count)
+            return
         review: dict[str, Any] = {
             "reason": "wake_up",
             "min_interval_seconds": interval,

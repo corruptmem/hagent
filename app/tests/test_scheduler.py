@@ -865,6 +865,84 @@ async def test_a_refused_invocation_is_recorded(home: FakeHA, tmp_path: Path) ->
         assert (await env.runs(agent))[0]["result_code"] == "agent_off"
 
 
+async def test_a_schedule_of_a_turned_off_agent_is_skipped(
+    home: FakeHA, tmp_path: Path
+) -> None:
+    """TASK-78: no router submit, one skipped run, and a normal run when on."""
+    async with scheduler_env(home, tmp_path) as env:
+        agent = await env.agent(**READ_HALL)
+        hourly = await env.create(
+            agent, "schedule", {"type": "cron", "cron": "0 * * * *"}
+        )
+        await env.agents.set_enabled(agent.id, False)
+        await env.scheduler.fire(f"item:{hourly}")
+        assert env.router.requests == []
+        runs = await env.runs(agent)
+        assert [(r["status"], r["invocation_id"]) for r in runs] == [
+            ("skipped_agent_off", None)
+        ]
+        # The skip does not count for the minimum interval: the next due
+        # run after the agent is on again fires normally.
+        await env.agents.set_enabled(agent.id, True)
+        await env.scheduler.fire(f"item:{hourly}")
+        [request] = env.router.requests
+        assert request.data["schedule"]["id"] == hourly
+        runs = await env.runs(agent)
+        assert [r["status"] for r in runs] == ["skipped_agent_off", "submitted"]
+
+
+async def test_a_waiting_run_of_an_agent_that_is_turned_off_goes(
+    home: FakeHA, tmp_path: Path
+) -> None:
+    """TASK-78: a deferred run is recorded as skipped, and the wait ends."""
+    async with scheduler_env(home, tmp_path) as env:
+
+        async def sleep(seconds: float) -> None:
+            env.clock.offset += timedelta(seconds=seconds)
+
+        env.scheduler.sleep = sleep
+        agent = await env.agent(scheduling__min_interval_seconds=60, **READ_HALL)
+        first, second = [
+            await env.create(agent, "schedule", {"type": "cron", "cron": "0 4 1 1 *"})
+            for _ in range(2)
+        ]
+        await env.scheduler.fire(f"item:{first}")
+        await env.agents.set_enabled(agent.id, False)
+        await env.scheduler.fire(f"item:{second}")
+
+        async def skipped() -> bool:
+            runs = await env.runs(agent)
+            return [r["status"] for r in runs] == ["submitted", "skipped_agent_off"]
+
+        await eventually(skipped)
+        assert len(env.router.requests) == 1
+
+        # A run that already waits when the agent is turned off goes too.
+        await env.agents.set_enabled(agent.id, True)
+        env.clock.offset += timedelta(seconds=61)
+        await env.scheduler.fire(f"item:{first}")
+        release = asyncio.Event()
+
+        async def hold(seconds: float) -> None:
+            await release.wait()
+            env.clock.offset += timedelta(seconds=seconds)
+
+        env.scheduler.sleep = hold
+        await env.scheduler.fire(f"item:{second}")
+        await env.agents.set_enabled(agent.id, False)
+        release.set()
+
+        async def released() -> bool:
+            runs = await env.runs(agent)
+            return [r["status"] for r in runs][-2:] == [
+                "deferred",
+                "skipped_agent_off",
+            ] and agent.id not in env.scheduler._waiting
+
+        await eventually(released)
+        assert len(env.router.requests) == 2
+
+
 # ------------------------------------------------------------- AC 6
 
 
@@ -943,6 +1021,38 @@ async def test_the_wake_up_follows_the_last_fallback_invocation(
         assert abs((due - (clock() + timedelta(hours=1))).total_seconds()) < 1
         runs = await env.runs(agent)
         assert [(r["source"], r["item_id"]) for r in runs] == [("review", None)]
+
+
+async def test_a_wake_up_of_a_turned_off_agent_is_skipped(
+    home: FakeHA, tmp_path: Path
+) -> None:
+    """TASK-78: no router submit, one skipped run each interval, normal when on."""
+    clock = Clock()
+    async with scheduler_env(home, tmp_path, clock=clock) as env:
+        agent = await env.agent(wake_up__min_interval_seconds=3600, **READ_HALL)
+        await wait_until(lambda: env.job(f"wake:{agent.id}") is not None)
+        await env.agents.set_enabled(agent.id, False)
+        clock.offset = timedelta(hours=2)
+        await env.scheduler.fire(f"wake:{agent.id}")
+        assert env.router.requests == []
+        runs = await env.runs(agent)
+        assert [(r["status"], r["source"], r["item_id"]) for r in runs] == [
+            ("skipped_agent_off", "review", None)
+        ]
+        # The skip counts as a wake-up: the next one is an interval later,
+        # and a fire before that records nothing.
+        due = _wake_due(env, agent)
+        assert abs((due - (clock() + timedelta(hours=1))).total_seconds()) < 1
+        await env.scheduler.fire(f"wake:{agent.id}")
+        assert len(await env.runs(agent)) == 1
+        # Turned on again, the next due wake-up invokes the fallback.
+        await env.agents.set_enabled(agent.id, True)
+        clock.offset = timedelta(hours=3, seconds=1)
+        await env.scheduler.fire(f"wake:{agent.id}")
+        [request] = env.router.of("review")
+        assert request.caller == {"review": "wake_up"}
+        runs = await env.runs(agent)
+        assert [r["status"] for r in runs] == ["skipped_agent_off", "submitted"]
 
 
 async def test_an_overdue_wake_up_fires_on_start(home: FakeHA, tmp_path: Path) -> None:

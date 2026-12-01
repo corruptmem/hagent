@@ -1359,6 +1359,11 @@ at runtime is skipped, and the next wake-up is an interval later.
   moves the job. Otherwise it submits a `review` invocation with
   `data.review.reason` `wake_up`, and counts the fire as a fallback
   invocation.
+- A turned-off agent gets no invocation from `_fire_item` or
+  `_fire_wake` (TASK-78). Each fire records one `skipped_agent_off` run
+  and submits nothing to the router. `_fire_item` also drops a waiting run
+  of the item, so that `_release` ends. `_fire_wake` moves the job first,
+  so the skip counts as a wake-up.
 - On start, `store.last_fallback_times` reads the last fallback invocation
   of each agent from `invocations`, and the last wake-up run from
   `scheduler_runs`. The reconcile puts an overdue job at now, so the
