@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-12-01 00:34'
+updated_date: '2026-12-01 05:00'
 labels:
   - code-first
 dependencies:
@@ -50,4 +50,6 @@ From the TASK-66.3 review (N5):
 - --no-config turns off uv.toml discovery only. uv still reads [tool.uv] and [tool.uv.sources] in the stored pyproject.toml. When the app merges a package request into the stored copy, it must not carry [tool.uv] tables from the request (indexes, sources, find-links).
 
 Operator decision (2026-12-01, lead): package requests are default-permissive with guards (7-day minimum age, wheels only, hashes in uv.lock, [tool.uv] of the agent dropped); the operator is notified and can revoke. Core and OPERATOR.md requests keep approval. TASK-66.9.2 changed to match. Parent AC #2 and #4 now read for packages as in TASK-66.9.2.
+
+TASK-66.9.1 (intake, core and OPERATOR.md requests with approval) and TASK-66.9.2 (default-permissive package requests with guards and revoke) are built on branch task-66.9 (commits a6ad7c3, 00b76b1, bd3418c, 252159b, 96e2cfe). mise run check passes. Not finalised: review first.
 <!-- SECTION:NOTES:END -->

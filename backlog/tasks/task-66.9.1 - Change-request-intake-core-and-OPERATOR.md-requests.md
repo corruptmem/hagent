@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-30 22:06'
-updated_date: '2026-11-30 22:31'
+updated_date: '2026-12-01 05:00'
 labels:
   - code-first
 dependencies: []
@@ -70,4 +70,6 @@ Decisions for the review:
 - A failed decision commit keeps decision_commit NULL; the next intake of the agent retries it.
 
 Tests: app/tests/test_code_requests.py (parsers, flag off, pipeline agent, core approval with version and operator commit, edit, version conflict, reject, OPERATOR.md, invalid/superseded/withdrawn, packages stored and rejected, start scan, hostile symlink and hard link with a symlink blob in main), app/tests/test_migration_1490.py, frontend Requests.test.tsx and the tab list of CodeAgentScreen.test.tsx.
+
+Verified at commit 96e2cfe: mise run check passes (lint, mypy 420 files, app 3840 passed and 11 skipped, integration 57 and 10, frontend 469).
 <!-- SECTION:NOTES:END -->

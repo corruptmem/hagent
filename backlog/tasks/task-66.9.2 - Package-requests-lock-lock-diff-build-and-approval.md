@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-30 22:06'
-updated_date: '2026-12-01 01:07'
+updated_date: '2026-12-01 05:00'
 labels:
   - code-first
 dependencies:
@@ -79,4 +79,6 @@ Decisions for the review:
 - --exclude-newer applies to all pins of the lock, not only the new packages. A pin of the old lock newer than the cutoff can change; the lock diff shows it.
 - The 7-day rule uses the upload time of the index (uv --exclude-newer), not a separate check per package.
 - A revoke restores only the requested names. Transitive packages follow from the new lock.
+
+Verified at commit 96e2cfe: mise run check passes (lint, mypy 420 files, app 3840 passed and 11 skipped, integration 57 and 10, frontend 469).
 <!-- SECTION:NOTES:END -->
