@@ -24,13 +24,48 @@ The provider-specific settings (``openai_reasoning_effort``,
 ``openrouter_reasoning``) are not used: Pydantic AI sends
 ``openai_reasoning_effort`` also to a model without reasoning, and OpenAI
 refuses such a request.
+
+Reasoning summaries (TASK-81):
+
+A **reasoning summary** is a readable summary of the reasoning of a model.
+Without it, the OpenAI Responses API returns the reasoning only in
+encrypted form, and the chat transcript shows "Thinking (hidden by the
+provider)". Pydantic AI asks for a summary only when the model setting
+``thinking_summary`` is ``True``. ``SummaryFallbackModel`` adds this
+setting to each chat request. Pydantic AI writes it in the form of each
+provider:
+
+- OpenAI (Responses API): ``reasoning.summary="auto"``, only when the
+  request reasons: it has a ``thinking`` effort, or the model reasons by
+  default. GPT-5.1 and later do not reason by default. A model without
+  reasoning gets no ``reasoning`` field.
+- OpenRouter: nothing. Pydantic AI sends only ``False`` to OpenRouter.
+
+The provider-specific setting ``openai_reasoning_summary`` is not used.
+
+OpenAI can refuse a summary: an organization must be verified to get
+summaries. The refusal is an HTTP 400 error that names the summary
+(``refused_summary``). ``SummaryFallbackModel`` then sends the request again
+once without the summary. When that request gets past the error, the model
+adds the provider and the model to ``SummaryRefusals``. The providers
+component keeps one ``SummaryRefusals`` for all chat models, so later
+requests to that model do not ask for a summary. An app restart clears it.
+The meter wraps ``SummaryFallbackModel``, so it records one call for the
+request. A refused request has no cost.
 """
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any, Literal, get_args
 
-from pydantic_ai.models import Model
+from pydantic_ai.exceptions import ModelHTTPError
+from pydantic_ai.messages import ModelMessage, ModelResponse
+from pydantic_ai.models import Model, ModelRequestParameters, StreamedResponse
+from pydantic_ai.models.wrapper import WrapperModel
+from pydantic_ai.settings import ModelSettings
+from pydantic_ai.tools import RunContext
 
 ReasoningEffort = Literal["minimal", "low", "medium", "high"]
 EFFORTS: tuple[ReasoningEffort, ...] = get_args(ReasoningEffort)
@@ -52,3 +87,133 @@ def effort_applies(model: Model) -> bool:
         profile.get("supports_thinking", False)
         or profile.get("thinking_always_enabled", False)
     )
+
+
+_HTTP_BAD_REQUEST = 400
+
+
+def refused_summary(err: BaseException) -> bool:
+    """True when ``err`` is a provider refusal of the reasoning summary.
+
+    That is an HTTP 400 error whose body names the ``reasoning.summary``
+    parameter, or whose message names reasoning summaries.
+    """
+    if not isinstance(err, ModelHTTPError) or err.status_code != _HTTP_BAD_REQUEST:
+        return False
+    body = err.body
+    if isinstance(body, dict) and isinstance(body.get("error"), dict):
+        body = body["error"]
+    if isinstance(body, dict):
+        if body.get("param") == "reasoning.summary":
+            return True
+        text = str(body.get("message") or "")
+    else:
+        text = str(body or "")
+    text = f"{text} {err.message}".lower()
+    return "summary" in text or "summaries" in text
+
+
+def _without_summary(settings: ModelSettings | None) -> ModelSettings:
+    out = dict(settings or {})
+    out.pop("thinking_summary", None)
+    return out  # type: ignore[return-value]
+
+
+class SummaryRefusals:
+    """The provider and model pairs that refused a reasoning summary."""
+
+    def __init__(self) -> None:
+        self._pairs: set[tuple[str, str]] = set()
+
+    def refused(self, provider: str, model: str) -> bool:
+        """True when ``model`` of ``provider`` refused a summary."""
+        return (provider, model) in self._pairs
+
+    def add(self, provider: str, model: str) -> None:
+        """Remember that ``model`` of ``provider`` refused a summary."""
+        self._pairs.add((provider, model))
+
+
+class SummaryFallbackModel(WrapperModel):
+    """A chat model that asks for a reasoning summary (module docstring).
+
+    It adds ``thinking_summary=True`` to the settings of each request. When
+    the provider refuses the summary, it sends the request again once
+    without ``thinking_summary``. The setting is removed, not set to
+    ``False``: Pydantic AI sends ``False`` to OpenRouter as
+    ``reasoning.exclude``. A streamed request is sent again only when
+    the stream fails to open, never after the caller got the stream.
+    """
+
+    def __init__(
+        self, wrapped: Model, *, provider: str, refusals: SummaryRefusals
+    ) -> None:
+        super().__init__(wrapped)
+        self._summary_provider = provider
+        self.refusals = refusals
+
+    def _with_summary(self, model_settings: ModelSettings | None) -> ModelSettings:
+        if self.refusals.refused(self._summary_provider, self.wrapped.model_name):
+            return _without_summary(model_settings)
+        return {**(model_settings or {}), "thinking_summary": True}
+
+    def _fallback(
+        self, err: Exception, settings: ModelSettings
+    ) -> ModelSettings | None:
+        """The settings without the summary, or ``None`` when ``err`` is
+        not a refusal of the summary of this request."""
+        if not settings.get("thinking_summary") or not refused_summary(err):
+            return None
+        return _without_summary(settings)
+
+    def _remember(self) -> None:
+        self.refusals.add(self._summary_provider, self.wrapped.model_name)
+
+    async def request(
+        self,
+        messages: list[ModelMessage],
+        model_settings: ModelSettings | None,
+        model_request_parameters: ModelRequestParameters,
+    ) -> ModelResponse:
+        settings = self._with_summary(model_settings)
+        try:
+            return await self.wrapped.request(
+                messages, settings, model_request_parameters
+            )
+        except ModelHTTPError as err:
+            fallback = self._fallback(err, settings)
+            if fallback is None:
+                raise
+        response = await self.wrapped.request(
+            messages, fallback, model_request_parameters
+        )
+        self._remember()
+        return response
+
+    @asynccontextmanager
+    async def request_stream(
+        self,
+        messages: list[ModelMessage],
+        model_settings: ModelSettings | None,
+        model_request_parameters: ModelRequestParameters,
+        run_context: RunContext[Any] | None = None,
+    ) -> AsyncIterator[StreamedResponse]:
+        settings = self._with_summary(model_settings)
+        async with AsyncExitStack() as stack:
+            try:
+                stream = await stack.enter_async_context(
+                    self.wrapped.request_stream(
+                        messages, settings, model_request_parameters, run_context
+                    )
+                )
+            except ModelHTTPError as err:
+                fallback = self._fallback(err, settings)
+                if fallback is None:
+                    raise
+                stream = await stack.enter_async_context(
+                    self.wrapped.request_stream(
+                        messages, fallback, model_request_parameters, run_context
+                    )
+                )
+                self._remember()
+            yield stream

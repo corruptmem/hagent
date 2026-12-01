@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Providers: chat requests that reason ask OpenAI for a reasoning summary (TASK-81): a model with a reasoning effort, or a code agent turn with the Thinking capability. The chat of a code agent shows the summary as a Thinking step, not "Thinking (hidden by the provider)". When OpenAI refuses summaries (an organization that is not verified), the request runs again without the summary, and later requests to that model do not ask for it until the app restarts. The cost record does not change.
+
 ## 0.5.10
 
 - Code agents: the sandbox now has ripgrep (`rg`). The `smart_search` tool needs it and failed without it.

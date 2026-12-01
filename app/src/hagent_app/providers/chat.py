@@ -62,6 +62,11 @@ capability), a provider cache setting, or a ``CachePoint`` in the messages.
 (``reasoning.py``). ``reasoning_effort_sent`` is true when the requests
 carry it. The meter records both for each request.
 
+``ProvidersComponent.chat_model`` puts a ``SummaryFallbackModel``
+(``reasoning.py``) between ``MeteredModel`` and the provider model. It asks
+for a reasoning summary and sends a refused request again without it, in
+the same metered call.
+
 ``MeteredModel.compact_messages`` projects the instruction state of the
 history (``prepare_messages``) before the provider compaction. The
 instruction state is the ``InstructionBaselinePart`` and

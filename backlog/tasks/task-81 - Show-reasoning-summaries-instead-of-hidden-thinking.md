@@ -1,9 +1,11 @@
 ---
 id: TASK-81
 title: Show reasoning summaries instead of hidden thinking
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder'
 created_date: '2026-12-01 00:09'
+updated_date: '2026-12-01 00:13'
 labels:
   - providers
 dependencies: []
@@ -24,3 +26,12 @@ The chat transcript shows 'Thinking (hidden by the provider)' for OpenAI reasoni
 - [ ] #3 The chat transcript shows the summary text as a Thinking step when the provider returns one, and still shows the hidden label when it does not
 - [ ] #4 Metering is unchanged: a test shows the same usage record with and without a summary
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. providers/reasoning.py: SummaryFallbackModel (WrapperModel) adds thinking_summary=True to each request unless the (provider, model) pair is in the refused set of ProvidersComponent; on a 400 that names reasoning summaries, retry once without the summary, and remember the pair when the retry gets past the error. request and request_stream (retry only before the stream opens).
+2. ProvidersComponent.chat_model wraps the provider model inside MeteredModel, so every chat model (pipeline, code, side models) gets it and the meter records one call.
+3. Tests: request body (reasoning.summary=auto), OpenRouter body unchanged, fallback with fake transport, refusal remembered per provider and model, metering same with and without summary, transcript thinking step with summary and hidden label (backend and frontend).
+4. Docs: reasoning.py docstring, design section 16 if it lists sent fields, CHANGELOG.
+<!-- SECTION:PLAN:END -->

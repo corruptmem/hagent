@@ -52,7 +52,12 @@ from hagent_app.providers.openrouter_prices import (
     load_stored,
 )
 from hagent_app.providers.prices import PriceTable
-from hagent_app.providers.reasoning import effort_applies, reasoning_settings
+from hagent_app.providers.reasoning import (
+    SummaryFallbackModel,
+    SummaryRefusals,
+    effort_applies,
+    reasoning_settings,
+)
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -110,6 +115,8 @@ class ProvidersComponent:
         # definition at any time.
         self.cache_table = CacheTable()
         self._default_cache_lifetime: str | None = None
+        # The chat models that refused a reasoning summary (``reasoning.py``).
+        self.summary_refusals = SummaryRefusals()
 
     async def start(self, ctx: AppContext) -> None:
         base = ctx.config.section("providers", ProvidersConfig)
@@ -248,6 +255,10 @@ class ProvidersComponent:
         ``reasoning_effort`` is the reasoning effort of the model reference
         (``reasoning.py``). ``None`` sends nothing. The meter records the
         effort and whether the request carries it.
+
+        Each request asks for a reasoning summary, and falls back without
+        it when the provider refuses it (``reasoning.py``,
+        ``SummaryFallbackModel``).
         """
         if self._config is None or self._keys is None or self._client is None:
             raise NotStartedError(self.name)
@@ -279,7 +290,9 @@ class ProvidersComponent:
             compaction_timeout=self._config.chat_request_timeout_seconds,
         )
         return MeteredModel(
-            inner,
+            SummaryFallbackModel(
+                inner, provider=provider, refusals=self.summary_refusals
+            ),
             self.meter,
             provider=provider,
             agent_id=agent_id,
