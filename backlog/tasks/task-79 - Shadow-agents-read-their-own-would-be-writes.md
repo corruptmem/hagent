@@ -1,11 +1,11 @@
 ---
 id: TASK-79
 title: Shadow agents read their own would-be writes
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-30 23:01'
-updated_date: '2026-12-01 10:36'
+updated_date: '2026-12-01 10:37'
 labels:
   - code-first
   - shadow
@@ -22,12 +22,12 @@ A shadow code agent reads the live HA value of each entity it would write. When 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 In shadow mode, ha.get_state (single and bulk) returns the agent's last would-be value for an entity it wrote, and marks the state as a shadow value
-- [ ] #2 The overlay maps the common write services to the state or attribute they set (input_number/input_select/input_boolean/input_text set and toggle services, switch/light/fan turn_on and turn_off, climate set_temperature and set_hvac_mode); other services leave the live value and the read says so
-- [ ] #3 The handle() invocation context and any state snapshot given to code use the same overlay
-- [ ] #4 Live-mode agents and other agents never see another agent's shadow values; a test proves it
-- [ ] #5 The overlay ends when the mode changes to live, and a test proves that the first live run reads the real HA value
-- [ ] #6 docs/design-code-first.md section 16 and docs/api.md describe the overlay
+- [x] #1 In shadow mode, ha.get_state (single and bulk) returns the agent's last would-be value for an entity it wrote, and marks the state as a shadow value
+- [x] #2 The overlay maps the common write services to the state or attribute they set (input_number/input_select/input_boolean/input_text set and toggle services, switch/light/fan turn_on and turn_off, climate set_temperature and set_hvac_mode); other services leave the live value and the read says so
+- [x] #3 The handle() invocation context and any state snapshot given to code use the same overlay
+- [x] #4 Live-mode agents and other agents never see another agent's shadow values; a test proves it
+- [x] #5 The overlay ends when the mode changes to live, and a test proves that the first live run reads the real HA value
+- [x] #6 docs/design-code-first.md section 16 and docs/api.md describe the overlay
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -67,3 +67,9 @@ Review fixes 2 (merge of impl2, then the fix commit):
 
 Correction: test_shadow_overlay.py has 57 tests, not 61.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Merged into impl2. Shadow agents read their own would-be writes (state, latest, find_entities) for mapped services; relative services resolve at record time; the overlay stays after a real HA change for up to 24 h with the live value in the marker; values HA would refuse keep the earlier overlay value.
+<!-- SECTION:FINAL_SUMMARY:END -->
