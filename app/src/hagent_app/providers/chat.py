@@ -15,8 +15,10 @@ model requests, so the meter works per request, not per run. The agent turn
 (task-10) gives a ``MeteredModel`` to its Pydantic AI agent.
 
 The SDK clients do not retry (``max_retries=0``). The runtime retries a
-failed request around ``MeteredModel`` (``router/retry.py``), so that the
-meter records each attempt.
+failed request around ``MeteredModel`` (``providers/retry.py``): an agent
+run with the Pydantic AI capability ``RetryOnModelErrors``, a model that a
+capability gives to its own agent with ``RetryingModel``. So the meter
+records each attempt.
 
 ``stream`` (TASK-76) makes ``request`` send a streamed request and read it
 to the end. The read timeout of the HTTP client (model setting
@@ -31,8 +33,9 @@ records the streamed call as ``request_stream`` does. The model setting
 The read timeout is the timeout of the SDK client of the chat model
 (``build_chat_model``), with a 10 s connect timeout. The native compaction
 (``compact_messages``) does not stream. It uses a copy of the SDK client
-with the request limit as its read timeout, and it runs under the
-``request_timeout`` deadline.
+with the request limit as its read timeout. ``compact_messages`` limits
+the call to the ``request_timeout`` and then raises ``ModelRequestTimeout``,
+as Pydantic AI does for a request.
 
 Cost of a stream that fails (``request_stream``):
 
@@ -74,6 +77,7 @@ copy that goes to the provider is projected.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -103,15 +107,11 @@ from pydantic_ai.models import (
     ModelRequestParameters,
     StreamedResponse,
 )
-from pydantic_ai.models._request_timeout import (
-    enforce_request_deadline,
-    start_request_deadline,
-)
 from pydantic_ai.models.openai import OpenAIResponsesModel
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.providers.openrouter import OpenRouterProvider
-from pydantic_ai.settings import ModelSettings
+from pydantic_ai.settings import ModelSettings, merge_model_settings
 from pydantic_ai.tools import RunContext
 from pydantic_ai.usage import RequestUsage
 from pydantic_core import to_json
@@ -468,15 +468,21 @@ class MeteredModel(WrapperModel):
         estimate = self._estimate(
             messages, settings, request_context.model_request_parameters
         )
-        deadline = start_request_deadline(self.wrapped, settings, stream=False)
-        with enforce_request_deadline(deadline):
-            async with self._meter.call(
-                self._spec(messages, settings), estimate
-            ) as call:
-                response = await self.wrapped.compact_messages(
-                    request_context, instructions=instructions
-                )
-                call.complete(token_usage(response.usage), reported_cost(response))
+        merged = merge_model_settings(self.wrapped.settings, settings) or {}
+        limit = merged.get("request_timeout")
+        try:
+            async with asyncio.timeout(limit):
+                async with self._meter.call(
+                    self._spec(messages, settings), estimate
+                ) as call:
+                    response = await self.wrapped.compact_messages(
+                        request_context, instructions=instructions
+                    )
+                    call.complete(token_usage(response.usage), reported_cost(response))
+        except TimeoutError as err:
+            if limit is None:
+                raise
+            raise ModelRequestTimeout(self.wrapped.model_name, limit) from err
         return response
 
     async def batch_create(self, requests: Sequence[Any]) -> Any:

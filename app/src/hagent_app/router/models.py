@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Literal
 
+from hagent_app import json_text
 from hagent_app.turns.history import conversation_key
 from hagent_app.turns.models import (
     REVIEW_KEY,
@@ -158,6 +159,14 @@ class InvocationRequest:
         if self.source in CONVERSATION_SOURCES and not self.conversation_id:
             msg = f"a {self.source} invocation needs a conversation ID"
             raise ValueError(msg)
+        # JSON has no NaN or Infinity (task-67). The caller data and the
+        # result schema come from callers, so a request with such a number
+        # fails. ``to_json`` writes any other one as null.
+        if json_text.has_non_finite(self.data) or json_text.has_non_finite(
+            self.result_schema
+        ):
+            msg = "the request holds a number that is not finite (NaN or Infinity)"
+            raise ValueError(msg)
 
     @property
     def source_key(self) -> str:
@@ -227,7 +236,7 @@ class InvocationRequest:
 
     def to_json(self) -> str:
         """The JSON text that the queue row keeps."""
-        return json.dumps(
+        return json_text.dumps(
             {
                 "agent_id": self.agent_id,
                 "source": self.source,

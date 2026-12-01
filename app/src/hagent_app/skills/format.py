@@ -267,5 +267,11 @@ def compose_skill(
 
 
 def extra_json(doc: SkillDoc) -> str:
-    """The optional front matter fields as JSON text, for storage."""
-    return json.dumps(dict(doc.extra), sort_keys=True, ensure_ascii=False)
+    """The optional front matter fields as JSON text, for storage.
+
+    ``_extra`` keeps each value as text, so a YAML ``.nan`` or ``.inf`` is
+    the text ``nan`` or ``inf``. ``allow_nan=False`` keeps that true.
+    """
+    return json.dumps(
+        dict(doc.extra), sort_keys=True, ensure_ascii=False, allow_nan=False
+    )

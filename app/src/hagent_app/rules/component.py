@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from hagent_app.pipeline.models import ModelAccess
-from hagent_app.router.retry import RetryPolicy
+from hagent_app.providers.retry import RetryPolicy
 from hagent_app.rules.config import RulesConfig
 from hagent_app.rules.stage import ForkStarter, RuleEngine, SubAgentRunner
 from hagent_app.rules.store import AgentStateStores, RuleStore

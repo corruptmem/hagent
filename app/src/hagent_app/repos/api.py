@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from hagent_app.agents.store import find_agent
-from hagent_app.http.errors import ApiError
+from hagent_app.http.errors import ApiError, json_response
 from hagent_app.repos import viewer
 from hagent_app.repos.git import GitError
 from hagent_app.settings.model import DEFAULT_REPO_GIT_WARNING_MB
@@ -137,7 +137,7 @@ class RepoApi:
                 viewer.list_folder, tree, path, offset=offset, limit=limit
             )
 
-        return web.json_response(await self._call(run))
+        return json_response(await self._call(run))
 
     async def file(self, request: web.Request) -> web.Response:
         """One file of the working tree."""
@@ -148,7 +148,7 @@ class RepoApi:
         async def run() -> dict[str, Any]:
             return await asyncio.to_thread(viewer.read_file, tree, path)
 
-        return web.json_response(await self._call(run))
+        return json_response(await self._call(run))
 
     async def commits(self, request: web.Request) -> web.Response:
         """One page of the commit log, newest first."""
@@ -160,7 +160,7 @@ class RepoApi:
         async def run() -> dict[str, Any]:
             return await viewer.log(git, skip=skip, limit=limit)
 
-        return web.json_response(await self._call(run))
+        return json_response(await self._call(run))
 
     async def commit(self, request: web.Request) -> web.Response:
         """One commit with its diff."""
@@ -171,7 +171,7 @@ class RepoApi:
         async def run() -> dict[str, Any]:
             return await viewer.commit(git, sha)
 
-        return web.json_response(await self._call(run))
+        return json_response(await self._call(run))
 
     async def changes(self, request: web.Request) -> web.Response:
         """The uncommitted changes, with the diff against HEAD."""
@@ -183,7 +183,7 @@ class RepoApi:
             async with service.lock(agent_id):
                 return await viewer.changes(git, tree)
 
-        return web.json_response(await self._call(run))
+        return json_response(await self._call(run))
 
     async def storage(self, request: web.Request) -> web.Response:
         """The git size, the warning and the last repack. No git runs."""
@@ -191,7 +191,7 @@ class RepoApi:
         size = await service.git_size(agent_id)
         record = await service.repack_record(agent_id)
         limit = self._warning_bytes()
-        return web.json_response(
+        return json_response(
             {
                 "git_bytes": size,
                 "warning_bytes": limit,

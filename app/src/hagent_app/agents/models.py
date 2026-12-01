@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Literal
 
 from hagent_app.agents.definition import AgentDefinition
@@ -32,6 +33,10 @@ class Agent:
     version of the agent-owned pipeline, and ``pipeline_version`` its number
     (0: the agent has no pipeline version yet). ``parent_agent_id`` names
     the parent of a sub-agent (task-51.5), or is ``None``.
+
+    ``code_commit_at`` and ``code_commit_sha`` give the time and the SHA of
+    the last commit by a code agent to its repository (TASK-85), or are
+    ``None``. Commits of the app and of the operator do not set them.
     """
 
     id: str
@@ -45,6 +50,19 @@ class Agent:
     pipeline_version: int = 0
     pipeline: PipelineConfig = EMPTY_PIPELINE
     parent_agent_id: str | None = None
+    code_commit_at: str | None = None
+    code_commit_sha: str | None = None
+
+    @property
+    def changed_at(self) -> str:
+        """The later of ``updated_at`` and ``code_commit_at``."""
+        if self.code_commit_at is None:
+            return self.updated_at
+        return max(
+            self.updated_at,
+            self.code_commit_at,
+            key=datetime.fromisoformat,
+        )
 
 
 @dataclass(frozen=True, slots=True)

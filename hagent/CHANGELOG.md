@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Code agents: the column Changed of the agents list now shows the time of the last commit by the agent, when it is later than the last definition change (TASK-85). Commits of the app and of the operator do not count. The agent page shows the time and the short SHA of that commit next to the version. The API adds `changed_at` and `code_commit` to the agent object.
+- Providers: an agent run retries a failed chat request with the Pydantic AI capability `RetryOnModelErrors` (TASK-77). The options `router.retry_attempts`, `retry_base_delay` and `retry_max_delay` stay. In an agent run, each wait now has a random part (up to half of it). When the provider asks for a wait (`retry_after`), an agent run waits that long. It does not retry when that wait is longer than `retry_max_delay`. The models that Pydantic AI capabilities give to agents of their own (for example Advisor) keep the old waits. The cost records of the attempts stay the same.
+- Safety: the tool executor refuses a call whose arguments hold `NaN`, `Infinity` or `-Infinity` (`invalid_arguments`, TASK-67). The rule applies to calls from a model turn, from code and from a rule, and the audit log records each refusal. Before, a model call ran with such a number, but its audit row recorded `null`. The rule store refuses such a spec (`invalid_spec`), and an invocation refuses such caller data. The API refuses a body with these tokens (`invalid_json`), and no API response holds them.
+- Scheduler: a schedule run or a minimum wake-up of a turned-off agent no longer goes to the router (TASK-78). Each one records a run with the status `skipped_agent_off`. Before, each run showed as a refused invocation with the error `agent_off`. When the agent is on again, the next due run fires normally.
 - Code agents in shadow mode read their own would-be writes (TASK-79).
   `ha.get_state`, `ha.find_entities` and the `latest` map of an event
   show the value that a would-be service call would set, with the key
@@ -9,6 +13,10 @@
   each run, so a control loop that steps from the current value made the
   same step again and again. A change to live ends the overlay at once.
   Other agents never see it.
+
+## 0.5.10
+
+- Code agents: the sandbox now has ripgrep (`rg`). The `smart_search` tool needs it and failed without it.
 
 ## 0.5.9
 
