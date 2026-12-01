@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-30 16:08'
-updated_date: '2026-11-30 22:06'
+updated_date: '2026-12-01 01:13'
 labels:
   - providers
 dependencies: []
@@ -39,3 +39,20 @@ TASK-76 made router/retry.py import pydantic_ai._fallback.request_stream_until_f
 6. Canary test for the private Pydantic AI names that stay (breakpoints.py: models._prompt_cache.LOOKBACK_SAFE_BLOCKS and OpenRouterModel private methods).
 7. Port the retry tests to agent runs; docs (design section 18, chat.py docstring), CHANGELOG.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Commit 512d1c4. mise run check passes (app 3830 passed, integration 57 + 10, frontend 462).
+
+AC #1: the agent runs that the app builds retry with RetryOnModelErrors (providers/retry.py model_retries, a subclass that logs each retry). The sites: turn runner, code turn, helper sub-agent, epoch summaries, tool result summaries, self.ask_model and handler decisions (pipeline/models.py). The retry_on predicate is hagent's retryable (ProviderHTTPError, HTTP 429/5xx), with ModelRequestTimeout excluded. RetryingChatModels still gives a RetryingModel; agent_model() takes it off and gives the capability, so no request retries twice.
+- The task description said to keep RetryingModel for rules models and self.ask_model. That did not hold: self.ask_model and the handler decisions run an Agent, and the rules stage has its own loop (it uses only RetryPolicy and retryable).
+- Why RetryingModel stays: Advisor, SmartSearch, TrajectoryJudge, FileUnderstanding and SummarizingCompaction get the side model and build Agents of their own. The app cannot add a capability to those agents. side_model() keeps RetryingModel outermost, so the helper agent takes it off.
+- RetryingModel now uses only public API. The graph's request_timeout deadline covers all its attempts (no _start_request_deadline override). Its request_stream retries only a stream that fails to open, not an error in the first event (no public way to read ahead). The agents that get it call request(), and MeteredModel.request reads the whole stream, so a failed stream is still retried there.
+
+AC #2: router/retry.py is gone, with its imports of pydantic_ai._fallback and models._request_timeout. chat.py compact_messages enforces request_timeout with asyncio.timeout and the public ModelRequestTimeout. The private import that remains: models._prompt_cache.LOOKBACK_SAFE_BLOCKS (providers/breakpoints.py). tests/test_pydantic_ai_private.py pins its value (18) and the private OpenRouterModel and OpenAIResponsesModel methods that breakpoints.py and chat.py use. It fails when any other private pydantic_ai import appears in app/src.
+
+Behaviour changes (CHANGELOG): each wait has jitter (up to half off). The runtime honours retry_after and does not retry when that wait is longer than retry_max_delay. The per-attempt cost records stay the same.
+
+Environment: a first full check hung, probably because /dev/shm filled (1.9 GB of pytest temp folders); I stopped it and deleted the folders. The integration venv of this worktree had a broken homeassistant install; uv sync --reinstall-package homeassistant fixed it.
+<!-- SECTION:NOTES:END -->
