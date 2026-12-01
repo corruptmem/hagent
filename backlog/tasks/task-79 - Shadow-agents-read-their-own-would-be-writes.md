@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-30 23:01'
-updated_date: '2026-12-01 10:35'
+updated_date: '2026-12-01 10:36'
 labels:
   - code-first
   - shadow
@@ -64,4 +64,6 @@ Review fixes 2 (merge of impl2, then the fix commit):
 - The test home has input_number.increment and decrement.
 - Downstream: ha_write rows of relative services now have a non-null value. The frontend does not read shadow writes. api.md describes the new value form.
 - Tests: test_shadow_overlay.py has 61 tests. mise run check passes: 3926 passed, 11 skipped; integration 57 + 10; frontend 464.
+
+Correction: test_shadow_overlay.py has 57 tests, not 61.
 <!-- SECTION:NOTES:END -->
