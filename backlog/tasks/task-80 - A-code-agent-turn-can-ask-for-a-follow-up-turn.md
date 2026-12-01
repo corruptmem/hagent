@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-11-30 23:52'
-updated_date: '2026-12-01 09:36'
+updated_date: '2026-12-01 10:45'
 labels:
   - code-first
 dependencies: []
@@ -65,4 +65,6 @@ Review round 2 (findings-2.md):
 - S-R3: the cancel path removes only the dropped chat IDs of its own turn.
 - S-R4: _resume keeps 'earlier' stopped turn IDs (at most MAX_RESUMES); _unresolved reads each of them.
 - N-R9 (goal.met true at the last retry in the harness span) is not changed.
+
+- Review round 3, S3-1: stop_turns calls stop_turn for each agent with a state, not only the running ones. The lock then waits for a start in progress, so code_agents off also stops a turn that starts at that time. Test added.
 <!-- SECTION:NOTES:END -->

@@ -1654,6 +1654,42 @@ async def test_a_turn_does_not_start_when_the_agent_goes_off_during_the_start(
     assert (await env.pending(agent)).kinds() == ["request_decision"]
 
 
+async def test_code_agents_off_stops_a_turn_that_starts_at_that_time(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review S3-1: the start holds the lock and reads ``code_agents`` (on),
+    then waits for its transaction. The operator turns ``code_agents`` off.
+    ``stop_turns`` waits for the lock of the agent, finds the new turn and
+    stops it."""
+    agent = await env.agent()
+    await env.waker.request_decision(agent.id, {"request_id": "r1"})
+    env.starter.gate = asyncio.Event()
+    gate, waiting = asyncio.Event(), asyncio.Event()
+    run = env.db.run
+
+    async def slow_run(fn: Any, *args: Any, **kwargs: Any) -> Any:
+        if getattr(fn, "__name__", "") == "take":
+            waiting.set()
+            await gate.wait()
+        return await run(fn, *args, **kwargs)
+
+    monkeypatch.setattr(env.db, "run", slow_run)
+    start = asyncio.ensure_future(env.waker.maybe_start(agent.id))
+    await asyncio.wait_for(waiting.wait(), timeout=30)
+    env.flag[0] = False
+    stop = asyncio.ensure_future(env.waker.stop_turns("code_agents_off"))
+    await asyncio.sleep(0)
+    gate.set()
+    assert await start
+    assert await stop == 1
+    assert not env.waker.running(agent.id)
+    [turn] = await env.db.run(lambda c: wake_store.list_turns(c, agent.id))
+    assert (turn["status"], turn["error"]) == (
+        "interrupted",
+        "stopped: code_agents_off",
+    )
+
+
 async def test_a_stop_after_the_starter_returned_lets_the_turn_end(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:

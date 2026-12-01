@@ -790,9 +790,11 @@ class Waker:
         return True
 
     async def stop_turns(self, cause: str) -> int:
-        """Stop the running turn of each agent (``stop_turn``)."""
-        running = [a for a in self._states if self.running(a)]
-        stopped = [await self.stop_turn(a, cause) for a in running]
+        """Stop the running turn of each agent (``stop_turn``). Each agent
+        with a state goes to ``stop_turn``, not only the running ones: its
+        lock waits for a start in progress, so that the stop also finds a
+        turn that starts now (review S3-1)."""
+        stopped = [await self.stop_turn(a, cause) for a in list(self._states)]
         return sum(stopped)
 
     async def check_chats(self) -> None:
