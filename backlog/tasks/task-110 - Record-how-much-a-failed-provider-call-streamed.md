@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-02 01:16'
-updated_date: '2026-12-02 14:12'
+updated_date: '2026-12-02 14:15'
 labels: []
 dependencies: []
 priority: medium
@@ -43,4 +43,6 @@ TASK-101 shows a failed or timed-out provider call with its duration and recorde
 
 <!-- SECTION:NOTES:BEGIN -->
 Implemented in MeteredModel (providers/chat.py): StreamWatch wraps the private StreamedResponse._get_event_iterator per instance (event count, first and last event times, monotonic clock); parts and bytes come from the partial response of stream.get(). request_stream sets the stats in a finally block, so a stream that never opens records 0 events. Unstreamed request and compact_messages record {streamed: false}. Meter writes MeteredCall.stream as JSON to the new nullable provider_calls.stream_stats (migration 20261202140538). Trace API: provider call field 'stream' (docs/api.md). Frontend: only the failed-call error line in TraceCost.tsx and the type. Tests: test_providers_streaming (success pins the wrapper for OpenAI and OpenRouter; stall before and after first output; connection reset after output; request_timeout hang with keep-alives; compaction marked unstreamed), test_inspect (API field), Trace.test.tsx (label). Estimate is bytes/4 and is a lower limit: hidden reasoning sends no text. 'events' are Pydantic AI events, not SSE chunks; keep-alive comments give no event.
+
+Review fixes: label says '1 part' for a single part; added test_request_timeout_before_the_first_chunk_records_no_output (request limit with only keep-alives records 0 events, the likely shape of the live 900 s timeouts). Decision and embedding calls keep stream_stats NULL; all chat and compaction calls go through MeteredModel.
 <!-- SECTION:NOTES:END -->

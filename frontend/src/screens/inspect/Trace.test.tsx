@@ -302,6 +302,20 @@ describe("invocation trace", () => {
           },
         }),
         makeProviderCall({ ...failed, id: 3, stream: { streamed: false } }),
+        makeProviderCall({
+          ...failed,
+          id: 4,
+          stream: {
+            streamed: true,
+            events: 3,
+            first_event_s: 1,
+            last_event_s: 2,
+            silent_s: 898,
+            parts: { thinking: 1 },
+            bytes: 40,
+            estimated_output_tokens: 10,
+          },
+        }),
       ],
     });
     fakeApi((call) =>
@@ -311,7 +325,7 @@ describe("invocation trace", () => {
     );
     renderApp(`/inspect/invocations/${INV_ID}`);
     const table = await screen.findByRole("table", { name: "Provider calls" });
-    const [hung, silent, compaction] = within(table)
+    const [hung, silent, compaction, single] = within(table)
       .getAllByRole("row")
       .slice(1);
     expect(hung).toHaveTextContent(
@@ -319,6 +333,9 @@ describe("invocation trace", () => {
     );
     expect(silent).toHaveTextContent("(after 15 min 0 s; no output received;");
     expect(compaction).toHaveTextContent("(after 15 min 0 s; not streamed;");
+    expect(single).toHaveTextContent(
+      "last output 14 min 58 s before the end; about 10 tokens streamed in 1 part;",
+    );
   });
 
   it("shows a code argument as plain text (TASK-101)", async () => {

@@ -168,7 +168,7 @@ function streamText(stats: ProviderCall["stream"]): string {
   return (
     `; last output ${silent} before the end` +
     `; about ${formatTokens(stats.estimated_output_tokens)} tokens streamed` +
-    ` in ${String(parts)} parts`
+    ` in ${String(parts)} ${parts === 1 ? "part" : "parts"}`
   );
 }
 

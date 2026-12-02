@@ -447,6 +447,34 @@ async def test_request_timeout_ends_a_stream_that_never_answers(
         assert await env.reservations() == 0
 
 
+async def test_request_timeout_before_the_first_chunk_records_no_output(
+    providers_env: StartEnv,
+) -> None:
+    """Keep-alive comments only, until the request limit (TASK-110). The
+    stream never opens, so the record shows 0 events: a hung request, not
+    a long stream."""
+    script = keep_alive("OPENROUTER PROCESSING", every=0.05, for_seconds=None)
+    async with SSEServer([script]) as server, httpx2.AsyncClient() as client:
+        env = await providers_env(
+            http_client=client,
+            base_urls={"openrouter": server.base_url},
+            chat_read_timeout_seconds=5.0,
+            chat_request_timeout_seconds=1.0,
+        )
+        metered = env.component.chat_model(
+            "openrouter", "openai/gpt-4o-mini", agent_id="a1"
+        )
+        with pytest.raises(ModelRequestTimeout):
+            await Agent(metered).run("Colour?")
+        [row] = await env.calls()
+        assert row["status"] == "error"
+        stats = _stream(row)
+        assert (stats["streamed"], stats["events"]) == (True, 0)
+        assert stats["last_event_s"] is None
+        assert stats["silent_s"] >= 0.5
+        assert await env.reservations() == 0
+
+
 async def test_cancel_before_the_first_chunk_costs_nothing(
     providers_env: StartEnv,
 ) -> None:
