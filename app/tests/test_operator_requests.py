@@ -237,7 +237,7 @@ async def test_call_interrupted_by_a_stop_never_runs_twice(tmp_path: Path) -> No
         delivery, turns = bind(env)
         assert await delivery.recover() == 1
         decision = turns.decisions[0][1]
-        assert decision["result"]["error_code"] == "approval_interrupted"
+        assert decision["result"]["error"]["code"] == "approval_interrupted"
         assert light_calls(env.ha) == []
 
 

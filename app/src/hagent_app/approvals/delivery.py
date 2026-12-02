@@ -47,12 +47,16 @@ if TYPE_CHECKING:
 
 _LOG = logging.getLogger(__name__)
 
-INTERRUPTED = {
-    "ok": False,
-    "error_code": "approval_interrupted",
-    "error": "the app stopped while the accepted call ran; check the state "
-    "before you ask again",
-}
+
+def failed(code: str, message: str) -> dict[str, Any]:
+    """A failed tool result in the JSON form of ``ToolResult.to_data``."""
+    return {"ok": False, "error": {"code": code, "message": message}}
+
+
+INTERRUPTED = failed(
+    "approval_interrupted",
+    "the app stopped while the accepted call ran; check the state before you ask again",
+)
 # The source of the invocation of the handler code with a decision.
 OPERATOR_SOURCE = "operator"
 DECISION_KINDS = {"call": "operator_approval", "question": "operator_question"}
@@ -170,7 +174,7 @@ class RequestDelivery:
                 result = dict(await self._run_call(record))
             except Exception as err:
                 _LOG.exception("the accepted call of request %s failed", record.id)
-                result = {"ok": False, "error_code": "tool_error", "error": str(err)}
+                result = failed("tool_error", str(err))
         else:
             # The run started before an app stop and left no result.
             result = dict(INTERRUPTED)
@@ -250,11 +254,7 @@ class DeliveryComponent:
         async def run_call(record: ApprovalRecord) -> Mapping[str, Any]:
             agent = await reader.get(record.agent_id)
             if agent is None or not agent.enabled:
-                return {
-                    "ok": False,
-                    "error_code": "approval_stale",
-                    "error": "the agent was deleted or turned off",
-                }
+                return failed("approval_stale", "the agent was deleted or turned off")
             context = ToolContext(
                 agent,
                 invocation_id=record.invocation_id,

@@ -132,6 +132,7 @@ import asyncio
 import functools
 import json
 import logging
+import sqlite3
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta, tzinfo
@@ -892,11 +893,64 @@ INBOX_HEAD = (
 )
 
 
+# The decision kinds that end a goal escalation: an answer of the operator
+# to a question (TASK-86), and the old operator requests (TASK-127).
+OPERATOR_DECISIONS = frozenset({"operator", "operator_question"})
+
+
 def operator_decided(wake: Wake) -> bool:
-    """Whether ``wake`` has a decision of the operator on an operator
-    request: it ends a goal escalation. A decision of another kind (a
-    package request) does not."""
-    return any(d.get("kind") == "operator" for d in wake.request_decisions)
+    """Whether ``wake`` has an answer of the operator to a question of the
+    agent: it ends a goal escalation. A decision of another kind (a package
+    request, an approval of a call) does not."""
+    return any(d.get("kind") in OPERATOR_DECISIONS for d in wake.request_decisions)
+
+
+# The most open operator requests that the turn prompt lists.
+MAX_OPEN_REQUESTS = 20
+OPEN_REQUESTS_HEAD = (
+    "## Open requests to the operator\n\n"
+    "These requests of the agent wait for the operator. Do not ask or call "
+    "them again, and do not repeat them in the final text of each turn. Each "
+    "decision arrives as a `request_decision` wake reason. Go on with the "
+    "work that does not need them."
+)
+
+
+def open_requests(conn: sqlite3.Connection, agent_id: str) -> list[dict[str, Any]]:
+    """The pending asynchronous requests of an agent, oldest first
+    (TASK-86)."""
+    rows = conn.execute(
+        "SELECT id, kind, tool, request, question, created_at FROM "
+        "approval_requests WHERE agent_id = ? AND mode = 'async' AND "
+        "status = 'pending' ORDER BY created_at, id LIMIT ?",
+        (agent_id, MAX_OPEN_REQUESTS + 1),
+    ).fetchall()
+    found = []
+    for request_id, kind, tool, request, question, created_at in rows:
+        item: dict[str, Any] = {
+            "request_id": request_id,
+            "kind": kind,
+            "asked_at": created_at,
+        }
+        if kind == "question" and question is not None:
+            item["question"] = json.loads(question).get("question")
+        else:
+            item["tool"] = tool
+            item["request"] = json.loads(request)
+        found.append(item)
+    return found
+
+
+def open_requests_text(items: Sequence[Mapping[str, Any]]) -> str:
+    """The ``## Open requests to the operator`` part of the turn prompt, or
+    an empty text."""
+    if not items:
+        return ""
+    shown = list(items[:MAX_OPEN_REQUESTS])
+    text = OPEN_REQUESTS_HEAD + "\n\n" + _block(_json(shown), "open_requests")
+    if len(items) > MAX_OPEN_REQUESTS:
+        text += "\n\nMore requests wait. Do not file more."
+    return text
 
 
 def inbox_text(wake: Wake) -> str:
@@ -1046,30 +1100,46 @@ class ConversationTools:
     # effect ledger (review B4).
     store: StepStore | None = None
 
-    def context(self) -> ToolContext:
-        """The tool context of each call: never from the model arguments."""
+    def context(self, tool_call_id: str | None = None) -> ToolContext:
+        """The tool context of each call: never from the model arguments.
+
+        A call that needs approval waits for no person (``deferred``,
+        TASK-86): the gate files an asynchronous request, and the call
+        returns ``approval_pending`` at once. The decision reaches the turn
+        later as a wake reason."""
         return ToolContext(
             self.agent,
             invocation_id=self.invocation_id,
             source=SOURCE,
             force_shadow=self.shadow,
+            deferred=True,
+            tool_call_id=tool_call_id,
         )
 
-    async def run(self, name: str, arguments: Mapping[str, Any]) -> ToolResult:
+    async def run(
+        self,
+        name: str,
+        arguments: Mapping[str, Any],
+        tool_call_id: str | None = None,
+    ) -> ToolResult:
         """Run one call through the tool executor."""
         if name not in self.allowed:
             self.calls += 1
             return await self.executor.refuse(
-                self.context(),
+                self.context(tool_call_id),
                 name,
                 arguments,
                 "unknown_tool",
                 f"no tool named {name!r} in this conversation",
             )
-        return await self.run_on(self.executor, name, arguments)
+        return await self.run_on(self.executor, name, arguments, tool_call_id)
 
     async def run_on(
-        self, executor: ToolExecutor, name: str, arguments: Mapping[str, Any]
+        self,
+        executor: ToolExecutor,
+        name: str,
+        arguments: Mapping[str, Any],
+        tool_call_id: str | None = None,
     ) -> ToolResult:
         """Run one call through ``executor``, as a tool call of the turn:
         it counts, and the current mode applies. The file and shell tools
@@ -1077,7 +1147,7 @@ class ConversationTools:
         self.calls += 1
         if not self.shadow and self.shadow_now is not None:
             self.shadow = await _shadow_now(self.shadow_now)
-        return await executor.execute(self.context(), name, arguments)
+        return await executor.execute(self.context(tool_call_id), name, arguments)
 
     async def mark(
         self,
@@ -1120,7 +1190,7 @@ class ConversationTools:
         async def call(ctx: RunContext[None], **arguments: Any) -> str:
             if name in self.allowed:
                 await self.mark(ctx, self.executor, name, arguments)
-            result = await self.run(name, arguments)
+            result = await self.run(name, arguments, ctx.tool_call_id)
             return json.dumps(result.to_data(), ensure_ascii=False, default=str)
 
         return ModelTool.from_schema(
@@ -1657,6 +1727,14 @@ class ConversationRunner:
             return "failed"
         return "compacted"
 
+    async def _open_requests(self, agent_id: str) -> str:
+        """The open requests of the agent to the operator for the turn
+        prompt, after two line breaks, or an empty text (TASK-86)."""
+        text = open_requests_text(
+            await self.parts.db.run(lambda c: open_requests(c, agent_id))
+        )
+        return "\n\n" + text if text else ""
+
     async def _call_cost(self, invocation_id: str) -> float:
         """The cost in USD of the provider calls of ``invocation_id``."""
         pusd = await self.parts.db.run(
@@ -1744,6 +1822,7 @@ class ConversationRunner:
             files,
             new=history.new,
         )
+        prompt += await self._open_requests(agent.id)
         goal_prompt = "" if goal is None else goal.prompt_text()
         if goal_prompt:
             prompt += "\n\n" + goal_prompt
