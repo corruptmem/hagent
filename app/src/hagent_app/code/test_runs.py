@@ -323,8 +323,8 @@ def _notes(data: Mapping[str, Any]) -> list[str]:
     if limit in {"workspace_quota", "workspace_entries"}:
         notes.append(
             "the live worker shares the limits of the tree, so it stops at "
-            "its next check of the tree, and each new worker stops too, until "
-            "you remove files with remove_path"
+            "its next check of the tree, and no new worker starts until you "
+            "remove files with remove_path"
         )
     return notes
 

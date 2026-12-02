@@ -36,6 +36,8 @@ The next invocation then starts a new worker. The limit names:
 - ``start_cpu``: the CPU time of the start (the import), with the CPU
   limit of one invocation.
 - ``disk_space``, ``workspace_quota``, ``workspace_entries``: the guard.
+  The start also walks the tree before the spawn: a tree over its quota
+  stops the start with ``workspace_quota`` or ``workspace_entries``.
 - ``file_size``, ``memory_limit``, ``processes``: the worker died, and its
   exit status or error text names the limit.
 - ``frame_size``, ``frame_invalid``, ``protocol``, ``reply_buffer``: the
@@ -493,6 +495,20 @@ class Worker:
         not import, else ``start``.
         """
         cfg = self.config
+        # A tree over its quota stops each new worker at the first walk of
+        # the guard. Check it before the spawn, so that no invocation runs
+        # and the worker does not start and stop on each event (TASK-87).
+        total, count = await asyncio.to_thread(
+            usage, cfg.tree, cfg.max_entries, cfg.app_folders
+        )
+        reason = self._tree_limit(total, count)
+        if reason is not None:
+            await self.stop(reason)
+            msg = (
+                f"the worker stopped before it was ready ({reason}): the "
+                "working tree is over its quota; remove files to start again"
+            )
+            raise WorkerStartError("start", msg, limit=reason)
         await self._spawn()
         try:
             async with asyncio.timeout(cfg.start_seconds):
@@ -943,13 +959,21 @@ class Worker:
             total, count = await asyncio.to_thread(
                 usage, cfg.tree, cfg.max_entries, cfg.app_folders
             )
-            if count > cfg.max_entries:
-                self._stop_soon("workspace_entries")
-                return
-            if total > cfg.quota_bytes:
-                self._stop_soon("workspace_quota")
+            reason = self._tree_limit(total, count)
+            if reason is not None:
+                self._stop_soon(reason)
                 return
             self._set_fsize(min(FILE_LIMIT, cfg.quota_bytes - total))
+
+    def _tree_limit(self, total: int, count: int) -> StopReason | None:
+        """The limit of the tree that ``total`` bytes and ``count``
+        entries pass, or ``None``."""
+        cfg = self.config
+        if count > cfg.max_entries:
+            return "workspace_entries"
+        if total > cfg.quota_bytes:
+            return "workspace_quota"
+        return None
 
     def _find_pid(self) -> int | None:
         """Find the host PID of the worker process and set ``pid``.

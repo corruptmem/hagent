@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder-87'
 created_date: '2026-12-01 01:10'
-updated_date: '2026-12-02 17:46'
+updated_date: '2026-12-02 17:49'
 labels:
   - code-first
 dependencies:
@@ -61,6 +61,8 @@ Built (builder-87):
 Advisor follow-ups: (1) tool caches go to the private /tmp of the command (CACHE_ENV: PYTHONPYCACHEPREFIX, RUFF_CACHE_DIR, MYPY_CACHE_DIR, PYTEST_ADDOPTS cache_dir; a command can override), test without -p no:cacheprovider finds no __pycache__/.pytest_cache in the tree. (2) Open for the lead: the live worker shares the tree quota and entry limit. A command that passes them stops, but its files stay, so the worker stops at its next tree check and each new worker stops too until the agent removes files. With the copy this could not happen. The command note now says so (test). No automatic cleanup: it would delete agent files. (3) run_command in BEFORE_TOOLS: a failed check (for example the judge model down with an unjudged guarded change in the tree) now blocks each command, not only commits. (4) tasks_of loosens the memory x processes bound of effective_limits a little: if the worker ends during a command, the command can use the worker's process slots. (5) repos owner_of = SandboxUids.uid_for (repos/component.py), the same UID that the worker start uses for the group.
 
 Review S1: the quota test now proves recovery. A command overruns the tree quota. The live worker stops with workspace_quota. The next invocation fails with failure limit and limit_name workspace_quota. One remove_path call on the new folder removes it. The next invocation runs, and its worker stays alive past a quota walk. Observed: a new worker walks the tree first after about 0.5 s (WALK_EVERY x WATCH_SECONDS). An invocation shorter than that still succeeds over the quota, and the worker then stops. So the test handler sleeps 1.5 s. A quota check at worker start would close this gap; that is a product change, not made here.
+
+Lead decision after review S1: a worker now walks the tree before its spawn (Worker.start). A tree over its quota stops the start with workspace_quota or workspace_entries, so no invocation runs. Before, a short invocation still ran, and the worker stopped at its first quota walk on each event. The guard and the start share Worker._tree_limit. The command note now says that no new worker starts until remove_path frees room. The quota test now runs a real conversation turn on the real runtime: a short handler fails at start twice, a turn calls remove_path, the turn-end reload starts a worker, and the next invocation runs. A mutation check without the start check fails the test.
 <!-- SECTION:NOTES:END -->
 
 ## Comments

@@ -948,10 +948,10 @@ async def test_a_command_that_cannot_start_shows_its_code(rig: Rig) -> None:
 
 
 async def _real_runner(
-    tmp_path: Path, *, client: bool = False, **changes: Any
+    tmp_path: Path, *, client: bool = False
 ) -> tuple[Any, TestRunner, Agent]:
     rig = await make_rig(tmp_path, client=client)
-    agent = await rig.add_agent(**changes)
+    agent = await rig.add_agent()
     uids = SandboxUids(rig.db) if os.geteuid() == 0 else None
     sandbox = Sandbox(uids, tmp_path / "data", rig.sandbox_runtime, allow_same_uid=True)
     status = await sandbox.probe()
@@ -1261,57 +1261,99 @@ async def test_a_command_past_the_tree_quota_stops_the_worker_until_a_removal(
 ) -> None:
     """TASK-87 and review S1: the tree quota applies to a command, and the
     note says that the live worker shares it. A command that overruns the
-    quota stops the live worker, and each new start fails with
-    ``workspace_quota``. ``remove_path`` on the new folder lets the next
-    invocation run again."""
-    rig, runner, agent = await _real_runner(tmp_path, workspace={"quota_mb": 2})
-    try:
-        from hagent_app.code.repo_tools import _remove  # noqa: PLC0415
-        from hagent_app.code.runtime import quota_of  # noqa: PLC0415
+    quota stops the live worker. Each new start then fails with
+    ``workspace_quota`` before any invocation runs, also for a short
+    handler. A turn can still remove the new folder with ``remove_path``;
+    the reload at its end starts a worker again, and invocations run."""
+    from hagent_app.code.runtime import quota_of  # noqa: PLC0415
 
-        # The command and the worker get the same quota, as in the app.
-        runner.parts = dataclasses.replace(
-            runner.parts, quota=lambda d: quota_of(d, 100, 10_000)
-        )
-        # The handler outlasts one quota walk of the worker (each 0.5 s), so
-        # an invocation over the quota fails and one under it proves that
-        # the worker keeps running.
-        rig.handler(
-            agent,
-            "import time\n"
-            "def handle(invocation):\n    time.sleep(1.5)\n    return {}\n",
-        )
-        assert (await rig.invoke(agent, "inv-1")).ok
-        worker = rig.runtime.worker(agent.id)
-        assert worker is not None
-        script = (
-            "mkdir -p junk; for i in 1 2 3 4 5 6; do "
-            "head -c 1000000 /dev/zero > junk/big$i.bin; sleep 0.3; done\n"
-        )
-        result = await runner.command(agent, script, invocation_id="t")
-        assert "the limit workspace_quota" in result.stderr, result.stderr
-        assert "the live worker shares the limits of the tree" in result.stderr
-        assert (rig.tree(agent) / "junk").is_dir()
-        # The quota guard of the live worker stops it.
-        await asyncio.wait_for(worker.wait_gone(), 30)
-        assert worker.stop_reason == "workspace_quota"
-        outcome = await rig.invoke(agent, "inv-2")
-        assert not outcome.ok
-        assert outcome.record.failure == "limit", outcome.record
-        assert outcome.record.limit_name == "workspace_quota", outcome.record
-        # One remove_path call removes the folder with all its entries.
-        assert await _remove(RepoFiles(rig.tree(agent), agent.id), "junk") == (
-            "Removed junk."
-        )
-        assert not (rig.tree(agent) / "junk").exists()
-        outcome = await rig.invoke(agent, "inv-3")
-        assert outcome.ok, outcome
-        worker = rig.runtime.worker(agent.id)
-        assert worker is not None
-        assert worker.alive
-        assert worker.stop_reason is None
-    finally:
-        await rig.close()
+    (tmp_path / "rig").mkdir()
+    (tmp_path / "h").mkdir()
+    async with harness(tmp_path / "h") as h:
+        h.agents._code_agents = lambda: True
+        rig = await make_rig(tmp_path / "rig", db=h.db, executor=lambda: h.executor)
+        try:
+            uids = SandboxUids(h.db) if os.geteuid() == 0 else None
+            sandbox = Sandbox(
+                uids,
+                tmp_path / "rig" / "data",
+                rig.sandbox_runtime,
+                allow_same_uid=True,
+            )
+            status = await sandbox.probe()
+            if not status.available:
+                pytest.skip(f"bwrap cannot run on this host: {status.reason}")
+
+            # The command, the turn and the worker get the same quota, as in
+            # the app.
+            def quota(definition: Any) -> tuple[int, int]:
+                return quota_of(definition, 100, 10_000)
+
+            tests = TestRunner(
+                TestRunParts(
+                    sandbox=lambda: sandbox,
+                    repos=lambda: rig.repos,
+                    build=rig.builds.get,
+                    limits_for=lambda d: effective_limits(d, rig.settings),
+                    quota=quota,
+                    interpreter=INTERPRETER,
+                )
+            )
+            script = Script()
+            conversation = ConversationRunner(
+                ConversationParts(
+                    db=h.db,
+                    model_for=script.model_for,
+                    store=lambda _agent_id, root: history_store(root),
+                    executor=lambda: h.executor,
+                    repos=lambda: rig.repos,
+                    runtime=lambda: rig.runtime,
+                    files=FileToolParts(tests=lambda: tests, quota=quota),
+                )
+            )
+            agent = await rig.add_agent(
+                workspace={"quota_mb": 2},
+                operator_instructions=OPERATOR,
+                capabilities=PLAIN_CAPABILITIES,
+            )
+            # A short handler: it ends before the first walk of the guard.
+            rig.handler(agent, "def handle(invocation):\n    return {}\n")
+            assert (await rig.invoke(agent, "inv-1")).ok
+            worker = rig.runtime.worker(agent.id)
+            assert worker is not None
+            command = (
+                "mkdir -p junk; for i in 1 2 3 4 5 6; do "
+                "head -c 1000000 /dev/zero > junk/big$i.bin; sleep 0.3; done\n"
+            )
+            result = await tests.command(agent, command, invocation_id="t")
+            assert "the limit workspace_quota" in result.stderr, result.stderr
+            assert "the live worker shares the limits of the tree" in result.stderr
+            assert (rig.tree(agent) / "junk").is_dir()
+            # The quota guard of the live worker stops it.
+            await asyncio.wait_for(worker.wait_gone(), 30)
+            assert worker.stop_reason == "workspace_quota"
+            # A new worker does not start: the handler does not run.
+            for invocation in ("inv-2", "inv-3"):
+                outcome = await rig.invoke(agent, invocation)
+                assert not outcome.ok
+                assert outcome.record.failure == "start", outcome.record
+                assert outcome.record.limit_name == "workspace_quota"
+                assert outcome.record.fingerprint == "start:workspace_quota"
+                assert "workspace_quota" in (outcome.record.error or "")
+                assert rig.runtime.worker(agent.id) is None
+            # A turn removes the folder with all its entries in one call. The
+            # reload at the end of the turn starts a new worker.
+            script.reply = _calls(("remove_path", {"path": "junk"}))
+            turn = await conversation(agent, _chat("clean up"), 1)
+            assert turn.ok, turn.error
+            assert not (rig.tree(agent) / "junk").exists()
+            outcome = await rig.invoke(agent, "inv-4")
+            assert outcome.ok, outcome
+            worker = rig.runtime.worker(agent.id)
+            assert worker is not None
+            assert worker.alive
+        finally:
+            await rig.close()
 
 
 async def test_a_client_call_in_a_command_has_no_channel(tmp_path: Path) -> None:
