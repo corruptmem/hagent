@@ -15,7 +15,10 @@
 -- output, and deletes the rows of an output with the output.
 --
 -- The would-be writes of outputs that code_shadow_writes already holds
--- become rows here, so the shadow history starts complete.
+-- become rows here, so the shadow history starts complete. The copy takes
+-- only the rows of outputs that exist now, of agents that are not deleted,
+-- and only the newest 2000 rows for each output (MAX_ROWS_PER_OUTPUT in
+-- outputs/history.py). The rows keep the order of code_shadow_writes.
 
 CREATE TABLE output_writes (
     id INTEGER PRIMARY KEY,
@@ -32,7 +35,17 @@ CREATE INDEX output_writes_key ON output_writes (agent_id, key, shadow, id);
 
 INSERT INTO output_writes (agent_id, key, invocation_id, written_at, value,
     shadow, changed)
-SELECT agent_id, target, invocation_id, created_at, value, 1, 1
-FROM code_shadow_writes
-WHERE kind = 'output' AND target IS NOT NULL
+SELECT agent_id, key, invocation_id, written_at, value, 1, 1
+FROM (
+    SELECT w.id, w.agent_id, w.target AS key, w.invocation_id,
+        w.created_at AS written_at, w.value,
+        ROW_NUMBER() OVER (
+            PARTITION BY w.agent_id, w.target ORDER BY w.id DESC
+        ) AS n
+    FROM code_shadow_writes AS w
+    JOIN managed_outputs AS m ON m.agent_id = w.agent_id AND m.key = w.target
+    JOIN agents AS a ON a.id = w.agent_id AND a.deleted_at IS NULL
+    WHERE w.kind = 'output'
+)
+WHERE n <= 2000
 ORDER BY id;

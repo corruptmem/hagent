@@ -3222,6 +3222,9 @@ The app keeps the write history in the table `output_writes`: one row for
 each live write (`output.set` and the outputs of a code result) and each
 shadow write. It keeps at most 2000 rows for each output and mode, and
 deletes the rows of an output with the output.
+When the app adds the table, it copies the earlier shadow writes of the
+outputs that exist. It copies only the newest 2000 rows for each output, and
+no rows of a deleted agent or of a removed output.
 
 `DELETE api/agents/{id}/outputs/{key}` deletes one output. The response is
 `{"deleted": "<key>"}`. HA removes the entity. Errors: `agent_not_found`
