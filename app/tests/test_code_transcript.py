@@ -72,10 +72,12 @@ from pydantic_ai_harness.step_persistence import (
 )
 from test_code_conversation import (
     CONTROL_KITCHEN,
+    GOAL_CAPABILITIES,
     Rig,
     _applied,
     _chat,
     _client_updated,
+    _steps,
     _text,
     _tool_returns,
     _write_goal,
@@ -611,6 +613,22 @@ async def test_the_goal_route_shows_the_goal_and_the_milestones(api: Api) -> Non
     _write_goal(api.rig, agent, operator="an older text")
     data = await api.get(_path(agent, "/goal"))
     assert data["goal"]["status"] == "stale"
+
+
+async def test_the_goal_route_shows_a_reported_blocker(api: Api) -> None:
+    """TASK-118 AC2: a blocker that the agent reports in a turn reaches the
+    goal route, and so the goal panel."""
+    agent = await api.rig.agent(capabilities=GOAL_CAPABILITIES)
+    _write_goal(api.rig, agent)
+    api.rig.script.reply = _steps(
+        ("report_blocked", {"reason": "no permission for the boiler"})
+    )
+    outcome = await api.rig.turn(agent)
+    assert outcome.ok, outcome.error
+    data = await api.get(_path(agent, "/goal"))
+    blocked = data["goal"]["blocked"]
+    assert blocked["reason"] == "no permission for the boiler"
+    assert data["goal"]["history"][-1]["event"] == "escalation"
 
 
 async def test_an_agent_with_no_history_folder_shows_its_rows(api: Api) -> None:

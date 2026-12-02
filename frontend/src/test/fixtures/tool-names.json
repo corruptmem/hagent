@@ -85,6 +85,7 @@
   "read_plan",
   "remove_path",
   "remove_task",
+  "report_blocked",
   "run_code",
   "run_command",
   "run_workflow",
