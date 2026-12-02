@@ -567,6 +567,10 @@ class DeclarationSync:
             "dirty": run_tree.dirty,
         }
 
+        if decl.notes:
+            # A note goes with the event of a new file hash only.
+            applied["changes"] = [*lines, *(f"- {n}" for n in decl.notes)]
+
         def store(conn: sqlite3.Connection) -> bool:
             last = get_last_valid(conn, agent.id)
             if last is not None and last.sha256 == decl.sha256 and not lines:

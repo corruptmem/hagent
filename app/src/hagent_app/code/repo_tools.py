@@ -51,8 +51,9 @@ from pydantic_ai_harness.file_system import FileSystem
 from pydantic_ai_harness.file_system._access import first_matching_pattern
 from pydantic_ai_harness.shell import Shell
 
-from hagent_app.code.repo_workspace import READ_ONLY_TOPS, RepoFiles
+from hagent_app.code.repo_workspace import PROTECTED_TOPS, RepoFiles
 from hagent_app.code.tree_workspace import tree_path
+from hagent_app.repos.brain import APP_OWNED_PATTERNS
 from hagent_app.tools.tree_tools import (
     CURRENT,
     FILE_TOOL_NAMES,
@@ -71,8 +72,9 @@ if TYPE_CHECKING:
 _HARNESS_READ_ONLY: tuple[str, ...] = tuple(FileSystem.read_only_patterns)
 READ_ONLY_PATTERNS: tuple[str, ...] = (
     *_HARNESS_READ_ONLY,
-    *sorted(READ_ONLY_TOPS),
-    *(f"{top}/**" for top in sorted(READ_ONLY_TOPS)),
+    *sorted(PROTECTED_TOPS),
+    *(f"{top}/**" for top in sorted(PROTECTED_TOPS)),
+    *APP_OWNED_PATTERNS,
 )
 # The most characters of one file read and of one command output. They stay
 # under the band of ``ToolOutputLimits`` in ``code/conversation.py``.

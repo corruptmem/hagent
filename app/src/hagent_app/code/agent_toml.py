@@ -2,7 +2,7 @@
 
 ``agent.toml`` belongs to the agent. It declares the entry function, the
 subscriptions, the schedules, the managed outputs, the own wake schedule,
-the own goal, the tools hidden from the LLM, the index excludes and the
+the tools hidden from the LLM, the index excludes and the
 declared inputs (TASK-83). This module checks
 the form of the file only. ``declarations.py`` checks it against the core
 and syncs it.
@@ -41,7 +41,7 @@ import hashlib
 import math
 import tomllib
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
@@ -105,8 +105,13 @@ def _required(value: Any) -> tuple[str, ...] | str | None:
 
 
 MAX_LIST = 200
-# The most characters of the goal text.
-MAX_GOAL_CHARS = 4000
+# The note of an old ``[goal]`` table (TASK-80.1), which TASK-100 removed:
+# the app ignores it. The agent distils its goal from the operator
+# instructions with the goal tool.
+GOAL_NOTE = (
+    "note: the [goal] table is ignored. Distil your goal from the operator "
+    "instructions with set_goal, and remove the table"
+)
 
 type InvocationForm = Literal["dict", "typed"]
 
@@ -172,16 +177,6 @@ class Wake(_Strict):
     """The own conversation schedule (C7). No section: one turn each 24 h."""
 
     cron: Cron
-
-
-class Goal(_Strict):
-    """The own goal of the agent (TASK-80.1). ``done`` true: the agent
-    judges the goal met. The goal check of the turn still decides from the
-    plan: the goal stays active while the plan has open steps. An operator
-    goal (``turns.goal`` of the core) wins over this one."""
-
-    text: Annotated[str, Field(min_length=1, max_length=MAX_GOAL_CHARS)]
-    done: bool = False
 
 
 class Subscription(_Strict):
@@ -309,7 +304,6 @@ class AgentToml(_Strict):
     entry: Entry = DEFAULT_ENTRY
     invocation: Literal["dict", "typed"] = "dict"
     wake: Wake | None = None
-    goal: Goal | None = None
     subscriptions: Annotated[list[Subscription], Field(max_length=MAX_ITEMS)] = Field(
         default_factory=list
     )
@@ -357,13 +351,13 @@ class Declarations:
     outputs: Mapping[str, Mapping[str, Any]]
     llm_hidden: tuple[str, ...]
     index_exclude: tuple[str, ...]
-    # The own goal of the agent: its text, or ``None``, and its done flag.
-    goal: str | None = None
-    goal_done: bool = False
     inputs: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     # The required outputs (TASK-108): each key to the invocation kinds that
     # must write it. An empty tuple: each kind.
     required_outputs: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    # Notes for the agent about a valid file, for example an ignored table.
+    # The stored form leaves them out.
+    notes: tuple[str, ...] = field(default=(), compare=False)
 
     def to_data(self) -> dict[str, Any]:
         """The JSON form that the app stores as the last valid version."""
@@ -376,11 +370,6 @@ class Declarations:
             "outputs": {k: dict(v) for k, v in self.outputs.items()},
             "tools": {"llm_hidden": list(self.llm_hidden)},
             "index": {"exclude": list(self.index_exclude)},
-            "goal": (
-                None
-                if self.goal is None
-                else {"text": self.goal, "done": self.goal_done}
-            ),
             "inputs": {k: dict(v) for k, v in self.inputs.items()},
             "required_outputs": {k: list(v) for k, v in self.required_outputs.items()},
         }
@@ -389,7 +378,6 @@ class Declarations:
     def from_data(cls, sha256: str, data: Mapping[str, Any]) -> Declarations:
         """The stored form back. The app wrote it, so it is trusted."""
         wake = data.get("wake")
-        goal = data.get("goal")
         return cls(
             sha256=sha256,
             entry=str(data.get("entry") or DEFAULT_ENTRY),
@@ -400,8 +388,6 @@ class Declarations:
             outputs=dict(data.get("outputs") or {}),
             llm_hidden=tuple((data.get("tools") or {}).get("llm_hidden") or ()),
             index_exclude=tuple((data.get("index") or {}).get("exclude") or ()),
-            goal=str(goal["text"]) if isinstance(goal, Mapping) else None,
-            goal_done=isinstance(goal, Mapping) and goal.get("done") is True,
             inputs=dict(data.get("inputs") or {}),
             required_outputs={
                 str(k): tuple(str(i) for i in v)
@@ -556,13 +542,21 @@ def parse(data: bytes) -> Declarations | Invalid:  # noqa: PLR0911 - one return 
         found = _times(raw, ())
         if found:
             return Invalid(digest, tuple(found[:MAX_MESSAGES]))
+        # An old [goal] table (TASK-80.1) is ignored with a note (TASK-100).
+        notes: tuple[str, ...] = ()
+        if "goal" in raw:
+            raw = {k: v for k, v in raw.items() if k != "goal"}
+            notes = (GOAL_NOTE,)
         try:
             model = AgentToml.model_validate(raw)
         except ValidationError as err:
             return Invalid(digest, tuple(messages_of(err)))
-        return _checked(digest, model)
+        checked = _checked(digest, model)
     except RecursionError:
         return Invalid(digest, (Message(FILE_NAME, _DEEP),))
+    if notes and isinstance(checked, Declarations):
+        return replace(checked, notes=notes)
+    return checked
 
 
 def _checked(digest: str, model: AgentToml) -> Declarations | Invalid:
@@ -602,8 +596,6 @@ def _checked(digest: str, model: AgentToml) -> Declarations | Invalid:
         outputs=outputs,
         llm_hidden=tuple(dict.fromkeys(model.tools.llm_hidden)),
         index_exclude=tuple(dict.fromkeys(model.index.exclude)),
-        goal=None if model.goal is None else model.goal.text,
-        goal_done=model.goal is not None and model.goal.done,
         inputs=inputs,
         required_outputs=required,
     )

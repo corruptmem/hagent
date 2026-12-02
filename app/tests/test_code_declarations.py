@@ -22,7 +22,7 @@ import pytest
 from apscheduler.triggers.interval import IntervalTrigger
 from hagent_app.agents import Agent
 from hagent_app.code import records
-from hagent_app.code.agent_toml import MAX_LOC_CHARS, Declarations
+from hagent_app.code.agent_toml import GOAL_NOTE, MAX_LOC_CHARS, Declarations
 from hagent_app.code.declarations import (
     APPLIED,
     INVALID,
@@ -203,6 +203,20 @@ async def s(home: FakeHA, tmp_path: Path) -> AsyncIterator[Sync]:
 
 
 # ------------------------------------------------------------ AC 2: the sync
+
+
+async def test_an_old_goal_table_applies_with_a_note(s: Sync) -> None:
+    """AC5 (TASK-100): an old [goal] table is ignored. The file applies, and
+    the applied event of the new file hash tells the agent with a note. The
+    same file again adds no event."""
+    agent = await s.agent()
+    text = FIRST + '\n[goal]\ntext = "Tune the heat model"\ndone = true\n'
+    lines = await s.apply(agent, text)
+    assert not any("goal" in line for line in lines)
+    applied = await s.events(agent, APPLIED)
+    assert applied[-1]["detail"]["changes"][-1] == f"- {GOAL_NOTE}"
+    await s.apply(agent, text)
+    assert len(await s.events(agent, APPLIED)) == len(applied)
 
 
 async def test_a_valid_change_creates_changes_and_deletes_exactly_the_differences(

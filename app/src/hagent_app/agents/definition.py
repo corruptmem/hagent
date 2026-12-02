@@ -529,10 +529,11 @@ class WorkerLimits(_Model):
     model_calls: int = Field(default=10, ge=0, le=200)
 
 
-# The stop limits of a code turn that TASK-80.2 removed. An old definition
-# that holds them still loads.
+# The stop limits of a code turn that TASK-80.2 removed, and the operator
+# goal that TASK-100 removed (the agent distils its goal from the operator
+# instructions). An old definition that holds them still loads.
 REMOVED_TURN_FIELDS = frozenset(
-    {"turns_per_day", "max_tokens", "max_minutes", "max_tool_calls"}
+    {"turns_per_day", "max_tokens", "max_minutes", "max_tool_calls", "goal"}
 )
 
 
@@ -555,10 +556,11 @@ class TurnLimits(_Model):
       same limits for turns that handle ``attention`` wake reasons.
     - ``commit_reminder_hours``: a dirty tree for this time adds the wake
       reason ``commit_reminder``.
-    - ``goal``: the goal of the operator for the turns (TASK-80.1), or
-      empty. With a goal, a turn handles its wake reasons and then works on
-      the goal until the plan of the turn has no open steps. Empty: a turn
-      ends at its final answer.
+    - ``goal_stall_turns``: the ok turns in a row with an open goal and no
+      milestone progress after which the goal escalates (TASK-100): the
+      agent must ask the operator through a request instead of going on.
+      The agent distils the goal from the operator instructions; the
+      operator sets no goal.
 
     A turn has no stop limit of its own (TASK-80.2): no wall time, token or
     tool call limit, and no limit of the turns of all reasons. The budgets
@@ -574,7 +576,7 @@ class TurnLimits(_Model):
     attention_interval_minutes: int = Field(default=60, ge=0, le=1440)
     attention_turns_per_day: int = Field(default=6, ge=0, le=288)
     commit_reminder_hours: int = Field(default=6, ge=1, le=168)
-    goal: str = Field(default="", max_length=4000)
+    goal_stall_turns: int = Field(default=6, ge=1, le=100)
 
     @model_validator(mode="before")
     @classmethod

@@ -329,9 +329,9 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Commit reminder (h)",
     help: "Code agents only. A working tree with changes that no commit holds for this time adds a commit reminder to the next conversation turn, 1 to 168 hours. The default is 6.",
   },
-  "turns.goal": {
-    label: "Goal",
-    help: "Only for a code agent. A goal that the agent works on in each conversation turn, at most 4,000 characters. The goal capability must be on. The turn handles its wake reasons first. Then it keeps working on the goal while its plan is empty or has open steps. The final text is a progress report. The plan is self-reported: the agent writes it. With the planning capability off, the goal has no check. After 3 rejected answers, the turn ends with its last answer. When the turn closed a step or added a new step, the next turn continues the goal at once, at most 5 times in a row. Else the goal waits for the next wake reason: a schedule, an event or a message. This goal wins over the own goal that the agent declares in agent.toml. Empty: the own goal of the agent applies, if any.",
+  "turns.goal_stall_turns": {
+    label: "Goal stall turns",
+    help: "Code agents only. The agent distils its goal from the operator instructions. A turn makes progress when it completes a milestone of the plan, or when the verifier accepts the goal. A turn with no progress counts only when the agent had goal work it could do: a turn while each open milestone waits for time or outside data does not count. After this count of turns in a row, the goal escalates: the agent must ask the operator with a request in requests/OPERATOR.md instead of going on. Your decision on a request, or a change of the operator instructions, ends the escalation. 1 to 100. The default is 6.",
   },
   "capabilities.thinking": {
     label: "Thinking",
@@ -351,7 +351,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "capabilities.goal": {
     label: "Goal",
-    help: "Code agents only. The instructions state the goal of a turn: handle each wake reason, keep the code running and commit the work. On by default.",
+    help: "Code agents only. The agent distils a goal from the operator instructions, with done criteria that quote them. It keeps the milestones in the plan. Only a verifier marks the goal done: the summary model checks each criterion against the operator instructions and the evidence. The cost counts against the agent budget. Off: no goal, and a turn ends at its final answer. On by default.",
   },
   "capabilities.report_tool_errors": {
     label: "Report tool errors",
@@ -1542,6 +1542,16 @@ export const NOTES = {
   transcriptStartLost:
     "A compaction replaced the start of this turn. The summary holds the earlier steps.",
   transcriptOlder: "Load the older turns of the conversation.",
+  goalPanel:
+    "The agent distils its goal from the operator instructions. Each done criterion quotes the part of the operator instructions that it serves. The milestones are the steps of the plan of the agent. Only the verifier marks the goal done: it checks each criterion against the operator instructions and the evidence.",
+  goalNone:
+    "The agent has no goal yet. The next turn distils it from the operator instructions.",
+  goalStale:
+    "The operator instructions changed after the agent set this goal. The next turn distils the goal again.",
+  goalEscalated:
+    "The goal made no progress in too many turns. The agent must ask you with a request. Your decision, or a change of the operator instructions, ends this state.",
+  goalDone: "The verifier accepted the goal as met.",
+  goalOff: "The goal capability of this agent is off.",
   turnModel: "The model of this turn",
   stepModel: "This step ran on another model",
   transcriptReplyCut: "The chat shows only the start of this reply",

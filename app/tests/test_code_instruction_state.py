@@ -34,7 +34,6 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
-from hagent_app.code import capabilities as caps
 from hagent_app.code import conversation
 from hagent_app.code.capabilities import (
     PURPOSE_COMPACTION,
@@ -71,6 +70,7 @@ from test_code_conversation import (
     _chat,
     _text,
     _tool_returns,
+    _write_goal,
     rig,
 )
 from test_turns import NOW, h
@@ -162,6 +162,8 @@ async def test_a_turn_continues_with_provider_compaction(
     rig.runner.parts.model_for = _factory(env)
     monkeypatch.setattr(conversation, "COMPACTION_TARGET_TOKENS", 1_000)
     agent = await rig.agent(tools__ha=CONTROL_KITCHEN, capabilities=ALL_ON)
+    # A goal that the verifier accepted: no goal work in these turns.
+    _write_goal(rig, agent, status="done")
     first = await rig.turn(agent)
     assert first.ok, first.error
     store = history_store(rig.tree(agent) / ".hagent" / "history")
@@ -171,7 +173,7 @@ async def test_a_turn_continues_with_provider_compaction(
     sent = _compactions(env)
     assert sent
     # The provider got the projected instructions with the compaction.
-    assert all(caps.GOAL in body["instructions"] for body in sent)
+    assert all("accepted your goal" in body["instructions"] for body in sent)
 
 
 async def test_the_advisor_gets_the_projected_history(rig: Rig) -> None:

@@ -62,7 +62,7 @@ from pydantic_ai.workspaces import (
 
 from hagent_app.code.tree_workspace import MAX_READ_BYTES, ROOT, TreeBackend, tree_path
 from hagent_app.repos import tree as tree_files
-from hagent_app.repos.brain import BRAIN_DIR, BRAIN_TOPS, is_brain_parts
+from hagent_app.repos.brain import BRAIN_DIR, BRAIN_TOPS, refuses_agent_write_parts
 from hagent_app.repos.render import PROTECTED_PATHS
 from hagent_app.sandbox.service import usage
 
@@ -180,7 +180,7 @@ def writable_parts(path: str) -> list[str]:
     if len(parts) > MAX_PATH_PARTS:
         msg = f"the path has {len(parts)} parts; the most is {MAX_PATH_PARTS}"
         raise PermissionError(msg)
-    if is_brain_parts(parts):
+    if refuses_agent_write_parts(parts):
         raise WorkspaceReadOnlyError(BRAIN_REFUSAL.format(path=path))
     if protected_part(parts):
         msg = (

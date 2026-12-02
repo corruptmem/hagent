@@ -171,6 +171,52 @@ export interface Conversation {
   new_conversation_hint: boolean;
 }
 
+/** One done criterion of the goal (TASK-100). */
+export interface GoalCriterion {
+  id: string;
+  text: string;
+  /** The quote of the operator instructions that the criterion serves. */
+  cites: string;
+}
+
+/** One verdict of the goal verifier. */
+export interface GoalVerdict {
+  at: string;
+  turn: number;
+  accepted: boolean;
+  faithful: boolean;
+  summary: string;
+  criteria: { id: string; met: boolean; reason: string }[];
+}
+
+export type GoalStatus = "active" | "stale" | "done" | "escalated";
+
+/** The goal of a code agent, as `.hagent/goal.json` holds it. */
+export interface AgentGoal {
+  text: string;
+  criteria: GoalCriterion[];
+  status: GoalStatus;
+  set_at: string;
+  idle_turns: number;
+  /**
+   * The open milestones that wait for time or outside data, with the time
+   * and the turn of the first mark.
+   */
+  waits?: { milestone: string; reason: string; at: string; turn: number }[];
+  verdicts: GoalVerdict[];
+  history: { at: string; turn: number; event: string; detail: string }[];
+}
+
+/** `GET api/agents/{id}/conversation/goal`. */
+export interface GoalView {
+  agent_id: string;
+  enabled: boolean;
+  stall_turns: number;
+  goal: AgentGoal | null;
+  milestones: { content: string; status: string }[];
+  progress: Record<string, number>;
+}
+
 const base = (id: string) => `api/agents/${id}/conversation`;
 
 export const transcriptApi = {
@@ -181,6 +227,7 @@ export const transcriptApi = {
     ),
   turn: (id: string, turn: number) =>
     request<TranscriptTurn>("GET", `${base(id)}/turns/${String(turn)}`),
+  goal: (id: string) => request<GoalView>("GET", `${base(id)}/goal`),
   part: (id: string, turn: number, index: number) =>
     request<{ turn_id: number; part: TranscriptPart }>(
       "GET",
@@ -193,6 +240,8 @@ export const transcriptApi = {
 export const transcriptKeys = {
   all: ["conversation"] as const,
   head: (id: string) => ["conversation", id, "head"] as const,
+  goal: (id: string, version: string) =>
+    ["conversation", id, "goal", version] as const,
   turn: (id: string, turn: number) =>
     ["conversation", id, "turn", turn] as const,
   older: (id: string, start: number) =>
@@ -249,6 +298,16 @@ export const transcriptTurnQuery = (id: string, turn: number) =>
       query.state.data == null || query.state.data.status === "running"
         ? POLL_MS
         : false,
+  });
+
+/**
+ * The goal of the agent. `version` names the newest turn and its status,
+ * so the goal loads again when a turn ends.
+ */
+export const transcriptGoalQuery = (id: string, version: string) =>
+  queryOptions({
+    queryKey: transcriptKeys.goal(id, version),
+    queryFn: () => transcriptApi.goal(id),
   });
 
 /** The older pages, from the turn `start` back. They load once. */

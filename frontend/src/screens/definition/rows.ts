@@ -24,7 +24,7 @@ export const SECTIONS: Section[] = [
   {
     id: "general",
     title: SECTION.general,
-    prefixes: ["name", "kind", "mode", "instructions", "turns.goal"],
+    prefixes: ["name", "kind", "mode", "instructions"],
   },
   { id: "models", title: SECTION.models, prefixes: ["models"] },
   { id: "guardrails", title: SECTION.guardrails, prefixes: ["guardrails"] },

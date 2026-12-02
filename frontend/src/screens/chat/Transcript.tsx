@@ -50,6 +50,7 @@ import { NOTES } from "../../help";
 import { toolName } from "../../toolNames";
 import { InvocationLink } from "../inspect/common";
 import { clockTime, formatUsd, when } from "../inspect/format";
+import { GoalPanel } from "./Goal";
 import { stepModel, summarize, turnItems, TURN_PURPOSE } from "./steps";
 import { Composer } from "./Thread";
 
@@ -164,6 +165,7 @@ export function Transcript({
     atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 48;
   };
 
+  const newest = turns.at(-1);
   const empty =
     head.data &&
     turns.length === 0 &&
@@ -180,6 +182,12 @@ export function Transcript({
       {head.isPending ? <Loading /> : null}
       <ErrorMessage error={head.error ?? older.error} />
       {empty ? <EmptyState>No messages yet.</EmptyState> : null}
+      {head.data ? (
+        <GoalPanel
+          agentId={agentId}
+          version={newest ? `${String(newest.id)}-${newest.status}` : "none"}
+        />
+      ) : null}
       <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
         <div className="chat-older">
           {older.isFetching ? (

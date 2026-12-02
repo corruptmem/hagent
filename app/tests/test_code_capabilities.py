@@ -24,7 +24,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -66,7 +65,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai_harness.background_tools import BackgroundTools
-from pydantic_ai_harness.planning import InMemoryPlanStore, PlanItem, TaskStatus
+from pydantic_ai_harness.planning import InMemoryPlanStore
 from pydantic_ai_harness.tool_output_limits import (
     GREP_TOOL_NAME,
     READ_TOOL_NAME,
@@ -81,6 +80,7 @@ from test_code_conversation import (
     _call_then_done,
     _text,
     _tool_returns,
+    _write_goal,
     rig,
 )
 from test_code_shadow import _rows
@@ -227,11 +227,17 @@ async def test_a_turn_with_every_capability_runs(rig: Rig) -> None:
 
     rig.script.reply = reply
     agent = await rig.agent(tools__ha=CONTROL_KITCHEN, capabilities=ALL_ON)
+    # A goal that the verifier accepted: the turn ends at its final answer
+    # (the goal tests of test_code_conversation cover the rest).
+    _write_goal(rig, agent, status="done")
     outcome = await rig.turn(agent)
     assert outcome.ok, outcome.error
     assert outcome.reply == "done"
     first = _tool_names(seen[0])
     assert {
+        "set_goal",
+        "claim_goal_done",
+        "wait_for_milestone",
         "run_code",
         "delegate_task",
         "run_workflow",
@@ -245,7 +251,7 @@ async def test_a_turn_with_every_capability_runs(rig: Rig) -> None:
     native = {t.kind for t in seen[0].model_request_parameters.native_tools}
     assert {"web_search", "web_fetch"} <= native
     instructions = rig.script.instructions
-    assert caps.GOAL in instructions
+    assert "The verifier accepted your goal" in instructions
     assert "The working directory is `/repo`" in instructions
     # RefineOutput: one more request to review the reply.
     assert len(seen) == 2
@@ -261,6 +267,7 @@ async def test_a_false_flag_in_the_definition_reaches_the_turn(rig: Rig) -> None
     rig.script.reply = reply
     flags = {**ALL_ON, "code_mode": False, "refine_output": False}
     agent = await rig.agent(tools__ha=CONTROL_KITCHEN, capabilities=flags)
+    _write_goal(rig, agent, status="done")
     outcome = await rig.turn(agent)
     assert outcome.ok, outcome.error
     names = _tool_names(seen[0])
@@ -709,47 +716,12 @@ async def test_the_helper_agent_has_the_tool_retries_of_the_turn() -> None:
         await _flaky_helper(TOOL_RETRIES + 1).run("task")
 
 
-# ------------------------------------------------------------ goal (TASK-80.1)
+# ------------------------------------------------------------ goal (TASK-100)
 
 
-def _step(content: str, status: str) -> PlanItem:
-    return PlanItem(content=content, status=TaskStatus(status))
-
-
-def test_plan_progress_counts_closed_and_new_steps() -> None:
-    """Review B2-R1: only more closed steps or a step with new content
-    count. A status change back and forth and new step IDs do not."""
-    before = [_step("Fit", "pending"), _step("Check", "in_progress")]
-    swapped = [_step("Fit", "in_progress"), _step("Check", "pending")]
-    assert not caps.plan_progress(before, swapped)
-    assert not caps.plan_progress(before, [_step("Fit", "pending")])
-    assert caps.plan_progress(before, [_step("Fit", "completed"), before[1]])
-    assert caps.plan_progress(before, [_step("Fit", "cancelled"), before[1]])
-    assert caps.plan_progress(before, [*before, _step("Wait for data", "pending")])
-
-
-def test_the_plan_decides_what_remains_of_a_goal() -> None:
-    assert caps.plan_gap([]) == caps.NO_PLAN
-    gap = caps.plan_gap(
-        [
-            _step("Read the logs", "completed"),
-            _step("Fit the model", "in_progress"),
-            _step("Write the report", "pending"),
-            _step("Ask for data", "cancelled"),
-        ]
-    )
-    assert gap is not None
-    assert "[in_progress] Fit the model" in gap
-    assert "[pending] Write the report" in gap
-    assert "Read the logs" not in gap
-    assert "Ask for data" not in gap
-    done = [_step("Read the logs", "completed"), _step("Ask", "cancelled")]
-    assert caps.plan_gap(done) is None
-
-
-def _goal_parts(goal: str, *, planning: bool = True) -> CapabilityParts:
-    flags = Capabilities(**{**PLAIN_CAPABILITIES, "goal": True, "planning": planning})
-    return replace(_parts(flags), goal=goal, plan=InMemoryPlanStore())
+def _goal_parts(goal: str, verify: Any = None) -> CapabilityParts:
+    flags = Capabilities(**{**PLAIN_CAPABILITIES, "goal": True, "planning": True})
+    return replace(_parts(flags), goal=goal, verify=verify, plan=InMemoryPlanStore())
 
 
 def test_without_a_goal_the_goal_capability_never_rejects() -> None:
@@ -758,47 +730,22 @@ def test_without_a_goal_the_goal_capability_never_rejects() -> None:
     assert goal.verify is None
 
 
-def test_a_goal_gets_the_plan_verifier_and_the_goal_frame() -> None:
-    goal = caps.goal_capability(_goal_parts("Keep the house warm"))
-    assert isinstance(goal.verify, caps.PlanVerifier)
+async def test_a_goal_gets_the_goal_verifier_of_the_turn() -> None:
+    """The lead decision: the harness Goal capability stays the mechanism,
+    with the goal verifier as its verify callable."""
+
+    async def verify(_ctx: Any, _output: object, /) -> str | None:
+        return None
+
+    goal = caps.goal_capability(_goal_parts("Keep the house warm", verify))
+    assert goal.verify is verify
     assert "Keep the house warm" in goal.goal
-    assert "this goal of the operator" in goal.goal
-    assert "First handle each wake reason" in goal.goal
-    own = caps.goal_capability(replace(_goal_parts("Tune it"), goal_owner="agent"))
-    assert "your own goal from `agent.toml`" in own.goal
 
 
-def test_with_planning_off_a_goal_has_no_verifier() -> None:
-    goal = caps.goal_capability(_goal_parts("Keep it warm", planning=False))
-    assert goal.verify is None
-
-
-async def test_the_plan_verifier_reads_the_store_of_the_turn() -> None:
-    store = InMemoryPlanStore()
-    verify = caps.PlanVerifier(store)
-    ctx = SimpleNamespace(retry=0, max_retries=3)
-    assert await verify(ctx, "done") == caps.NO_PLAN  # type: ignore[arg-type]
-    last = SimpleNamespace(retry=3, max_retries=3)
-    assert await verify(last, "done") is None  # type: ignore[arg-type]
-    await store.set_items([_step("Fit the model", "completed")])
-    assert await verify(ctx, "done") is None  # type: ignore[arg-type]
-
-
-def test_the_judge_gets_a_goal_focus_only_with_a_goal() -> None:
-    assert caps.judge_focus("") is None
-    focus = caps.judge_focus("Keep the house warm")
-    assert focus is not None
-    assert "Keep the house warm" in focus
-    assert "<plan_reminder>" in focus
+def test_the_judge_gets_the_focus_of_the_parts() -> None:
     flags = Capabilities(**{**PLAIN_CAPABILITIES, "trajectory_judge": True})
-    parts = replace(_parts(flags), goal="Keep the house warm")
+    parts = replace(_parts(flags), judge_focus="FOCUS")
     judge = next(
         c for c in turn_capabilities(parts) if type(c).__name__ == "TrajectoryJudge"
     )
-    assert judge.instructions == focus  # type: ignore[attr-defined]
-
-
-def test_without_planning_the_goal_text_names_no_plan_tools() -> None:
-    goal = caps.goal_capability(_goal_parts("Keep it warm", planning=False))
-    assert "plan tools" not in goal.goal
-    assert "Keep it warm" in goal.goal
+    assert judge.instructions == "FOCUS"  # type: ignore[attr-defined]

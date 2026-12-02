@@ -428,16 +428,17 @@ def _follow_goal(  # noqa: PLR0913 - one argument for each part of the reason
     now: str,
 ) -> bool:
     """Add the ``resume`` reason with the cause ``goal`` after a turn that
-    ended ok with its goal open and moved its plan on (review B2): the next
-    turn continues the work on the goal. A turn that did not move its
-    plan adds no reason: the goal waits for the next other wake reason (a
-    schedule, an event or a message). ``attempt`` counts the goal turns in
-    a row: a turn whose reason has ``attempt`` ``MAX_GOAL_FOLLOW_UPS`` adds
-    no reason, and the goal waits for the next other reason (review B2-R1).
+    ended ok with its goal open and made milestone progress (TASK-100,
+    ``code/goal.py``): the next turn continues the work on the goal. A turn
+    with no milestone progress adds no reason: the goal waits for the next
+    other wake reason (a schedule, an event or a message). ``attempt``
+    counts the goal turns in a row: a turn whose reason has ``attempt``
+    ``MAX_GOAL_FOLLOW_UPS`` adds no reason, and the goal waits for the next
+    other reason (review B2-R1).
     The caller holds a transaction. Return True if it added the reason."""
     if not progress:
         _LOG.info(
-            "code agent %s: the goal turn did not move the plan on; "
+            "code agent %s: the goal turn made no milestone progress; "
             "the goal waits for the next wake reason",
             agent_id,
         )
