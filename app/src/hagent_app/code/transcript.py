@@ -837,7 +837,7 @@ def main_model(parts: Iterable[Mapping[str, Any]]) -> str | None:
 
 _COLUMNS = (
     "id, started_at, ended_at, reasons, status, reloaded, error, reply, wake,"
-    " request_id, context_tokens, context_limit, context_resolved"
+    " request_id, context_tokens, context_limit, context_resolved, number"
 )
 
 
@@ -854,6 +854,7 @@ def _row_data(r: Any) -> dict[str, Any]:
         "wake": json.loads(r[8]),
         "request_id": r[9],
         "context": gauge_json(r[10], r[11], r[12]),
+        "number": r[13],
     }
 
 
@@ -880,6 +881,41 @@ def turn_row(
         (agent_id, turn_id),
     ).fetchone()
     return None if row is None else _row_data(row)
+
+
+def goal_turns(goal: Mapping[str, Any]) -> list[int]:
+    """The turn IDs that a goal body names: in ``claim``, ``rejected``,
+    ``waits``, ``blocked``, ``verdicts`` and ``history`` (TASK-119)."""
+    found: set[int] = set()
+
+    def walk(value: Any) -> None:
+        if isinstance(value, Mapping):
+            turn = value.get("turn")
+            if isinstance(turn, int) and not isinstance(turn, bool):
+                found.add(turn)
+            for item in value.values():
+                walk(item)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item)
+
+    walk(goal)
+    return sorted(found)
+
+
+def turn_numbers(
+    conn: sqlite3.Connection, agent_id: str, ids: Sequence[int]
+) -> dict[str, int]:
+    """The per-agent number of each turn of ``ids`` (TASK-119), by the turn
+    ID as a text. A turn with no number or of another agent is left out."""
+    if not ids:
+        return {}
+    rows = conn.execute(
+        "SELECT id, number FROM code_turns WHERE agent_id = ? "
+        "AND number IS NOT NULL AND id IN (SELECT value FROM json_each(?))",
+        (agent_id, json.dumps(list(ids))),
+    ).fetchall()
+    return {str(int(r[0])): int(r[1]) for r in rows}
 
 
 def ok_turns(conn: sqlite3.Connection, agent_id: str, ids: Sequence[int]) -> set[int]:
@@ -1319,6 +1355,8 @@ class TranscriptApi:
             if goal.operator_sha != current:
                 body["status"] = "stale"
             body["needs_operator"] = goal.status == "escalated"
+        ids = goal_turns(body) if body is not None else []
+        numbers = await db.run(lambda c: turn_numbers(c, agent_id, ids))
         milestones = [
             {"content": str(s.get("content", "")), "status": str(s.get("status", ""))}
             for s in steps
@@ -1334,6 +1372,7 @@ class TranscriptApi:
                 "goal": body,
                 "milestones": milestones,
                 "progress": counts,
+                "turn_numbers": numbers,
             }
         )
 

@@ -64,7 +64,9 @@ def test_an_old_agent_is_live_and_the_table_works(tmp_path: Path) -> None:
     assert loaded.definition.mode == "live"
     # A save of the unchanged definition adds no version, and a comparison
     # with a version that has the field shows no change (AC1).
-    old_form = stored
+    # The library skills migration (TASK-115) gives the agent the default
+    # set, so the unchanged definition carries it too.
+    old_form = {**stored, "library_skills": loaded.definition.library_skills}
     same = store.parse_definition(json.dumps(old_form))
     saved, changed = store.update_agent(conn, agent.id, same)
     assert (changed, saved.version) == (False, agent.version)

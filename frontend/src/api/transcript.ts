@@ -135,7 +135,13 @@ export interface ContextReading {
 
 /** One conversation turn. */
 export interface TranscriptTurn {
+  /** The turn ID: one counter for all code agents. Links and traces use it. */
   id: number;
+  /**
+   * The number of the turn within its agent (TASK-119): 1, 2, 3. Null for
+   * a turn that an older release stored.
+   */
+  number?: number | null;
   /** The run in the step store, and the invocation ID of the turn. */
   run_id: string;
   /** Null when the turn made no provider call. */
@@ -234,6 +240,21 @@ export interface GoalView {
   goal: AgentGoal | null;
   milestones: { content: string; status: string }[];
   progress: Record<string, number>;
+  /** The per-agent number of each turn ID that the goal names (TASK-119). */
+  turn_numbers?: Record<string, number>;
+}
+
+/** The label of a turn in the chat: its per-agent number, else its ID. */
+export function turnLabel(turn: {
+  id: number;
+  number?: number | null;
+}): string {
+  return String(turn.number ?? turn.id);
+}
+
+/** The per-agent number of a turn that the goal names, else its ID. */
+export function goalTurn(view: GoalView, id: number): string {
+  return String(view.turn_numbers?.[String(id)] ?? id);
 }
 
 const base = (id: string) => `api/agents/${id}/conversation`;

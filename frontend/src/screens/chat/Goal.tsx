@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import {
+  goalTurn,
   transcriptApi,
   transcriptGoalQuery,
   type AgentGoal,
@@ -77,12 +78,18 @@ function ResumeGoal({ agentId }: { agentId: string }) {
 type MilestoneWait = NonNullable<AgentGoal["waits"]>[number];
 
 /** Since when a milestone waits, and for what. */
-function WaitNote({ wait }: { wait: MilestoneWait | undefined }) {
+function WaitNote({
+  view,
+  wait,
+}: {
+  view: GoalView;
+  wait: MilestoneWait | undefined;
+}) {
   if (!wait) return null;
   return (
     <span className="muted" title={`Marked at ${wait.at}`}>
       {" "}
-      (waits since turn {wait.turn}: {wait.reason})
+      (waits since turn {goalTurn(view, wait.turn)}: {wait.reason})
     </span>
   );
 }
@@ -144,7 +151,7 @@ export function GoalDetails({
           {goal.blocked && goal.status !== "done" ? (
             <p title={`Reported at ${goal.blocked.at}`}>
               <StatusChip tone="warning">blocked</StatusChip>{" "}
-              {NOTES.goalBlocked} (turn {goal.blocked.turn}):{" "}
+              {NOTES.goalBlocked} (turn {goalTurn(view, goal.blocked.turn)}):{" "}
               {goal.blocked.reason}
             </p>
           ) : null}
@@ -171,7 +178,7 @@ export function GoalDetails({
           </ul>
           {verdict ? (
             <p>
-              Last verdict (turn {verdict.turn}):{" "}
+              Last verdict (turn {goalTurn(view, verdict.turn)}):{" "}
               <StatusChip tone={verdict.accepted ? "success" : "warning"}>
                 {verdict.accepted ? "accepted" : "rejected"}
               </StatusChip>{" "}
@@ -193,7 +200,7 @@ export function GoalDetails({
                 </StatusChip>{" "}
                 {m.content}
                 {waits.has(m.content) ? (
-                  <WaitNote wait={waits.get(m.content)} />
+                  <WaitNote view={view} wait={waits.get(m.content)} />
                 ) : null}
               </li>
             ))}

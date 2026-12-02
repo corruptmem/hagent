@@ -1,11 +1,11 @@
 ---
 id: TASK-115
 title: 'Skill library for building agents, attached to code agents by default'
-status: In Progress
+status: Done
 assignee:
   - '@builder-115b'
 created_date: '2026-12-02 02:05'
-updated_date: '2026-12-02 13:17'
+updated_date: '2026-12-02 13:32'
 labels: []
 dependencies:
   - TASK-109
@@ -64,3 +64,9 @@ Validation: touched pytest files (about 1,100 tests) pass; vitest 537 pass; tsc,
 
 Review round 1 (lead decisions): (1) the deterministic guard check refuses a private skill with a library or app skill name (folder or frontmatter name, NFKC + casefold; removal allowed; no judge call; reverted), plus a default judge question on removing a name from core.library_skills; (2) _with_library leaves out default-set names the library lacks, with a warning; README rule covers the stored setting; (3) Dockerfile asserts check_library(); AgentsComponent.start logs an error when the default set is missing; (4) migration name in the comment fixed. Tests: test_a_private_skill_cannot_take_a_library_or_app_name (3 cases), test_the_judge_asks_about_a_dropped_library_skill, test_a_removal_of_a_shadowing_skill_is_not_refused, test_a_stored_default_with_a_removed_skill_still_creates, test_a_missing_library_logs_an_error. Merged impl2 (TASK-86, then e593d18); ADR index conflict resolved by keeping both lines. Touched tests: 691 passed after the merges (test_code_cli passes now that the disk has space); npm run check passes (541 vitest); mypy strict passes.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Shared skill library (skills-library/, adapted Superpowers and Karpathy skills with attribution) shipped with the app and served read-only through the harness Skills capability; per-agent selection core.library_skills is a judged change; operator-only installation default set; live agents get the default set by migration; a private skill cannot take a library or app skill name; a default judge question for a dropped library skill; image build asserts the default set; revertible migration. Review: approve with 4 should-fix, all fixed. Full check 4501 + 543 passed. Released in 0.5.27. TASK-66.12 stays open for exporting the old pipeline shared skills.
+<!-- SECTION:FINAL_SUMMARY:END -->

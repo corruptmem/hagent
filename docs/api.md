@@ -1351,7 +1351,7 @@ drops them and logs a warning. Failed turns of other reasons do not count.
 | `reasons` | The wake reason kinds of `pending`. |
 | `dirty_since` | The first time when the 15-minute check saw a dirty tree, or `null`. |
 | `fingerprints` | The fix attempts of each blocked fingerprint, then of the 100 other fingerprints with the newest `last_at`: `fingerprint`, `failed_attempts`, `attempt_at`, `attempt_turn`, `adopted_at` (the time when the new worker of the attempt took over), `blocked_at`, `blocked_count`, `last_at`, `attempt_code` (the code identity at the reload point of the open attempt) and `failed_code` (the code identity of the last failed attempt). A code identity is one git object ID for each of `src`, `agent.toml` and `env`, with the changes that no commit holds. A fingerprint has a row only from its first fix attempt on. Each part of a fingerprint (a class, file or function name, a result path) has at most 120 characters: a longer part ends with `~` and a hash. |
-| `turns` | The 20 newest turns: `id`, `started_at`, `ended_at`, `reasons`, `status` (`running`, `ok`, `failed` or `interrupted`), `reloaded`, `error`. The list leaves out the wake of each turn. |
+| `turns` | The 20 newest turns: `id`, `number` (the number of the turn within its agent, TASK-119), `started_at`, `ended_at`, `reasons`, `status` (`running`, `ok`, `failed` or `interrupted`), `reloaded`, `error`. The list leaves out the wake of each turn. |
 | `running` | True while a turn runs. |
 | `runner` | True when a conversation runner is bound and the setting `code_agents` is on. |
 
@@ -1587,6 +1587,7 @@ The page:
   "turns": [
     {
       "id": 13,
+      "number": 4,
       "run_id": "code-<agent ID>-13",
       "started_at": "...", "ended_at": "...",
       "reasons": ["chat"], "status": "ok", "reloaded": false,
@@ -1618,6 +1619,13 @@ The page:
 ```
 
 - `running` is true while a turn of the agent runs.
+- `id` is the **turn ID**: one counter for all code agents, so the turns
+  of one agent have gaps in their IDs. The routes, the links, the run IDs,
+  the traces and the commit messages use the turn ID.
+- `number` is the number of the turn within its agent (TASK-119): 1, 2,
+  3, in the order of the turn IDs. A new conversation does not start the
+  count again. The chat shows `number`. It is `null` for a turn that an
+  older release stored: the chat then shows the turn ID.
 - `pending_chat` lists the chat messages that wait for a turn.
 - `next_before` is the `before` value of the next (older) page, or null
   on the oldest page.
@@ -1848,9 +1856,15 @@ changes them.
     "history": [{"at": "...", "turn": 3, "event": "set", "detail": "..."}]
   },
   "milestones": [{"content": "...", "status": "completed"}],
-  "progress": {"total": 2, "completed": 1, "pending": 1}
+  "progress": {"total": 2, "completed": 1, "pending": 1},
+  "turn_numbers": {"3": 1, "4": 2, "5": 3, "6": 4}
 }
 ```
+
+- The goal file names each turn by its turn ID (`turn`). `turn_numbers`
+  gives the number within the agent of each turn ID in the goal
+  (TASK-119), so the goal panel shows the same number as the chat. A turn
+  with no number is left out.
 
 - `enabled` is `capabilities.goal`. `goal` is `null` when the agent has
   no valid goal file.

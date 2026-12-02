@@ -65,7 +65,11 @@ def test_an_old_agent_gets_the_default_limits_and_the_tables_work(
     loaded = store.get_agent(conn, agent.id)
     assert loaded is not None
     assert loaded.definition.turns == TurnLimits()
-    same = store.parse_definition(json.dumps(stored))
+    # The library skills migration (TASK-115) gives the agent the default
+    # set, so the unchanged definition carries it too.
+    same = store.parse_definition(
+        json.dumps({**stored, "library_skills": loaded.definition.library_skills})
+    )
     saved, changed = store.update_agent(conn, agent.id, same)
     assert (changed, saved.version) == (False, agent.version)
     names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}

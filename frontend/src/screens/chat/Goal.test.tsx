@@ -122,6 +122,29 @@ describe("GoalDetails", () => {
     expect(screen.queryByText("blocked")).not.toBeInTheDocument();
   });
 
+  it("names each turn by its number within the agent (TASK-119)", () => {
+    const goal = view().goal;
+    if (!goal) throw new Error("no goal");
+    const blocked = {
+      reason: "no boiler",
+      at: "2026-12-02T02:00:00Z",
+      turn: 5,
+    };
+    render(
+      <GoalDetails
+        view={view({
+          goal: { ...goal, blocked },
+          turn_numbers: { "3": 1, "4": 2, "5": 3 },
+        })}
+      />,
+    );
+    expect(
+      screen.getByText("(waits since turn 1: a week of readings)"),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/\(turn 3\): no boiler/)).toBeInTheDocument();
+    expect(screen.getByText(/Last verdict \(turn 2\)/)).toBeInTheDocument();
+  });
+
   it("says when there is no goal yet", () => {
     render(
       <GoalDetails
