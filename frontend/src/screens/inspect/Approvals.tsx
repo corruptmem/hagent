@@ -28,6 +28,7 @@ const STATUSES = [
   "pending",
   "accepted",
   "rejected",
+  "answered",
   "timeout",
   "failed",
   "cancelled",

@@ -337,15 +337,14 @@ async def test_the_first_request_holds_exactly_the_eager_set(
     """AC2: the production shape (the file tools, each capability on). The
     first request sends the tools of ``EAGER_TOOLS`` that the turn has, and
     the tool search. Web search and web fetch are provider tools: the tool
-    search cannot defer them. ``report_blocked`` is in the set for the goal
-    tools of a later change; a turn without it is no error."""
+    search cannot defer them."""
     rig = files_rig
     every = _tool_names(await _first_request(rig, {**ALL_ON, "tool_search": False}))
     info = await _first_request(rig, ALL_ON)
     assert _tool_names(info) == EAGER_TOOLS & every
     # Each name of the eager set is a real tool of the turn, so a rename
     # does not defer a measured tool without notice.
-    assert EAGER_TOOLS - every <= {"report_blocked", "tool_search"}
+    assert EAGER_TOOLS - every <= {"tool_search"}
     native = {t.kind for t in info.model_request_parameters.native_tools}
     assert native == {"tool_search", "web_search", "web_fetch"}
     # The eager set is not empty by mistake: the measured tools are there.

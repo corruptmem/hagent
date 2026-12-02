@@ -4005,3 +4005,45 @@ a.agent-name:hover {
   overflow-wrap: anywhere;
   user-select: all;
 }
+
+/* The requests that wait for the operator (TASK-86). */
+.waiting > h2 {
+  display: flex;
+  align-items: center;
+  gap: var(--hg-space-2);
+}
+
+.operator-request {
+  margin: var(--hg-space-2) 0;
+  border-color: var(--hg-color-warning-text);
+  box-shadow: none;
+}
+
+.operator-question {
+  font-size: var(--hg-font-size-l);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.operator-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hg-space-2);
+  margin: var(--hg-space-2) 0;
+}
+
+/* A large touch target for a one-tap answer on a phone. */
+.operator-options > button {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+.operator-options > button[aria-pressed="true"] {
+  outline: 2px solid var(--hg-color-focus);
+}
+
+.waiting-marker {
+  display: inline-block;
+  margin-top: var(--hg-space-1);
+  text-decoration: none;
+}

@@ -77,7 +77,6 @@ from test_code_conversation import (
     _applied,
     _chat,
     _client_updated,
-    _steps,
     _text,
     _tool_returns,
     _write_goal,
@@ -615,21 +614,22 @@ async def test_the_goal_route_shows_the_goal_and_the_milestones(api: Api) -> Non
     assert data["goal"]["status"] == "stale"
 
 
-async def test_the_goal_route_shows_a_reported_blocker(api: Api) -> None:
-    """TASK-118 AC2: a blocker that the agent reports in a turn reaches the
-    goal route, and so the goal panel."""
+async def test_the_goal_route_shows_the_stall_question(api: Api) -> None:
+    """TASK-86: a paused goal reaches the goal route with the ID of the
+    question to the operator, so the goal panel can link the request."""
     agent = await api.rig.agent(capabilities=GOAL_CAPABILITIES)
-    _write_goal(api.rig, agent)
-    api.rig.script.reply = _steps(
-        ("report_blocked", {"reason": "no permission for the boiler"})
+    _write_goal(
+        api.rig,
+        agent,
+        status="escalated",
+        escalation_reason="no milestone progress in 6 turns",
+        escalation_request="a" * 32,
     )
-    outcome = await api.rig.turn(agent)
-    assert outcome.ok, outcome.error
     data = await api.get(_path(agent, "/goal"))
-    blocked = data["goal"]["blocked"]
-    assert blocked["reason"] == "no permission for the boiler"
-    assert data["goal"]["history"][-1]["event"] == "escalated"
-    assert data["goal"]["needs_operator"] is True
+    goal = data["goal"]
+    assert goal["needs_operator"] is True
+    assert goal["escalation_request"] == "a" * 32
+    assert goal["escalation_reason"] == "no milestone progress in 6 turns"
 
 
 async def test_an_agent_with_no_history_folder_shows_its_rows(api: Api) -> None:

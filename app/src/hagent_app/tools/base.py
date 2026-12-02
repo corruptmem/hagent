@@ -36,6 +36,7 @@ if TYPE_CHECKING:
         HistoryStore,
         KnowledgeStore,
         ModelCaller,
+        OperatorAccess,
         OutputAccess,
         PeerAccess,
         PipelineStore,
@@ -55,12 +56,21 @@ class Args(BaseModel):
 # The denial codes of an approval gate. They live here, not in the
 # executor, so that the approvals package can import them without an
 # import cycle (tools.executor -> ha_tools -> ... -> approvals).
+# The source of each call of a code turn, also of a command of the turn
+# (``code/conversation.py`` ``SOURCE``, TASK-86).
+TURN_SOURCE = "code_turn"
 APPROVAL_DENIAL_CODES = frozenset(
     {
         "approval_rejected",
         "approval_timeout",
         "approval_unavailable",
         "approval_stale",
+        # TASK-86: the gate filed an asynchronous request; the call did not
+        # run, and the decision reaches the agent later.
+        "approval_pending",
+        # TASK-86 review S1: the agent has too many open requests; the gate
+        # filed nothing.
+        "request_limit",
     }
 )
 
@@ -112,6 +122,13 @@ class ToolContext:
     data. ``live`` is the choice of such a call (``hagent --live`` or
     ``HAGENT_LIVE=1``), or ``None`` for every other call. The audit request
     of the call keeps it.
+
+    Asynchronous approvals (TASK-86): with ``deferred``, the approval gate
+    files a request and returns ``approval_pending`` at once, so that a code
+    turn goes on. ``tool_call_id`` is the call ID of the model, and
+    ``arguments`` the raw arguments of the call (the executor sets it for
+    the gate). ``approved_request`` names the accepted request when the app
+    runs an accepted call again: the gate accepts only that call.
     """
 
     agent: Agent
@@ -122,6 +139,10 @@ class ToolContext:
     force_shadow: bool = False
     record_own: bool = False
     live: bool | None = None
+    deferred: bool = False
+    tool_call_id: str | None = None
+    arguments: Mapping[str, Any] | None = None
+    approved_request: str | None = None
 
     @property
     def definition(self) -> AgentDefinition:
@@ -245,6 +266,7 @@ class ToolEnv:
     models: ModelCaller | None = None
     sub_agents: SubAgentAccess | None = None
     peers: PeerAccess | None = None
+    operator: OperatorAccess | None = None
     forks: ForkAccess | None = None
     outputs: OutputAccess | None = None
     shadow: ShadowRecorder | None = None

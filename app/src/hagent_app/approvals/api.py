@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from aiohttp import web
 
+from hagent_app.approvals.questions import AnswerError, check_answer
 from hagent_app.http.errors import ApiError, json_response, read_json
 
 if TYPE_CHECKING:
@@ -25,7 +26,16 @@ if TYPE_CHECKING:
 USER_HEADER = "X-Remote-User-Id"
 SUPERVISOR_ADDRESS = "172.30.32.2"
 STATUSES = frozenset(
-    {"pending", "accepted", "rejected", "timeout", "failed", "cancelled", "expired"}
+    {
+        "pending",
+        "accepted",
+        "rejected",
+        "answered",
+        "timeout",
+        "failed",
+        "cancelled",
+        "expired",
+    }
 )
 _ID = "{request_id:[a-f0-9]{32}}"
 MAX_LIMIT = 500
@@ -120,16 +130,48 @@ class ApprovalsApi:
         return json_response(body)
 
     async def answer(self, request: web.Request) -> web.Response:
-        """POST /api/approvals/{id}/answer: accept or reject."""
+        """POST /api/approvals/{id}/answer: accept or reject a call, or
+        answer or reject a question (TASK-86)."""
         service = self._running()
         body = await read_json(request)
         decision = body.get("decision") if isinstance(body, dict) else None
-        if decision not in ("accept", "reject"):
-            raise ApiError(400, "invalid_body", "decision must be 'accept' or 'reject'")
+        if decision not in ("accept", "reject", "answer"):
+            raise ApiError(
+                400, "invalid_body", "decision must be 'accept', 'reject' or 'answer'"
+            )
         request_id = request.match_info["request_id"]
-        outcome = await service.answer(
-            request_id, cast("Decision", decision), self._user(request), "api"
-        )
+        record = await service.get(request_id)
+        if record is None:
+            status, code, message = _ANSWER_ERRORS["unknown"]
+            raise ApiError(status, code, message)
+        question = record.kind == "question"
+        if question and decision == "accept":
+            raise ApiError(400, "invalid_body", "a question takes 'answer' or 'reject'")
+        if not question and decision == "answer":
+            raise ApiError(400, "invalid_body", "a call takes 'accept' or 'reject'")
+        user = self._user(request)
+        if decision == "answer":
+            selected = body.get("selected", [])
+            text = body.get("text")
+            if not (
+                isinstance(selected, list)
+                and all(isinstance(item, str) for item in selected)
+                and (text is None or isinstance(text, str))
+            ):
+                raise ApiError(
+                    400,
+                    "invalid_body",
+                    "selected must be a list of labels and text a string",
+                )
+            try:
+                answer = check_answer(record.question or {}, selected, text)
+            except AnswerError as err:
+                raise ApiError(400, "invalid_answer", str(err)) from err
+            outcome = await service.answer_question(request_id, answer, user, "api")
+        else:
+            outcome = await service.answer(
+                request_id, cast("Decision", decision), user, "api"
+            )
         if outcome != "applied":
             status, code, message = _ANSWER_ERRORS[outcome]
             raise ApiError(status, code, message)

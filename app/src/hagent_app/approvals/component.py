@@ -60,6 +60,10 @@ class _Gate:
             return ApprovalOutcome(
                 False, "approval_unavailable", "the approvals component is not running"
             )
+        if ctx.approved_request is not None:
+            return await service.approved(ctx, tool, prepared)
+        if ctx.deferred:
+            return await service.file_call(ctx, tool, prepared)
         return await service.request(ctx, tool, prepared)
 
 

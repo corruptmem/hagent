@@ -25,7 +25,7 @@ gets the typed value. Without it, it gets the plain JSON object, and
 ``parse_invocation`` gives the typed value.
 """
 
-from hagent import files, ha, knowledge, llm, output, peer
+from hagent import files, ha, knowledge, llm, operator, output, peer
 from hagent._call import ToolError
 from hagent.types import (
     CallInvocation,
@@ -33,6 +33,7 @@ from hagent.types import (
     InputInvocation,
     InputRef,
     Invocation,
+    OperatorInvocation,
     PeerInvocation,
     Result,
     ScheduleInvocation,
@@ -46,6 +47,7 @@ __all__ = [
     "InputInvocation",
     "InputRef",
     "Invocation",
+    "OperatorInvocation",
     "PeerInvocation",
     "Result",
     "ScheduleInvocation",
@@ -55,6 +57,7 @@ __all__ = [
     "ha",
     "knowledge",
     "llm",
+    "operator",
     "output",
     "parse_invocation",
     "peer",

@@ -2,10 +2,10 @@
 
 ``Invocation`` is a discriminated union on ``kind``: ``EventInvocation``,
 ``ScheduleInvocation``, ``CallInvocation``, ``PeerInvocation``,
-``InputInvocation`` and ``TestInvocation``. With ``invocation = "typed"``
-in ``agent.toml``, the entry function gets one of these values. Without
-it, the entry function gets the plain JSON object; ``parse_invocation``
-gives the typed value::
+``InputInvocation``, ``OperatorInvocation`` and ``TestInvocation``. With
+``invocation = "typed"`` in ``agent.toml``, the entry function gets one of
+these values. Without it, the entry function gets the plain JSON object;
+``parse_invocation`` gives the typed value::
 
     from hagent import Invocation, Result
 
@@ -21,7 +21,9 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
 
-type InvocationKind = Literal["event", "schedule", "call", "peer", "input", "test"]
+type InvocationKind = Literal[
+    "event", "schedule", "call", "peer", "input", "operator", "test"
+]
 type Mode = Literal["live", "shadow", "test"]
 
 
@@ -139,6 +141,16 @@ class PeerInvocation(_Base):
     kind: Literal["peer"]
 
 
+class OperatorInvocation(_Base):
+    """The decision of the operator on a request of the handler code
+    (``operator.ask`` or ``operator.request_call``). ``data.operator`` holds
+    the request ID, the kind (``operator_question`` or ``operator_approval``),
+    the status, and the question and its answer or the tool call and its
+    result."""
+
+    kind: Literal["operator"]
+
+
 class InputRef(_Model):
     """The input change of an input invocation.
 
@@ -181,6 +193,7 @@ type Invocation = Annotated[
     | CallInvocation
     | PeerInvocation
     | InputInvocation
+    | OperatorInvocation
     | TestInvocation,
     Field(discriminator="kind"),
 ]

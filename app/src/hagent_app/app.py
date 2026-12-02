@@ -21,6 +21,8 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from hagent_app.agents import AgentsComponent
 from hagent_app.approvals import ApprovalsComponent
+from hagent_app.approvals.delivery import DeliveryComponent
+from hagent_app.approvals.desk import OperatorDesk
 from hagent_app.change_requests.component import RequestsComponent
 from hagent_app.code import CodeComponent
 from hagent_app.code.definition_writer import AcceptedDefinitionWriter
@@ -150,6 +152,8 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     http.add_routes(approvals.routes())
     tools = ToolsComponent(http.events)
     tools.approval = approvals.gate
+    # The operator tools (TASK-86): questions and deferred approvals.
+    tools.operator = OperatorDesk(approvals, tools.executor)
     # Managed outputs (task-64): the kind output of the self tools, the
     # values of output.set and rule writes, and the user routes.
     outputs = OutputsComponent(http.events)
@@ -274,6 +278,10 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     turns.history.rules = rules.store
     router = RouterComponent(turns, tools=tools, rules=backtest, models=models)
     router.code = code
+    # The delivery of asynchronous operator requests (TASK-86). It starts
+    # after the router: the tools and the wake service run then.
+    operator_requests = DeliveryComponent(approvals, code, tools)
+    operator_requests.router = router
     sub_agents.service.router = router
     # The forks of the self.fork tool and of fork handlers (task-58).
     tools.forks = router
@@ -329,6 +337,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
 
     code.budget_left = agent_left
     code.cache_table = providers.cache_table
+    code.approvals = approvals.service_or_none
 
     link = LinkComponent(
         http.events,
@@ -425,6 +434,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         rules,
         backtest,
         router,
+        operator_requests,
         sub_agents,
         scheduler,
         pipeline,

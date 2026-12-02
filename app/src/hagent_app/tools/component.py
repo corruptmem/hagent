@@ -27,6 +27,7 @@ from hagent_app.tools.stores import (
     HistoryStore,
     KnowledgeStore,
     ModelCaller,
+    OperatorAccess,
     OutputAccess,
     PeerAccess,
     PipelineStore,
@@ -80,6 +81,8 @@ class ToolsComponent:
         self.sub_agents: SubAgentAccess | None = None
         # The messages to peer agents (task-55).
         self.peers: PeerAccess | None = None
+        # The requests to the operator (TASK-86).
+        self.operator: OperatorAccess | None = None
         # The forks of ``self.fork`` (task-58): the router.
         self.forks: ForkAccess | None = None
         # The managed outputs of ``output.set`` (task-64).
@@ -130,6 +133,7 @@ class ToolsComponent:
             models=self.models,
             sub_agents=self.sub_agents,
             peers=self.peers,
+            operator=self.operator,
             forks=self.forks,
             outputs=self.outputs,
             shadow=shadow_log,

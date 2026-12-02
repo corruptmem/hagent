@@ -130,6 +130,22 @@ class LlmDecide(_Args):
     questions: list[Any]
 
 
+class OperatorAsk(_Args):
+    """The arguments of ``operator.ask``."""
+
+    question: str
+    options: list[Any] | None = None
+    multi_select: bool | None = None
+    allow_text: bool | None = None
+
+
+class OperatorRequestCall(_Args):
+    """The arguments of ``operator.request_call``."""
+
+    tool: str
+    arguments: dict[str, Any] | None = None
+
+
 class OutputSet(_Args):
     """The arguments of ``output.set``."""
 
