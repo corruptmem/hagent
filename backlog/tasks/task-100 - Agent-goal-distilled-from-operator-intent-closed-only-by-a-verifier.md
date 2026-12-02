@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-02 00:32'
-updated_date: '2026-12-02 01:08'
+updated_date: '2026-12-02 01:27'
 labels: []
 dependencies: []
 priority: high
@@ -69,4 +69,11 @@ Open points for the lead:
 - Schedule, chat and error turns count as idle turns too. A goal that waits for outside data on an hourly schedule escalates after about 6 h, and again after each decision: possibly a steady flow of OPERATOR.md requests.
 - A live agent with an unchanged agent.toml gets no [goal] note (no new file hash). The preamble and the distil request tell it anyway.
 - Tests run: touched tests only (475 passed), frontend tsc, eslint and the touched vitest files. The full check did not run.
+
+Lead decisions (2026-12-02), implemented:
+1. Idle turn = an ok turn in which the goal loop ran (the verifier checked a final answer) and the agent had goal work it could do. wait_for_milestone(milestone, reason) marks an open plan step as waiting for time or outside data; an empty reason ends the mark; marks drop when the step is no longer open. While each open milestone waits, turns do not count and get no nudge. turns.goal_stall_turns stays 6.
+2. Escalation through requests/OPERATOR.md stays for now. Follow-up: TASK-86 (asynchronous operator questions) should replace it with a question that needs no change of the instructions.
+3. The [goal] note gap is accepted.
+4. Every refusal of an agent write to .hagent/goal.json goes through brain.refuses_agent_write / refuses_agent_write_parts (executor tree_tools, RepoFiles backend, git restore) and brain.APP_OWNED_PATTERNS (harness read-only patterns). The shell side is the read-only bind of .hagent in the worker and its absence from test copies. TASK-109 swaps the helper and must keep GOAL_FILE refused.
+Also fixed test_code_memory every-capability test (it needed a done goal since commit 5462560). Touched tests: 696 passed (incl. tree, git, file, request and memory tests).
 <!-- SECTION:NOTES:END -->
