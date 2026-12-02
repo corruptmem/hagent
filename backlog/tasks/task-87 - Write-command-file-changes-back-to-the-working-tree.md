@@ -1,11 +1,11 @@
 ---
 id: TASK-87
 title: Run commands in place on the working tree with protected files read-only
-status: In Progress
+status: Done
 assignee:
   - '@builder-87'
 created_date: '2026-12-01 01:10'
-updated_date: '2026-12-02 17:49'
+updated_date: '2026-12-02 17:56'
 labels:
   - code-first
 dependencies:
@@ -26,10 +26,10 @@ Build: mount the working tree read-write at /repo, as the worker sandbox does. B
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A file that a command changes, creates or removes is changed, created or removed in the working tree after the command; a test runs a formatter-like script and checks the tree
-- [ ] #2 The run tree and the live worker do not change until the next reload point
-- [ ] #3 A command cannot write .hagent/ (read-only bind); a command's change to a guarded path (for example agent.toml) goes through the diff-then-judge check, and a rejected change is reverted; a test tries each
-- [ ] #4 A command that starts many processes is stopped by the existing limits, and all its processes end with the command; the worker recovers without a restart
+- [x] #1 A file that a command changes, creates or removes is changed, created or removed in the working tree after the command; a test runs a formatter-like script and checks the tree
+- [x] #2 The run tree and the live worker do not change until the next reload point
+- [x] #3 A command cannot write .hagent/ (read-only bind); a command's change to a guarded path (for example agent.toml) goes through the diff-then-judge check, and a rejected change is reverted; a test tries each
+- [x] #4 A command that starts many processes is stopped by the existing limits, and all its processes end with the command; the worker recovers without a restart
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -80,3 +80,9 @@ created: 2026-12-02 17:22
 Builder correction to the UID evidence above: the decisive point is that agent code can set any mode on its files at any time (chmod, atomic renames of new files), and the app cannot repair modes with a walk while the live worker writes the same tree. A shared group would also change the 0600 mode rule of design-code-first 5.4 (repos/tree.py FILE_MODE) and the mode restore of the sync. The umask is not the decisive point.
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+run_command runs in place on the working tree (Sandbox.run_in_tree) as the worker UID per the operator note; .hagent/ is a read-only bind; guarded-path changes go through the TASK-109 diff-then-judge check before and after each command, reverted on reject; process limit = own limit + worker UID tasks; tool caches in the command's /tmp. A tree over quota refuses a worker start (no start/stop churn) until remove_path. Review: no blocking; root tests passed as root in a privileged container. Released in 0.5.31.
+<!-- SECTION:FINAL_SUMMARY:END -->

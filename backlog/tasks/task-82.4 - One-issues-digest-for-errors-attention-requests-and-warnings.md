@@ -1,11 +1,11 @@
 ---
 id: TASK-82.4
 title: 'One issues digest for errors, attention requests and warnings'
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-01 00:31'
-updated_date: '2026-12-02 17:53'
+updated_date: '2026-12-02 17:56'
 labels:
   - code-first
   - settings
@@ -22,12 +22,12 @@ Operator decision 2026-12-01: queue errors, invalid results, attention requests 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Errors, invalid results, attention requests and warnings that arrive together reach the agent as one message in one turn, merged with counts
-- [ ] #2 Issues turns keep at least 10 minutes apart, and a repeated fingerprint follows the x1.5 backoff capped at 2 hours; a test with a fake clock covers it
-- [ ] #3 A new fingerprint is in the next issues turn regardless of the backoff of others
-- [ ] #4 Warnings logged by the code are captured, merged and shown; a warnings-only issues turn starts at most once a day
-- [ ] #5 After three issues turns without a fix of one fingerprint, the app raises one HA repair issue and keeps going
-- [ ] #6 The removed turn settings D16-D21 load from old definitions and are ignored
+- [x] #1 Errors, invalid results, attention requests and warnings that arrive together reach the agent as one message in one turn, merged with counts
+- [x] #2 Issues turns keep at least 10 minutes apart, and a repeated fingerprint follows the x1.5 backoff capped at 2 hours; a test with a fake clock covers it
+- [x] #3 A new fingerprint is in the next issues turn regardless of the backoff of others
+- [x] #4 Warnings logged by the code are captured, merged and shown; a warnings-only issues turn starts at most once a day
+- [x] #5 After three issues turns without a fix of one fingerprint, the app raises one HA repair issue and keeps going
+- [x] #6 The removed turn settings D16-D21 load from old definitions and are ignored
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -66,3 +66,9 @@ Review fixes:
 
 - Lead request: _describe cleans lone surrogates in the exception type, message, traceback and frame names. An exception with a surrogate reaches the app as an error frame (also import_error), and the worker keeps running. Test in test_code_warnings.py.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+One issues digest per turn (errors, invalid results, attention, captured warnings) merged by fingerprint with counts; fixed pacing (10 min spacing, x1.5 backoff to 2 h, new fingerprints not delayed, 24 h reset) replaces D16-D21; warnings-only turn at most daily; repair issue after three issues turns where the fingerprint recurred, notification only. Review fixes: surrogate-safe warning and exception frames, AC5 counting as written, logs.errors text, stderr flood. Released in 0.5.31.
+<!-- SECTION:FINAL_SUMMARY:END -->
