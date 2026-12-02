@@ -46,8 +46,8 @@ With ``auto``, OpenAI often returns no summary text. So
 a **detailed** summary: it adds the provider-specific setting
 ``openai_reasoning_summary="detailed"``. Pydantic AI sends that setting
 also to a request that does not reason, so ``SummaryFallbackModel`` adds
-it only when the request reasons. It decides this with the test of
-Pydantic AI (``reasoning_active``).
+it only when the request reasons. It decides this from public data, with
+the same test as Pydantic AI (``_request_reasons``).
 
 OpenAI can refuse a summary: an organization must be verified to get
 summaries, and a model can refuse ``detailed``. The refusal is an HTTP 400
@@ -67,14 +67,12 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
-from dataclasses import replace
 from typing import Any, Literal, cast, get_args
 
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.models import Model, ModelRequestParameters, StreamedResponse
 from pydantic_ai.models.openai import OpenAIResponsesModel
-from pydantic_ai.models.openai._reasoning import reasoning_active
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.settings import ModelSettings, merge_model_settings
 from pydantic_ai.tools import RunContext
@@ -153,17 +151,29 @@ def _request_reasons(
     """True when ``model`` is an OpenAI Responses model and the request
     reasons.
 
-    ``Model.prepare_request`` moves the ``thinking`` setting to the request
-    parameters only later, so this function does the same move first. Then
-    it uses the test of Pydantic AI.
+    This uses public data only and follows the test of Pydantic AI for
+    ``thinking_summary``: an explicit OpenAI effort decides first (the app
+    sets none), then the unified ``thinking`` setting, then the default of
+    the model profile. ``Model.prepare_request`` moves ``thinking`` to the
+    request parameters only later, so the settings count too, when the
+    profile accepts ``thinking`` (``effort_applies``). The request-body
+    tests catch a change in Pydantic AI.
     """
     if not isinstance(model, OpenAIResponsesModel):
         return False
-    merged = merge_model_settings(model.settings, settings) or {}
-    thinking = merged.get("thinking")
-    if params.thinking is None and thinking is not None and effort_applies(model):
-        params = replace(params, thinking=thinking)
-    return reasoning_active(model.profile, merged, params)  # type: ignore[arg-type]
+    merged: dict[str, Any] = dict(merge_model_settings(model.settings, settings) or {})
+    profile = model.profile
+    explicit = merged.get("openai_reasoning_effort")
+    if explicit is not None:
+        return bool(explicit != "none")
+    thinking = params.thinking
+    if thinking is None and effort_applies(model):
+        thinking = merged.get("thinking")
+    if thinking is not None:
+        return thinking is not False or bool(
+            profile.get("thinking_always_enabled", False)
+        )
+    return bool(profile.get("thinking_enabled_by_default", False))
 
 
 class SummaryRefusals:

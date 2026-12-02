@@ -3344,7 +3344,7 @@ With `auto`, OpenAI often returns no summary text. So an OpenAI request
 that reasons also carries the provider-specific setting
 `openai_reasoning_summary="detailed"`. Pydantic AI sends that setting also
 to a request that does not reason, so the chat adapter adds it only when
-the request reasons. It uses the test of Pydantic AI for this decision.
+the request reasons. It uses the same test as Pydantic AI, from public data.
 
 OpenAI refuses a summary when the organization is not verified, and a
 model can refuse `detailed`. The refusal is an HTTP 400 error that names

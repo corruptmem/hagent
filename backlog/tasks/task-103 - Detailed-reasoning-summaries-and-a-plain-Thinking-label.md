@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-02 00:41'
-updated_date: '2026-12-02 00:51'
+updated_date: '2026-12-02 00:52'
 labels: []
 dependencies: []
 priority: medium
@@ -44,4 +44,6 @@ Operator addition (lead message): render the expanded thinking text as Markdown 
 Implemented. SummaryFallbackModel adds openai_reasoning_summary='detailed' only for an OpenAIResponsesModel request that reasons; it decides with Pydantic AI reasoning_active (pydantic_ai.models.openai._reasoning, a private module) after it moves the thinking setting to the request parameters as prepare_request does. Refusal chain: detailed -> auto (thinking_summary only) -> no summary; SummaryRefusals keeps the refused level per provider and model (refused(), refused_detailed()). Frontend: a thinking part without text (hidden or empty) shows a plain 'Thinking' label (step-category span in .transcript-step-plain, no details/summary); an opened summary renders with the chat Markdown component, class transcript-thinking (muted, small). Docs: reasoning.py docstring, design.md section 16; api.md needs no change. Tests: test_providers_reasoning.py (detailed for reasoning requests, none without reasoning, gpt-4.1, OpenRouter, detailed->auto fallback, detailed->auto->none chain, streamed and unstreamed), Transcript.test.tsx (plain label, Markdown with raw HTML as text). Ran: touched pytest files (52 passed), npm run check (479 passed). Full mise run check not run (lead runs it after merge).
 
 Follow-up: added a test that a run with the Pydantic AI Thinking capability (the code-turn path, no reference effort) sends reasoning.summary=detailed. Updated the SummaryFallbackModel mentions in providers/chat.py and providers/service.py. Risk: _request_reasons imports pydantic_ai.models.openai._reasoning.reasoning_active, a private module; a Pydantic AI upgrade can move it (the request-body tests catch a change).
+
+Lead review fix: removed the private import pydantic_ai.models.openai._reasoning. _request_reasons now decides from public data only: openai_reasoning_effort in the merged settings (the app sets none), then ModelRequestParameters.thinking or the thinking setting (when the profile accepts it), then the profile flags thinking_always_enabled and thinking_enabled_by_default. Ran test_pydantic_ai_private.py, test_providers_reasoning.py, test_providers_chat.py, test_changelog.py: 64 passed.
 <!-- SECTION:NOTES:END -->
