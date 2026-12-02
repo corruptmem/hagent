@@ -1,11 +1,11 @@
 ---
 id: TASK-131
 title: Spent budget raises an HA repair issue and the resume waits for the budget
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-02 19:51'
-updated_date: '2026-12-02 20:06'
+updated_date: '2026-12-02 20:56'
 labels: []
 dependencies: []
 priority: high
@@ -21,9 +21,9 @@ Operator decision 2026-12-02: budget issues are a repair issue in HA. When the d
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 One repair issue per spent budget (agent or installation), cleared when the budget is free
-- [ ] #2 No failed turn rows while the budget stays spent; one resume after it is free, also after an operator budget increase
-- [ ] #3 Tests without live HA; docs/api.md and docs/link.md updated; CHANGELOG fragment
+- [x] #1 One repair issue per spent budget (agent or installation), cleared when the budget is free
+- [x] #2 No failed turn rows while the budget stays spent; one resume after it is free, also after an operator budget increase
+- [x] #3 Tests without live HA; docs/api.md and docs/link.md updated; CHANGELOG fragment
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -46,3 +46,9 @@ Implemented on branch task-131.
 - Limit: a refusal of one large call keeps the budget spent until its rest reaches that amount, also when smaller calls would fit. Limits stay runaway-only; no count or time limit was added.
 - Tests: test_providers_budget, test_code_wakes (real meter: small rest and installation budget, no turn rows over one hour, one resume after the increase or the new day), test_code_chat, test_code_component, test_link, test_frontend_fixture, test_app, test_api_doc, test_chat, test_changelog, test_migrations; integration tests/ (all, shared fixture changed) and the integration mypy (HA 2611). No full check.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Built by an hc builder, reviewed independently (TASK-132 by the lead), merged into impl2; full check passed. Released in 0.5.32.
+<!-- SECTION:FINAL_SUMMARY:END -->

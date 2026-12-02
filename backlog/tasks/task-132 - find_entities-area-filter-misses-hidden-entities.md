@@ -1,11 +1,11 @@
 ---
 id: TASK-132
 title: find_entities area filter misses hidden entities
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-02 20:01'
-updated_date: '2026-12-02 20:04'
+updated_date: '2026-12-02 20:56'
 labels: []
 dependencies: []
 priority: medium
@@ -21,9 +21,9 @@ The HA tool find_entities with area_id uses Registry.entities_of_areas (tools/re
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 find_entities by area returns a hidden entity whose device is in the area
-- [ ] #2 An entity with its own area in another room is not returned for its device's area
-- [ ] #3 Service target resolution is unchanged; tests cover both
+- [x] #1 find_entities by area returns a hidden entity whose device is in the area
+- [x] #2 An entity with its own area in another room is not returned for its device's area
+- [x] #3 Service target resolution is unchanged; tests cover both
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -44,3 +44,9 @@ Checked other read tools: manage.ha_catalog (ha_catalog/component.py _entity) an
 Limit: an agent whose read scope is given by areas still does not read a hidden entity of that area, because the read scope resolves areas with the HA target rules. The lead scoped the scope check out of this task.
 Tests: tests/test_registry_membership.py (membership vs target resolution), test_tool_executor.py::test_find_entities_by_area_finds_hidden_members. Touched test files pass (496 passed). docs/design.md notes the area filter rule.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Built by an hc builder, reviewed independently (TASK-132 by the lead), merged into impl2; full check passed. Released in 0.5.32.
+<!-- SECTION:FINAL_SUMMARY:END -->

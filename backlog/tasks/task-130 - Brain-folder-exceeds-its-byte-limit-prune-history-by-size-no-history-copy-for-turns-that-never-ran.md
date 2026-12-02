@@ -3,11 +3,11 @@ id: TASK-130
 title: >-
   Brain folder exceeds its byte limit: prune history by size, no history copy
   for turns that never ran
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-02 19:51'
-updated_date: '2026-12-02 20:09'
+updated_date: '2026-12-02 20:56'
 labels: []
 dependencies: []
 priority: high
@@ -23,9 +23,9 @@ Live 0.5.31: a code agent's brain commit fails with BrainError 'holds more than 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A budget-refused turn adds no snapshot data to .hagent/history
-- [ ] #2 Pruning keeps the brain folder below the byte limit with large runs; the protected run stays
-- [ ] #3 Tests cover both cases; docs/api.md and the design describe the size rule
+- [x] #1 A budget-refused turn adds no snapshot data to .hagent/history
+- [x] #2 Pruning keeps the brain folder below the byte limit with large runs; the protected run stays
+- [x] #3 Tests cover both cases; docs/api.md and the design describe the size rule
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -47,3 +47,9 @@ Tests: test_code_brain.py (size rule unit tests, recovery of an over-limit brain
 
 Follow-up: the test rig does not meter calls, so a failed rig turn with no tool call now loses its run. test_pruning_keeps_the_run_that_the_next_turn_continues_from now stores provider_calls rows for its failed turns (helper _provider_call), so it tests the same state as before. Ran test_forks, test_sub_agents: pass. brain_commit_failed is not an update kind, so it never reaches a prompt.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Built by an hc builder, reviewed independently (TASK-132 by the lead), merged into impl2; full check passed. Released in 0.5.32.
+<!-- SECTION:FINAL_SUMMARY:END -->
