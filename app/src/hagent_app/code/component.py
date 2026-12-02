@@ -44,7 +44,6 @@ import os
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, tzinfo
 from decimal import Decimal
-from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -122,6 +121,7 @@ class CodeComponent:
         workspace_quota_mb: Callable[[], int | None],
         workspace_max_entries: Callable[[], int | None],
         refusal_fallback: Callable[[], ModelRef | None] = lambda: None,
+        guard_judge: Callable[[], ModelRef] | None = None,
         sandbox: SandboxHandle | None = None,
         repos: ReposComponent | None = None,
         envs: EnvsComponent | None = None,
@@ -143,6 +143,7 @@ class CodeComponent:
         self._quota_mb = workspace_quota_mb
         self._max_entries = workspace_max_entries
         self._refusal_fallback = refusal_fallback
+        self._guard_judge = guard_judge
         self._sandbox = sandbox
         self._repos = repos
         self._envs = envs
@@ -542,10 +543,13 @@ class CodeComponent:
         if self._guard is None or self._guard.repos is not service:
             envs = self._envs
             models = self.models
+            ref = self._guard_judge
             self._guard = GuardChecker(
                 ctx.db,
                 service,
-                model=None if models is None else partial(judge_model, models),
+                model=None
+                if models is None or ref is None
+                else lambda agent: judge_model(models, ref(), agent),
                 check_definition=self.definition_check,
                 after_accept=GuardApplier(
                     agents=self.agents,

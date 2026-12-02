@@ -777,6 +777,7 @@ const SETTING_DEFAULTS: SettingValues = {
     model: "anthropic/claude-opus-5.5",
   },
   allowed_models: ["*"],
+  guard_judge_model: { provider: "openai", model: "gpt-6-luna" },
 };
 
 export const SETTINGS: SettingsResponse = {

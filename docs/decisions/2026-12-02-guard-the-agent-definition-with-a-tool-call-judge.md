@@ -97,10 +97,15 @@ replaces the helper later.
    never from the file under judgement. The `[judge]` table has two
    keys: `paths` and `questions`. A missing or invalid table gives the
    defaults, never "no judge". `agent.toml` always stays guarded, so the
-   table guards itself. The judge model is the summary model of the
-   agent. An "unsure" answer, or a judge error, rejects the change
-   (`on_uncertain = "block"`). No key of the table changes the model or
-   `on_uncertain`. The judge calls go to the meter with their own purpose
+   table guards itself. The judge model comes from the installation
+   setting `guard_judge_model`, which only the operator sets (review of
+   TASK-109). The first text used the summary model of the agent, but
+   the agent can change that model in `[core]`, and so choose a weaker
+   judge. A judge model that the app cannot build (for example one that
+   `allowed_models` does not allow) rejects each change (fail closed). An
+   "unsure" answer, or a judge error, rejects the change
+   (`on_uncertain = "block"`). No key of `agent.toml` changes the model
+   or `on_uncertain`. The judge calls go to the meter with their own purpose
    (`guard_judge`), so the daily budget applies.
 
 4. **Two paths, one check.** A judged tool call and the diff check use

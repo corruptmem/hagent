@@ -4597,7 +4597,8 @@ The app never writes a key to the log.
     "max_workers": null,
     "repo_git_warning_mb": null,
     "refusal_fallback_model": null,
-    "allowed_models": null
+    "allowed_models": null,
+    "guard_judge_model": null
   },
   "defaults": {
     "installation_daily_budget_usd": 5.0,
@@ -4624,6 +4625,7 @@ The app never writes a key to the log.
     "refusal_fallback_model": {"provider": "openrouter",
                                "model": "anthropic/claude-opus-5.5"},
     "allowed_models": ["*"],
+    "guard_judge_model": {"provider": "openai", "model": "gpt-6-luna"},
     "sandbox_limits": {"cpu_seconds": 30, "wall_seconds": 60,
                        "memory_mb": 1024, "processes": 8,
                        "run_memory_mb": 4096,
@@ -4670,12 +4672,13 @@ The settings:
 | `repo_git_warning_mb` | The git size warning of an agent repository in MiB, 1 to 1,000,000. Above it, `GET api/agents/{id}/code/storage` gives `warning: true`, and the maintenance pass at 03:00 local time logs a warning once a day (see "Repository of a code agent"). The default is 512. |
 | `refusal_fallback_model` | The refusal fallback model of code agents: `{"provider", "model"}` (`openai` or `openrouter`), or `"off"`. A conversation request that the chat model refuses goes to it after the automatic recovery (see "Refusal recovery"). `models.refusal_fallback` of a definition replaces it for one agent. The default is `{"provider": "openrouter", "model": "anthropic/claude-opus-5.5"}`. It costs more per token than the usual models; the budgets still apply. |
 | `allowed_models` | The models that agents may use (TASK-109): a list of 1 to 200 patterns `"<provider>/<model>"`, for example `"openai/*"` or `"openrouter/anthropic/claude-*"`. `*` matches any text, also `/`; `?` matches one character; the match is case sensitive. The list has no price limits: the installation daily budget limits cost. A save of a definition whose chat, summary or refusal fallback model, or an entry of `guardrails.models`, is not in the list fails with the error type `model_not_allowed`. A model call that the app charges to an agent with a model out of the list fails before it reaches the provider. `null` allows each model (the default `["*"]`). When the list does not allow the model of the setting `refusal_fallback_model`, that setting counts as `"off"`, so a narrowed list does not stop each turn. |
+| `guard_judge_model` | The judge model of the guarded files of code agents (TASK-109): `{"provider", "model"}` (`openai` or `openrouter`). It judges each change of `agent.toml`, `AGENTS.md`, `env/`, `.agents/skills/` and `.hagent/goal.json` (see "List the guarded changes"). An agent cannot choose its own judge, also not through `[core]`. Its cost goes to the meter of the agent with the purpose `guard_judge`. When the app cannot build it (for example `allowed_models` does not allow it), each change of a guarded file is rejected. Only the operator changes it. The default is `{"provider": "openai", "model": "gpt-6-luna"}`, the first built-in decision model. |
 
 A change takes effect for the next call. It needs no restart.
 
 Only the operator changes the backstop settings (TASK-109):
-`installation_daily_budget_usd`, `approvals`, `sandbox_limits` and
-`allowed_models`. The settings service refuses a change by an agent actor,
+`installation_daily_budget_usd`, `approvals`, `sandbox_limits`,
+`allowed_models` and `guard_judge_model`. The settings service refuses a change by an agent actor,
 and `manage.change_settings` refuses it with `operator_only_setting`.
 
 ### Change settings

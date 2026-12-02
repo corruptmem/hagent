@@ -228,6 +228,19 @@ class GuardChecker:
         snap = await Snapshot.load(git, paths.git_dir, first.guarded)
         return snap, guard.config_of(await snap.read(AGENT_TOML))
 
+    def judge(self, agent: Agent) -> tuple[Model | None, str]:
+        """The judge model of ``agent``, or ``None`` and the reason. A
+        failure to build the model (for example a judge model that the
+        allowed models do not allow) is no error of the caller: each
+        guarded change is then rejected (fail closed)."""
+        if self.model is None:
+            return None, "no judge model"
+        try:
+            return self.model(agent), ""
+        except Exception as err:
+            _LOG.warning("code agent %s: no judge model: %s", agent.id, err)
+            return None, f"the app cannot build the judge model: {err}"[:500]
+
     async def current(self, agent: Agent) -> Agent:
         """The live version of ``agent``: an accepted change of ``[core]``
         or of the operator section makes a new definition version."""
@@ -336,17 +349,23 @@ class GuardChecker:
         fails the caller: the app logs it, and the next check tries again."""
         if not self.repos.paths(agent.id).git_dir.exists():
             return []
-        if model is None and self.model is not None:
-            model = self.model(agent)
+        missing = ""
+        if model is None:
+            model, missing = self.judge(agent)
         async with self._lock(agent.id):
             try:
-                return await self._check(agent, source, turn_id, model)
+                return await self._check(agent, source, turn_id, model, missing)
             except Exception:
                 _LOG.exception("code agent %s: the diff check failed", agent.id)
                 return []
 
     async def _check(
-        self, agent: Agent, source: str, turn_id: int | None, model: Model | None
+        self,
+        agent: Agent,
+        source: str,
+        turn_id: int | None,
+        model: Model | None,
+        missing: str = "",
     ) -> list[GuardRecord]:
         snap, config, changes = await self.changes(agent.id)
         if not changes:
@@ -368,7 +387,7 @@ class GuardChecker:
             if reason is not None:
                 verdict = Verdict(accepted=False, reason=reason)
             elif model is None:
-                verdict = Verdict(accepted=False, reason="no judge model")
+                verdict = Verdict(accepted=False, reason=missing or "no judge model")
             else:
                 verdict = await guard.judge_change(model, config, change, operator)
             record = GuardRecord(
@@ -559,8 +578,11 @@ class GuardHooks(AbstractCapability[None]):
     agent: Agent
     turn_id: int | None
     config: GuardConfig
-    model: Model
+    model: Model | None
     operator: str
+    # Why there is no judge model (``model`` is ``None``): each guarded
+    # file tool call is then refused.
+    missing: str = ""
     pending: dict[str, _Pending] = field(default_factory=dict)
     _tasks: set[asyncio.Task[None]] = field(default_factory=set)
 
@@ -603,9 +625,12 @@ class GuardHooks(AbstractCapability[None]):
         """Skip a call whose change a deterministic check rejects (for
         example ``agent.toml`` that is not valid TOML), with no judge call.
         The record is stored."""
-        if change.path == guard.GOAL_PATH:
+        if self.model is None:
+            reason: str | None = self.missing or "no judge model"
+        elif change.path == guard.GOAL_PATH:
             return
-        reason = self.checker.deterministic(self.agent, change)
+        else:
+            reason = self.checker.deterministic(self.agent, change)
         if reason is None:
             return
         record = GuardRecord(

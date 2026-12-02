@@ -188,6 +188,7 @@ const SETTING_NAMES: readonly SettingName[] = [
   "repo_git_warning_mb",
   "refusal_fallback_model",
   "allowed_models",
+  "guard_judge_model",
 ];
 
 /**
@@ -241,6 +242,10 @@ function formatSetting(path: string, value: unknown): string | undefined {
     return Object.keys(value).length
       ? count(Object.keys(value).length, "override", "overrides")
       : "the built-in table";
+  if (path === "guard_judge_model" && value && typeof value === "object") {
+    const m = value as DecisionModelRef;
+    return `${m.provider}:${m.model}`;
+  }
   if (path === "refusal_fallback_model") {
     if (value === "off") return "off";
     if (value && typeof value === "object") {
@@ -1490,6 +1495,23 @@ function CodeAgents({ data }: { data: SettingsResponse }) {
   const [allowed, setAllowed] = useState(
     (data.settings.allowed_models ?? []).join("\n"),
   );
+  const judgeDefault = data.defaults.guard_judge_model ?? null;
+  const judge = data.settings.guard_judge_model ?? judgeDefault;
+  const [judgeProvider, setJudgeProvider] = useState<Provider>(
+    judge?.provider ?? "openai",
+  );
+  const [judgeModel, setJudgeModel] = useState(judge?.model ?? "");
+  /** The stored value of the judge model: null for the default. */
+  function judgeValue(): DecisionModelRef | null {
+    const chosen = { provider: judgeProvider, model: judgeModel.trim() };
+    if (
+      !chosen.model ||
+      (judgeDefault?.provider === chosen.provider &&
+        judgeDefault.model === chosen.model)
+    )
+      return null;
+    return chosen;
+  }
   /** The stored value of the allowed models: null for the default. */
   function allowedValue(): string[] | null {
     const lines = allowed
@@ -1528,6 +1550,7 @@ function CodeAgents({ data }: { data: SettingsResponse }) {
         "repo_git_warning_mb",
         "refusal_fallback_model",
         "allowed_models",
+        "guard_judge_model",
       ]}
     >
       <Checkbox
@@ -1615,6 +1638,35 @@ function CodeAgents({ data }: { data: SettingsResponse }) {
           />
         </div>
       </Field>
+      <Field
+        path="guard_judge_model"
+        {...fieldProps(text("guard_judge_model"))}
+      >
+        <div className="row" data-path="guard_judge_model">
+          <select
+            aria-label="Judge model provider"
+            aria-describedby={helpId("guard_judge_model")}
+            value={judgeProvider}
+            onChange={(e) => {
+              setJudgeProvider(e.target.value as Provider);
+            }}
+          >
+            {PROVIDERS.map((p) => (
+              <option key={p} value={p}>
+                {PROVIDER_NAMES[p]}
+              </option>
+            ))}
+          </select>
+          <input
+            aria-label="Judge model"
+            aria-describedby={helpId("guard_judge_model")}
+            value={judgeModel}
+            onChange={(e) => {
+              setJudgeModel(e.target.value);
+            }}
+          />
+        </div>
+      </Field>
       <Field path="allowed_models" {...fieldProps(text("allowed_models"))}>
         <textarea
           id="allowed_models"
@@ -1636,6 +1688,7 @@ function CodeAgents({ data }: { data: SettingsResponse }) {
             repo_git_warning_mb: gitWarning.trim() ? Number(gitWarning) : null,
             refusal_fallback_model: fallbackValue(),
             allowed_models: allowedValue(),
+            guard_judge_model: judgeValue(),
           });
         }}
       >

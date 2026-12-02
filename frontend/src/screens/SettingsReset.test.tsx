@@ -35,6 +35,7 @@ const EMPTY: SettingValues = {
   max_workers: null,
   repo_git_warning_mb: null,
   refusal_fallback_model: null,
+  guard_judge_model: null,
   allowed_models: null,
 };
 
@@ -72,6 +73,7 @@ const DEFAULTS: SettingValues = {
     provider: "openrouter",
     model: "anthropic/claude-opus-5.5",
   },
+  guard_judge_model: { provider: "openai", model: "gpt-6-luna" },
   allowed_models: ["*"],
 };
 

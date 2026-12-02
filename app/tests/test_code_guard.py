@@ -10,13 +10,13 @@ import json
 import shutil
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from functools import partial
 from pathlib import Path
 from typing import Any
 
 import aiohttp
 import pytest
 from hagent_app.agents import AgentsComponent
+from hagent_app.agents.definition import ModelRef
 from hagent_app.agents.models import Agent
 from hagent_app.agents.store import find_agent, parse_definition
 from hagent_app.app import App, AppContext
@@ -30,6 +30,7 @@ from hagent_app.code.tree_workspace import tree_path
 from hagent_app.config import Config
 from hagent_app.envs.builder import BuildError
 from hagent_app.http import HttpServer
+from hagent_app.providers.allowed_models import ModelNotAllowedError
 from hagent_app.providers.meter import current_purpose
 from hagent_app.providers.retry import RetryingModel
 from hagent_app.repos import ReposComponent, RepoService
@@ -150,6 +151,7 @@ def test_the_judge_table_always_guards_agent_toml() -> None:
 
 
 PEER = "a" * 32
+JUDGE_REF = ModelRef(provider="openai", model="gpt-6-luna")
 STORE = "b" * 32
 LIGHTS = {"level": "control", "scope": {"domains": ["light"]}}
 
@@ -879,18 +881,51 @@ async def test_the_production_judge_model_runs_outside_a_turn(env: Env) -> None:
         purposes.append(current_purpose.get())
         return inner.function(messages, info)  # type: ignore[misc, return-value]
 
+    refs: list[Any] = []
+
     def model_for(ref: Any, agent_id: str, **_kw: Any) -> Any:
-        del ref, agent_id
+        refs.append((ref, agent_id))
         return RetryingModel(FunctionModel(respond))
 
     service = env.service
-    checker = GuardChecker(env.ctx.db, service, model=partial(judge_model, model_for))
+    checker = GuardChecker(
+        env.ctx.db, service, model=lambda a: judge_model(model_for, JUDGE_REF, a)
+    )
     path = service.paths(agent.id).tree / AGENTS_MD
     path.write_bytes(path.read_bytes() + b"\n# Notes\n")
     [record] = await checker.check(agent, source="reload")
     assert record.accepted, record
     assert purposes
     assert set(purposes) == {guard.PURPOSE}
+    # S2: the installation setting names the judge, never the summary model
+    # of the agent; the cost goes to the agent.
+    assert refs == [(JUDGE_REF, agent.id)]
+
+
+async def test_a_judge_model_that_cannot_be_built_rejects_each_change(
+    env: Env,
+) -> None:
+    """S5: a failure to build the judge model (for example a judge model out
+    of the allowed models) rejects each guarded change and never raises."""
+    agent = await env.agent()
+
+    def model_for(ref: Any, agent_id: str, **_kw: Any) -> Any:
+        del ref, agent_id
+        raise ModelNotAllowedError("openai", "gpt-6-luna")
+
+    checker = GuardChecker(
+        env.ctx.db, env.service, model=lambda a: judge_model(model_for, JUDGE_REF, a)
+    )
+    path = env.service.paths(agent.id).tree / AGENTS_MD
+    accepted = path.read_bytes()
+    path.write_bytes(accepted + b"\n# Notes\n")
+    [record] = await checker.check(agent, source="reload")
+    assert not record.accepted
+    assert "cannot build the judge model" in (record.reason or "")
+    assert path.read_bytes() == accepted
+    model, missing = checker.judge(agent)
+    assert model is None
+    assert "does not allow" in missing
 
 
 # ------------------------------------------------- review: path shapes (B1)

@@ -77,6 +77,13 @@ DEFAULT_REFUSAL_FALLBACK_MODEL: dict[str, str] = {
     "model": "anthropic/claude-opus-5.5",
 }
 REFUSAL_FALLBACK_OFF = "off"
+# The default judge model of the guarded paths of code agents (TASK-109):
+# the first built-in decision model, a low-cost classifier model. Only the
+# operator sets ``guard_judge_model``; no agent chooses its own judge.
+DEFAULT_GUARD_JUDGE_MODEL: dict[str, str] = {
+    "provider": "openai",
+    "model": "gpt-6-luna",
+}
 
 # The names of the settings in SettingsPatch, in display order.
 SETTING_NAMES = (
@@ -103,6 +110,7 @@ SETTING_NAMES = (
     "repo_git_warning_mb",
     "refusal_fallback_model",
     "allowed_models",
+    "guard_judge_model",
 )
 # The settings that only a person changes (design-code-first section 17).
 # An agent cannot change them, also with the manage group and approval.
@@ -116,6 +124,7 @@ OPERATOR_ONLY_SETTINGS = frozenset(
         "approvals",
         "sandbox_limits",
         "allowed_models",
+        "guard_judge_model",
     }
 )
 
@@ -261,6 +270,8 @@ class SettingsPatch(_Strict):
     repo_git_warning_mb: Annotated[int, Field(ge=1, le=1_000_000)] | None = None
     # The refusal fallback model of code agents (TASK-90): a model, or "off".
     refusal_fallback_model: DecisionModelEntry | Literal["off"] | None = None
+    # TASK-109: the judge model of the guarded paths of code agents.
+    guard_judge_model: DecisionModelEntry | None = None
     # TASK-109: the models that agents may use, as patterns of
     # ``<provider>/<model>`` (``allowed_models.py``). ``None``: each model.
     allowed_models: (

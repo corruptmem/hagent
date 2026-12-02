@@ -42,6 +42,7 @@ function makeSettings(
     max_workers: null,
     repo_git_warning_mb: null,
     refusal_fallback_model: null,
+    guard_judge_model: null,
     allowed_models: null,
   };
   return {
@@ -274,6 +275,7 @@ describe("settings", () => {
           repo_git_warning_mb: null,
           refusal_fallback_model: "off",
           allowed_models: null,
+          guard_judge_model: null,
         },
       });
     });
@@ -382,9 +384,10 @@ describe("settings", () => {
       });
     });
 
+    // The decision models and the help of the judge model name it.
     expect(
-      screen.getByText("gpt-6-luna", { exact: false }),
-    ).toBeInTheDocument();
+      screen.getAllByText("gpt-6-luna", { exact: false }).length,
+    ).toBeGreaterThan(0);
     await userEvent.click(screen.getByRole("button", { name: "Add model" }));
     await userEvent.type(
       screen.getByLabelText("Decision model 1"),

@@ -201,7 +201,6 @@ from hagent_app.code.goal import (
     GoalState,
     judge_focus,
 )
-from hagent_app.code.guard_model import judge_model
 from hagent_app.code.guard_service import GuardChecker, GuardHooks
 from hagent_app.code.history import (
     REFUSAL_PREFIX,
@@ -2135,8 +2134,10 @@ class ConversationRunner:
         )
         if guard is not None:
             # The hooks come first, so that they note a call before the
-            # judges answer (TASK-109).
+            # judges answer (TASK-109). With no judge model the hooks refuse
+            # each guarded file tool call.
             capabilities.append(guard)
+        if guard is not None and guard.model is not None:
             capabilities.extend(
                 guard_judge.tool_judges(
                     guard.model,
@@ -2166,10 +2167,6 @@ class ConversationRunner:
             capabilities=capabilities,
         )
 
-    def _judge_model(self, agent: Agent) -> Model:
-        """The judge model of the guarded paths (TASK-109)."""
-        return judge_model(self.parts.model_for, agent)
-
     async def _guard_start(self, agent: Agent, turn_id: int) -> GuardHooks | None:
         """Run the diff check at the start of a turn and return the guard of
         the turn, or ``None`` without a guard (TASK-109). The check sees the
@@ -2177,7 +2174,7 @@ class ConversationRunner:
         checker = self.parts.guard()
         if checker is None:
             return None
-        model = self._judge_model(agent)
+        model, missing = checker.judge(agent)
         records = await checker.check(
             agent, source="turn_start", turn_id=turn_id, model=model
         )
@@ -2185,7 +2182,9 @@ class ConversationRunner:
             agent = await checker.current(agent)
         snap, config = await checker.snapshot(agent.id)
         operator = await checker.operator(agent, snap)
-        return GuardHooks(checker, agent, turn_id, config, model, operator)
+        return GuardHooks(
+            checker, agent, turn_id, config, model, operator, missing=missing
+        )
 
     def _refusal_ref(self, agent: Agent) -> ModelRef | None:
         """The refusal fallback model of ``agent``: the definition, else the

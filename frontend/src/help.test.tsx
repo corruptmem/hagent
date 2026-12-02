@@ -117,6 +117,7 @@ function settings(): SettingsResponse {
     max_workers: null,
     repo_git_warning_mb: null,
     refusal_fallback_model: null,
+    guard_judge_model: null,
     allowed_models: null,
   };
   return {
@@ -179,6 +180,7 @@ function settings(): SettingsResponse {
         provider: "openrouter",
         model: "anthropic/claude-opus-5.5",
       },
+      guard_judge_model: { provider: "openai", model: "gpt-6-luna" },
       allowed_models: ["*"],
     },
     built_in_decision_models: [{ provider: "openai", model: "gpt-6-luna" }],
