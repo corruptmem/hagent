@@ -120,6 +120,21 @@ def _loads(text: str | None) -> Any:
     return json.loads(text) if text is not None else None
 
 
+# The source of each call of a code turn, also of a command of the turn
+# (``code/conversation.py`` ``SOURCE``).
+TURN_SOURCE = "code_turn"
+
+
+def request_origin(ctx: ToolContext) -> Origin:
+    """Where the decision of a request goes: ``code`` for the handler code,
+    ``turn`` for a code turn. A command of a turn (the ``hagent`` program
+    in ``run_command``) has the origin ``code`` and the source of the turn:
+    its request belongs to the turn."""
+    if ctx.origin == "code" and ctx.source != TURN_SOURCE:
+        return "code"
+    return "turn"
+
+
 def request_key(agent_id: str, kind: str, tool: str, body: Any) -> str:
     """The key of an asynchronous request: the agent, the kind, the tool and
     the checked request (or the question), as canonical JSON. Two calls with
@@ -515,7 +530,7 @@ class ApprovalService:
                 agent_version=ctx.agent.version,
                 agent_name=ctx.agent.name,
                 invocation_id=ctx.invocation_id,
-                origin="code" if ctx.origin == "code" else "turn",
+                origin=request_origin(ctx),
                 tool_call_id=ctx.tool_call_id,
                 kind="call",
                 tool=tool,

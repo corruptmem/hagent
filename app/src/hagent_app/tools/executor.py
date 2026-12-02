@@ -88,6 +88,7 @@ from hagent_app.tools.fork_tools import FORK_TOOLS
 from hagent_app.tools.ha_tools import HA_TOOLS
 from hagent_app.tools.manage import MANAGE_TOOLS
 from hagent_app.tools.manage_change import MANAGE_CHANGE_TOOLS
+from hagent_app.tools.operator_tools import OPERATOR_TOOLS
 from hagent_app.tools.output_tools import OUTPUT_TOOLS
 from hagent_app.tools.peer_tools import PEER_TOOLS
 from hagent_app.tools.pipeline_tools import PIPELINE_TOOLS
@@ -128,6 +129,7 @@ ALL_TOOLS: tuple[Tool, ...] = (
     + PEER_TOOLS
     + FORK_TOOLS
     + OUTPUT_TOOLS
+    + OPERATOR_TOOLS
 )
 # The tools that the code of a code agent can call through the client
 # library (design-code-first 10.3). The app enforces this set: the worker is
@@ -153,6 +155,9 @@ CODE_TOOL_NAMES: frozenset[str] = frozenset(
         "output.set",
         "peer.list",
         "peer.send",
+        # TASK-86: asynchronous requests to the operator.
+        "operator.ask",
+        "operator.request_call",
     }
 )
 # The origin of a call from code (``ToolContext.origin``). ``code/calls.py``
@@ -295,7 +300,9 @@ class ToolExecutor:
         copy._tools = self._tools
         return copy
 
-    def for_code(self, extra: Iterable[Tool] = ()) -> ToolExecutor:
+    def for_code(
+        self, extra: Iterable[Tool] = (), *, deferred_approvals: bool = False
+    ) -> ToolExecutor:
         """A copy of this executor for the calls from code.
 
         It knows only the tools of ``CODE_TOOL_NAMES``, and ``extra``: a
@@ -303,9 +310,12 @@ class ToolExecutor:
         command of a code turn adds the CLI tools of the turn
         (``conversation_tools.CLI_TOOLS``). It has no approval gate. The
         calls must have the origin ``code``, so a call that needs approval
-        fails with ``approval_required``.
+        fails with ``approval_required``. With ``deferred_approvals``
+        (``operator.request_call``, TASK-86) the copy keeps the gate: a
+        call with a ``deferred`` context files an asynchronous request.
         """
-        copy = ToolExecutor(self._env, self._audit, approval=None)
+        gate = self._approval if deferred_approvals else None
+        copy = ToolExecutor(self._env, self._audit, approval=gate)
         copy._tools = {n: t for n, t in self._tools.items() if n in CODE_TOOL_NAMES}
         copy._tools |= {t.name: t for t in extra}
         return copy
@@ -447,8 +457,10 @@ class ToolExecutor:
 
         # Code cannot wait for a person: no approval request, no queue entry.
         # This check comes before the dry run and the shadow step, so that a
-        # shadow call gets the same refusal as a live call (task-66.7).
-        if approval_needed and (from_code or ctx.shadow):
+        # shadow call gets the same refusal as a live call (task-66.7). A
+        # call from code with ``deferred`` (``operator.request_call``,
+        # TASK-86) waits for no person: the gate files it.
+        if approval_needed and ((from_code and not ctx.deferred) or ctx.shadow):
             return await self._deny(
                 call,
                 APPROVAL_REQUIRED,

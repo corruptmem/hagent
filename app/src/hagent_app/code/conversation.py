@@ -1202,13 +1202,18 @@ class ConversationTools:
         )
 
 
+# The code tools that a turn does not get: a call of the turn files its
+# approval by itself (TASK-86).
+HANDLER_ONLY_TOOLS = frozenset({"operator.request_call"})
+
+
 def allowed_tools(
     executor: ToolExecutor, agent: Agent, hidden: Sequence[str]
 ) -> frozenset[str]:
     """The hagent tools of a turn: the code tool set that the definition
     turns on, without the tools that ``agent.toml`` hides from the LLM."""
     on = {s.name for s in executor.tools_for(agent.definition)}
-    return frozenset((on & CODE_TOOL_NAMES) - set(hidden))
+    return frozenset((on & CODE_TOOL_NAMES) - set(hidden) - HANDLER_ONLY_TOOLS)
 
 
 # ------------------------------------------------------------ the runner

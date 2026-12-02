@@ -36,6 +36,7 @@ if TYPE_CHECKING:
         HistoryStore,
         KnowledgeStore,
         ModelCaller,
+        OperatorAccess,
         OutputAccess,
         PeerAccess,
         PipelineStore,
@@ -259,6 +260,7 @@ class ToolEnv:
     models: ModelCaller | None = None
     sub_agents: SubAgentAccess | None = None
     peers: PeerAccess | None = None
+    operator: OperatorAccess | None = None
     forks: ForkAccess | None = None
     outputs: OutputAccess | None = None
     shadow: ShadowRecorder | None = None

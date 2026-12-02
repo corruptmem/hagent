@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from hagent_app.agents import AgentsComponent
 from hagent_app.approvals import ApprovalsComponent
 from hagent_app.approvals.delivery import DeliveryComponent
+from hagent_app.approvals.desk import OperatorDesk
 from hagent_app.change_requests.component import RequestsComponent
 from hagent_app.code import CodeComponent
 from hagent_app.config import Config
@@ -149,6 +150,8 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     http.add_routes(approvals.routes())
     tools = ToolsComponent(http.events)
     tools.approval = approvals.gate
+    # The operator tools (TASK-86): questions and deferred approvals.
+    tools.operator = OperatorDesk(approvals, tools.executor)
     # Managed outputs (task-64): the kind output of the self tools, the
     # values of output.set and rule writes, and the user routes.
     outputs = OutputsComponent(http.events)

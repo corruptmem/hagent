@@ -415,6 +415,23 @@ class PeerAccess(Protocol):
         ...
 
 
+class OperatorAccess(Protocol):
+    """Asynchronous requests to the operator, for the operator tools
+    (TASK-86). ``approvals/desk.py`` (``OperatorDesk``) implements it. Each
+    method acts; a tool calls it only in ``run``. A refusal raises
+    ``ToolUnavailableError``."""
+
+    async def ask(self, ctx: Any, question: dict[str, Any]) -> dict[str, Any]:
+        """File a question of the context agent. Never wait for the answer."""
+        ...
+
+    async def request_call(
+        self, ctx: Any, tool: str, arguments: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Run one call of the code tool set with a deferred approval."""
+        ...
+
+
 class ForkAccess(Protocol):
     """Forks of the invocation agent, for ``self.fork`` (task-58).
 

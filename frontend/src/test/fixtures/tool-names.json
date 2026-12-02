@@ -78,6 +78,8 @@
   "memory__read_turn",
   "memory__rule_stats",
   "memory__search",
+  "operator__ask",
+  "operator__request_call",
   "output__set",
   "peer__list",
   "peer__send",

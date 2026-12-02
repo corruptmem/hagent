@@ -1182,6 +1182,17 @@ PEER_CASES = [
     ),
 ]
 
+# The operator tools (TASK-86): only code agents have them.
+# test_code_calls.py runs their scope cases from code.
+OPERATOR_CASES = [
+    Case("operator.ask", {"question": "Which room?"}, "tool_off"),
+    Case(
+        "operator.request_call",
+        {"tool": "ha.get_state", "arguments": {"entity_id": "light.hall"}},
+        "tool_off",
+    ),
+]
+
 # Forks (task-58): the fork runs as the invocation agent. A refused start
 # never reaches the router.
 SELF = {"tools__self": True}
@@ -1610,6 +1621,7 @@ CASES = [
     *SANDBOX_CASES,
     *SUB_AGENT_CASES,
     *PEER_CASES,
+    *OPERATOR_CASES,
     *FORK_CASES,
 ]
 
@@ -1639,7 +1651,7 @@ NOT_SCOPE_CODES = {"tool_off", "invalid_arguments", "unknown_tool"}
 # Tools of code agents only (task-66.5). For a pipeline agent they are off
 # (test_the_llm_tools_are_off_for_pipeline_agents). test_code_calls.py runs
 # their scope cases from code (the self.ask_model and self.decide cases).
-CODE_ONLY_TOOLS = {"llm.ask", "llm.decide"}
+CODE_ONLY_TOOLS = {"llm.ask", "llm.decide", "operator.ask", "operator.request_call"}
 # Tools whose whole scope is their group: "tool_off" is their scope denial.
 GROUP_SCOPE_TOOLS = {tool.name for tool in MANAGE_TOOLS + MANAGE_CHANGE_TOOLS}
 

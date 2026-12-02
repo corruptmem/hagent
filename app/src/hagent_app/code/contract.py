@@ -31,7 +31,9 @@ from hagent_app.json_schema import SchemaRefusedError, safe_validator, schema_er
 from hagent_app.outputs.spec import OutputSpec, OutputValueError, check_value
 from hagent_app.sandbox.launcher import CODE_MOUNT, hint_in
 
-type InvocationKind = Literal["event", "schedule", "call", "peer", "input", "test"]
+type InvocationKind = Literal[
+    "event", "schedule", "call", "peer", "input", "operator", "test"
+]
 type Mode = Literal["live", "shadow", "test"]
 
 # The router source of each invocation kind that the runtime runs now.
@@ -48,6 +50,8 @@ SOURCE_KINDS: dict[str, InvocationKind] = {
     "peer": "peer",
     # A change of a declared input in HA (TASK-83).
     "input": "input",
+    # A decision of the operator on a request of the handler code (TASK-86).
+    "operator": "operator",
 }
 # The largest result (design-code-first 9.1).
 MAX_RESULT_BYTES = 1024 * 1024

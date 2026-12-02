@@ -623,6 +623,62 @@ _DATA = r"""{
   "description": "Read one invocation of the agent in full: the result, the error, the output and its tool calls.",
   "writes": false
  },
+ "operator.ask": {
+  "args": [
+   {
+    "name": "question",
+    "required": true,
+    "types": [
+     "string"
+    ]
+   },
+   {
+    "name": "options",
+    "required": false,
+    "types": [
+     "array"
+    ]
+   },
+   {
+    "default": false,
+    "name": "multi_select",
+    "required": false,
+    "types": [
+     "boolean"
+    ]
+   },
+   {
+    "default": true,
+    "name": "allow_text",
+    "required": false,
+    "types": [
+     "boolean"
+    ]
+   }
+  ],
+  "description": "Ask the operator a short question, when you need a decision or a fact that only the operator has. Give no options for a free-text answer, or 2 to 6 options (a short label each, and an optional description); the operator can add a short text to a choice unless allow_text is false. It does not wait: you get the request_id at once. The answer arrives later as a request_decision wake reason (kind operator_question). Go on with the work that does not need the answer. Do not ask again while the question is open, and do not repeat it in each final text: the operator sees it in the Requests tab.",
+  "writes": true
+ },
+ "operator.request_call": {
+  "args": [
+   {
+    "name": "tool",
+    "required": true,
+    "types": [
+     "string"
+    ]
+   },
+   {
+    "name": "arguments",
+    "required": false,
+    "types": [
+     "object"
+    ]
+   }
+  ],
+  "description": "Run one call of another hagent tool (for example ha.call_service) that may need the approval of the operator. A call that needs no approval runs at once and you get its result. A call that needs approval does not run now: the result has the error approval_pending with the request_id. After the decision, the app runs the call (if the operator accepted it) and starts a new invocation of the handler with source 'operator' and data.operator: the request_id, the status and the result. Do not file the same call again while it is pending.",
+  "writes": true
+ },
  "output.set": {
   "args": [
    {

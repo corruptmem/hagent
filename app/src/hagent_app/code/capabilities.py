@@ -169,6 +169,8 @@ EAGER_TOOLS = frozenset(
         "claim_goal_done",
         "wait_for_milestone",
         "report_blocked",
+        # TASK-86: the question to the operator.
+        "operator__ask",
         "load_capability",
         "tool_search",
         # The context tools (TASK-121): the prompt asks for them at a break

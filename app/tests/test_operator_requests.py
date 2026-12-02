@@ -19,16 +19,19 @@ from typing import Any
 import pytest
 from hagent_app.agents import Agent
 from hagent_app.approvals.delivery import RequestDelivery
+from hagent_app.approvals.desk import OperatorDesk
 from hagent_app.approvals.questions import (
     AnswerError,
     OperatorQuestion,
     check_answer,
 )
 from hagent_app.approvals.service import ApprovalRecord, Filed
+from hagent_app.code.calls import CodeCalls
 from hagent_app.tools import ToolContext, ToolResult
 from helpers.wait import wait_until
 from pydantic import ValidationError
 from test_approvals import (
+    APPROVE,
     APPROVER,
     CALL,
     OTHER,
@@ -77,8 +80,21 @@ def deferred(agent: Agent, call_id: str = "call-1") -> ToolContext:
     )
 
 
-def bind(env: Env) -> tuple[RequestDelivery, Turns]:
-    """A delivery over the harness executor, bound to the service."""
+class Handler:
+    """A fake router: it records each invocation of the handler code."""
+
+    def __init__(self) -> None:
+        self.invocations: list[tuple[str, dict[str, Any]]] = []
+
+    async def __call__(self, agent_id: str, decision: Mapping[str, Any]) -> bool:
+        self.invocations.append((agent_id, dict(decision)))
+        return True
+
+
+def bind(env: Env, handler: Handler | None = None) -> tuple[RequestDelivery, Turns]:
+    """A delivery over the harness executor, bound to the service. The
+    operator tools use the real desk."""
+    env.h.operator.desk = OperatorDesk(env.approvals, lambda: env.h.executor)
     turns = Turns(env.h.db)
     service = env.approvals.service()
 
@@ -96,7 +112,9 @@ def bind(env: Env) -> tuple[RequestDelivery, Turns]:
         )
         return result.to_data()
 
-    delivery = RequestDelivery(env.h.db, service, run_call=run_call, to_turn=turns)
+    delivery = RequestDelivery(
+        env.h.db, service, run_call=run_call, to_turn=turns, to_handler=handler
+    )
     service.on_decided = delivery.deliver
     return delivery, turns
 
@@ -256,16 +274,129 @@ async def test_changed_call_after_accept_is_stale(tmp_path: Path) -> None:
         assert light_calls(env.ha) == []
 
 
-async def test_shadow_and_code_calls_keep_their_refusal(tmp_path: Path) -> None:
+async def test_a_plain_code_call_keeps_its_refusal(tmp_path: Path) -> None:
+    """Only a deferred context (a code turn, or operator.request_call) files
+    a request. A plain call from code fails as before, and files nothing."""
     async with approval_env(tmp_path) as env:
         agent = await env.agent()
-        code = ToolContext(agent, origin="code", deferred=True)
+        code = ToolContext(agent, origin="code")
         result = await env.h.executor.execute(code, "ha.call_service", CALL)
         assert result.error_code == "approval_required"
+        coded = await env.h.executor.for_code().execute(
+            ToolContext(agent, origin="code", deferred=True), "ha.call_service", CALL
+        )
+        # The code executor has no gate: the call cannot file a request.
+        assert coded.error_code == "approval_unavailable"
         assert await env.approvals.service().list_requests() == []
+        assert light_calls(env.ha) == []
+
+
+# ------------------------------------------------------------- handler code
+
+
+async def code_agent(env: Env) -> Agent:
+    env.h.agents._code_agents = lambda: True
+    agent = await env.h.agent(kind="code", **APPROVE)
+    env.h.reset()
+    return agent
+
+
+def handler_calls(env: Env, agent: Agent, source: str = "event") -> CodeCalls:
+    return CodeCalls(env.h.executor.for_code(), agent, "inv-code", source)
+
+
+async def test_handler_code_files_a_call_and_gets_the_decision_later(
+    tmp_path: Path,
+) -> None:
+    """AC #5: operator.request_call files an asynchronous request and
+    returns at once. After the accept, the app runs the call once and the
+    decision starts an invocation of the handler."""
+    async with approval_env(tmp_path) as env:
+        handler = Handler()
+        _, turns = bind(env, handler)
+        agent = await code_agent(env)
+        calls = handler_calls(env, agent)
+        held = {"tool": "ha.call_service", "arguments": CALL}
+        result = await asyncio.wait_for(calls.run("operator.request_call", held), 2)
+        assert result.error_code == "approval_pending"
+        record = await env.record()
+        assert (record.mode, record.origin, record.invocation_id) == (
+            "async",
+            "code",
+            "inv-code",
+        )
+        assert light_calls(env.ha) == []
+        # A plain call from code keeps its refusal and files nothing.
+        plain = await calls.run("ha.call_service", CALL)
+        assert plain.error_code == "approval_required"
+        assert len(await env.approvals.service().list_requests()) == 1
+
+        accept, _ = actions(await env.sent())
+        await env.tap(accept, APPROVER)
+        await wait_until(lambda: len(handler.invocations) == 1)
+        assert turns.decisions == []
+        assert len(light_calls(env.ha)) == 1
+        agent_id, decision = handler.invocations[0]
+        assert agent_id == agent.id
+        assert decision["kind"] == "operator_approval"
+        assert decision["status"] == "accepted"
+        assert decision["result"]["ok"] is True
+        assert (await env.record(record.id)).delivered_at is not None
+        # The audit log has the approved run of the call.
+        entries = await env.h.audit.entries(agent.id, limit=100)
+        runs = [e for e in entries if e.tool == "ha.call_service"]
+        assert "allowed" in {e.decision for e in runs}, runs
+
+
+async def test_handler_request_without_a_router_waits_for_recover(
+    tmp_path: Path,
+) -> None:
+    async with approval_env(tmp_path) as env:
+        bind(env)
+        agent = await code_agent(env)
+        await handler_calls(env, agent).run(
+            "operator.request_call", {"tool": "ha.call_service", "arguments": CALL}
+        )
+        _, reject = actions(await env.sent())
+        await env.tap(reject, APPROVER)
+        record = await env.record()
+        await asyncio.sleep(0.05)
+        assert (await env.record(record.id)).delivered_at is None
+        handler = Handler()
+        delivery, _ = bind(env, handler)
+        assert await delivery.recover() == 1
+        assert handler.invocations[0][1]["status"] == "rejected"
+        assert light_calls(env.ha) == []
 
 
 # ------------------------------------------------------------- questions
+
+
+async def test_a_question_of_a_turn_returns_at_once(tmp_path: Path) -> None:
+    """AC #3: operator.ask files a multiple-choice question and returns at
+    once. The same open question gets the same request. The answer becomes
+    a wake reason of the agent."""
+    async with approval_env(tmp_path) as env:
+        _, turns = bind(env)
+        agent = await code_agent(env)
+        calls = handler_calls(env, agent, source="code_turn")
+        asked = await asyncio.wait_for(calls.run("operator.ask", QUESTION), 2)
+        assert asked.ok, asked.error
+        again = await calls.run("operator.ask", QUESTION)
+        assert again.data["request_id"] == asked.data["request_id"]
+        record = await env.record()
+        assert (record.kind, record.origin) == ("question", "turn")
+        assert len(await env.approvals.service().list_requests()) == 1
+        service = env.approvals.service()
+        answer = check_answer(record.question, ["Kitchen"], None)
+        assert await service.answer_question(record.id, answer, APPROVER, "api") == (
+            "applied"
+        )
+        await wait_until(lambda: len(turns.decisions) == 1)
+        assert turns.decisions[0][1]["answer"] == {
+            "selected": ["Kitchen"],
+            "text": None,
+        }
 
 
 async def test_question_answer_reaches_the_agent(tmp_path: Path) -> None:
