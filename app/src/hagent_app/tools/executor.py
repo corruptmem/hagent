@@ -17,7 +17,12 @@
    if the target changed, the call fails with ``approval_stale``. The gate
    can return ``ApprovalOutcome`` with a denial code, for example
    ``approval_timeout``. If the invocation is cancelled during the wait,
-   the executor records ``approval_cancelled``.
+   the executor records ``approval_cancelled``. A context with ``deferred``
+   (a code turn, TASK-86) waits for no person: the gate files an
+   asynchronous request and the call fails with ``approval_pending``. The
+   app runs the call again after an accept, with ``approved_request``: the
+   same steps run, and the gate accepts only the call that the approver
+   saw.
 6. For a call that changes HA, or a tool that is ``audited`` (the
    ``manage`` tools): write the audit row with status ``pending``. If the
    write fails, stop.
@@ -466,9 +471,11 @@ class ToolExecutor:
             if shadow is not None:
                 return shadow
 
-        # The approval hook.
+        # The approval hook. The gate of an asynchronous approval (TASK-86)
+        # stores the raw arguments, to run the call again after an accept.
         if approval_needed:
-            outcome = await self._approve(ctx, call, name, prepared)
+            gate_ctx = replace(ctx, arguments=dict(arguments)) if ctx.deferred else ctx
+            outcome = await self._approve(gate_ctx, call, name, prepared)
             if isinstance(outcome, ToolResult):
                 return outcome
             stale = await self._recheck(prepared)

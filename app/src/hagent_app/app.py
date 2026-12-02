@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from hagent_app.agents import AgentsComponent
 from hagent_app.approvals import ApprovalsComponent
+from hagent_app.approvals.delivery import DeliveryComponent
 from hagent_app.change_requests.component import RequestsComponent
 from hagent_app.code import CodeComponent
 from hagent_app.config import Config
@@ -272,6 +273,10 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     turns.history.rules = rules.store
     router = RouterComponent(turns, tools=tools, rules=backtest, models=models)
     router.code = code
+    # The delivery of asynchronous operator requests (TASK-86). It starts
+    # after the router: the tools and the wake service run then.
+    operator_requests = DeliveryComponent(approvals, code, tools)
+    operator_requests.router = router
     sub_agents.service.router = router
     # The forks of the self.fork tool and of fork handlers (task-58).
     tools.forks = router
@@ -423,6 +428,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         rules,
         backtest,
         router,
+        operator_requests,
         sub_agents,
         scheduler,
         pipeline,

@@ -61,6 +61,9 @@ APPROVAL_DENIAL_CODES = frozenset(
         "approval_timeout",
         "approval_unavailable",
         "approval_stale",
+        # TASK-86: the gate filed an asynchronous request; the call did not
+        # run, and the decision reaches the agent later.
+        "approval_pending",
     }
 )
 
@@ -112,6 +115,13 @@ class ToolContext:
     data. ``live`` is the choice of such a call (``hagent --live`` or
     ``HAGENT_LIVE=1``), or ``None`` for every other call. The audit request
     of the call keeps it.
+
+    Asynchronous approvals (TASK-86): with ``deferred``, the approval gate
+    files a request and returns ``approval_pending`` at once, so that a code
+    turn goes on. ``tool_call_id`` is the call ID of the model, and
+    ``arguments`` the raw arguments of the call (the executor sets it for
+    the gate). ``approved_request`` names the accepted request when the app
+    runs an accepted call again: the gate accepts only that call.
     """
 
     agent: Agent
@@ -122,6 +132,10 @@ class ToolContext:
     force_shadow: bool = False
     record_own: bool = False
     live: bool | None = None
+    deferred: bool = False
+    tool_call_id: str | None = None
+    arguments: Mapping[str, Any] | None = None
+    approved_request: str | None = None
 
     @property
     def definition(self) -> AgentDefinition:

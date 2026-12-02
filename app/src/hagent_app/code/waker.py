@@ -818,6 +818,25 @@ class Waker:
             agent_id, lambda wake: wake.add_request_decision(dict(decision))
         )
 
+    async def operator_decision(
+        self,
+        agent_id: str,
+        decision: Mapping[str, Any],
+        mark: Callable[[sqlite3.Connection], object],
+    ) -> bool:
+        """Merge the decision of an asynchronous operator request (TASK-86)
+        as a ``request_decision`` reason. ``mark`` runs in the same
+        transaction, so the delivery and the reason commit together. The
+        operator answered, so a turn starts soon when none runs; a running
+        turn takes the reason before its next model request. False: the
+        wake service takes no reason for the agent now."""
+        merged = await self._merge(
+            agent_id, lambda wake: wake.add_request_decision(dict(decision)), mark
+        )
+        if merged:
+            self._kick(agent_id)
+        return merged
+
     async def chat(self, agent_id: str, message: Mapping[str, Any]) -> None:
         """Merge one chat message of the user. A person waits, so a turn
         starts at once when none runs."""
@@ -1029,7 +1048,12 @@ class Waker:
             if wait.agent_id == agent_id and wait.state == "pending":
                 wait.reason = reason
 
-    async def _merge(self, agent_id: str, change: Callable[[Wake], None]) -> bool:
+    async def _merge(
+        self,
+        agent_id: str,
+        change: Callable[[Wake], None],
+        also: Callable[[sqlite3.Connection], object] | None = None,
+    ) -> bool:
         if not self.enabled() or await self._limits(agent_id) is None:
             return False
         now = self._iso()
@@ -1039,6 +1063,8 @@ class Waker:
                 row = wake_store.load(conn, agent_id)
                 change(row.wake)
                 wake_store.save(conn, agent_id, row, now)
+                if also is not None:
+                    also(conn)
 
         async with self._state(agent_id).lock:
             await self.parts.db.run(merge)
