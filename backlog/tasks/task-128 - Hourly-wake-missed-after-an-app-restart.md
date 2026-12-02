@@ -1,11 +1,11 @@
 ---
 id: TASK-128
 title: Hourly wake missed after an app restart
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-02 12:02'
-updated_date: '2026-12-02 15:41'
+updated_date: '2026-12-02 15:51'
 labels:
   - code
   - wake
@@ -48,3 +48,9 @@ Fix: new helper waker.next_fire(cron, zone, after) searches from after + 1 micro
 
 Tests (app/tests/test_code_wakes.py): test_a_restart_just_before_a_cron_fire_still_wakes_once (two Waker instances on one database, old process checks at 10:57:30.25 and 10:58:30.25, new process checks at 10:59:59.4 and 11:00:59.4: one schedule wake for 11:00, none at 11:01:59 or 11:30:59; _wake_before sees the 11:00 fire) and test_a_check_at_the_fire_second_counts_the_fire_once. Both fail without the fix and pass with it. Touched tests pass: test_code_wakes.py, test_code_cache_compaction.py, test_changelog.py (96 passed). ruff, ruff format and mypy pass on the touched files.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cause: the schedule check searched for the next cron fire from last check + 1 s; APScheduler rounds up to a whole second, so a check in the last second before a fire (the first check 60 s after the 10:58:59 start) skipped that fire. next_fire now searches from last check + 1 µs, used by the schedule check and the cache-expiry lookup; a debug line records each decision. Tests: a restart just before a fire wakes once; a check at the fire second counts it once. Review checked DST and the 24 h default. Released in 0.5.30.
+<!-- SECTION:FINAL_SUMMARY:END -->

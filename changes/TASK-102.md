@@ -1,1 +1,0 @@
-- Fix: an agent turn that stops while the approval notification is on its way now clears that notification on the phone. Before, the app cleared it only when the send had already returned, so a phone could keep a request that no longer existed (TASK-102).

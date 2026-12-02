@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.30
+
+- Fix: an agent turn that stops while the approval notification is on its way now clears that notification on the phone. Before, the app cleared it only when the send had already returned, so a phone could keep a request that no longer existed (TASK-102).
+
+- Code agents: a `[wake]` cron fire is no longer lost when a schedule check runs in the last second before the fire. Before, the check started the search for the next fire one second after the last check, and the cron library rounded that start up to a whole second. A check at 10:59:59.4 thus skipped the 11:00 fire. A restart 61 seconds before a fire put the first check in that second. The cache expiry compaction used the same search and could start just before a wake (TASK-128).
+
 ## 0.5.29
 
 - The management UI works on a phone (TASK-106). At 720 px wide or less, the five sections are a fixed bar at the bottom of the window, in reach of one thumb, and the top row with the status and Refresh scrolls away. Each control is a touch target of at least 44 by 44 px: buttons, fields, selects, tabs and collapsible lines grow, and small controls (About buttons, switches, text links) get a larger invisible tap area. The invocation log shows each row on three lines, so that the agent name and the numbers are not cut. The screenshot harness taps each control at phone width and reports each tap area under 44 px and content cut at the right edge.
