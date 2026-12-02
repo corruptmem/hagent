@@ -951,8 +951,9 @@ initial = "eco"
   `outputs.<key>.required`), and the last valid version stays. The field
   belongs to the app: the output spec in HA does not have it. A **write**
   is a key in `outputs` of the result, or a key of an `output.set` call
-  that went through (live, shadow or dry run). The value `null` is the
-  explicit unavailable state, and it counts as a write. After each valid
+  that went through (live, shadow or dry run). The value `null`, which
+  HA shows as `unknown`, counts as a write. To keep the current value,
+  the code sends it again unchanged (a confirmation). After each valid
   result, the app checks the required outputs of the last valid version.
   A miss keeps the status `ok` and the response. The record gets the
   failure `missing_output`, the fingerprint

@@ -425,8 +425,8 @@ def missing_outputs(
 ) -> list[str]:
     """The required outputs (TASK-108) that an invocation of ``kind`` did not
     write, sorted. ``required`` maps each key to its invocation kinds (empty:
-    each kind). A write is a key in ``Result.outputs`` (``None`` is the
-    explicit unavailable state) or in an ``output.set`` call that went
+    each kind). A write is a key in ``Result.outputs`` (``None``, which
+    HA shows as unknown, counts) or in an ``output.set`` call that went
     through."""
     done = set(written)
     return sorted(
@@ -445,8 +445,9 @@ def missing_text(keys: Sequence[str], kind: str) -> str:
     """The error text of a missing required output."""
     return (
         f"the {kind} invocation ended without a write of the required "
-        f"output(s) {', '.join(keys)}; return a value (or None for "
-        "unavailable) in Result.outputs, or call output.set"
+        f"output(s) {', '.join(keys)}; return a value in Result.outputs "
+        "or call output.set (to keep the current value, send it again "
+        "unchanged; None sets the state unknown)"
     )
 
 

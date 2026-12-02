@@ -2328,7 +2328,7 @@ starts a sandbox process.
 source filter). The agent owns this declaration, as it owns the outputs.
 After each valid result, the app checks that the invocation wrote each
 required output of its kind. A write is a value in `outputs` of the
-result (`None` is the explicit unavailable state) or an `output.set` call
+result (`None`, which HA shows as unknown, counts; to keep a value, send it again unchanged) or an `output.set` call
 that went through. A miss does not change the status or the response of
 the invocation. It is a failure with the fingerprint
 `missing_output:<keys>:<kind>`, and it enters the pending wake as an
