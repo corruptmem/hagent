@@ -493,10 +493,18 @@ and queries (`docs/api.md`, "Repository of a code agent").
 - It has three parts: Files, Commits and Uncommitted changes. The route
   keeps the part, the folder, the file and the commit in the URL search
   (`view`, `path`, `file`, `commit`).
-- Files uses the file explorer parts (`Breadcrumbs`, `FolderTree`,
-  `ExplorerLayout`). The tree loads one folder page for each open node.
+- Files has one column (TASK-107), like the repository browser of a code
+  host. `Breadcrumbs` show the path. Each folder in the path is a
+  button. Below them, the view shows the open folder or the open file,
+  never both. It has no folder tree.
+- When `file` is set, the folder is the parent of the file, so a link
+  with only `file` works. Each step pushes a history entry, so the
+  browser back and forward buttons move between folders and files. The
+  `Up to <folder>` button closes the file. The file name takes the focus when a
+  file opens.
 - A file shows as plain text with line numbers. The UI has no syntax
-  highlighter, and the view adds none.
+  highlighter, and the view adds none. A long line scrolls inside the
+  code box, not the page.
 - A symlink shows its target. The view never reads through it: a click
   opens the target path.
 - A diff shows each added, removed, hunk and header line with its own

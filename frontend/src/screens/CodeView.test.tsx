@@ -241,6 +241,99 @@ describe("code view: files", () => {
   });
 });
 
+describe("code view: one column (TASK-107)", () => {
+  it("shows no folder tree", async () => {
+    withRepo();
+    renderApp(`/agents/${AGENT_ID}/code?path=src`);
+    await screen.findByRole("table", { name: "Folder contents" });
+    expect(screen.queryByRole("tree")).toBeNull();
+    expect(document.querySelector(".ws-tree, .ws-explorer")).toBeNull();
+  });
+
+  it("opens a file in place of the folder and goes back out", async () => {
+    withRepo();
+    const user = userEvent.setup();
+    const { router } = renderApp(`/agents/${AGENT_ID}/code`);
+    const table = await screen.findByRole("table", { name: "Folder contents" });
+    await user.click(within(table).getByRole("button", { name: "Open src" }));
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({ path: "src" });
+    });
+    await user.click(
+      await screen.findByRole("button", { name: "View src/main.py" }),
+    );
+    await screen.findByLabelText("Content of src/main.py");
+    // The file replaces the folder list.
+    expect(screen.queryByRole("table", { name: "Folder contents" })).toBeNull();
+    expect(router.state.location.search).toEqual({
+      path: "src",
+      file: "src/main.py",
+    });
+    expect(screen.getByRole("heading", { name: "main.py" })).toHaveFocus();
+
+    // Up returns to the folder of the file.
+    await user.click(screen.getByRole("button", { name: "Up to src" }));
+    await screen.findByRole("button", { name: "View src/main.py" });
+    expect(screen.queryByLabelText("Content of src/main.py")).toBeNull();
+    expect(router.state.location.search).toEqual({ path: "src" });
+  });
+
+  it("shows breadcrumbs and opens each folder from them", async () => {
+    withRepo();
+    const user = userEvent.setup();
+    const { router } = renderApp(`/agents/${AGENT_ID}/code?file=src/main.py`);
+    await screen.findByLabelText("Content of src/main.py");
+    const crumbs = screen.getByRole("navigation", { name: "Breadcrumbs" });
+    const items = within(crumbs).getAllByRole("listitem");
+    expect(items.map((i) => i.textContent)).toEqual([
+      "Repository",
+      "src",
+      "main.py",
+    ]);
+    expect(within(crumbs).getByText("main.py")).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    await user.click(within(crumbs).getByRole("button", { name: "src" }));
+    await screen.findByRole("button", { name: "View src/main.py" });
+    expect(router.state.location.search).toEqual({ path: "src" });
+    const top = screen.getByRole("navigation", { name: "Breadcrumbs" });
+    await user.click(within(top).getByRole("button", { name: "Repository" }));
+    await screen.findByRole("button", { name: "Open src" });
+    expect(router.state.location.search).toEqual({});
+  });
+
+  it("follows the browser back and forward buttons", async () => {
+    withRepo();
+    const user = userEvent.setup();
+    const { router } = renderApp(`/agents/${AGENT_ID}/code?path=src`);
+    await user.click(
+      await screen.findByRole("button", { name: "View src/main.py" }),
+    );
+    await screen.findByLabelText("Content of src/main.py");
+    router.history.back();
+    await screen.findByRole("button", { name: "View src/main.py" });
+    expect(screen.queryByLabelText("Content of src/main.py")).toBeNull();
+    router.history.forward();
+    await screen.findByLabelText("Content of src/main.py");
+    expect(screen.queryByRole("table", { name: "Folder contents" })).toBeNull();
+  });
+
+  it("keeps commits and uncommitted changes reachable", async () => {
+    withRepo();
+    const user = userEvent.setup();
+    renderApp(`/agents/${AGENT_ID}/code?file=src/main.py`);
+    await screen.findByLabelText("Content of src/main.py");
+    const nav = screen.getByRole("navigation", { name: "Code view" });
+    await user.click(within(nav).getByRole("button", { name: "Commits" }));
+    await screen.findByRole("table", { name: "Commits" });
+    await user.click(
+      within(nav).getByRole("button", { name: "Uncommitted changes" }),
+    );
+    await screen.findByRole("list", { name: "Uncommitted files" });
+  });
+});
+
 describe("code view: history", () => {
   it("lists the commits and shows the diff of one", async () => {
     withRepo();

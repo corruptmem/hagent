@@ -3470,6 +3470,36 @@ td.token-cell .formula {
   color: var(--hg-color-text);
 }
 
+/* Files: one column (TASK-107). The breadcrumbs, then the folder table
+ * or the open file. No part grows past the screen. */
+.code-files-view,
+.code-file {
+  min-width: 0;
+}
+
+.code-file-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hg-space-2) var(--hg-space-3);
+  margin-bottom: var(--hg-space-3);
+}
+
+.code-file-title {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The title takes the focus only as a start point for the keyboard. It is
+ * not a control, so it shows no focus ring. */
+.code-file-title:focus {
+  outline: none;
+}
+
+.code-file-head button {
+  margin-left: auto;
+}
+
 /* The gutter and the text scroll together in one box. */
 .code-source {
   display: grid;
@@ -3493,8 +3523,10 @@ td.token-cell .formula {
   overflow: visible;
 }
 
+/* The gutter has the same top padding as the text, so each number stays
+ * on its line. */
 .code-gutter {
-  padding-right: var(--hg-space-2);
+  padding: var(--hg-space-2);
   color: var(--hg-color-text-muted);
   text-align: right;
   user-select: none;
