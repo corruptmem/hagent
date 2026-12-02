@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-02 21:49'
-updated_date: '2026-12-02 22:28'
+updated_date: '2026-12-02 22:47'
 labels: []
 dependencies: []
 priority: high
@@ -21,9 +21,9 @@ Live 2026-12-02 21:35-21:37: during an HA restart the app lost its HA connection
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Failures during an HA outage do not wake an agent and do not count as errors or toward repair issues
-- [ ] #2 Invocations that need HA state wait for HA (bounded) or end with the outage code
-- [ ] #3 Tests with a simulated HA disconnect; docs and CHANGELOG fragment
+- [x] #1 Failures during an HA outage do not wake an agent and do not count as errors or toward repair issues
+- [x] #2 Invocations that need HA state wait for HA (bounded) or end with the outage code
+- [x] #3 Tests with a simulated HA disconnect; docs and CHANGELOG fragment
 <!-- AC:END -->
 
 ## Implementation Plan
