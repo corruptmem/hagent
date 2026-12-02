@@ -1,11 +1,11 @@
 ---
 id: TASK-136
 title: An HA outage is not an agent error
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-02 21:49'
-updated_date: '2026-12-02 22:47'
+updated_date: '2026-12-02 23:06'
 labels: []
 dependencies: []
 priority: high
@@ -66,3 +66,9 @@ Review fixes (S1-S6):
 - TASK-135 interaction: router.stop() cancels a job that waits for HA at once (app_stopped); test added. If TASK-135 drains running invocations, it must cancel an HA wait at once and not drain it for up to 300 s; consider requeuing a job whose handler did not start.
 - Tests: test_ha_outage.py (18), test_output_history.py (floor), test_code_turn_tools.py (S6). Touched and dependent test files pass (498 + 716).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Built by hc builders, independent reviews and re-reviews (findings fixed by fix sessions and the lead), merged into impl2; full check passed. Released in 0.5.34.
+<!-- SECTION:FINAL_SUMMARY:END -->

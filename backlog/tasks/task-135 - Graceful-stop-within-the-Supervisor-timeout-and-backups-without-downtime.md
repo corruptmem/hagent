@@ -1,11 +1,11 @@
 ---
 id: TASK-135
 title: 'Graceful stop within the Supervisor timeout, and backups without downtime'
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-02 21:49'
-updated_date: '2026-12-02 23:03'
+updated_date: '2026-12-02 23:06'
 labels: []
 dependencies: []
 priority: high
@@ -47,3 +47,9 @@ Accepted limit: if the renewal fails at a stop (for example a SIGKILL of the con
 Assumptions, not checked live: the Supervisor matches backup_exclude with PurePath.match on the full path or full_match on the archive path (test_app_package checks the patterns under both rules); a restore removes /data before it writes the backup (the inode check is the second sign); backup_pre/backup_post run via docker exec only for a running app; the finish script in the real image (bashio, coreutils timeout, Python start time of 'stopped' on a real-size DB). AppArmor keeps the broad 'file,' and 'unix,' rules.
 Tests: test_backup.py (gate; snapshots; upgrade start; crash in the window; pre without token; restore of a hot backup; same-inode restore without token; new-inode restore with token; stopped-app restore with WAL; crash, stopped backup, restore with renewal; renewal atomic for an open reader; deadline abort; old marker; snapshot without marker; token kept; full-app restore without pause; restart in the window keeps the pause; start after the pause time; expiry keeps the snapshots; pre failure removes the marker; stopped command), test_app_stop.py (SIGTERM of the real process, hanging component, signal during a slow start), test_app_package.py (exclude rules, timeouts, finish script for exit 0/1/256 with and without a marker). Touched tests pass (test_backup, test_app_stop, test_app_package, test_http_server, test_code_wakes, test_changelog).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Built by hc builders, independent reviews and re-reviews (findings fixed by fix sessions and the lead), merged into impl2; full check passed. Released in 0.5.34.
+<!-- SECTION:FINAL_SUMMARY:END -->
