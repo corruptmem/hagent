@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-02 00:32'
-updated_date: '2026-12-02 01:27'
+updated_date: '2026-12-02 01:54'
 labels: []
 dependencies: []
 priority: high
@@ -76,4 +76,13 @@ Lead decisions (2026-12-02), implemented:
 3. The [goal] note gap is accepted.
 4. Every refusal of an agent write to .hagent/goal.json goes through brain.refuses_agent_write / refuses_agent_write_parts (executor tree_tools, RepoFiles backend, git restore) and brain.APP_OWNED_PATTERNS (harness read-only patterns). The shell side is the read-only bind of .hagent in the worker and its absence from test copies. TASK-109 swaps the helper and must keep GOAL_FILE refused.
 Also fixed test_code_memory every-capability test (it needed a done goal since commit 5462560). Touched tests: 696 passed (incl. tree, git, file, request and memory tests).
+
+Review fixes (commit 0f19295):
+- S1: set_goal refuses a change of the criteria in the turn of a rejection (a text-only change passes). GoalFile keeps first_criteria (criteria of the last distil) and rejected (criteria and verdict of the last rejected claim); a revision carries both, a fresh distil and done clear them. The judge prompt shows both in data frames, and JUDGE_INSTRUCTIONS say that a criterion dropped or weakened after a not-met verdict is not faithful. The revised event detail holds the old criteria.
+- S2: claim_goal_done takes at most 20 evidence entries and paths of at most 500 characters (schema and method). brain.write_goal raises over MAX_GOAL_BYTES; the tools pre-check and return Refused; save() first drops the oldest history and verdicts. An unreadable goal file (brain.goal_present) keeps its status, idle count and request count when the JSON gives them; else it counts as escalated (fail closed). The new goal of set_goal keeps that state.
+- S3: with planning off, the verifier gives no nudge and end() counts no idle turn; the prompt leaves out the idle line. api.md capabilities.planning states it.
+- S4: tests for judge ModelAPIError, malformed output, budget stop (claim stays in the file, turn held) and closing-tag injection in evidence text, file body and path attribute.
+- N2: the prompt and the goal panel show since when a milestone waits; a new reason keeps the first time and turn.
+- N3: api.md escalation end (operator-kind decision only) and the fixed limit of 5 goal follow-ups.
+Open for the lead: set_goal does not carry waits or an open claim across a revision (older behaviour, not changed). Tests: touched files only (test_code_goal, _conversation, _brain, _capabilities, _transcript, _memory: 260 passed; changelog test) and npm run check (481 passed). The full check did not run.
 <!-- SECTION:NOTES:END -->
