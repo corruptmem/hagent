@@ -571,11 +571,12 @@ def blocked_agents(conn: sqlite3.Connection) -> dict[str, list[str]]:
 
 def unblock(conn: sqlite3.Connection, agent_id: str, fingerprint: str) -> bool:
     """Clear the repair issue and the fix attempts of a fingerprint (the
-    operator). Return True if the fingerprint had one."""
+    operator). Return True if the fingerprint had one. ``failed_turn``
+    stays, so the turn that the count already holds does not count again."""
     cur = conn.execute(
         "UPDATE code_fingerprints SET blocked_at = NULL, blocked_count = 0, "
         "failed_attempts = 0, attempt_at = NULL, attempt_turn = NULL, "
-        "adopted_at = NULL, failed_turn = NULL "
+        "adopted_at = NULL "
         "WHERE agent_id = ? AND fingerprint = ? AND blocked_at IS NOT NULL",
         (agent_id, fingerprint),
     )

@@ -611,6 +611,11 @@ async def test_three_issues_turns_without_a_fix_raise_one_repair_issue(
     assert await env.waker.unblock(agent.id, fp)
     assert env.waker.blocked(agent.id) == ()
     assert not await env.waker.unblock(agent.id, fp)
+    # A failure after the clear does not count the turn that the count
+    # already held again.
+    env.clock.advance(minutes=1)
+    await env.fail(agent, fp)
+    assert (await _row(env, agent)).failed_attempts == 0
 
 
 async def test_a_quiet_day_clears_the_repair_issue(env: Env) -> None:
