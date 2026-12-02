@@ -1,9 +1,9 @@
 {
-  "_comment": "Example messages of the integration link, protocol 1, revision 4 (see docs/link.md). The app tests check that the app sends messages with these keys. The integration tests replay them from a fake app. IDs and values are placeholders.",
+  "_comment": "Example messages of the integration link, protocol 1, revision 5 (see docs/link.md). The app tests check that the app sends messages with these keys. The integration tests replay them from a fake app. IDs and values are placeholders.",
   "hello": {
     "type": "hello",
     "protocol": 1,
-    "revision": 4,
+    "revision": 5,
     "installation_id": "installation-1",
     "agents": [
       {
@@ -39,7 +39,8 @@
             "context_id": "01JABCDEFGHJKMNPQRSTVWXYZ0"
           }
         ],
-        "inputs": []
+        "inputs": [],
+        "budgets": []
       }
     ]
   },
@@ -109,7 +110,8 @@
           "user_id": "0123456789abcdef0123456789abcdef",
           "context_id": "01JABCDEFGHJKMNPQRSTVWXYZ1"
         }
-      ]
+      ],
+      "budgets": []
     }
   },
   "agent_removed": {

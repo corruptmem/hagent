@@ -1271,12 +1271,19 @@ hold it, and a chat message that joins gets the final text of the turn as
 its reply. The chat waits for the end of the turn. With a goal
 (design-code-first 11.2), a turn can run long, so the reply can come late.
 A cancel of the wait drops the message from later turns. A turn that the
-message already joined still acts on it. While the daily budget of the agent is spent, no turn starts: the
-pending wake stays, and the next check (every 30 seconds) tries again. A
-turn that the budget stops during the run fails with an `error` that
-starts with `budget: `. It puts its chat messages back without a count
-toward the limit of failed turns, and the next turn of the agent waits 10
-minutes.
+message already joined still acts on it. While a daily budget that the agent pays from is spent (its own budget or
+the budget of the installation), no turn starts: the pending wake stays,
+and the next check (every 30 seconds) tries again. A budget is spent while
+its rest is 0 or less. After a refusal of a model call, it stays spent
+while its rest is smaller than the refused call (TASK-131). A turn that
+the budget stops during the run fails with an `error` that starts with
+`budget: `. It puts its chat messages back without a count toward the
+limit of failed turns. No other turn row starts while the budget stays
+spent. A new budget day, a higher budget (`PUT api/agents/{id}` or a
+settings change) or the end of other calls makes it free. A change of an
+agent or of the settings checks the pending wakes at once. The link
+raises an HA repair issue for each spent budget (`docs/link.md`, "Spent
+budgets").
 
 A turn that something outside the agent stopped gets the wake reason
 `resume` (TASK-80.4): an app stop or crash (`cause` `interrupted`) or the
@@ -1290,7 +1297,7 @@ that ended after that snapshot (`ran`: the same fields and the `status`
 `completed` or `failed`): the history does not hold its result. The
 `earlier` field holds the IDs of the stopped turns before it in a row,
 and both lists cover these turns too. The agent must check the state
-before it repeats such a call. A budget stop resumes when the budget is free again. After 20
+before it repeats such a call. A budget stop resumes with one turn when the budget is free again. After 20
 app stops in a row of the same work, the app adds no more `resume`
 reason. A turn that fails for another reason does not resume.
 

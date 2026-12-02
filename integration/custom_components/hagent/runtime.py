@@ -35,6 +35,14 @@ sends. It keeps HA in step with the app:
   entity that no agent lists. A snapshot without the field ``inputs``
   changes no input entity: the runtime keeps the last list. A change of an
   input entity in HA sends the command ``input``.
+- Spent budgets (link revision 5, TASK-131): each snapshot lists the spent
+  daily budgets that stop the calls of the agent. The runtime raises one
+  repair issue for each agent with a spent budget of its own, and one
+  repair issue for the installation while a snapshot reports the spent
+  installation budget. Both are notifications only (severity warning).
+  An empty list removes the issue of the agent, and the installation issue
+  when no other snapshot reports it. A snapshot without the field changes
+  no budget issue.
 """
 
 from __future__ import annotations
@@ -49,13 +57,16 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.util import dt as dt_util
 
 from .const import (
     COMMAND_TIMEOUT,
     DOMAIN,
     EVENT_RESULT,
     INPUTS_REVISION,
+    ISSUE_AGENT_BUDGET,
     ISSUE_BLOCKED,
+    ISSUE_INSTALLATION_BUDGET,
     OUTPUTS_REVISION,
     TRANSPORT_GRACE,
     signal_agents,
@@ -131,6 +142,54 @@ def issue_id(entry_id: str, agent_id: str) -> str:
     return f"{ISSUE_BLOCKED}_{entry_id}_{agent_id}"
 
 
+def budget_issue_id(entry_id: str, agent_id: str) -> str:
+    """The ID of the repair issue of a spent agent budget (TASK-131)."""
+    return f"{ISSUE_AGENT_BUDGET}_{entry_id}_{agent_id}"
+
+
+def installation_issue_id(entry_id: str) -> str:
+    """The ID of the repair issue of the spent installation budget."""
+    return f"{ISSUE_INSTALLATION_BUDGET}_{entry_id}"
+
+
+def issue_prefixes(entry_id: str) -> tuple[str, ...]:
+    """The ID prefixes of all repair issues of a config entry."""
+    return (
+        issue_id(entry_id, ""),
+        budget_issue_id(entry_id, ""),
+        installation_issue_id(entry_id),
+    )
+
+
+def spent_budget(agent: Mapping[str, Any], scope: str) -> dict[str, Any] | None:
+    """The spent budget of ``scope`` in the snapshot, or ``None``. For the
+    scope ``agent``, only the budget of the agent itself counts."""
+    for item in agent.get("budgets") or ():
+        if not isinstance(item, Mapping) or item.get("scope") != scope:
+            continue
+        if scope == "agent" and item.get("agent_id", agent.get("id")) != agent.get(
+            "id"
+        ):
+            continue
+        return dict(item)
+    return None
+
+
+def _usd(value: Any) -> str:
+    try:
+        return f"{float(value):.2f}"
+    except TypeError, ValueError:
+        return "?"
+
+
+def _reset_time(value: Any) -> str:
+    """The local time of the next budget day, for the issue text."""
+    moment = dt_util.parse_datetime(str(value)) if value else None
+    if moment is None:
+        return "?"
+    return dt_util.as_local(moment).strftime("%Y-%m-%d %H:%M")
+
+
 def device_version(agent: Mapping[str, Any]) -> str:
     """The ``sw_version`` of an agent device: the definition version."""
     return f"definition {agent.get('version')}"
@@ -198,6 +257,8 @@ class HagentRuntime:
         for agent in agents.values():
             self._update_device(agent)
             self._sync_issue(agent)
+            self._sync_budget_issue(agent)
+        self._sync_installation_issue()
         async_dispatcher_send(self.hass, signal_agents(self.entry.entry_id))
 
     @callback
@@ -218,11 +279,14 @@ class HagentRuntime:
                 self._remove_gone_inputs(old, agent)
             self._update_device(agent)
             self._sync_issue(agent)
+            self._sync_budget_issue(agent)
+            self._sync_installation_issue()
             async_dispatcher_send(self.hass, signal_agents(self.entry.entry_id))
         elif kind == "agent_removed":
             agent_id = str(msg["agent_id"])
             self.agents.pop(agent_id, None)
             self._forget(agent_id)
+            self._sync_installation_issue()
             async_dispatcher_send(self.hass, signal_agents(self.entry.entry_id))
         elif kind == "result" and not msg.get("delivered"):
             self.hass.bus.async_fire(EVENT_RESULT, dict(msg.get("result") or {}))
@@ -254,6 +318,9 @@ class HagentRuntime:
         repair issue."""
         ir.async_delete_issue(
             self.hass, DOMAIN, issue_id(self.entry.entry_id, agent_id)
+        )
+        ir.async_delete_issue(
+            self.hass, DOMAIN, budget_issue_id(self.entry.entry_id, agent_id)
         )
         for ids in self.added.values():
             ids.discard(agent_id)
@@ -296,15 +363,80 @@ class HagentRuntime:
             },
         )
 
+    def _sync_budget_issue(self, agent: Agent) -> None:
+        """Raise or remove the repair issue of the spent budget of the agent
+        itself (TASK-131, a notification only)."""
+        if not isinstance(agent.get("budgets"), list):
+            return  # An older app, or the app could not read the budgets.
+        agent_id = str(agent["id"])
+        ident = budget_issue_id(self.entry.entry_id, agent_id)
+        spent = spent_budget(agent, "agent")
+        if spent is None:
+            ir.async_delete_issue(self.hass, DOMAIN, ident)
+            return
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            ident,
+            is_fixable=False,
+            is_persistent=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key=ISSUE_AGENT_BUDGET,
+            translation_placeholders={
+                "agent": str(agent.get("name") or agent_id),
+                "budget": _usd(spent.get("budget_usd")),
+                "spent": _usd(spent.get("spent_usd")),
+                "resets": _reset_time(spent.get("resets_at")),
+            },
+        )
+
+    def _sync_installation_issue(self) -> None:
+        """Raise the repair issue of the spent installation budget while a
+        snapshot reports it, and remove it when the snapshots with the
+        field ``budgets`` report none (TASK-131)."""
+        ident = installation_issue_id(self.entry.entry_id)
+        known = [a for a in self.agents.values() if isinstance(a.get("budgets"), list)]
+        if not known:
+            if not self.agents:
+                ir.async_delete_issue(self.hass, DOMAIN, ident)
+            return  # An older app: no change.
+        spent = next(
+            (s for a in known if (s := spent_budget(a, "installation")) is not None),
+            None,
+        )
+        if spent is None:
+            ir.async_delete_issue(self.hass, DOMAIN, ident)
+            return
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            ident,
+            is_fixable=False,
+            is_persistent=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key=ISSUE_INSTALLATION_BUDGET,
+            translation_placeholders={
+                "budget": _usd(spent.get("budget_usd")),
+                "spent": _usd(spent.get("spent_usd")),
+                "resets": _reset_time(spent.get("resets_at")),
+            },
+        )
+
     def _remove_stale_issues(self) -> None:
         """Remove the repair issues of agents that the full list does not
         name."""
-        prefix = issue_id(self.entry.entry_id, "")
+        prefixes = (
+            issue_id(self.entry.entry_id, ""),
+            budget_issue_id(self.entry.entry_id, ""),
+        )
         for domain, ident in list(ir.async_get(self.hass).issues):
-            if domain != DOMAIN or not ident.startswith(prefix):
+            if domain != DOMAIN:
                 continue
-            if ident.removeprefix(prefix) not in self.agents:
-                ir.async_delete_issue(self.hass, DOMAIN, ident)
+            for prefix in prefixes:
+                if ident.startswith(prefix):
+                    if ident.removeprefix(prefix) not in self.agents:
+                        ir.async_delete_issue(self.hass, DOMAIN, ident)
+                    break
 
     def _update_device(self, agent: Agent) -> None:
         """Give the agent device the current name and definition version.

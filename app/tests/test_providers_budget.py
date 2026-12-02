@@ -209,3 +209,122 @@ async def test_unknown_price_with_reserve_option(providers_env: StartEnv) -> Non
     [row] = await env.calls()
     assert row["cost_source"] == "reserved"
     assert row["cost_pusd"] == row["reserved_pusd"] == 10_000_000_000
+
+
+# ------------------------------------------------- spent budgets (TASK-131)
+
+
+async def test_a_refusal_keeps_a_budget_with_a_small_rest_spent(
+    providers_env: StartEnv,
+) -> None:
+    """The rest of the agent budget is above 0 but below the reservation:
+    the refusal of the meter keeps the budget spent until it is free."""
+    clock = Clock()
+    env = await providers_env(clock=clock, agent_daily_budget_usd=0.20)
+    meter = env.component.meter
+    async with meter.call(_spec("a1"), MILLION_INPUT) as call:
+        call.complete(MILLION_INPUT)  # USD 0.15, the rest is USD 0.05
+    assert await meter.spent_budgets("a1") == []
+    with pytest.raises(BudgetExceededError) as info:
+        async with meter.call(_spec("a1"), MILLION_INPUT):
+            pass
+    assert (info.value.scope, info.value.payer) == ("agent", "a1")
+    [spent] = await meter.spent_budgets("a1")
+    assert (spent.scope, spent.agent_id) == ("agent", "a1")
+    assert spent.spent_usd == Decimal("0.15")
+    assert spent.budget_usd == Decimal("0.2")
+    assert spent.needed_usd == Decimal("0.15")
+    assert spent.resets_at == datetime(2026, 11, 15, tzinfo=UTC)
+    assert spent.to_data() == {
+        "scope": "agent",
+        "agent_id": "a1",
+        "budget_usd": 0.2,
+        "spent_usd": 0.15,
+        "resets_at": "2026-11-15T00:00:00+00:00",
+    }
+    # Another agent pays from its own budget.
+    assert await meter.spent_budgets("a2") == []
+    # A higher budget frees it.
+    meter.set_agent_budgets({"a1": 0.30})
+    assert await meter.spent_budgets("a1") == []
+    meter.set_agent_budgets({})
+    assert len(await meter.spent_budgets("a1")) == 1
+    # A new budget day frees it too.
+    clock.now += timedelta(days=1)
+    assert await meter.spent_budgets("a1") == []
+
+
+async def test_a_spent_installation_budget_stops_every_agent(
+    providers_env: StartEnv,
+) -> None:
+    env = await providers_env(
+        agent_daily_budget_usd=1.0, installation_daily_budget_usd=0.20
+    )
+    meter = env.component.meter
+    async with meter.call(_spec("a1"), MILLION_INPUT) as call:
+        call.complete(MILLION_INPUT)
+    with pytest.raises(BudgetExceededError) as info:
+        async with meter.call(_spec("a2"), MILLION_INPUT):
+            pass
+    assert (info.value.scope, info.value.payer) == ("installation", None)
+    for agent_id in ("a1", "a2", "a3"):
+        [spent] = await meter.spent_budgets(agent_id)
+        assert (spent.scope, spent.agent_id) == ("installation", None)
+        assert "agent_id" not in spent.to_data()
+
+
+async def test_freed_reservations_free_a_refused_budget(
+    providers_env: StartEnv,
+) -> None:
+    """A refusal that came from the reservations of running calls ends when
+    the calls end and cost less than their reservations."""
+    env = await providers_env(agent_daily_budget_usd=0.20)
+    meter = env.component.meter
+    gate = asyncio.Event()
+    entered = asyncio.Event()
+
+    async def hold() -> None:
+        async with meter.call(_spec("a1"), MILLION_INPUT) as call:
+            entered.set()
+            await gate.wait()
+            call.complete(TokenUsage(input_tokens=10))
+
+    task = asyncio.create_task(hold())
+    await entered.wait()
+    with pytest.raises(BudgetExceededError):
+        async with meter.call(_spec("a1"), MILLION_INPUT):
+            pass
+    assert len(await meter.spent_budgets("a1")) == 1
+    gate.set()
+    await task
+    assert await meter.spent_budgets("a1") == []
+
+
+async def test_a_budget_with_no_rest_is_spent_without_a_refusal(
+    providers_env: StartEnv,
+) -> None:
+    env = await providers_env(agent_daily_budget_usd=0.15)
+    meter = env.component.meter
+    async with meter.call(_spec("a1"), MILLION_INPUT) as call:
+        call.complete(MILLION_INPUT)
+    [spent] = await meter.spent_budgets("a1")
+    assert spent.needed_usd is None
+
+
+async def test_start_clears_refusals_of_older_days(providers_env: StartEnv) -> None:
+    clock = Clock()
+    env = await providers_env(clock=clock, agent_daily_budget_usd=0.10)
+    meter = env.component.meter
+    with pytest.raises(BudgetExceededError):
+        async with meter.call(_spec("a1"), MILLION_INPUT):
+            pass
+
+    def count(conn: sqlite3.Connection) -> int:
+        return int(conn.execute("SELECT COUNT(*) FROM budget_holds").fetchone()[0])
+
+    assert await env.db.run(count) == 1
+    await meter.clear_reservations()
+    assert await env.db.run(count) == 1
+    clock.now += timedelta(days=1)
+    await meter.clear_reservations()
+    assert await env.db.run(count) == 0

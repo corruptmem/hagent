@@ -333,7 +333,15 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     code.cost = agent_spent
 
     async def agent_left(agent_id: str) -> Decimal | None:
+        # 0 while a budget that the agent pays from is spent: its own, an
+        # ancestor's or the installation's (TASK-131). A refusal of today
+        # counts, so a turn does not start only to fail at its first call.
+        if await providers.meter.spent_budgets(agent_id):
+            return Decimal(0)
         return (await agent_cost(agent_id))[1]
+
+    async def spent_budgets(agent_id: str) -> list[dict[str, Any]]:
+        return [b.to_data() for b in await providers.meter.spent_budgets(agent_id)]
 
     code.budget_left = agent_left
     code.cache_table = providers.cache_table
@@ -346,6 +354,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         outputs=outputs,
         blocked=code.blocked,
         inputs=inputs,
+        budgets=spent_budgets,
     )
     http.add_routes(link.routes())
     outputs.link_state = link.output_state

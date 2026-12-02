@@ -95,6 +95,14 @@
     "code_agent_blocked": {
       "title": "hagent code agent {agent} needs help with {count} failure classes",
       "description": "The code agent {agent} did not fix {count} failure classes in three issues turns. This is a notification only: the agent keeps working on them. Open the hagent app and read the fingerprints of the agent. The issue clears after 24 hours with no failure of them, or when you clear it in the app."
+    },
+    "agent_budget_spent": {
+      "title": "hagent agent {agent} has spent its daily budget",
+      "description": "The agent {agent} spent {spent} USD of its daily budget of {budget} USD. It makes no model calls until the budget is free again. This is a notification only. The budget resets at {resets}, or when you raise the budget of the agent in the hagent app. The issue then clears."
+    },
+    "installation_budget_spent": {
+      "title": "hagent has spent the daily budget of the installation",
+      "description": "The agents spent {spent} USD of the daily budget of the installation of {budget} USD. No agent makes model calls until the budget is free again. This is a notification only. The budget resets at {resets}, or when you raise the installation budget in the hagent settings. The issue then clears."
     }
   }
 }

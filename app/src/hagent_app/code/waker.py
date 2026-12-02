@@ -70,11 +70,18 @@ conversation turn only for them:
   turn that fails or stops puts the message back, and its ticket waits
   again. ``chat_state`` tells the chat if the message waits (and why) or
   if its turn runs.
-- **Budget.** With ``budget_left``, no turn starts while the daily budget
-  of the agent is spent: the wake stays pending, so a chat message is not
+- **Budget.** With ``budget_left``, no turn starts while a daily budget
+  that the agent pays from is spent (the agent, an ancestor or the
+  installation): the wake stays pending, so a chat message is not
   dropped. The next tick tries again. A turn that the budget stops during
   the run does not count toward ``MAX_REQUEUES`` (its error starts with
-  ``budget: ``), and the next turn of the agent waits ``BUDGET_WAIT``.
+  ``budget: ``). The refusal of the meter keeps the budget spent until
+  it is free again (TASK-131): a new budget day, a higher budget or freed
+  reservations. So no turn row starts while the budget stays spent, and
+  the ``resume`` of the stopped turn starts one turn when it is free. A
+  change of an agent or of the settings checks the pending wakes at once
+  (``code/component.py``), so a budget increase does not wait for the
+  tick.
 
 With the setting ``code_agents`` off, each intake and each timer does
 nothing, and ``blocked`` returns nothing. ``blocked`` lists the
@@ -139,9 +146,6 @@ TOPIC = "code_wakes"
 # does not.
 # ``commit``: a commit of ``git.commit`` during a turn (TASK-66.8.4).
 TURN_RELOADS = frozenset({"code_reload", "commit", "turn_end"})
-# After a turn that the daily budget stopped, the next turn of the agent
-# waits this long.
-BUDGET_WAIT = timedelta(minutes=10)
 BUDGET_HELD = (
     "the daily budget of the agent is spent; the message waits until the "
     "budget allows a turn"
@@ -265,8 +269,9 @@ class WakeParts:
     - ``wake_cron``: the ``[wake]`` cron of the last valid ``agent.toml``
       of an agent, or ``None``.
     - ``budget_left``: the rest of the daily budget of an agent in USD, or
-      ``None`` when the app cannot tell. With it, no turn starts while the
-      budget is spent.
+      ``None`` when the app cannot tell. 0 or less while a budget that the
+      agent pays from is spent (TASK-131). With it, no turn starts while
+      the budget is spent.
     - ``stale_outputs``: the stale required outputs of an agent in its
       current mode (TASK-126), or ``None`` to check none.
     - ``now``: the clock (tests set it).
@@ -310,9 +315,6 @@ class _State:
     reloaded: bool = False
     # Why the last start check started no turn, for the chat.
     held: str | None = None
-    # After a turn that the daily budget stopped, no turn starts before
-    # this time.
-    budget_wait: datetime | None = None
     # Why the app cancels the running turn on purpose (review B3): the
     # agent went off or away, or ``code_agents`` went off. Such a turn
     # does not resume.
@@ -1295,13 +1297,9 @@ class Waker:
         return joined
 
     async def _budget_ok(self, agent_id: str) -> bool:
-        """False while the daily budget of the agent is spent. A turn then
+        """False while a daily budget of the agent is spent. A turn then
         fails at its first model call, and a chat message would count a
         failed turn toward ``MAX_REQUEUES``."""
-        state = self._state(agent_id)
-        if state.budget_wait is not None and self.parts.now() < state.budget_wait:
-            self._mark_held(agent_id, BUDGET_HELD)
-            return False
         check = self.parts.budget_left
         if check is None:
             return True
@@ -1456,8 +1454,6 @@ class Waker:
             kept = await self.parts.db.run(end)
             state.turn = None
             state.reloaded = False
-            if outcome.held:
-                state.budget_wait = self.parts.now() + BUDGET_WAIT
             self._settle_chat(started, outcome, kept)
 
     def _settle_chat(self, started: _Started, outcome: TurnOutcome, kept: bool) -> None:

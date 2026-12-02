@@ -688,21 +688,32 @@ async def test_a_turn_that_the_budget_stops_does_not_drop_the_message(
     wenv: Env,
 ) -> None:
     """A turn that the daily budget stops ends held: it puts the message
-    back without a count, and the next turn waits BUDGET_WAIT."""
+    back without a count. While the budget stays spent no turn starts
+    (TASK-131); the message runs once the budget is free."""
     agent = await wenv.agent()
+    spent = [False]
+
+    async def budget_left(_agent_id: str) -> Decimal | None:
+        return Decimal(0) if spent[0] else Decimal(1)
+
+    wenv.waker.parts.budget_left = budget_left
     wenv.starter.outcome = TurnOutcome(ok=False, held=True, error="budget spent")
     future = await _ticket(wenv, agent, "inv-1")
     await wenv.waker.idle()
-    wenv.clock.advance(minutes=1)
-    assert await wenv.turn() == []  # the budget wait holds the next turn
+    spent[0] = True
     for _ in range(MAX_REQUEUES + 2):
         wenv.clock.advance(minutes=11)
-        assert len(await wenv.turn()) == 1
+        assert await wenv.turn() == []
+    assert len(wenv.starter.turns) == 1
     assert not future.done()
     state = wenv.waker.chat_state("inv-1")
     assert state is not None and state["state"] == "pending"
+    # Free and spent again: held turns do not count toward MAX_REQUEUES.
+    spent[0] = False
+    for _ in range(MAX_REQUEUES + 2):
+        assert len(await wenv.turn()) == 1
+    assert not future.done()
     wenv.starter.outcome = TurnOutcome(reply="at last")
-    wenv.clock.advance(minutes=11)
     await wenv.turn()
     reply = await asyncio.wait_for(future, 5)
     assert (reply.ok, reply.text) == (True, "at last")
