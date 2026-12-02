@@ -187,6 +187,7 @@ const SETTING_NAMES: readonly SettingName[] = [
   "max_workers",
   "repo_git_warning_mb",
   "refusal_fallback_model",
+  "allowed_models",
 ];
 
 /**
@@ -247,6 +248,8 @@ function formatSetting(path: string, value: unknown): string | undefined {
       return `${m.provider}:${m.model}`;
     }
   }
+  if (path === "allowed_models" && Array.isArray(value))
+    return (value as string[]).join(", ");
   if (path === "decision_models" && Array.isArray(value))
     return value.length
       ? (value as ModelRef[]).map((m) => `${m.provider}:${m.model}`).join(", ")
@@ -1484,6 +1487,17 @@ function CodeAgents({ data }: { data: SettingsResponse }) {
     data.defaults.refusal_fallback_model ??
     "off";
   const fallbackDefault = data.defaults.refusal_fallback_model ?? null;
+  const [allowed, setAllowed] = useState(
+    (data.settings.allowed_models ?? []).join("\n"),
+  );
+  /** The stored value of the allowed models: null for the default. */
+  function allowedValue(): string[] | null {
+    const lines = allowed
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean);
+    return lines.length ? lines : null;
+  }
   const [fallbackOn, setFallbackOn] = useState(fallback !== "off");
   const [fallbackProvider, setFallbackProvider] = useState<Provider>(
     fallback === "off" ? "openrouter" : fallback.provider,
@@ -1513,6 +1527,7 @@ function CodeAgents({ data }: { data: SettingsResponse }) {
         "max_workers",
         "repo_git_warning_mb",
         "refusal_fallback_model",
+        "allowed_models",
       ]}
     >
       <Checkbox
@@ -1600,6 +1615,18 @@ function CodeAgents({ data }: { data: SettingsResponse }) {
           />
         </div>
       </Field>
+      <Field path="allowed_models" {...fieldProps(text("allowed_models"))}>
+        <textarea
+          id="allowed_models"
+          aria-describedby={helpId("allowed_models")}
+          rows={4}
+          placeholder={(data.defaults.allowed_models ?? []).join("\n")}
+          value={allowed}
+          onChange={(e) => {
+            setAllowed(e.target.value);
+          }}
+        />
+      </Field>
       <button
         type="button"
         disabled={patch.isPending || (fallbackOn && !fallbackModel.trim())}
@@ -1608,6 +1635,7 @@ function CodeAgents({ data }: { data: SettingsResponse }) {
             max_workers: workers.trim() ? Number(workers) : null,
             repo_git_warning_mb: gitWarning.trim() ? Number(gitWarning) : null,
             refusal_fallback_model: fallbackValue(),
+            allowed_models: allowedValue(),
           });
         }}
       >

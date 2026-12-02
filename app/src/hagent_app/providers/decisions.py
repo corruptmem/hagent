@@ -16,7 +16,7 @@ score. A refusal applies to one question only.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Protocol
@@ -456,14 +456,24 @@ def _reasoning(usage: Mapping[str, Any]) -> int:
 class DecisionAdapter:
     """Sends decision requests to OpenAI or OpenRouter, with metering."""
 
-    def __init__(self, http: ProviderHTTP, meter: Meter) -> None:
+    def __init__(
+        self,
+        http: ProviderHTTP,
+        meter: Meter,
+        check: Callable[[str, str, str | None], None] | None = None,
+    ) -> None:
+        """``check`` raises for a model that the installation does not
+        allow for the agent (TASK-109)."""
         self._http = http
         self._meter = meter
+        self._check = check
 
     async def decide(
         self, request: DecisionRequest, *, agent_id: str | None
     ) -> DecisionResult:
         request.validate()
+        if self._check is not None:
+            self._check(request.model.provider, request.model.model, agent_id)
         provider = request.model.provider
         if provider == "openai":
             body = openai_body(request)

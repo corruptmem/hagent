@@ -133,6 +133,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         default_cache_lifetime=lambda: providers.default_cache_lifetime,
         prompt_settings=settings.prompt_text,
         code_agents=settings.code_agents,
+        allowed_models=settings.allowed_models,
     )
     http.add_routes(agents.routes())
     # The agent repositories of code agents (task-66.2). It does nothing

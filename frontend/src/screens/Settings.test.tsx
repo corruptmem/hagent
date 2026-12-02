@@ -42,6 +42,7 @@ function makeSettings(
     max_workers: null,
     repo_git_warning_mb: null,
     refusal_fallback_model: null,
+    allowed_models: null,
   };
   return {
     keys: {
@@ -272,6 +273,7 @@ describe("settings", () => {
           max_workers: null,
           repo_git_warning_mb: null,
           refusal_fallback_model: "off",
+          allowed_models: null,
         },
       });
     });

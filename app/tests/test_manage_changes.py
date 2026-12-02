@@ -1350,3 +1350,30 @@ def test_notification_shows_a_safe_agent_name() -> None:
     assert summarize("Heating", "ha.call_service", Prepared({})).startswith(
         "Agent 'Heating' asks"
     )
+
+
+async def test_agent_cannot_change_the_backstop_settings(running: Running) -> None:
+    """TASK-109: the installation budget, the approvals, the sandbox limits
+    and the allowed models stay with the operator. The tool refuses before
+    an approval request, and the settings service refuses an agent actor.
+    A person and the app can still change them."""
+    admin = await running.admin()
+    service = running.settings.service()
+    changes: dict[str, Any] = {
+        "installation_daily_budget_usd": 100.0,
+        "approvals": None,
+        "sandbox_limits": None,
+        "allowed_models": ["openai/*"],
+    }
+    for name, value in changes.items():
+        result = await running.call(
+            admin, "manage.change_settings", {"changes": {name: value}}
+        )
+        assert result.error_code == "operator_only_setting", name
+        with pytest.raises(SettingsPersonOnlyError):
+            await service.update({name: value}, Actor("agent", admin.id))
+    assert await running.changes() == []
+    with pytest.raises(SettingsPersonOnlyError):
+        await service.reset(["allowed_models"], actor=Actor("agent", admin.id))
+    await service.update({"allowed_models": ["openai/*"]}, Actor("person", "p"))
+    assert running.settings.allowed_models() == ("openai/*",)

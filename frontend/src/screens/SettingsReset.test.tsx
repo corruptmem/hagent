@@ -35,6 +35,7 @@ const EMPTY: SettingValues = {
   max_workers: null,
   repo_git_warning_mb: null,
   refusal_fallback_model: null,
+  allowed_models: null,
 };
 
 const DEFAULTS: SettingValues = {
@@ -71,6 +72,7 @@ const DEFAULTS: SettingValues = {
     provider: "openrouter",
     model: "anthropic/claude-opus-5.5",
   },
+  allowed_models: ["*"],
 };
 
 function makeSettings(

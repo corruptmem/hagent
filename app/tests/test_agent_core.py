@@ -22,6 +22,7 @@ from __future__ import annotations
 from typing import Any
 
 from hagent_app.agents import Agent
+from hagent_app.settings.model import OPERATOR_ONLY_SETTINGS
 from hagent_app.tools.executor import ALL_TOOLS
 from hagent_app.tools.manage import MANAGE_TOOLS
 from hagent_app.tools.manage_change import MANAGE_CHANGE_TOOLS, inherited_core_settings
@@ -166,7 +167,13 @@ async def test_settings_that_feed_the_callers_core_are_refused(
         result = await running.call(
             admin, "manage.change_settings", {"changes": {name: None}}
         )
-        assert result.error_code == "core_owned_by_user", name
+        # TASK-109: the backstops of the operator refuse first.
+        expected = (
+            "operator_only_setting"
+            if name in OPERATOR_ONLY_SETTINGS
+            else "core_owned_by_user"
+        )
+        assert result.error_code == expected, name
     own = await running.agent(
         name="Own budget", tools__manage=True, budget__daily_usd=0.2
     )

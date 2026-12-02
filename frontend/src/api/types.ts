@@ -751,6 +751,9 @@ export interface SettingValues {
   repo_git_warning_mb: number | null;
   /** The refusal fallback model of code agents (TASK-90), or "off". */
   refusal_fallback_model: DecisionModelRef | "off" | null;
+  /** The installation list of allowed models (TASK-109): patterns of
+   * `<provider>/<model>`, or null for each model. */
+  allowed_models: string[] | null;
 }
 
 /** One entry of an agent workspace (docs/api.md, "Workspaces"). */

@@ -1,10 +1,11 @@
 ---
 id: TASK-109
 title: Agent-owned definition guarded by a tool call judge instead of read-only files
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder-109'
 created_date: '2026-12-02 01:13'
-updated_date: '2026-12-02 02:00'
+updated_date: '2026-12-02 02:17'
 labels: []
 dependencies:
   - TASK-100
@@ -30,6 +31,17 @@ Operator decision 2026-12-02. (1) Merge core.toml into agent.toml: one agent-own
 - [ ] #7 An installation-level allowed-models list exists in installation settings: provider/model entries with no price limits (the installation budget covers cost), and wildcards allowed (for example openai/* or anthropic/claude-*); agent model lists only narrow it; installation budget and approvers stay operator-only
 <!-- AC:END -->
 
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. ADR in docs/decisions (ASD-STE100); installation setting allowed_models (provider/model fnmatch wildcards, unset = all), enforced at definition check and at chat/decision model build for agent calls; installation budget, approvals, sandbox_limits and allowed_models become person-only settings.
+2. Merge core.toml into agent.toml (former core under its own table, no key clashes) and OPERATOR.md into a marked operator section of AGENTS.md; migration of live agents (byte-exact operator text, to_data round trip); goal distillation reads the section text; requests/core.toml intake removed, operator request kind kept for goal escalation.
+3. Judge core (path + unified diff + questions) used by a ToolCallJudge subclass on file tools and by the diff-then-judge check after each command and at each commit; accepted snapshot outside the tree; reject = revert + record; [judge] table in agent.toml, guards itself by default; meter purpose for judge calls.
+4. Preamble: minimal edits to protected-file, requests and [goal] text only (lead: no TASK-82.3 fold; TASK-114 rewrites the prompt).
+5. UI for guarded changes with verdicts; docs; changes/TASK-109.md.
+Open question before phase 2: definition fields that widen reach (mode live/shadow, tools.manage, peers, knowledge attachments) once agent-owned.
+<!-- SECTION:PLAN:END -->
+
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
@@ -38,4 +50,6 @@ Operator correction 2026-12-02: the installation-level allowed-models list has n
 Operator addition 2026-12-02: the installation allowed-models list supports wildcards.
 
 Lead note 2026-12-02: hagent never lowers workspace authority, so skills in an agent's own .agents/skills/ are listed in the catalogue with operator authority (verified with a probe). Under TASK-109, guard .agents/skills/ with the judge too, or wrap the repo in an AuthorityWorkspace with .agents/skills/ below operator so the harness offers those skills through list_skills instead of the instructions.
+
+Phase 1 done (commit on task-109): ADR docs/decisions/2026-12-02-guard-the-agent-definition-with-a-tool-call-judge.md; installation setting allowed_models (providers/allowed_models.py; fnmatch on provider/model, unset = each model) checked by DefinitionChecker at each save and by ProvidersComponent.check_allowed at each chat and decision model call charged to an agent; OPERATOR_ONLY_SETTINGS (installation_daily_budget_usd, approvals, sandbox_limits, allowed_models) refused for agent actors in SettingsService and manage.change_settings (operator_only_setting); Settings UI field. Pre-existing failure not from this branch: test_tool_names_fixture (TASK-100 goal tools missing from frontend tool-names.json). Phase 2 blocked on operator questions in the ADR: reach fields (mode, tools.manage, peers, knowledge) in [core], and .hagent/ staying app-owned.
 <!-- SECTION:NOTES:END -->

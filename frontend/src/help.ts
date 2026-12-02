@@ -789,6 +789,11 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     help: 'The model that gets a conversation request of a code agent when the provider refuses it, for example with "This request was blocked by our safety systems". First the app finds the message that causes the refusal with at most about log2(n) + 2 short probe requests (n: the count of messages), replaces its content with a note and sends the request again. When the provider refuses again, or no single message causes it, the request goes to this model. The conversation stays on this model while its prompt cache is warm (5 minutes for an Anthropic model through OpenRouter, or 1 hour with the default cache lifetime 1h; 5 minutes for a model with no known cache lifetime). After that, the chat model gets the requests again. When it refuses again, the recovery runs again. When this model fails in a later turn, the request goes back to the chat model. Each turn on this model shows a note. Off: the turn fails with the refusal error. The budgets apply to each probe and to this model. An agent can name its own model, or off, in models.refusal_fallback of its definition. The default is OpenRouter anthropic/claude-opus-5.5.',
     example: "OpenRouter · anthropic/claude-opus-5.5",
   },
+  allowed_models: {
+    label: "Allowed models",
+    help: "The models that agents may use, one entry on each line, as <provider>/<model>. * matches any text, for example openai/* or openrouter/anthropic/claude-*. An agent can choose its own models only inside this list. A save of an agent definition with another model fails, and the app refuses a model call of an agent with another model. The list has no price limits: the installation daily budget limits cost. Empty: each model. Only a person can change this setting.",
+    example: "openai/* or openrouter/anthropic/claude-*",
+  },
   genai_prices_auto_update: {
     label: "Update the genai-prices data from GitHub once an hour",
     help: "On: the app downloads the newest price data of the genai-prices project from GitHub each hour. Off: the app uses the genai-prices data that came with it. In both cases, the daily OpenRouter price list and your overrides also apply.",

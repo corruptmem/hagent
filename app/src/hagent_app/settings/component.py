@@ -29,6 +29,7 @@ from aiohttp import web
 from hagent_app.agents.definition import ModelRef
 from hagent_app.agents.prompts import PromptName
 from hagent_app.approvals.config import ApprovalsConfig
+from hagent_app.providers.allowed_models import DEFAULT_ALLOWED_MODELS
 from hagent_app.providers.config import ProvidersConfig
 from hagent_app.settings.api import SettingsApi
 from hagent_app.settings.keys import SettingsKeySource
@@ -251,6 +252,15 @@ class SettingsComponent:
         return ModelRef.model_validate(
             {"provider": data["provider"], "model": data["model"]}
         )
+
+    def allowed_models(self) -> tuple[str, ...]:
+        """The ``allowed_models`` setting (TASK-109): the stored patterns,
+        else ``DEFAULT_ALLOWED_MODELS`` (each model, also before start)."""
+        service = self._service
+        value = None if service is None else service.stored("allowed_models")
+        if isinstance(value, list) and value:
+            return tuple(str(v) for v in value)
+        return DEFAULT_ALLOWED_MODELS
 
     def code_agents(self) -> bool:
         """The ``code_agents`` setting: False unless the user turned it on.

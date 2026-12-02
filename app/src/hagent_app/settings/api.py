@@ -16,6 +16,7 @@ from pydantic import ValidationError
 from hagent_app.agents.prompts import DEFAULTS
 from hagent_app.approvals.api import SUPERVISOR_ADDRESS, USER_HEADER
 from hagent_app.http.errors import ApiError, json_response, read_json
+from hagent_app.providers.allowed_models import DEFAULT_ALLOWED_MODELS
 from hagent_app.providers.config import PROVIDERS, Provider
 from hagent_app.providers.decisions import DEFAULT_DECISION_MODELS
 from hagent_app.settings.keys import KeyFormatError, check_key, hint
@@ -132,6 +133,7 @@ def settings_view(component: SettingsComponent) -> dict[str, Any]:
             "max_workers": DEFAULT_MAX_WORKERS,
             "repo_git_warning_mb": DEFAULT_REPO_GIT_WARNING_MB,
             "refusal_fallback_model": dict(DEFAULT_REFUSAL_FALLBACK_MODEL),
+            "allowed_models": list(DEFAULT_ALLOWED_MODELS),
             "default_cache_lifetime": base.default_cache_lifetime,
             "cache_lifetime_overrides": dict(base.cache_lifetime_overrides),
         },

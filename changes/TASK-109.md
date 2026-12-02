@@ -1,0 +1,2 @@
+- New installation setting `allowed_models`: the models that agents may use, as `<provider>/<model>` patterns with wildcards (for example `openai/*`). A definition save with another model fails, and the app refuses a model call of an agent with another model. The list has no price limits. Unset: each model.
+- An agent can no longer change the installation daily budget, the approvals, the sandbox limits or the allowed models, also with the manage tools and an approval.

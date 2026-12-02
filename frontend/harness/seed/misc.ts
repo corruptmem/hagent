@@ -677,6 +677,7 @@ const SETTING_DEFAULTS: SettingValues = {
     provider: "openrouter",
     model: "anthropic/claude-opus-5.5",
   },
+  allowed_models: ["*"],
 };
 
 export const SETTINGS: SettingsResponse = {

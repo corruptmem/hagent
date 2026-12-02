@@ -30,6 +30,7 @@ from pydantic import (
 
 from hagent_app.agents.definition import SandboxLimits
 from hagent_app.agents.prompts import MAX_PROMPT_CHARS
+from hagent_app.providers.allowed_models import MAX_ENTRIES, AllowedModelEntry
 from hagent_app.providers.cache import CacheLifetime, RequestForm, entry_from_data
 
 USER_ID = re.compile(r"[0-9a-f]{32}")
@@ -101,10 +102,22 @@ SETTING_NAMES = (
     "max_workers",
     "repo_git_warning_mb",
     "refusal_fallback_model",
+    "allowed_models",
 )
 # The settings that only a person changes (design-code-first section 17).
 # An agent cannot change them, also with the manage group and approval.
 PERSON_ONLY_SETTINGS = frozenset({"code_agents"})
+# The backstops of the operator (TASK-109): the installation budget, the
+# approvals, the sandbox limits and the allowed models. An agent cannot
+# change them, also with the manage group and approval.
+OPERATOR_ONLY_SETTINGS = frozenset(
+    {
+        "installation_daily_budget_usd",
+        "approvals",
+        "sandbox_limits",
+        "allowed_models",
+    }
+)
 
 Usd = Annotated[float, Field(ge=0, le=10000, allow_inf_nan=False)]
 Rate = Annotated[float, Field(ge=0, le=100000, allow_inf_nan=False)]
@@ -248,6 +261,12 @@ class SettingsPatch(_Strict):
     repo_git_warning_mb: Annotated[int, Field(ge=1, le=1_000_000)] | None = None
     # The refusal fallback model of code agents (TASK-90): a model, or "off".
     refusal_fallback_model: DecisionModelEntry | Literal["off"] | None = None
+    # TASK-109: the models that agents may use, as patterns of
+    # ``<provider>/<model>`` (``allowed_models.py``). ``None``: each model.
+    allowed_models: (
+        Annotated[list[AllowedModelEntry], Field(min_length=1, max_length=MAX_ENTRIES)]
+        | None
+    ) = None
 
     @model_validator(mode="after")
     def _check(self) -> SettingsPatch:

@@ -1,5 +1,6 @@
 [
   "agent_daily_budget_usd",
+  "allowed_models",
   "approvals",
   "cache_lifetime_overrides",
   "code_agents",
