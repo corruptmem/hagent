@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder-task86'
 created_date: '2026-12-01 01:09'
-updated_date: '2026-12-02 11:40'
+updated_date: '2026-12-02 11:47'
 labels:
   - code-first
   - approvals
@@ -96,4 +96,6 @@ Open points for the lead:
 - operator_decided ends a goal escalation only on a question answer (or an old "operator" change request), not on a held-call decision.
 
 Correction to the open point on file and CLI tools: the approval rules of the core cannot name the tree and shell tools yet (design-code-first 11.4), so none of them needs approval today. When a later task lets the rules name them, the delivery must run them with the turn executor, because the main executor does not have them.
+
+Review fixes (f8d5da8): the waker merge rolls back when the delivery mark fails (test_code_wakes::test_an_operator_decision_merges_once_with_its_mark runs the real waker path); operator.request_call refuses a command of a turn; new operator instructions withdraw the stall question. Checked: no untrusted entry point accepts the source operator (LINK_SOURCES, the router test route, replays are dry runs). Open for the lead: shadow agents ask the operator for real (operator.ask runs in shadow, and the stall pause files a question in any mode); a Decline of the stall question also resumes the goal, because each operator_question decision ends the escalation.
 <!-- SECTION:NOTES:END -->
