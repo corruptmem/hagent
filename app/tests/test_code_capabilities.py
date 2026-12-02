@@ -240,6 +240,8 @@ async def test_a_turn_with_every_capability_runs(rig: Rig) -> None:
 
     rig.script.reply = reply
     agent = await rig.agent(tools__ha=CONTROL_KITCHEN, capabilities=ALL_ON)
+    # A met goal: the verifier accepts the first answer (TASK-118).
+    _write_goal(rig, agent, status="done")
     # A goal that the verifier accepted: the turn ends at its final answer
     # (the goal tests of test_code_conversation cover the rest).
     _write_goal(rig, agent, status="done")
@@ -907,6 +909,8 @@ async def test_a_turn_offers_no_spill_tools(rig: Rig) -> None:
 
     rig.script.reply = reply
     agent = await rig.agent(tools__ha=CONTROL_KITCHEN, capabilities=ALL_ON)
+    # A met goal: the verifier accepts the first answer (TASK-118).
+    _write_goal(rig, agent, status="done")
     outcome = await rig.turn(agent)
     assert outcome.ok, outcome.error
     assert not {READ_TOOL_NAME, GREP_TOOL_NAME} & _tool_names(seen[0])

@@ -203,6 +203,8 @@ export interface AgentGoal {
    * and the turn of the first mark.
    */
   waits?: { milestone: string; reason: string; at: string; turn: number }[];
+  /** The blocker that the agent reported (TASK-118), until progress. */
+  blocked?: { reason: string; at: string; turn: number } | null;
   verdicts: GoalVerdict[];
   history: { at: string; turn: number; event: string; detail: string }[];
 }

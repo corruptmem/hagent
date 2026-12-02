@@ -201,6 +201,7 @@ async def test_the_advisor_gets_the_projected_history(rig: Rig) -> None:
         )
 
     agent = await rig.agent(tools__ha=CONTROL_KITCHEN, capabilities=ALL_ON)
+    _write_goal(rig, agent, status="done")
     rig.script.reply = lambda _m, _i: _text("done")
     first = await rig.turn(agent)
     assert first.ok, first.error

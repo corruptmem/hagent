@@ -86,6 +86,25 @@ describe("GoalDetails", () => {
     expect(screen.getByText(NOTES.goalEscalated)).toBeInTheDocument();
   });
 
+  it("shows the blocker that the agent reported", () => {
+    const goal = view().goal;
+    if (!goal) throw new Error("no goal");
+    const blocked = {
+      reason: "no permission for the boiler",
+      at: "2026-12-02T02:00:00Z",
+      turn: 5,
+    };
+    const { rerender } = render(
+      <GoalDetails view={view({ goal: { ...goal, blocked } })} />,
+    );
+    expect(screen.getByText("blocked")).toBeInTheDocument();
+    expect(
+      screen.getByText(/\(turn 5\): no permission for the boiler/),
+    ).toBeInTheDocument();
+    rerender(<GoalDetails view={view({ goal: { ...goal, blocked: null } })} />);
+    expect(screen.queryByText("blocked")).not.toBeInTheDocument();
+  });
+
   it("says when there is no goal yet", () => {
     render(
       <GoalDetails
