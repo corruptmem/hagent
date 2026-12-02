@@ -597,9 +597,9 @@ environment of the agent, and runs each invocation in a warm worker (see
   the end of each conversation turn, the app commits the folder with the
   author `app`. The commit holds no other file, so the uncommitted changes
   of the agent stay uncommitted. The tree keeps the newest 50 turns, and
-  git keeps the older ones. The tree also keeps the folder at most at
-  192 MiB: the app removes the oldest turns until the folder is at that
-  size. The turn that the next turn continues from stays. A turn that
+  git keeps the older ones. The app also removes the oldest turns until
+  the folder holds at most 192 MiB. The newest turn and the turn that the
+  next turn continues from stay. A turn that
   fails before its first provider call (for example when the daily budget
   is spent) keeps no history in the tree. The agent reads the folder, but its tools
   cannot write it (`protected_file`). The tree quota does not count it.

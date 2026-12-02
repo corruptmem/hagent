@@ -86,6 +86,22 @@ def _texts(rig: Rig) -> str:
     return " ".join(str(m) for m in messages)
 
 
+async def _provider_call(rig: Rig, agent_id: str, rid: str) -> None:
+    """Store a failed ``provider_calls`` row for the invocation ``rid``: the
+    test model is not metered, so a failed turn of the rig has no row and
+    loses its run folder (TASK-130). A real failed provider call has one."""
+    now = datetime.now(UTC).isoformat()
+    await rig.h.db.run(
+        lambda c: c.execute(
+            "INSERT INTO provider_calls (started_at, finished_at, budget_day,"
+            " agent_id, provider, call_type, model, status, cost_pusd,"
+            " cost_source, invocation_id, purpose) VALUES (?, ?, ?, ?, 'openai',"
+            " 'chat', 'm', 'error', 0, 'price_table', ?, 'code_turn')",
+            (now, now, now[:10], agent_id, rid),
+        )
+    )
+
+
 # ------------------------------------------------------------ AC1
 
 
@@ -575,11 +591,15 @@ async def test_pruning_keeps_the_run_that_the_next_turn_continues_from(
 
     rig.script.reply = fail
     for turn in (2, 3):
+        # The failed provider calls keep the runs in the tree.
+        await _provider_call(rig, agent.id, run_id(agent.id, turn))
         outcome = await rig.runner(agent, _chat("FAILED_TURN"), turn)
         assert not outcome.ok
     history = rig.tree(agent) / HISTORY
     # The bound holds: the newest run, and the run to continue from.
-    assert 1 <= len(list(history.iterdir())) <= 2
+    names = [p.name for p in history.iterdir()]
+    assert 1 <= len(names) <= 2
+    assert run_id(agent.id, 3) in names
     rig.script.reply = lambda _m, _i: _text("done")
     outcome = await rig.runner(agent, _chat("NEXT_TURN"), 4)
     assert outcome.ok, outcome.error
@@ -1064,16 +1084,7 @@ async def test_a_failed_turn_with_a_provider_call_keeps_its_run(rig: Rig) -> Non
     outcome = await rig.runner(agent, _chat("GOOD_TURN"), 1)
     assert outcome.ok, outcome.error
     rid = run_id(agent.id, 2)
-    now = datetime.now(UTC).isoformat()
-    await rig.h.db.run(
-        lambda c: c.execute(
-            "INSERT INTO provider_calls (started_at, finished_at, budget_day,"
-            " agent_id, provider, call_type, model, status, cost_pusd,"
-            " cost_source, invocation_id, purpose) VALUES (?, ?, ?, ?, 'openai',"
-            " 'chat', 'm', 'error', 0, 'price_table', ?, 'code_turn')",
-            (now, now, now[:10], agent.id, rid),
-        )
-    )
+    await _provider_call(rig, agent.id, rid)
 
     def fail(_m: Any, _i: Any) -> Any:
         raise ModelAPIError("test-model", "provider down")

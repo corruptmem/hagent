@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-02 19:51'
-updated_date: '2026-12-02 20:02'
+updated_date: '2026-12-02 20:09'
 labels: []
 dependencies: []
 priority: high
@@ -44,4 +44,6 @@ Live 0.5.31: a code agent's brain commit fails with BrainError 'holds more than 
 Implemented. brain.py: TARGET_TOTAL_BYTES (3/4 of MAX_TOTAL_BYTES, 192 MiB), brain_bytes, prune_plan (count rule + size rule, oldest first; the protected run and the newest run stay), drop_run/drop_runs, prune_runs with the size rule, BRAIN_FAILED event kind.
 conversation.py: _commit_brain computes the prune set first, batch-commits its runs that main lacks, then removes only runs that main holds, then the full commit. An over-limit agent recovers at its next commit. A BrainError of the full commit records brain_commit_failed. _turn calls _drop_unused_run: a failed turn with no tool call and no provider_calls row for its invocation (meter refused before the provider) loses its run folder before the brain commit. waker.py and the link issue code are untouched.
 Tests: test_code_brain.py (size rule unit tests, recovery of an over-limit brain with git keeping every run, budget-refused turn adds no run, a failed turn with a provider call keeps its run). test_code_transcript.py: a budget-refused turn now shows history 'missing' (was 'empty'). Ran test_code_brain, test_code_transcript, test_code_conversation, goal, cache/compaction, memory, refusal, chat, turn_cost, changelog: pass. Docs: api.md, design-code-first.md, help.ts, docstrings; changes/TASK-130.md.
+
+Follow-up: the test rig does not meter calls, so a failed rig turn with no tool call now loses its run. test_pruning_keeps_the_run_that_the_next_turn_continues_from now stores provider_calls rows for its failed turns (helper _provider_call), so it tests the same state as before. Ran test_forks, test_sub_agents: pass. brain_commit_failed is not an update kind, so it never reaches a prompt.
 <!-- SECTION:NOTES:END -->
