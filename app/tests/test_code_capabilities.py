@@ -146,7 +146,9 @@ def _names(found: list[AbstractCapability[None]]) -> set[str]:
 def test_each_capability_is_on_by_default() -> None:
     flags = Capabilities()
     assert all(getattr(flags, name) for name in Capabilities.model_fields)
-    assert set(ADDS) | {"native_compaction"} == set(Capabilities.model_fields)
+    # Two flags change the compaction, not the capabilities of a turn.
+    compaction = {"native_compaction", "cache_expiry_compaction"}
+    assert set(ADDS) | compaction == set(Capabilities.model_fields)
     assert _names(turn_capabilities(_parts(flags))) == set(ADDS.values())
 
 

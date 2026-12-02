@@ -1926,6 +1926,66 @@ holds the runner. The app binds it to the wake service at start.
   after a recovery, it leaves no complete snapshot: the next turn continues
   from the older snapshot that still holds the trigger, and the recovery
   runs again.
+- **Compaction before the cache expires (TASK-99).** The provider
+  prompt cache of a conversation expires one cache lifetime after its
+  last request (OpenAI GPT-5.6: 30 minutes by default; Anthropic through
+  OpenRouter: 5 minutes). An agent that wakes less often pays a cache write
+  for its whole history at the first request of each turn. A **cache
+  expiry compaction** compacts the conversation shortly before the cache
+  expires. The compaction request is the request of the conversation, so
+  the provider reads the history at the cached price. The next turn then
+  writes the cache for a smaller history.
+  `app/src/hagent_app/code/precompaction.py` holds the cost model and the
+  timing.
+  - **Cost model.** For the newest complete turn, the app prices three
+    options of the next turn with the price table of the meter: nothing
+    (a cache write of the whole context; at the compaction target, a
+    compaction on a cold cache), a compaction now (a cached read of the
+    context, the compaction item, and a cache write of an estimated
+    compacted context of 20,000 tokens), and the longest cache lifetime of
+    the request form (a cached read, but a dearer write for each cache
+    write of a turn). The app compacts only when the compaction reads the
+    conversation cache and costs less than nothing. Only the provider
+    compaction (`NativeCompaction`, OpenAI Responses) reads that cache.
+    The summary path sends a new prompt to the summary model, so its
+    timing saves nothing, and the app never runs it before the expiry. The
+    app does not change the lifetime. The event gives its cost, so that the
+    operator can set `models.cache_lifetime`.
+  - **Timing.** The cache expires one cache window after the request of
+    the newest answer (`refusal.cache_window` and `last_answer_at`, as for
+    the refusal fallback). The compaction is due 3 minutes before that
+    time, or a third of a short window before it. No compaction starts
+    later than 30 seconds before the expiry. The wake service checks each
+    minute (`Waker.check_cache_expiry`).
+  - **Rules.** Only an idle agent gets a compaction: no turn runs, the
+    pending wake is empty, the daily budget is not spent, and the `[wake]`
+    schedule (or the 24 h default wake) does not fire before the expiry.
+    A turn due before the expiry reads the warm cache itself. The
+    compaction holds the turn slot of the agent, so no turn starts during
+    it. A reason that arrives meanwhile starts its turn after it. A stop
+    of the agent cancels it. Each turn gets at most one compaction: the
+    newest run is then the compaction run. The capability flag
+    `capabilities.cache_expiry_compaction` turns it off.
+  - **Run.** The compaction uses the agent of a turn (`_agent`), so its
+    request has the instructions, the tool definitions and the settings
+    of the turns. Pydantic AI `Agent.compact_history` with the reason
+    `cache_expiry` runs it: the run compacts and ends with no other
+    request. `StepPersistence` stores the compacted history as the run
+    `code-<agent ID>-<turn ID>-cache`, with the turn and the event cursor
+    of the turn that it compacts and the metadata flag
+    `hagent_cache_compaction`. The next turn continues from it, and the
+    transcript does not read a turn from it. The meter records the call
+    under that run ID with the purpose `code_compaction`, so the daily
+    budget applies. The brain commit follows.
+  - **Visibility.** The repository event `cache_compaction` records each
+    compaction with the numbers of the cost model and the cost of the
+    call. The chat shows it as a note of the turn that it compacted. The
+    change events `cache_compaction_started` and `cache_compaction_ended`
+    of the topic `code_wakes` mark its start and end.
+  - **Limit.** The compaction-only run has no `DetectLoops`: the stream
+    watch of `DetectLoops` wraps the end of a compaction-only run of
+    Pydantic AI in an exception group. `DetectLoops` changes no request,
+    so the request still matches the turn.
 - **Preparation.** Before the first turn of an agent, and at each app
   start with `code_agents` on, the runner prepares the history
   (`ConversationRunner.prepare`): it makes or checks the brain folder,
@@ -2695,6 +2755,7 @@ turn from the flags. A pipeline agent ignores the table.
 | Pydantic AI `ToolSearch` | yes | `capabilities.tool_search` | Hides the rarely used tools (`logs.*`, `git.show`, `git.restore`) until the model searches for them. Native search where the provider has it. A found tool is the same function, so it goes through the tool executor. |
 | Pydantic AI `UseThreadExecutor` | yes | `capabilities.use_thread_executor` | Synchronous tool functions run in a pool of 4 threads of the app. The context of the turn (meter purpose, invocation) goes with each call. |
 | Pydantic AI `NativeCompaction` | yes | `capabilities.native_compaction` | On a model that compacts on demand (the OpenAI Responses API), the provider compacts the history when the context is above the target. The context is the reported usage of the last response, or an estimate of the history, the instructions and the tool definitions when that is larger. It then replaces `TieredCompaction`. Each compaction call goes through the meter (purpose `code_compaction`). Other models (OpenRouter) keep `TieredCompaction`. |
+| Cache expiry compaction (TASK-99) | yes | `capabilities.cache_expiry_compaction` | Between turns, when no turn is due before the prompt cache expires, Pydantic AI `Agent.compact_history` (reason `cache_expiry`) compacts the conversation with the provider compaction, shortly before the expiry (section 11.3). Only when the cost model says that it costs less. The call goes through the meter (purpose `code_compaction`). |
 | harness `Memory` | yes | `capabilities.memory` | The notebook in `knowledge/memory/`, behind the tool executor (section 11.3). Only with the file tools. |
 | harness `Advisor` | yes | `capabilities.advisor` | The model asks the summary model for advice, at most 3 times in a turn. Local only, so the call goes through the meter (purpose `code_advisor`). |
 | harness `BackgroundTools` | yes | `capabilities.background_tools` | `run_command` (also with `hagent invoke`) runs in the background. Each call still goes through the tool executor. |

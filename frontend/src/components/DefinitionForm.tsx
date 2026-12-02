@@ -84,6 +84,7 @@ const CAPABILITY_PATHS: readonly (keyof Capabilities)[] = [
   "tool_search",
   "use_thread_executor",
   "native_compaction",
+  "cache_expiry_compaction",
   "memory",
   "advisor",
   "background_tools",

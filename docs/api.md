@@ -219,6 +219,7 @@ every default value.
 | `capabilities.tool_search` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.use_thread_executor` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.native_compaction` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
+| `capabilities.cache_expiry_compaction` | true or false | `true` | Code agents only. `false` turns off the compaction before the prompt cache expires (`docs/design-code-first.md` section 11.3, TASK-99). |
 | `capabilities.memory` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.advisor` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.background_tools` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
@@ -1595,7 +1596,7 @@ A **part** has `kind` and `index`, and the fields of its kind:
 | `tool_call` | `tool_call_id`, `tool`, `category` (`tool`, `sub_agent`, `workflow` or `code`), `arguments` (JSON text), `status`, `result` (null before the result). |
 | `background_result` | `tool_call_id`, `tool`, `failed`, `text`: the result of a call that ran in the background. |
 | `compaction` | `source` (`summary` or `provider`), `text`: the summary. |
-| `note` | `name`, `text`: a message of a capability, for example a reminder. The name `refusal_recovery` marks a step of the refusal recovery (see "Refusal recovery"). These notes come after the other parts of the turn. |
+| `note` | `name`, `text`: a message of a capability, for example a reminder. The name `refusal_recovery` marks a step of the refusal recovery (see "Refusal recovery"). The name `cache_compaction` marks a compaction before the prompt cache expired (see "Compaction before the cache expires"). These notes come after the other parts of the turn. |
 | `other` | `name`: a part of another type. |
 
 #### Refusal recovery
@@ -1650,6 +1651,18 @@ a `note` part with the name `refusal_recovery`. A code turn streams its
 requests: only a refusal that arrives as an error starts the recovery. A
 streamed response that ends with the finish reason `content_filter` ends
 the turn with the refusal error.
+
+**Compaction before the cache expires (TASK-99).** When no turn is due
+before the provider prompt cache of the conversation expires, the app can
+compact the conversation shortly before that time. The repository event
+`cache_compaction` records each compaction (`detail`: `turn_id`, the turn
+that the compaction follows; `action`: `compacted`, `unchanged` or
+`failed`; `context_tokens`, `compacted_tokens`, `expires_at`, `cost_usd`,
+`error` for `failed`, and the numbers of the cost model: `nothing_usd`,
+`compact_usd`, `longer_usd` and `longer_lifetime`). The turn shows it as a
+`note` part with the name `cache_compaction`. The compaction is no turn:
+the list of turns does not show it, and its calls are not in the `cost` of
+the turn.
 
 `status` of a tool call is `ok`, `failed`, `denied`, `interrupted`,
 `retried`, `background` (the call runs in the background; a
@@ -5731,7 +5744,7 @@ Each later message has this form:
 | `invocations` | `finished` | `agent_id`, `status`, `path`. The app sends it when an invocation ends. `id` is the invocation ID. |
 | `workspaces` | `changed` | none. The app sends it after a file of the agent workspace changes through a tool or the API, and after the app removes the workspace. `id` is the agent ID. |
 | `outputs` | `created`, `updated`, `deleted`, `value` | `key`. The app sends it after each change of a managed output: its spec, or its value (`value`). A confirmation sends none. `id` is the agent ID. |
-| `code_wakes` | `blocked`, `unblocked`, `turn_started`, `turn_ended` | none. The app sends it when a fingerprint of a code agent is blocked or cleared, and when a conversation turn starts or ends (TASK-66.8.1). `id` is the agent ID. The UI loads the inspect lists again on `turn_started` and `turn_ended`: the turn row changed (TASK-71). |
+| `code_wakes` | `blocked`, `unblocked`, `turn_started`, `turn_ended`, `cache_compaction_started`, `cache_compaction_ended` | none. The app sends it when a fingerprint of a code agent is blocked or cleared, when a conversation turn starts or ends (TASK-66.8.1), and when a compaction before the prompt cache expires starts or ends (TASK-99). `id` is the agent ID. The UI loads the inspect lists again on `turn_started` and `turn_ended`: the turn row changed (TASK-71). |
 | `tools` | `scope_grown` | `version`, `added_read`, `added_control`: lists of entity IDs. The app sends it when an HA registry change makes the scope of an agent grow. `id` is the agent ID. |
 
 Rules for the UI:

@@ -130,8 +130,13 @@ export function useChangeEvents(): EventsStatus {
             queryKey: transcriptKeys.head(event.id),
           });
           // A conversation turn of a code agent is an invocation row
-          // (TASK-71): the lists, the traces and the cost change.
-          if (event.action === "turn_started" || event.action === "turn_ended")
+          // (TASK-71): the lists, the traces and the cost change. A cache
+          // expiry compaction adds a provider call (TASK-99).
+          if (
+            event.action === "turn_started" ||
+            event.action === "turn_ended" ||
+            event.action === "cache_compaction_ended"
+          )
             void client.invalidateQueries({ queryKey: keys.inspect });
         } else if (event.topic === "code_requests") {
           // A change request of a code agent was added or decided

@@ -98,6 +98,7 @@ if TYPE_CHECKING:
 
     from hagent_app.agents.definition import TurnLimits
     from hagent_app.agents.models import Agent
+    from hagent_app.code.precompaction import Plan
     from hagent_app.code.records import CodeRecord
     from hagent_app.http.events import ChangeEvents
     from hagent_app.repos.service import RepoService
@@ -218,6 +219,19 @@ class TurnStarter(Protocol):
         ...
 
 
+class CacheCompactor(Protocol):
+    """Compacts a conversation before its prompt cache expires (TASK-99,
+    ``code/precompaction.py``). The conversation runner binds it."""
+
+    async def cache_plan(self, agent: Agent) -> Plan | None:
+        """The compaction that is due now, or ``None``."""
+        ...
+
+    async def compact_before_expiry(self, agent: Agent, plan: Plan) -> str:
+        """Run the compaction of ``plan``. Return its action."""
+        ...
+
+
 @dataclass(slots=True)
 class WakeParts:
     """The parts of the app that the service uses.
@@ -259,6 +273,8 @@ class _Started:
 class _State:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     task: asyncio.Task[None] | None = None
+    # True while ``task`` is a cache expiry compaction (TASK-99), not a turn.
+    compacting: bool = False
     # The running turn, and whether a reload point came during it.
     turn: _Started | None = None
     reloaded: bool = False
@@ -492,6 +508,7 @@ class Waker:
     def __init__(self, parts: WakeParts) -> None:
         self.parts = parts
         self.starter: TurnStarter | None = None
+        self.compactor: CacheCompactor | None = None
         self._reader = AgentReader(parts.db)
         self._states: dict[str, _State] = {}
         self._blocked: dict[str, tuple[str, ...]] = {}
@@ -784,9 +801,18 @@ class Waker:
             if task is None or task.done():
                 return False
             state.stop = cause
+            compacting = state.compacting
             if not state.ending:
                 task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+        if compacting:
+            # ``_compact`` publishes its own end.
+            _LOG.info(
+                "code agent %s: the app stopped the cache compaction (%s)",
+                agent_id,
+                cause,
+            )
+            return True
         _LOG.info(
             "code agent %s: the app stopped the running turn (%s)", agent_id, cause
         )
@@ -829,6 +855,11 @@ class Waker:
                 wait.future.set_result(ChatReply(False, error=error, code=code))
 
     def _held(self, agent_id: str) -> str:
+        if self.running(agent_id) and self._state(agent_id).compacting:
+            return (
+                "a cache compaction of the agent runs; the message starts the "
+                "next turn after it"
+            )
         if self.running(agent_id):
             return (
                 "a turn of the agent runs; the message joins it before its next "
@@ -1440,6 +1471,94 @@ class Waker:
 
         async with self._state(agent.id).lock:
             await self.parts.db.run(check)
+
+    async def check_cache_expiry(self) -> None:
+        """Start a cache expiry compaction for each agent that has one due
+        (TASK-99). Only an idle agent gets one: no turn runs, the pending
+        wake is empty, the daily budget is not spent, and no ``[wake]``
+        schedule (or the default wake) fires before the cache expires. The
+        compaction holds the turn slot of the agent, like a turn: a reason
+        that arrives meanwhile starts its turn after the compaction."""
+        compactor = self.compactor
+        if compactor is None or self.starter is None or not self.enabled():
+            return
+        for agent in await self._code_agents():
+            try:
+                await self._check_expiry(agent, compactor)
+            except Exception:
+                _LOG.exception("code agent %s: the cache expiry check failed", agent.id)
+
+    async def _idle(self, agent_id: str) -> bool:
+        """True when no turn runs and the pending wake of the agent is empty."""
+        if self.running(agent_id):
+            return False
+        row = await self.parts.db.run(lambda c: wake_store.load(c, agent_id))
+        return row.wake.empty()
+
+    async def _wake_before(self, agent: Agent, at: datetime) -> bool:
+        """True when the wake schedule of the agent fires at or before
+        ``at``: then the turn reads the warm cache, and a compaction would
+        stack with it."""
+        cron = None
+        if self.parts.wake_cron is not None:
+            cron = await self.parts.wake_cron(agent.id)
+        now = self.parts.now()
+        if cron is not None:
+            row = await self.parts.db.run(lambda c: wake_store.load(c, agent.id))
+            checked = row.schedule_checked_at
+            start = (
+                datetime.fromisoformat(checked) + timedelta(seconds=1)
+                if checked is not None
+                else now
+            )
+            fire = cron_trigger(cron, self.parts.time_zone()).get_next_fire_time(
+                None, start
+            )
+            return fire is not None and fire <= at
+        last_turn = await self.parts.db.run(
+            lambda c: wake_store.last_turn_at(c, agent.id)
+        )
+        base = datetime.fromisoformat(last_turn or agent.created_at)
+        return base + DEFAULT_WAKE <= at
+
+    async def _check_expiry(self, agent: Agent, compactor: CacheCompactor) -> None:
+        if not await self._idle(agent.id) or not await self._budget_ok(agent.id):
+            return
+        plan = await compactor.cache_plan(agent)
+        if plan is None or await self._wake_before(agent, plan.expires):
+            return
+        state = self._state(agent.id)
+        async with state.lock:
+            if not self.enabled() or not await self._idle(agent.id):
+                return
+            state.stop = None
+            state.compacting = True
+            state.task = asyncio.ensure_future(self._compact(agent, compactor, plan))
+        self._publish(agent.id, "cache_compaction_started")
+
+    async def _compact(
+        self, agent: Agent, compactor: CacheCompactor, plan: Plan
+    ) -> None:
+        cancelled = False
+        try:
+            action = await compactor.compact_before_expiry(agent, plan)
+            _LOG.info(
+                "code agent %s: cache expiry compaction of turn %d: %s",
+                agent.id,
+                plan.turn_id,
+                action,
+            )
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
+        finally:
+            self._state(agent.id).compacting = False
+            self._publish(agent.id, "cache_compaction_ended")
+            # A reason that arrived during the compaction starts its turn.
+            # Not after a cancel: an app stop (``close``) or a stop of the
+            # agent must start no turn.
+            if not cancelled:
+                self._spawn(self._after(agent.id))
 
     async def check_dirty(self) -> None:
         """Add the ``commit_reminder`` reason for each tree that stays dirty

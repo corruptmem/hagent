@@ -143,7 +143,7 @@ from pydantic_ai.exceptions import (
     UsageLimitExceeded,
 )
 from pydantic_ai.framing import register_tag, wrap
-from pydantic_ai.messages import BaseToolReturnPart, RetryPromptPart
+from pydantic_ai.messages import BaseToolReturnPart, ModelResponse, RetryPromptPart
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.usage import UsageLimits
 from pydantic_ai.workspaces import LocalWorkspaceBackend
@@ -201,8 +201,25 @@ from hagent_app.code.history import (
     is_refusal,
 )
 from hagent_app.code.memory_store import TreeMemoryStore
+from hagent_app.code.precompaction import EVENT as CACHE_EVENT
+from hagent_app.code.precompaction import (
+    META_CACHE,
+    RUN_SUFFIX,
+    Costs,
+    Plan,
+    costs,
+    decide,
+    due_window,
+    in_window,
+)
 from hagent_app.code.refusal import EVENT as REFUSAL_EVENT
-from hagent_app.code.refusal import RefusalRecovery, WarmFallback, cache_window
+from hagent_app.code.refusal import (
+    RefusalRecovery,
+    WarmFallback,
+    cache_window,
+    last_answer_at,
+    lifetime_window,
+)
 from hagent_app.code.repo_tools import Gate, file_system, remove_tool, shell
 from hagent_app.code.repo_workspace import RepoWorkspace
 from hagent_app.code.tree_workspace import (
@@ -214,9 +231,11 @@ from hagent_app.code.tree_workspace import (
 from hagent_app.code.waker import TurnOutcome
 from hagent_app.envs.store import CLIENT_UPDATED
 from hagent_app.guardrails.runtime import clear_context, start_invocation
+from hagent_app.providers.cache import CacheTable
 from hagent_app.providers.chat import MeteredModel
 from hagent_app.providers.errors import (
     BudgetExceededError,
+    PriceUnknownError,
     ProviderError,
     provider_request_id,
 )
@@ -1120,6 +1139,9 @@ class ConversationParts:
     refusal_fallback: Callable[[], ModelRef | None] = lambda: None
     # The cache window of the refusal fallback model (``WarmFallback``).
     refusal_window: Callable[[Model], timedelta] = cache_window
+    # The lifetime table of the providers, for the cost model of the cache
+    # expiry compaction (TASK-99).
+    cache_table: Callable[[], CacheTable] = CacheTable
 
 
 @dataclass(frozen=True, slots=True)
@@ -1131,6 +1153,53 @@ class _History:
     new: bool = False
 
 
+def _loop_checks() -> list[AbstractCapability[None]]:
+    """The loop checks of a turn. The hard stop of a runaway loop
+    (TASK-80.2): a turn has no request or tool call limit, and a nudge does
+    not stop a model that ignores it. The thresholds are higher than the
+    nudge. It checks only loops across responses: a loop in one response
+    (the stream check, parallel calls) gets the nudge only.
+
+    A cache expiry compaction (TASK-99) has no loop checks: it sends no
+    turn request, and the stream watch of ``DetectLoops`` wraps the end of
+    a compaction-only run (``_Compacted`` of Pydantic AI) in an exception
+    group, so ``compact_history`` would fail. The checks change no request,
+    so the compaction request still matches the turn and reads its cache."""
+    return [
+        DetectLoops(),
+        DetectLoops(
+            action="error",
+            window=LOOP_WINDOW,
+            stream_detector=None,
+            repeated_parallel_call_threshold=None,
+            repeated_call_threshold=LOOP_STOP_REPEATS,
+            repeated_result_threshold=LOOP_STOP_REPEATS,
+            alternating_calls_threshold=LOOP_STOP_REPEATS,
+            repeated_text_threshold=LOOP_STOP_REPEATS,
+        ),
+    ]
+
+
+@dataclass(frozen=True, slots=True)
+class _Expiry:
+    """What the cache expiry plan reads from the newest snapshot."""
+
+    turn_id: int
+    last_answer: datetime
+    context: int
+
+
+def _context_of(messages: Sequence[ModelMessage]) -> int | None:
+    """The context of the newest response: its input and output tokens as
+    the provider reported them, or ``None``."""
+    for message in reversed(messages):
+        if isinstance(message, ModelResponse):
+            usage = message.usage
+            total = int(usage.input_tokens) + int(usage.output_tokens)
+            return total or None
+    return None
+
+
 class ConversationRunner:
     """Run the conversation turns of code agents. One instance serves every
     agent. The wake service runs at most one turn for each agent."""
@@ -1140,6 +1209,9 @@ class ConversationRunner:
         self._stores: dict[str, ConversationStore] = {}
         self._ready: set[str] = set()
         self._locks: dict[str, asyncio.Lock] = {}
+        # The cache expiry plan of each agent, by the newest run of its
+        # step store: a plan reads the snapshot only when that run changes.
+        self._expiry: dict[str, tuple[str, _Expiry | None]] = {}
 
     def store(self, agent_id: str) -> ConversationStore:
         """The step store of ``agent_id``. Call ``prepare`` first."""
@@ -1272,6 +1344,228 @@ class ConversationRunner:
         finally:
             current_invocation.reset(invocation)
             current_purpose.reset(purpose)
+
+    # ------------------------------------------------ cache expiry (TASK-99)
+
+    async def cache_plan(self, agent: Agent) -> Plan | None:
+        """The cache expiry compaction that is due now for ``agent``, or
+        ``None`` (``code/precompaction.py``).
+
+        ``None`` when the setting ``capabilities.cache_expiry_compaction``
+        is off, when the newest run of the conversation is not a complete
+        turn (a failed turn, or a cache expiry compaction: one for each
+        turn), after a new conversation, out of the window before the
+        expiry, or when the cost model says no. The caller (the wake
+        service) checks the running turn, the pending wake, the schedule
+        and the budget."""
+        found: _Expiry | None = None
+        if agent.definition.capabilities.cache_expiry_compaction:
+            try:
+                store = await self.prepare(agent.id)
+                found = await self._expiry_of(agent.id, store)
+            except Exception:
+                _LOG.exception("code agent %s: the cache expiry check failed", agent.id)
+        if found is None:
+            return None
+        model = self._chat_model(agent)
+        metered = _metered(model)
+        if metered is None or metered.cache is None:
+            return None
+        due, expires = due_window(found.last_answer, lifetime_window(metered.cache))
+        if not in_window(self.parts.now(), due, expires):
+            return None
+        priced = await self._priced(agent.id, metered, found)
+        native = agent.definition.capabilities.native_compaction
+        reads_cache = native and supports_native_compaction(model)
+        if priced is None or not decide(priced, reads_cache=reads_cache):
+            return None
+        return Plan(found.turn_id, due, expires, found.context, priced)
+
+    async def _priced(
+        self, agent_id: str, metered: MeteredModel, found: _Expiry
+    ) -> Costs | None:
+        """The cost model of ``found`` with the prices of the chat model, or
+        ``None`` for a model with no price or no cache lifetime."""
+        cache = metered.cache
+        if cache is None:
+            return None
+        name = metered.wrapped.model_name
+        provider = metered.price_provider
+        ident = run_id(agent_id, found.turn_id)
+        writes = await self.parts.db.run(
+            lambda c: c.execute(
+                "SELECT COALESCE(SUM(cache_write_tokens), 0) FROM provider_calls "
+                "WHERE invocation_id = ?",
+                (ident,),
+            ).fetchone()[0]
+        )
+        try:
+            return costs(
+                metered.price_table,
+                provider,
+                name,
+                cache=cache,
+                entry=self.parts.cache_table().entry(provider, name),
+                context=found.context,
+                turn_writes=int(writes),
+                target=COMPACTION_TARGET_TOKENS,
+            )
+        except PriceUnknownError:
+            return None
+
+    async def _expiry_of(
+        self, agent_id: str, store: ConversationStore
+    ) -> _Expiry | None:
+        """The newest complete turn of the conversation, the time of the
+        request of its newest answer and its context, or ``None``."""
+        runs = await store.list_runs(conversation_id=conversation_id(agent_id))
+        if not runs:
+            return None
+        newest = runs[-1]
+        # A new conversation (TASK-88) adds no run: its start is in the key.
+        start = await self.parts.db.run(lambda c: conversation_start(c, agent_id))
+        key = f"{newest.run_id}@{start}"
+        cached = self._expiry.get(agent_id)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        found: _Expiry | None = None
+        if META_CACHE not in newest.metadata and (
+            start is None or _turn_of(newest) > start
+        ):
+            try:
+                messages = await continue_run(store, run_id=newest.run_id)
+            except LookupError:
+                messages = []
+            last = last_answer_at(messages)
+            context = _context_of(messages)
+            if last is not None and context is not None:
+                found = _Expiry(_turn_of(newest), last, context)
+        self._expiry[agent_id] = (key, found)
+        return found
+
+    async def compact_before_expiry(self, agent: Agent, plan: Plan) -> str:
+        """Compact the conversation of ``agent`` before its prompt cache
+        expires (``plan``). Return the action of the event: ``compacted``,
+        ``unchanged`` or ``failed``. ``skipped`` (no event): the operator
+        started a new conversation after the plan.
+
+        The agent of the compaction is the agent of a turn (``_agent``), so
+        the compaction request has the instructions, the tools and the
+        settings of the turns, and reads their cache. Pydantic AI
+        ``compact_history`` runs it and sends no other request.
+        ``StepPersistence`` stores the compacted history as the run
+        ``code-<agent ID>-<turn ID>-cache``, with the turn and the event
+        cursor of the turn it compacts, so the next turn continues from it.
+        The meter records the calls under that run ID with the purpose
+        ``code_compaction``; the daily budget applies."""
+        rid = run_id(agent.id, plan.turn_id) + RUN_SUFFIX
+        clear_context()
+        start_invocation(agent.id, agent.definition)
+        purpose = current_purpose.set(PURPOSE_COMPACTION)
+        invocation = current_invocation.set(rid)
+        detail: dict[str, Any] = {
+            "turn_id": plan.turn_id,
+            "context_tokens": plan.context,
+            "expires_at": plan.expires.isoformat(),
+            **plan.costs.to_data(),
+        }
+        try:
+            action = await self._compact(agent, plan, rid, detail)
+        except Exception as err:
+            _LOG.exception(
+                "code agent %s: the cache expiry compaction failed", agent.id
+            )
+            action = "failed"
+            detail["error"] = error_text(err)[:2000]
+        finally:
+            current_invocation.reset(invocation)
+            current_purpose.reset(purpose)
+        if action == "skipped":
+            return action
+        detail["action"] = action
+        detail["cost_usd"] = await self._call_cost(rid)
+        data = json.dumps(detail)
+        at = self.parts.now().isoformat()
+        await self.parts.db.run(
+            lambda c: c.execute(
+                "INSERT INTO code_repo_events "
+                "(agent_id, kind, path, detail, created_at) VALUES (?, ?, ?, ?, ?)",
+                (agent.id, CACHE_EVENT, ".hagent/history", data, at),
+            )
+        )
+        return action
+
+    async def _compact(
+        self, agent: Agent, plan: Plan, rid: str, detail: dict[str, Any]
+    ) -> str:
+        executor = self.parts.executor()
+        repos = self.parts.repos()
+        if executor is None or repos is None:
+            detail["error"] = "the tools or the repositories do not run yet"
+            return "failed"
+        store = await self.prepare(agent.id)
+        history = await self.history(agent.id)
+        if history.new or not history.messages:
+            # A new conversation since the plan: nothing to compact.
+            return "skipped"
+        tree = repos.paths(agent.id).tree
+        skills = turn_skills()
+        await self._agent_files(agent.id, tree, skills)
+        plan_store = await self._load_plan(agent, tree)
+        goal = await self._goal(agent, plan_store)
+        tools = ConversationTools(
+            executor,
+            agent,
+            rid,
+            allowed_tools(executor, agent, await self._hidden(agent.id)),
+            shadow_now=self._shadow_check(agent.id),
+            store=store,
+        )
+        model_agent = self._agent(
+            agent,
+            tree=tree,
+            skills=skills,
+            tools=tools,
+            store=store,
+            turn_id=plan.turn_id,
+            rid=rid,
+            cursor=history.cursor,
+            repos=repos,
+            goal=goal,
+            plan=plan_store,
+            cache_compaction=True,
+        )
+        result = await model_agent.compact_history(
+            history.messages,
+            reason="cache_expiry",
+            conversation_id=conversation_id(agent.id),
+        )
+        after = _context_of(result.all_messages())
+        if after is not None:
+            detail["compacted_tokens"] = after
+        await self._commit_brain(
+            agent.id, repos, "Compact the conversation before the cache expires"
+        )
+        if not result.compactions:
+            return "unchanged"
+        # The next turn continues from the newest complete snapshot. A
+        # compaction that left none paid for nothing: say so.
+        found = await self._newest_complete(agent.id)
+        if found is None or found[0].run_id != rid:
+            detail["error"] = "the compacted history has no complete snapshot"
+            return "failed"
+        return "compacted"
+
+    async def _call_cost(self, invocation_id: str) -> float:
+        """The cost in USD of the provider calls of ``invocation_id``."""
+        pusd = await self.parts.db.run(
+            lambda c: c.execute(
+                "SELECT COALESCE(SUM(cost_pusd), 0) FROM provider_calls "
+                "WHERE invocation_id = ?",
+                (invocation_id,),
+            ).fetchone()[0]
+        )
+        return float(Decimal(int(pusd)) / Decimal(10**12))
 
     async def _turn(  # noqa: PLR0915 - one linear turn
         self, agent: Agent, wake: Wake, turn_id: int, rid: str
@@ -1670,8 +1964,12 @@ class ConversationRunner:
         repos: RepoService | None = None,
         goal: TurnGoal | None = None,
         plan: InMemoryPlanStore | None = None,
+        cache_compaction: bool = False,
     ) -> ModelAgent[None, str]:
         definition = agent.definition
+        metadata = {META_TURN: str(turn_id), META_CURSOR: str(cursor)}
+        if cache_compaction:
+            metadata[META_CACHE] = "1"
         flags = definition.capabilities
         lifetime = definition.models.cache_lifetime
         # The agent retries a failed request (RetryOnModelErrors).
@@ -1708,7 +2006,7 @@ class ConversationRunner:
                 store=store,
                 agent_name="code",
                 run_id=rid,
-                metadata={META_TURN: str(turn_id), META_CURSOR: str(cursor)},
+                metadata=metadata,
             ),
             ConversationSearch(SnapshotHistorySource(store), scope="conversation"),
             CappedRepoContext(
@@ -1722,22 +2020,7 @@ class ConversationRunner:
             *output_limits(TOOL_RESULT_CHARS),
             Caching(),
             WarnOnCacheBusts(),
-            DetectLoops(),
-            # The hard stop of a runaway loop (TASK-80.2): a turn has no
-            # request or tool call limit, and a nudge does not stop a model
-            # that ignores it. The thresholds are higher than the nudge.
-            # It checks only loops across responses: a loop in one response
-            # (the stream check, parallel calls) gets the nudge only.
-            DetectLoops(
-                action="error",
-                window=LOOP_WINDOW,
-                stream_detector=None,
-                repeated_parallel_call_threshold=None,
-                repeated_call_threshold=LOOP_STOP_REPEATS,
-                repeated_result_threshold=LOOP_STOP_REPEATS,
-                alternating_calls_threshold=LOOP_STOP_REPEATS,
-                repeated_text_threshold=LOOP_STOP_REPEATS,
-            ),
+            *([] if cache_compaction else _loop_checks()),
             SystemReminders(
                 reminders=[
                     Reminder(
@@ -1749,7 +2032,9 @@ class ConversationRunner:
                 ]
             ),
             RepairToolArguments(),
-            WakeInbox(take=self._inbox(agent.id, turn_id)),
+            WakeInbox(
+                take=None if cache_compaction else self._inbox(agent.id, turn_id)
+            ),
             PlanSaver(plan=plan, tree=tree),
             *self._refusal(agent, chat, model, turn_id),
             *retries,

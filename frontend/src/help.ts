@@ -393,6 +393,10 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Provider compaction",
     help: "Code agents only. When the context is above its target, the provider compacts the history where the model supports it (OpenAI Responses). Other models use the compaction of the app. The compaction call counts against the agent budget. On by default.",
   },
+  "capabilities.cache_expiry_compaction": {
+    label: "Compaction before the cache expires",
+    help: "Code agents only. When no turn is due before the provider prompt cache of the conversation expires, the app compacts the conversation shortly before that time. The compaction reads the history at the cached price, so the next turn starts from a smaller history. The app compacts only when its cost model says that this costs less, and only with provider compaction. The call counts against the agent budget. The chat shows a note on the turn. On by default.",
+  },
   "capabilities.memory": {
     label: "Memory notebook",
     help: "Code agents only. Memory tools keep a notebook in knowledge/memory/ of the working tree. Each write goes through the tool executor. A short part of MEMORY.md goes into each turn. On by default.",

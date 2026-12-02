@@ -605,6 +605,7 @@ class Capabilities(_Model):
     tool_search: bool = True
     use_thread_executor: bool = True
     native_compaction: bool = True
+    cache_expiry_compaction: bool = True
     memory: bool = True
     advisor: bool = True
     background_tools: bool = True
