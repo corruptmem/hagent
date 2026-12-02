@@ -3,6 +3,7 @@ import { ExplainedHeader } from "../../components/Explain";
 import { Intro } from "../../components/helpText";
 import { useState } from "react";
 import { auditQuery } from "../../api/queries";
+import { isInvocationId } from "../../api/invocationId";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { AgentLink, AgentSelect, InvocationLink, Json } from "./common";
 import { useAgentFilter } from "./scope";
@@ -67,8 +68,7 @@ export function Changes() {
               {log.data.map((e) => (
                 <tr key={e.id}>
                   <td>
-                    {e.invocation_id &&
-                    /^[0-9a-f]{32}$/.test(e.invocation_id) ? (
+                    {isInvocationId(e.invocation_id) ? (
                       <InvocationLink invocationId={e.invocation_id}>
                         {when(e.created_at)}
                       </InvocationLink>

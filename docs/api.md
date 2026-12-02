@@ -5502,7 +5502,8 @@ conversation turn of a code agent has the differences in the list below.
   `cache_compaction` and `invocation.path` is `conversation`.
   `invocation.created_at` and `invocation.started_at` are the start of
   the first call. `invocation.finished_at` is the end of the last call.
-  `invocation.status` is `error` when a call failed, else `ok`.
+  `invocation.status` is `error` when a call failed or the event has the
+  action `failed`, else `ok`.
   `invocation.cost_usd` is the sum of the calls. `invocation.result` is
   the detail of the `cache_compaction` event of the run (see "Compaction
   before the cache expires"), or `null`. `invocation.error` is the

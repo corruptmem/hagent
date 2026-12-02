@@ -664,7 +664,9 @@ def _cache_run_trace(
         (agent_id, CACHE_EVENT, turn),
     ).fetchone()
     detail = None if event is None else redact(_load(event["detail"]))
-    failed = any(c["status"] == "error" for c in calls)
+    failed = any(c["status"] == "error" for c in calls) or (
+        isinstance(detail, dict) and detail.get("action") == "failed"
+    )
     cost = _trace_cost(calls)
     started = min(c["started_at"] for c in calls)
     finished = max(c["finished_at"] for c in calls)
@@ -693,7 +695,7 @@ def _cache_run_trace(
         "cost_usd": cost["total_usd"],
         "request": None,
         "result": detail,
-        "error": None if detail is None else detail.get("error"),
+        "error": detail.get("error") if isinstance(detail, dict) else None,
         "compacted_turn": {
             "invocation_id": turn_rows.invocation_id(agent_id, turn),
             "turn_id": turn,

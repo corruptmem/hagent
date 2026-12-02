@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-02 00:36'
-updated_date: '2026-12-02 00:51'
+updated_date: '2026-12-02 00:58'
 labels: []
 dependencies: []
 priority: medium
@@ -48,4 +48,11 @@ Fix:
 - Front end: the panel reuses Trace, TurnView and TraceCost. TraceCost has a Started column (start time and duration). The error line of a failed call shows how long the call ran and the output tokens recorded. Trace links a cache run to its turn. ToolArguments shows multi-line text arguments (code) as plain text.
 Limit: the meter records no partial stream size of a failed call, only its usage (usually 0) and its times. The panel shows the duration and the recorded output tokens. A record of the streamed amount needs a meter column and a migration: not in scope, follow-up if wanted.
 Tests: test_inspect.py (turn trace via HTTP, cache trace, 404 cases, 8 malformed IDs), test_code_turn_cost.py, test_changelog.py and test_api_doc.py pass. npm run check passes (485 tests), with new tests for the conversation row click, a cache deep link, the call time and error line, the code argument and the cache trace link. Lint and strict mypy are clean.
+
+Follow-up after review:
+- A conversation turn trace cuts tool call arguments and results at 2,000 characters. Code over that length came as one escaped JSON text. ToolCallText.FullToolCallText now loads the call from GET api/agents/{id}/conversation/turns/{turn} (and /parts/{index} when that part is cut too). It matches the call by tool_call_id, parses the full arguments and shows code as plain text. The preview stays when the routes fail (for example 409 code_agents_off).
+- A cut call of a conversation turn now says '(preview)', not '(cut for the model)'.
+- Changes view: an audit row of a conversation turn now links to its trace (shared isInvocationId).
+- Cache trace: status error also when the event action is failed. 'Answered by' says cache compaction.
+- Tests: test_inspect.py, test_api_doc.py and test_changelog.py pass (50). npm run check passes (487).
 <!-- SECTION:NOTES:END -->

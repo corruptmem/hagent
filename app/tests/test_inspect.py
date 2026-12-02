@@ -723,6 +723,23 @@ async def test_the_trace_route_takes_a_cache_compaction_run_id(
     assert body["turns"] == []
     assert body["cost"]["total_usd"] == pytest.approx(0.03)
 
+    # A compaction that failed after ok calls is an error.
+    failed = f"code-{agent.id}-9-cache"
+    await env.provider_call(agent.id, failed)
+    await env.sql(
+        "INSERT INTO code_repo_events (agent_id, kind, path, detail, created_at)"
+        " VALUES (?, 'cache_compaction', '.hagent/history', ?, ?)",
+        agent.id,
+        json.dumps({"turn_id": 9, "action": "failed", "error": "no snapshot"}),
+        datetime.now(UTC).isoformat(),
+    )
+    status, body = await _get(api, f"/api/inspect/invocations/{failed}")
+    assert status == 200, body
+    assert (body["invocation"]["status"], body["invocation"]["error"]) == (
+        "error",
+        "no snapshot",
+    )
+
     # A well-formed ID with no data, or with the calls of another agent.
     await env.provider_call(agent.id, f"code-{other.id}-3-cache")
     for missing in (

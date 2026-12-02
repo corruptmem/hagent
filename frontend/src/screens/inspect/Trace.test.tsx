@@ -300,6 +300,120 @@ describe("invocation trace", () => {
     expect(cut?.textContent).toBe('{"code": "x = ');
   });
 
+  describe("a cut tool call of a conversation turn (TASK-101)", () => {
+    const turnInv = `code-${AGENT_ID}-7`;
+    const fullArgs = JSON.stringify({ code: "import os\nprint(os.sep)" });
+    function turnTrace(): Trace {
+      const base = makeTrace();
+      const [turn] = base.turns;
+      const [first] = turn?.tool_calls ?? [];
+      if (!turn || !first) throw new Error("no tool call");
+      return {
+        ...base,
+        invocation: {
+          ...base.invocation,
+          id: turnInv,
+          source: "wake:chat",
+          path: "conversation",
+          turn: {
+            turn_id: 7,
+            reasons: ["chat"],
+            status: "ok",
+            reloaded: false,
+            chat_invocation_ids: [],
+          },
+        },
+        turns: [
+          {
+            ...turn,
+            id: turnInv,
+            history: {
+              run_id: turnInv,
+              path: `.hagent/history/${turnInv}`,
+              commit: null,
+            },
+            tool_calls: [
+              {
+                ...first,
+                tool: "run_code",
+                tool_call_id: "c1",
+                // The preview: a cut JSON text.
+                arguments: fullArgs.slice(0, 20),
+                result: "/",
+                result_chars: 1,
+                cut: true,
+              },
+            ],
+          },
+        ],
+      };
+    }
+    const part = {
+      kind: "tool_call",
+      index: 1,
+      tool_call_id: "c1",
+      tool: "run_code",
+      category: "code",
+      arguments: fullArgs.slice(0, 10),
+      arguments_cut: true,
+      arguments_size: fullArgs.length,
+      status: "ok",
+      result: "/",
+    };
+
+    it("loads the full arguments from the conversation routes", async () => {
+      const conversation = `/api/agents/${AGENT_ID}/conversation/turns/7`;
+      fakeApi((call) => {
+        if (call.path === `/api/inspect/invocations/${turnInv}`)
+          return { status: 200, body: turnTrace() };
+        if (call.path === conversation)
+          return {
+            status: 200,
+            body: {
+              id: 7,
+              run_id: turnInv,
+              status: "ok",
+              ended_at: "2026-11-15T10:00:05+00:00",
+              parts: [part],
+            },
+          };
+        if (call.path === `${conversation}/parts/1`)
+          return {
+            status: 200,
+            body: {
+              turn_id: 7,
+              part: { ...part, arguments: fullArgs, arguments_cut: false },
+            },
+          };
+        return undefined;
+      });
+      renderApp(`/inspect/invocations/${turnInv}`);
+      const code = await screen.findByLabelText("Argument code");
+      expect(code.textContent).toBe("import os\nprint(os.sep)");
+      expect(screen.getByText("ok (preview)")).toBeInTheDocument();
+    });
+
+    it("keeps the preview when the conversation routes fail", async () => {
+      fakeApi((call) => {
+        if (call.path === `/api/inspect/invocations/${turnInv}`)
+          return { status: 200, body: turnTrace() };
+        if (call.path.startsWith(`/api/agents/${AGENT_ID}/conversation/`))
+          return {
+            status: 409,
+            body: {
+              error: { code: "code_agents_off", message: "code agents off" },
+            },
+          };
+        return undefined;
+      });
+      renderApp(`/inspect/invocations/${turnInv}`);
+      expect(await screen.findByText(/code agents off/)).toBeInTheDocument();
+      expect(screen.getByLabelText("Arguments").textContent).toBe(
+        fullArgs.slice(0, 20),
+      );
+    });
+  });
+
   it("links a cache compaction run to the turn it compacted", async () => {
     const base = makeTrace({ turns: [] });
     const runId = `code-${AGENT_ID}-7-cache`;
