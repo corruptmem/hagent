@@ -10,8 +10,11 @@
   persistent plan instead of an empty plan. The agent can mark a
   milestone as waiting for time or outside data; such turns do not count.
   After `turns.goal_stall_turns` turns (default 6) with goal work and no
-  progress, the agent must ask the operator with `requests/OPERATOR.md`. The chat screen shows
-  the goal, its criteria, the verdicts and the milestone progress.
+  progress, the agent must ask the operator with `requests/OPERATOR.md`.
+  After a rejection, the agent cannot change the criteria in the same turn,
+  and the verifier sees the criteria of the rejected claim, so a weakened
+  criterion is not accepted. The chat screen shows the goal, its criteria,
+  the verdicts, the milestone progress and since when a milestone waits.
 - Removed: the definition field `turns.goal` and the `[goal]` table of
   `agent.toml` (TASK-100). Old definitions load without the field, and an
   old table is ignored with a note. Each agent distils its goal at its

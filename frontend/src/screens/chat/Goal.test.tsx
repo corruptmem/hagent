@@ -32,7 +32,14 @@ function view(change: Partial<GoalView> = {}): GoalView {
           criteria: [{ id: "c1", met: false, reason: "no log of a week" }],
         },
       ],
-      waits: [{ milestone: "Check a week", reason: "a week of readings" }],
+      waits: [
+        {
+          milestone: "Check a week",
+          reason: "a week of readings",
+          at: "2026-12-02T00:30:00Z",
+          turn: 3,
+        },
+      ],
       history: [],
     },
     milestones: [
@@ -62,7 +69,7 @@ describe("GoalDetails", () => {
     const milestones = screen.getByRole("list", { name: "Milestones" });
     expect(within(milestones).getByText("Check a week")).toBeInTheDocument();
     expect(
-      within(milestones).getByText("(waits: a week of readings)"),
+      within(milestones).getByText("(waits since turn 3: a week of readings)"),
     ).toBeInTheDocument();
   });
 

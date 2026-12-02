@@ -179,8 +179,11 @@ export interface AgentGoal {
   status: GoalStatus;
   set_at: string;
   idle_turns: number;
-  /** The open milestones that wait for time or outside data. */
-  waits?: { milestone: string; reason: string }[];
+  /**
+   * The open milestones that wait for time or outside data, with the time
+   * and the turn of the first mark.
+   */
+  waits?: { milestone: string; reason: string; at: string; turn: number }[];
   verdicts: GoalVerdict[];
   history: { at: string; turn: number; event: string; detail: string }[];
 }

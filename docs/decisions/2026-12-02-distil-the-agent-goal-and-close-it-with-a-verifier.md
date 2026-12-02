@@ -67,7 +67,12 @@ mechanism. The new verifier replaces the plan verifier as its `verify`.
    met, and whether the goal serves the operator instructions without
    weakening them. The app records the verdict. All criteria met and a
    faithful goal: the goal is done. Else the reasons go back to the agent
-   as the retry text of the `Goal` capability.
+   as the retry text of the `Goal` capability. In the turn of a rejection,
+   `set_goal` refuses a change of the criteria. In a later turn the agent
+   can revise them, but the judge then also gets the criteria of the last
+   distil and the criteria and verdict of the last rejected claim. A
+   criterion that was dropped or weakened after a verdict found it not met
+   is not faithful.
 5. The plan holds the milestones of the goal and persists in
    `.hagent/plan.json`. The turn check counts milestone progress, not an
    empty plan. A new, reworded or cancelled step is no progress, and a
@@ -83,7 +88,10 @@ mechanism. The new verifier replaces the plan verifier as its `verify`.
    in `requests/OPERATOR.md`. A decision of the operator on such a
    request, or a change of the operator instructions, ends the escalation.
    A decision of another kind (for example a package request, which
-   needs no approval) does not.
+   needs no approval) does not. A goal file that is present but not
+   readable keeps its escalation state, or counts as escalated when the
+   app cannot read the state. With the `planning` capability off there
+   are no milestones: no nudge and no idle turn.
 6. TASK-100 removes `turns.goal` and the `[goal]` table of `agent.toml`.
    An old definition loads, and its next save leaves the field out. An old
    `[goal]` table is ignored, and the agent gets a note with the next

@@ -206,7 +206,7 @@ every default value.
 | `turns.attention_interval_minutes` | integer | `60` | 0 to 1440. Code agents only. The minimum time between two attention turns. |
 | `turns.attention_turns_per_day` | integer | `6` | 0 to 288. Code agents only. The most attention turns in the last 24 hours. |
 | `turns.commit_reminder_hours` | integer | `6` | 1 to 168. Code agents only. A working tree that stays dirty for this time adds the wake reason `commit_reminder`. |
-| `turns.goal_stall_turns` | integer | `6` | 1 to 100. Code agents only. The agent distils its goal from the operator instructions (design-code-first section 11.2). After this count of idle turns in a row, the goal escalates. An idle turn is an ok turn in which the goal loop ran, the agent had goal work that it could do (not every open milestone waits for time or outside data), and no milestone progressed. Then no follow-up turn comes, and the agent must ask the operator with `requests/OPERATOR.md` instead of going on. A request decision or a change of the operator instructions ends the escalation. TASK-100 removed `turns.goal`: an old definition with it still loads, and the next save leaves it out. |
+| `turns.goal_stall_turns` | integer | `6` | 1 to 100. Code agents only. The agent distils its goal from the operator instructions (design-code-first section 11.2). After this count of idle turns in a row, the goal escalates. An idle turn is an ok turn in which the goal loop ran, the agent had goal work that it could do (not every open milestone waits for time or outside data), and no milestone progressed. Then no follow-up turn comes, and the agent must ask the operator with `requests/OPERATOR.md` instead of going on. The decision of the operator on a request of the kind `operator`, or a change of the operator instructions, ends the escalation. A decision on a request of another kind does not. TASK-100 removed `turns.goal`: an old definition with it still loads, and the next save leaves it out. |
 | `capabilities.thinking` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.announce_working_directory` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.report_stale_files` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
@@ -214,7 +214,7 @@ every default value.
 | `capabilities.goal` | true or false | `true` | Code agents only. The goal of the agent: distilled from the operator instructions with `set_goal`, closed only by the goal verifier after `claim_goal_done` (design-code-first section 11.2). `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1): no goal, no goal tools. |
 | `capabilities.report_tool_errors` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.handle_deferred_tool_calls` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
-| `capabilities.planning` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
+| `capabilities.planning` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). With `planning` off the goal has no milestones: the goal verifier gives no nudge, and no turn counts as an idle turn, so the goal never escalates. |
 | `capabilities.smart_search` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.tool_search` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.use_thread_executor` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
@@ -1216,7 +1216,8 @@ reason. A turn that fails for another reason does not resume.
 
 A turn that ends ok with its goal open and with milestone progress gets
 the `resume` reason with `cause` `goal`: the next turn continues the goal,
-at most 5 times in a row (see `turns.goal_stall_turns`).
+at most 5 times in a row. This limit is fixed. It is not
+`turns.goal_stall_turns`, which counts the idle turns.
 
 When the operator turns an agent off or deletes it, or turns the setting
 `code_agents` off, the app stops the running turn of the agent. The turn
@@ -1731,6 +1732,8 @@ changes them.
     "idle_turns": 2,
     "requests_at_escalation": null,
     "claim": null,
+    "first_criteria": [{"id": "c1", "text": "...", "cites": "..."}],
+    "rejected": null,
     "waits": [{"milestone": "...", "reason": "a week of readings", "at": "...", "turn": 5}],
     "verdicts": [
       {"at": "...", "turn": 4, "accepted": false, "faithful": true,
@@ -1752,6 +1755,15 @@ changes them.
   `done`, `rejected`, `verify_failed`, `waiting`, `wait_ended`,
   `escalated` or `resumed`.
 - `waits` holds the open milestones that wait for time or outside data.
+  `at` and `turn` tell when the first mark was set. A new reason keeps
+  them.
+- `first_criteria` holds the criteria of the last distil. `rejected` is
+  the last rejected claim since then: `at`, `turn`, `criteria` (the
+  criteria that the verifier judged) and `verdict`. The goal judge gets
+  both, so that a criterion that was weakened after a rejection is not
+  faithful.
+- The detail of a `revised` event that changed the criteria holds the old
+  criteria.
 - `progress` counts the milestones of each status.
 
 ### Repository of a code agent

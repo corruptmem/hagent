@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import {
   transcriptGoalQuery,
+  type AgentGoal,
   type GoalStatus,
   type GoalView,
 } from "../../api/transcript";
@@ -39,13 +40,26 @@ export function GoalPanel({
   return <GoalDetails view={query.data} />;
 }
 
+type MilestoneWait = NonNullable<AgentGoal["waits"]>[number];
+
+/** Since when a milestone waits, and for what. */
+function WaitNote({ wait }: { wait: MilestoneWait | undefined }) {
+  if (!wait) return null;
+  return (
+    <span className="muted" title={`Marked at ${wait.at}`}>
+      {" "}
+      (waits since turn {wait.turn}: {wait.reason})
+    </span>
+  );
+}
+
 export function GoalDetails({ view }: { view: GoalView }) {
   const goal = view.goal;
   const done = view.progress.completed ?? 0;
   const total = view.progress.total ?? 0;
   const verdict = goal?.verdicts.at(-1);
   const met = new Map(verdict?.criteria.map((c) => [c.id, c]) ?? []);
-  const waits = new Map(goal?.waits?.map((w) => [w.milestone, w.reason]) ?? []);
+  const waits = new Map(goal?.waits?.map((w) => [w.milestone, w]) ?? []);
   return (
     <details className="transcript-goal" aria-label="Goal">
       <summary title={NOTES.goalPanel}>
@@ -119,10 +133,7 @@ export function GoalDetails({ view }: { view: GoalView }) {
                 </StatusChip>{" "}
                 {m.content}
                 {waits.has(m.content) ? (
-                  <span className="muted">
-                    {" "}
-                    (waits: {waits.get(m.content)})
-                  </span>
+                  <WaitNote wait={waits.get(m.content)} />
                 ) : null}
               </li>
             ))}

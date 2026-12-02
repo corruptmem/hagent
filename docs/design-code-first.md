@@ -1680,14 +1680,24 @@ the state does not permit.
   a criterion whose `cites` the operator instructions do not hold (the
   compare ignores case and runs of white space). The goal gets the hash of
   the current operator instructions. A revision of an open goal keeps its
-  idle count, and a revision of an escalated goal stays escalated.
+  idle count, and a revision of an escalated goal stays escalated. In the
+  turn of a rejection it refuses a change of the criteria. A revision
+  records the old criteria in the event `revised`. It also keeps the
+  criteria of the last distil (`first_criteria`) and the last rejected
+  claim (`rejected`) for the judge.
 - `wait_for_milestone(milestone, reason)`: mark an open milestone (the
   exact content of the plan step) as waiting for time or outside data,
-  with the reason. An empty reason ends the mark. The app drops a mark
-  when its step is no longer open.
+  with the reason. An empty reason ends the mark. A new reason keeps the
+  time and turn of the first mark. The app drops a mark when its step is
+  no longer open.
 - `claim_goal_done(summary, evidence)`: record a claim with the evidence
-  for each criterion and up to 10 paths of the working tree. It refuses
-  while the goal is missing, stale or escalated.
+  for at most 20 criteria, each with up to 10 paths of the working tree
+  (at most 500 characters each). It refuses while the goal is missing,
+  stale or escalated.
+
+The app never writes a goal file over 1 MiB, because the next read refuses
+it. A tool call that would make the file larger is refused. A save of the
+verifier drops the oldest history events and verdicts first.
 
 At the start of each turn with the `goal` capability on, the app loads
 the goal file:
@@ -1696,6 +1706,12 @@ the goal file:
   becomes `stale`, and its claim goes.
 - An escalated goal becomes `active` again when the wake has the decision
   of an operator request (`requests/OPERATOR.md`).
+- A goal file that is present but not readable or not valid does not
+  count as no goal. The app keeps its status, idle count and request count
+  when it can read them. Else it counts the goal as escalated. The agent
+  distils a new goal, and the new goal keeps that escalation state. Only
+  the app writes the goal file, so such a file is a fault, and a fault must
+  not end an escalation without the operator.
 
 The harness `Goal` capability states the goal in the instructions: the
 goal text and the criteria, or the request to distil the goal, or the
@@ -1714,7 +1730,11 @@ At the final answer of a turn it decides in this order:
    records it and the daily budget applies. Its prompt holds the operator
    instructions, the goal, the criteria, the claim and the evidence files,
    which the app reads itself with the read rules of section 5.4 (at most
-   20 KB each, 80 KB in total). Each part is in a data frame. The judge
+   20 KB each, 80 KB in total). When the criteria changed since the last
+   distil, it also holds the criteria of that distil. After a rejection, it
+   holds the criteria of the rejected claim and the verdict. Each part is
+   in a data frame. A criterion that was dropped or weakened after a
+   verdict found it not met is not faithful. The judge
    answers for each criterion (`met`, `reason`) and for the goal as a
    whole (`faithful`: the goal serves the operator instructions without
    weakening them). The app records the verdict. All criteria met and
@@ -1722,7 +1742,8 @@ At the final answer of a turn it decides in this order:
    model error of the judge records the event `verify_failed` and accepts
    the answer: the next turn claims again.
 5. No claim: one nudge when the turn made no milestone progress and not
-   every open milestone waits, then accept.
+   every open milestone waits, then accept. With the `planning`
+   capability off there are no milestones: no nudge.
 
 The output retries (3) bound the rejections. At the last one, the
 verifier accepts the answer: the turn ends ok with the answer as its
@@ -1734,14 +1755,16 @@ service adds the `resume` reason with the cause `goal`: the next turn
 continues the goal at once, at most 5 times in a row. With no progress,
 no follow-up turn comes. The turn is an **idle turn** only when the goal
 loop ran (the verifier checked a final answer) and the agent had goal work
-that it could do: not every open milestone waits. An idle turn adds one to
+that it could do: not every open milestone waits, and the `planning`
+capability is on. An idle turn adds one to
 the idle count. A turn while each open milestone waits leaves the count as
 it is. When the idle
 count reaches `turns.goal_stall_turns` (default 6), the goal is
 `escalated`. An escalated goal gets no follow-up turn. The prompt of the
 next turns tells the agent to stop the goal work and to ask the operator
-with `requests/OPERATOR.md`. A decision of the operator on a request, or a
-change of the operator instructions, ends the escalation.
+with `requests/OPERATOR.md`. A decision of the operator on a request of
+the kind `operator`, or a change of the operator instructions, ends the
+escalation. A decision on a request of another kind does not.
 
 The plan persists in the brain folder (`.hagent/plan.json`). Each turn
 with the `planning` capability loads it into the harness

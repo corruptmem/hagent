@@ -477,9 +477,30 @@ def read_goal(tree: Path) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
+def goal_present(tree: Path) -> bool:
+    """True when ``tree`` has an entry at the goal file path, readable or
+    not. It runs in a thread."""
+    try:
+        os.lstat(tree / GOAL_FILE)
+    except OSError:
+        return False
+    return True
+
+
+def goal_fits(data: Mapping[str, Any]) -> bool:
+    """True when ``data`` as a goal file is not over ``MAX_GOAL_BYTES``, so
+    that ``read_goal`` can read it again."""
+    text = json.dumps(dict(data), ensure_ascii=False, indent=1) + "\n"
+    return len(text.encode("utf-8")) <= MAX_GOAL_BYTES
+
+
 def write_goal(tree: Path, data: Mapping[str, Any]) -> None:
     """Replace the goal file of ``tree`` with ``data``. It runs in a thread.
-    Raise ``TreeError``."""
+    Raise ``TreeError``, also for data over ``MAX_GOAL_BYTES``: the next
+    ``read_goal`` would refuse that file."""
+    if not goal_fits(data):
+        msg = f"{GOAL_FILE} would be over {MAX_GOAL_BYTES} bytes"
+        raise TreeError(msg)
     _write_json(tree, GOAL_FILE, dict(data), GOAL_TEMPS)
 
 
