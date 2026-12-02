@@ -15,6 +15,11 @@ Sources, with no second copy:
 - ``code_repo_events``: the agent.toml update entries of the prompt of a
   turn, between the event cursor of the run that the turn continued from
   and the cursor of its own run.
+- The steps file of the run of a turn (``<run ID>/compacted-steps.jsonl``,
+  TASK-116): the messages of the turn that each compaction removed from
+  the history (``code/compaction_steps.py``). Their parts come before the
+  parts of the snapshot, so a compaction marker can follow them. The
+  ``start_lost`` of a turn is false when the steps hold its prompt.
 
 Terms:
 
@@ -93,6 +98,7 @@ from pydantic_ai.messages import (
     CapabilityPart,
     CompactionPart,
     ModelMessage,
+    ModelMessagesTypeAdapter,
     ModelRequest,
     ModelResponse,
     RetryFeedbackPart,
@@ -109,6 +115,7 @@ import hagent_app.code.capabilities  # noqa: F401
 from hagent_app import json_text
 from hagent_app.agents.store import find_agent
 from hagent_app.code import goal as goal_file
+from hagent_app.code.compaction_steps import STEPS_FILE
 from hagent_app.code.conversation import META_CURSOR, META_TURN, UPDATE_KINDS, run_id
 from hagent_app.code.declarations import APPLY_FAILED
 from hagent_app.code.history import (
@@ -712,6 +719,59 @@ def refusal_notes(
     return notes
 
 
+def compacted_steps(run_dir: Path) -> list[dict[str, Any]]:
+    """The parts of the steps file of a run: the steps that a compaction of
+    the turn removed from its history, oldest first. A marker of an earlier
+    compaction is left out (the snapshot shows the newest one), and a text
+    before a compaction is never final. A line that does not parse is left
+    out. A symbolic link is never read. It runs in a worker thread."""
+    path = run_dir / STEPS_FILE
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return []
+        lines = path.read_bytes().splitlines()
+    except OSError:
+        return []
+    steps: list[dict[str, Any]] = []
+    for line in lines:
+        try:
+            messages = ModelMessagesTypeAdapter.validate_json(line)
+        except _READ_ERRORS:
+            _LOG.warning("a line of %s is unreadable", path)
+            continue
+        for part in build_parts(messages):
+            if part["kind"] == "compaction":
+                continue
+            if part["kind"] == "text":
+                part["final"] = False
+            steps.append(part)
+    return steps
+
+
+def with_steps(
+    steps: Sequence[Mapping[str, Any]], parts: Sequence[Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """The compacted ``steps`` of a turn before the ``parts`` of its
+    snapshot, with new indexes. A tool call that the snapshot (or an
+    earlier step) holds shows once. The prompt shows once: a summary of
+    ``SummarizingCompaction`` can keep it in the snapshot."""
+    seen = {p["tool_call_id"] for p in parts if p["kind"] == "tool_call"}
+    prompt = any(p["kind"] == "prompt" for p in parts)
+    out: list[dict[str, Any]] = []
+    for step in steps:
+        if step["kind"] == "prompt" and prompt:
+            continue
+        if step["kind"] == "tool_call":
+            if step.get("tool_call_id") in seen:
+                continue
+            seen.add(step.get("tool_call_id"))
+        out.append(dict(step))
+    out.extend(dict(p) for p in parts)
+    for index, part in enumerate(out):
+        part["index"] = index
+    return out
+
+
 # ------------------------------------------------------------ the cost
 
 
@@ -1025,6 +1085,7 @@ class TranscriptReader:
 
     async def _read(self, record: RunRecord, turn_id: Any, running: bool) -> _Read:
         assert self._store is not None  # noqa: S101 - checked in history
+        assert self._root is not None  # noqa: S101 - checked in history
         for attempt in range(2):
             try:
                 snapshot = await self._store.latest_snapshot(
@@ -1033,7 +1094,9 @@ class TranscriptReader:
                 if snapshot is None:
                     return _Read("empty")
                 messages, lost = turn_messages(snapshot.messages, record.started_at)
-                parts = build_parts(messages)
+                steps = compacted_steps(self._root / record.run_id)
+                parts = with_steps(steps, build_parts(messages))
+                lost = lost and not any(p["kind"] == "prompt" for p in steps)
                 if running:
                     events = await self._store.list_events(run_id=record.run_id)
                     parts = add_running(parts, events)
@@ -1090,7 +1153,7 @@ class TranscriptReader:
         return row | {
             "run_id": ident,
             "cost": cost,
-            "model": main_model(read.parts),
+            "model": main_model(parts),
             "models": models,
             "sources": sources,
             "history": read.state,
@@ -1322,6 +1385,7 @@ __all__ = [
     "TranscriptReader",
     "add_running",
     "build_parts",
+    "compacted_steps",
     "cut",
     "listed",
     "main_model",
@@ -1332,4 +1396,5 @@ __all__ = [
     "turn_messages",
     "turn_models",
     "wake_sources",
+    "with_steps",
 ]
