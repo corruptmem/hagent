@@ -12,7 +12,7 @@ import {
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { ApiError, api } from "../api/client";
-import { agentsQuery, costQuery, keys } from "../api/queries";
+import { agentsQuery, approvalsQuery, costQuery, keys } from "../api/queries";
 import { ago, formatCount, formatUsd, when } from "./inspect/format";
 import type { AgentSummary, DeleteChoice } from "../api/types";
 import { ErrorMessage } from "../components/ErrorMessage";
@@ -25,7 +25,7 @@ import {
   StatusChip,
   TableWrap,
 } from "../components/ui";
-import { NOTES, SUB_AGENTS } from "../help";
+import { NOTES, OPERATOR_TEXT, SUB_AGENTS } from "../help";
 
 const features = tableFeatures({
   rowSortingFeature,
@@ -123,6 +123,23 @@ function AgentChips({ agent }: { agent: AgentSummary }) {
   );
 }
 
+/** The attention marker of an agent with requests that wait for the
+ * operator (TASK-86): a link to its Requests tab. */
+function WaitingMarker({ agentId, count }: { agentId: string; count: number }) {
+  if (count === 0) return null;
+  return (
+    <Link
+      to="/agents/$agentId/requests"
+      params={{ agentId }}
+      search={{}}
+      className="waiting-marker"
+      aria-label={OPERATOR_TEXT.waiting(count)}
+    >
+      <StatusChip tone="warning">{OPERATOR_TEXT.marker(count)}</StatusChip>
+    </Link>
+  );
+}
+
 /** The agents list: create, copy, turn on or off, and delete.
  *
  * The table lists the agents that the user or the app created. Each row
@@ -179,6 +196,16 @@ export function AgentsList() {
       ),
     [cost.data],
   );
+  // The requests that wait for the operator, per agent (TASK-86): the
+  // attention marker of each row. The list works without it.
+  const pending = useQuery(approvalsQuery("pending"));
+  const waiting = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of pending.data?.approvals ?? []) {
+      counts.set(item.agent_id, (counts.get(item.agent_id) ?? 0) + 1);
+    }
+    return counts;
+  }, [pending.data]);
   const topLevel = useMemo(() => {
     const ids = new Set((agents.data ?? []).map((a) => a.id));
     return (agents.data ?? []).filter(
@@ -228,6 +255,10 @@ export function AgentsList() {
                 </>
               ) : null}
               <AgentChips agent={info.row.original} />
+              <WaitingMarker
+                agentId={info.row.original.id}
+                count={waiting.get(info.row.original.id) ?? 0}
+              />
               <SubAgentTree agent={info.row.original} tree={children} />
             </>
           ),
@@ -293,7 +324,7 @@ export function AgentsList() {
           ),
         }),
       ]),
-    [toggle, copy, children, today],
+    [toggle, copy, children, today, waiting],
   );
 
   const table = useTable({

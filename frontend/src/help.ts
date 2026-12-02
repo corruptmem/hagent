@@ -1048,6 +1048,29 @@ export const PIPELINE_TEXT = {
 // ------------------------------------------------------ change requests
 
 /** The texts of the Requests tab of a code agent (TASK-66.9.1). */
+/** The texts of the operator requests (TASK-86): questions and held calls
+ * that wait for the operator. */
+export const OPERATOR_TEXT = {
+  title: "Waiting for you",
+  list: "Requests that wait for you",
+  none: "Nothing waits for you.",
+  question: "Question",
+  call: "Approval",
+  asked: (time: string) => `Asked ${time}.`,
+  textLabel: "Answer",
+  textOptional: "Note (optional)",
+  send: "Send",
+  decline: "Decline",
+  accept: "Accept",
+  reject: "Reject",
+  notApprover: "Only an approver can answer.",
+  waiting: (count: number) =>
+    count === 1
+      ? "1 request waits for you"
+      : `${String(count)} requests wait for you`,
+  marker: (count: number) => `${String(count)} waiting`,
+};
+
 export const REQUEST_TEXT = {
   list: "Change requests",
   none: "The agent made no change requests.",
@@ -1224,7 +1247,7 @@ export const INTROS = {
     all: "The git repository of this code agent, read-only.",
   },
   requests: {
-    all: "The package requests and the judged changes of this code agent.",
+    all: "The questions, approvals and changes of this code agent.",
   },
   settings: {
     all: "The settings of the whole installation.",

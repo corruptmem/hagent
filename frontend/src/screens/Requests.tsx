@@ -22,6 +22,7 @@ import {
 import type { Tone } from "../components/ui";
 import { REQUEST_TEXT } from "../help";
 import { GuardedChanges } from "./GuardedChanges";
+import { WaitingForYou } from "./WaitingForYou";
 import { when } from "./inspect/format";
 
 const TONES: Record<RequestStatus, Tone> = {
@@ -65,6 +66,7 @@ export function Requests({
   return (
     <>
       <Intro id="requests" />
+      <WaitingForYou agentId={agentId} />
       {list.error ? (
         <ErrorMessage error={list.error} />
       ) : !list.data ? (
