@@ -174,6 +174,7 @@ from pydantic_ai_harness.system_reminders import Reminder, SystemReminders
 from pydantic_ai_harness.warn_on_cache_busts import WarnOnCacheBusts
 
 from hagent_app.agents.service import AgentReader
+from hagent_app.code import guard as guard_judge
 from hagent_app.code import turn_rows, wake_store
 from hagent_app.code.capabilities import (
     GOAL_RETRIES,
@@ -192,6 +193,7 @@ from hagent_app.code.capabilities import (
 from hagent_app.code.cli_channel import cli_calls
 from hagent_app.code.declarations import APPLIED, APPLY_FAILED, get_last_valid
 from hagent_app.code.goal import RESUMED_EVENT, GoalState, judge_focus
+from hagent_app.code.guard_service import GuardChecker, GuardHooks
 from hagent_app.code.history import (
     REFUSAL_PREFIX,
     conversation_id,
@@ -1059,6 +1061,14 @@ class FileToolParts:
     quota: Callable[[AgentDefinition], tuple[int, int]] | None = None
 
 
+async def _guard_check(guard: GuardHooks | None, source: str) -> None:
+    """Run the diff check of the guard of a turn, if any (TASK-109)."""
+    if guard is not None:
+        await guard.checker.check(
+            guard.agent, source=source, turn_id=guard.turn_id, model=guard.model
+        )
+
+
 class ConversationStore(StepStore, SnapshotStore, Protocol):
     """A step store that ``ConversationSearch`` can read, for example the
     harness ``SqliteStepStore``."""
@@ -1090,6 +1100,8 @@ class ConversationParts:
       (TASK-80.3).
     - ``refusal_fallback``: the installation setting of the refusal
       fallback model (TASK-90), or ``None`` when it is off.
+    - ``guard``: the diff check of the guarded paths (TASK-109), or
+      ``None``: the turn then has no judge.
     """
 
     db: Database
@@ -1108,6 +1120,7 @@ class ConversationParts:
     migrate: Callable[[str, ConversationStore, Path], Awaitable[Any]] | None = None
     now: Callable[[], datetime] = lambda: datetime.now(UTC)
     inbox: Callable[[str, int], Awaitable[Wake | None]] | None = None
+    guard: Callable[[], GuardChecker | None] = lambda: None
     refusal_fallback: Callable[[], ModelRef | None] = lambda: None
     # The cache window of the refusal fallback model (``WarmFallback``).
     refusal_window: Callable[[Model], timedelta] = cache_window
@@ -1566,6 +1579,7 @@ class ConversationRunner:
         hidden = await self._hidden(agent.id)
         plan = await self._load_plan(agent, tree)
         operator = await repos.operator_instructions(agent)
+        guard = await self._guard_start(agent, turn_id)
         goal = await self._goal(agent, tree, plan, turn_id, operator=operator)
         tools = ConversationTools(
             executor,
@@ -1588,6 +1602,7 @@ class ConversationRunner:
             goal=goal,
             plan=plan,
             operator=operator,
+            guard=guard,
         )
         error: str | None = None
         request_id: str | None = None
@@ -1658,6 +1673,7 @@ class ConversationRunner:
         if (ok or tools.calls) and await self._needs_reload(
             agent.id, repos, wake, code_before
         ):
+            await _guard_check(guard, "reload")
             reloaded = await self._reload(agent.id)
         return TurnOutcome(
             ok=ok,
@@ -1952,6 +1968,7 @@ class ConversationRunner:
         plan: InMemoryPlanStore | None = None,
         cache_compaction: bool = False,
         operator: str | None = None,
+        guard: GuardHooks | None = None,
     ) -> ModelAgent[None, str]:
         definition = agent.definition
         metadata = {META_TURN: str(turn_id), META_CURSOR: str(cursor)}
@@ -2067,6 +2084,19 @@ class ConversationRunner:
                 )
             )
         )
+        if guard is not None:
+            # The hooks come first, so that they note a call before the
+            # judges answer (TASK-109).
+            capabilities.append(guard)
+            capabilities.extend(
+                guard_judge.tool_judges(
+                    guard.model,
+                    guard.config,
+                    guard.operator,
+                    current=guard.current,
+                    on_verdict=guard.on_verdict,
+                )
+            )
         for extra in self.parts.extras:
             capabilities.extend(extra(agent))
         return ModelAgent(
@@ -2086,6 +2116,31 @@ class ConversationRunner:
             },
             capabilities=capabilities,
         )
+
+    def _judge_model(self, agent: Agent) -> Model:
+        """The judge model of the guarded paths: the summary model, with
+        the meter purpose ``guard_judge`` (TASK-109)."""
+        definition = agent.definition
+        summary = self.parts.model_for(
+            definition.models.summary_model,
+            agent.id,
+            cache_lifetime=definition.models.cache_lifetime,
+        )
+        plain, _ = agent_model(summary)
+        return retrying_like(summary, PurposeModel(plain, guard_judge.PURPOSE))
+
+    async def _guard_start(self, agent: Agent, turn_id: int) -> GuardHooks | None:
+        """Run the diff check at the start of a turn and return the guard of
+        the turn, or ``None`` without a guard (TASK-109). The check sees the
+        changes of the worker and of the operator since the last turn."""
+        checker = self.parts.guard()
+        if checker is None:
+            return None
+        model = self._judge_model(agent)
+        await checker.check(agent, source="turn_start", turn_id=turn_id, model=model)
+        snap, config = await checker.snapshot(agent.id)
+        operator = await checker.operator(agent, snap)
+        return GuardHooks(checker, agent, turn_id, config, model, operator)
 
     def _refusal_ref(self, agent: Agent) -> ModelRef | None:
         """The refusal fallback model of ``agent``: the definition, else the

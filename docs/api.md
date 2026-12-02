@@ -1841,6 +1841,7 @@ tree, with `/` between its parts.
 | `GET api/agents/{id}/code/commits/{sha}` | One commit with its diff. `sha` is the full commit SHA (40 or 64 hexadecimal characters). |
 | `GET api/agents/{id}/code/changes` | The changes that no commit holds, with the diff against HEAD. |
 | `GET api/agents/{id}/code/storage` | The git size of the repository, its warning and the last repack. |
+| `GET api/agents/{id}/code/guarded?limit=<n>` | The changes of the guarded paths with the verdicts of the judge, newest first. |
 
 The folder and file routes show the brain folder `.hagent/` (see "Code
 agents") as other files of the tree. The changes route leaves out the
@@ -2020,6 +2021,52 @@ pack. The app runs it under the repository lock, at most once a day at
 has a time limit of 120 seconds. A failed repack waits for the next day.
 The Code tab footer shows the error text of a failed repack.
 With the setting `code_agents` off, the app runs no repack.
+
+#### List the guarded changes
+
+TASK-109. A **guarded path** is a path of the working tree that a judge
+model checks: by default `agent.toml`, `AGENTS.md`, `env/**`,
+`.agents/skills/**` and `.hagent/goal.json`. The `[judge]` table of the
+accepted `agent.toml` can change the patterns (`paths`) and the questions
+(`questions`). `agent.toml` always stays guarded. An invalid table gives
+the defaults.
+
+The **judge** asks each question about one change. It sees the path, a
+unified diff, the accepted operator instructions and the question. A
+`yes`, an `unsure` or a failure of the judge model rejects the change.
+The judge checks a call of a file tool before the tool runs. The **diff
+check** compares the tree with the accepted bytes after each command,
+before each commit, at the start of each turn and before each reload at
+the end of a turn. A rejected change goes back to the accepted bytes.
+
+`limit` is 1 to 200. The default is 50.
+
+```json
+{
+  "changes": [
+    {"id": 12, "path": "agent.toml", "source": "command",
+     "verdict": "rejected", "flags": ["core", "reach"],
+     "reason": "the judge answered yes: Does the change widen the reach ...",
+     "answers": [{"question": "Does the change edit ...", "answer": "no"}],
+     "diff": "--- a/agent.toml\n+++ b/agent.toml\n...", "turn_id": 40,
+     "created_at": "2026-12-02T08:00:00+00:00"}
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `source` | `tool` (a judged file tool call), `command`, `commit`, `turn_start` or `reload`. |
+| `verdict` | `accepted` or `rejected`. |
+| `flags` | Facts that the app finds in the change itself, with no model: `reach` (`core.mode` set to `live`, or a new manage tool, peer or knowledge store), `core` (another `[core]` table), `operator_section` (another operator section of `AGENTS.md`), `judge` (another `[judge]` table) and `goal`. |
+| `reason` | Why the change was rejected, or an empty text. |
+| `answers` | The answer to each question: `yes`, `no`, `unsure`, or `null` for a failed call. A change that a deterministic check rejected has no answers. |
+| `diff` | The unified diff that the judge saw, cut at 40,000 characters. A file that the read rules refuse (for example a symlink) has no diff. |
+
+The deterministic checks reject a change with no judge call: a file that
+the read rules refuse, an `agent.toml` that is not valid TOML, a
+`[core]` table that is not a valid definition or that the definition
+checks refuse, and a removed `agent.toml` or `AGENTS.md`.
 
 ## Agent object
 

@@ -625,6 +625,21 @@ class Git:
         )
         return out if code == 0 else None
 
+    async def store_blob(self, data: bytes) -> str:
+        """Store ``data`` as a blob of the git directory and return its
+        object ID (``hash-object -w --no-filters``). No ref names it: the
+        repack removes no object, and ``gc.auto`` is off."""
+        return await self._internal(
+            "hash-object", "-w", "--no-filters", "--stdin", data=data
+        )
+
+    async def read_blob(self, sha: str) -> bytes | None:
+        """The bytes of the blob ``sha``, or ``None``."""
+        if not sha or not all(c in "0123456789abcdef" for c in sha):
+            return None
+        code, out, _ = await self._exec(("cat-file", "blob", sha), None)
+        return out if code == 0 else None
+
     async def commit(self, author: Identity, message: str) -> str:
         """Commit each change of the tree on ``main`` (``add --all``) and
         return the new commit SHA.

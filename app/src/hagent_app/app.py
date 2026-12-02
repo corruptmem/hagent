@@ -197,6 +197,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         tools=tools,
         inputs=inputs,
     )
+    code.definition_check = agents.definition_check
     http.add_routes(code.routes())
     # The change requests of code agents (TASK-66.9): the intake after each
     # agent commit, the notices and the decisions. It starts after the code

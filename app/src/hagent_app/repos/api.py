@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from hagent_app.agents.store import find_agent
+from hagent_app.code.guard_service import MAX_LIST, guarded_changes
 from hagent_app.http.errors import ApiError, json_response
 from hagent_app.repos import viewer
 from hagent_app.repos.git import GitError
@@ -43,6 +44,7 @@ COMMITS = f"{_BASE}/commits"
 COMMIT = f"{_BASE}/commits/{{sha:(?:[0-9a-f]{{40}}|[0-9a-f]{{64}})}}"
 CHANGES = f"{_BASE}/changes"
 STORAGE = f"{_BASE}/storage"
+GUARDED = f"{_BASE}/guarded"
 
 
 def _int(request: web.Request, name: str, low: int, high: int, default: int) -> int:
@@ -88,6 +90,7 @@ class RepoApi:
             web.get(COMMIT, self.commit),
             web.get(CHANGES, self.changes),
             web.get(STORAGE, self.storage),
+            web.get(GUARDED, self.guarded),
         ]
 
     async def _repo(self, request: web.Request) -> tuple[RepoService, str]:
@@ -199,3 +202,11 @@ class RepoApi:
                 "repack": None if record is None else record.to_json(),
             }
         )
+
+    async def guarded(self, request: web.Request) -> web.Response:
+        """The changes of the guarded paths with their verdicts, newest
+        first (TASK-109). ``limit`` is 1 to 200 (default 50)."""
+        service, agent_id = await self._repo(request)
+        limit = _int(request, "limit", 1, MAX_LIST, 50)
+        changes = await guarded_changes(service.database, agent_id, limit=limit)
+        return json_response({"changes": changes})

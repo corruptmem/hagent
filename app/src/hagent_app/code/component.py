@@ -52,6 +52,7 @@ from aiohttp import web
 
 from hagent_app.agents.service import AgentReader
 from hagent_app.code.api import CodeApi
+from hagent_app.code.guard_service import DefinitionCheck, GuardChecker
 from hagent_app.code.runtime import CodeOutcome, CodeRuntime, RuntimeParts, quota_of
 from hagent_app.code.runtree import remove_others
 from hagent_app.code.waker import (
@@ -148,6 +149,9 @@ class CodeComponent:
         self._running_poll_seconds = running_poll_seconds
         self._runtime: CodeRuntime | None = None
         self._waker: Waker | None = None
+        # The definition checks of the app, for an accepted core (TASK-109).
+        self.definition_check: DefinitionCheck | None = None
+        self._guard: GuardChecker | None = None
         self._wake_seconds = wake_seconds
         self._unsubscribe: Callable[[], None] | None = None
         self._tasks: set[asyncio.Task[Any]] = set()
@@ -505,8 +509,21 @@ class CodeComponent:
                 oneoff=lambda: self._oneoff_runner,
                 refusal_fallback=self._refusal_fallback,
                 cache_table=lambda: self.cache_table or CacheTable(),
+                guard=lambda: self.guard_checker(ctx),
             )
         )
+
+    def guard_checker(self, ctx: AppContext) -> GuardChecker | None:
+        """The diff check of the guarded paths (TASK-109), or ``None``
+        before the repositories start."""
+        service = self._repos.service if self._repos is not None else None
+        if service is None:
+            return None
+        if self._guard is None or self._guard.repos is not service:
+            self._guard = GuardChecker(
+                ctx.db, service, check_definition=self.definition_check
+            )
+        return self._guard
 
     def _oneoff(self, ctx: AppContext) -> Any:
         """The runner of the one-off workers of ``code.test_invoke``
