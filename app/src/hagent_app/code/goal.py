@@ -880,7 +880,8 @@ class GoalState:
             instructions. `criteria` are the done criteria: each one has
             `cites`, a verbatim quote of the operator instructions that it
             serves. `reason` says why you set or change the goal. The app
-            keeps the goal in `.hagent/goal.json`; you cannot write that file."""
+            keeps the goal in `.hagent/goal.json`; the judge checks each
+            file tool change of it."""
             return await self.set_goal(text, criteria, reason)
 
         async def claim_goal_done(

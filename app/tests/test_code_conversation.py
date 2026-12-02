@@ -318,10 +318,11 @@ async def test_the_instructions_hold_operator_md_before_agents_md(rig: Rig) -> N
     assert "SKILL_MARK" in text
 
 
-def test_the_preamble_says_that_operator_md_wins() -> None:
-    """AC2: the conflict rule."""
-    assert "`OPERATOR.md` wins over each `AGENTS.md` file" in PREAMBLE
-    assert "When they conflict, follow `OPERATOR.md`" in PREAMBLE
+def test_the_preamble_says_that_the_operator_section_wins() -> None:
+    """AC2: the conflict rule (TASK-109: the operator section of AGENTS.md)."""
+    assert "The operator section wins over the rest of each `AGENTS.md`" in PREAMBLE
+    assert "When they conflict, follow the operator section." in PREAMBLE
+    assert "OPERATOR.md" not in PREAMBLE
 
 
 async def test_the_preamble_tells_the_agent_to_commit_state_and_ignore_churn(
