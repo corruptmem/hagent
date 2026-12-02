@@ -1,10 +1,11 @@
 ---
 id: TASK-86
 title: Asynchronous approvals and questions for code agents
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder-task86'
 created_date: '2026-12-01 01:09'
-updated_date: '2026-12-02 02:11'
+updated_date: '2026-12-02 10:48'
 labels:
   - code-first
   - approvals
@@ -30,8 +31,45 @@ Operator request 2026-12-01: approvals and questions must not block a code agent
 - [ ] #6 Approval rules, scope checks, shadow mode and the audit log apply unchanged; a test proves a denied call never reaches HA
 <!-- AC:END -->
 
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Design (from the research note): every call path files the request and returns at once. A decision always becomes a wake reason. WakeInbox (TASK-80.3) delivers it into a running turn before the next model request; else it starts the next turn. Handler code gets an invocation with the new source `operator`.
+
+1. Phase 1: research note in the task notes (AC #1).
+2. Phase 2, store and service: a timestamp migration extends `approval_requests` with `mode` (`wait`, `async`), `kind` (`call`, `question`), `origin` (`turn`, `code`), `tool_call_id`, `dedupe_key`, `arguments`, `question`, `answer`, `result`, `run_at`, `delivered_at`. A unique index on pending (agent, dedupe_key). `ApprovalService` gets `file_async` (no wait, no 300-second timeout, a runaway expiry of 30 days), and `answer` applies an async answer with no waiter. Start and stop expire only `wait` rows. A delivery step claims each decided async row once: for an accepted call it re-runs the stored call through `ToolExecutor.execute` (scope, approval rules, recheck, shadow, audit unchanged), stores the result, then files the wake reason (turn origin) or submits an `operator` invocation (code origin), and sets `delivered_at`. A restart re-runs this step for rows that are decided and not delivered; a row whose run started and has no result gets `failed` ("the app stopped during the call").
+3. Phase 3, code turns: an async `ApprovalGate` for code turns (`AsyncApprovalGate`): a call that needs approval files an async request keyed by the normalised prepared request and returns `approval_pending` with the request ID. A repeated pending call returns the same ID. The re-run after an accept uses a gate that accepts only the matching request; a different prepared request gets `approval_stale`. A version change of the agent alone does not make the call stale (agents edit `agent.toml` now); the scope check runs against the current definition. Code-origin, shadow and dry-run refusals stay first. The 300-second wait goes away for code turns; the wait gate stays for the rule stage and other callers.
+4. Phase 4, questions: a turn tool `ask_operator(question, options?, multi_select?, allow_text?)` (AskUser question shape; free text, or 2-6 options with an optional free-text answer). It files a question and returns at once. The turn prompt lists the open requests of the agent, so the agent does not ask again. A repeated open question returns the same ID.
+5. Phase 5, goal: `report_blocked` and `escalate()` go. The goal stall escalation files an operator question. Verifier rules 4 and 5 key on a question that the agent asked in the turn, or an open question after the escalation. An operator answer wake ends an escalation (as `operator_decided`). The goal pause rule stays.
+6. Phase 6, handler code: code tool `operator.ask` and `operator.request_call` (file an async approval for one tool call), in `CODE_TOOL_NAMES`, generated into the client library; new invocation kind `operator` in `SOURCE_KINDS` and client types. Out-of-scope safety tests for each new tool. Ordinary approval-needing calls from code keep `approval_required`.
+7. Phase 7, API and UI: `POST api/approvals/{id}/answer` takes a question answer (`selected`, `text`); the request object gets the new fields. Requests tab: a "Waiting for you" section first, one-tap option and accept/reject buttons, short text input. Agent list: an attention marker with the count of pending requests. Notification: option buttons for a single-select question with at most 3 options.
+8. Docs: docs/api.md, design-code-first (goal tools, approvals, invocation kinds), ADR note, changes/TASK-86.md. Touched tests only through the slot script.
+
+Out of scope, for the lead: ApprovalReviewer (see the note).
+<!-- SECTION:PLAN:END -->
+
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Operator 2026-12-02: requests to the operator (OPERATOR.md and core requests, goal escalation) become asynchronous approvals and ask-the-operator questions; TASK-109 leaves one escalate() helper for this task to swap. Plan ApprovalReviewer (harness) for routine approvals and ToolCallJudge as decided in TASK-109. Next after TASK-109.
+
+## Research note (AC #1)
+
+Versions: pydantic-ai-slim 2.77.0, pydantic-ai-harness 0.77.0. Paths are under `.venv/lib/python3.14/site-packages/`.
+
+Requirement that decides the design: a request that waits must not hold the turn. Each call path (a direct tool call, `run_code`, a sub-agent, the dynamic workflow) must file the request and return at once. The request must survive the end of the turn and an app restart.
+
+| Built-in | What it does | Used? | Why |
+|---|---|---|---|
+| `HandleDeferredToolCalls` (two-argument form) | Answers deferred calls inside the run (`pydantic_ai/capabilities/deferred_tool_handler.py:48`). | Kept as now (`refuse_deferred`) | hagent approvals run in the tool executor, not as Pydantic AI deferred calls. The handler only answers in place. |
+| `HandleDeferredToolCalls` (resume-token form) and `wait_for_external_event` | The run waits until code resolves a token (`deferred_tool_handler.py:65-74`, `pydantic_ai/external_events.py:223`, `:299`). | No | The wait holds the whole run step. In a run without a durable engine the wait lives only in the process (`external_events.py:11-13`), so it does not survive a restart. |
+| `DeferredToolRequests` / `DeferredToolResults` | The run ends with the open calls; a second run resumes with the results. | No | The run ends at the first approval, so the model cannot go on in the same turn (AC #2). |
+| `BackgroundTools` | Runs a tool as a task and sends the result as a `BackgroundToolResultPart` later (`pydantic_ai_harness/background_tools/_capability.py:360-439`). | No | It holds the turn: when the model ends while a task is live, `after_node_run` waits for the next outcome (`_capability.py:463-475`), and a pause waits for each live task (`:448-458`). A question that waits a day would hold the turn for a day. `ApprovalRequired` and `CallDeferred` from a background call become failure text (`:405-406`), so a background call cannot defer. `run_code` calls run in the foreground (README "Letting the model decide"). |
+| `AskUser` | Tool `ask_user_question`: 1-10 questions, each with 2-6 options; an answerer answers, or `answerer=None` defers with `CallDeferred` (`ask_user/_toolset.py:123`). | Shape only | It blocks (answerer) or defers (no answerer). The model cannot ask for free text (README "Writing an answerer"). hagent uses its limits for the options (`ask_user/_types.py:29-37`: label 50, description 200, question 500, 2-6 options) and adds a free-text question and an optional free-text answer. |
+| `ApprovalReviewer` | A second model approves low-risk deferred approvals (`approval_reviewer/_capability.py:204`, `handle_deferred_tool_calls`). | No (follow-up) | It reviews only Pydantic AI deferred approvals. The review method is private (`_review_call`, `:231`). hagent approvals run in the executor. Use needs a decision of the lead: move the approvals of code turns to `ApprovalRequired`, or call a public review API when the harness has one. |
+| `DenyUnanswered` | Denies held approvals and unanswered `AskUser` questions in an unattended run (`deny_unanswered/_capability.py:32`). | No | hagent never holds a deferred call: it files the request and the turn goes on. |
+| `RunContext.enqueue` | Adds content to the next model request; safe from tools, hooks and other threads (`pydantic_ai/_run_context.py:1162`). | Yes, through `WakeInbox` | hagent already delivers wake reasons into a running turn with it (`code/conversation.py` `WakeInbox`, TASK-80.3). A decision becomes a wake reason, so one path covers "same turn" and "next turn". |
+| `StepPersistence` | Snapshots the message history at each step. | No | It does not restore capability state or deduplicate side effects (README "What this capability does not do"). The request state lives in the app database. |
+
+Result: the lead's working design changes in one point. A held call does not become a background call. The call files an asynchronous request in `approval_requests` and returns `approval_pending` with the request ID at once. The decision becomes a wake reason. `WakeInbox` puts it into the running turn before the next model request (same turn), or the wake starts the next turn. After an accept, the app runs the stored call through `ToolExecutor.execute` again, so the scope check, the approval rules, shadow mode and the audit log apply unchanged.
 <!-- SECTION:NOTES:END -->
