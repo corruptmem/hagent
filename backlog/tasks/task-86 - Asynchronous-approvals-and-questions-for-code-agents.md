@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder-task86'
 created_date: '2026-12-01 01:09'
-updated_date: '2026-12-02 10:48'
+updated_date: '2026-12-02 11:40'
 labels:
   - code-first
   - approvals
@@ -23,12 +23,12 @@ Operator request 2026-12-01: approvals and questions must not block a code agent
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A research note in the task lists each built-in considered, what it does, and why it was used or not, with source references
-- [ ] #2 A code turn call that needs approval does not block the model: the model continues, and the decision or the result arrives later in the same turn; a test proves the model made another request before the decision
-- [ ] #3 The agent can ask the operator a multiple-choice question, and the answer reaches it without blocking; a test covers it
-- [ ] #4 A request outlives the end of its turn and an app restart without duplicates, and a later answer reaches the next turn as a wake reason
-- [ ] #5 The handler code can file an asynchronous approval request and gets the decision as a later invocation
-- [ ] #6 Approval rules, scope checks, shadow mode and the audit log apply unchanged; a test proves a denied call never reaches HA
+- [x] #1 A research note in the task lists each built-in considered, what it does, and why it was used or not, with source references
+- [x] #2 A code turn call that needs approval does not block the model: the model continues, and the decision or the result arrives later in the same turn; a test proves the model made another request before the decision
+- [x] #3 The agent can ask the operator a multiple-choice question, and the answer reaches it without blocking; a test covers it
+- [x] #4 A request outlives the end of its turn and an app restart without duplicates, and a later answer reaches the next turn as a wake reason
+- [x] #5 The handler code can file an asynchronous approval request and gets the decision as a later invocation
+- [x] #6 Approval rules, scope checks, shadow mode and the audit log apply unchanged; a test proves a denied call never reaches HA
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -72,4 +72,28 @@ Requirement that decides the design: a request that waits must not hold the turn
 | `StepPersistence` | Snapshots the message history at each step. | No | It does not restore capability state or deduplicate side effects (README "What this capability does not do"). The request state lives in the app database. |
 
 Result: the lead's working design changes in one point. A held call does not become a background call. The call files an asynchronous request in `approval_requests` and returns `approval_pending` with the request ID at once. The decision becomes a wake reason. `WakeInbox` puts it into the running turn before the next model request (same turn), or the wake starts the next turn. After an accept, the app runs the stored call through `ToolExecutor.execute` again, so the scope check, the approval rules, shadow mode and the audit log apply unchanged.
+
+Implementation (phases 2 to 7, commits 75e838e to 36a4f78):
+
+- Store: approval_requests gets mode (wait/async), kind (call/question), origin, dedupe key and the delivery fields (migration 20261202105034_operator_requests). An async request has no settings time limit; it expires after 30 days. App start and stop expire only wait rows.
+- Calls of a code turn that need approval file an async request and return approval_pending at once. The delivery (approvals/delivery.py) runs an accepted call one time through ToolExecutor.execute with ToolContext.approved_request, then gives the decision to the agent: a request_decision wake reason (merged in the same transaction that sets delivered_at) or, for the handler code, an invocation with source and kind "operator".
+- New tools: operator.ask (turn and handler code) and operator.request_call (handler code only; a turn files by itself). Client library, CLI commands, OperatorInvocation type and frontend tool names updated.
+- Goal: report_blocked removed. An open request to the operator is a turn-end state; such a turn still counts as idle. The stall pause escalates as before and files one app question (GoalOperator); its answer resumes the goal; "Resume goal" withdraws it (ApprovalService.withdraw).
+- API: POST api/approvals/{id}/answer takes decision "answer" with selected and text for a question. UI: "Waiting for you" at the top of the Requests tab (one-tap options, short text, Decline; Accept/Reject for held calls) and an "N waiting" marker in the agents list.
+- Docs: design-code-first 11.6 and the goal rules, docs/api.md (Approvals, goal fields, invocation kinds), ADR 2026-12-02-ask-the-operator-without-blocking-the-agent, changes/TASK-86.md.
+
+Verification (touched tests only, through the slot script):
+- AC2: test_code_async_approvals::test_a_held_call_does_not_hold_the_turn (3 model requests; the second sees approval_pending, the third gets the decision in the same turn).
+- AC3: test_operator_requests::test_a_question_of_a_turn_returns_at_once, test_question_answer_reaches_the_agent; test_code_conversation::test_an_open_question_ends_later_turns_without_a_repeat.
+- AC4: test_operator_requests::test_request_outlives_a_restart_and_is_delivered_once, test_same_call_again_gets_the_same_request, test_recover_delivers_a_decision_from_before, test_call_interrupted_by_a_stop_never_runs_twice.
+- AC5: test_operator_requests::test_handler_code_files_a_call_and_gets_the_decision_later; test_code_declarations::test_an_operator_decision_reaches_the_handler_code (real code runtime, OperatorInvocation).
+- AC6: test_rejected_call_never_reaches_ha, test_a_shadow_call_files_nothing_and_never_reaches_ha, test_a_plain_code_call_keeps_its_refusal, the operator.request_call out-of-scope cases in test_code_calls, test_changed_call_after_accept_is_stale.
+- 20 touched test files: 1117 passed; the only failures are the 2 known sandbox.run failures of impl2. Frontend npm run check: 539 passed. The full mise run check was not run (lead runs it after the merge).
+
+Open points for the lead:
+- ApprovalReviewer (harness) is a follow-up: it reviews only deferred approvals in a run, and _review_call is private.
+- The file and CLI tools that need approval (tree.*, shell.*) cannot run again after an accept: the main executor does not have them. Today they still refuse with approval_required from code, so nothing is filed for them.
+- operator_decided ends a goal escalation only on a question answer (or an old "operator" change request), not on a held-call decision.
+
+Correction to the open point on file and CLI tools: the approval rules of the core cannot name the tree and shell tools yet (design-code-first 11.4), so none of them needs approval today. When a later task lets the rules name them, the delivery must run them with the turn executor, because the main executor does not have them.
 <!-- SECTION:NOTES:END -->
