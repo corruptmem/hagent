@@ -1237,13 +1237,14 @@ that ended after that snapshot (`ran`: the same fields and the `status`
 `completed` or `failed`): the history does not hold its result. The
 `earlier` field holds the IDs of the stopped turns before it in a row,
 and both lists cover these turns too. The agent must check the state
-before it repeats such a call. A budget stop resumes when the budget is free again. After 3
+before it repeats such a call. A budget stop resumes when the budget is free again. After 20
 app stops in a row of the same work, the app adds no more `resume`
 reason. A turn that fails for another reason does not resume.
 
 A turn that ends ok with its goal open and with milestone progress gets
 the `resume` reason with `cause` `goal`: the next turn continues the goal,
-at most 5 times in a row. This limit is fixed. It is not
+at most 100 times in a row, a runaway detector only (the cost budget is
+the real limit). This limit is fixed. It is not
 `turns.goal_stall_turns`, which counts the idle turns.
 
 When the operator turns an agent off or deletes it, or turns the setting
@@ -1304,7 +1305,7 @@ block.
 
 A turn that fails, or that an app stop interrupts, puts its request
 decisions and chat messages back into the pending wake. The next timer
-check (each 30 s) retries them. After 3 failed retries in a row, the app
+check (each 30 s) retries them. After 20 failed retries in a row, the app
 drops them and logs a warning. Failed turns of other reasons do not count.
 
 #### Show the wake state

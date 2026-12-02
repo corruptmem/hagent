@@ -1562,7 +1562,7 @@ why. The turn writes its plan
 before each model request when it changed, so the resumed turn sees the
 plan of the stopped turn. A budget stop resumes when the budget is free
 again: no turn starts while the budget is spent. A resumed turn that the
-app stops again counts one more attempt. After 3 attempts, the app adds no
+app stops again counts one more attempt. After 20 attempts, the app adds no
 more `resume` reason. A turn that fails for another reason (a provider
 error, the loop check) does not resume.
 
@@ -1755,7 +1755,8 @@ progress report, and the goal stays open.
 At the end of an ok turn with an `active` goal, the app counts milestone
 progress. With progress, the idle count goes back to 0, and the wake
 service adds the `resume` reason with the cause `goal`: the next turn
-continues the goal at once, at most 5 times in a row. With no progress,
+continues the goal at once, at most 100 times in a row (a runaway
+detector only; the cost budget is the real limit). With no progress,
 no follow-up turn comes. The turn is an **idle turn** only when the goal
 loop ran (the verifier checked a final answer) and the agent had goal work
 that it could do: not every open milestone waits, and the `planning`
@@ -2530,7 +2531,7 @@ wake service, and `code/wakes.py` holds the merge and the rate policy:
 - A turn that fails, or that an app stop interrupts, puts its request
   decisions and chat messages back into the pending wake: they come only
   once. The next timer check retries them, not the end of the failed
-  turn. After 3 failed retries in a row, the app drops them and logs a
+  turn. After 20 failed retries in a row, the app drops them and logs a
   warning, so a provider that is down cannot start a loop of turns.
   Failed turns of other reasons do not count.
 - With no conversation runner bound (until TASK-66.8.2), the wakes stay
@@ -2869,13 +2870,13 @@ turn from the flags. A pipeline agent ignores the table.
 | Pydantic AI `NativeCompaction` | yes | `capabilities.native_compaction` | On a model that compacts on demand (the OpenAI Responses API), the provider compacts the history when the context is above the target. The context is the reported usage of the last response, or an estimate of the history, the instructions and the tool definitions when that is larger. It then replaces `TieredCompaction`. Each compaction call goes through the meter (purpose `code_compaction`). Other models (OpenRouter) keep `TieredCompaction`. |
 | Cache expiry compaction (TASK-99) | yes | `capabilities.cache_expiry_compaction` | Between turns, when no turn is due before the prompt cache expires, Pydantic AI `Agent.compact_history` (reason `cache_expiry`) compacts the conversation with the provider compaction, shortly before the expiry (section 11.3). Only when the cost model says that it costs less. The call goes through the meter (purpose `code_compaction`). |
 | harness `Memory` | yes | `capabilities.memory` | The notebook in `knowledge/memory/`, behind the tool executor (section 11.3). Only with the file tools. |
-| harness `Advisor` | yes | `capabilities.advisor` | The model asks the summary model for advice, at most 3 times in a turn. Local only, so the call goes through the meter (purpose `code_advisor`). |
+| harness `Advisor` | yes | `capabilities.advisor` | The model asks the summary model for advice, at most 100 times in a turn. Local only, so the call goes through the meter (purpose `code_advisor`). |
 | harness `BackgroundTools` | yes | `capabilities.background_tools` | `run_command` (also with `hagent invoke`) runs in the background. Each call still goes through the tool executor. |
 | Pydantic AI `FileUnderstanding` | yes | `capabilities.file_understanding` | A file that the chat model cannot read goes to the summary model (purpose `code_file_understanding`). |
 | Pydantic AI `WebSearch` | yes | `capabilities.web_search` | Runs at the provider. The native tool is optional: a model without it leaves it out, and the turn does not fail. No local fallback. |
 | Pydantic AI `WebFetch` | yes | `capabilities.web_fetch` | As `WebSearch`. OpenAI and OpenRouter do not offer it today, so it has no effect there. |
-| harness `SubAgents` | yes | `capabilities.sub_agents` | `delegate_task` runs a helper agent on the summary model (purpose `code_sub_agent`) with the same tool functions as the turn, so each of its tool calls goes through the tool executor. At most 5 delegations, 20 requests and 10 minutes each, depth 2. |
-| harness `DynamicWorkflow` | yes | `capabilities.dynamic_workflow` | `run_workflow` runs a Monty script that calls the helper agent. At most 8 helper calls. The same tool rule as `SubAgents`. |
+| harness `SubAgents` | yes | `capabilities.sub_agents` | `delegate_task` runs a helper agent on the summary model (purpose `code_sub_agent`) with the same tool functions as the turn, so each of its tool calls goes through the tool executor. At most 100 delegations, 1000 requests and 2 hours each, depth 2: runaway detectors only, the cost budget is the real limit. |
+| harness `DynamicWorkflow` | yes | `capabilities.dynamic_workflow` | `run_workflow` runs a Monty script that calls the helper agent. At most 100 helper calls, sharing the 1000 requests of the helper. The same tool rule as `SubAgents`. |
 | harness `CodeMode` | yes | `capabilities.code_mode` | `run_code` runs a Monty script that calls the hagent tools of the core (`ha.*`, `knowledge.*`, `llm.*`). Monty has no files and no network. Each tool call goes through the tool executor. These tools are then not offered as direct tool calls. |
 | harness `TrajectoryJudge` | yes | `capabilities.trajectory_judge` | Every 10 requests, the summary model reviews the recent turn and can steer it (purpose `code_judge`). With an open goal, its review focus is the goal, its criteria and the milestones. |
 | harness `RefineOutput` | yes | `capabilities.refine_output` | One more request before the turn ends: the model reviews its final text and gives it again. |
