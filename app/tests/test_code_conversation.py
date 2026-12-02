@@ -33,6 +33,7 @@ from typing import Any
 import pytest
 from hagent_app.agents import store as agent_store
 from hagent_app.agents.models import Agent
+from hagent_app.change_requests.service import RequestRow, decision_wake
 from hagent_app.code import records, turn_rows, wake_store
 from hagent_app.code.agent_toml import Declarations
 from hagent_app.code.conversation import (
@@ -52,7 +53,12 @@ from hagent_app.code.conversation import (
     turn_skills,
 )
 from hagent_app.code.declarations import APPLIED, _put_last_valid
-from hagent_app.code.goal import DISTIL_GAP, NUDGE_GAP, operator_sha
+from hagent_app.code.goal import (
+    DISTIL_GAP,
+    NUDGE_GAP,
+    PURPOSE_GOAL_VERIFY,
+    operator_sha,
+)
 from hagent_app.code.history import (
     MAX_SNAPSHOTS_PER_RUN,
     NEW_CONVERSATION,
@@ -67,6 +73,7 @@ from hagent_app.code.wakes import Failure, Wake
 from hagent_app.envs.service import CLIENT_LINE
 from hagent_app.envs.store import CLIENT_UPDATED
 from hagent_app.providers.errors import BudgetExceededError
+from hagent_app.providers.meter import current_purpose
 from hagent_app.providers.retry import RetryingModel, RetryPolicy
 from hagent_app.repos.git import APP
 from hagent_app.repos.service import RepoService
@@ -1463,12 +1470,17 @@ def _turn_prompt(rig: Rig) -> str:
     return _prompt_text(rig.script.requests[-1][0])
 
 
+# The meter purposes of the requests of the goal judge.
+JUDGE_PURPOSES: list[str | None] = []
+
+
 def _judging(turn: Reply, *, met: bool, faithful: bool = True) -> Reply:
     """``turn`` for the turn, and a verdict for each request of the goal
     judge: the judge agent has an output tool, a turn has none."""
 
     def reply(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         if info.output_tools:
+            JUDGE_PURPOSES.append(current_purpose.get())
             verdict = {
                 "faithful": faithful,
                 "faithful_reason": "ok" if faithful else "it drops a rule",
@@ -1490,7 +1502,7 @@ CLAIM = (
             {
                 "criterion": "c1",
                 "evidence": "the knowledge note shows it",
-                "paths": ["knowledge/heating.md"],
+                "paths": ["/repo/knowledge/heating.md"],
             }
         ],
     },
@@ -1591,8 +1603,11 @@ async def test_the_verifier_accepts_a_claim_with_evidence(rig: Rig) -> None:
     _write_goal(rig, agent)
     rig.write(agent, "knowledge/heating.md", "EVIDENCE_TEXT: on all week\n")
     rig.script.reply = _judging(_steps(CLAIM), met=True)
+    JUDGE_PURPOSES.clear()
     outcome = await rig.turn(agent)
     assert outcome.ok, outcome.error
+    # The judge is metered with its own purpose.
+    assert JUDGE_PURPOSES == [PURPOSE_GOAL_VERIFY]
     goal = _goal_file(rig, agent)
     assert goal["status"] == "done"
     verdict = goal["verdicts"][-1]
@@ -1715,13 +1730,81 @@ async def test_a_stalled_goal_escalates_to_the_operator(rig: Rig) -> None:
     await rig.turn(agent)
     before = len(_retries(rig.script.requests[start][0]))
     assert len(_retries(rig.script.requests[-1][0])) == before
-    # The decision of the operator ends the escalation.
+    # A decision of another kind (a package request needs no approval)
+    # does not end the escalation.
     wake = Wake()
-    wake.add_request_decision({"id": "r1", "status": "rejected", "note": "wait"})
+    wake.add_request_decision(_decision("r0", "packages"))
+    await rig.turn(agent, wake)
+    assert _goal_file(rig, agent)["status"] == "escalated"
+    # The decision of the operator on an operator request ends it.
+    wake = Wake()
+    wake.add_request_decision(_decision("r1", "operator"))
     await rig.turn(agent, wake)
     goal = _goal_file(rig, agent)
     assert goal["history"][-1]["event"] == "resumed"
     assert goal["status"] == "active"
+
+
+def _decision(request_id: str, kind: str) -> dict[str, Any]:
+    """The ``request_decision`` wake data of a decided request."""
+    row = RequestRow.from_row(
+        (
+            request_id,
+            "a",
+            kind,
+            "rejected",
+            "c",
+            "b",
+            "t",
+            None,
+            "r",
+            1,
+            None,
+            "wait",
+            None,
+            "{}",
+            "t",
+            "t",
+            "t",
+            None,
+        )
+    )
+    return decision_wake(row)
+
+
+async def test_a_goal_revised_at_each_turn_still_escalates(rig: Rig) -> None:
+    """AC4: a revision of an open goal is no progress, so rewording the goal
+    at each turn does not keep the goal going."""
+    agent = await rig.agent(capabilities=GOAL_CAPABILITIES, turns__goal_stall_turns=2)
+    _write_goal(rig, agent)
+    for n in range(2):
+        rig.script.reply = _steps(
+            ("set_goal", {"text": f"Warm {n}", "criteria": CRITERIA, "reason": "r"})
+        )
+        outcome = await rig.turn(agent)
+    goal = _goal_file(rig, agent)
+    assert goal["status"] == "escalated"
+    assert outcome.goal is None
+
+
+async def test_the_goal_tools_never_reach_ha_or_a_store(rig: Rig) -> None:
+    """AGENTS.md safety rule for new tools: the goal tools change only the
+    goal file. A turn that sets a goal, claims it and runs the judge sends
+    no HA command and no store call."""
+    agent = await rig.agent(capabilities=GOAL_CAPABILITIES, tools__ha=CONTROL_KITCHEN)
+    rig.h.reset()
+    rig.script.reply = _judging(
+        _steps(
+            ("set_goal", {"text": "Keep it warm", "criteria": CRITERIA, "reason": "r"}),
+            CLAIM,
+        ),
+        met=True,
+    )
+    outcome = await rig.turn(agent)
+    assert outcome.ok, outcome.error
+    assert _goal_file(rig, agent)["status"] == "done"
+    assert rig.h.ha.ha_commands() == []
+    assert rig.h.store_calls() == []
 
 
 async def test_the_instructions_with_a_goal(rig: Rig) -> None:

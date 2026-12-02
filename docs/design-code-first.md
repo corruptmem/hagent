@@ -1662,9 +1662,10 @@ Terms:
   progress for too long).
 - **Milestone**: a step of the plan of the harness `Planning` capability.
 - **Milestone progress**: a step that the plan held, not completed, at
-  the start of the turn is `completed` at its end. A distilled or revised
-  goal and an accepted claim also count. A new, reworded or cancelled
-  step does not count.
+  the start of the turn is `completed` at its end. A distilled goal (no
+  goal before, a stale goal, or a new goal after a done one) and an
+  accepted claim also count. A revision of an open goal, and a new,
+  reworded or cancelled step do not count.
 
 The goal tools are function tools of the turn, not hagent tools: they
 change only the goal file, never HA or a store. The tool set is the same
@@ -1674,8 +1675,8 @@ the state does not permit.
 - `set_goal(text, criteria, reason)`: set or revise the goal. It refuses
   a criterion whose `cites` the operator instructions do not hold (the
   compare ignores case and runs of white space). The goal gets the hash of
-  the current operator instructions. A revision of an escalated goal stays
-  escalated.
+  the current operator instructions. A revision of an open goal keeps its
+  idle count, and a revision of an escalated goal stays escalated.
 - `claim_goal_done(summary, evidence)`: record a claim with the evidence
   for each criterion and up to 10 paths of the working tree. It refuses
   while the goal is missing, stale or escalated.
@@ -1685,8 +1686,8 @@ the goal file:
 
 - A goal whose hash is not the hash of the current operator instructions
   becomes `stale`, and its claim goes.
-- An escalated goal becomes `active` again when the wake has a request
-  decision.
+- An escalated goal becomes `active` again when the wake has the decision
+  of an operator request (`requests/OPERATOR.md`).
 
 The harness `Goal` capability states the goal in the instructions: the
 goal text and the criteria, or the request to distil the goal, or the

@@ -484,6 +484,10 @@ class GoalState:
             )
         at = self._at()
         old = self.goal
+        # A distil (no goal, a stale goal, or a new goal after a done one)
+        # is progress. A revision of an open goal is not: it keeps the idle
+        # count, so a goal reworded at each turn still escalates.
+        fresh = old is None or old.status in ("stale", "done")
         status: GoalStatus = "active"
         if old is not None and old.status == "escalated":
             # A new goal text does not end an escalation: the operator does.
@@ -497,7 +501,7 @@ class GoalState:
             operator_sha=self.sha,
             status=status,
             set_at=at,
-            idle_turns=0 if status == "active" else (old.idle_turns if old else 0),
+            idle_turns=0 if fresh or old is None else old.idle_turns,
             requests_at_escalation=old.requests_at_escalation
             if old is not None and status == "escalated"
             else None,
@@ -512,7 +516,7 @@ class GoalState:
         goal.event(at, self.turn, event, reason.strip()[:MAX_CRITERION])
         self.goal = goal
         self.distil = False
-        self.changed = True
+        self.changed = self.changed or fresh
         await self.save()
         listed = criteria_text(goal.criteria)
         return f"The goal is set ({goal.status}). Done criteria:\n{listed}"
@@ -684,7 +688,14 @@ class GoalState:
         claim and the evidence files that the app reads itself."""
         files: list[str] = []
         total = 0
-        paths = list(dict.fromkeys(p for e in claim.evidence for p in e.paths))
+        # The agent sees the tree at /repo: a path of the tree tools works.
+        paths = list(
+            dict.fromkeys(
+                p.strip().removeprefix("/repo/").lstrip("/")
+                for e in claim.evidence
+                for p in e.paths
+            )
+        )
         for path in paths[: MAX_PATHS * 2]:
             data = read_file(self.tree, path, MAX_FILE_BYTES, any_mode=True)
             if isinstance(data, Refusal):

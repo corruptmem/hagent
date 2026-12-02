@@ -1563,7 +1563,11 @@ class ConversationRunner:
         hidden = await self._hidden(agent.id)
         plan = await self._load_plan(agent, tree)
         goal = await self._goal(
-            agent, tree, plan, turn_id, decided=bool(wake.request_decisions)
+            agent,
+            tree,
+            plan,
+            turn_id,
+            decided=any(d.get("kind") == "operator" for d in wake.request_decisions),
         )
         tools = ConversationTools(
             executor,
@@ -2043,6 +2047,10 @@ class ConversationRunner:
             return retrying_like(summary, PurposeModel(plain_summary, purpose))
 
         goal_on = goal is not None and goal.has_operator
+        # A done goal keeps the plain chat rule: no goal work is open.
+        goal_open = goal_on and not (
+            goal is not None and goal.goal is not None and goal.goal.status == "done"
+        )
         if goal is not None:
             goal.side_model = side_model
 
@@ -2070,7 +2078,7 @@ class ConversationRunner:
         return ModelAgent(
             model,
             name="code",
-            instructions=[preamble(goal=goal_on), operator_text(agent)],
+            instructions=[preamble(goal=goal_open), operator_text(agent)],
             tools=core_tools + turn_tools + (goal.tools() if goal else []),
             output_type=str,
             retries={

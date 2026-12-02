@@ -70,13 +70,16 @@ mechanism. The new verifier replaces the plan verifier as its `verify`.
    as the retry text of the `Goal` capability.
 5. The plan holds the milestones of the goal and persists in
    `.hagent/plan.json`. The turn check counts milestone progress, not an
-   empty plan. A new, reworded or cancelled step is no progress. A turn
+   empty plan. A new, reworded or cancelled step is no progress, and a
+   revision of an open goal is no progress either. A turn
    with no progress and no claim gets one nudge. After
    `turns.goal_stall_turns` ok turns in a row with no progress (default 6),
    the goal escalates. The app then starts no goal follow-up turn. The
    verifier rejects the final answer until the agent has filed a request
-   in `requests/OPERATOR.md`. A decision of the operator on a request, or
-   a change of the operator instructions, ends the escalation.
+   in `requests/OPERATOR.md`. A decision of the operator on such a
+   request, or a change of the operator instructions, ends the escalation.
+   A decision of another kind (for example a package request, which
+   needs no approval) does not.
 6. TASK-100 removes `turns.goal` and the `[goal]` table of `agent.toml`.
    An old definition loads, and its next save leaves the field out. An old
    `[goal]` table is ignored, and the agent gets a note with the next
