@@ -1,1 +1,0 @@
-- `ha.find_entities` with `area_id` now finds every member of the area: an entity with its own area, or an entity of a device in the area. Hidden entities and entities with an entity category are members. Disabled entities are not. Service targets keep the HA rules. (TASK-132)

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.32
+
+- Fix: the brain folder of a code agent no longer grows past the 256 MiB bound of its commit. Before, the tree kept the newest 50 turns, and each turn holds a snapshot of the full conversation (often more than 10 MiB). 50 turns then went past the bound, and each brain commit failed. Now the app also removes the oldest turns until the folder holds at most 192 MiB. The turn that the next turn continues from stays. The app commits each old turn to git first, so git keeps every turn. An agent that is already above the bound comes back below it at its next turn, with no operator action. A commit that still fails on a bound records the repository event `brain_commit_failed` (TASK-130).
+- Fix: a turn that stops before its first provider call (for example when the daily budget is spent) no longer writes a copy of the conversation into `.hagent/history/`. Before, each budget retry added a run folder of the full history. The chat shows such a turn with no step history (TASK-130).
+
+- A spent daily budget raises an HA repair issue (TASK-131). The issue names the agent (or the installation), the budget, the spend and the reset time. It is a notification only, and it clears when the budget is free again: a new budget day or a higher budget. Link revision 5 adds the agent snapshot field `budgets`. Migration `20261202195523_budget_holds` stores the refusals of a budget.
+- A code agent with a spent budget no longer starts a failed resume turn every 10.5 minutes (TASK-131). The check now covers the installation budget and a rest that is too small for the next call. While the budget stays spent no turn row starts. The resume starts one turn when the budget is free, at once after a budget increase.
+
+- `ha.find_entities` with `area_id` now finds every member of the area: an entity with its own area, or an entity of a device in the area. Hidden entities and entities with an entity category are members. Disabled entities are not. Service targets keep the HA rules. (TASK-132)
+
 ## 0.5.31
 
 - Code agents get one issues digest (TASK-82.4). Errors, invalid results, attention requests and warnings that arrive together reach the agent in one turn, merged by fingerprint with counts, first and last time and one example. Fixed pacing replaces six turn settings: at most one issues turn in 10 minutes, a fingerprint that the agent already saw waits 10 minutes x 1.5 per delivery (at most 2 hours), and a new fingerprint goes into the next issues turn. The settings `turns.error_interval_minutes`, `turns.error_turns_per_day`, `turns.fix_attempts`, `turns.fix_quiet_hours`, `turns.attention_interval_minutes` and `turns.attention_turns_per_day` are gone. Old definitions with them still load, and the next save drops them.
