@@ -560,7 +560,7 @@ gives the rules. The rest of this section describes the earlier design.
 |---|---|---|
 | Models: conversation model, summary model, allowlist for LLM and decision calls from Python, price limits | Operator | `core.toml` |
 | Budgets: daily cost, cost of one turn, cost of the LLM calls of one invocation | Operator | `core.toml` |
-| Limits: invocation wall time, CPU time and memory of the worker, tool calls per invocation, turns per day, error turns per day | Operator | `core.toml` |
+| Limits: invocation wall time, CPU time and memory of the worker, tool calls per invocation, turns per day | Operator | `core.toml` |
 | Scopes: HA scope, tool groups, knowledge store attachments, peers | Operator | `core.toml` |
 | Outputs allowlist: the maximum number of outputs, and optional allowed key patterns and platforms | Operator | `core.toml` |
 | Approval rules | Operator | `core.toml` |

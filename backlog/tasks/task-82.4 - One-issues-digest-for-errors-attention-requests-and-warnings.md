@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-01 00:31'
-updated_date: '2026-12-02 17:30'
+updated_date: '2026-12-02 17:35'
 labels:
   - code-first
   - settings
@@ -54,4 +54,6 @@ Implemented on branch task-82.4.
 - Removed D16-D21 from TurnLimits (REMOVED_TURN_FIELDS); frontend types, help, defaults fixture; api.md, link.md, design-code-first 12.
 - Tests: new test_code_warnings.py (real bootstrap subprocess, frames, record, digest); rewrote pacing/repair tests in test_code_wakes.py with the fake clock.
 Note: bootstrap.py runs in the sandbox; TASK-87 may touch nearby code.
+
+Follow-up: the bootstrap captures log records through a log record factory, not a root handler, so basicConfig/dictConfig/lastResort of the agent code behave as before (tests for basicConfig and a traceback with no handler). The warning size cap counts bytes. mark_shown prunes the fingerprint rows (attention rows could grow). Agent status stays error while a repair issue is open (unchanged link rule). logs.errors description unchanged to avoid regenerating the client wheel.
 <!-- SECTION:NOTES:END -->

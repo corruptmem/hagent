@@ -33,7 +33,8 @@ sends a smaller frame in place of a result that is too large.
 
 **Warnings** (TASK-82.4). During each invocation the bootstrap collects
 the warnings of the code: each record of the ``logging`` module at level
-WARNING or higher (a handler on the root logger), and each warning of the
+WARNING or higher (a log record factory, so the handlers and the
+``basicConfig`` of the code do not change), and each warning of the
 ``warnings`` module (``warnings.showwarning``). Items of the same source
 and place merge, with a count and the newest text; at most
 ``MAX_WARNINGS`` items. The ``result`` and ``error`` frames carry them.
@@ -163,30 +164,23 @@ def _note(kind, source, level, path, function, line, text):
     item["text"] = str(text)[-2000:]
 
 
-class _Collect(logging.Handler):
-    def _other_handler(self, name):
-        logger = logging.getLogger(name)
-        while logger is not None:
-            if any(h is not self for h in logger.handlers):
-                return True
-            if not logger.propagate:
-                return False
-            logger = logger.parent
-        return False
+_record_factory = logging.getLogRecordFactory()
 
-    def emit(self, record):
-        try:
+
+# A record factory, not a handler: the logging set-up of the code
+# (basicConfig, dictConfig, logging.lastResort) stays as it is.
+def _log_record(*args, **kwargs):
+    record = _record_factory(*args, **kwargs)
+    try:
+        if record.levelno >= logging.WARNING:
             _note("log", record.name, record.levelname, record.pathname,
                   record.funcName, record.lineno, record.getMessage())
-            if len(logging.getLogger().handlers) == 1:
-                # No handler of the code: the record goes to stderr, as
-                # logging.lastResort writes it.
-                sys.stderr.write(record.getMessage() + "\\n")
-        except Exception:
-            pass
+    except Exception:
+        pass
+    return record
 
 
-logging.getLogger().addHandler(_Collect(logging.WARNING))
+logging.setLogRecordFactory(_log_record)
 warnings.simplefilter("always", append=True)
 _showwarning = warnings.showwarning
 
@@ -206,7 +200,9 @@ warnings.showwarning = _show
 def _take_warnings(frame):
     items = list(_warned.values())
     dropped = _state["dropped"]
-    while items and len(json.dumps(items, ensure_ascii=False)) > MAX_WARNING_BYTES:
+    while items and len(
+        json.dumps(items, ensure_ascii=False).encode()
+    ) > MAX_WARNING_BYTES:
         items.pop()
         dropped += 1
     frame["warnings"] = items

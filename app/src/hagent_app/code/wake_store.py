@@ -464,6 +464,8 @@ def mark_shown(conn: sqlite3.Connection, agent_id: str, wake: Wake, at: str) -> 
         row.shown_count += 1
         row.shown_at = at
         put_fingerprint(conn, row)
+    if items:
+        prune_fingerprints(conn, agent_id)
 
 
 def fingerprints(

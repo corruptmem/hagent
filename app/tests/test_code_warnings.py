@@ -50,8 +50,8 @@ class _Channel:
     """The app end of the channel of a bootstrap that runs with the Python
     of the tests (no sandbox)."""
 
-    def __init__(self, tmp_path: Path) -> None:
-        (tmp_path / "agent_mod.py").write_text(AGENT_CODE)
+    def __init__(self, tmp_path: Path, code: str = AGENT_CODE) -> None:
+        (tmp_path / "agent_mod.py").write_text(code)
         script = tmp_path / "worker.py"
         script.write_text(BOOTSTRAP_CODE)
         self.from_worker, worker_write = os.pipe()
@@ -137,6 +137,59 @@ def test_the_bootstrap_collects_the_warnings_of_each_invocation(
     err = channel.close()
     assert "slow sensor 2" in err
     assert "odd value" in err
+
+
+BASIC_CONFIG_CODE = """
+import logging
+
+logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+_LOG = logging.getLogger("agent")
+
+
+def handle(invocation):
+    _LOG.info("an info line")
+    try:
+        raise KeyError("k")
+    except KeyError:
+        _LOG.exception("the step failed")
+    return None
+"""
+
+
+def test_the_logging_set_up_of_the_code_stays(tmp_path: Path) -> None:
+    """The capture adds no handler: ``basicConfig`` of the code still sets
+    the level and the format, and a traceback still goes to stderr."""
+    found = _Channel(tmp_path, BASIC_CONFIG_CODE)
+    assert found.frame()["type"] == "ready"
+    frame = found.invoke("i1", {})
+    [item] = frame["warnings"]
+    assert (item["source"], item["level"], item["text"]) == (
+        "agent",
+        "ERROR",
+        "the step failed",
+    )
+    err = found.close()
+    assert "INFO an info line" in err
+    assert "ERROR the step failed" in err
+    assert "KeyError" in err
+    assert "Traceback" in err
+
+
+def test_a_traceback_without_handlers_still_goes_to_stderr(tmp_path: Path) -> None:
+    code = (
+        "import logging\n"
+        "def handle(invocation):\n"
+        "    try:\n"
+        "        raise KeyError('k')\n"
+        "    except KeyError:\n"
+        "        logging.getLogger('agent').exception('it failed')\n"
+    )
+    found = _Channel(tmp_path, code)
+    assert found.frame()["type"] == "ready"
+    assert found.invoke("i1", {})["warnings"][0]["text"] == "it failed"
+    err = found.close()
+    assert "it failed" in err
+    assert "Traceback" in err
 
 
 def test_the_bootstrap_caps_the_warnings(channel: _Channel) -> None:
