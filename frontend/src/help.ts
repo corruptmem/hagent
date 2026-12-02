@@ -431,7 +431,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "capabilities.refine_output": {
     label: "Refine the reply",
-    help: "Code agents only. Before the turn ends, the model reviews its final text once and gives it again, revised. This adds at least one model request. On by default.",
+    help: "Code agents only. Before the turn ends, the model reviews its final text once and gives it again, revised. This adds at least one model request. Off by default.",
   },
   "tool_results.summaries": {
     label: "Summarise large tool results",

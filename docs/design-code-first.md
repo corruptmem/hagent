@@ -1694,8 +1694,11 @@ capabilities that add caution changed three parts (section 19.1):
 - harness `RefineOutput`: own instructions (`REFINE_INSTRUCTIONS`). The
   default asked for "anything unclear or unsupported", and the agents
   gave the same answer with more hedges. The new text asks for a fix of
-  real errors and missing parts only, and for no added caveats. The
-  capability stays on by default.
+  real errors and missing parts only, and for no added caveats. The lead
+  decided to turn the capability off by default for new code agents. A
+  stored definition keeps its explicit value; the operator had already
+  turned it off on each live agent. The new text applies to an agent that
+  turns it on.
 - harness `TrajectoryJudge`: each turn gets a review focus
   (`DELIVERY_FOCUS`). It steers when the agent documents a limit instead
   of a fix, hedges, asks for what it can decide or test, or treats shadow
@@ -3181,7 +3184,7 @@ to the conversation, so that the new agent can study the difference.
 ### 19.1 Capabilities of a code turn (TASK-66.19)
 
 The operator decided on 2026-11-29: each capability of this table is on
-by default, and the operator turns each one off in `core.toml`, in the
+by default (TASK-114: except `RefineOutput`), and the operator turns each one off in `core.toml`, in the
 table `[capabilities]` (since TASK-109: `[core.capabilities]` of
 `agent.toml`). A **capability** is a Pydantic AI or harness part
 that adds instructions, tools, model settings or hooks to the agent run of
@@ -3218,7 +3221,7 @@ turn from the flags. A pipeline agent ignores the table.
 | harness `DynamicWorkflow` | yes | `capabilities.dynamic_workflow` | `run_workflow` runs a Monty script that calls the helper agent on the chat model. The harness has no model menu for a workflow. At most 100 helper calls, sharing the 1000 requests of the helper. The same tool rule as `SubAgents`. |
 | harness `CodeMode` | yes | `capabilities.code_mode` | `run_code` runs a Monty script that calls the hagent tools of the core (`ha.*`, `knowledge.*`, `llm.*`, `output.set`). Monty has no files and no network. Each tool call goes through the tool executor. The harness `CodeMode` puts a tool either in `run_code` or on the wire. `DirectCodeMode` wraps its own copy of the core tools, so each core tool is also a direct tool (TASK-124). The tool search does not defer the functions of `run_code`. |
 | harness `TrajectoryJudge` | yes | `capabilities.trajectory_judge` | Every 10 requests, the summary model reviews the recent turn and can steer it (purpose `code_judge`). Its review focus steers towards delivery (`DELIVERY_FOCUS`, TASK-114). With an open goal, the focus also holds the goal, its criteria and the milestones. |
-| harness `RefineOutput` | yes | `capabilities.refine_output` | One more request before the turn ends: the model reviews its final text and gives it again. Own instructions (`REFINE_INSTRUCTIONS`, TASK-114): fix real errors and missing parts only, add no caveats or hedges. |
+| harness `RefineOutput` | no (TASK-114) | `capabilities.refine_output` | One more request before the turn ends: the model reviews its final text and gives it again. Own instructions (`REFINE_INSTRUCTIONS`, TASK-114): fix real errors and missing parts only, add no caveats or hedges. |
 
 Rules:
 

@@ -594,9 +594,11 @@ class Capabilities(_Model):
     """The Pydantic AI and harness capabilities of the conversation turns of
     a code agent (design-code-first 19). A pipeline agent ignores them.
 
-    Each capability is on by default. ``false`` turns it off for the turns
-    of the agent. ``docs/design-code-first.md`` section 19 describes each
-    one: what it adds, its model calls and its safety rules.
+    Each capability is on by default, except ``refine_output`` (TASK-114:
+    off for new code agents; a stored definition keeps its explicit value).
+    ``false`` turns a capability off for the turns of the agent.
+    ``docs/design-code-first.md`` section 19 describes each one: what it
+    adds, its model calls and its safety rules.
     """
 
     thinking: bool = True
@@ -622,7 +624,7 @@ class Capabilities(_Model):
     dynamic_workflow: bool = True
     code_mode: bool = True
     trajectory_judge: bool = True
-    refine_output: bool = True
+    refine_output: bool = False
 
 
 class Assist(_Model):

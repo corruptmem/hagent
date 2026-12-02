@@ -155,13 +155,28 @@ def _names(found: list[AbstractCapability[None]]) -> set[str]:
 # ------------------------------------------------------------ AC2: the flags
 
 
-def test_each_capability_is_on_by_default() -> None:
+# The flags that are off by default: RefineOutput (TASK-114 lead decision).
+OFF_BY_DEFAULT = {"refine_output"}
+
+
+def test_each_capability_is_on_by_default_except_refine_output() -> None:
     flags = Capabilities()
-    assert all(getattr(flags, name) for name in Capabilities.model_fields)
+    for name in Capabilities.model_fields:
+        assert getattr(flags, name) is (name not in OFF_BY_DEFAULT), name
     # Two flags change the compaction, not the capabilities of a turn.
     compaction = {"native_compaction", "cache_expiry_compaction"}
     assert set(ADDS) | compaction == set(Capabilities.model_fields)
-    assert _names(turn_capabilities(_parts(flags))) == set(ADDS.values())
+    assert _names(turn_capabilities(_parts(flags))) == set(ADDS.values()) - {
+        ADDS[name] for name in OFF_BY_DEFAULT
+    }
+
+
+def test_a_stored_definition_keeps_its_refine_output_value() -> None:
+    """TASK-114: the new default changes only new agents. A stored
+    definition holds each flag, so an agent with RefineOutput on keeps it."""
+    stored = Capabilities(refine_output=True).model_dump()
+    assert Capabilities.model_validate(stored).refine_output is True
+    assert Capabilities().model_dump()["refine_output"] is False
 
 
 @pytest.mark.parametrize("flag", sorted(ADDS))

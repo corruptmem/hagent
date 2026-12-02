@@ -178,7 +178,7 @@
       "dynamic_workflow": true,
       "code_mode": true,
       "trajectory_judge": true,
-      "refine_output": true
+      "refine_output": false
     },
     "skills": [],
     "library_skills": null,
