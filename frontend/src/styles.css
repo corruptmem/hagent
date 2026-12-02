@@ -3766,6 +3766,24 @@ code.step-tool {
   text-overflow: ellipsis;
 }
 
+/* A thinking part without text (TASK-103): the summary line of a step,
+ * without the chevron. The padding puts the label under the labels of the
+ * other steps. */
+.transcript-step-plain {
+  display: flex;
+  align-items: center;
+  min-height: 26px;
+  padding: 2px var(--hg-space-2) 2px calc(var(--hg-space-2) + 16px);
+  margin-left: calc(-1 * var(--hg-space-2));
+  font-size: var(--hg-font-size-s);
+}
+
+/* The expanded reasoning summary: Markdown in a muted style. */
+.markdown.transcript-thinking {
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+}
+
 /* The provider call table (TASK-73): the model stays on one line, and the
  * source text gets room, so that a row does not grow tall. The table
  * scrolls sideways inside its frame. */

@@ -1,9 +1,11 @@
 ---
 id: TASK-103
 title: Detailed reasoning summaries and a plain Thinking label
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder'
 created_date: '2026-12-02 00:41'
+updated_date: '2026-12-02 00:47'
 labels: []
 dependencies: []
 priority: medium
@@ -24,3 +26,20 @@ Live OpenAI turns show 'Thinking (hidden by the provider)' for most thinking par
 - [ ] #3 Tests: request body for reasoning and non-reasoning requests; the detailed-to-auto fallback; the frontend label
 - [ ] #4 Docs (providers/reasoning.py docstring, design or api where they mention the label) and a changes/ fragment
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. providers/reasoning.py: SummaryFallbackModel adds openai_reasoning_summary='detailed' only for an OpenAI Responses request that reasons (Pydantic AI reasoning_active with the resolved thinking setting). A refusal of 'detailed' falls back to thinking_summary alone ('auto'); a refusal of 'auto' falls back to no summary. SummaryRefusals remembers the level per provider and model.
+2. Tests in test_providers_reasoning.py: detailed in the body of a reasoning request, nothing for a non-reasoning request, gpt-4.1 and OpenRouter, the detailed->auto->none chain.
+3. Transcript.tsx: a thinking part without text shows a plain 'Thinking' label in the summary-line style, no disclosure. Expanded thinking text renders as Markdown with the chat reply renderer and sanitising, muted style (operator addition).
+4. Frontend tests, docstring and docs, changes/TASK-103.md.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Operator addition (lead message): render the expanded thinking text as Markdown with the same renderer and sanitising as the chat reply (no raw HTML), in a muted style; add a frontend test. Extra acceptance item: AC5 thinking text renders as Markdown.
+
+Implemented. SummaryFallbackModel adds openai_reasoning_summary='detailed' only for an OpenAIResponsesModel request that reasons; it decides with Pydantic AI reasoning_active (pydantic_ai.models.openai._reasoning, a private module) after it moves the thinking setting to the request parameters as prepare_request does. Refusal chain: detailed -> auto (thinking_summary only) -> no summary; SummaryRefusals keeps the refused level per provider and model (refused(), refused_detailed()). Frontend: a thinking part without text (hidden or empty) shows a plain 'Thinking' label (step-category span in .transcript-step-plain, no details/summary); an opened summary renders with the chat Markdown component, class transcript-thinking (muted, small). Docs: reasoning.py docstring, design.md section 16; api.md needs no change. Tests: test_providers_reasoning.py (detailed for reasoning requests, none without reasoning, gpt-4.1, OpenRouter, detailed->auto fallback, detailed->auto->none chain, streamed and unstreamed), Transcript.test.tsx (plain label, Markdown with raw HTML as text). Ran: touched pytest files (52 passed), npm run check (479 passed). Full mise run check not run (lead runs it after merge).
+<!-- SECTION:NOTES:END -->
