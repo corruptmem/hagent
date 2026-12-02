@@ -63,18 +63,20 @@ def _usage(messages: Any, *_args: Any, **_kwargs: Any) -> RequestUsage:
     return RequestUsage(input_tokens=_chars(list(messages)) // 4, output_tokens=50)
 
 
-def read_source(path: str) -> str:
+def read_file(path: str) -> str:
     """Read a source file."""
     return ("source line of the file " * FILE_CHARS)[:FILE_CHARS]
 
 
-def write_source(path: str, content: str) -> str:
+def write_file(path: str, content: str) -> str:
     """Write a source file."""
     return "ok"
 
 
+# The file tools of the turn as stand-ins: their names are in the eager set
+# (EAGER_TOOLS), so the tool search does not defer them.
 def _files(_agent: Any) -> list[Any]:
-    return [Toolset(FunctionToolset([Tool(read_source), Tool(write_source)]))]
+    return [Toolset(FunctionToolset([Tool(read_file), Tool(write_file)]))]
 
 
 def _work(calls: int) -> Any:
@@ -87,20 +89,20 @@ def _work(calls: int) -> Any:
             # The trajectory judge: the run is on track.
             good = next(t for t in info.output_tools if "AllGood" in t.name)
             return ModelResponse(parts=[ToolCallPart(good.name, {})])
-        if "read_source" not in {t.name for t in info.function_tools}:
+        if "read_file" not in {t.name for t in info.function_tools}:
             return _text("summary of the work")
         if made >= calls:
             return _text("done")
         made += 1
         if made % 2:
             return ModelResponse(
-                parts=[ToolCallPart("read_source", {"path": f"src/m{made}.py"})]
+                parts=[ToolCallPart("read_file", {"path": f"src/m{made}.py"})]
             )
         content = "value = 1\n" * (FILE_CHARS // 10)
         return ModelResponse(
             parts=[
                 ToolCallPart(
-                    "write_source", {"path": f"src/m{made}.py", "content": content}
+                    "write_file", {"path": f"src/m{made}.py", "content": content}
                 )
             ]
         )
@@ -132,7 +134,7 @@ async def _long_turns(
         requests = [
             (m, info)
             for m, info in rig.script.requests[before:]
-            if "read_source" in {t.name for t in info.function_tools}
+            if "read_file" in {t.name for t in info.function_tools}
         ]
         # The tool calls, the reply, and the review round of RefineOutput.
         assert len(requests) == CALLS + 2

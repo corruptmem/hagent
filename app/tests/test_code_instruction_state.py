@@ -69,7 +69,6 @@ from test_code_conversation import (
     Rig,
     _chat,
     _text,
-    _tool_returns,
     _write_goal,
     rig,
 )
@@ -186,14 +185,19 @@ async def test_the_advisor_gets_the_projected_history(rig: Rig) -> None:
 
     def reply(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         names = {t.name for t in info.function_tools}
-        if "advisor" not in names:
+        # Only the turn has run_code: the advisor agent has no tools.
+        if "run_code" not in names:
             advisor_requests.append(messages)
             return _text("Keep the code small.")
-        returns = _tool_returns(messages[-1:])
-        if returns or advisor_requests:
+        if advisor_requests:
             return _text("done")
+        if "advisor" in names:
+            return ModelResponse(
+                parts=[ToolCallPart("advisor", {"prompt": "How do I start?"})]
+            )
+        # The tool search defers the advisor (TASK-124).
         return ModelResponse(
-            parts=[ToolCallPart("advisor", {"prompt": "How do I start?"})]
+            parts=[ToolCallPart("search_tools", {"queries": ["advisor"]})]
         )
 
     agent = await rig.agent(tools__ha=CONTROL_KITCHEN, capabilities=ALL_ON)

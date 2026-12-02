@@ -371,7 +371,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "capabilities.tool_search": {
     label: "Tool search",
-    help: "Code agents only. Rarely used tools stay hidden until the model searches for them. This keeps the tool list of each request short. On by default.",
+    help: "Code agents only. Each request sends only the most used tools in full. The model finds each other tool with a search. This keeps the tool list of each request short. On by default.",
   },
   "capabilities.use_thread_executor": {
     label: "Thread pool for sync tools",

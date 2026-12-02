@@ -36,10 +36,11 @@ def decide(
     values: builtins.dict[str, Any],
     questions: builtins.list[Any],
 ) -> Any:
-    """Ask a decision model typed questions (yes_no, choice, score) about 'values', in
-    one request. Each answer has probabilities. The model is a decision model of your
-    allowlist; without 'model', the decision model of your pipeline settings applies.
-    The questions use the format of a decision action. The call counts towards your
-    budget.
+    """Judge with a decision model: a yes or no question, a choice of one option, a
+    rating or a score. Use it for each judgement, decision, classification or estimate.
+    Each answer has a probability. Send typed questions (yes_no, choice, score) about
+    'values' in one request, in the format of a decision action. The model is a decision
+    model of your allowlist; without 'model', the decision model of your pipeline
+    settings applies. The call counts towards your budget.
     """
     return call("llm.decide", _models.LlmDecide, locals())

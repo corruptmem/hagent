@@ -570,6 +570,18 @@ class LlmDecide(SelfDecide):
 
     name = "llm.decide"
     group = "llm"
+    # The words of a judgement, so that a tool search finds this tool for
+    # each yes or no question, choice, rating or score (TASK-124).
+    description = (
+        "Judge with a decision model: a yes or no question, a choice of one "
+        "option, a rating or a score. Use it for each judgement, decision, "
+        "classification or estimate. Each answer has a probability. Send "
+        "typed questions (yes_no, choice, score) about 'values' in one "
+        "request, in the format of a decision action. The model is a "
+        "decision model of your allowlist; without 'model', the decision "
+        "model of your pipeline settings applies. The call counts towards "
+        "your budget."
+    )
     approval_refs = ("self", "self.decide")
 
     def available(self, definition: AgentDefinition) -> bool:
