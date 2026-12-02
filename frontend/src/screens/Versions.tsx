@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Intro } from "../components/helpText";
 import {
   createColumnHelper,
@@ -6,41 +6,22 @@ import {
   useTable,
 } from "@tanstack/react-table";
 import { useMemo, useState } from "react";
-import { api } from "../api/client";
-import {
-  agentQuery,
-  diffQuery,
-  keys,
-  versionQuery,
-  versionsQuery,
-} from "../api/queries";
+import { diffQuery, versionQuery, versionsQuery } from "../api/queries";
 import type { VersionSummary } from "../api/types";
 import { ErrorMessage } from "../components/ErrorMessage";
-import {
-  CodeBlock,
-  Dialog,
-  EmptyState,
-  Loading,
-  TableWrap,
-} from "../components/ui";
+import { EmptyState, Loading, TableWrap } from "../components/ui";
+import { Readable, ShowRaw } from "../components/ShowRaw";
 import { formatDate } from "../components/dateTime";
 
 const features = tableFeatures({});
 const column = createColumnHelper<typeof features, VersionSummary>();
 
-function json(value: unknown): string {
-  return JSON.stringify(value, null, 2);
-}
-
-/** The versions of an agent: list, view, compare and restore. */
+/** The versions of an agent: list, view and compare. */
 export function Versions({ agentId }: { agentId: string }) {
-  const client = useQueryClient();
-  const agent = useQuery(agentQuery(agentId));
   const versions = useQuery(versionsQuery(agentId));
   const [from, setFrom] = useState<number | null>(null);
   const [to, setTo] = useState<number | null>(null);
   const [viewing, setViewing] = useState<number | null>(null);
-  const [restoring, setRestoring] = useState<number | null>(null);
 
   const list = versions.data ?? [];
   const latest = list[0]?.version ?? 0;
@@ -55,20 +36,6 @@ export function Versions({ agentId }: { agentId: string }) {
     ...versionQuery(agentId, viewing ?? 0),
     enabled: viewing !== null,
   });
-  const {
-    mutate: restoreVersion,
-    reset: resetRestore,
-    ...restore
-  } = useMutation({
-    mutationFn: (version: number) =>
-      api.restore(agentId, version, agent.data?.version ?? latest),
-    onSuccess: async (result) => {
-      setRestoring(null);
-      client.setQueryData(keys.agent(agentId), result);
-      await client.invalidateQueries({ queryKey: keys.agents });
-    },
-  });
-
   // Stable columns keep the cell elements mounted between renders.
   const columns = useMemo(
     () =>
@@ -139,25 +106,13 @@ export function Versions({ agentId }: { agentId: string }) {
                 >
                   {viewing === v ? "Hide" : "View"}
                 </button>
-                {v !== latest ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      resetRestore();
-                      setRestoring(v);
-                    }}
-                  >
-                    Restore
-                  </button>
-                ) : (
-                  <span className="muted">current</span>
-                )}
+                {v === latest ? <span className="muted">current</span> : null}
               </span>
             );
           },
         }),
       ]),
-    [fromVersion, toVersion, viewing, latest, resetRestore],
+    [fromVersion, toVersion, viewing, latest],
   );
   const table = useTable({ features, columns, data: list });
 
@@ -167,43 +122,6 @@ export function Versions({ agentId }: { agentId: string }) {
   return (
     <section className="versions">
       <Intro id="versions" />
-      {restoring !== null ? (
-        <Dialog
-          label="Restore version"
-          onClose={() => {
-            setRestoring(null);
-          }}
-          actions={
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  setRestoring(null);
-                }}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="primary"
-                disabled={restore.isPending}
-                aria-busy={restore.isPending}
-                onClick={() => {
-                  restoreVersion(restoring);
-                }}
-              >
-                Restore version {restoring}
-              </button>
-            </>
-          }
-        >
-          <p>
-            Restore version {restoring}? The app adds a new version with its
-            definition. The later versions stay.
-          </p>
-          <ErrorMessage error={restore.error} />
-        </Dialog>
-      ) : null}
       <TableWrap>
         <table className="data">
           <thead>
@@ -236,9 +154,10 @@ export function Versions({ agentId }: { agentId: string }) {
           <h3>Version {viewing}</h3>
           <ErrorMessage error={viewed.error} />
           {viewed.data ? (
-            <CodeBlock label={`Definition of version ${viewing}`}>
-              {json(viewed.data.definition)}
-            </CodeBlock>
+            <ShowRaw
+              label={`Definition of version ${viewing}`}
+              value={viewed.data.definition}
+            />
           ) : null}
         </div>
       ) : null}
@@ -274,10 +193,14 @@ export function Versions({ agentId }: { agentId: string }) {
                       <code>{change.path}</code>
                     </td>
                     <td>
-                      <pre className="old">{json(change.old)}</pre>
+                      <div className="old">
+                        <Readable value={change.old} />
+                      </div>
                     </td>
                     <td>
-                      <pre className="new">{json(change.new)}</pre>
+                      <div className="new">
+                        <Readable value={change.new} />
+                      </div>
                     </td>
                   </tr>
                 ))}

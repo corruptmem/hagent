@@ -10,8 +10,6 @@ import type {
   SandboxStatus,
   Agent,
   AgentDefaults,
-  AgentResetDefaults,
-  AgentResetPreview,
   ApprovalRequest,
   ChatTimelinePage,
   CodeTurnState,
@@ -42,7 +40,6 @@ import type {
   Trial,
   AgentDefinition,
   AgentSummary,
-  Catalog,
   DeleteChoice,
   Diff,
   EmbeddingModel,
@@ -54,7 +51,6 @@ import type {
   StoreFolder,
   StoreFolderSort,
   Provider,
-  ResetKeep,
   SettingName,
   SettingValues,
   SettingsHistoryEntry,
@@ -275,25 +271,8 @@ export const api = {
     request<Version>("GET", `${agentPath(id)}/versions/${version}`),
   diff: (id: string, from: number, to: number) =>
     request<Diff>("GET", `${agentPath(id)}/diff?from=${from}&to=${to}`),
-  restore: (id: string, version: number, baseVersion: number) =>
-    request<Agent>("POST", `${agentPath(id)}/versions/${version}/restore`, {
-      base_version: baseVersion,
-    }),
-  agentDefaults: (id: string) =>
-    request<AgentResetDefaults>("GET", `${agentPath(id)}/defaults`),
-  previewAgentReset: (id: string, keep: ResetKeep) =>
-    request<AgentResetPreview>("POST", `${agentPath(id)}/reset`, {
-      keep,
-      preview: true,
-    }),
-  resetAgent: (id: string, keep: ResetKeep, baseVersion: number) =>
-    request<Agent>("POST", `${agentPath(id)}/reset`, {
-      keep,
-      base_version: baseVersion,
-    }),
   testInvocation: (id: string, body: TestRequest) =>
     request<TestResponse>("POST", `${agentPath(id)}/test`, body),
-  catalog: () => request<Catalog>("GET", "api/ha/catalog"),
   haUsers: () => request<HaUsers>("GET", "api/ha/users"),
 
   // Knowledge stores

@@ -33,18 +33,6 @@ export interface FieldText {
   example?: string;
 }
 
-/**
- * The reasoning effort of the summary model (task-40). It shows only when
- * the model is set, so it is not in the defaults, and `DEFINITION_FIELDS`
- * cannot hold it.
- */
-export const MODEL_EFFORT_FIELDS = {
-  "models.summary.reasoning_effort": {
-    label: "Summary reasoning effort",
-    help: "How much the summary model thinks before it writes a summary: minimal, low, medium or high. A summary usually needs little reasoning. When you set the summary model, this field starts with the chat effort. When it is not set, hagent sends no effort and the provider default applies.",
-  },
-} satisfies Record<string, FieldText>;
-
 /** The text of one choice in a select. */
 export type OptionText = Record<string, string>;
 
@@ -684,28 +672,6 @@ export const DEFINITION_OPTIONS = {
     high: "high",
   },
 } satisfies Record<string, OptionText>;
-
-/** The skill references editor of the definition form. */
-export const SKILL_EDITOR = {
-  name: "Skill",
-  version: "Version",
-  current: "Current",
-  empty: "No skills.",
-  add: "Add a skill by name",
-  addButton: "Add skill",
-  remove: "Remove",
-} as const;
-
-/** The columns of the knowledge attachments table. */
-export const KNOWLEDGE_EDITOR = {
-  store: "Store",
-  access: "Access",
-  injectMain: "Include MAIN.md in every turn",
-  empty:
-    "No stores. When you create the agent, the app attaches its private store.",
-  attach: "Attach a store…",
-  storeId: "Store ID",
-} as const;
 
 // --------------------------------------------------------------- settings
 
@@ -1461,6 +1427,8 @@ export type TermId = keyof typeof TERMS;
  * confirmation dialogs stay in their components.
  */
 export const NOTES = {
+  operatorConflict:
+    "The agent saved a newer version. Your text stays here. Save again.",
   shadowMode:
     "Shadow mode: the app records each write of this code agent and carries out none.",
   refresh:

@@ -10,7 +10,8 @@ import {
 import { PageHeader } from "./components/ui";
 import { AgentShell, Shell } from "./screens/Shell";
 import { AgentsList } from "./screens/AgentsList";
-import { EditAgent, NewAgent } from "./screens/AgentEditor";
+import { DefinitionView } from "./screens/definition/DefinitionView";
+import { NewAgent } from "./screens/definition/NewAgent";
 import { TestPanel } from "./screens/TestPanel";
 import { Chat } from "./screens/Chat";
 import { Workspace } from "./screens/Workspace";
@@ -82,7 +83,7 @@ const agentDefinitionRoute = createRoute({
   path: "/",
   component: function AgentDefinitionPage() {
     const { agentId } = agentDefinitionRoute.useParams();
-    return <EditAgent agentId={agentId} />;
+    return <DefinitionView agentId={agentId} />;
   },
 });
 

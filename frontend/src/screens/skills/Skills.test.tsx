@@ -309,25 +309,3 @@ describe("skills screen", () => {
     );
   });
 });
-
-describe("skills of the definition form", () => {
-  it("adds and pins a skill by name", async () => {
-    const { calls } = skillsApi();
-    renderApp(`/agents/${AGENT_ID}`);
-    const add = await screen.findByLabelText("Add a skill by name");
-    await userEvent.type(add, "heating-guide");
-    await userEvent.click(screen.getByRole("button", { name: "Add skill" }));
-    const version = screen.getByLabelText("Version heating-guide");
-    await userEvent.type(version, "2");
-    await userEvent.click(screen.getByRole("button", { name: /^Save/ }));
-    await waitFor(() => {
-      const put = calls.find(
-        (c) => c.method === "PUT" && c.path === `/api/agents/${AGENT_ID}`,
-      );
-      expect(
-        (put?.body as { definition: { skills: unknown } } | undefined)
-          ?.definition.skills,
-      ).toEqual([{ name: "heating-guide", version: 2 }]);
-    });
-  });
-});
