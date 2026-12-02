@@ -196,6 +196,24 @@ describe("chat of a code agent", () => {
     expect(screen.getByLabelText("Message")).toBeInTheDocument();
   });
 
+  it("labels a turn with its number within the agent (TASK-119)", async () => {
+    transcriptApi(codeAgent(), page({ turns: [turn({ number: 3 })] }));
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const turns = await screen.findByRole("list", {
+      name: "Conversation turns",
+    });
+    expect(
+      await within(turns).findByRole("list", { name: "Steps of turn 3" }),
+    ).toBeInTheDocument();
+    expect(within(turns).getByText(/^Turn 3,/)).toBeInTheDocument();
+    expect(within(turns).queryByText(/^Turn 7,/)).toBeNull();
+    // The trace link keeps the turn ID.
+    expect(within(turns).getByRole("link", { name: "Trace" })).toHaveAttribute(
+      "href",
+      `/agents/${AGENT_ID}/invocations/code-${AGENT_ID}-7`,
+    );
+  });
+
   it("shows a new client wheel as an app note", async () => {
     const note = "- env/uv.lock: the app updated the hagent client library";
     transcriptApi(

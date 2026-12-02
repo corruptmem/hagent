@@ -24,6 +24,7 @@ import {
   transcriptOlderQuery,
   transcriptPartQuery,
   transcriptTurnQuery,
+  turnLabel,
   type PendingChat,
   type TranscriptPart,
   type TranscriptSource,
@@ -363,7 +364,7 @@ function TurnView({
         ) : null}
         <ol
           className="transcript-items"
-          aria-label={`Steps of turn ${turn.id}`}
+          aria-label={`Steps of turn ${turnLabel(turn)}`}
         >
           {items.map((item) =>
             item.kind === "text" ? (
@@ -403,7 +404,7 @@ function TurnView({
             <span className="spinner" aria-hidden="true" />
           ) : null}
           <span title={when(turn.started_at)}>
-            Turn {turn.id}, {clockTime(turn.started_at)}
+            Turn {turnLabel(turn)}, {clockTime(turn.started_at)}
           </span>
           <TurnModels turn={turn} />
           {turn.cost ? (

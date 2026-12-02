@@ -170,12 +170,14 @@ def start_turn(
     wake: Wake,
 ) -> int:
     """Store a new running turn and its invocation row (TASK-71). Return
-    its ID."""
+    its ID. The turn gets the next per-agent number (TASK-119) in the same
+    statement."""
     reasons = wake.kinds()
     cur = conn.execute(
-        "INSERT INTO code_turns (agent_id, started_at, reasons, wake, status) "
-        "VALUES (?, ?, ?, ?, 'running')",
-        (agent_id, started_at, _dumps(reasons), _dumps(wake.to_data())),
+        "INSERT INTO code_turns (agent_id, started_at, reasons, wake, status, "
+        "number) SELECT ?, ?, ?, ?, 'running', COALESCE(MAX(number), 0) + 1 "
+        "FROM code_turns WHERE agent_id = ?",
+        (agent_id, started_at, _dumps(reasons), _dumps(wake.to_data()), agent_id),
     )
     assert cur.lastrowid is not None  # noqa: S101 - an INSERT sets it
     turn_rows.insert(
@@ -339,8 +341,8 @@ def list_turns(
 ) -> list[dict[str, Any]]:
     """The newest turns of an agent, newest first, without their wakes."""
     rows = conn.execute(
-        "SELECT id, started_at, ended_at, reasons, status, reloaded, error "
-        "FROM code_turns WHERE agent_id = ? ORDER BY started_at DESC, id DESC "
+        "SELECT id, started_at, ended_at, reasons, status, reloaded, error, "
+        "number FROM code_turns WHERE agent_id = ? ORDER BY started_at DESC, id DESC "
         "LIMIT ?",
         (agent_id, limit),
     ).fetchall()
@@ -352,13 +354,13 @@ def get_turn(
 ) -> dict[str, Any] | None:
     """One turn of an agent with its wake, or ``None``."""
     row = conn.execute(
-        "SELECT id, started_at, ended_at, reasons, status, reloaded, error, wake "
-        "FROM code_turns WHERE agent_id = ? AND id = ?",
+        "SELECT id, started_at, ended_at, reasons, status, reloaded, error, "
+        "number, wake FROM code_turns WHERE agent_id = ? AND id = ?",
         (agent_id, turn_id),
     ).fetchone()
     if row is None:
         return None
-    return _turn_data(row) | {"wake": json.loads(row[7])}
+    return _turn_data(row) | {"wake": json.loads(row[8])}
 
 
 def _turn_data(r: Any) -> dict[str, Any]:
@@ -370,6 +372,7 @@ def _turn_data(r: Any) -> dict[str, Any]:
         "status": r[4],
         "reloaded": bool(r[5]),
         "error": r[6],
+        "number": r[7],
     }
 
 
