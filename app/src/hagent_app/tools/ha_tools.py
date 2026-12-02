@@ -266,8 +266,10 @@ class FindEntities(_ReadTool):
         known = {s.entity_id for s in env.states}
         if reg is not None:
             known |= set(reg.entities)
+        # Area membership, not service target resolution (TASK-132): a
+        # search also finds a hidden entity whose device is in the area.
         area_entities = (
-            reg.entities_of_areas([args.area_id])
+            reg.entities_in_areas([args.area_id])
             if reg is not None and args.area_id is not None
             else None
         )

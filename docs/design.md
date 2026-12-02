@@ -2259,7 +2259,9 @@ necessary.
   exact filters with ranked search.
 - `ha.find_entities` finds entities from a description, for example "the
   radiator in the back bedroom". It returns only entities in the agent's
-  scope.
+  scope. Its area filter uses area membership: the entity area, else the
+  area of its device. Hidden entities are members. Disabled entities are
+  not. A service target uses the HA rules instead (section 8).
 
 **Agent-driven retrieval.** By default, the agent decides when to search.
 The always-loaded context tells it what it can search: the store

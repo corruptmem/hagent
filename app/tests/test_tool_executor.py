@@ -22,6 +22,7 @@ from hagent_app.tools import ALL_TOOLS
 from hagent_app.tools.manage import MANAGE_TOOLS
 from hagent_app.tools.manage_change import MANAGE_CHANGE_TOOLS
 from helpers.fake_ha import FakeHA
+from helpers.home import DEV_THERMO
 from helpers.legacy import with_legacy_private_store
 from helpers.tools import Harness, RecordingGate, harness
 from helpers.wait import wait_until
@@ -2015,6 +2016,50 @@ async def test_find_entities_returns_only_the_read_scope(h: Harness) -> None:
     assert {r["entity_id"] for r in result.data} == {"light.kitchen", "switch.kettle"}
     result = await h.call(agent, "ha.find_entities", {"area_id": "lounge"})
     assert result.data == []
+
+
+async def test_find_entities_by_area_finds_hidden_members(h: Harness) -> None:
+    """TASK-132: the area filter uses area membership, not target rules."""
+    entities = h.ha.registry["entity"]
+    base: dict[str, Any] = {"area_id": None, "labels": [], "entity_category": None}
+    entities.append(
+        {
+            **base,
+            "entity_id": "sensor.lounge_hidden",
+            "device_id": DEV_THERMO,
+            "hidden_by": "integration",
+            "disabled_by": None,
+        }
+    )
+    entities.append(
+        {
+            **base,
+            "entity_id": "sensor.lounge_disabled",
+            "device_id": DEV_THERMO,
+            "hidden_by": None,
+            "disabled_by": "user",
+        }
+    )
+    for entry in entities:
+        if entry["entity_id"] == "sensor.lounge_temp":
+            # Its own area wins over the device area.
+            entry["area_id"] = "bedroom"
+    count = h.registry.reload_count
+    await h.ha.registry_updated("entity")
+    await wait_until(lambda: h.registry.reload_count > count)
+    agent = await h.agent(tools__ha={"level": "read", "scope": {"all": True}})
+    result = await h.call(agent, "ha.find_entities", {"area_id": "lounge"})
+    assert result.ok, result.error
+    found = {r["entity_id"] for r in result.data}
+    assert "sensor.lounge_hidden" in found
+    assert "climate.lounge" in found
+    assert "sensor.lounge_disabled" not in found
+    assert "sensor.lounge_temp" not in found
+    result = await h.call(agent, "ha.find_entities", {"area_id": "bedroom"})
+    assert {r["entity_id"] for r in result.data} == {
+        "light.bedroom",
+        "sensor.lounge_temp",
+    }
 
 
 async def test_get_state_reads_the_cache(h: Harness) -> None:
