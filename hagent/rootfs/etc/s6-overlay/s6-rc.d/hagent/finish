@@ -4,13 +4,13 @@
 # 256 means that a signal ended the app (for example SIGKILL after an
 # out-of-memory error).
 #
-# After each exit with an error (also 256), renew the database snapshots
-# when a backup ran or runs (TASK-135, ``python -m hagent_app.backup
-# stopped``). Then a later backup of the stopped app does not hold a
-# snapshot that is older than the live database. The command ends in 10 s;
-# `timeout` is a second bound. s6 ends this script after 15 s
-# (timeout-finish), so the halt below still runs.
-if [[ "${1}" -ne 0 ]]; then
+# After each exit while the marker of a backup exists (TASK-135), renew the
+# database snapshots (``python -m hagent_app.backup stopped``). A clean stop
+# renews them too, but it can run out of time. Then a later backup of the
+# stopped app does not hold a snapshot that is older than the live
+# database. The command ends in 10 s; `timeout` is a second bound. s6 ends
+# this script after 15 s (timeout-finish), so the halt below still runs.
+if [[ -e /data/backup/marker.json ]]; then
   cd /opt/hagent || true
   timeout 12 /opt/venv/bin/python -m hagent_app.backup stopped \
     || bashio::log.warning "hagent could not renew the backup snapshots"

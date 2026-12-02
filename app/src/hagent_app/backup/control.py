@@ -86,14 +86,19 @@ class BackupComponent:
         """Listen on the control socket. A failure only disables hot pauses."""
         marker = read_marker(ctx.config.data_dir)
         if marker is not None and marker.age() < self._max_pause:
-            # The pause waits for no write command: none runs yet.
-            await self._gate.pause(0.0)
-            self._expire_in(self._max_pause - marker.age())
-            _LOG.warning(
-                "a backup started %.0f s ago and did not end; the git writes "
-                "wait for its end",
-                marker.age(),
-            )
+            # This component starts first, so no write command runs yet.
+            try:
+                await self._gate.pause(0.0)
+            except PauseTimeoutError:
+                _LOG.warning("a git write runs at start; no backup pause")
+            else:
+                self._expire_in(self._max_pause - marker.age())
+                _LOG.warning(
+                    "a backup started %.0f s ago and did not end; the git "
+                    "writes wait for backup_post or %.0f s more",
+                    marker.age(),
+                    self._max_pause - marker.age(),
+                )
         path = self._path or socket_path()
         try:
             path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)

@@ -371,20 +371,28 @@ def test_translations_cover_the_schema(config: dict[str, Any]) -> None:
         _check_translation(sub, configuration[key], key)
 
 
-def _finish(code: int, tmp_path: Path) -> list[str]:
+def _finish(code: int, tmp_path: Path, *, marker: bool) -> list[str]:
     """Run the s6 finish script with stubs for bashio, ``timeout`` and the
-    halt. Return the commands that it ran."""
+    halt, and with a data folder in ``tmp_path``. Return the commands that
+    it ran."""
     calls = tmp_path / "calls"
     stubs = tmp_path / "bin"
     stubs.mkdir()
     stub = stubs / "timeout"
     stub.write_text(f'#!/bin/sh\necho "timeout $*" >> {calls}\n')
     stub.chmod(0o755)
+    data = tmp_path / "data"
+    (data / SNAPSHOT_DIR).mkdir(parents=True)
+    if marker:
+        (data / SNAPSHOT_DIR / MARKER_FILE).write_text("{}")
     script = (SERVICE_DIR / "finish").read_text(encoding="utf-8")
-    script = script.replace(
-        "/run/s6-linux-init-container-results/exitcode", "/dev/null"
-    )
+    results = "/run/s6-linux-init-container-results/exitcode"
+    script = script.replace(results, "/dev/null")
     script = script.replace("exec /run/s6/basedir/bin/halt", f"echo halt >> {calls}")
+    assert "/data/backup/marker.json" in script
+    script = script.replace(
+        "/data/backup/marker.json", str(data / "backup/marker.json")
+    )
     prelude = "bashio::log.info() { :; }\nbashio::log.warning() { :; }\n"
     body = tmp_path / "finish.sh"
     body.write_text(prelude + script.split("\n", 2)[2], encoding="utf-8")
@@ -395,22 +403,25 @@ def _finish(code: int, tmp_path: Path) -> list[str]:
     return calls.read_text().splitlines() if calls.exists() else []
 
 
+RENEW = "timeout 12 /opt/venv/bin/python -m hagent_app.backup stopped"
+
+
 @pytest.mark.parametrize(
-    ("code", "expected"),
+    ("code", "marker", "expected"),
     [
-        (0, []),
-        (256, ["timeout 12 /opt/venv/bin/python -m hagent_app.backup stopped"]),
-        (
-            1,
-            ["timeout 12 /opt/venv/bin/python -m hagent_app.backup stopped", "halt"],
-        ),
+        (0, False, []),
+        (1, False, ["halt"]),
+        # A clean stop can run out of time for the renewal.
+        (0, True, [RENEW]),
+        # A kill by a signal, for example an OOM kill.
+        (256, True, [RENEW]),
+        (1, True, [RENEW, "halt"]),
     ],
 )
-def test_the_finish_script_renews_the_snapshots_after_an_error(
-    code: int, expected: list[str], tmp_path: Path
+def test_the_finish_script_renews_the_snapshots_while_a_backup_marker_exists(
+    code: int, marker: bool, expected: list[str], tmp_path: Path
 ) -> None:
-    """Also after a kill by a signal (256), for example an OOM kill."""
-    assert _finish(code, tmp_path) == expected
+    assert _finish(code, tmp_path, marker=marker) == expected
 
 
 def test_service_scripts_are_executable() -> None:

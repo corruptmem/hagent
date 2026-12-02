@@ -113,8 +113,9 @@ resumes at once.
 
 If the app stops or restarts during a backup, it keeps its live database.
 At the stop it makes the snapshots again, so they hold each write. After a
-restart during a backup, the git writes stay paused until the end of the
-backup. A backup of a stopped app holds the closed database files.
+restart during a backup, the git writes stay paused until `backup_post`,
+or at most 30 minutes after the start of the backup. A backup of a stopped
+app holds the closed database files.
 
 A hot backup holds each database twice: the live file and the snapshot.
 

@@ -2642,7 +2642,8 @@ Terms:
   file.
 - **Instance token**: a random value in `/data/backup-token`. The backup
   leaves out only this file. A restore removes `/data` first, so after a
-  restore the token is missing.
+  restore the token is missing. (Assumption from the Supervisor source,
+  not checked live. The new inode of each restored file is a second sign.)
 
 The steps:
 
@@ -2660,9 +2661,10 @@ The steps:
 - The app ends a pause by itself 30 minutes after the start of the backup.
   It then keeps the snapshots, because a slow copy can still read them.
 - At each stop while the marker exists, the app makes the snapshots again
-  from the closed databases: in a clean stop, and in the s6 `finish`
-  script after an exit with an error (also a kill by a signal). The
-  `finish` script has 15 seconds (`timeout-finish`); the renewal has 10.
+  from the closed databases: in a clean stop, and again in the s6
+  `finish` script after each exit (also a kill by a signal, and a clean
+  stop that ran out of time). The `finish` script has 15 seconds
+  (`timeout-finish`); the renewal has 10.
   So a later backup of the stopped app holds no snapshot that is older
   than the live file.
 - At start, before the first open, a snapshot with a marker is a restore

@@ -33,8 +33,8 @@ discovery:
 # in its own budget of 15 s after the signal (``STOP_SECONDS``), and a
 # watchdog ends the process 20 s after the signal. s6-rc waits for the
 # service with no limit (S6_SERVICES_GRACETIME applies only to the legacy
-# services.d folder). After an exit with an error, the s6 finish script can
-# take 15 s more (timeout-finish). This value is longer than 20 + 15 s
+# services.d folder). While a backup marker exists, the s6 finish script
+# can take 15 s more (timeout-finish). This value is longer than 20 + 15 s
 # (TASK-135).
 timeout: 40
 # The backup is hot: the app runs on during the backup (TASK-135). A copy of a
