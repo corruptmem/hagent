@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-02 21:49'
-updated_date: '2026-12-02 22:47'
+updated_date: '2026-12-02 23:03'
 labels: []
 dependencies: []
 priority: high
@@ -21,9 +21,9 @@ Live 2026-12-02: every stop of the hagent app (each deploy, and the cold backup 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 SIGTERM with running turns and invocations: the app exits 0 within the timeout and the turns resume after start
-- [ ] #2 A backup does not stop the app; the backup holds a consistent database; restore works
-- [ ] #3 Tests without a live HA; docs and CHANGELOG fragment
+- [x] #1 SIGTERM with running turns and invocations: the app exits 0 within the timeout and the turns resume after start
+- [x] #2 A backup does not stop the app; the backup holds a consistent database; restore works
+- [x] #3 Tests without a live HA; docs and CHANGELOG fragment
 <!-- AC:END -->
 
 ## Implementation Plan
