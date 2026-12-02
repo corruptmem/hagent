@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder-121'
 created_date: '2026-12-02 08:13'
-updated_date: '2026-12-02 09:15'
+updated_date: '2026-12-02 09:19'
 labels: []
 dependencies: []
 priority: high
@@ -60,4 +60,6 @@ Tests: 1.05M window with a 272k tier and a ~300k history compacts before the fir
 The gauge still shows the share of the chat model window, so it reads about 25% when the limit is reached on these models. The help text says so.
 
 Review round 2 (lead decision): the gauge measures against the effective limit (100% = automatic compaction). code_turns.context_window became context_limit (same unreleased migration); API field limit_tokens; hover text 'Context 73% - 190k of 260k before compaction'. Merged impl2 (TASK-124): compact_context and prune_tool_result added to EAGER_TOOLS; test_the_first_request_holds_exactly_the_eager_set passes. Touched tests: 421 passed; frontend 530 passed.
+
+After the merge: scripts/compaction_eval.py (TASK-122) 'tiered' strategy now has the app tiers (clamp, dedupe, clear, summary); test_compaction_eval compares it with ConversationRunner._tiered. 43 passed.
 <!-- SECTION:NOTES:END -->
