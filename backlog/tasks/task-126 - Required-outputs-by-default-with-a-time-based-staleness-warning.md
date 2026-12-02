@@ -1,11 +1,11 @@
 ---
 id: TASK-126
 title: 'Required outputs by default, with a time-based staleness warning'
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-02 08:36'
-updated_date: '2026-12-02 09:27'
+updated_date: '2026-12-02 09:31'
 labels: []
 dependencies: []
 priority: high
@@ -21,11 +21,11 @@ Operator decision 2026-12-02, replacing the per-invocation check of TASK-108: ev
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Outputs are required by default; required = false opts out; the old list-of-kinds form loads as required with a note
-- [ ] #2 agent.toml holds the staleness duration (agent level, default 5 min, per-output override); invalid values keep the last valid version
-- [ ] #3 A periodic check raises one coalesced warning per set of stale required outputs, in live and shadow mode, with text that says agents must keep required outputs up to date or mark them optional; it clears when the outputs are written again
-- [ ] #4 The per-invocation missing_output check is removed; tests updated; the Outputs tab freshness matches this rule
-- [ ] #5 Docs (api.md agent.toml and wake reasons, design-code-first), help text and a changes/ fragment
+- [x] #1 Outputs are required by default; required = false opts out; the old list-of-kinds form loads as required with a note
+- [x] #2 agent.toml holds the staleness duration (agent level, default 5 min, per-output override); invalid values keep the last valid version
+- [x] #3 A periodic check raises one coalesced warning per set of stale required outputs, in live and shadow mode, with text that says agents must keep required outputs up to date or mark them optional; it clears when the outputs are written again
+- [x] #4 The per-invocation missing_output check is removed; tests updated; the Outputs tab freshness matches this rule
+- [x] #5 Docs (api.md agent.toml and wake reasons, design-code-first), help text and a changes/ fragment
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -50,3 +50,9 @@ Lead follow-up: the reported stale set is stored per agent (table code_stale_out
 
 Review S1-S3: code_stale_outputs keeps keys, cleared_at and recheck_attempt (migration not yet merged, so edited in place). S1: a cleared set with no new key warns again only after STALE_REWARN_HOLD (1 h); a new key warns at once; a smaller set adds nothing. S2: staleness counts from the latest of the last write, the creation and the last mode change (staleness.mode_since from agent_versions); tab and check share it. S3: when a fix attempt is open on the warning and the set is still stale one duration after adopted_at, the set is reported once per attempt, so _fails_attempt counts it. Tests: flap, new key, smaller set, fix attempt, restart with hold, mode switch both directions.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Outputs are required unless required = false; [freshness] stale_after_seconds (default 300, per-output override); one staleness rule for the tab and a 60 s check that raises one persisted warning per new stale set, with a one-hour hold-off on re-warning a cleared set, staleness counted from the last mode switch, and a recheck that counts a failed fix attempt; the per-invocation missing_output check is removed. Review: approve, S1-S3 fixed. Full check passed. Released in 0.5.24; enforced immediately.
+<!-- SECTION:FINAL_SUMMARY:END -->
