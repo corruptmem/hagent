@@ -127,6 +127,15 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+async def _sent(send: asyncio.Future[Delivery]) -> Delivery:
+    """The result of a send. A failed send reached no target."""
+    try:
+        return await send
+    except Exception:
+        _LOG.exception("the approval notification send failed")
+        return Delivery((), ())
+
+
 def _loads(text: str | None) -> Any:
     return json.loads(text) if text is not None else None
 
@@ -483,13 +492,20 @@ class ApprovalService:
         self._waiters[request_id] = waiter
         self._publish(request_id, "created", "pending")
         delivery = Delivery((), ())
+        send: asyncio.Future[Delivery] | None = None
         try:
             if channel == "chat":
                 # The chat shows the request. No phone gets it, so the
                 # notifier never sends or clears anything for it.
                 status = await self._wait(request_id, waiter, expires)
                 return await self._outcome(ctx, request_id, status, prepared)
-            delivery = await self._notifier.send(message, sorted(approvers))
+            # A cancel during the send must not lose its targets: a phone can
+            # already show the notification. The shield keeps the send alive,
+            # so that the cancel path can wait for it and clear the targets.
+            send = asyncio.ensure_future(
+                self._notifier.send(message, sorted(approvers))
+            )
+            delivery = await asyncio.shield(send)
             await self._set_delivery(request_id, delivery)
             if not delivery.targets:
                 if await self._finish(
@@ -504,6 +520,8 @@ class ApprovalService:
             await asyncio.shield(
                 self._finish(request_id, "cancelled", reason="the agent turn stopped")
             )
+            if send is not None:
+                delivery = await asyncio.shield(_sent(send))
             if channel != "chat":
                 await asyncio.shield(self._notifier.clear(message, delivery.targets))
             raise

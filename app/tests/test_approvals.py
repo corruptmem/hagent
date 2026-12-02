@@ -139,13 +139,17 @@ class Env:
         return await service.get(request_id)
 
     async def answers(self, count: int) -> list[dict[str, Any]]:
+        """Wait for ``count`` answers. Return all answers.
+
+        The deadline only stops a test that hangs. It is long, because
+        parallel test runs share the CPU.
+        """
         service = self.approvals.service()
         record = await self.record()
-        for _ in range(100):
-            found = await service.answers(record.id)
-            if len(found) >= count:
-                return found
-            await asyncio.sleep(0.01)
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(10):
+                while len(await service.answers(record.id)) < count:  # noqa: ASYNC110 - polls the store
+                    await asyncio.sleep(0.01)
         return await service.answers(record.id)
 
 
@@ -353,6 +357,37 @@ async def test_cancelled_turn_clears_and_ignores_later_accept(tmp_path: Path) ->
         assert len(notify_calls(env.ha, clear=True)) == 1
         await env.tap(accept, APPROVER)
         assert [a["outcome"] for a in await env.answers(1)] == ["late"]
+        assert light_calls(env.ha) == []
+
+
+async def test_cancel_during_the_send_clears_the_phone(tmp_path: Path) -> None:
+    """A cancel after HA got the send, but before its result, clears the phone."""
+    async with approval_env(tmp_path) as env:
+        received = asyncio.Event()
+        release = asyncio.Event()
+
+        async def hold_send(ha: FakeHA, msg: Message) -> Any:
+            data = msg.get("service_data") or {}
+            if msg.get("domain") == "notify" and data.get("message") != (
+                "clear_notification"
+            ):
+                received.set()
+                await release.wait()
+            return await ha._call_service(msg)
+
+        env.ha.handlers["call_service"] = hold_send
+        task = env.start_call(await env.agent())
+        async with asyncio.timeout(10):
+            await received.wait()
+        task.cancel()
+        await asyncio.sleep(0)
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert (await env.record()).status == "cancelled"
+        tag = notify_calls(env.ha, clear=False)[0]["service_data"]["data"]["tag"]
+        clears = notify_calls(env.ha, clear=True)
+        assert [c["service_data"]["data"]["tag"] for c in clears] == [tag]
         assert light_calls(env.ha) == []
 
 
