@@ -1093,3 +1093,86 @@ async def test_a_failed_turn_with_a_provider_call_keeps_its_run(rig: Rig) -> Non
     outcome = await rig.runner(agent, _chat("FAILED_TURN"), 2)
     assert not outcome.ok
     assert (rig.tree(agent) / HISTORY / rid / "run.json").is_file()
+
+
+def _pad_snapshots(run: Path, size: int) -> list[str]:
+    """Pad each snapshot of ``run`` to ``size`` bytes with trailing white
+    space: the JSON stays valid. Return the paths, relative to the tree."""
+    found: list[str] = []
+    for snapshot in sorted((run / "snapshots").glob("*.json")):
+        data = snapshot.read_bytes()
+        snapshot.write_bytes(data + b" " * (size - len(data)))
+        found.append(snapshot.relative_to(run.parents[2]).as_posix())
+    assert found
+    return found
+
+
+async def test_the_prune_keeps_a_run_whose_snapshot_git_skipped(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-134: a snapshot above ``MAX_FILE_BYTES`` never reaches git, and
+    ``main`` keeps its old bytes. The prune keeps that run, up to the newest
+    ``MAX_PARTIAL_RUNS`` of such runs. It removes an older one with the
+    repository event ``brain_run_dropped``. The full commit still works.
+    When git gets the files, the prune removes the runs as usual."""
+    monkeypatch.setattr(brain, "MAX_TREE_RUNS", 1)
+    monkeypatch.setattr(brain, "MAX_PARTIAL_RUNS", 2)
+    monkeypatch.setattr(brain, "MAX_FILE_BYTES", 200_000)
+    agent = await rig.agent()
+    history = rig.tree(agent) / HISTORY
+    skipped: dict[int, list[str]] = {}
+    for turn in range(1, 5):
+        outcome = await rig.runner(agent, _chat(f"TURN_{turn}"), turn)
+        assert outcome.ok, outcome.error
+        # The snapshot grows past the file limit after its first commit.
+        skipped[turn] = _pad_snapshots(history / run_id(agent.id, turn), 300_000)
+    names = sorted(p.name for p in history.iterdir())
+    # Run 1 is the oldest of three partial old runs: it went at turn 4.
+    assert names == [run_id(agent.id, t) for t in (2, 3, 4)]
+    dropped = await rig.repos.events(agent.id)
+    lost = [e for e in dropped if e["kind"] == brain.BRAIN_RUN_DROPPED]
+    assert [e["path"] for e in lost] == [f"{HISTORY}/{run_id(agent.id, 1)}"]
+    assert skipped[1][0] in str(lost[0]["detail"])
+    assert not await _repo_events(rig, agent.id, brain.BRAIN_FAILED)
+    paths = await _main_paths(rig, agent.id)
+    assert f"{HISTORY}/{run_id(agent.id, 4)}/run.json" in paths
+    assert not any(run_id(agent.id, 1) + "/" in p for p in paths)
+    # main holds the old bytes of each skipped snapshot, not the new ones.
+    held = await rig.repos.brain_held(agent.id)
+    local = brain.run_files(rig.tree(agent), [run_id(agent.id, 2)])
+    gap = brain.lacking(local[run_id(agent.id, 2)], held[run_id(agent.id, 2)])
+    assert gap == skipped[2]
+
+    # git gets the files: the next turn removes the old runs, with no loss.
+    monkeypatch.setattr(brain, "MAX_FILE_BYTES", 16 * 1024 * 1024)
+    await rig.repos.commit_brain(agent.id, "store the snapshots")
+    outcome = await rig.runner(agent, _chat("TURN_5"), 5)
+    assert outcome.ok, outcome.error
+    assert [p.name for p in history.iterdir()] == [run_id(agent.id, 5)]
+    events = await rig.repos.events(agent.id)
+    assert len([e for e in events if e["kind"] == brain.BRAIN_RUN_DROPPED]) == 1
+    log = await _git(
+        rig, agent.id, "log", "--name-only", "--format=", BRANCH_REF, "--", HISTORY
+    )
+    for turn in (2, 3, 4):
+        assert skipped[turn][0] in log.split()
+
+
+def test_lacking_compares_the_size_and_never_matches_a_symlink(
+    tmp_path: Path,
+) -> None:
+    """TASK-134: a run file that ``main`` lacks, holds with another size, or
+    that is a symlink is lacking."""
+    run = tmp_path / HISTORY / "run-1"
+    run.mkdir(parents=True)
+    (run / "run.json").write_text("{}")
+    (run / "big.json").write_text("x" * 10)
+    (run / "link").symlink_to(run / "run.json")
+    local = brain.run_files(tmp_path, ["run-1", "nope", "../x"])
+    assert list(local) == ["run-1"]
+    prefix = f"{HISTORY}/run-1"
+    held = {f"{prefix}/run.json": 2, f"{prefix}/big.json": 5, f"{prefix}/link": 2}
+    assert brain.lacking(local["run-1"], held) == [
+        f"{prefix}/big.json",
+        f"{prefix}/link",
+    ]

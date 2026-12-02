@@ -95,6 +95,15 @@ TARGET_TOTAL_BYTES = MAX_TOTAL_BYTES * 3 // 4
 # The repository event of a full brain commit that ``files`` refused on a
 # bound (TASK-130). The commit made no change: the tree keeps the history.
 BRAIN_FAILED = "brain_commit_failed"
+# The most old runs that the tree keeps while ``main`` lacks some of their
+# files (TASK-134). The commit skips a file above ``MAX_FILE_BYTES``, so
+# such a run can never reach git in full. The prune keeps the newest of
+# these runs and removes the older ones. The bound keeps the folder size
+# bounded.
+MAX_PARTIAL_RUNS = 3
+# The repository event of an old run that the prune removed while ``main``
+# lacked some of its files (TASK-134): git lost these files.
+BRAIN_RUN_DROPPED = "brain_run_dropped"
 # The prefix of an entry that ``ensure`` moved aside.
 MOVED_PREFIX = ".hagent-moved-"
 
@@ -384,6 +393,48 @@ def prune_plan(
     return removed
 
 
+def run_files(tree: Path, names: Iterable[str]) -> dict[str, dict[str, int]]:
+    """For each run folder ``names`` of the history of ``tree``: the tree
+    path and the
+    size of each entry that ``drop_run`` would remove, with no symlink
+    followed. A symlink gets the size -1, so it never matches a blob of
+    ``main``. A name that is not a real folder gets no entry. It runs in a
+    thread."""
+    history = history_root(tree)
+    found: dict[str, dict[str, int]] = {}
+    for name in names:
+        if "/" in name or name in {"", ".", ".."}:
+            continue
+        folder = history / name
+        try:
+            if not stat.S_ISDIR(os.lstat(folder).st_mode):
+                continue
+        except OSError:
+            continue
+        sizes: dict[str, int] = {}
+        for parent, dirs, entries in os.walk(folder, followlinks=False):
+            for entry in [*entries, *dirs]:
+                path = Path(parent, entry)
+                try:
+                    info = os.lstat(path)
+                except OSError:
+                    continue
+                if stat.S_ISDIR(info.st_mode):
+                    continue
+                size = -1 if stat.S_ISLNK(info.st_mode) else info.st_size
+                sizes[path.relative_to(tree).as_posix()] = size
+        found[name] = sizes
+    return found
+
+
+def lacking(local: Mapping[str, int], held: Mapping[str, int]) -> list[str]:
+    """The paths of ``local`` (``run_files`` of one run) that ``main``
+    lacks: ``held`` (the blob sizes of ``main``) has no blob at the path, or
+    a blob of another size. A file that the commit skipped keeps the old
+    bytes of ``main``, so the size tells it apart."""
+    return sorted(p for p, size in local.items() if held.get(p) != size)
+
+
 def drop_run(history: Path, name: str) -> bool:
     """Remove the run folder ``name`` of ``history``. Return True when it
     removed a folder. A name with a path part, or an entry that is not a
@@ -594,9 +645,11 @@ def read_chat(tree: Path) -> list[dict[str, Any]]:
 __all__ = [
     "BRAIN_DIR",
     "BRAIN_FAILED",
+    "BRAIN_RUN_DROPPED",
     "BRAIN_TOPS",
     "CHAT_FILE",
     "HISTORY_DIR",
+    "MAX_PARTIAL_RUNS",
     "MAX_TOTAL_BYTES",
     "MAX_TREE_RUNS",
     "PLAN_FILE",
@@ -614,11 +667,13 @@ __all__ = [
     "history_root",
     "is_brain_parts",
     "is_brain_path",
+    "lacking",
     "missing",
     "prune_plan",
     "prune_runs",
     "read_chat",
     "read_plan",
+    "run_files",
     "run_sizes",
     "write_plan",
 ]

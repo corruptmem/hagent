@@ -1483,7 +1483,8 @@ class ConversationRunner:
         bounds of ``brain.files``. So a brain folder above
         ``brain.MAX_TOTAL_BYTES`` comes back under the bound at its next
         commit. A full commit that still fails on a bound records the
-        repository event ``brain_commit_failed``."""
+        repository event ``brain_commit_failed``. A run that ``main`` holds
+        only in part stays in the tree (``_drop_old_runs``, TASK-134)."""
         tree = repos.paths(agent_id).tree
         history = brain.history_root(tree)
         try:
@@ -1508,12 +1509,7 @@ class ConversationRunner:
                         agent_id,
                         len(group),
                     )
-            if pending:
-                in_main = await repos.brain_runs(agent_id)
-            # A run that main lacks stays in the tree.
-            await asyncio.to_thread(
-                brain.drop_runs, history, [n for n in old if n in in_main]
-            )
+            await self._drop_old_runs(agent_id, repos, old)
             try:
                 sha = await repos.commit_brain(agent_id, message)
             except brain.BrainError as err:
@@ -1530,19 +1526,70 @@ class ConversationRunner:
             return None
         return sha
 
+    async def _drop_old_runs(
+        self, agent_id: str, repos: RepoService, old: list[str]
+    ) -> None:
+        """Remove the old runs ``old`` (oldest first) that ``main`` holds in
+        full: each file that the removal deletes is in ``main`` with the
+        same size. A run that ``main`` lacks stays in the tree.
+
+        A run that ``main`` holds only in part (TASK-134; for example a
+        snapshot above ``brain.MAX_FILE_BYTES``, which the commit skips)
+        also stays, up to the newest ``brain.MAX_PARTIAL_RUNS`` of them.
+        Such a file can never reach git, so the prune removes the older
+        ones all the same, and records the repository event
+        ``brain_run_dropped`` with the paths that git lost."""
+        held = await repos.brain_held(agent_id)
+        tree = repos.paths(agent_id).tree
+        candidates = [n for n in old if n in held]
+        local = await asyncio.to_thread(brain.run_files, tree, candidates)
+        gaps = {n: brain.lacking(local.get(n, {}), held[n]) for n in candidates}
+        whole = [n for n in candidates if not gaps[n]]
+        partial = [n for n in candidates if gaps[n]]
+        lost = partial[: max(0, len(partial) - brain.MAX_PARTIAL_RUNS)]
+        history = brain.history_root(tree)
+        removed = set(
+            await asyncio.to_thread(brain.drop_runs, history, [*whole, *lost])
+        )
+        for name in lost:
+            if name not in removed:
+                continue
+            _LOG.warning(
+                "code agent %s: removed the old run %s; git lacks %s",
+                agent_id,
+                name,
+                ", ".join(gaps[name]),
+            )
+            await self._repo_event(
+                agent_id,
+                brain.BRAIN_RUN_DROPPED,
+                f"{brain.HISTORY_DIR}/{name}",
+                {"missing": gaps[name][:100], "limit_runs": brain.MAX_PARTIAL_RUNS},
+            )
+
     async def _brain_failed(
         self, agent_id: str, message: str, err: brain.BrainError
     ) -> None:
         """Record the repository event ``brain_commit_failed`` for a full
         brain commit that ``brain.files`` refused (TASK-130)."""
-        data = json.dumps(
+        await self._repo_event(
+            agent_id,
+            brain.BRAIN_FAILED,
+            brain.BRAIN_DIR,
             {
                 "commit": message,
                 "error": str(err)[:2000],
                 "limit_bytes": brain.MAX_TOTAL_BYTES,
                 "limit_files": brain.MAX_FILES,
-            }
+            },
         )
+
+    async def _repo_event(
+        self, agent_id: str, kind: str, path: str, detail: dict[str, Any]
+    ) -> None:
+        """Record a repository event of the brain commit. A failure is only
+        logged."""
+        data = json.dumps(detail)
         at = self.parts.now().isoformat()
         try:
             await self.parts.db.run(
@@ -1550,11 +1597,11 @@ class ConversationRunner:
                     "INSERT INTO code_repo_events "
                     "(agent_id, kind, path, detail, created_at) "
                     "VALUES (?, ?, ?, ?, ?)",
-                    (agent_id, brain.BRAIN_FAILED, brain.BRAIN_DIR, data, at),
+                    (agent_id, kind, path, data, at),
                 )
             )
         except Exception:
-            _LOG.exception("code agent %s: cannot record the brain failure", agent_id)
+            _LOG.exception("code agent %s: cannot record the event %s", agent_id, kind)
 
     async def __call__(self, agent: Agent, wake: Wake, turn_id: int) -> TurnOutcome:
         """Run the turn ``turn_id`` of ``agent`` for ``wake``."""
