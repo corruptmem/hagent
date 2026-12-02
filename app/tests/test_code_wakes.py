@@ -17,6 +17,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+import hagent_app.code.waker as waker_module
 import pytest
 from hagent_app.agents import store
 from hagent_app.agents.definition import REMOVED_TURN_FIELDS, TurnLimits
@@ -33,6 +34,7 @@ from hagent_app.code.records import CodeRecord
 from hagent_app.code.waker import (
     MAX_GOAL_FOLLOW_UPS,
     MAX_REQUEUES,
+    MAX_RESUMES,
     TurnOutcome,
     WakeParts,
     Waker,
@@ -1220,13 +1222,16 @@ async def test_a_failed_turn_puts_its_decisions_and_chat_back(env: Env) -> None:
 
 
 async def test_failed_error_turns_do_not_spend_the_retries_of_a_decision(
-    env: Env,
+    env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """S6: only failed turns with request decisions or chat messages count
-    toward MAX_REQUEUES."""
+    toward MAX_REQUEUES. The test lowers MAX_REQUEUES below turns.fix_attempts,
+    so that more failed error turns than MAX_REQUEUES run before a block."""
+    requeues = 2
+    monkeypatch.setattr(waker_module, "MAX_REQUEUES", requeues)
     agent = await env.agent(turns={"error_interval_minutes": 0})
     env.starter.outcome = TurnOutcome(ok=False, error="provider down")
-    for _ in range(MAX_REQUEUES + 2):
+    for _ in range(requeues + 2):
         env.clock.advance(minutes=1)
         await env.fail(agent, "limit:wall:event")
         assert len(await env.turn()) == 1
@@ -1544,7 +1549,7 @@ async def test_a_turn_that_fails_for_another_reason_does_not_resume(
     assert wake.kinds() == ["request_decision"]
 
 
-async def test_a_turn_that_keeps_stopping_resumes_at_most_three_times(
+async def test_a_turn_that_keeps_stopping_resumes_at_most_max_resumes_times(
     tmp_path: Path,
 ) -> None:
     db = await Database.open(tmp_path / "hagent.db")
@@ -1552,7 +1557,7 @@ async def test_a_turn_that_keeps_stopping_resumes_at_most_three_times(
     agent = await env.agent()
     attempts: list[int] = []
     try:
-        for _ in range(4):
+        for _ in range(MAX_RESUMES + 1):
             wake = await env.pending(agent)
 
             def start(conn: Any, held: Wake = wake) -> int:
@@ -1568,7 +1573,7 @@ async def test_a_turn_that_keeps_stopping_resumes_at_most_three_times(
     finally:
         await env.waker.close()
         await db.close()
-    assert attempts == [1, 2, 3, 0]
+    assert attempts == [*range(1, MAX_RESUMES + 1), 0]
 
 
 # ------------------------------------------------- goal follow-up (review B2)
