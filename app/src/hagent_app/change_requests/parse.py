@@ -30,7 +30,7 @@ from hagent_app.agents.definition import AgentDefinition
 from hagent_app.agents.models import DefinitionInvalidError
 from hagent_app.agents.store import parse_definition
 from hagent_app.envs.files import normalize
-from hagent_app.repos.render import JSON_FIELDS, NOT_IN_CORE, OPERATOR_HEADER
+from hagent_app.repos.render import JSON_FIELDS, NOT_IN_CORE
 
 CORE_PATH = "requests/core.toml"
 OPERATOR_PATH = "requests/OPERATOR.md"
@@ -203,6 +203,17 @@ class OperatorRequest:
     text: str
 
 
+# The header of OPERATOR.md before TASK-109. Old request rows hold copies.
+OPERATOR_HEADER = """\
+<!--
+OPERATOR.md: the instructions of the operator. The agent must follow them.
+hagent writes this file from the agent definition. The agent cannot change
+it. To ask for a change, write requests/OPERATOR.md.
+-->
+
+"""
+
+
 def _strip_header(body: str) -> str:
     """Remove the header that the app renders into ``OPERATOR.md``, so that
     a copy of the file does not add a second header at each approval."""
@@ -319,6 +330,21 @@ def _package(index: int, item: object) -> PackageItem:
         re.sub(r"\s+", "", specifier),
         _reason(item.get("reason"), f"{where}: reason"),
     )
+
+
+_REQUIREMENT = re.compile(r"([A-Za-z0-9][A-Za-z0-9._-]*)(.*)", re.DOTALL)
+
+
+def parse_requirement(index: int, text: str) -> PackageItem:
+    """One entry of ``[project].dependencies`` (TASK-109): a package name
+    and a version specifier, with the rules of a package request. Raise
+    ``RequestInvalidError``."""
+    match = _REQUIREMENT.fullmatch(text.strip())
+    if match is None:
+        msg = f"dependency {index + 1} must be a package name and a specifier"
+        raise _invalid(msg)
+    item = {"name": match.group(1), "specifier": match.group(2), "reason": "-"}
+    return _package(index, item)
 
 
 def parse_packages(text: str) -> PackagesRequest:

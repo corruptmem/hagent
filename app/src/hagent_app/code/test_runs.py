@@ -61,9 +61,10 @@ from pydantic_ai.workspaces import CommandResult, WorkspaceTimeoutError
 
 from hagent_app.code.cli_channel import CHANNEL_ENV, open_channel
 from hagent_app.code.runtree import MAX_FILES
+from hagent_app.repos.accepted import AcceptedView, read_accepted
 from hagent_app.repos.brain import is_brain_path
 from hagent_app.repos.render import PROTECTED_PATHS
-from hagent_app.repos.tree import Refusal, read_file
+from hagent_app.repos.tree import Refusal
 from hagent_app.sandbox.launcher import (
     ENV_MOUNT,
     REPO_MOUNT,
@@ -196,11 +197,13 @@ def copy_tree_for_test(  # noqa: PLR0913 - one argument for each part of the cop
     *,
     max_bytes: int,
     max_files: int = MAX_FILES,
+    accepted: AcceptedView | None = None,
 ) -> TreeCopy:
     """Copy the files ``names`` of ``tree`` into the new folder ``folder``.
 
     It runs in a worker thread. The protected files get the approved
-    content. A refused file stays out (design-code-first 5.4).
+    content, and each guarded path its accepted bytes (``accepted``,
+    TASK-109). A refused file stays out (design-code-first 5.4).
     """
     result = TreeCopy()
     protected = set(PROTECTED_PATHS)
@@ -218,7 +221,7 @@ def copy_tree_for_test(  # noqa: PLR0913 - one argument for each part of the cop
         if result.files >= max_files:
             result.refused.append((path, "too_many_files"))
             continue
-        data = read_file(tree, path, MAX_FILE_BYTES, any_mode=True)
+        data = read_accepted(tree, path, MAX_FILE_BYTES, accepted)
         if isinstance(data, Refusal):
             # A tracked file that the tree no longer has is a deletion.
             if data.reason != "missing":

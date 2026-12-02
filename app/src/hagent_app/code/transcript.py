@@ -86,7 +86,7 @@ import stat
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -146,6 +146,7 @@ CONVERSATION = f"/api/agents/{_ID}/conversation"
 TURN = f"{CONVERSATION}/turns/{_TURN}"
 PART = f"{TURN}/parts/{{index:[0-9]{{1,6}}}}"
 GOAL = f"{CONVERSATION}/goal"
+GOAL_RESUME = f"{GOAL}/resume"
 
 # The turns of one page.
 DEFAULT_TURNS = 10
@@ -1223,6 +1224,7 @@ class TranscriptApi:
             web.get(TURN, self.turn),
             web.get(PART, self.part),
             web.get(GOAL, self.goal),
+            web.post(GOAL_RESUME, self.resume_goal),
         ]
 
     async def _reader(self, request: web.Request) -> tuple[TranscriptReader, str]:
@@ -1253,6 +1255,44 @@ class TranscriptApi:
         )
         return reader, agent_id
 
+    async def resume_goal(self, request: web.Request) -> web.Response:
+        """End the escalation of the goal (TASK-109): the operator answered
+        "needs operator". The app records the repository event
+        ``goal_resumed`` and wakes the agent. The next turn reads the event
+        and makes the goal active again. A goal that is not escalated gets
+        409."""
+        _reader, agent_id = await self._reader(request)
+        db = self._db()
+        repos = self._repos()
+        assert db is not None  # noqa: S101 - checked in _reader
+        assert repos is not None  # noqa: S101 - checked in _reader
+        tree = repos.paths(agent_id).tree
+        goal = goal_file.load(await asyncio.to_thread(brain.read_goal, tree))
+        if goal is None or goal.status != "escalated":
+            raise ApiError(409, "goal_not_escalated", "the goal is not escalated")
+        at = datetime.now(UTC).isoformat()
+
+        def insert(conn: sqlite3.Connection) -> None:
+            conn.execute(
+                "INSERT INTO code_repo_events (agent_id, kind, path, detail, "
+                "created_at) VALUES (?, ?, ?, ?, ?)",
+                (
+                    agent_id,
+                    goal_file.RESUMED_EVENT,
+                    brain.GOAL_FILE,
+                    json.dumps({"reason": goal.escalation_reason}),
+                    at,
+                ),
+            )
+
+        await db.run(insert)
+        waker = self._waker()
+        if waker is not None:
+            await waker.attention(
+                agent_id, "The operator resumed the escalated goal.", at, None
+            )
+        return await self._json({"agent_id": agent_id, "resumed_at": at})
+
     async def goal(self, request: web.Request) -> web.Response:
         """The goal of a code agent (TASK-100): the goal file, its done
         criteria, the verdicts of the verifier and the milestones of the
@@ -1275,9 +1315,10 @@ class TranscriptApi:
         body: dict[str, Any] | None = None
         if goal is not None:
             body = goal.model_dump(mode="json")
-            current = goal_file.operator_sha(definition.operator_instructions)
+            current = goal_file.operator_sha(await repos.operator_instructions(found))
             if goal.operator_sha != current:
                 body["status"] = "stale"
+            body["needs_operator"] = goal.status == "escalated"
         milestones = [
             {"content": str(s.get("content", "")), "status": str(s.get("status", ""))}
             for s in steps

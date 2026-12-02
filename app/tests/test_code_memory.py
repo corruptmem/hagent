@@ -75,11 +75,11 @@ async def test_a_path_out_of_the_memory_folder_never_reaches_the_tree(
     rig = files_rig
     agent = await rig.agent(capabilities=MEMORY_ON)
     store = _store(rig, agent)
-    before = (rig.tree(agent) / "core.toml").read_bytes()
-    for path in ("../../core.toml", "/etc/passwd", "../x.md"):
+    before = (rig.tree(agent) / "agent.toml").read_bytes()
+    for path in ("../../agent.toml", "/etc/passwd", "../x.md"):
         with pytest.raises(ValueError, match="memory path"):
             await store.write(path, "x", expected_version=None)
-    assert (rig.tree(agent) / "core.toml").read_bytes() == before
+    assert (rig.tree(agent) / "agent.toml").read_bytes() == before
     assert await _entries(rig, agent, "tree.write_file") == []
 
 

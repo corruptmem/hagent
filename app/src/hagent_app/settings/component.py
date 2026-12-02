@@ -29,10 +29,12 @@ from aiohttp import web
 from hagent_app.agents.definition import ModelRef
 from hagent_app.agents.prompts import PromptName
 from hagent_app.approvals.config import ApprovalsConfig
+from hagent_app.providers.allowed_models import DEFAULT_ALLOWED_MODELS, model_allowed
 from hagent_app.providers.config import ProvidersConfig
 from hagent_app.settings.api import SettingsApi
 from hagent_app.settings.keys import SettingsKeySource
 from hagent_app.settings.model import (
+    DEFAULT_GUARD_JUDGE_MODEL,
     DEFAULT_MAX_WORKERS,
     DEFAULT_REFUSAL_FALLBACK_MODEL,
     DEFAULT_REPO_GIT_WARNING_MB,
@@ -239,7 +241,8 @@ class SettingsComponent:
     def refusal_fallback_model(self) -> ModelRef | None:
         """The ``refusal_fallback_model`` setting of code agents (TASK-90):
         the stored model, else the default (also before start). ``None``
-        when the setting is ``off``."""
+        when the setting is ``off``, or when the installation list of allowed
+        models does not allow the model."""
         value = (
             None
             if self._service is None
@@ -248,9 +251,35 @@ class SettingsComponent:
         if value == "off":
             return None
         data = value if isinstance(value, dict) else DEFAULT_REFUSAL_FALLBACK_MODEL
+        if not model_allowed(self.allowed_models(), data["provider"], data["model"]):
+            # TASK-109: a fallback model out of the allowed models is off, so
+            # a narrowed list does not stop each turn.
+            return None
         return ModelRef.model_validate(
             {"provider": data["provider"], "model": data["model"]}
         )
+
+    def guard_judge_model(self) -> ModelRef:
+        """The ``guard_judge_model`` setting (TASK-109): the stored model,
+        else the default (also before start). The allowed models apply when
+        the app builds it: a model out of the list fails to build, and each
+        guarded change is then rejected."""
+        value = (
+            None if self._service is None else self._service.stored("guard_judge_model")
+        )
+        data = value if isinstance(value, dict) else DEFAULT_GUARD_JUDGE_MODEL
+        return ModelRef.model_validate(
+            {"provider": data["provider"], "model": data["model"]}
+        )
+
+    def allowed_models(self) -> tuple[str, ...]:
+        """The ``allowed_models`` setting (TASK-109): the stored patterns,
+        else ``DEFAULT_ALLOWED_MODELS`` (each model, also before start)."""
+        service = self._service
+        value = None if service is None else service.stored("allowed_models")
+        if isinstance(value, list) and value:
+            return tuple(str(v) for v in value)
+        return DEFAULT_ALLOWED_MODELS
 
     def code_agents(self) -> bool:
         """The ``code_agents`` setting: False unless the user turned it on.

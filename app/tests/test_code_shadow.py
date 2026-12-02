@@ -29,7 +29,7 @@ from hagent_app.code.api import CodeApi
 from hagent_app.code.calls import CodeCalls
 from hagent_app.code.contract import invocation_data
 from hagent_app.outputs.spec import OutputSpec
-from hagent_app.repos.render import core_toml
+from hagent_app.repos.render import core_block
 from hagent_app.tools.base import Prepared, ShadowEntry, ToolContext
 from hagent_app.tools.executor import ALL_TOOLS, CODE_TOOL_NAMES, ToolExecutor
 from hagent_app.tools.shadow import (
@@ -707,7 +707,7 @@ def test_a_pipeline_agent_cannot_be_in_shadow_mode() -> None:
     assert data.mode == "live"
     code = AgentDefinition.from_json(json.dumps(definition(kind="code", mode="shadow")))
     assert code.mode == "shadow"
-    assert 'mode = "shadow"' in core_toml(code).decode()
+    assert 'mode = "shadow"' in core_block(code)
 
 
 async def test_a_pipeline_agent_write_is_unchanged(h: Harness) -> None:

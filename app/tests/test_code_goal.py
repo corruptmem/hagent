@@ -220,12 +220,7 @@ async def test_an_unreadable_goal_file_keeps_the_escalation(
     (tmp_path / ".hagent").mkdir()
     (tmp_path / brain.GOAL_FILE).write_text(content)
 
-    async def requests() -> int:
-        return 2
-
-    state = await GoalState.start(
-        tmp_path, OPERATOR, 7, _now, stall_turns=6, requests=requests
-    )
+    state = await GoalState.start(tmp_path, OPERATOR, 7, _now, stall_turns=6)
     # No goal, but the escalation state of the file.
     assert state.distil
     assert state.carry is not None
@@ -237,7 +232,7 @@ async def test_an_unreadable_goal_file_keeps_the_escalation(
     assert (goal.status, goal.idle_turns, goal.requests_at_escalation) == (
         "escalated",
         6,
-        2,
+        None,
     )
     assert not state.changed
 
@@ -347,10 +342,9 @@ async def test_each_gap_names_the_ways_out(tmp_path: Path) -> None:
     state = await _state(tmp_path)
     assert state.goal is not None
     state.goal.status = "escalated"
-    gap = await state.verify(ctx)  # type: ignore[arg-type]
-    assert gap is not None
-    assert "requests/OPERATOR.md" in gap
-    assert "`report_blocked`" in gap
+    # TASK-109: an escalated goal waits for the operator; the verifier
+    # accepts the report of the turn.
+    assert await state.verify(ctx) is None  # type: ignore[arg-type]
 
 
 async def test_report_blocked_records_the_blocker(tmp_path: Path) -> None:
@@ -371,7 +365,12 @@ async def test_report_blocked_records_the_blocker(tmp_path: Path) -> None:
         "no permission for the boiler",
         1,
     )
-    assert goal.history[-1].event == "escalation"
+    # TASK-109 lead decision: a blocker escalates the goal at once.
+    assert (goal.status, goal.escalation_reason) == (
+        "escalated",
+        "no permission for the boiler",
+    )
+    assert goal.history[-1].event == "escalated"
     assert "turn 1: no permission" in state.prompt_text()
     # A revision keeps the blocker; a fresh distil of new instructions drops it.
     await state.set_goal("Warm rooms", [CRITERION], "reworded")
@@ -397,17 +396,20 @@ async def test_report_blocked_without_a_goal_writes_a_placeholder(
     assert data is not None
     goal = load(data)
     assert goal is not None
-    assert (goal.text, goal.status, goal.operator_sha) == (
+    # TASK-109: the blocker escalates the placeholder at once; the end of
+    # the escalation asks for a distil again.
+    assert (goal.text, goal.status, goal.operator_sha, goal.distil_pending) == (
         "",
-        "stale",
+        "escalated",
         operator_sha(OPERATOR),
+        True,
     )
     assert goal.blocked is not None
     ctx = SimpleNamespace(retry=0, max_retries=50)
     assert await state.verify(ctx) is None  # type: ignore[arg-type]
     assert await state.end(ok=True) == (None, False)
     assert state.goal is not None
-    assert state.goal.idle_turns == 1
+    assert state.goal.status == "escalated"
     (tmp_path / "x").mkdir()
     done = await _state(tmp_path / "x")
     assert done.goal is not None
@@ -426,13 +428,12 @@ async def test_a_claim_after_a_rejection_is_refused(tmp_path: Path) -> None:
     assert state.goal.claim is None
 
 
-def test_escalate_records_an_event_only() -> None:
+def test_escalate_shows_needs_operator() -> None:
+    """TASK-109: the one helper of the app that asks the operator."""
     goal = GoalFile(text="Warm", operator_sha=operator_sha(OPERATOR))
     escalate(goal, "stuck", at="t", turn=3)
-    assert goal.status == "active"
-    assert [(e.event, e.detail, e.turn) for e in goal.history] == [
-        ("escalation", "stuck", 3)
-    ]
+    assert (goal.status, goal.escalation_reason) == ("escalated", "stuck")
+    assert [(e.event, e.detail) for e in goal.history] == [("escalated", "stuck")]
 
 
 def test_an_old_goal_file_without_a_blocker_loads() -> None:

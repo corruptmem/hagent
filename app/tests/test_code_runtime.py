@@ -786,51 +786,31 @@ def handle(inv):
     assert "TOPSECRET" not in json.dumps(await events(rig, agent))
 
 
-async def test_protected_files_are_read_only_in_the_worker(rig: Rig) -> None:
+async def test_the_worker_writes_env_but_not_the_brain(rig: Rig) -> None:
+    """TASK-109: the worker binds no environment file read-only; the judge
+    checks each change at the next diff check. The brain folder stays a
+    read-only bind."""
     agent = await rig.add_agent()
     rig.handler(
         agent,
         code("""
-import os
 def handle(inv):
     out = {}
-    for path in ("core.toml", "OPERATOR.md", "env/uv.lock", "AGENTS.md"):
+    for path in ("env/pyproject.toml", "AGENTS.md", ".hagent/x"):
         try:
             with open(path, "a") as handle:
-                handle.write("x")
+                handle.write("")
             out[path] = "written"
         except OSError as err:
             out[path] = err.errno
-    # Review-66.4 S2: a rename of the folder and a new folder in its place.
-    try:
-        os.rename("env", "env-old")
-        os.mkdir("env")
-        with open("env/uv.lock", "w") as handle:
-            handle.write("HOSTILE")
-        out["rename"] = "renamed"
-    except OSError as err:
-        out["rename"] = err.errno
-    for path in ("core.toml", "OPERATOR.md"):
-        try:
-            os.rename(path, path + ".old")
-            out["rename " + path] = "renamed"
-        except OSError as err:
-            out["rename " + path] = err.errno
     return {"log": out}
 """),
     )
     outcome = await rig.invoke(agent)
     log = outcome.record.log
     assert log["AGENTS.md"] == "written"
-    # EROFS; as root also EACCES: the copies are 0640 root:<agent group>,
-    # so the file mode refuses the write before the mount does.
-    for path in ("core.toml", "OPERATOR.md", "env/uv.lock"):
-        assert log[path] in {errno.EROFS, errno.EACCES}, log
-    for key in ("rename", "rename core.toml", "rename OPERATOR.md"):
-        assert log[key] == 16, log  # EBUSY: a mount point
-    tree = rig.tree(agent)
-    assert b"HOSTILE" not in (tree / "env/uv.lock").read_bytes()
-    assert not (tree / "env-old").exists()
+    assert log["env/pyproject.toml"] == "written"
+    assert log[".hagent/x"] != "written", log
 
 
 # ------------------------------------------------------------ the process
@@ -1417,3 +1397,29 @@ def handle(inv):
         next(x for x in status.splitlines() if x.startswith("Threads:")).split()[1]
     )
     assert threads <= 32
+
+
+async def test_a_failed_guard_check_blocks_the_reload(tmp_path: Path) -> None:
+    """TASK-109 review B2: when the diff check of the guarded files fails,
+    the reload waits and the old worker stays (``guard_blocked``)."""
+    allow = [True]
+
+    async def before_reload(_agent: Any) -> bool:
+        return allow[0]
+
+    rig = await make_rig(tmp_path, before_reload=before_reload)
+    try:
+        agent = await rig.add_agent()
+        rig.handler(agent, code("def handle(inv):\n    return {'log': 'old'}"))
+        assert (await rig.invoke(agent, "a")).record.log == "old"
+        old = rig.runtime.worker(agent.id)
+        rig.handler(agent, code("def handle(inv):\n    return {'log': 'new'}"))
+        allow[0] = False
+        assert await rig.runtime.reload(agent.id, "test") == "guard_blocked"
+        assert rig.runtime.worker(agent.id) is old
+        allow[0] = True
+        assert await rig.runtime.reload(agent.id, "test") == "reloaded"
+        assert (await rig.invoke(agent, "b")).record.log == "new"
+    finally:
+        await rig.runtime.close()
+        await rig.db.close()

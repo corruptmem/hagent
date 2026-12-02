@@ -171,10 +171,10 @@ def test_a_false_flag_turns_its_capability_off(flag: str) -> None:
     assert names == set(ADDS.values()) - {ADDS[flag]}
 
 
-def test_the_flags_are_in_core_toml() -> None:
+def test_the_flags_are_in_the_core() -> None:
     data = definition(kind="code", capabilities__refine_output=False)
-    text = render.core_toml(AgentDefinition.model_validate(data)).decode()
-    assert "[capabilities]" in text
+    text = render.core_block(AgentDefinition.model_validate(data))
+    assert "[core.capabilities]" in text
     assert "refine_output = false" in text
     assert "code_mode = true" in text
 

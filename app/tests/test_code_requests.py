@@ -25,7 +25,6 @@ import json
 import os
 import shutil
 import subprocess
-import tomllib
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -38,6 +37,7 @@ from hagent_app.agents.models import Agent
 from hagent_app.app import App, AppContext
 from hagent_app.change_requests.component import RequestsComponent
 from hagent_app.change_requests.parse import (
+    OPERATOR_HEADER,
     RequestInvalidError,
     parse_core,
     parse_operator,
@@ -52,7 +52,6 @@ from hagent_app.http import ChangeEvent, HttpServer
 from hagent_app.repos import ReposComponent, RepoService, agent_git
 from hagent_app.repos.agent_git import AgentGitError
 from hagent_app.repos.git import BRANCH_REF, Git
-from hagent_app.repos.render import OPERATOR_HEADER
 from hagent_app.settings import SettingsComponent
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
@@ -61,6 +60,7 @@ GIT = shutil.which("git") or "git"
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
 MARKER = "OUTSIDE-SECRET-7f3a9c"
+PACKAGE_REQUEST = '[[package]]\nname = "rich"\nspecifier = ">=13"\nreason = "tables"\n'
 CORE_REQUEST = """\
 reason = "Turns run out before the evening."
 
@@ -302,7 +302,7 @@ def test_parse_packages_accepts_specifiers_only() -> None:
 async def test_flag_off_reads_no_request_and_the_routes_refuse(rig: Rig) -> None:
     await rig.flag(True)
     agent = await rig.create()
-    rig.write(agent, "requests/core.toml", CORE_REQUEST)
+    rig.write(agent, "requests/packages.toml", PACKAGE_REQUEST)
     await rig.flag(False)
     result = await rig.commit(agent)
     assert result.sha is not None
@@ -327,180 +327,29 @@ async def test_a_pipeline_agent_has_no_requests(rig: Rig) -> None:
     assert data["error"]["code"] == "not_code_agent"
 
 
-# ------------------------------------------------------------ core flow
+# ---------------------------------------------- core and operator files
 
 
-async def test_an_approved_core_request_makes_a_version_and_an_operator_commit(  # noqa: PLR0915 - one flow
-    rig: Rig,
-) -> None:
+async def test_a_core_request_is_not_taken(rig: Rig) -> None:
+    """TASK-109: the agent edits the [core] table of agent.toml, and the
+    judge of the guarded paths checks it. requests/core.toml is a plain
+    file."""
     await rig.flag(True)
     agent = await rig.create()
-    core_before = await rig.main_file(agent, "core.toml")
     rig.write(agent, "requests/core.toml", CORE_REQUEST)
-    result = await rig.commit(agent)
-    [entry] = result.requests
-    assert entry["status"] == "pending"
-    assert entry["path"] == "requests/core.toml"
-    request_id = entry["id"]
-    # Nothing changes before the approval.
-    now = await rig.agent(agent.id)
-    assert now.version == 1
-    assert now.definition.turns.error_turns_per_day == 12
-    assert await rig.main_file(agent, "core.toml") == core_before
-    await rig.service.idle()  # the notice runs in the background
-    [(tag, _title, message)] = rig.notices
-    assert tag == request_id
-    assert "Turns run out before the evening." in message
-    # The preview shows the change of the field.
-    status, data = await rig.call("GET", rig.url(agent, f"/{request_id}"))
-    assert status == 200, data
-    assert data["status"] == "pending"
-    assert data["preview"]["version"] == 1
-    assert data["preview"]["changes"] == [
-        {"path": "turns.error_turns_per_day", "old": 12, "new": 100}
-    ]
-    status, data = await rig.call("GET", rig.url(agent))
-    assert data["pending"] == 1
-    # The approval.
-    status, data = await rig.call(
-        "POST",
-        rig.url(agent, f"/{request_id}/approve"),
-        {"base_version": 1, "note": "Fine."},
-    )
-    assert status == 200, data
-    assert data["status"] == "approved"
-    assert data["result_version"] == 2
-    assert data["decision_commit"]
-    now = await rig.agent(agent.id)
-    assert now.version == 2
-    assert now.definition.turns.error_turns_per_day == 100
-    core = tomllib.loads((await rig.main_file(agent, "core.toml") or b"").decode())
-    assert core["turns"]["error_turns_per_day"] == 100
-    log = await _log(rig.git(agent))
-    assert log[0] == ("operator", f"Decide the change request {request_id} (approved)")
-    assert log[1] == ("operator", "Apply the agent definition version 2")
-    # The decision file is in main and in the tree; the request file is gone.
-    decision_path = f"requests/decisions/{request_id}.toml"
-    decision = tomllib.loads(
-        (await rig.main_file(agent, decision_path) or b"").decode()
-    )
-    assert decision["status"] == "approved"
-    assert decision["note"] == "Fine."
-    assert decision["definition_version"] == 2
-    assert decision["edited"] is False
-    assert (rig.tree(agent) / decision_path).is_file()
-    assert await rig.main_file(agent, "requests/core.toml") is None
-    assert not (rig.tree(agent) / "requests/core.toml").exists()
-    # The decision starts a request_decision wake.
-    [(agent_id, wake)] = rig.waker.decisions
-    assert agent_id == agent.id
-    assert wake["request_id"] == request_id
-    assert wake["status"] == "approved"
-    assert wake["file"] == decision_path
-    # The next commit adds no request, and a second approval is refused.
-    rig.write(agent, "knowledge/notes.md", "x\n")
     assert (await rig.commit(agent)).requests == ()
-    status, data = await rig.call("POST", rig.url(agent, f"/{request_id}/approve"), {})
-    assert status == 409
-    assert data["error"]["code"] == "not_pending"
+    assert await _rows(rig) == []
 
 
-async def test_the_operator_edits_a_request_before_the_approval(rig: Rig) -> None:
-    await rig.flag(True)
-    agent = await rig.create()
-    rig.write(agent, "requests/core.toml", CORE_REQUEST)
-    [entry] = (await rig.commit(agent)).requests
-    url = rig.url(agent, f"/{entry['id']}")
-    status, data = await rig.call(
-        "PUT", url, {"text": 'reason = "x"\nkind = "pipeline"\n'}
-    )
-    assert status == 422
-    assert data["error"]["code"] == "request_invalid"
-    edited = CORE_REQUEST.replace("100", "50")
-    status, data = await rig.call("PUT", url, {"text": edited})
-    assert status == 200, data
-    assert data["edited"] == edited
-    assert data["preview"]["changes"][0]["new"] == 50
-    assert (await rig.agent(agent.id)).definition.turns.error_turns_per_day == 12
-    status, data = await rig.call("POST", f"{url}/approve", {"base_version": 1})
-    assert status == 200, data
-    assert (await rig.agent(agent.id)).definition.turns.error_turns_per_day == 50
-    path = f"requests/decisions/{entry['id']}.toml"
-    decision = tomllib.loads((await rig.main_file(agent, path) or b"").decode())
-    assert decision["edited"] is True
-    assert decision["applied_text"] == edited
-    assert rig.waker.decisions[0][1]["edited"] is True
-
-
-async def test_an_approval_with_an_old_base_version_is_refused(rig: Rig) -> None:
-    await rig.flag(True)
-    agent = await rig.create()
-    rig.write(agent, "requests/core.toml", CORE_REQUEST)
-    [entry] = (await rig.commit(agent)).requests
-    status, data = await rig.call(
-        "POST", rig.url(agent, f"/{entry['id']}/approve"), {"base_version": 7}
-    )
-    assert status == 409
-    assert data["error"]["code"] == "version_conflict"
-    assert (await rig.agent(agent.id)).version == 1
-
-
-async def test_a_rejection_writes_the_decision_and_changes_no_setting(
-    rig: Rig,
-) -> None:
-    await rig.flag(True)
-    agent = await rig.create()
-    rig.write(agent, "requests/core.toml", CORE_REQUEST)
-    [entry] = (await rig.commit(agent)).requests
-    status, data = await rig.call(
-        "POST", rig.url(agent, f"/{entry['id']}/reject"), {"note": "Not now."}
-    )
-    assert status == 200, data
-    assert data["status"] == "rejected"
-    now = await rig.agent(agent.id)
-    assert now.version == 1
-    path = f"requests/decisions/{entry['id']}.toml"
-    decision = tomllib.loads((await rig.main_file(agent, path) or b"").decode())
-    assert decision["status"] == "rejected"
-    assert decision["note"] == "Not now."
-    assert await rig.main_file(agent, "requests/core.toml") is None
-    assert rig.waker.decisions[0][1]["status"] == "rejected"
-    # The same request again is a new request.
-    rig.write(agent, "requests/core.toml", CORE_REQUEST)
-    [again] = (await rig.commit(agent)).requests
-    assert again["status"] == "pending"
-    assert again["id"] != entry["id"]
-
-
-# ------------------------------------------------------- OPERATOR.md flow
-
-
-async def test_an_operator_md_request_updates_the_instructions(rig: Rig) -> None:
+async def test_an_operator_md_request_is_not_taken(rig: Rig) -> None:
+    """TASK-109: the operator instructions have no request file. A goal
+    escalation asks the operator instead."""
     await rig.flag(True)
     agent = await rig.create(operator_instructions="Old rule.")
-    # The agent copies the rendered file, with its header.
-    rendered = (await rig.main_file(agent, "OPERATOR.md") or b"").decode()
-    rig.write(
-        agent,
-        "requests/OPERATOR.md",
-        "Reason: a second rule\n" + rendered + "New rule.\n",
-    )
-    [entry] = (await rig.commit(agent)).requests
-    assert entry["status"] == "pending", entry
-    status, data = await rig.call("GET", rig.url(agent, f"/{entry['id']}"))
-    assert data["reason"] == "a second rule"
-    assert data["preview"]["old_text"] == "Old rule."
-    assert data["preview"]["new_text"] == "Old rule.\nNew rule."
-    assert data["preview"]["diff"][2:] == ["@@ -1 +1,2 @@", " Old rule.", "+New rule."]
-    status, data = await rig.call(
-        "POST", rig.url(agent, f"/{entry['id']}/approve"), {"base_version": 1}
-    )
-    assert status == 200, data
+    rig.write(agent, "requests/OPERATOR.md", "Reason: a second rule\nNew rule.\n")
+    assert (await rig.commit(agent)).requests == ()
     now = await rig.agent(agent.id)
-    assert now.definition.operator_instructions == "Old rule.\nNew rule."
-    text = (await rig.main_file(agent, "OPERATOR.md") or b"").decode()
-    assert text.count("OPERATOR.md: the instructions of the operator") == 1
-    assert text.endswith("Old rule.\nNew rule.\n")
+    assert now.definition.operator_instructions == "Old rule."
 
 
 # ------------------------------------------------- invalid and replaced
@@ -509,30 +358,33 @@ async def test_an_operator_md_request_updates_the_instructions(rig: Rig) -> None
 async def test_invalid_superseded_and_withdrawn_requests(rig: Rig) -> None:
     await rig.flag(True)
     agent = await rig.create()
-    rig.write(agent, "requests/core.toml", 'reason = "x"\nkind = "pipeline"\n')
+    rig.write(
+        agent, "requests/packages.toml", '[[package]]\nname = "-x"\nreason = "x"\n'
+    )
     [entry] = (await rig.commit(agent)).requests
     assert entry["status"] == "invalid"
-    assert "cannot change kind" in entry["problems"]
+    assert "package name" in entry["problems"]
     await rig.service.idle()  # the notice runs in the background
     assert rig.notices == []
     # The same file again adds nothing.
     rig.write(agent, "knowledge/a.md", "a\n")
     assert (await rig.commit(agent)).requests == ()
     # A valid request, then a changed one: the first is superseded.
-    rig.write(agent, "requests/core.toml", CORE_REQUEST)
+    rig.write(agent, "requests/packages.toml", PACKAGE_REQUEST)
     [first] = (await rig.commit(agent)).requests
-    rig.write(agent, "requests/core.toml", CORE_REQUEST.replace("100", "90"))
+    rig.write(agent, "requests/packages.toml", PACKAGE_REQUEST.replace("13", "14"))
     [second] = (await rig.commit(agent)).requests
     _status, data = await rig.call("GET", rig.url(agent, f"/{first['id']}"))
     assert data["status"] == "superseded"
     await rig.service.idle()  # the notice runs in the background
-    assert len(rig.notices) == 2
+    # A package request applies without approval: no notice.
+    assert rig.notices == []
     # The agent removes the file: the request is withdrawn.
-    (rig.tree(agent) / "requests/core.toml").unlink()
+    (rig.tree(agent) / "requests/packages.toml").unlink()
     [gone] = (await rig.commit(agent)).requests
     assert gone == {
         "id": second["id"],
-        "path": "requests/core.toml",
+        "path": "requests/packages.toml",
         "status": "withdrawn",
     }
     _status, data = await rig.call("GET", rig.url(agent) + "?status=pending")
@@ -574,7 +426,7 @@ async def test_the_start_scan_takes_a_request_of_main(rig: Rig) -> None:
     # A commit whose intake did not run (for example an app stop).
     hook = rig.repo.after_commit
     rig.repo.after_commit = None
-    rig.write(agent, "requests/core.toml", CORE_REQUEST)
+    rig.write(agent, "requests/packages.toml", PACKAGE_REQUEST)
     assert (await rig.commit(agent)).requests == ()
     rig.repo.after_commit = hook
     assert await rig.requests.scan() == 1
@@ -604,12 +456,11 @@ async def test_hostile_links_never_bring_an_outside_file_into_a_request(
     tree = rig.tree(agent)
     outside = tmp_path / "outside.toml"
     outside.write_text(
-        f'reason = "{MARKER}"\n[turns]\nerror_turns_per_day = 1\n'
         f'[[package]]\nname = "x"\nreason = "{MARKER}"\n'
+        f'[[package]]\nname = "y"\nreason = "{MARKER}"\n'
     )
     (tree / "requests").mkdir(exist_ok=True)
-    (tree / "requests/core.toml").symlink_to(outside)
-    os.link(outside, tree / "requests/packages.toml")
+    (tree / "requests/packages.toml").symlink_to(outside)
     # The agent commit refuses both entries.
     with pytest.raises(AgentGitError) as err:
         await rig.commit(agent)
@@ -634,7 +485,7 @@ async def test_hostile_links_never_bring_an_outside_file_into_a_request(
         "update-index",
         "--add",
         "--cacheinfo",
-        f"120000,{blob},requests/core.toml",
+        f"120000,{blob},requests/packages.toml",
         env=index,
     )
     new_tree = _git(git_dir, "write-tree", env=index)

@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from hagent_app.agents.store import record_code_commit
+from hagent_app.repos.accepted import AcceptedView
 from hagent_app.repos.brain import BRAIN_TOPS, refuses_agent_write
 from hagent_app.repos.git import BRANCH_REF, Git, GitError, Identity
 from hagent_app.repos.render import PROTECTED_PATHS
@@ -332,6 +333,13 @@ async def commit(
                 f"repository): {shown}. Remove them, or add them to .gitignore."
             )
             raise AgentGitError(msg, "refused_files")
+        try:
+            view = await repos.accepted_view(agent.id)
+        except OSError as err:
+            msg = f"the guard cannot run, so the commit waits: {err}"
+            raise AgentGitError(msg, "guard") from err
+        if view is not None:
+            await _with_accepted(git, snap, view)
         if not snap.changed:
             return Commit(None, 0, 0)
         sha = await git.commit_files(
@@ -353,6 +361,28 @@ async def commit(
         # The change requests of the commit (design-code-first 7.3).
         requests = await repos.after_commit(agent.id, sha)
     return Commit(sha, len(snap.files), len(snap.removed), tuple(requests))
+
+
+async def _with_accepted(git: Git, snap: Snapshot, view: AcceptedView) -> None:
+    """Put the accepted bytes in place of each guarded path of ``snap``
+    (TASK-109). A commit then holds only bytes that the judge or the app
+    accepted, also when the tree changed after the last diff check. The
+    caller holds the repository lock."""
+    for path in [p for p in snap.files if view.guarded(p)]:
+        new = view.files.get(path)
+        old = await git.blob(path)
+        del snap.files[path]
+        if new is None:
+            if old is not None and path not in snap.removed:
+                snap.removed.append(path)
+        elif new != old:
+            snap.files[path] = new
+    for path in [p for p in snap.removed if view.guarded(p)]:
+        new = view.files.get(path)
+        if new is not None:
+            snap.removed.remove(path)
+            if new != await git.blob(path):
+                snap.files[path] = new
 
 
 async def diff(  # noqa: PLR0913 - keyword-only options

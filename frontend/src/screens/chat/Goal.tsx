@@ -1,5 +1,7 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { ReactNode } from "react";
 import {
+  transcriptApi,
   transcriptGoalQuery,
   type AgentGoal,
   type GoalStatus,
@@ -37,7 +39,39 @@ export function GoalPanel({
   const query = useQuery(transcriptGoalQuery(agentId, version));
   if (query.error) return <ErrorMessage error={query.error} />;
   if (!query.data) return null;
-  return <GoalDetails view={query.data} />;
+  return (
+    <GoalDetails view={query.data} resume={<ResumeGoal agentId={agentId} />} />
+  );
+}
+
+/** The operator answer to "needs operator" (TASK-109). */
+function ResumeGoal({ agentId }: { agentId: string }) {
+  const client = useQueryClient();
+  const resume = useMutation({
+    mutationFn: () => transcriptApi.resumeGoal(agentId),
+    onSettled: () => {
+      void client.invalidateQueries({
+        queryKey: ["conversation", agentId, "goal"],
+      });
+    },
+  });
+  return (
+    <>
+      <button
+        type="button"
+        disabled={resume.isPending || resume.isSuccess}
+        onClick={() => {
+          resume.mutate();
+        }}
+      >
+        Resume goal
+      </button>
+      {resume.isSuccess ? (
+        <span className="muted"> The next turn resumes the goal.</span>
+      ) : null}
+      {resume.error ? <ErrorMessage error={resume.error} /> : null}
+    </>
+  );
 }
 
 type MilestoneWait = NonNullable<AgentGoal["waits"]>[number];
@@ -53,7 +87,13 @@ function WaitNote({ wait }: { wait: MilestoneWait | undefined }) {
   );
 }
 
-export function GoalDetails({ view }: { view: GoalView }) {
+export function GoalDetails({
+  view,
+  resume,
+}: {
+  view: GoalView;
+  resume?: ReactNode;
+}) {
   const goal = view.goal;
   const done = view.progress.completed ?? 0;
   const total = view.progress.total ?? 0;
@@ -67,6 +107,11 @@ export function GoalDetails({ view }: { view: GoalView }) {
         {goal ? (
           <StatusChip tone={STATUS_TONE[goal.status]}>{goal.status}</StatusChip>
         ) : null}{" "}
+        {goal?.status === "escalated" ? (
+          <>
+            <StatusChip tone="error">needs operator</StatusChip>{" "}
+          </>
+        ) : null}
         <span className="muted">
           {total > 0
             ? `${String(done)} of ${String(total)} milestones completed`
@@ -82,6 +127,14 @@ export function GoalDetails({ view }: { view: GoalView }) {
           <p>{goal.text || NOTES.goalNone}</p>
           {STATUS_NOTE[goal.status] ? (
             <p className="muted">{STATUS_NOTE[goal.status]}</p>
+          ) : null}
+          {goal.status === "escalated" ? (
+            <p>
+              {goal.escalation_reason
+                ? `Needs operator: ${goal.escalation_reason}. `
+                : "Needs operator. "}
+              {resume}
+            </p>
           ) : null}
           {goal.status === "active" ? (
             <p className="muted">

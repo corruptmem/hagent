@@ -99,6 +99,11 @@ if TYPE_CHECKING:
 _LOG = logging.getLogger(__name__)
 
 TOPIC = "code_requests"
+# The kinds that the intake reads. Since TASK-109 the agent edits the
+# [core] table of agent.toml and the operator section of AGENTS.md itself,
+# and the judge of the guarded paths checks each change. A goal escalation
+# (``code.goal.escalate``) asks the operator.
+INTAKE_KINDS = tuple(k for k in KINDS if k not in {"core", "operator"})
 PENDING = "pending"
 DECIDED = frozenset({"approved", "rejected", "revoked"})
 APPLYING = "applying"
@@ -368,7 +373,7 @@ class ChangeRequestService:
         await self._retry_decisions(agent_id)
         entries = await _request_entries(git, commit)
         out: list[dict[str, Any]] = []
-        for kind in KINDS:
+        for kind in INTAKE_KINDS:
             last = await self._db.run(
                 functools.partial(_last, agent_id=agent_id, kind=kind)
             )

@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from hagent_app.providers.config import PROVIDERS, Provider, Secret
 from hagent_app.settings.model import (
     APP_ACTOR,
+    OPERATOR_ONLY_SETTINGS,
     PERSON_ONLY_SETTINGS,
     SETTING_NAMES,
     Actor,
@@ -89,11 +90,18 @@ def _check_actor(actor: Actor, names: Iterable[str]) -> None:
     changes a setting of ``PERSON_ONLY_SETTINGS``.
 
     The check is an allow-list: only the actor kind ``person`` passes. So
-    also the actor ``app`` cannot change such a setting.
+    also the actor ``app`` cannot change such a setting. An agent actor
+    cannot change a setting of ``OPERATOR_ONLY_SETTINGS`` either (TASK-109).
     """
     if actor.kind == "person":
         return
-    denied = sorted(set(names) & PERSON_ONLY_SETTINGS)
+    names = set(names)
+    if actor.kind == "agent":
+        denied = sorted(names & OPERATOR_ONLY_SETTINGS)
+        if denied:
+            msg = f"an agent cannot change these settings: {', '.join(denied)}"
+            raise SettingsPersonOnlyError(msg)
+    denied = sorted(names & PERSON_ONLY_SETTINGS)
     if denied:
         msg = f"only a person can change these settings: {', '.join(denied)}"
         raise SettingsPersonOnlyError(msg)

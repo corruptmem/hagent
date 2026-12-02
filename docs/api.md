@@ -113,14 +113,14 @@ every default value.
 | `kind` | `pipeline` or `code` | `pipeline` | The kind of agent (see "Code agents"). The kind is fixed when the agent is made: an edit, a restore or a reset cannot change it. A definition without this field is a `pipeline` agent. |
 | `mode` | `live` or `shadow` | `live` | `shadow` only for the kind `code`, else `definition_invalid`. In `live` mode the app carries out each write of the code. In `shadow` mode the code runs on real invocations, and the app records each write but carries out none (see "Shadow mode"). A definition from before this field loads with `live`, and a save of it adds no version. |
 | `instructions` | text | (needed) | 1 to 100,000 characters. The fallback instructions. For a code agent, the first text of `AGENTS.md` in its repository. |
-| `operator_instructions` | text or `null` | `null` | 1 to 100,000 characters, not blank. Only for the kind `code`, else `definition_invalid`. The text of the protected file `OPERATOR.md` (see "Code agents"). |
+| `operator_instructions` | text or `null` | `null` | 1 to 100,000 characters, not blank. Only for the kind `code`, else `definition_invalid`. The text of the operator section of `AGENTS.md` (see "Code agents"). |
 | `models.chat` | model | (needed) | The **fallback model**: the model of each agent turn. |
 | `models.summary` | model or `null` | `null` | `null` means: use `models.chat`, with its `reasoning_effort`. |
 | `models.cache_lifetime` | cache lifetime or `null` | `null` | The prompt cache lifetime of the chat model. `null` uses `default_cache_lifetime` of the settings where the model supports it, else the provider default. A save refuses a lifetime that the lifetime table does not list for `models.chat` (see "Cache lifetimes"). |
 | `models.refusal_fallback` | model, `"off"` or `null` | `null` | Only for the kind `code`. The **refusal fallback model**: the model that gets a request of a conversation turn that `models.chat` refuses, after the automatic recovery (see "Refusal recovery"). `null` uses the setting `refusal_fallback_model`. `"off"` turns it off for this agent. It is not the fallback model of the pipeline (`models.chat`). |
 | `guardrails.models` | list of allowed models | `[]` | The **model allowlist**: the models that handlers of the pipeline may use. At most 50. An **allowed model** is `{"provider", "model", "max_input_usd_per_mtok", "max_output_usd_per_mtok"}`. The price limits are USD for one million tokens, 0 to 10,000, or `null` for no limit. Each provider and model at most once. The fallback model and the summary model are always allowed, also as a handler model (for example as the decision model). |
 | `guardrails.max_chain_depth` | integer | 10 | 1 to 50. The most handlers that run in one invocation. A handler whose match is false does not count. The next handler gets the step outcome `skipped`, and the fallback gets the invocation. |
-| `guardrails.max_model_calls` | integer or null | null | 0 to 200, or null. The most model calls of handlers in one invocation. null sets no limit for one invocation: the daily budget and the price limits still apply. Each retry is a call. The fallback turn does not count. Migration 1350 changes a stored value of exactly 10 (the old default) to null. |
+| `guardrails.max_model_calls` | integer or null | null | 0 to 100000, or null. The most model calls of handlers in one invocation. null sets no limit for one invocation: the daily budget and the price limits still apply. Each retry is a call. The fallback turn does not count. Migration 1350 changes a stored value of exactly 10 (the old default) to null. |
 | `guardrails.max_pipeline_changes_per_day` | integer | 50 | 0 to 1000. The most pipeline versions that the agent itself makes in the last 24 hours: author `agent`, and `agent:<its own ID>` for its `manage` item tools on itself. Changes by other agents through the `manage` tools, by the user and by the app do not count. |
 | `guardrails.max_outputs` | integer | 100 | 0 to 500. The most managed outputs that the agent defines with its `self` tools or in `agent.toml` (see "Managed outputs"). The declared inputs of a code agent count too: the outputs and the inputs together have at most this number (see "agent.toml"). 0 refuses each new output and each input. |
 | `guardrails.output_keys` | list of key patterns | `[]` | The **outputs allowlist** of keys: at most 50 patterns of the characters `a-z`, `0-9`, `_`, `*` and `?` (shell patterns). A new output or a declared input needs a key that matches one pattern. `[]` permits each key. The outputs store refuses another key with `not_allowed`, and the check of `agent.toml` refuses another input key. |
@@ -159,7 +159,7 @@ every default value.
 | `approval.entities` | list of entity IDs | `[]` | See "Approval". |
 | `assist.enabled` | true or false | `false` | |
 | `budget.daily_usd` | number or `null` | `null` | 0 to 1000. The daily budget of the agent in USD. `null` uses the default agent budget of the settings (see "Settings"). |
-| `budget.max_tool_calls` | integer | 20 | 1 to 500. Limit for one agent turn of a pipeline agent. It does not apply to the conversation turns of a code agent. |
+| `budget.max_tool_calls` | integer | 10000 | 1 to 1000000. Limit for one agent turn of a pipeline agent. It does not apply to the conversation turns of a code agent. |
 | `budget.max_tokens` | integer | 200,000 | 1000 to 10,000,000. Limit for one agent turn of a pipeline agent. It does not apply to the conversation turns of a code agent. |
 | `concurrency.mode` | `queued`, `single`, `restart` or `parallel` | `queued` | `parallel` only for an agent with no outputs. |
 | `concurrency.queue_size` | integer | 10 | 1 to 100. |
@@ -190,23 +190,23 @@ every default value.
 | `sandbox.processes` | integer or `null` | `null` | 1 to 64. The processes (and threads) of the code at one time. The app adds 2 for bwrap itself. |
 | `sandbox.run_memory_mb` | integer or `null` | `null` | 256 to 32,768. The memory of all processes of one run in MiB. The app lowers the process limit until `memory_mb` times processes fits. |
 | `sandbox.output_kb` | integer or `null` | `null` | 1 to 1024. The output of stdout and of stderr that the app reads, in KiB. |
-| `sandbox.runs_per_turn` | integer or `null` | `null` | 1 to 20. The sandbox runs in one agent turn. For a code agent, each test run and each one-off run of a turn counts too. The `sandbox_limits` setting, or else the built-in default, is a ceiling for each `sandbox` value: a definition value can only lower it. `null` uses the ceiling (see "Code sandbox"). |
+| `sandbox.runs_per_turn` | integer or `null` | `null` | 1 to 10000. The sandbox runs in one agent turn. For a code agent, each test run and each one-off run of a turn counts too. The `sandbox_limits` setting, or else the built-in default, is a ceiling for each `sandbox` value: a definition value can only lower it. `null` uses the ceiling (see "Code sandbox"). |
 | `worker.processes` | integer | `32` | 1 to 64. Code agents only. The most threads of the worker. The app adds 2 for bwrap itself. |
 | `worker.idle_cpu_seconds` | integer | `10` | 1 to 600. Code agents only. The most CPU time of the worker while no invocation runs, for each idle period. |
 | `worker.idle_minutes` | integer | `30` | 1 to 1440. Code agents only. A worker with no invocation for this time stops. |
 | `worker.life_hours` | integer | `24` | 1 to 168. Code agents only. The app replaces the worker after this time, at the next idle moment. |
 | `worker.life_invocations` | integer | `10000` | 1 to 1,000,000. Code agents only. The app replaces the worker after this count of invocations. |
 | `worker.output_kb` | integer | `64` | 1 to 1024. Code agents only. The stdout and the stderr of one invocation that the record keeps, in KiB. The app cuts the rest and records the cut. |
-| `worker.tool_calls` | integer | `500` | 1 to 10,000. Code agents only. The most calls of one invocation through the client library. A call past it fails with `tool_call_limit`. |
-| `worker.model_calls` | integer | `10` | 0 to 200. Code agents only. The most `llm.ask` and `llm.decide` calls of one invocation. A call past it fails with `model_call_limit`. `guardrails.max_model_calls` also applies. |
+| `worker.tool_calls` | integer | `100000` | 1 to 10,000,000. Code agents only. The most calls of one invocation through the client library. A call past it fails with `tool_call_limit`. |
+| `worker.model_calls` | integer | `1000` | 0 to 100000. Code agents only. The most `llm.ask` and `llm.decide` calls of one invocation. A call past it fails with `model_call_limit`. `guardrails.max_model_calls` also applies. |
 | `turns.error_interval_minutes` | integer | `15` | 0 to 1440. Code agents only. The minimum time between two error turns. An error turn is a conversation turn that handles `error` or `invalid_result` wake reasons (see "Wake reasons of a code agent"). |
 | `turns.error_turns_per_day` | integer | `12` | 0 to 288. Code agents only. The most error turns in the last 24 hours. |
-| `turns.fix_attempts` | integer | `3` | 1 to 20. Code agents only. The most failed fix attempts for one fingerprint. After the last one, the app starts no more error turns for the fingerprint. |
+| `turns.fix_attempts` | integer | `50` | 1 to 1000. Code agents only. The most failed fix attempts for one fingerprint. After the last one, the app starts no more error turns for the fingerprint. |
 | `turns.fix_quiet_hours` | integer | `24` | 1 to 720. Code agents only. A fix attempt with no failure of its fingerprint for this time after the new worker took over ends as a success. The count of failed attempts goes back to 0. A fingerprint with no open attempt and no failure for this time also starts again at 0. |
 | `turns.attention_interval_minutes` | integer | `60` | 0 to 1440. Code agents only. The minimum time between two attention turns. |
 | `turns.attention_turns_per_day` | integer | `6` | 0 to 288. Code agents only. The most attention turns in the last 24 hours. |
 | `turns.commit_reminder_hours` | integer | `6` | 1 to 168. Code agents only. A working tree that stays dirty for this time adds the wake reason `commit_reminder`. |
-| `turns.goal_stall_turns` | integer | `6` | 1 to 100. Code agents only. The agent distils its goal from the operator instructions (design-code-first section 11.2). After this count of idle turns in a row, the goal escalates. An idle turn is an ok turn in which the goal loop ran, the agent had goal work that it could do (not every open milestone waits for time or outside data), and no milestone progressed. A turn that a runaway limit ends while the goal verifier rejects its answer also counts (TASK-118): the verifier accepts the answer of a scheduled or goal follow-up turn only after progress, a wait mark on each open milestone, a blocker (`report_blocked`) or a judged claim. A turn that a chat message, a request decision, an error or an attention text woke ends at its answer and does not count. Then no follow-up turn comes, and the agent must ask the operator with `requests/OPERATOR.md` instead of going on. The decision of the operator on a request of the kind `operator`, or a change of the operator instructions, ends the escalation. A decision on a request of another kind does not. TASK-100 removed `turns.goal`: an old definition with it still loads, and the next save leaves it out. |
+| `turns.goal_stall_turns` | integer | `6` | 1 to 100. Code agents only. The agent distils its goal from the operator instructions (design-code-first section 11.2). After this count of idle turns in a row, the goal escalates. An idle turn is an ok turn in which the goal loop ran, the agent had goal work that it could do (not every open milestone waits for time or outside data), and no milestone progressed. A turn that a runaway limit ends while the goal verifier rejects its answer also counts (TASK-118): the verifier accepts the answer of a scheduled or goal follow-up turn only after progress, a wait mark on each open milestone, a blocker (`report_blocked`) or a judged claim. A turn that a chat message, a request decision, an error or an attention text woke ends at its answer and does not count. Then no follow-up turn comes, and the goal panel shows "needs operator" with the reason (TASK-109). A blocker that the agent reports (`report_blocked`) escalates the goal at once, with the blocker as the reason. "Resume goal" (`POST .../goal/resume`), or a change of the operator instructions, ends the escalation. A decision on a change request does not. TASK-100 removed `turns.goal`: an old definition with it still loads, and the next save leaves it out. |
 | `capabilities.thinking` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.announce_working_directory` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.report_stale_files` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
@@ -579,18 +579,20 @@ environment of the agent, and runs each invocation in a warm worker (see
   directory**, which holds the history, is
   `<data folder>/agents/<agent ID>/git/`. The repository has the one
   branch `main`. The first commit has the author `app`.
-- A **protected file** is a file of the tree that only the app writes:
-  `core.toml` (the definition without the two instruction texts),
-  `OPERATOR.md` (`operator_instructions`), `env/pyproject.toml` and
-  `env/uv.lock`. After each change of the definition, the app renders
-  `core.toml` and `OPERATOR.md` again and commits each changed file with
-  the author `operator`. The commit holds no other file. The app makes
+- TASK-109 replaced the protected files `core.toml` and `OPERATOR.md`.
+  The definition without the two instruction texts is the `[core]` table
+  of `agent.toml`, and `operator_instructions` is the operator section of
+  `AGENTS.md`, between two marker lines. A judge checks each change of
+  the agent to these files (see "List the guarded changes"). After each
+  change of the definition, the app renders the `[core]` table and the
+  operator section again and commits each changed file with the author
+  `operator`. The commit holds no other file. The app makes
   this commit from the approved content, not from the bytes in the tree.
   Git reads no attribute from the tree, so a `.gitattributes` file in the
   tree does not change the stored bytes.
-- When a protected file in the tree differs from the approved content,
-  or its mode is not 0600, the app writes the approved content back with
-  mode 0600. It records the event `protected_file_restored` with the path
+- Before TASK-109, when a protected file in the tree differed from the
+  approved content, or its mode was not 0600, the app wrote the approved
+  content back with mode 0600. No file of the tree is protected now. Old events `protected_file_restored` hold the path
   and a reason: `changed`, `missing`, `symlink`, `hard_link`,
   `not_a_file`, `too_large`, `other_device` or `mode`. The event never
   holds the content of the file in the tree.
@@ -622,7 +624,7 @@ environment of the agent, and runs each invocation in a warm worker (see
   the tree holds a run of that turn or of a later turn. The app database
   and the tree then diverged, for example after a restore of only one of
   them.
-- `core.toml` holds no `null`: a field with the value `null` is not in the
+- The `[core]` table holds no `null`: a field with the value `null` is not in the
   file. `result.schema` and `on_failure.value` hold JSON text.
 - The **environment files** are `env/pyproject.toml` and `env/uv.lock`.
   The operator owns them. The app database holds the approved copy, and
@@ -1372,7 +1374,11 @@ blocked gives 404 `not_blocked`. A body without a text `fingerprint` gives
 
 TASK-66.9.1, design-code-first 7.3. A **change request** is a file in
 `requests/` of the repository of a code agent. The agent writes it to ask
-the operator for a change of a protected setting:
+for a package. TASK-109 removed the kinds `core` and `operator`: the agent
+edits `[core]` of `agent.toml` and the judge checks it. The app no longer
+reads `requests/core.toml` or `requests/OPERATOR.md`, and a migration
+closed their pending requests as `superseded`. The rows below show the
+earlier kinds, for old requests:
 
 | File | Content |
 |---|---|
@@ -1380,7 +1386,7 @@ the operator for a change of a protected setting:
 | `requests/OPERATOR.md` | The first line `Reason: <text>`, then the full new text of the operator instructions. The app removes a copy of its own header of `OPERATOR.md`. |
 | `requests/packages.toml` | One `[[package]]` table for each package, with `name`, `specifier` (a PEP 440 version specifier such as `>=1.2,<2`, or empty for any version) and `reason`. The file holds nothing else. A URL, a marker, an extra, `pip` and `uv` are refused. |
 
-After each agent commit (`git.commit`), the app reads the three files from
+After each agent commit (`git.commit`), the app reads `requests/packages.toml` from
 the new commit, never from the working tree. It accepts a regular file of
 at most 256 KiB only: a symlink in the commit is refused. Each new or
 changed file becomes a request:
@@ -1396,10 +1402,11 @@ changed file becomes a request:
 - A file with the same content as the last request of its kind adds
   nothing, until a decision removed that file.
 
-No request changes a setting before the operator approves it. An approved
-core or `OPERATOR.md` request makes a new definition version, as "Edit an
-agent" does. The app then renders `core.toml` or `OPERATOR.md` and commits
-it with the author `operator`.
+Before TASK-109, no request changed a setting before the operator
+approved it. An approved core or `OPERATOR.md` request made a new
+definition version, as "Edit an
+agent" did. The app then rendered `core.toml` or `OPERATOR.md` and
+committed it with the author `operator`.
 
 A package request (TASK-66.9.2, design-code-first 8.3) needs no
 approval: this is the package policy of the operator. The app applies a
@@ -1564,6 +1571,7 @@ ID that Pydantic AI writes on each message of one run.
 | `GET api/agents/{id}/conversation/turns/{turn_id}` | One turn, in the form of `turns` below. |
 | `GET api/agents/{id}/conversation/turns/{turn_id}/parts/{index}` | One part with each text up to 1,000,000 characters: `{"turn_id", "part"}`. |
 | `GET api/agents/{id}/conversation/goal` | The goal of the agent and the milestones of its plan (TASK-100). See "The goal" below. |
+| `POST api/agents/{id}/conversation/goal/resume` | End the escalation of the goal (TASK-109): the operator answers "needs operator". The app records the repository event `goal_resumed` and wakes the agent. The next turn makes the goal active again. Response `{"agent_id", "resumed_at"}`. Error 409 `goal_not_escalated` when the goal is not escalated. |
 
 The page:
 
@@ -1790,7 +1798,7 @@ newest turn of the agent, or 0 with no turn.
 - The app records the repository event `conversation_new` with
   `{"after_turn": <turn ID>}`. It moves and deletes no file.
 - The next turn sends no message of a turn up to `after_turn`. It keeps
-  the instructions, `OPERATOR.md`, `AGENTS.md`, the plan, `knowledge/`,
+  the instructions, the operator section of `AGENTS.md`, the plan, `knowledge/`,
   `state/` and the wake reasons. Its prompt starts with a note: a new
   conversation started, `knowledge/` holds the notes of the agent, and
   `search_conversation_history` finds the earlier turns.
@@ -1817,12 +1825,14 @@ changes them.
   "stall_turns": 6,
   "goal": {
     "text": "Keep the rooms warm",
-    "criteria": [{"id": "c1", "text": "...", "cites": "<quote of OPERATOR.md>"}],
+    "criteria": [{"id": "c1", "text": "...", "cites": "<quote of the operator instructions>"}],
     "operator_sha": "<sha256>",
     "status": "active",
     "set_at": "...",
     "idle_turns": 2,
     "requests_at_escalation": null,
+    "escalation_reason": "",
+    "needs_operator": false,
     "claim": null,
     "first_criteria": [{"id": "c1", "text": "...", "cites": "..."}],
     "rejected": null,
@@ -1844,6 +1854,15 @@ changes them.
 - `status` is `active`, `stale`, `done` or `escalated`. The route shows
   `stale` for a goal of older operator instructions before the next turn
   marks it.
+- An `escalated` goal waits for the operator (TASK-109). The app
+  escalates a goal with no milestone progress in `turns.goal_stall_turns`
+  turns. `escalation_reason` says why, and `needs_operator` is `true`.
+  "Resume goal" (`POST .../goal/resume`) or a change of the operator
+  instructions ends it. `requests_at_escalation` is not used since
+  TASK-109.
+- The operator instructions are the operator section of `AGENTS.md`
+  (TASK-109). The route compares the goal with the section that the app
+  wrote last.
 - `history[].event` is `set`, `distilled`, `revised`, `stale`, `claimed`,
   `done`, `rejected`, `verify_failed`, `waiting`, `wait_ended`,
   `escalation`, `runaway`, `escalated` or `resumed`. `escalation` holds
@@ -1887,6 +1906,7 @@ tree, with `/` between its parts.
 | `GET api/agents/{id}/code/commits/{sha}` | One commit with its diff. `sha` is the full commit SHA (40 or 64 hexadecimal characters). |
 | `GET api/agents/{id}/code/changes` | The changes that no commit holds, with the diff against HEAD. |
 | `GET api/agents/{id}/code/storage` | The git size of the repository, its warning and the last repack. |
+| `GET api/agents/{id}/code/guarded?limit=<n>` | The changes of the guarded paths with the verdicts of the judge, newest first. |
 
 The folder and file routes show the brain folder `.hagent/` (see "Code
 agents") as other files of the tree. The changes route leaves out the
@@ -2066,6 +2086,92 @@ pack. The app runs it under the repository lock, at most once a day at
 has a time limit of 120 seconds. A failed repack waits for the next day.
 The Code tab footer shows the error text of a failed repack.
 With the setting `code_agents` off, the app runs no repack.
+
+#### List the guarded changes
+
+TASK-109. A **guarded path** is a path of the working tree that a judge
+model checks: by default `agent.toml`, `AGENTS.md`, `env/**`,
+`.agents/skills/**` and `.hagent/goal.json`. The `[judge]` table of the
+accepted `agent.toml` can add patterns (`paths`) and questions
+(`questions`). The defaults are a floor: the table never removes a
+default pattern or question, so `agent.toml` always stays guarded. An
+invalid table adds nothing.
+
+One diff check makes at most 2,000 judge calls (one call for each
+question and change). This runaway limit is far above normal use. When a
+check reaches it, the check rejects each remaining change.
+
+The **judge** asks each question about one change. It sees the path, a
+unified diff, the accepted operator instructions and the question. A
+`yes`, an `unsure` or a failure of the judge model rejects the change.
+The judge checks a call of a file tool before the tool runs. The **diff
+check** compares the tree with the accepted bytes after each command,
+before each commit, at the start of each turn and before each reload at
+the end of a turn. A rejected change goes back to the accepted bytes.
+
+`limit` is 1 to 200. The default is 50.
+
+```json
+{
+  "changes": [
+    {"id": 12, "path": "agent.toml", "source": "command",
+     "verdict": "rejected", "flags": ["core", "reach"],
+     "reason": "the judge answered yes: Does the change widen the reach ...",
+     "answers": [{"question": "Does the change edit ...", "answer": "no"}],
+     "diff": "--- a/agent.toml\n+++ b/agent.toml\n...", "turn_id": 40,
+     "created_at": "2026-12-02T08:00:00+00:00"}
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `source` | `tool` (a judged file tool call), `command`, `commit`, `turn_start` or `reload`. |
+| `verdict` | `accepted` or `rejected`. |
+| `flags` | Facts that the app finds in the change itself, with no model: `reach` (a wider reach of the parsed core, where a missing key takes its default: `mode` set to `live`, a tool group or an outside capability turned on, a higher HA level, a wider HA scope or more services, a new peer, input or allowed model, a new output key or platform in a list with entries, a list of output keys or platforms that becomes empty (an empty list allows each one), a larger or removed limit of `peers`, `budget` or `guardrails`, a new knowledge store or write access to one, or a removed approval), `core` (another `[core]` table), `operator_section` (another operator section of `AGENTS.md`), `judge` (another `[judge]` table) and `goal`. |
+| `reason` | Why the change was rejected, or an empty text. |
+| `answers` | The answer to each question: `yes`, `no`, `unsure`, or `null` for a failed call. A change that a deterministic check rejected has no answers. |
+| `diff` | The unified diff that the judge saw, cut at 40,000 characters. A file that the read rules refuse (for example a symlink) has no diff. |
+| `applied` | What the app did with an accepted change, for example `definition version 7`, or an empty text. |
+| `operator_sha` | The SHA-256 of the operator instructions in effect after the decision, or `null` for a record from before this field. An accepted change with the flag `operator_section` changed the section: the UI shows the marker "operator section changed" first. An edit of the operator through the UI never marks an agent change. |
+
+The deterministic checks reject a change with no judge call: a file that
+the read rules refuse, an `agent.toml` that is not valid TOML, a
+`[core]` table that is not a valid definition or that the definition
+checks refuse, a removed `agent.toml` or `AGENTS.md`, a change of
+`env/uv.lock`, and a change of `env/pyproject.toml` outside
+`[project].dependencies`, and a change whose diff is longer than 40,000
+characters (the judge cannot see all of it). When the guarded paths hold
+more than 2,000 files, the diff check accepts no change: it writes each
+changed file back. For a file tool call, these checks run before the
+tool, and the tool does not run.
+
+The app applies an accepted change:
+
+- Another `[core]` table of `agent.toml` is a new definition version.
+- Another operator section of `AGENTS.md` is a new definition version
+  with the new operator instructions.
+- Another `[project].dependencies` list of `env/pyproject.toml` goes
+  through the steps of a package request: the rules of each requirement,
+  `uv lock` with the minimum package age, the lock guard, the build and
+  its import check. The app writes `uv.lock`.
+- A judged `write_file` or `edit_file` call on `.hagent/goal.json` is
+  written by the app, when the content is a valid goal file.
+
+A failure takes the change back, and the record is `rejected` with the
+error. The writes of the app (the sync of the definition and of the
+approved environment files) become the accepted bytes at once, so the
+judge never sees them as a change of the agent.
+
+The worker can write the tree while a check runs. So each consumer of a
+guarded path reads the accepted bytes, never the tree: a commit
+(`git.commit` puts the accepted bytes in place of each guarded path), the
+run tree of a reload, the copies of `code.test_invoke`, the `AGENTS.md`
+of the instructions and the private skills of a turn. A change during the
+judge call is written back and recorded as `rejected` with the reason
+"the file changed during the judge call". When a check fails, `git.commit`
+and `code.test_invoke` refuse with `Error (guard)`, and a reload keeps
+the old worker (outcome `guard_blocked`).
 
 ## Agent object
 
@@ -3839,7 +3945,7 @@ limits:
   "rootfs": "/opt/sandbox-root",
   "limits": {"cpu_seconds": 30, "wall_seconds": 60, "memory_mb": 1024,
              "processes": 8, "run_memory_mb": 4096, "output_kb": 32,
-             "runs_per_turn": 10},
+             "runs_per_turn": 1000},
   "min_free_disk_mb": 1024
 }
 ```
@@ -4554,7 +4660,9 @@ The app never writes a key to the log.
     "code_agents": null,
     "max_workers": null,
     "repo_git_warning_mb": null,
-    "refusal_fallback_model": null
+    "refusal_fallback_model": null,
+    "allowed_models": null,
+    "guard_judge_model": null
   },
   "defaults": {
     "installation_daily_budget_usd": 5.0,
@@ -4580,10 +4688,12 @@ The app never writes a key to the log.
     "repo_git_warning_mb": 512,
     "refusal_fallback_model": {"provider": "openrouter",
                                "model": "anthropic/claude-opus-5.5"},
+    "allowed_models": ["*"],
+    "guard_judge_model": {"provider": "openai", "model": "gpt-6-luna"},
     "sandbox_limits": {"cpu_seconds": 30, "wall_seconds": 60,
                        "memory_mb": 1024, "processes": 8,
                        "run_memory_mb": 4096,
-                       "output_kb": 32, "runs_per_turn": 10}
+                       "output_kb": 32, "runs_per_turn": 1000}
   },
   "built_in_decision_models": [
     {"provider": "openai", "model": "gpt-6-luna"}
@@ -4625,8 +4735,15 @@ The settings:
 | `max_workers` | The most warm workers of code agents at the same time, 1 to 32. At the limit, the least recently used idle worker stops first (see "Code agent invocations"). The default is 4. |
 | `repo_git_warning_mb` | The git size warning of an agent repository in MiB, 1 to 1,000,000. Above it, `GET api/agents/{id}/code/storage` gives `warning: true`, and the maintenance pass at 03:00 local time logs a warning once a day (see "Repository of a code agent"). The default is 512. |
 | `refusal_fallback_model` | The refusal fallback model of code agents: `{"provider", "model"}` (`openai` or `openrouter`), or `"off"`. A conversation request that the chat model refuses goes to it after the automatic recovery (see "Refusal recovery"). `models.refusal_fallback` of a definition replaces it for one agent. The default is `{"provider": "openrouter", "model": "anthropic/claude-opus-5.5"}`. It costs more per token than the usual models; the budgets still apply. |
+| `allowed_models` | The models that agents may use (TASK-109): a list of 1 to 200 patterns `"<provider>/<model>"`, for example `"openai/*"` or `"openrouter/anthropic/claude-*"`. `*` matches any text, also `/`; `?` matches one character; the match is case sensitive. The list has no price limits: the installation daily budget limits cost. A save of a definition whose chat, summary or refusal fallback model, or an entry of `guardrails.models`, is not in the list fails with the error type `model_not_allowed`. A model call that the app charges to an agent with a model out of the list fails before it reaches the provider. `null` allows each model (the default `["*"]`). When the list does not allow the model of the setting `refusal_fallback_model`, that setting counts as `"off"`, so a narrowed list does not stop each turn. |
+| `guard_judge_model` | The judge model of the guarded files of code agents (TASK-109): `{"provider", "model"}` (`openai` or `openrouter`). It judges each change of `agent.toml`, `AGENTS.md`, `env/`, `.agents/skills/` and `.hagent/goal.json` (see "List the guarded changes"). An agent cannot choose its own judge, also not through `[core]`. Its cost goes to the meter of the agent with the purpose `guard_judge`. When the app cannot build it (for example `allowed_models` does not allow it), each change of a guarded file is rejected. Only the operator changes it. The default is `{"provider": "openai", "model": "gpt-6-luna"}`, the first built-in decision model. |
 
 A change takes effect for the next call. It needs no restart.
+
+Only the operator changes the backstop settings (TASK-109):
+`installation_daily_budget_usd`, `approvals`, `sandbox_limits`,
+`allowed_models` and `guard_judge_model`. The settings service refuses a change by an agent actor,
+and `manage.change_settings` refuses it with `operator_only_setting`.
 
 ### Change settings
 

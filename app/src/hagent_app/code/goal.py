@@ -1,7 +1,8 @@
 """The goal of a code agent (TASK-100, design-code-first 11.2).
 
 The goal is a planning artefact of the agent. The agent distils it from
-the operator instructions (``OPERATOR.md``). The operator sets no goal.
+the operator instructions (the operator section of ``AGENTS.md``). The
+operator sets no goal.
 
 Terms:
 
@@ -37,7 +38,8 @@ Terms:
   of rejections ends a turn ok.
 - **Blocker**: the reason of the agent why it cannot go on with the goal
   without the operator (``report_blocked``). The goal file keeps it until
-  the next milestone progress or a new distil. It goes to ``escalate``.
+  the operator resumes the goal, the next milestone progress or a new
+  distil. It escalates the goal at once (``escalate``, TASK-109).
 - **Runaway**: a turn that the runaway rules end while the verifier
   rejects its answer: the output retries (``GOAL_RETRIES``) run out, or
   ``DetectLoops`` stops a repeated answer. The turn is not ok.
@@ -52,10 +54,13 @@ Terms:
   open milestone waits), and no milestone progressed. A runaway also
   counts as an idle turn, so a model that ignores the verifier escalates.
 - **Escalated goal**: a goal with ``turns.goal_stall_turns`` idle turns in
-  a row. The agent must then ask the
-  operator through a request (``requests/OPERATOR.md``) instead of going
-  on. A decision of the operator or a change of the operator instructions
-  ends it.
+  a row. The app escalates it with ``escalate(goal, reason)`` (TASK-109):
+  the goal file records the event and the reason, and the goal panel shows
+  "needs operator". The agent does not go on with the goal work. The
+  operator ends the escalation: with "Resume goal" in the goal panel (the
+  repository event ``goal_resumed``), or with a change of the operator
+  instructions. TASK-86 replaces the helper with a question to the
+  operator.
 """
 
 from __future__ import annotations
@@ -65,7 +70,7 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
@@ -73,10 +78,11 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pydantic_ai import Agent as ModelAgent
 from pydantic_ai import Tool as ModelTool
-from pydantic_ai.exceptions import ModelAPIError, UnexpectedModelBehavior
+from pydantic_ai.exceptions import ModelAPIError, ModelRetry, UnexpectedModelBehavior
 from pydantic_ai.framing import register_tag, wrap
 from pydantic_ai_harness.planning import TaskStatus
 
+from hagent_app.code.guard import tool_new_bytes
 from hagent_app.providers.retry import agent_model
 from hagent_app.repos import brain
 from hagent_app.repos.tree import Refusal, read_file
@@ -224,8 +230,10 @@ class GoalFile(_Model):
     """The content of ``.hagent/goal.json``.
 
     - ``idle_turns``: the ok goal turns in a row with no milestone progress.
-    - ``requests_at_escalation``: the count of operator requests of the
-      agent when the goal escalated. A larger count shows a new request.
+    - ``escalation_reason``: why the goal escalated (``escalate``). The
+      goal panel shows it with "needs operator".
+    - ``requests_at_escalation``: not used since TASK-109. Old goal files
+      hold it.
     - ``first_criteria``: the criteria of the last distil. A revision keeps
       them, for the judge.
     - ``rejected``: the last rejected claim since the last distil.
@@ -244,6 +252,7 @@ class GoalFile(_Model):
     set_at: str = ""
     idle_turns: int = 0
     requests_at_escalation: int | None = None
+    escalation_reason: str = ""
     claim: Claim | None = None
     first_criteria: list[Criterion] = Field(default_factory=list)
     rejected: Rejection | None = None
@@ -340,23 +349,13 @@ def same_criteria(a: Sequence[Criterion], b: Sequence[Criterion]) -> bool:
     ]
 
 
-def escalate(goal: GoalFile, reason: str, *, at: str, turn: int) -> None:
-    """Hand a blocker of ``goal`` to the operator.
-
-    A minimal stand-in (TASK-118): it records an ``escalation`` event with
-    the reason, and nothing more. The goal status does not change: only a
-    decision of the operator ends an escalated goal, and the idle rule of
-    ``GoalState.end`` still escalates a goal that stays blocked. TASK-109
-    and TASK-86 replace the body with a request to the operator."""
-    goal.event(at, turn, "escalation", reason)
-
-
 class _Carry(_Model):
     """The escalation state of a goal file that is not readable."""
 
     status: str = "escalated"
     idle_turns: int = 0
     requests_at_escalation: int | None = None
+    escalation_reason: str = ""
 
 
 def salvage(data: dict[str, Any] | None, stall_turns: int) -> _Carry:
@@ -471,12 +470,34 @@ DISTIL_GAP = (
     "`set_goal` before you end the turn."
 )
 ESCALATE_GAP = (
-    "The goal made no milestone progress in {turns} turns. Do not go on with "
-    "the goal work. Ask the operator: write `requests/OPERATOR.md` (first "
-    "line `Reason: <text>`, then the full instructions that you propose) and "
-    "commit it. Say what blocks the goal and what you need. Then end the "
-    "turn."
+    "The goal made no milestone progress in {turns} turns, and the app "
+    'escalated it to the operator: the goal panel shows "needs operator". '
+    "Do not go on with the goal work. Say in your report what blocks the "
+    "goal and what you need from the operator. Then end the turn."
 )
+# The repository event of an operator action that ends an escalation.
+RESUMED_EVENT = "goal_resumed"
+
+
+def escalate(goal: GoalFile, reason: str, *, at: str, turn: int) -> None:
+    """Escalate ``goal`` to the operator (TASK-109): the one way of the app
+    to ask the operator about a goal. It records the event and the reason
+    in the goal file. The goal panel shows "needs operator" with the
+    reason. TASK-86 replaces it with a question to the operator."""
+    goal.status = "escalated"
+    goal.escalation_reason = reason[:MAX_DETAIL]
+    goal.requests_at_escalation = None
+    goal.event(at, turn, "escalated", reason)
+
+
+def escalated_at(goal: GoalFile) -> str | None:
+    """The time of the last escalation of ``goal``, or ``None``."""
+    for item in reversed(goal.history):
+        if item.event == "escalated":
+            return item.at
+    return None
+
+
 # The ways out of the verifier (TASK-118). Each rejection of a final answer
 # names them: no count of rejections ends a turn ok.
 WAYS_OUT = (
@@ -490,10 +511,6 @@ DISTIL_WAYS_OUT = (
     "The turn ends only after `set_goal`. When the operator instructions give "
     "no goal that you can distil, set a goal that says so, then call "
     "`report_blocked` with the reason."
-)
-ESCALATE_WAYS_OUT = (
-    "The turn ends only after the request is filed, or after `report_blocked` "
-    "with the reason when you cannot file it."
 )
 NUDGE_GAP = "No milestone of the plan was completed in this turn. " + WAYS_OUT
 CLAIM_JUDGED = (
@@ -537,18 +554,15 @@ def judge_focus(goal: GoalFile | None) -> str | None:
 # ------------------------------------------------------------ the state
 
 
-type RequestCount = Callable[[], Awaitable[int]]
-
-
 @dataclass
 class GoalState:
     """The goal of one turn: the goal file, loaded at the start of the turn
     and written at each change. The goal tools and the verifier share it.
 
-    - ``operator``: the operator instructions of the definition.
+    - ``operator``: the operator instructions: the operator section of
+      ``AGENTS.md`` (``RepoService.operator_instructions``).
     - ``plan`` and ``plan_before``: the plan store of the turn and the
       steps at its start, for milestone progress.
-    - ``requests``: the count of the operator requests of the agent.
     - ``side_model``: the summary model with a meter purpose, for the judge.
     """
 
@@ -561,7 +575,6 @@ class GoalState:
     distil: bool = False
     plan: PlanStore | None = None
     plan_before: list[PlanItem] = field(default_factory=list)
-    requests: RequestCount | None = None
     side_model: Callable[[str], Model] | None = None
     # The text that the instructions show, fixed at the start of the turn.
     instructions: str = ""
@@ -605,16 +618,18 @@ class GoalState:
         now: Callable[[], datetime],
         *,
         stall_turns: int,
+        resumed_at: str | None = None,
         decided: bool = False,
         plan: PlanStore | None = None,
-        requests: RequestCount | None = None,
         side_model: Callable[[str], Model] | None = None,
         answer: bool = False,
     ) -> GoalState:
         """Load the goal file at the start of a turn. A change of the
-        operator instructions marks the goal stale. ``decided``: the turn
-        has a request decision, which ends an escalation. ``answer``: the
-        turn is an answer turn."""
+        operator instructions marks the goal stale. ``resumed_at``: the time
+        of the last "Resume goal" of the operator. A resume after the last
+        escalation ends it. ``decided``: the turn has a decision of an
+        operator request, which ends an escalation too (TASK-127).
+        ``answer``: the turn is an answer turn."""
         data = await asyncio.to_thread(brain.read_goal, tree)
         goal = load(data)
         state = cls(
@@ -625,7 +640,6 @@ class GoalState:
             stall_turns,
             goal=goal,
             plan=plan,
-            requests=requests,
             side_model=side_model,
             answer=answer,
         )
@@ -634,13 +648,7 @@ class GoalState:
         if goal is None and await asyncio.to_thread(brain.goal_present, tree):
             _LOG.warning("the goal file is not readable; it keeps its escalation")
             state.carry = salvage(data, stall_turns)
-            if (
-                state.carry.status == "escalated"
-                and state.carry.requests_at_escalation is None
-            ):
-                state.carry.requests_at_escalation = (
-                    await requests() if requests is not None else 0
-                )
+        changed = False
         if goal is not None and goal.operator_sha != state.sha:
             if goal.status != "stale":
                 goal.status = "stale"
@@ -648,19 +656,57 @@ class GoalState:
                 goal.event(
                     state._at(), turn, "stale", "the operator instructions changed"
                 )
-                await state.save()
+                changed = True
+        elif (
+            goal is not None
+            and goal.status == "escalated"
+            and resumed_at is not None
+            and resumed_at > (escalated_at(goal) or "")
+        ):
+            await state.resume("the operator resumed the goal")
         elif decided:
             await state.resume()
+        if changed:
+            await state.save()
         state.distil = state.has_operator and (goal is None or goal.status == "stale")
         state.instructions = goal_instructions(goal, distil=state.distil)
         return state
 
-    async def resume(self) -> bool:
-        """End an escalation: the operator decided an operator request. The
-        turn start calls it, and also the delivery of a decision that joins
-        a running turn (TASK-127). The instructions of a running turn stay
-        as they are; the goal part of the next request shows the new
-        status. Return True if the goal was escalated."""
+    async def write_file(self, tool: str, args: Mapping[str, Any]) -> str:
+        """Write the goal file for a ``write_file`` or ``edit_file`` call
+        that the judges of the turn let run (TASK-109). The new content
+        must be a valid goal file. Raise ``ModelRetry`` otherwise."""
+        old = None
+        if self.goal is not None:
+            old = json.dumps(self.goal.model_dump(mode="json"), indent=2).encode()
+        read = await asyncio.to_thread(
+            read_file, self.tree, brain.GOAL_FILE, brain.MAX_GOAL_BYTES, any_mode=True
+        )
+        current = None if isinstance(read, Refusal) else read
+        new = tool_new_bytes(tool, current if current is not None else old, args)
+        if new is None:
+            msg = "the edit does not match the goal file"
+            raise ModelRetry(msg)
+        try:
+            data = json.loads(new)
+        except ValueError as err:
+            msg = f"the goal file must be JSON: {err}"
+            raise ModelRetry(msg) from err
+        goal = load(data) if isinstance(data, dict) else None
+        if goal is None:
+            msg = "the content is not a valid goal file"
+            raise ModelRetry(msg)
+        self.goal = goal
+        await self.save()
+        return "The app wrote the goal file."
+
+    async def resume(self, why: str = "the operator decided a request") -> bool:
+        """End an escalation: the operator resumed the goal ("Resume goal",
+        TASK-109) or decided an operator request. The turn start calls it,
+        and also the delivery of a decision that joins a running turn
+        (TASK-127). The instructions of a running turn stay as they are;
+        the goal part of the next request shows the new status. Return True
+        if the goal was escalated."""
         goal = self.goal
         if goal is None or goal.status != "escalated":
             return False
@@ -668,9 +714,10 @@ class GoalState:
         goal.status = "stale" if pending else "active"
         goal.distil_pending = False
         goal.idle_turns = 0
+        goal.escalation_reason = ""
         goal.requests_at_escalation = None
         goal.blocked = None
-        goal.event(self._at(), self.turn, "resumed", "the operator decided a request")
+        goal.event(self._at(), self.turn, "resumed", why)
         await self.save()
         self.distil = self.has_operator and goal.status == "stale"
         return True
@@ -821,12 +868,12 @@ class GoalState:
         # file that was not readable keeps its escalation state.
         fresh = carry is None and (old is None or old.status in ("stale", "done"))
         status: GoalStatus = "active"
-        escalation: int | None = None
+        reason = ""
         if old is not None and old.status == "escalated":
             # A new goal text does not end an escalation: the operator does.
-            status, escalation = "escalated", old.requests_at_escalation
+            status, reason = "escalated", old.escalation_reason
         elif carry is not None and carry.status == "escalated":
-            status, escalation = "escalated", carry.requests_at_escalation
+            status, reason = "escalated", carry.escalation_reason
         idle = 0
         if old is not None and not fresh:
             idle = old.idle_turns
@@ -839,7 +886,7 @@ class GoalState:
             status=status,
             set_at=at,
             idle_turns=idle,
-            requests_at_escalation=escalation,
+            escalation_reason=reason,
             first_criteria=new
             if fresh or old is None
             else (old.first_criteria or old.criteria),
@@ -940,7 +987,7 @@ class GoalState:
             operator_sha=self.sha,
             status="escalated" if escalated else "stale",
             idle_turns=carry.idle_turns if carry is not None else 0,
-            requests_at_escalation=carry.requests_at_escalation if carry else None,
+            escalation_reason=carry.escalation_reason if carry else "",
             distil_pending=escalated,
         )
         self.goal = goal
@@ -949,7 +996,9 @@ class GoalState:
 
     async def report_blocked(self, reason: str) -> str:
         """Record that the agent cannot go on with the goal without the
-        operator, and hand the reason to ``escalate``."""
+        operator, and escalate the goal at once with the reason (lead
+        decision, TASK-109). A wait for time or outside data is
+        ``wait_for_milestone``, not a blocker."""
         if not self.has_operator:
             return "Refused: the operator instructions are empty, so there is no goal."
         if self.goal is not None and self.goal.status == "done" and not self.distil:
@@ -962,13 +1011,20 @@ class GoalState:
         # placeholder goal file.
         goal = self._placeholder()
         goal.blocked = Blocker(reason=reason, at=at, turn=self.turn)
+        if self.distil:
+            # The current hash keeps the escalation: a stale hash would end
+            # it at the next turn. The end of the escalation asks for a
+            # distil again.
+            goal.operator_sha = self.sha
+            goal.distil_pending = True
         escalate(goal, reason, at=at, turn=self.turn)
         self.blocked_now = True
         await self.save()
         return (
-            "The blocker is recorded and goes to the operator. End the turn "
-            "with a short report. Until a milestone progresses, the turns "
-            "count toward an escalation."
+            "The blocker is recorded, and the goal is escalated to the "
+            "operator: no follow-up turn comes until the operator resumes "
+            "the goal or changes the instructions. End the turn with a short "
+            "report of what blocks the goal and what you need."
         )
 
     def tools(self) -> list[ModelTool[None]]:
@@ -983,7 +1039,8 @@ class GoalState:
             instructions. `criteria` are the done criteria: each one has
             `cites`, a verbatim quote of the operator instructions that it
             serves. `reason` says why you set or change the goal. The app
-            keeps the goal in `.hagent/goal.json`; you cannot write that file."""
+            keeps the goal in `.hagent/goal.json`; the judge checks each
+            file tool change of it."""
             return await self.set_goal(text, criteria, reason)
 
         async def claim_goal_done(
@@ -1009,7 +1066,8 @@ class GoalState:
             """Report that you cannot go on with your goal without the
             operator: for example a missing permission, a missing device or
             instructions that conflict. `reason` says what blocks the goal
-            and what you need. The operator sees it. Use
+            and what you need. The goal escalates to the operator at once,
+            and no follow-up turn comes until the operator resumes it. Use
             `wait_for_milestone` instead when a milestone only waits for
             time or outside data."""
             return await self.report_blocked(reason)
@@ -1048,6 +1106,10 @@ class GoalState:
             return f"{DISTIL_GAP} {DISTIL_WAYS_OUT}"
         if goal.status == "done":
             return None
+        if goal.status == "escalated":
+            # The prompt asks for a report of what blocks the goal. The
+            # verifier accepts the answer: the operator decides next.
+            return None
         if goal.claim is not None:
             # A claim of the turn is judged first, also after a blocker.
             gap = await self._judge(goal, goal.claim)
@@ -1056,10 +1118,6 @@ class GoalState:
             return f"{gap}\n{CLAIM_JUDGED}"
         if self.blocked_now or self.answer:
             return None
-        if goal.status == "escalated":
-            if await self._asked():
-                return None
-            return f"{ESCALATE_GAP.format(turns=goal.idle_turns)} {ESCALATE_WAYS_OUT}"
         if (
             # With the plan tools off there are no milestones: no nudge.
             self.plan is None
@@ -1070,13 +1128,6 @@ class GoalState:
         ):
             return None
         return NUDGE_GAP
-
-    async def _asked(self) -> bool:
-        goal = self.goal
-        if goal is None or self.requests is None:
-            return False
-        before = goal.requests_at_escalation or 0
-        return await self.requests() > before
 
     async def _judge(self, goal: GoalFile, claim: Claim) -> str | None:
         """Run the judge on ``claim``, record the verdict, and return the
@@ -1252,15 +1303,11 @@ class GoalState:
             # that it could do.
             goal.idle_turns += 1
             if goal.idle_turns >= self.stall_turns:
-                goal.status = "escalated"
-                goal.requests_at_escalation = (
-                    await self.requests() if self.requests is not None else 0
-                )
-                goal.event(
-                    self._at(),
-                    self.turn,
-                    "escalated",
+                escalate(
+                    goal,
                     f"no milestone progress in {goal.idle_turns} turns",
+                    at=self._at(),
+                    turn=self.turn,
                 )
         await self.save()
         if goal.status != "active" or not ok:
@@ -1268,9 +1315,9 @@ class GoalState:
         return "open", progress
 
     async def _end_distil(self, *, ran_away: bool) -> None:
-        """Count a distil turn that did not distil (TASK-118): a runaway, or
-        a blocker in a goal turn, adds one idle turn, so that a goal that
-        cannot be distilled still escalates. An answer turn adds none."""
+        """Count a distil turn that did not distil (TASK-118): a runaway
+        adds one idle turn, so that a goal that cannot be distilled still
+        escalates. A blocker already escalated the goal (TASK-109)."""
         if not (ran_away or (self.blocked_now and not self.answer)):
             return
         goal = self._placeholder()
@@ -1288,20 +1335,16 @@ class GoalState:
             )
         goal.idle_turns += 1
         if goal.idle_turns >= self.stall_turns:
-            goal.status = "escalated"
             # The current hash keeps the escalation: a stale hash would end
             # it at the next turn. The end of the escalation asks for a
             # distil again.
             goal.operator_sha = self.sha
             goal.distil_pending = True
-            goal.requests_at_escalation = (
-                await self.requests() if self.requests is not None else 0
-            )
-            goal.event(
-                at,
-                self.turn,
-                "escalated",
+            escalate(
+                goal,
                 f"no goal distilled in {goal.idle_turns} turns",
+                at=at,
+                turn=self.turn,
             )
         await self.save()
 

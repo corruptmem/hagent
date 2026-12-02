@@ -628,7 +628,8 @@ async def test_the_goal_route_shows_a_reported_blocker(api: Api) -> None:
     data = await api.get(_path(agent, "/goal"))
     blocked = data["goal"]["blocked"]
     assert blocked["reason"] == "no permission for the boiler"
-    assert data["goal"]["history"][-1]["event"] == "escalation"
+    assert data["goal"]["history"][-1]["event"] == "escalated"
+    assert data["goal"]["needs_operator"] is True
 
 
 async def test_an_agent_with_no_history_folder_shows_its_rows(api: Api) -> None:

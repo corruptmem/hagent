@@ -220,6 +220,10 @@ export interface AgentGoal {
   blocked?: { reason: string; at: string; turn: number } | null;
   verdicts: GoalVerdict[];
   history: { at: string; turn: number; event: string; detail: string }[];
+  /** Why the app escalated the goal to the operator (TASK-109). */
+  escalation_reason?: string;
+  /** The goal is escalated: it waits for the operator. */
+  needs_operator?: boolean;
 }
 
 /** `GET api/agents/{id}/conversation/goal`. */
@@ -243,6 +247,11 @@ export const transcriptApi = {
   turn: (id: string, turn: number) =>
     request<TranscriptTurn>("GET", `${base(id)}/turns/${String(turn)}`),
   goal: (id: string) => request<GoalView>("GET", `${base(id)}/goal`),
+  resumeGoal: (id: string) =>
+    request<{ agent_id: string; resumed_at: string }>(
+      "POST",
+      `${base(id)}/goal/resume`,
+    ),
   part: (id: string, turn: number, index: number) =>
     request<{ turn_id: number; part: TranscriptPart }>(
       "GET",

@@ -46,7 +46,7 @@ from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, Protocol
 
 from pydantic import Field, JsonValue, StringConstraints, model_validator
 
-from hagent_app.settings.model import PERSON_ONLY_SETTINGS
+from hagent_app.settings.model import OPERATOR_ONLY_SETTINGS, PERSON_ONLY_SETTINGS
 from hagent_app.tools.base import (
     Args,
     Prepared,
@@ -750,7 +750,9 @@ class ChangeSettings(ManageChangeTool):
         "only the settings to change; null returns a setting to its "
         "default. The approval settings (approvers, notify services, time "
         "limit) are settings too. API keys are not: only a person can set "
-        "them in the management UI. Only a person can change code_agents."
+        "them in the management UI. Only a person can change code_agents, "
+        "installation_daily_budget_usd, approvals, sandbox_limits and "
+        "allowed_models."
     )
     args_model = ChangeSettingsArgs
 
@@ -763,6 +765,13 @@ class ChangeSettings(ManageChangeTool):
                 "person_only_setting",
                 f"only a person can change these settings: {', '.join(person_only)}; "
                 "a person changes them in the management UI",
+            )
+        backstop = sorted(set(args.changes) & OPERATOR_ONLY_SETTINGS)
+        if backstop:
+            raise ScopeDeniedError(
+                "operator_only_setting",
+                "these settings are backstops of the operator: "
+                f"{', '.join(backstop)}; a person changes them in the management UI",
             )
         own = sorted(set(args.changes) & inherited_core_settings(ctx.definition))
         if own:

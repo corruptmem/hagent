@@ -58,7 +58,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   operator_instructions: {
     label: "Operator instructions",
-    help: "Only for a code agent. Rules that the agent must follow. The app writes them to the file OPERATOR.md in the repository of the agent. The agent can read the file and cannot change it. Empty: no operator instructions.",
+    help: "Only for a code agent. Rules that the agent must follow. The app writes them to the operator section of AGENTS.md in the repository of the agent. The agent can read the section, and a judge rejects a change of it. Empty: no operator instructions.",
   },
   instructions: {
     label: "Instructions",
@@ -85,7 +85,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "guardrails.max_model_calls": {
     label: "Maximum handler model calls per call",
-    help: "The most model calls that the handlers of the pipeline make in one invocation. Empty (the default): no limit for one invocation. The daily budget and the price limits of the allowed models still limit the cost. Each retry is a call. hagent refuses each call past the limit before it reaches the provider, and the handler fails with the reason. The fallback turn does not count. 0 to 200.",
+    help: "The most model calls that the handlers of the pipeline make in one invocation. Empty (the default): no limit for one invocation. The daily budget and the price limits of the allowed models still limit the cost. Each retry is a call. hagent refuses each call past the limit before it reaches the provider, and the handler fails with the reason. The fallback turn does not count. 0 to 100,000.",
   },
   "guardrails.max_pipeline_changes_per_day": {
     label: "Maximum pipeline changes per day",
@@ -267,7 +267,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "sandbox.runs_per_turn": {
     label: "Runs per turn",
-    help: "The most sandbox runs in one agent turn, 1 to 20. Each run also counts as a tool call for the tool call limit of the turn. For a code agent, each test run and each one-off run of a turn counts too. The value of the settings is a ceiling: a value here can only lower it. Empty: the default sandbox limit of the settings.",
+    help: "The most sandbox runs in one agent turn, 1 to 10,000. Each run also counts as a tool call for the tool call limit of the turn. For a code agent, each test run and each one-off run of a turn counts too. The value of the settings is a ceiling: a value here can only lower it. Empty: the default sandbox limit of the settings.",
   },
   "worker.processes": {
     label: "Worker threads",
@@ -295,11 +295,11 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "worker.tool_calls": {
     label: "Tool calls per invocation",
-    help: "Code agents only. The most calls of one invocation through the client library, 1 to 10,000. A call past it fails with tool_call_limit. The default is 500.",
+    help: "Code agents only. The most calls of one invocation through the client library, 1 to 10,000,000. A call past it fails with tool_call_limit. The default is 100,000.",
   },
   "worker.model_calls": {
     label: "LLM calls per invocation",
-    help: "Code agents only. The most llm.ask and llm.decide calls of one invocation, 0 to 200. A call past it fails with model_call_limit. The max_model_calls guardrail, the price limits and the daily budget also apply. The default is 10.",
+    help: "Code agents only. The most llm.ask and llm.decide calls of one invocation, 0 to 100,000. A call past it fails with model_call_limit. The max_model_calls guardrail, the price limits and the daily budget also apply. The default is 1000.",
   },
   "turns.error_interval_minutes": {
     label: "Minutes between error turns",
@@ -311,7 +311,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "turns.fix_attempts": {
     label: "Fix attempts",
-    help: "Code agents only. The most failed fix attempts for one failure fingerprint, 1 to 20. After the last one, the app starts no more error turns for it and raises an HA repair issue. The default is 3.",
+    help: "Code agents only. The most failed fix attempts for one failure fingerprint, 1 to 1000. After the last one, the app starts no more error turns for it and raises an HA repair issue. The default is 50.",
   },
   "turns.fix_quiet_hours": {
     label: "Quiet time of a fix (h)",
@@ -331,7 +331,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "turns.goal_stall_turns": {
     label: "Goal stall turns",
-    help: "Code agents only. The agent distils its goal from the operator instructions. A turn makes progress when it completes a milestone of the plan, or when the verifier accepts the goal. A scheduled or follow-up turn ends only after progress, a mark that each open milestone waits for time or outside data, a blocker that the agent reports to you, or a judged claim. A turn with no progress counts only when the agent had goal work it could do: a turn while each open milestone waits does not count. A turn that a runaway rule stops while the verifier rejects its answer counts. A turn that answers your message, a request decision, an error or an attention text ends at its answer and does not count. After this count of turns in a row, the goal escalates: the agent must ask the operator with a request in requests/OPERATOR.md instead of going on. Your decision on a request, or a change of the operator instructions, ends the escalation. 1 to 100. The default is 6.",
+    help: "Code agents only. The agent distils its goal from the operator instructions. A turn makes progress when it completes a milestone of the plan, or when the verifier accepts the goal. A scheduled or follow-up turn ends only after progress, a mark that each open milestone waits for time or outside data, a blocker that the agent reports to you, or a judged claim. A turn with no progress counts only when the agent had goal work it could do: a turn while each open milestone waits does not count. A turn that a runaway rule stops while the verifier rejects its answer counts. A turn that answers your message, a request decision, an error or an attention text ends at its answer and does not count. A blocker that the agent reports escalates the goal at once. After this count of turns in a row, the goal also escalates: the goal panel shows that it needs the operator, with the reason. Resume goal, or a change of the operator instructions, ends the escalation. 1 to 100. The default is 6.",
   },
   "capabilities.thinking": {
     label: "Thinking",
@@ -545,7 +545,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "budget.max_tool_calls": {
     label: "Maximum tool calls per turn",
-    help: "When a turn reaches this number of tool calls, the turn stops and returns the fallback result. 1 to 500. A code agent uses the tool calls per turn of its turn limits instead.",
+    help: "When a turn reaches this number of tool calls, the turn stops and returns the fallback result. 1 to 1,000,000. A code agent uses the tool calls per turn of its turn limits instead.",
   },
   "budget.max_tokens": {
     label: "Maximum tokens per turn",
@@ -719,7 +719,7 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   },
   "sandbox_limits.runs_per_turn": {
     label: "Default runs per turn",
-    help: "The most sandbox runs in one agent turn, 1 to 20. Each run also counts as a tool call for the tool call limit of the turn. It is also the ceiling for the value in an agent definition. Empty: 10.",
+    help: "The most sandbox runs in one agent turn, 1 to 10,000. Each run also counts as a tool call for the tool call limit of the turn. It is also the ceiling for the value in an agent definition. Empty: 1000.",
   },
   sandbox_min_free_disk_mb: {
     label: "Least free disk space (MiB)",
@@ -788,6 +788,16 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     label: "Refusal fallback model",
     help: 'The model that gets a conversation request of a code agent when the provider refuses it, for example with "This request was blocked by our safety systems". First the app finds the message that causes the refusal with at most about log2(n) + 2 short probe requests (n: the count of messages), replaces its content with a note and sends the request again. When the provider refuses again, or no single message causes it, the request goes to this model. The conversation stays on this model while its prompt cache is warm (5 minutes for an Anthropic model through OpenRouter, or 1 hour with the default cache lifetime 1h; 5 minutes for a model with no known cache lifetime). After that, the chat model gets the requests again. When it refuses again, the recovery runs again. When this model fails in a later turn, the request goes back to the chat model. Each turn on this model shows a note. Off: the turn fails with the refusal error. The budgets apply to each probe and to this model. An agent can name its own model, or off, in models.refusal_fallback of its definition. The default is OpenRouter anthropic/claude-opus-5.5.',
     example: "OpenRouter · anthropic/claude-opus-5.5",
+  },
+  guard_judge_model: {
+    label: "Judge model of guarded files",
+    help: "The model that judges each change that a code agent makes to its guarded files: agent.toml, AGENTS.md, env/, .agents/skills/ and the goal file. An agent cannot choose its own judge. The cost goes to the budget of the agent. When the allowed models do not allow this model, the app rejects each change of a guarded file. Only a person can change this setting. The default is OpenAI gpt-6-luna.",
+    example: "OpenAI · gpt-6-luna",
+  },
+  allowed_models: {
+    label: "Allowed models",
+    help: "The models that agents may use, one entry on each line, as <provider>/<model>. * matches any text, for example openai/* or openrouter/anthropic/claude-*. An agent can choose its own models only inside this list. A save of an agent definition with another model fails, and the app refuses a model call of an agent with another model. The list has no price limits: the installation daily budget limits cost. Empty: each model. Only a person can change this setting.",
+    example: "openai/* or openrouter/anthropic/claude-*",
   },
   genai_prices_auto_update: {
     label: "Update the genai-prices data from GitHub once an hour",
@@ -1072,6 +1082,32 @@ export const REQUEST_TEXT = {
   packages: "Packages",
 } as const;
 
+export const GUARD_TEXT = {
+  list: "Guarded changes",
+  none: "The agent changed no guarded file.",
+  applied: "Applied",
+  answers: "Answers of the judge",
+  diff: "Diff",
+  failed: "failed",
+  operatorChanged: "operator section changed",
+  operatorChangedHelp:
+    "The agent changed the operator section, and the judge accepted it. Read the marked change.",
+  flags: {
+    reach: "wider reach",
+    operator_section: "operator section",
+    judge: "judge table",
+    core: "core",
+    goal: "goal",
+  },
+  sources: {
+    tool: "file tool",
+    command: "after a command",
+    commit: "before a commit",
+    turn_start: "at the turn start",
+    reload: "before a reload",
+  },
+} as const;
+
 // ----------------------------------------------------------- test panel
 
 export const TEST_FIELDS = {
@@ -1188,7 +1224,7 @@ export const INTROS = {
     all: "The git repository of this code agent, read-only.",
   },
   requests: {
-    all: "The changes that this code agent asks you to approve.",
+    all: "The package requests and the judged changes of this code agent.",
   },
   settings: {
     all: "The settings of the whole installation.",
@@ -1567,7 +1603,7 @@ export const NOTES = {
   goalStale:
     "The operator instructions changed after the agent set this goal. The next turn distils the goal again.",
   goalEscalated:
-    "The goal made no progress in too many turns. The agent must ask you with a request. Your decision, or a change of the operator instructions, ends this state.",
+    "The goal made no progress in too many turns, so it needs you. The agent says in its report what blocks the goal. Resume goal, or a change of the operator instructions, ends this state.",
   goalDone: "The verifier accepted the goal as met.",
   goalBlocked: "The agent cannot go on without you",
   goalOff: "The goal capability of this agent is off.",

@@ -1537,6 +1537,46 @@ Rules for a migration file:
 
 The app runs the migrations on each start, in `Database.open`.
 
+## How to revert a migration
+
+The runner has no down migrations. A release can install an older release
+only when the older code can read the database. A migration that writes a
+value outside the bounds of the release before it needs a revert file in
+`src/hagent_app/storage/revert/`, with the name of the migration.
+
+Migration `20261202074107_raise_runaway_limits` (TASK-109) has one. It
+raises four default limits of the definitions and the setting
+`sandbox_limits.runs_per_turn`. The release before it cannot parse these
+values. The migration copies each row that it changes to the table
+`runaway_limits_backup`, with the old JSON and the new JSON.
+
+The live installation had not run this migration when it was written, so
+its backup table holds each changed row. A database that ran an earlier
+test build of the migration has no backup table. There the revert file
+stops with "no such table" and changes nothing.
+
+Before you install a release older than this migration:
+
+1. Stop the app.
+2. Make a copy of the database file (`hagent.db` in the data folder).
+3. Run the revert file on the database:
+
+   ```sh
+   sqlite3 hagent.db < src/hagent_app/storage/revert/20261202074107_raise_runaway_limits.sql
+   ```
+
+4. Install the older release and start it.
+
+The revert file puts the old JSON back in each row that did not change
+after the migration. A row that changed keeps the change: only a field
+that still holds the new value gets its old value. Then, in each row
+(also a row written after the upgrade, for example an operator save or a
+new agent), each of these limits above the bound of the older release
+gets the old default: `worker.tool_calls`, `worker.model_calls`,
+`budget.max_tool_calls`, `turns.fix_attempts` and `sandbox.runs_per_turn`. The file also removes
+the row of the migration from `schema_migrations`, so a later upgrade runs
+the migration again.
+
 ## How to add configuration keys
 
 The Supervisor writes the app options to `/data/options.json`. The core keys

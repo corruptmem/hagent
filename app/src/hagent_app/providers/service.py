@@ -30,6 +30,7 @@ import httpx2
 from genai_prices import UpdatePrices
 from pydantic_ai.settings import ModelSettings
 
+from hagent_app.providers.allowed_models import ModelNotAllowedError, model_allowed
 from hagent_app.providers.cache import CacheTable
 from hagent_app.providers.chat import MeteredModel, build_chat_model
 from hagent_app.providers.config import (
@@ -152,7 +153,7 @@ class ProvidersComponent:
             timeout=DEFAULT_TIMEOUT
         )
         http = ProviderHTTP(config, self._keys, self._client)
-        self._decisions = DecisionAdapter(http, self._meter)
+        self._decisions = DecisionAdapter(http, self._meter, self.check_allowed)
         self._embeddings = EmbeddingAdapter(http, self._meter)
         if config.refresh_openrouter_prices:
             self._refresher = OpenRouterPriceRefresher(
@@ -235,6 +236,15 @@ class ProvidersComponent:
             raise NotStartedError(self.name)
         return self._embeddings
 
+    def check_allowed(self, provider: str, model: str, agent_id: str | None) -> None:
+        """Raise ``ModelNotAllowedError`` when the installation list of
+        allowed models (TASK-109) does not allow a model call that the app
+        charges to an agent. A call of no agent passes."""
+        if agent_id is None or self._settings is None:
+            return
+        if not model_allowed(self._settings.allowed_models(), provider, model):
+            raise ModelNotAllowedError(provider, model)
+
     def chat_model(
         self,
         provider: Provider,
@@ -262,6 +272,7 @@ class ProvidersComponent:
         """
         if self._config is None or self._keys is None or self._client is None:
             raise NotStartedError(self.name)
+        self.check_allowed(provider, model, agent_id)
         requested = cache_lifetime or self._default_cache_lifetime
         use = self.cache_table.resolve(provider, model, requested)
         if cache_lifetime is not None and (use is None or not use.sent):

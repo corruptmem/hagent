@@ -3,40 +3,58 @@
 Two groups:
 
 - **Layout files**: the first content of a new repository
-  (design-code-first 5.2). The agent owns them after the first commit, and
-  the app never writes them again.
-- **Protected files**: the renderings of the approved settings
-  (design-code-first 7.2). ``core.toml`` and ``OPERATOR.md`` come from the
-  current agent definition. ``env/pyproject.toml`` and ``env/uv.lock`` come
-  from the approved environment files in the database (``hagent_app.envs``).
+  (design-code-first 5.2). The agent owns them after the first commit.
+- **Rendered parts** (TASK-109): the app renders the agent definition into
+  two files of the agent. The core is the ``[core]`` table of
+  ``agent.toml``, between the core markers. The operator instructions are
+  the operator section of ``AGENTS.md``, between the operator markers. The
+  app rewrites only the bytes between the markers. The rest of each file
+  belongs to the agent.
+- **Protected files**: ``env/pyproject.toml`` and ``env/uv.lock`` come from
+  the approved environment files in the database (``hagent_app.envs``).
 
 Each rendering is deterministic: the same definition gives the same bytes.
-The protected-file check compares bytes, so this matters.
+The sync compares bytes, so this matters.
 """
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 import re
+import tomllib
 from collections.abc import Mapping
 from typing import Any
 
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.envs.files import EnvFiles
 
-CORE = "core.toml"
-OPERATOR_FILE = "OPERATOR.md"
+AGENT_TOML = "agent.toml"
+AGENTS_MD = "AGENTS.md"
 PYPROJECT = "env/pyproject.toml"
 LOCK = "env/uv.lock"
-PROTECTED_PATHS = (CORE, OPERATOR_FILE, PYPROJECT, LOCK)
+# The environment files that the app writes from the approved files.
+ENV_PATHS = (PYPROJECT, LOCK)
+# The read-only files of the working tree. None since TASK-109: the judge of
+# the guarded paths (``code/guard.py``) checks each change of the agent.
+PROTECTED_PATHS: tuple[str, ...] = ()
+# The files of the old layout (before TASK-109). The sync removes them.
+OLD_CORE = "core.toml"
+OLD_OPERATOR = "OPERATOR.md"
+OLD_PATHS = (OLD_CORE, OLD_OPERATOR)
+# The table of agent.toml that holds the core.
+CORE_KEY = "core"
+# The [judge] table of agent.toml (TASK-109): the configuration of the judge.
+JUDGE_KEY = "judge"
 
-# Definition fields that hold free JSON. TOML has no null, so core.toml
+# Definition fields that hold free JSON. TOML has no null, so the core
 # holds each of them as JSON text.
 JSON_FIELDS = (("result", "schema"), ("on_failure", "value"))
-# Definition fields that are not in core.toml: AGENTS.md and OPERATOR.md
-# hold them.
-NOT_IN_CORE = ("instructions", "operator_instructions")
+# Definition fields that are not in the core: the app keeps the first
+# AGENTS.md text, and the operator section of AGENTS.md holds the operator
+# instructions.
+NOT_IN_CORE = ("kind", "instructions", "operator_instructions")
 
 _BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
 _ESCAPES = {
@@ -125,8 +143,8 @@ def toml_document(data: Mapping[str, Any]) -> str:
 
 
 def core_data(definition: AgentDefinition) -> dict[str, Any]:
-    """The data of ``core.toml``: the definition without the instruction
-    texts, with each free JSON field as JSON text."""
+    """The data of the core: the definition without the instruction texts
+    and the kind, with each free JSON field as JSON text."""
     data = definition.to_data()
     for name in NOT_IN_CORE:
         data.pop(name, None)
@@ -137,50 +155,187 @@ def core_data(definition: AgentDefinition) -> dict[str, Any]:
     return data
 
 
-_CORE_HEADER = """\
-# core.toml: the operator settings of this agent (design-code-first 7).
-#
-# hagent writes this file from the approved agent definition. The agent
-# cannot change it: the app writes the approved content back. To ask for a
-# change, write requests/core.toml. A field that is not here has no value
-# (null). result.schema and on_failure.value hold JSON text.
+def definition_data(
+    definition: AgentDefinition, core: Mapping[str, Any]
+) -> dict[str, Any]:
+    """The definition data of a parsed ``[core]`` table: the free JSON
+    fields parsed, and the fields that are not in the core taken from
+    ``definition``. A key that is not in the table has no value (null).
+    The caller validates the result (``agents.store.parse_definition``).
+    Raise ``ValueError`` for a JSON field that is not JSON text."""
+    data = copy.deepcopy(dict(core))
+    for section, field in JSON_FIELDS:
+        part = data.get(section)
+        if isinstance(part, dict) and isinstance(part.get(field), str):
+            part[field] = json.loads(part[field])
+    current = definition.to_data()
+    for name in NOT_IN_CORE:
+        data[name] = current.get(name)
+    return data
 
+
+# The marker lines of the core in agent.toml, and of the operator section
+# in AGENTS.md. The app finds each part by its markers.
+CORE_BEGIN = "# >>> hagent core: the operator settings of this agent. Keep this line."
+CORE_END = "# <<< hagent core. Keep this line."
+_CORE_NOTE = """\
+# The core: scope, models, schedules and budgets. The app writes this table
+# from the agent definition. A field that is not here has no value (null).
+# result.schema and on_failure.value hold JSON text.
 """
+OPERATOR_BEGIN = (
+    "<!-- >>> hagent operator section: the instructions of the operator. They "
+    "win over each other instruction. Keep this line. -->"
+)
+OPERATOR_END = "<!-- <<< hagent operator section. Keep this line. -->"
 
 
-def core_toml(definition: AgentDefinition) -> bytes:
-    """The content of ``core.toml``."""
-    return (_CORE_HEADER + toml_document(core_data(definition))).encode()
+class SpliceError(ValueError):
+    """The app cannot put a rendered part into the file."""
 
 
-OPERATOR_HEADER = """\
-<!--
-OPERATOR.md: the instructions of the operator. The agent must follow them.
-hagent writes this file from the agent definition. The agent cannot change
-it. To ask for a change, write requests/OPERATOR.md.
--->
-
-"""
+def core_block(definition: AgentDefinition) -> str:
+    """The core of ``definition`` as the text between the core markers,
+    with the markers."""
+    body = toml_document({CORE_KEY: core_data(definition)})
+    head, _, rest = body.partition("\n")
+    return f"{CORE_BEGIN}\n{head}\n{_CORE_NOTE}{rest}{CORE_END}\n"
 
 
-def operator_md(definition: AgentDefinition) -> bytes:
-    """The content of ``OPERATOR.md``."""
-    text = definition.operator_instructions
-    body = text if text is not None else "The operator gave no instructions."
-    if not body.endswith("\n"):
-        body += "\n"
-    return (OPERATOR_HEADER + body).encode()
+def _header(line: str) -> str | None:
+    """The table name of a table header line, or ``None``."""
+    text = line.strip()
+    if not text.startswith("["):
+        return None
+    text = text.removeprefix("[[").removeprefix("[")
+    name = text.split("]", 1)[0].strip()
+    return name or None
 
 
-def protected_files(definition: AgentDefinition, env: EnvFiles) -> dict[str, bytes]:
-    """The approved content of each protected file. ``env`` holds the
-    approved environment files of the agent."""
-    return {
-        CORE: core_toml(definition),
-        OPERATOR_FILE: operator_md(definition),
-        PYPROJECT: env.pyproject,
-        LOCK: env.lock,
-    }
+def _core_name(name: str) -> bool:
+    first = name.split(".", 1)[0].strip().strip('"').strip("'")
+    return first == CORE_KEY
+
+
+def _without_core(text: str) -> str:
+    """``text`` without the core: each marker line, and each table of the
+    core up to the end marker or the next table that is not in the core."""
+    out: list[str] = []
+    inside = False
+    for line in text.splitlines(keepends=True):
+        bare = line.rstrip("\r\n")
+        if bare in {CORE_BEGIN, CORE_END}:
+            inside = False
+            continue
+        name = _header(bare)
+        if name is not None:
+            inside = _core_name(name)
+        if not inside:
+            out.append(line)
+    return "".join(out)
+
+
+def _loads(text: str) -> dict[str, Any] | None:
+    try:
+        return tomllib.loads(text)
+    except tomllib.TOMLDecodeError, ValueError, RecursionError:
+        return None
+
+
+def with_core(data: bytes, definition: AgentDefinition) -> bytes:
+    """``agent.toml`` with the core of ``definition``. The core goes to the
+    end of the file, so that no key of the agent falls into a core table.
+    The other lines keep their bytes. Raise ``SpliceError`` when the result
+    is not valid TOML, or when it changes a value of the agent."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as err:
+        msg = "agent.toml is not UTF-8"
+        raise SpliceError(msg) from err
+    rest = _without_core(text).rstrip()
+    block = core_block(definition)
+    result = f"{rest}\n\n{block}" if rest else block
+    parsed = _loads(result)
+    if parsed is None:
+        msg = "agent.toml with the core is not valid TOML"
+        raise SpliceError(msg)
+    before = _loads(text)
+    if before is not None:
+        before.pop(CORE_KEY, None)
+        mine = {k: v for k, v in parsed.items() if k != CORE_KEY}
+        if mine != before:
+            msg = "the core cannot go into agent.toml without a change of other values"
+            raise SpliceError(msg)
+    if parsed.get(CORE_KEY) != tomllib.loads(block).get(CORE_KEY):
+        msg = "agent.toml holds the core more than once"
+        raise SpliceError(msg)
+    return result.encode()
+
+
+def core_of(data: bytes) -> dict[str, Any] | None:
+    """The ``[core]`` table of ``agent.toml``, or ``None`` when the file is
+    not valid TOML or has no core table."""
+    try:
+        parsed = _loads(data.decode("utf-8"))
+    except UnicodeDecodeError:
+        return None
+    core = None if parsed is None else parsed.get(CORE_KEY)
+    return core if isinstance(core, dict) else None
+
+
+def operator_section(data: bytes) -> str | None:
+    """The operator instructions in the operator section of ``AGENTS.md``:
+    the text between the line after the begin marker and the line break
+    before the end marker. ``None`` when the file is not UTF-8, or does not
+    hold each marker once, in order."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    begin = f"{OPERATOR_BEGIN}\n"
+    end = f"\n{OPERATOR_END}"
+    if text.count(OPERATOR_BEGIN) != 1 or text.count(OPERATOR_END) != 1:
+        return None
+    start = text.find(begin)
+    stop = text.find(end, start + len(begin) - 1) if start >= 0 else -1
+    if start < 0 or stop < 0:
+        return None
+    if start > 0 and text[start - 1] != "\n":
+        return None
+    after = stop + len(end)
+    if after < len(text) and text[after] != "\n":
+        return None
+    return text[start + len(begin) : stop] if stop >= start + len(begin) else ""
+
+
+def operator_block(text: str | None) -> str:
+    """The operator section of ``text``, with the markers. The section of
+    no instructions is empty."""
+    return f"{OPERATOR_BEGIN}\n{text or ''}\n{OPERATOR_END}\n"
+
+
+def with_operator(data: bytes, text: str | None) -> bytes:
+    """``AGENTS.md`` with the operator section of ``text`` at the start.
+    A valid section is replaced where it is. Without a valid section, the
+    app removes each marker line and puts the new section first."""
+    try:
+        current = data.decode("utf-8")
+    except UnicodeDecodeError:
+        current = data.decode("utf-8", errors="replace")
+    block = operator_block(text)
+    if operator_section(data) is not None:
+        start = current.find(f"{OPERATOR_BEGIN}\n")
+        stop = current.find(f"\n{OPERATOR_END}", start) + len(f"\n{OPERATOR_END}")
+        if stop < len(current) and current[stop] == "\n":
+            stop += 1
+        return (current[:start] + block + current[stop:]).encode()
+    lines = [
+        line
+        for line in current.splitlines(keepends=True)
+        if OPERATOR_BEGIN not in line and OPERATOR_END not in line
+    ]
+    rest = "".join(lines).lstrip("\n")
+    return (block + ("\n" + rest if rest else "")).encode()
 
 
 # ---------------------------------------------------------------- layout
@@ -269,18 +424,26 @@ __pycache__/
 """
 
 
+def protected_files(env: EnvFiles) -> dict[str, bytes]:
+    """The approved content of each protected file. ``env`` holds the
+    approved environment files of the agent."""
+    return {PYPROJECT: env.pyproject, LOCK: env.lock}
+
+
 def layout_files(definition: AgentDefinition, env: EnvFiles) -> dict[str, bytes]:
     """Every file of a new repository, with the protected files."""
     instructions = definition.instructions
     if not instructions.endswith("\n"):
         instructions += "\n"
     files = {
-        "AGENTS.md": instructions.encode(),
-        "agent.toml": _AGENT_TOML,
+        AGENTS_MD: with_operator(
+            instructions.encode(), definition.operator_instructions
+        ),
+        AGENT_TOML: with_core(_AGENT_TOML, definition),
         "src/agent/__init__.py": _ENTRY,
         "tests/test_agent.py": _TEST,
         ".gitignore": _GITIGNORE,
     }
     files |= {f"{folder}/.gitkeep": b"" for folder in _EMPTY_FOLDERS}
-    files |= protected_files(definition, env)
+    files |= protected_files(env)
     return files

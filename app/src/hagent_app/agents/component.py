@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
@@ -15,6 +15,7 @@ from hagent_app.agents.prompts import PromptSettings
 from hagent_app.agents.service import AgentService
 from hagent_app.http.errors import ApiError
 from hagent_app.http.events import ChangeEvents
+from hagent_app.providers.allowed_models import definition_errors
 from hagent_app.providers.cache import CacheTable, cache_lifetime_errors
 
 if TYPE_CHECKING:
@@ -32,19 +33,28 @@ class DefinitionChecker:
     N1).
     """
 
-    __slots__ = ("_table",)
+    __slots__ = ("_allowed", "_table")
 
-    def __init__(self, table: CacheTable | None) -> None:
+    def __init__(
+        self,
+        table: CacheTable | None,
+        allowed_models: Callable[[], Sequence[str]] | None = None,
+    ) -> None:
         self._table = table
+        self._allowed = allowed_models
 
     def __call__(self, definition: AgentDefinition) -> list[dict[str, Any]]:
-        """The errors of the checks, or an empty list."""
-        if self._table is None:
-            return []
-        chat = definition.models.chat
-        return cache_lifetime_errors(
-            self._table, chat.provider, chat.model, definition.models.cache_lifetime
-        )
+        """The errors of the checks, or an empty list. ``allowed_models``
+        gives the installation list of allowed models (TASK-109)."""
+        errors: list[dict[str, Any]] = []
+        if self._allowed is not None:
+            errors += definition_errors(self._allowed(), definition)
+        if self._table is not None:
+            chat = definition.models.chat
+            errors += cache_lifetime_errors(
+                self._table, chat.provider, chat.model, definition.models.cache_lifetime
+            )
+        return errors
 
 
 class AgentsComponent:
@@ -61,6 +71,7 @@ class AgentsComponent:
         cache_table: CacheTable | None = None,
         default_cache_lifetime: Callable[[], str | None] | None = None,
         code_agents: Callable[[], bool] | None = None,
+        allowed_models: Callable[[], Sequence[str]] | None = None,
     ) -> None:
         """``default_budget`` gives the settings default agent budget (task-20).
 
@@ -73,11 +84,14 @@ class AgentsComponent:
 
         ``code_agents`` gives the installation setting ``code_agents``. With
         no value or False, a create or copy of a code agent fails.
+
+        ``allowed_models`` gives the installation list of allowed models
+        (TASK-109). A save refuses a model that the list does not allow.
         """
         self._events = events
         self._service: AgentService | None = None
         self._cache_table = cache_table
-        self.definition_check = DefinitionChecker(cache_table)
+        self.definition_check = DefinitionChecker(cache_table, allowed_models)
         self._api = AgentsApi(
             self.service,
             default_budget,

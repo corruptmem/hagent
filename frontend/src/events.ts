@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { keys } from "./api/queries";
+import { guardedKey } from "./api/guarded";
 import { requestKeys } from "./api/requests";
 import { transcriptKeys } from "./api/transcript";
 import { wsUrl } from "./base";
@@ -143,6 +144,12 @@ export function useChangeEvents(): EventsStatus {
             event.action === "cache_compaction_ended"
           )
             void client.invalidateQueries({ queryKey: keys.inspect });
+          // The judge records the changes of the guarded paths in a turn
+          // (TASK-109).
+          if (event.action === "turn_ended")
+            void client.invalidateQueries({
+              queryKey: guardedKey(event.id),
+            });
         } else if (event.topic === "code_requests") {
           // A change request of a code agent was added or decided
           // (TASK-66.9.1).

@@ -163,19 +163,17 @@ the files to stay owned by the outer UID.
 A new agent gets this tree. The first commit has the author `app`.
 
 ```
-AGENTS.md                 instructions (agent-owned; first text: the user's)
-OPERATOR.md               operator instructions (protected, section 7)
-agent.toml                declarations (agent-owned, section 6)
-core.toml                 operator settings (protected, section 7)
-env/pyproject.toml        environment (protected, section 8)
-env/uv.lock               environment lock (protected, section 8)
+AGENTS.md                 instructions, with the operator section (guarded)
+agent.toml                declarations and the [core] table (guarded)
+env/pyproject.toml        environment (guarded, section 8)
+env/uv.lock               environment lock (app-written, section 8)
 src/agent/__init__.py     entry function: raises NotImplementedError
 tests/test_agent.py       one test that shows the test layout
 knowledge/                notes and data that the agent keeps
 state/                    state of the entry function (section 9.6)
 workspace/                analysis files; large files ignored by default
 .agents/skills/           private skills (Agent Skills format)
-requests/                 change requests (section 7.3)
+requests/                 package requests (section 8.3)
 .gitignore                ignores workspace/tmp/, caches and *.pyc
 .hagent/history/          conversation history (app-written, section 11.3)
 .hagent/chat.jsonl        chat transcript (app-written, section 11.5)
@@ -192,8 +190,8 @@ writes them to the tree: the audit log, the shadow writes, the invocation
 records, the cost meter, the error fingerprints, the fix attempts and the
 blocks.
 
-The agent can change the layout, with one exception: the protected files
-stay at their paths. The agent can add `.gitignore` entries. The app adds
+The agent can change the layout. A judge model checks each change of a
+guarded file (TASK-109, section 7). The agent can add `.gitignore` entries. The app adds
 its own excludes to the git information file in the git directory, so the
 agent cannot remove them (for example `__pycache__/` and `/state/tmp/`).
 
@@ -547,6 +545,14 @@ stored only. The conversation (TASK-66.8) and the index (TASK-66.10) use
 them.
 
 ## 7. Operator settings and protected files
+
+TASK-109 replaces the protected files of this section. `core.toml` is
+now the `[core]` table of `agent.toml`, and `OPERATOR.md` is the
+operator section of `AGENTS.md`. No file of the tree is read-only except
+the brain folder. A judge model checks each change of a guarded file,
+and the app applies an accepted `[core]` as a new definition version.
+The decision record `decisions/2026-12-02-guard-the-agent-definition-with-a-tool-call-judge.md`
+gives the rules. The rest of this section describes the earlier design.
 
 ### 7.1 What the operator owns and what the agent owns
 
@@ -1700,7 +1706,8 @@ the state does not permit.
 - `report_blocked(reason)`: record that the agent cannot go on with the
   goal without the operator (TASK-118), for example a missing permission
   or instructions that conflict. The reason goes to the goal file
-  (`blocked`) and to `escalate`. In a distil turn with no goal file it
+  (`blocked`) and to `escalate`: the goal escalates at once (TASK-109,
+  lead decision). In a distil turn with no goal file it
   writes a placeholder goal file. It refuses while the goal is done, and
   refuses an empty reason. It writes only the goal
   file.
@@ -1786,18 +1793,22 @@ records the event `runaway`.
 A distil turn (no goal, or a stale goal) ends after `set_goal` or
 `report_blocked`. When there is no goal file, `report_blocked` writes a
 **placeholder** goal file: an empty `text`, the status `stale`, and the
-blocker. A distil turn with a blocker, or a runaway distil turn, adds one
-idle turn to the goal file (the placeholder, or the stale goal). At
+blocker. A blocker escalates the placeholder at once (TASK-109), and the
+end of that escalation asks for a distil again. A runaway distil turn adds
+one idle turn to the goal file (the placeholder, or the stale goal). At
 `turns.goal_stall_turns` the goal escalates; the end of that escalation
 asks for a distil again (`distil_pending`). A successful distil sets the
 idle count back to 0.
 
 `report_blocked` records the reason in the goal file (`blocked`) and
-hands it to `escalate`. In this version, `escalate` records the event
-`escalation` and nothing more: the goal status does not change. TASK-109
-and TASK-86 replace it with a request to the operator. The blocker stays
-until the next milestone progress, a new distil, or the end of an
-escalation. A reworded goal keeps it.
+hands it to `escalate` (TASK-109): the goal status becomes `escalated`
+with the blocker as the reason, and the event is `escalated`. No
+follow-up turn comes until the operator resumes the goal or changes the
+operator instructions. A wait for time or outside data is
+`wait_for_milestone`, not a blocker. TASK-86 replaces `escalate` with a
+question to the operator. The blocker stays until the next milestone
+progress, a new distil, or the end of an escalation. A reworded goal
+keeps it.
 
 At the end of an ok turn with an `active` goal, the app counts milestone
 progress. With progress, the idle count goes back to 0, and the wake
@@ -1808,8 +1819,7 @@ no follow-up turn comes. The turn is an **idle turn** only when the goal
 loop ran (the verifier checked a final answer) and the agent had goal work
 that it could do: not every open milestone waits, and the `planning`
 capability is on. A runaway turn (see above) is also an idle turn, so a
-model that ignores the verifier still escalates. A turn with a blocker
-and no progress is an idle turn too. An idle turn adds one to
+model that ignores the verifier still escalates. An idle turn adds one to
 the idle count. A turn while each open milestone waits leaves the count as
 it is. When the idle
 count reaches `turns.goal_stall_turns` (default 6), the goal is

@@ -53,6 +53,13 @@ from aiohttp import web
 
 from hagent_app.agents.service import AgentReader
 from hagent_app.code.api import CodeApi
+from hagent_app.code.guard_apply import GuardApplier
+from hagent_app.code.guard_model import judge_model
+from hagent_app.code.guard_service import (
+    DefinitionCheck,
+    GuardChecker,
+    GuardCheckError,
+)
 from hagent_app.code.runtime import CodeOutcome, CodeRuntime, RuntimeParts, quota_of
 from hagent_app.code.runtree import remove_others
 from hagent_app.code.waker import (
@@ -76,6 +83,7 @@ from hagent_app.tools.component import ToolsUnavailableError
 if TYPE_CHECKING:
     from hagent_app.agents.definition import ModelRef
     from hagent_app.agents.models import Agent
+    from hagent_app.agents.service import AgentService
     from hagent_app.app import AppContext
     from hagent_app.code.declarations import Scheduler
     from hagent_app.code.oneoff import OneOffRunner
@@ -118,6 +126,7 @@ class CodeComponent:
         workspace_quota_mb: Callable[[], int | None],
         workspace_max_entries: Callable[[], int | None],
         refusal_fallback: Callable[[], ModelRef | None] = lambda: None,
+        guard_judge: Callable[[], ModelRef] | None = None,
         sandbox: SandboxHandle | None = None,
         repos: ReposComponent | None = None,
         envs: EnvsComponent | None = None,
@@ -139,6 +148,7 @@ class CodeComponent:
         self._quota_mb = workspace_quota_mb
         self._max_entries = workspace_max_entries
         self._refusal_fallback = refusal_fallback
+        self._guard_judge = guard_judge
         self._sandbox = sandbox
         self._repos = repos
         self._envs = envs
@@ -149,6 +159,11 @@ class CodeComponent:
         self._running_poll_seconds = running_poll_seconds
         self._runtime: CodeRuntime | None = None
         self._waker: Waker | None = None
+        # The definition checks of the app, for an accepted core (TASK-109).
+        self.definition_check: DefinitionCheck | None = None
+        # The agents service, for an accepted core (TASK-109).
+        self.agents: Callable[[], AgentService | None] = lambda: None
+        self._guard: GuardChecker | None = None
         self._wake_seconds = wake_seconds
         self._unsubscribe: Callable[[], None] | None = None
         self._tasks: set[asyncio.Task[Any]] = set()
@@ -400,6 +415,7 @@ class CodeComponent:
             # owns the working tree (design-code-first 5.1).
             uid_for=SandboxUids(ctx.db).uid_for if os.geteuid() == 0 else None,
             time_zone=lambda: self._time_zone,
+            before_reload=self._check_guarded,
         )
 
     async def start(self, ctx: AppContext) -> None:
@@ -409,6 +425,8 @@ class CodeComponent:
         runtime = CodeRuntime(self._parts(ctx))
         self._runtime = runtime
         self._oneoff_runner = self._oneoff(ctx)()
+        # The guard of the guarded paths (TASK-109) before the first start.
+        self.guard_checker(ctx)
         service = self._envs.service if self._envs is not None else None
         if service is not None:
             service.builder.in_use = runtime.builds_in_use
@@ -537,8 +555,50 @@ class CodeComponent:
                 oneoff=lambda: self._oneoff_runner,
                 refusal_fallback=self._refusal_fallback,
                 cache_table=lambda: self.cache_table or CacheTable(),
+                guard=lambda: self.guard_checker(ctx),
             )
         )
+
+    async def _check_guarded(self, agent: Agent) -> bool:
+        """The diff check before each reload point (TASK-109): the worker
+        and the commands write the tree outside of the judged tools. False
+        when the check failed: the reload waits."""
+        ctx = self._ctx
+        checker = None if ctx is None else self.guard_checker(ctx)
+        if checker is None:
+            return True
+        try:
+            await checker.check(agent, source="reload")
+        except GuardCheckError:
+            return False
+        return True
+
+    def guard_checker(self, ctx: AppContext) -> GuardChecker | None:
+        """The diff check of the guarded paths (TASK-109), or ``None``
+        before the repositories start."""
+        service = self._repos.service if self._repos is not None else None
+        if service is None:
+            return None
+        if self._guard is None or self._guard.repos is not service:
+            envs = self._envs
+            models = self.models
+            ref = self._guard_judge
+            self._guard = GuardChecker(
+                ctx.db,
+                service,
+                model=None
+                if models is None or ref is None
+                else lambda agent: judge_model(models, ref(), agent),
+                check_definition=self.definition_check,
+                after_accept=GuardApplier(
+                    agents=self.agents,
+                    envs=lambda: envs.service if envs is not None else None,
+                    repos=lambda: service,
+                ),
+            )
+            # Each consumer of a guarded path reads the accepted bytes.
+            service.accepted = self._guard.view
+        return self._guard
 
     def _oneoff(self, ctx: AppContext) -> Any:
         """The runner of the one-off workers of ``code.test_invoke``
