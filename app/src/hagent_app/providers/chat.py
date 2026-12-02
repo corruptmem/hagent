@@ -74,6 +74,29 @@ attach the ID to an error in that chunk.
 (``reasoning.py``). ``reasoning_effort_sent`` is true when the requests
 carry it. The meter records both for each request.
 
+Stream statistics (TASK-110): the trace must show if a failed call hung
+or streamed for a long time. Each call records ``MeteredCall.stream``
+(``provider_calls.stream_stats``, JSON):
+
+- A streamed call (``request_stream``) records ``streamed: true``,
+  ``events`` (the stream events of Pydantic AI that the call received),
+  ``first_event_s`` and ``last_event_s`` (seconds from the call start, or
+  null), ``silent_s`` (seconds from the last event, or from the call
+  start, to the end of the call), ``parts`` (the parts of the response by
+  part kind), ``bytes`` (the UTF-8 bytes of the text, the thinking text
+  and the tool call arguments) and ``estimated_output_tokens``
+  (``bytes / STREAM_CHARS_PER_TOKEN``). The parts come from the partial
+  response of Pydantic AI (``StreamedResponse.get``), also when the stream
+  fails. A stream that never opens records 0 events.
+- An unstreamed request and a native compaction record
+  ``streamed: false``.
+
+The estimate is a lower limit: hidden reasoning tokens send no text. The
+event count and the event times come from a per-instance wrapper of the
+private ``StreamedResponse._get_event_iterator`` (Pydantic AI 2.77), so
+the request deadlines of Pydantic AI stay as they are. A test pins it.
+The times use the monotonic clock, not the clock of the meter.
+
 ``ProvidersComponent.chat_model`` puts a ``SummaryFallbackModel``
 (``reasoning.py``) between ``MeteredModel`` and the provider model. It asks
 for a reasoning summary (``detailed`` when an OpenAI request reasons). When
@@ -93,10 +116,11 @@ copy that goes to the provider is projected.
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Any
 
@@ -109,11 +133,15 @@ from pydantic_ai.exceptions import (
     ModelRequestTimeout,
 )
 from pydantic_ai.messages import (
+    BaseToolCallPart,
     CachePoint,
     ModelMessage,
     ModelMessagesTypeAdapter,
     ModelRequest,
     ModelResponse,
+    ModelResponseStreamEvent,
+    TextPart,
+    ThinkingPart,
     UserPromptPart,
 )
 from pydantic_ai.models import (
@@ -148,6 +176,10 @@ from hagent_app.providers.prices import PriceTable, TokenUsage
 
 # A conservative estimate of characters per token, for the reservation.
 CHARS_PER_TOKEN = 3
+# Bytes per token, for the estimate of the streamed output (TASK-110).
+STREAM_CHARS_PER_TOKEN = 4
+# The stream statistics of an unstreamed call.
+NOT_STREAMED: dict[str, Any] = {"streamed": False}
 
 
 # The SDK client of a running compaction (``HagentResponsesModel``).
@@ -451,6 +483,7 @@ class MeteredModel(WrapperModel):
         async with self._meter.call(
             self._spec(messages, model_settings), estimate
         ) as call:
+            call.stream = dict(NOT_STREAMED)
             response = await self.wrapped.request(
                 messages, model_settings, model_request_parameters
             )
@@ -480,27 +513,36 @@ class MeteredModel(WrapperModel):
         run_context: RunContext[Any] | None = None,
     ) -> AsyncIterator[StreamedResponse]:
         estimate = self._estimate(messages, model_settings, model_request_parameters)
-        async with (
-            self._meter.call(self._spec(messages, model_settings), estimate) as call,
-            self.wrapped.request_stream(
-                messages, model_settings, model_request_parameters, run_context
-            ) as stream,
-        ):
+        async with self._meter.call(
+            self._spec(messages, model_settings), estimate
+        ) as call:
+            watch = StreamWatch(time.monotonic())
+            opened: StreamedResponse | None = None
             try:
-                yield stream
-            except BaseException as err:
-                if isinstance(err, Exception):
-                    attach_request_id(err, stream_request_id(stream))
-                _record_failed_stream(call, stream.get(), err)
-                raise
-            # Record what the stream used, also when the caller stops
-            # early: the provider bills the tokens that it sent.
-            response = stream.get()
-            if response.usage.input_tokens == 0:
-                # The stream stopped before its usage event.
-                call.usage_unknown()
-            else:
-                call.complete(token_usage(response.usage), reported_cost(response))
+                async with self.wrapped.request_stream(
+                    messages, model_settings, model_request_parameters, run_context
+                ) as stream:
+                    opened = stream
+                    watch.attach(stream)
+                    try:
+                        yield stream
+                    except BaseException as err:
+                        if isinstance(err, Exception):
+                            attach_request_id(err, stream_request_id(stream))
+                        _record_failed_stream(call, stream.get(), err)
+                        raise
+                    # Record what the stream used, also when the caller stops
+                    # early: the provider bills the tokens that it sent.
+                    response = stream.get()
+                    if response.usage.input_tokens == 0:
+                        # The stream stopped before its usage event.
+                        call.usage_unknown()
+                    else:
+                        call.complete(
+                            token_usage(response.usage), reported_cost(response)
+                        )
+            finally:
+                call.stream = watch.stats(None if opened is None else opened.get())
 
     async def compact_messages(
         self, request_context: ModelRequestContext, *, instructions: str | None = None
@@ -533,6 +575,7 @@ class MeteredModel(WrapperModel):
                 async with self._meter.call(
                     self._spec(messages, settings), estimate
                 ) as call:
+                    call.stream = dict(NOT_STREAMED)
                     response = await self.wrapped.compact_messages(
                         request_context, instructions=instructions
                     )
@@ -547,6 +590,70 @@ class MeteredModel(WrapperModel):
         """Batch requests bypass the meter, so ``MeteredModel`` refuses them."""
         msg = "batch requests are not metered"
         raise NotImplementedError(msg)
+
+
+@dataclass(slots=True)
+class StreamWatch:
+    """The event count and event times of one streamed call (TASK-110).
+
+    ``started`` and the event times are ``time.monotonic`` values."""
+
+    started: float
+    events: int = 0
+    first_event: float | None = None
+    last_event: float | None = None
+
+    def attach(self, stream: StreamedResponse) -> None:
+        """Count the events of ``stream`` (module docstring).
+
+        Pydantic AI calls ``_get_event_iterator`` when the consumer starts
+        to iterate the stream. The wrapper sees each event that the
+        provider stream gives, before the deadlines and the event
+        processing of Pydantic AI."""
+        events = stream._get_event_iterator
+
+        async def counted() -> AsyncIterator[ModelResponseStreamEvent]:
+            async for event in events():
+                now = time.monotonic()
+                if self.first_event is None:
+                    self.first_event = now
+                self.last_event = now
+                self.events += 1
+                yield event
+
+        stream._get_event_iterator = counted  # type: ignore[method-assign]
+
+    def stats(self, response: ModelResponse | None) -> dict[str, Any]:
+        """The stream statistics at the end of the call."""
+        now = time.monotonic()
+        parts: dict[str, int] = {}
+        size = 0
+        for part in [] if response is None else response.parts:
+            parts[part.part_kind] = parts.get(part.part_kind, 0) + 1
+            size += len(_part_text(part).encode())
+        return {
+            "streamed": True,
+            "events": self.events,
+            "first_event_s": self._offset(self.first_event),
+            "last_event_s": self._offset(self.last_event),
+            "silent_s": round(now - (self.last_event or self.started), 3),
+            "parts": parts,
+            "bytes": size,
+            "estimated_output_tokens": -(-size // STREAM_CHARS_PER_TOKEN),
+        }
+
+    def _offset(self, value: float | None) -> float | None:
+        return None if value is None else round(value - self.started, 3)
+
+
+def _part_text(part: Any) -> str:
+    """The output text of a response part: no signatures, no encrypted
+    reasoning."""
+    if isinstance(part, TextPart | ThinkingPart):
+        return part.content
+    if isinstance(part, BaseToolCallPart):
+        return part.args_as_json_str()
+    return ""
 
 
 def stream_request_id(stream: StreamedResponse) -> str | None:

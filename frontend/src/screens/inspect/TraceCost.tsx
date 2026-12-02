@@ -14,6 +14,7 @@ import {
   formatCount,
   formatPerMillion,
   formatRate,
+  formatTokens,
   formatUsd,
   when,
 } from "./format";
@@ -141,7 +142,7 @@ function callLabel(call: ProviderCall): string {
  * The time of a call: its start and how long it ran. A failed call (an
  * error or a timeout) ran until its error, so its duration says how long
  * the app waited. Its tokens are the usage that the provider reported
- * before the error; the meter records no other measure of a stream.
+ * before the error. The error line adds what the call streamed (TASK-110).
  */
 function CallTime({ call }: { call: ProviderCall }) {
   return (
@@ -154,12 +155,29 @@ function CallTime({ call }: { call: ProviderCall }) {
   );
 }
 
+/** What a failed call streamed before the error (TASK-110), or "". */
+function streamText(stats: ProviderCall["stream"]): string {
+  if (!stats) return "";
+  if (!stats.streamed) return "; not streamed";
+  if (stats.events === 0) return "; no output received";
+  const silent = formatDuration(
+    new Date(0).toISOString(),
+    new Date(stats.silent_s * 1000).toISOString(),
+  );
+  const parts = Object.values(stats.parts).reduce((a, b) => a + b, 0);
+  return (
+    `; last output ${silent} before the end` +
+    `; about ${formatTokens(stats.estimated_output_tokens)} tokens streamed` +
+    ` in ${String(parts)} ${parts === 1 ? "part" : "parts"}`
+  );
+}
+
 /** The error line of a failed call: the error, how long the call ran and
  * the output it got before the error. */
 function callError(call: ProviderCall): string {
   const ran = formatDuration(call.started_at, call.finished_at);
   const output = `${formatCount(call.output_tokens)} output tokens recorded`;
-  return `${call.error ?? "error"} (after ${ran}; ${output})`;
+  return `${call.error ?? "error"} (after ${ran}${streamText(call.stream)}; ${output})`;
 }
 
 /**

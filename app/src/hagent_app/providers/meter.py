@@ -32,6 +32,7 @@ The next reservation then sees the higher spend.
 
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
@@ -40,6 +41,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
+from typing import Any
 
 import anyio
 
@@ -151,6 +153,8 @@ class MeteredCall:
     charge_reservation: bool = False
     invocation_id: str | None = None
     purpose: str | None = None
+    # The stream statistics of the call (``chat.py``, TASK-110), or None.
+    stream: dict[str, Any] | None = None
 
     def complete(
         self, usage: TokenUsage, provider_cost_usd: Decimal | float | None = None
@@ -430,6 +434,7 @@ class Meter:
             spec.reasoning_effort,
             int(spec.reasoning_effort_sent),
             request_id,
+            None if call.stream is None else json.dumps(call.stream),
         )
         reservation_id = call.reservation.id
 
@@ -451,9 +456,9 @@ _INSERT_CALL = (
     " reserved_pusd, invocation_id, reasoning_tokens, purpose, input_rate_pusd,"
     " cache_read_rate_pusd, cache_write_rate_pusd, output_rate_pusd,"
     " cache_lifetime, cache_lifetime_sent, reasoning_effort, reasoning_effort_sent,"
-    " request_id)"
+    " request_id, stream_stats)"
     " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
-    " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
 
 
