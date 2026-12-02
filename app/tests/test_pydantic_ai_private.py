@@ -14,6 +14,12 @@ private ``pydantic_ai`` module in the module path, or a private name after
 field ``_response.source`` of a streamed response with ``getattr``.
 ``test_streamed_failure_records_the_request_id`` in
 ``test_provider_request_id.py`` pins that read.
+
+The app also uses two private parts of ``pydantic_ai_harness`` (TASK-109),
+which the import reader does not check: ``_judge.tool_call_prompt``
+(``code/guard.py``) and ``repo_context._loader.ContextFile`` with the
+loaded files of ``RepoContext`` (``code/conversation.py``). The two
+TASK-109 tests at the end pin them.
 """
 
 from __future__ import annotations

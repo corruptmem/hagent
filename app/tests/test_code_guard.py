@@ -1174,8 +1174,8 @@ async def test_the_run_and_test_copies_take_the_accepted_bytes(
     assert (test / "src/agent/__init__.py").exists()
 
 
-async def test_the_turn_reads_the_accepted_agents_md_and_skills(env: Env) -> None:
-    """B2: the instructions and the private skills of a turn come from the
+async def test_the_turn_reads_the_accepted_skills(env: Env) -> None:
+    """B2: the private skills of a turn come from the
     accepted snapshot, never from the tree."""
     agent = await env.agent()
     tree = env.service.paths(agent.id).tree

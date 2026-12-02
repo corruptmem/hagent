@@ -61,6 +61,7 @@ from hagent_app.code.goal import (
     WAYS_OUT,
     operator_sha,
 )
+from hagent_app.code.guard_service import GuardChecker
 from hagent_app.code.history import (
     MAX_SNAPSHOTS_PER_RUN,
     NEW_CONVERSATION,
@@ -2811,3 +2812,68 @@ async def _resume(rig: Rig, agent: Agent) -> None:
             (agent.id, later),
         )
     )
+
+
+# ------------------------------------- TASK-109 review B2: accepted AGENTS.md
+
+
+def _judge_no(_messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    tool = info.output_tools[0]
+    return ModelResponse(parts=[ToolCallPart(tool.name, {"answer": "no"})])
+
+
+@pytest.mark.parametrize("view_fails", [False, True])
+async def test_the_instructions_take_the_accepted_agents_md(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, view_fails: bool
+) -> None:
+    """B2: the instructions of a turn hold the accepted ``AGENTS.md``,
+    never the text of the tree. A failed check at the turn start does not
+    let an unjudged text in. When the app cannot read the accepted view,
+    the turn gets no ``AGENTS.md`` at all (fail closed); the operator
+    instructions stay."""
+    checker = GuardChecker(
+        rig.h.db, rig.repos, model=lambda _agent: FunctionModel(_judge_no)
+    )
+    rig.repos.accepted = checker.view
+    rig.runner.parts.guard = lambda: checker
+    agent = await rig.h.agent(
+        kind="code", operator_instructions=OPERATOR, capabilities=PLAIN_CAPABILITIES
+    )
+    await rig.repos.sync(agent.id)
+    path = rig.tree(agent) / "AGENTS.md"
+    path.write_text(path.read_text() + f"\n{AGENTS_MARK}\n")
+    outcome = await rig.turn(agent)
+    assert outcome.ok, outcome.error
+    assert AGENTS_MARK in rig.script.instructions
+
+    path.write_text(path.read_text() + "\nUNJUDGED_MARK\n")
+
+    async def broken(*_args: Any, **_kwargs: Any) -> Any:
+        msg = "disk error"
+        raise OSError(msg)
+
+    monkeypatch.setattr(checker, "changes", broken)
+    if view_fails:
+        monkeypatch.setattr(checker, "view", broken)
+    outcome = await rig.turn(agent)
+    assert outcome.ok, outcome.error
+    text = rig.script.instructions
+    assert "UNJUDGED_MARK" not in text
+    assert OPERATOR in text
+    # A later context element with the same id replaces the earlier one.
+    # The harness keeps the cached prompt and appends a change as a later
+    # part, so read the latest repo_context element of the whole request.
+    messages, _info = rig.script.requests[-1]
+    whole = text + "".join(
+        str(p.content)
+        for m in messages
+        if isinstance(m, ModelRequest)
+        for p in m.parts
+        if isinstance(p, UserPromptPart)
+    )
+    tag = '<pyai:context id="capability:repo_context">'
+    latest = whole[whole.rindex(tag) :]
+    latest = latest[: latest.index("</pyai:context>")]
+    assert "UNJUDGED_MARK" not in whole
+    assert (AGENTS_MARK in latest) is not view_fails, latest
+    assert ("cannot read the accepted AGENTS.md" in latest) is view_fails

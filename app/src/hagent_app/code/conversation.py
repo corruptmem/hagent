@@ -551,6 +551,12 @@ def cut_utf8(text: str, limit: int) -> str:
     return data[:limit].decode("utf-8", errors="ignore")
 
 
+# The text of AGENTS.md when the app cannot read the accepted snapshot.
+NO_ACCEPTED = (
+    "(The app cannot read the accepted AGENTS.md. Follow the operator instructions.)"
+)
+
+
 @dataclass
 class CappedRepoContext(RepoContext[None]):
     """``RepoContext`` with a size limit: each instruction file goes into
@@ -559,7 +565,8 @@ class CappedRepoContext(RepoContext[None]):
 
     ``accepted``: the accepted text of the root ``AGENTS.md`` (TASK-109).
     It replaces the text of the tree, so a change that the judge has not
-    accepted never reaches the instructions. ``""``: no accepted file.
+    accepted never reaches the instructions. ``""``: no accepted file; a
+    note (``NO_ACCEPTED``) takes the place of the text.
     ``None``: no guard; the text of the tree."""
 
     accepted: str | None = None
@@ -580,8 +587,11 @@ class CappedRepoContext(RepoContext[None]):
             return
         target = root / AGENTS_FILE
         files = [f for f in self._context_files or [] if f.path != target]
-        if text:
-            files.insert(0, ContextFile(directory=root, path=target, content=text))
+        # An empty text still replaces the file: an earlier context element
+        # of the history stays in effect until a later one replaces it.
+        files.insert(
+            0, ContextFile(directory=root, path=target, content=text or NO_ACCEPTED)
+        )
         self._context_files = files
         if self._unloaded_file is not None and self._unloaded_file.path == target:
             self._unloaded_file = None
@@ -2225,7 +2235,9 @@ class ConversationRunner:
         except Exception as err:
             _LOG.warning("code agent %s: no accepted view: %s", agent_id, err)
             guard.accepted_agents = ""
-            return checker.repos.paths(agent_id).base / "no-skills"
+            empty = checker.repos.paths(agent_id).base / "no-skills"
+            await asyncio.to_thread(empty.mkdir, mode=0o700, exist_ok=True)
+            return empty
         data = view.files.get(AGENTS_FILE)
         guard.accepted_agents = (
             "" if data is None else data.decode("utf-8", errors="replace")
