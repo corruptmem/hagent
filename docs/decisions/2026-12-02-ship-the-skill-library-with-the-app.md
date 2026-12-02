@@ -40,6 +40,19 @@ public sources under the MIT licence. Each agent needs only some of them.
 5. The skills are read-only to the agent. The folder is outside the
    repository of the agent, the file tools see only the repository, and
    the sandbox does not bind the folder.
+6. A private skill cannot take the name of a library skill or an app
+   skill (review of TASK-115). A private skill of the same name wins, so
+   it could replace the advice. The deterministic check of the guarded
+   paths refuses such a change with no judge call, and the diff check
+   writes the accepted bytes back. The check reads the folder name and the
+   `name` of `SKILL.md`, with case folded. A removal is allowed.
+7. A default judge question asks whether a change removes a skill from
+   `core.library_skills`, or empties the list, when the operator
+   instructions do not ask for it.
+8. A create or a reset leaves out each name of the default set that the
+   library does not have, with a warning. The image build and the app
+   start check that the library holds each skill of the built-in default
+   set. The start logs an error when it does not.
 
 Tradeoffs:
 
@@ -47,8 +60,8 @@ Tradeoffs:
   UI. The skills hold advice that changes slowly, so a release is enough.
 - A new library skill is not in the selection of an existing agent. The
   operator or the agent adds it.
-- The agent can drop a library skill from its own selection. The judge
-  sees the change, and the operator instructions can forbid it.
+- The agent can drop a library skill from its own selection. A default
+  judge question asks about it, so the operator instructions decide.
 
 ## Alternatives Considered
 

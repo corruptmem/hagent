@@ -15,18 +15,28 @@ turn loads the selected skills with a ``Skills`` source of the harness
 from __future__ import annotations
 
 import asyncio
+import logging
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import yaml
 from pydantic_ai.workspaces import LocalWorkspaceBackend
 from pydantic_ai_harness import Skills
 
+_LOG = logging.getLogger(__name__)
+
 LIBRARY = Path(__file__).resolve().parents[3] / "skills-library"
+
+# The app skills (TASK-84): skills of the app, read-only to each agent.
+APP_SKILLS = Path(__file__).resolve().parent / "code" / "skills"
+# The folder of the private skills in the tree of an agent.
+PRIVATE_SKILLS = ".agents/skills"
 
 # The built-in default set of library skills for a new code agent, when the
 # installation setting ``library_skills_default`` is unset. The migration
-# 20261202120000_library_skills gives this set to each code agent; a test
+# 20261202120832_library_skills gives this set to each code agent; a test
 # keeps both lists the same.
 DEFAULT_LIBRARY_SKILLS: tuple[str, ...] = (
     "agent-notes",
@@ -113,3 +123,89 @@ def unknown_names(names: tuple[str, ...] | list[str] | None) -> list[str]:
     """The names in ``names`` that the library does not have."""
     known = library_names()
     return [n for n in names or () if n not in known]
+
+
+def known_names(names: tuple[str, ...] | list[str]) -> tuple[str, ...]:
+    """``names`` without the names that the library does not have. Log a
+    warning for each dropped name (a stored setting with a removed or
+    renamed skill), so that a create never fails on it."""
+    unknown = unknown_names(names)
+    for name in unknown:
+        _LOG.warning("the skill library has no skill %r: it is left out", name)
+    return tuple(n for n in names if n not in unknown)
+
+
+def check_library() -> bool:
+    """Log an error when the library folder is missing or lacks a skill of
+    the default set. Return True when the folder holds the default set."""
+    missing = sorted(set(DEFAULT_LIBRARY_SKILLS) - library_names())
+    if missing:
+        _LOG.error(
+            "the skill library %s lacks the skills %s: each save of a code "
+            "agent that selects them fails",
+            LIBRARY,
+            ", ".join(missing),
+        )
+        return False
+    return True
+
+
+def _key(name: str) -> str:
+    return unicodedata.normalize("NFKC", name).casefold()
+
+
+def reserved_skill_names() -> frozenset[str]:
+    """The names that no private skill may have: each library skill (also
+    the default set, when the folder is missing) and each app skill. The
+    keys are normalised and case-folded, so a spelling in another case
+    also counts."""
+    app = (
+        {p.parent.name for p in APP_SKILLS.glob("*/SKILL.md")}
+        if APP_SKILLS.is_dir()
+        else set()
+    )
+    names = library_names() | set(DEFAULT_LIBRARY_SKILLS) | app
+    return frozenset(_key(n) for n in names)
+
+
+def _frontmatter_name(data: bytes) -> str | None:
+    """The ``name`` of the frontmatter of a ``SKILL.md``, or ``None``."""
+    lines = data.decode("utf-8", errors="replace").splitlines()
+    if not lines or lines[0].strip() != "---":
+        return None
+    end = next(
+        (i for i, line in enumerate(lines[1:], 1) if line.strip() == "---"), None
+    )
+    if end is None:
+        return None
+    try:
+        # BaseLoader, as the harness loader: each value is a string.
+        data_ = yaml.load("\n".join(lines[1:end]), Loader=yaml.BaseLoader)  # noqa: S506 - BaseLoader makes no objects
+    except yaml.YAMLError:
+        return None
+    name = data_.get("name") if isinstance(data_, dict) else None
+    return name if isinstance(name, str) else None
+
+
+def shadowed_name(path: str, data: bytes | None) -> str | None:
+    """The library or app skill name that a private skill file at ``path``
+    takes, or ``None``. ``path`` is a path of the tree, ``data`` the new
+    bytes (``None``: removed). A removal is never refused, so the agent can
+    clean up. The folder name and the ``name`` of a ``SKILL.md`` count."""
+    if data is None:
+        return None
+    parts = path.split("/")
+    prefix = PRIVATE_SKILLS.split("/")
+    if len(parts) <= len(prefix) or [_key(p) for p in parts[: len(prefix)]] != [
+        _key(p) for p in prefix
+    ]:
+        return None
+    reserved = reserved_skill_names()
+    folder = parts[len(prefix)]
+    if _key(folder) in reserved:
+        return folder
+    if _key(parts[-1]) == _key("SKILL.md"):
+        name = _frontmatter_name(data)
+        if name is not None and _key(name) in reserved:
+            return name
+    return None

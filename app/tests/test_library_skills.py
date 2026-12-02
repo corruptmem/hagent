@@ -8,10 +8,12 @@ loads it from a folder of the app, outside the tree of the agent.
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import aiohttp
 import pytest
@@ -26,6 +28,7 @@ from hagent_app.settings import SettingsComponent
 from hagent_app.skills_library import (
     DEFAULT_LIBRARY_SKILLS,
     LIBRARY,
+    check_library,
     library_names,
 )
 from helpers.agents import definition
@@ -213,3 +216,33 @@ async def test_the_default_set_loads_cleanly_beside_the_app_skills(
     assert set(DEFAULT_LIBRARY_SKILLS) <= names
     assert catalog.skipped == ()
     assert not any(s.in_run_workspace for s in catalog.skills)
+
+
+async def test_a_stored_default_with_a_removed_skill_still_creates(
+    api: Api, caplog: pytest.LogCaptureFixture
+) -> None:
+    """TASK-115 review: a stored default set that names a skill that a
+    later release removed leaves the name out, with a warning, and the
+    create works."""
+    status, _ = await api.call(
+        "PATCH", "/api/settings", {"library_skills_default": ["agent-notes"]}
+    )
+    assert status == 200
+    with mock.patch(
+        "hagent_app.skills_library.library_names",
+        return_value=frozenset(library_names()) - {"agent-notes"},
+    ):
+        status, data = await api.create(kind="code", operator_instructions="Rule.")
+    assert status == 201, data
+    assert data["definition"]["library_skills"] == []
+    assert "has no skill 'agent-notes'" in caplog.text
+
+
+def test_a_missing_library_logs_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    assert check_library()
+    monkeypatch.setattr("hagent_app.skills_library.LIBRARY", tmp_path / "none")
+    with caplog.at_level(logging.ERROR):
+        assert not check_library()
+    assert "lacks the skills" in caplog.text

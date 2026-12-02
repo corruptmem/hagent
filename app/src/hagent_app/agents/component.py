@@ -17,7 +17,7 @@ from hagent_app.http.errors import ApiError
 from hagent_app.http.events import ChangeEvents
 from hagent_app.providers.allowed_models import definition_errors
 from hagent_app.providers.cache import CacheTable, cache_lifetime_errors
-from hagent_app.skills_library import unknown_names
+from hagent_app.skills_library import check_library, unknown_names
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -139,7 +139,10 @@ class AgentsComponent:
         return self._api.routes()
 
     async def start(self, ctx: AppContext) -> None:
-        """Bind the service to the database."""
+        """Bind the service to the database. Log an error when the skill
+        library lacks the default set (TASK-115): each save of a code agent
+        that selects a missing skill then fails."""
+        check_library()
         self._service = AgentService(
             ctx.db,
             self._events,

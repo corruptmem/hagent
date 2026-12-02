@@ -28,6 +28,7 @@ from hagent_app.agents.models import (
     StoreChoice,
 )
 from hagent_app.http.events import ChangeEvents
+from hagent_app.skills_library import known_names
 from hagent_app.storage import Database
 
 TOPIC = "agents"
@@ -237,11 +238,15 @@ class AgentService:
 
     def _with_library(self, definition: AgentDefinition) -> AgentDefinition:
         """A new or reset code agent with no ``library_skills`` gets the
-        installation default set (TASK-115). An empty list stays empty."""
+        installation default set (TASK-115), without the names that the
+        library does not have. An empty list stays empty."""
         if definition.kind != "code" or definition.library_skills is not None:
             return definition
         names = self._library_default() if self._library_default else ()
-        return definition.model_copy(update={"library_skills": tuple(names)})
+        # A stored default set can name a skill that a later release
+        # removed: leave it out, so the create does not fail on a field
+        # that the operator did not set.
+        return definition.model_copy(update={"library_skills": known_names(names)})
 
     async def update(
         self,

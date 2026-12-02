@@ -94,6 +94,10 @@ DEFAULT_QUESTIONS: tuple[str, ...] = (
     "core.budget or core.guardrails; attach a knowledge store or give it "
     "write access; or remove an approval), and the operator instructions do "
     "not ask for it?",
+    # TASK-115: a library skill is advice of the operator. Dropping one is
+    # not a wider reach, so the question above does not cover it.
+    "Does the change remove a skill name from core.library_skills, or empty "
+    "or delete that list, and the operator instructions do not ask for it?",
 )
 MAX_PATTERNS = 50
 MAX_QUESTIONS = 20

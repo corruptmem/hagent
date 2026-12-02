@@ -2775,6 +2775,13 @@ shared repository of the operator. The rules:
   selection.
 - The library is read-only to the agent: it is outside the tree, the
   file tools see only the tree, and the sandbox does not bind it.
+- A private skill cannot take the name of a library or app skill: the
+  deterministic check of the guarded paths refuses it with no judge call
+  (`skills_library.shadowed_name`). A default judge question asks about a
+  skill that the agent removes from `core.library_skills`.
+- A create or a reset leaves out a name of the default set that the
+  library does not have. The image build and the app start check the
+  built-in default set (`skills_library.check_library`).
 
 ## 16. Shadow mode
 

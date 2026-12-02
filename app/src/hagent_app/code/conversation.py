@@ -284,7 +284,7 @@ from hagent_app.providers.meter import current_invocation, current_purpose
 from hagent_app.providers.reasoning import effort_applies
 from hagent_app.providers.retry import agent_model, retrying_like
 from hagent_app.repos import brain
-from hagent_app.skills_library import library_source
+from hagent_app.skills_library import APP_SKILLS, library_source
 from hagent_app.tools.base import ToolContext, ToolResult
 from hagent_app.tools.conversation_tools import SERVICES, TURN_TOOLS, TurnServices
 from hagent_app.tools.executor import CODE_TOOL_NAMES
@@ -336,7 +336,6 @@ SKILLS_FOLDER = ".agents/skills"
 # The read-only skills that the app gives to each code agent (TASK-84):
 # ``hagent-cli`` and ``model-calls``. They move to the shared skill
 # repository when it exists (TASK-66.12).
-APP_SKILLS = Path(__file__).resolve().parent / "skills"
 # The most dirty files that the state shows.
 MAX_DIRTY_FILES = 50
 # The most bytes of the final text of a turn that the chat shows.
