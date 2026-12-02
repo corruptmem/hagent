@@ -1601,6 +1601,15 @@ these wake reasons:
 One turn runs at a time for each agent. Wake reasons that arrive while a
 turn waits for its rate limit merge into that turn.
 
+**HA outage (TASK-136).** A handler that fails or returns an invalid
+result during an HA outage or in its grace time (design section 9.7) gets
+the failure `ha_unavailable` in its invocation record. The record keeps
+the fingerprint and the error. The failure and the warnings of the
+invocation add no wake reason, and the failure does not count toward a fix
+attempt or a repair issue. The stale-outputs check does not run during an
+outage and its grace time. An invocation that starts a worker and fails
+before the handler runs keeps the failure `start`.
+
 **Resume (TASK-80.4).** Only a stop from outside the agent continues a
 turn in a later turn: an app stop or crash (an interrupted turn) and a
 stop by the daily budget of the agent or of the installation. A stop by

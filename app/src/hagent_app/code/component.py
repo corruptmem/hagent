@@ -422,6 +422,7 @@ class CodeComponent:
             uid_for=SandboxUids(ctx.db).uid_for if os.geteuid() == 0 else None,
             time_zone=lambda: self._time_zone,
             before_reload=self._check_guarded,
+            outages=lambda: ctx.states,
         )
 
     async def start(self, ctx: AppContext) -> None:
@@ -503,6 +504,7 @@ class CodeComponent:
                 events=self._events,
                 budget_left=self.budget_left,
                 stale_outputs=stale,
+                outages=lambda: ctx.states,
             )
         )
         await waker.load()

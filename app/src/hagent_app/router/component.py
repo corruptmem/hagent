@@ -35,6 +35,7 @@ import uuid
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from aiohttp import web
@@ -112,6 +113,7 @@ if TYPE_CHECKING:
     from hagent_app.app import AppContext
     from hagent_app.config import Config
     from hagent_app.ha import State
+    from hagent_app.ha.state_cache import OutageView
     from hagent_app.http.events import ChangeEvent, ChangeEvents
     from hagent_app.storage import Database
     from hagent_app.tools import StateView, ToolsComponent
@@ -124,6 +126,11 @@ _MAX_CHANGES = coalesce.MAX_CHANGES
 
 # The reserved key of the turn data for the handler chain (task-51.1).
 PIPELINE_KEY = "_pipeline"
+# The sources of code agent invocations that wait for the end of an HA
+# outage before the handler runs (TASK-136). No caller waits for them.
+HA_WAIT_SOURCES = frozenset({"event", "schedule", "input"})
+# The longest wait for HA. HA Core usually starts again in 1 to 3 minutes.
+HA_WAIT_SECONDS = 300.0
 
 
 def _router_config(config: Config) -> RouterConfig:
@@ -331,6 +338,8 @@ class _Job:
     cancel_reason: str | None = None
     agent: Agent | None = None
     dry_run: bool = False
+    # The creation time, for the HA outage check (TASK-136).
+    created: datetime = field(default_factory=lambda: datetime.now(UTC))
     # A test invocation: the snapshot to use, and the sample states.
     agent_override: Agent | None = None
     samples: Mapping[str, State] = field(default_factory=dict)
@@ -1361,6 +1370,15 @@ class RouterComponent:
             return await self._test_code(job, agent, code)
         if job.request.source == CHAT_SOURCE:
             return await self._chat_code(job, agent, code)
+        if not await self._wait_for_ha(job):
+            return await self._fallback(
+                job,
+                "ha_unavailable",
+                error=(
+                    f"HA was not reachable for {HA_WAIT_SECONDS:g} s; the "
+                    "handler did not run"
+                ),
+            )
         try:
             outcome = await code.invoke(agent, job.id, job.request)
         except asyncio.CancelledError:
@@ -1377,6 +1395,64 @@ class RouterComponent:
         return await self._fallback(
             job, outcome.reason or "code_failed", error=outcome.error
         )
+
+    async def _wait_for_ha(self, job: _Job) -> bool:
+        """Wait for the end of an HA outage before a handler that reads HA
+        state runs (TASK-136). Return False if HA is still not current after
+        ``HA_WAIT_SECONDS``.
+
+        Only the sources in ``HA_WAIT_SOURCES`` wait: no caller waits for
+        them. The lane of the agent waits too, so the invocations that
+        arrive in this time merge by the concurrency mode of the agent. An
+        app stop cancels the wait.
+        """
+        states = self._outages()
+        if states is None or job.request.source not in HA_WAIT_SOURCES:
+            return True
+        if states.current:
+            return True
+        _LOG.info("invocation %s waits for HA", job.id)
+        try:
+            async with asyncio.timeout(HA_WAIT_SECONDS):
+                await states.wait_current()
+        except TimeoutError:
+            _LOG.warning(
+                "invocation %s: HA was not reachable for %g s",
+                job.id,
+                HA_WAIT_SECONDS,
+            )
+            return False
+        return True
+
+    def _outages(self) -> OutageView | None:
+        """The HA outage view of the state cache, or ``None``."""
+        ctx = self._ctx
+        states: OutageView | None = None if ctx is None else ctx.states
+        return states
+
+    async def _handler_end(
+        self, agent_id: str, job: _Job, outcome: RuleOutcome
+    ) -> InvocationResult | None:
+        """The result of the handler stage of a pipeline agent, or ``None``
+        when the fallback turn runs.
+
+        A handler that failed during an HA outage or its grace time
+        (TASK-136) ends the invocation with the fallback reason
+        ``ha_unavailable``: the outage is no cause for a paid fallback turn.
+        """
+        if outcome.answered or outcome.final:
+            return await self._handler_answered(agent_id, job, outcome)
+        states = self._outages()
+        if (
+            states is not None
+            and not job.dry_run
+            and any(step.outcome == "failed" for step in outcome.chain)
+            and states.outage_overlaps(job.created, datetime.now(UTC))
+        ):
+            return await self._fallback(
+                job, "ha_unavailable", error="a handler failed during an HA outage"
+            )
+        return None
 
     async def _test_code(
         self, job: _Job, agent: Agent, code: CodeRunner
@@ -1483,8 +1559,8 @@ class RouterComponent:
             job.chain = tuple(step.to_data() for step in outcome.chain)
             # The pipeline version that the stage read with the rules.
             job.pipeline_version = outcome.rules_version
-            if outcome.answered or outcome.final:
-                return await self._handler_answered(agent.id, job, outcome)
+            if (ended := await self._handler_end(agent.id, job, outcome)) is not None:
+                return ended
 
         rule_id = outcome.rule_id if outcome else None
         rule_version = outcome.rule_version if outcome else None

@@ -1245,7 +1245,33 @@ does not change. This happens when:
 - the fallback model provider is not reachable, for example because the
   internet connection is down;
 - the agent turn reaches its tool-call or token limit;
-- the agent turn fails after retries.
+- the agent turn fails after retries;
+- a handler fails during an **HA outage** (reason `ha_unavailable`, see
+  below).
+
+An **HA outage** is a time when the HA state cache is not current: the app
+has no connection to HA, or the cache did not finish its load after a
+connect. HA Core can report entities as `unavailable` for some time after
+it starts again, so a grace time of 2 minutes after the end of an outage
+counts too. The time before the first load at app start has no grace time.
+A handler failure in an outage or in its grace time is not an error of the
+agent:
+
+- A pipeline agent whose handler failed in this time starts no fallback
+  turn. The router returns the on-failure result with the reason
+  `ha_unavailable`.
+- A code agent gets the failure `ha_unavailable` in its invocation record
+  (design-code-first section 11.1). The failure adds no wake reason.
+- The rollback guardrail (section 7.5) does not count these invocations.
+- An `event`, `schedule` or `input` invocation of a code agent waits for
+  the end of the outage before the handler runs, at most 5 minutes. The
+  invocations that arrive in this time merge by the concurrency mode of the
+  agent. When HA is still not current after the wait, the handler does not
+  run, and the router returns the on-failure result with the reason
+  `ha_unavailable`. Other sources do not wait: a caller waits for them.
+
+A real bug in the grace time also gets `ha_unavailable`. It fails again
+after the grace time and then counts as an error.
 
 The definition sets the on-failure result (`on_failure.mode`):
 
@@ -2208,7 +2234,8 @@ hagent uses four caches:
   `last_reported` again from `get_states` on an interval, 5 minutes by
   default (`docs/api.md`, "HA state times"). So `last_reported` can be up
   to one interval late. A report is not a change: it never starts a
-  subscription delivery.
+  subscription delivery. The cache records each HA outage: a time when it
+  is not current (section 9.7).
 - **Query cache.** Within one agent turn, the runtime keeps the results of
   history and statistics queries, so that a repeated query does not go to HA
   again.
@@ -3408,7 +3435,7 @@ keys to HA and never writes them to logs.
 | Failure | Behaviour |
 |---|---|
 | The app stops. | `hagent.invoke` and the AI Task entities fail with an error. The connectivity sensor turns off. When the app starts again, it runs queued invocations and records running ones as failed (section 9.6). |
-| HA Core restarts. | The app reconnects and restores subscriptions. Rules with template actions continue to work during the restart. |
+| HA Core restarts. | The app reconnects and restores subscriptions. Rules with template actions continue to work during the restart. A handler failure during the restart and for 2 minutes after it is an HA outage, not an agent error: no fallback turn, no wake reason, no rollback count (section 9.7). Code agent invocations of events, schedules and inputs wait for HA, at most 5 minutes. |
 | The internet connection is down. | Template rules continue. Decision rules decline. Agent turns return the fallback (section 9.7). |
 | A decision call fails. | The runtime retries with backoff. If it still fails, the rule declines, and the router starts an agent turn. |
 | A chat model call fails. | The runtime retries the request with backoff. It never repeats the whole turn. An agent run retries with the Pydantic AI capability `RetryOnModelErrors`. A model that a Pydantic AI capability gives to an agent of its own retries in `RetryingModel`. The wait doubles after each attempt. In an agent run, the wait has jitter. When the provider sends `retry_after`, an agent run waits that long. It does not retry when that wait is longer than `retry_max_delay`. `RetryingModel` adds no jitter and does not read `retry_after`. One `chat_request_timeout_seconds` deadline covers all attempts and waits. If the request still fails, the router returns the fallback. |

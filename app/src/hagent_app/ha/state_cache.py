@@ -30,6 +30,16 @@ again from ``get_states`` every ``report_refresh_seconds`` instead. The
 refresh moves only ``last_reported`` and writes nothing to the database.
 ``report_event`` applies a ``state_reported`` event from another source.
 ``last_reported`` never moves back.
+
+**HA outage** (TASK-136). An HA outage is a time when the cache is not
+current: from the construction of the cache to its first load, and from a
+disconnect or the start of a load to the end of the next load. HA can
+still report entities as ``unavailable`` for some time after it starts
+again, so ``OUTAGE_GRACE`` after the end of an outage counts too. The time
+before the first load has no grace time: the app started, not HA.
+``outage_overlaps`` tells the code runtime and the router if a time
+interval touches an outage or its grace time. ``wait_current`` waits for
+the end of an outage. The cache keeps the last ``MAX_OUTAGES`` outages.
 """
 
 from __future__ import annotations
@@ -38,11 +48,12 @@ import asyncio
 import contextlib
 import logging
 import math
-from collections.abc import Iterator, Mapping
+from collections import deque
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Protocol
 
 from hagent_app.config import ConfigError
 from hagent_app.ha.client import Event, HAClient, Subscription
@@ -95,6 +106,27 @@ def _parse_time(value: Any, default: datetime | None = None) -> datetime:
 MIN_REFRESH_SECONDS = 10.0
 DEFAULT_REFRESH_SECONDS = 300.0
 
+# After the end of an HA outage, HA can still report entities as
+# ``unavailable`` while its integrations start. A failure in this time
+# counts as an outage failure too (TASK-136).
+OUTAGE_GRACE = timedelta(minutes=2)
+# The ended outages that the cache keeps for ``outage_overlaps``.
+MAX_OUTAGES = 32
+
+
+class OutageView(Protocol):
+    """The HA outage interface of the state cache (TASK-136)."""
+
+    @property
+    def current(self) -> bool:
+        """True when the cache matches HA: no HA outage now."""
+
+    async def wait_current(self) -> None:
+        """Wait until the HA outage ends."""
+
+    def outage_overlaps(self, start: datetime, end: datetime) -> bool:
+        """True if ``[start, end]`` touches an HA outage or its grace time."""
+
 
 @dataclass(frozen=True, slots=True)
 class StatesConfig:
@@ -126,8 +158,19 @@ class StateCache:
         self,
         client: HAClient,
         report_refresh_seconds: float = DEFAULT_REFRESH_SECONDS,
+        *,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._client = client
+        self._now = now
+        # The start of the outage now, or ``None`` while the cache is
+        # current. The cache is not current before its first load.
+        self._down_since: datetime | None = now()
+        # The ended outages: start, end and grace time.
+        self._outages: deque[tuple[datetime, datetime, timedelta]] = deque(
+            maxlen=MAX_OUTAGES
+        )
+        self._current = asyncio.Event()
         self._refresh_seconds = report_refresh_seconds
         # Consecutive failed refreshes, for the log rate limit.
         self._refresh_failures = 0
@@ -158,6 +201,50 @@ class StateCache:
         Wrap the call in ``asyncio.timeout`` to limit the wait.
         """
         await self._ready.wait()
+
+    @property
+    def current(self) -> bool:
+        """True when the cache is loaded and matches HA: no HA outage."""
+        return self.ready and not self.stale
+
+    async def wait_current(self) -> None:
+        """Wait until the HA outage ends (``current``).
+
+        Wrap the call in ``asyncio.timeout`` to limit the wait.
+        """
+        while not self.current:
+            self._current.clear()
+            await self._current.wait()
+
+    def outage_overlaps(self, start: datetime, end: datetime) -> bool:
+        """True if ``[start, end]`` touches an HA outage or the
+        ``OUTAGE_GRACE`` after its end."""
+        if self._down_since is not None and end >= self._down_since:
+            return True
+        if not self.current:
+            # The client lost the connection, and the listener did not
+            # run yet.
+            return True
+        return any(s <= end and start <= e + g for s, e, g in self._outages)
+
+    def _outage_starts(self) -> None:
+        self._current.clear()
+        if self._down_since is None:
+            self._down_since = self._now()
+            _LOG.info("HA outage: the state cache is not current")
+
+    def _outage_ends(self) -> None:
+        if self._down_since is not None:
+            now = self._now()
+            # The first load ends the start of the app: no grace time.
+            grace = OUTAGE_GRACE if self.ready else timedelta(0)
+            self._outages.append((self._down_since, now, grace))
+            _LOG.info(
+                "HA outage ended after %.0f s",
+                (now - self._down_since).total_seconds(),
+            )
+            self._down_since = None
+        self._current.set()
 
     def get(self, entity_id: str) -> State | None:
         """Return the state of one entity, or ``None``."""
@@ -195,9 +282,11 @@ class StateCache:
 
     async def _on_disconnect(self) -> None:
         self._synced = False
+        self._outage_starts()
 
     async def _reload(self) -> None:
         self._synced = False
+        self._outage_starts()
         self._held = []
         try:
             raw = await self._client.get_states()
@@ -212,6 +301,8 @@ class StateCache:
         finally:
             self._held = None
         self._synced = True
+        if self._client.connected:
+            self._outage_ends()
         self._ready.set()
         _LOG.info("state cache loaded %d entities", len(self._states))
 

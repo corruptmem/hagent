@@ -750,6 +750,12 @@ function is `def` or `async def`.
   invocation with the on-failure result of the definition and the
   fallback reason `code_failed`. An invalid result gets the fallback
   reason `invalid_result`. `error` says why.
+- A handler failure or an invalid result during an HA outage or in its
+  grace time (design section 9.7) gets the fallback reason
+  `ha_unavailable` and the record failure `ha_unavailable`. An `event`,
+  `schedule` or `input` invocation waits for the end of an HA outage, at
+  most 5 minutes. After that it ends with the fallback reason
+  `ha_unavailable`, and the handler does not run.
 - The worker runs at nice 10, without SCHED_IDLE. It cannot start a child
   process: `fork`, `vfork` and `clone` without `CLONE_THREAD` fail. It
   sees the run tree at `/code` (read-only), the working tree at `/repo`
@@ -800,6 +806,8 @@ function is `def` or `async def`.
   `invalid_result:unknown_output:outputs.flow`. A record from before
   TASK-126 can hold the failure `missing_output` (the old check of
   required outputs). No new record gets it.
+  A failure during an HA outage gets the failure `ha_unavailable`
+  (TASK-136); its record keeps the fingerprint.
 
 ### Input invocations
 

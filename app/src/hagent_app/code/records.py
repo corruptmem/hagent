@@ -29,6 +29,9 @@ type Failure = Literal[
     "cancelled",
     "outputs",
     "missing_output",
+    # The handler failed while the HA state data was not current, or in the
+    # grace time after (TASK-136): an HA outage, not an agent error.
+    "ha_unavailable",
 ]
 
 
