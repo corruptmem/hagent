@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder-118'
 created_date: '2026-12-02 07:48'
-updated_date: '2026-12-02 08:09'
+updated_date: '2026-12-02 08:13'
 labels: []
 dependencies: []
 priority: high
@@ -51,4 +51,8 @@ Builder notes (TASK-118):
 - Consequence to note: chat-only turns with an open goal also need a turn-end state now (the chat preamble already tells the agent to go on with the goal).
 - Tests touched: test_code_goal, test_code_conversation, test_code_capabilities, test_code_memory, test_code_cache_compaction, test_code_instruction_state, test_tool_names_fixture (tests whose fake model never distils now get a done goal). frontend npm run check passes.
 - Pre-existing failure, not from this task: test_code_memory::test_a_long_turn_fits_in_the_default_tool_call_limit fails with the same LoopDetectedError (12 advisor calls) on the unchanged base.
+
+Follow-up (builder): added a route test (test_code_transcript::test_the_goal_route_shows_a_reported_blocker): a report_blocked turn reaches GET conversation/goal as goal.blocked; the route dumps the whole goal file. Updated the goal_stall_turns docstring in agents/definition.py.
+Waker finding (no change made): a runaway turn ends 'failed'. _requeue puts its chat messages and request decisions back, and the next tick (30 s) retries, up to MAX_REQUEUES=20 failed turns in a row; a failed turn gets no goal follow-up. A turn with only schedule/event reasons is not requeued. Worst case per stalled chat message: about 20 x 51 requests. Each runaway also adds an idle turn, so the goal escalates after goal_stall_turns (6) runaways, and from then on the verifier asks only for the operator request or a blocker.
+Chat consequence for the lead: with an open goal and no progress available, the cheapest way to end a chat turn is report_blocked. Each such turn with no progress counts as an idle turn, so chat traffic alone can escalate a goal after goal_stall_turns messages. Lead decision whether that is acceptable.
 <!-- SECTION:NOTES:END -->
