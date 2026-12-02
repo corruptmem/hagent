@@ -542,6 +542,25 @@ async def test_a_flapping_connection_expires_the_episode() -> None:
     assert _masking(cache)
 
 
+async def test_a_single_long_disconnect_does_not_expire() -> None:
+    """A plain disconnect (an HA update or restore) hides failures for its
+    whole length: every failure in it has the outage as its cause."""
+    cache, client, clock = await _cache()
+    try:
+        await client.connect()
+        clock.advance(minutes=10)
+        await client.disconnect()
+        clock.advance(minutes=40)
+        assert _masking(cache)
+        assert cache.outage_overlaps(clock.now, clock.now)
+        await client.connect()
+        assert _current(cache)
+        clock.advance(minutes=1)
+        assert cache.outage_overlaps(clock.now, clock.now)
+    finally:
+        await cache.stop()
+
+
 class FakeRegistry:
     """The registry part of the outage view."""
 

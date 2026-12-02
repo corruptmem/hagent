@@ -49,8 +49,12 @@ serializes the loads.
 
 **Outage episode.** An episode is a chain of outages: it starts with an
 outage, and it continues while the next outage starts before the grace
-time of the last one ends. An episode longer than ``OUTAGE_BOUND`` expires.
-The cache then logs one WARNING, and ``masking`` is False until the episode
+time of the last one ends. An episode longer than ``OUTAGE_BOUND`` expires
+when it is not a plain disconnect: the client is connected but the data is
+not current (a stuck load), or the episode holds more than one outage (a
+flapping connection). A single long disconnect (an HA update or restore)
+does not expire: every failure in it has the outage as its cause. The cache
+then logs one WARNING, and ``masking`` is False until the episode
 ends: ``outage_overlaps`` returns False, and the router does not wait for
 HA. So a stuck load or a flapping connection cannot hide handler failures
 for longer than ``OUTAGE_BOUND``. After that, the failures count as agent
@@ -223,6 +227,8 @@ class StateCache:
         self._starting = True
         # The start of the open outage episode, and whether it expired.
         self._episode: datetime | None = None
+        # The count of outages in the open episode.
+        self._episode_outages = 0
         self._expired = False
         self._bound_timer: asyncio.TimerHandle | None = None
         self._registry: RegistryView | None = None
@@ -323,7 +329,9 @@ class StateCache:
             self._down_since = now
             if self._episode is None:
                 self._episode = now
+                self._episode_outages = 0
                 self._start_bound_timer()
+            self._episode_outages += 1
             _LOG.info("HA outage: the state cache is not current")
 
     def _check_end(self) -> None:
@@ -358,7 +366,12 @@ class StateCache:
                 self._episode = None
                 self._expired = False
                 return
-        if not self._expired and now - self._episode >= OUTAGE_BOUND:
+        # Only a stuck load (connected, outage still open) or a flapping
+        # connection (more than one outage) expires. A single disconnect
+        # does not, also in its grace time (see "Outage episode").
+        stuck = self._down_since is not None and self._client.connected
+        bounded = stuck or self._episode_outages > 1
+        if not self._expired and bounded and now - self._episode >= OUTAGE_BOUND:
             self._expired = True
             _LOG.warning(
                 "HA data not current for %.0f min (since %s, with repeated "
