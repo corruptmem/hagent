@@ -20,6 +20,7 @@ from hagent_app.turns.component import provider_chat_model
 from helpers.fake_providers import Reply, fixture, route
 from helpers.providers_env import ProvidersEnv
 from pydantic_ai import Agent
+from pydantic_ai.capabilities import Thinking
 from pydantic_ai.exceptions import ModelHTTPError
 
 StartEnv = Callable[..., Awaitable[ProvidersEnv]]
@@ -277,6 +278,27 @@ async def test_no_summary_without_reasoning(providers_env: StartEnv) -> None:
     body = await _send(env, "openai", "gpt-5.4", None)
     assert _summary(body) is None
     assert "effort" not in (body.get("reasoning") or {})
+
+
+async def test_the_thinking_capability_gets_a_detailed_summary(
+    providers_env: StartEnv,
+) -> None:
+    """A code turn sends its effort with the ``thinking`` capability, not
+    with the model reference. That request reasons, so it gets
+    ``detailed`` (TASK-103)."""
+    env = await providers_env(unknown_price_reserve_usd=0.01)
+    env.fake.reply(route("openai", "/responses"), Reply("chat-openai"))
+    metered = env.component.chat_model("openai", "gpt-5.4", agent_id="a1")
+    agent = Agent(
+        metered,
+        instructions="Answer in one word.",
+        capabilities=[Thinking(effort="medium")],
+    )
+    await agent.run("Colour?")
+    body = env.fake.seen[-1].body
+    assert isinstance(body, dict)
+    assert body["reasoning"]["effort"] == "medium"
+    assert _summary(body) == "detailed"
 
 
 async def test_openrouter_gets_no_summary_field(providers_env: StartEnv) -> None:
