@@ -1,9 +1,10 @@
 ---
 id: TASK-82.4
 title: 'One issues digest for errors, attention requests and warnings'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-01 00:31'
+updated_date: '2026-12-02 17:03'
 labels:
   - code-first
   - settings

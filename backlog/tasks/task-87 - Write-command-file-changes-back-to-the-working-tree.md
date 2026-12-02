@@ -1,10 +1,10 @@
 ---
 id: TASK-87
 title: Run commands in place on the working tree with protected files read-only
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-01 01:10'
-updated_date: '2026-12-01 01:14'
+updated_date: '2026-12-02 17:03'
 labels:
   - code-first
 dependencies:
