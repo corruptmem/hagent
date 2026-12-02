@@ -61,6 +61,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from hagent_app.code.compaction_steps import StepsSummarizingCompaction
+from hagent_app.code.context import clamp, deduplicate
 from hagent_app.code.conversation import (
     COMPACTION_KEEP_PAIRS,
     COMPACTION_MIN_CLEAR_TOKENS,
@@ -418,7 +419,7 @@ def file_key(call: ToolCallPart) -> str | None:
 
 
 def app_clear_tier() -> ClearToolResults[None]:
-    """The ClearToolResults tier of the app chain (``_compaction``)."""
+    """The ClearToolResults tier of the app chain (``_tiered``)."""
     return ClearToolResults(
         max_tokens=1,
         keep_pairs=COMPACTION_KEEP_PAIRS,
@@ -428,7 +429,7 @@ def app_clear_tier() -> ClearToolResults[None]:
 
 
 def app_summary_tier(summary: Model, target: int) -> SummarizingCompaction[None]:
-    """The summary tier of the app chain (``_compaction``)."""
+    """The summary tier of the app chain (``_tiered``)."""
     return StepsSummarizingCompaction(
         steps=None,
         model=summary,
@@ -474,8 +475,15 @@ def build_strategy(
             )
         case "tiered":
             summary_model = _need(summary, name, "a summary model")
+            # The tiers of the app chain (TASK-121): the clamp and the
+            # superseded file reads come first.
             return TieredCompaction(
-                tiers=[app_clear_tier(), app_summary_tier(summary_model, target)],
+                tiers=[
+                    clamp(),
+                    deduplicate(),
+                    app_clear_tier(),
+                    app_summary_tier(summary_model, target),
+                ],
                 target_tokens=target,
             )
     msg = f"unknown strategy {name}; use {', '.join(STRATEGIES)}"

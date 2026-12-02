@@ -116,6 +116,7 @@ from hagent_app import json_text
 from hagent_app.agents.store import find_agent
 from hagent_app.code import goal as goal_file
 from hagent_app.code.compaction_steps import STEPS_FILE
+from hagent_app.code.context import gauge_json
 from hagent_app.code.conversation import META_CURSOR, META_TURN, UPDATE_KINDS, run_id
 from hagent_app.code.declarations import APPLY_FAILED
 from hagent_app.code.history import (
@@ -835,7 +836,7 @@ def main_model(parts: Iterable[Mapping[str, Any]]) -> str | None:
 
 _COLUMNS = (
     "id, started_at, ended_at, reasons, status, reloaded, error, reply, wake,"
-    " request_id"
+    " request_id, context_tokens, context_limit, context_resolved"
 )
 
 
@@ -851,6 +852,7 @@ def _row_data(r: Any) -> dict[str, Any]:
         "reply": r[7],
         "wake": json.loads(r[8]),
         "request_id": r[9],
+        "context": gauge_json(r[10], r[11], r[12]),
     }
 
 

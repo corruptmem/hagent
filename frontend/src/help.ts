@@ -1556,6 +1556,10 @@ export const NOTES = {
   transcriptStartLost:
     "A compaction replaced the start of this turn. The summary holds the earlier steps.",
   transcriptOlder: "Load the older turns of the conversation.",
+  contextGauge:
+    "How full the context of the model was at its newest request. 100% is the context limit, where the app compacts it: 80% of the window, or lower when a longer context costs more. The agent can compact it earlier, at a break in its work.",
+  contextGuess:
+    "The app does not know the context window of this model, so it assumes 200,000 tokens.",
   goalPanel:
     "The agent distils its goal from the operator instructions. Each done criterion quotes the part of the operator instructions that it serves. The milestones are the steps of the plan of the agent. Only the verifier marks the goal done: it checks each criterion against the operator instructions and the evidence.",
   goalNone:

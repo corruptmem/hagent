@@ -41,7 +41,6 @@ from hagent_app.code.capabilities import (
     TOOL_RETRIES,
     TOOL_SEARCH_DESCRIPTION,
     CapabilityParts,
-    CompactAtTarget,
     PurposeModel,
     output_limits,
     thinking_effort,
@@ -59,7 +58,6 @@ from helpers.fake_providers import Reply, fixture, route
 from pydantic_ai import Agent, ModelRetry, Tool, UnexpectedModelBehavior
 from pydantic_ai.capabilities import (
     AbstractCapability,
-    NativeCompaction,
     PrepareTools,
     Thinking,
     ToolSearch,
@@ -186,16 +184,34 @@ def test_native_compaction_replaces_the_tiers_for_a_model_that_supports_it(
 ) -> None:
     runner = rig.runner
     plain = _model()
-    tiers = runner._compaction(plain, plain, 1000, native=True)
-    assert [type(c).__name__ for c in tiers] == ["TieredCompaction"]
+    tiers = runner._compaction(plain, plain, limit=1000, native=True)
+    assert _kinds(tiers) == LOCAL
     native = FunctionModel(
         lambda _m, _i: _text("ok"),
         profile={"supports_compaction_on_demand": True},
     )
-    found = runner._compaction(native, plain, 1000, native=True)
-    assert [type(c) for c in found] == [CompactAtTarget, NativeCompaction]
-    off = runner._compaction(native, plain, 1000, native=False)
-    assert [type(c).__name__ for c in off] == ["TieredCompaction"]
+    found = runner._compaction(native, plain, limit=1000, native=True)
+    assert _kinds(found) == [
+        "ClampOversizedMessages",
+        "CompactAtLimit",
+        "NativeCompaction",
+        "CompactOnRequest",
+        "PruneToolResults",
+    ]
+    off = runner._compaction(native, plain, limit=1000, native=False)
+    assert _kinds(off) == LOCAL
+
+
+LOCAL = [
+    "ClampOversizedMessages",
+    "TieredCompaction",
+    "CompactOnRequest",
+    "PruneToolResults",
+]
+
+
+def _kinds(found: list[Any]) -> list[str]:
+    return [type(c).__name__ for c in found]
 
 
 def test_each_side_model_has_its_own_meter_purpose() -> None:

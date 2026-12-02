@@ -379,6 +379,25 @@ def set_history_commit(
     )
 
 
+def set_context(  # noqa: PLR0913 - one argument for each column
+    conn: sqlite3.Connection,
+    agent_id: str,
+    turn_id: int,
+    *,
+    used: int,
+    limit: int,
+    resolved: bool,
+) -> None:
+    """Store the newest context reading of the turn ``turn_id``
+    (``code/context.py``): the tokens of the request, the effective limit,
+    and whether the window of the chat model resolved."""
+    conn.execute(
+        "UPDATE code_turns SET context_tokens = ?, context_limit = ?,"
+        " context_resolved = ? WHERE id = ? AND agent_id = ?",
+        (used, limit, int(resolved), turn_id, agent_id),
+    )
+
+
 def tool_calls(conn: sqlite3.Connection, ident: str) -> list[sqlite3.Row]:
     """The stored tool calls of the turn row ``ident``, in order."""
     return list(

@@ -521,11 +521,8 @@ def _init_fields(value: Any) -> dict[str, Any]:
 
 def test_tiered_strategy_is_the_app_chain() -> None:
     summary = FunctionModel(Fakes().summary)
-    chat = FunctionModel(Fakes().chat)
     target = 120_000
-    [app] = ConversationRunner._compaction(
-        cast(Any, None), chat, summary, target, native=False
-    )
+    app = ConversationRunner._tiered(cast(Any, None), summary, target, steps=None)
     mine = ce.build_strategy("tiered", target, summary=summary, judge=None)
     assert isinstance(app, TieredCompaction)
     assert isinstance(mine, TieredCompaction)
@@ -533,8 +530,8 @@ def test_tiered_strategy_is_the_app_chain() -> None:
     assert [type(t) for t in app.tiers] == [type(t) for t in mine.tiers]
     for app_tier, my_tier in zip(app.tiers, mine.tiers, strict=True):
         assert _init_fields(app_tier) == _init_fields(my_tier)
-    assert isinstance(mine.tiers[0], ClearToolResults)
-    assert isinstance(mine.tiers[1], SummarizingCompaction)
+    assert isinstance(mine.tiers[2], ClearToolResults)
+    assert isinstance(mine.tiers[3], SummarizingCompaction)
 
 
 def test_each_strategy_is_a_new_instance() -> None:

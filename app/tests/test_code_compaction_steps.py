@@ -23,7 +23,7 @@ import pytest
 from hagent_app.code import capabilities, conversation
 from hagent_app.code.capabilities import PURPOSE_COMPACTION, PURPOSE_SUB_AGENT
 from hagent_app.code.compaction_steps import STEPS_FILE
-from hagent_app.code.conversation import COMPACTION_TARGET_TOKENS
+from hagent_app.code.context import AUTO_COMPACTION_FRACTION, FALLBACK_CONTEXT_WINDOW
 from hagent_app.code.history import history_store
 from hagent_app.code.transcript import (
     TranscriptReader,
@@ -188,7 +188,12 @@ async def _turn(
     monkeypatch.setattr(_CompactingModel, "compact_messages", compact)
     monkeypatch.setattr(capabilities, "_context_tokens", tokens)
     monkeypatch.setattr(tiered, "estimate_context_tokens", estimate)
-    monkeypatch.setattr(conversation, "SUMMARY_KEEP_SHARE", COMPACTION_TARGET_TOKENS)
+    # The summary tier keeps only the newest exchange (``keep_tokens`` 1).
+    monkeypatch.setattr(
+        conversation,
+        "SUMMARY_KEEP_SHARE",
+        int(FALLBACK_CONTEXT_WINDOW * AUTO_COMPACTION_FRACTION),
+    )
     rig.runner.parts.model_for = model_for
     flags = dict(PLAIN_CAPABILITIES, native_compaction=native, **{flag: True})
     agent = await rig.agent(capabilities=flags)

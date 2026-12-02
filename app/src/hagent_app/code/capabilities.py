@@ -88,6 +88,7 @@ from pydantic_ai_harness.tool_output_limits import (
 )
 from pydantic_ai_harness.trajectory_judge import TrajectoryJudge
 
+from hagent_app.code.context import CompactAtLimit
 from hagent_app.providers.meter import current_purpose
 from hagent_app.providers.retry import agent_model
 
@@ -170,6 +171,10 @@ EAGER_TOOLS = frozenset(
         "report_blocked",
         "load_capability",
         "tool_search",
+        # The context tools (TASK-121): the prompt asks for them at a break
+        # in the work, so the model must see them without a search.
+        "compact_context",
+        "prune_tool_result",
     }
 )
 # The description of the search tool where the search runs in hagent (the
@@ -344,22 +349,6 @@ def _context_tokens(request_context: ModelRequestContext) -> int:
         chars += len(tool.name) + len(tool.description or "")
         chars += len(str(tool.parameters_json_schema))
     return max(reported, chars // CHARS_PER_TOKEN)
-
-
-@dataclass
-class CompactAtTarget(AbstractCapability[None]):
-    """Ask for a compaction when the context of the newest response is above
-    ``target_tokens``. ``NativeCompaction`` then compacts at the provider.
-    It replaces ``TieredCompaction`` for a model that compacts on demand."""
-
-    target_tokens: int = 1
-
-    async def before_model_request(
-        self, ctx: RunContext[None], request_context: ModelRequestContext
-    ) -> ModelRequestContext:
-        if _context_tokens(request_context) > self.target_tokens:
-            ctx.request_compaction(reason="threshold")
-        return request_context
 
 
 def refuse_deferred(
@@ -607,7 +596,10 @@ def _model_capabilities(parts: CapabilityParts) -> list[AbstractCapability[None]
     return out
 
 
-def native_compaction(target: int) -> list[AbstractCapability[None]]:
-    """The provider compaction of a turn: the trigger at the target, and
-    ``NativeCompaction``."""
-    return [CompactAtTarget(target_tokens=target), NativeCompaction()]
+def native_compaction(limit: int) -> list[AbstractCapability[None]]:
+    """The provider compaction of a turn: the trigger at the effective limit
+    ``limit`` (``code/context.py``), and ``NativeCompaction``."""
+    return [
+        CompactAtLimit(tokens=_context_tokens, limit=limit),
+        NativeCompaction(),
+    ]
