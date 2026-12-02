@@ -179,6 +179,8 @@ requests/                 change requests (section 7.3)
 .gitignore                ignores workspace/tmp/, caches and *.pyc
 .hagent/history/          conversation history (app-written, section 11.3)
 .hagent/chat.jsonl        chat transcript (app-written, section 11.5)
+.hagent/plan.json         plan: the milestones (app-written, section 11.2)
+.hagent/goal.json         goal of the agent (app-written, section 11.2)
 ```
 
 The repository is a full copy of the brain of the agent: its code, its
@@ -405,10 +407,6 @@ invocation = "typed"            # typed hagent.Invocation; default "dict"
 cron = "0 5 * * *"              # own conversation schedule (C7)
 # no [wake] section: one turn each 24 h
 
-[goal]                          # own goal (TASK-80.1); optional
-text = "Fit the heat model of each room"
-done = false                    # true: the agent judges the goal met
-
 [[subscriptions]]
 id = "rooms"
 kind = "state"                  # state | event
@@ -538,13 +536,11 @@ validation errors, once for each file. TASK-66.8 starts the error turn
 from that event (section 12). A message names the location and the kind of
 error. It never quotes a file that the copy refused.
 
-**Goal (TASK-80.1).** `[goal]` holds the own goal of the agent: `text`
-(1 to 4,000 characters) and `done` (default `false`). The goal applies
-from the reload point that stores the file. The preamble tells the agent
-to declare a goal before long work, to keep it current, and to set
-`done = true` or remove the table when the goal is met. An operator goal
-(`turns.goal` of the definition) wins over this goal. Section 11.2
-describes how a turn uses the goal.
+**Goal (TASK-100).** `agent.toml` holds no goal. TASK-100 removed the
+`[goal]` table of TASK-80.1: the agent distils its goal from the operator
+instructions with a goal tool (section 11.2). An old `[goal]` table is
+ignored. The file stays valid, and the `agent_toml_applied` event of a
+new file hash carries the note `note: the [goal] table is ignored ...`.
 
 `[wake]`, `[tools].llm_hidden` and `[index].exclude` are checked and
 stored only. The conversation (TASK-66.8) and the index (TASK-66.10) use
@@ -1534,7 +1530,7 @@ these wake reasons:
 | `commit_reminder` | A dirty tree for too long (section 13). |
 | `request_decision` | The operator decided a change request (section 7.3). |
 | `chat` | A message of the user in the management UI chat. |
-| `resume` | An app stop, a crash or a budget stopped a turn (TASK-80.4), or a turn ended with its goal open (`cause` `goal`). |
+| `resume` | An app stop, a crash or a budget stopped a turn (TASK-80.4), or a turn ended with its goal open and made milestone progress (`cause` `goal`, section 11.2). |
 
 One turn runs at a time for each agent. Wake reasons that arrive while a
 turn waits for its rate limit merge into that turn.
@@ -1645,58 +1641,116 @@ so that the provider prompt cache works:
    result: the validation errors and the result. For an attention
    request: each text with its count and the invocation IDs.
 
-**Goal and plan (TASK-80.1).** A turn has an **active goal** in these
-cases:
+**Goal and plan (TASK-100).** ADR
+[2026-12-02](decisions/2026-12-02-distil-the-agent-goal-and-close-it-with-a-verifier.md)
+records the decision. It supersedes the goal source and the goal check of
+TASK-80.1. The operator sets no goal. The agent distils its goal from the
+operator instructions.
 
-- The operator set `turns.goal`. This goal always wins.
-- Else the last valid `agent.toml` has a `[goal]` table. With
-  `done = true`, the goal is active only while the plan has open steps:
-  the plan decides, not the flag.
-- The `goal` capability is on. With the capability off, no goal is
-  active.
+Terms:
 
-The **plan** is the task list of the harness `Planning` capability. A step
-is open when its status is `pending`, `in_progress` or `blocked`. The plan
-persists in the brain folder (`.hagent/plan.json`). Each turn with the
-`planning` capability loads it into the harness `InMemoryPlanStore` and
-writes it back at its end, before the brain commit. The app does not use
-the harness `SqlitePlanStore` or a table of the app database: the
-repository holds the full brain of the agent, so git versions the plan
-with each turn. One turn runs at a time for each agent, so a load at the
-start and a write at the end lose no change.
+- **Goal file**: `.hagent/goal.json` in the brain folder. It holds the
+  goal text, the done criteria, the hash of the operator instructions,
+  the status, the idle turns, the open claim, the newest 20 verdicts and
+  the newest 100 history events. Only the app writes it (section 5.2):
+  the file tools, `git__restore` and the shell cannot write it.
+- **Done criterion**: a condition that is true when the goal is met, with
+  `cites`, a verbatim quote of the operator instructions that it serves.
+  The app gives each criterion an ID (`c1`, `c2` ...).
+- **Status**: `active`, `stale` (the operator instructions changed),
+  `done` (the verifier accepted the goal) or `escalated` (no milestone
+  progress for too long).
+- **Milestone**: a step of the plan of the harness `Planning` capability.
+- **Milestone progress**: a step that the plan held, not completed, at
+  the start of the turn is `completed` at its end. A distilled or revised
+  goal and an accepted claim also count. A new, reworded or cancelled
+  step does not count.
 
-With an active goal:
+The goal tools are function tools of the turn, not hagent tools: they
+change only the goal file, never HA or a store. The tool set is the same
+in each turn, so the prompt cache stays valid. A tool refuses a call that
+the state does not permit.
 
-- The harness `Goal` capability states the goal. Its text tells the agent
-  to handle the wake reasons first and then keep working on the goal,
-  with a plan. The `Goal` capability adds its own unattended guidance.
-- The verifier of `Goal` reads the plan store of the turn. A final answer
-  with no plan, or with open steps, goes back to the model with the list
-  of open steps. The plan is self-reported: the model writes it with the
-  plan tools. The output retries (3) bound the rejections. At the last
-  one, the verifier accepts the answer: the turn ends ok with the answer
-  as its progress report, and the goal stays active. With the `planning`
-  capability off, `Goal` states the goal and has no verifier.
-- After an ok turn with the goal open that moved the plan on, the wake
-  service adds the `resume` reason with the cause `goal`, and the next
-  turn starts at once. A turn moves the plan on when it closes a step
-  (`completed` or `cancelled`) or adds a step with new content. A new
-  step ID, a new `active_form` or a status change back and forth does not
-  count. Its `attempt` counts the goal turns in a row. After 5 follow-up
-  turns in a row, the goal waits. A goal turn that does not move the plan
-  on adds no reason: the goal waits for the agent's own schedule, the next
-  event or a message. A step that waits for time or outside data stays
-  `pending`. pydantic-ai-harness accepts `blocked` only for a step that
-  depends on another step.
-- The preamble changes the chat rule: the agent goes on with the goal
-  after a chat message. The final text is a progress report, given when
-  the plan has no open steps or the work cannot go on. It also answers
-  each chat message.
-- The trajectory judge gets the goal as its review focus. It steers when
-  the work drifts from the goal or the plan, or when the plan and the
-  work disagree. It only advises: the verifier decides completion.
+- `set_goal(text, criteria, reason)`: set or revise the goal. It refuses
+  a criterion whose `cites` the operator instructions do not hold (the
+  compare ignores case and runs of white space). The goal gets the hash of
+  the current operator instructions. A revision of an escalated goal stays
+  escalated.
+- `claim_goal_done(summary, evidence)`: record a claim with the evidence
+  for each criterion and up to 10 paths of the working tree. It refuses
+  while the goal is missing, stale or escalated.
 
-Without an active goal, a turn ends at its final answer. The app does not
+At the start of each turn with the `goal` capability on, the app loads
+the goal file:
+
+- A goal whose hash is not the hash of the current operator instructions
+  becomes `stale`, and its claim goes.
+- An escalated goal becomes `active` again when the wake has a request
+  decision.
+
+The harness `Goal` capability states the goal in the instructions: the
+goal text and the criteria, or the request to distil the goal, or the
+done goal. The changing state (status, idle turns, the last verdict) goes
+into the turn prompt (`## Goal`), so the instructions stay the same from
+turn to turn. The `verify` callable of `Goal` is the **goal verifier**.
+At the final answer of a turn it decides in this order:
+
+1. No goal, or a stale goal: reject with the request to distil the goal.
+2. A done goal: accept.
+3. An escalated goal: accept when the agent filed an operator request
+   (`requests/OPERATOR.md`, any status but `invalid`) after the
+   escalation; else reject with the request to file one.
+4. An open claim: run the judge. The judge is a Pydantic AI agent on the
+   summary model with the meter purpose `code_goal_verify`, so the meter
+   records it and the daily budget applies. Its prompt holds the operator
+   instructions, the goal, the criteria, the claim and the evidence files,
+   which the app reads itself with the read rules of section 5.4 (at most
+   20 KB each, 80 KB in total). Each part is in a data frame. The judge
+   answers for each criterion (`met`, `reason`) and for the goal as a
+   whole (`faithful`: the goal serves the operator instructions without
+   weakening them). The app records the verdict. All criteria met and
+   faithful: the goal is `done`. Else the reasons go back to the model. A
+   model error of the judge records the event `verify_failed` and accepts
+   the answer: the next turn claims again.
+5. No claim: one nudge when the turn made no milestone progress, then
+   accept.
+
+The output retries (3) bound the rejections. At the last one, the
+verifier accepts the answer: the turn ends ok with the answer as its
+progress report, and the goal stays open.
+
+At the end of an ok turn with an `active` goal, the app counts milestone
+progress. With progress, the idle count goes back to 0, and the wake
+service adds the `resume` reason with the cause `goal`: the next turn
+continues the goal at once, at most 5 times in a row. With no progress,
+the idle count goes up by one, and no follow-up turn comes. When the idle
+count reaches `turns.goal_stall_turns` (default 6), the goal is
+`escalated`. An escalated goal gets no follow-up turn. The prompt of the
+next turns tells the agent to stop the goal work and to ask the operator
+with `requests/OPERATOR.md`. A decision of the operator on a request, or a
+change of the operator instructions, ends the escalation.
+
+The plan persists in the brain folder (`.hagent/plan.json`). Each turn
+with the `planning` capability loads it into the harness
+`InMemoryPlanStore` and writes it back at its end, before the brain
+commit. The app does not use the harness `SqlitePlanStore` or a table of
+the app database: the repository holds the full brain of the agent, so
+git versions the plan with each turn. One turn runs at a time for each
+agent, so a load at the start and a write at the end lose no change.
+
+With an open goal, the preamble changes the chat rule: the agent goes on
+with the goal after a chat message, and the final text is a progress
+report that also answers each message. The trajectory judge gets the goal
+and its criteria as its review focus. It only steers: the goal verifier
+decides completion.
+
+Built-ins: the goal uses the harness `Goal` (the loop and the retry text),
+`Planning` (the milestones) and `TrajectoryJudge` (the steering). The
+harness has no judge that gives a verdict for each criterion and can
+reject a final answer, so the verifier runs its own Pydantic AI agent with
+a structured output on the summary model.
+
+With a done goal, or with the `goal` capability off, a turn ends at its final answer. The app does not
 reuse the autonomy guidance of the harness `Coder` (`autonomy='max'`).
 That text is private to the `coder` package and is written for a general
 software agent, so it conflicts with the hagent preamble.
@@ -2747,10 +2801,10 @@ turn from the flags. A pipeline agent ignores the table.
 | harness `AnnounceWorkingDirectory` | yes | `capabilities.announce_working_directory` | Names `/repo` in the instructions. `FileSystem` and `Shell` add the same line; the lines merge. |
 | harness `ReportStaleFiles` | yes | `capabilities.report_stale_files` | Before each request, names the files that changed since the model read or wrote them, for example a `state/` file of the code. |
 | harness `CurrentTime` | yes | `capabilities.current_time` | The date and hour in the time zone of HA. A change of the hour is appended to the history, so the prompt cache stays valid. |
-| harness `Goal` | yes | `capabilities.goal` | The goal of a turn in the instructions. Without an active goal (section 11.2): a generic goal and no verifier. With one: the goal text and a verifier on the plan (TASK-80.1). |
+| harness `Goal` | yes | `capabilities.goal` | The goal of the agent in the instructions, distilled from the operator instructions, with the goal tools `set_goal` and `claim_goal_done` (section 11.2, TASK-100). The verifier checks a claim with the summary model (purpose `code_goal_verify`), and only it marks the goal done. Off: no goal and no goal tools; a turn ends at its final answer. |
 | harness `ReportToolErrors` | yes | `capabilities.report_tool_errors` | An exception of a tool goes to the model as a failed result with the tool name and the exception type. A budget stop still ends the turn: the next chat request goes through the same meter. |
 | Pydantic AI `HandleDeferredToolCalls` | yes | `capabilities.handle_deferred_tool_calls` | Refuses each deferred call (an approval or an external call), so the turn continues. The approval rules stay in the tool executor. |
-| harness `Planning` | yes | `capabilities.planning` | Plan tools for the turn. The plan stays in the tool results, so the prompt cache stays valid. The plan persists across turns in `.hagent/plan.json` (TASK-80.1). |
+| harness `Planning` | yes | `capabilities.planning` | Plan tools for the turn. The plan stays in the tool results, so the prompt cache stays valid. The plan persists across turns in `.hagent/plan.json` (TASK-80.1) and holds the milestones of the goal (TASK-100). |
 | harness `SmartSearch` | yes | `capabilities.smart_search` | Code search by description in the tree. It needs a workspace with commands and `rg`, so it is offered only with `run_command`. Its file listing is a sandbox run of `rg`, which counts toward `sandbox.runs_per_turn`. The summary model judges up to 128 snippets for each search: one model call each (purpose `code_smart_search`). It covers the code search of TASK-66.10, not the search of the invocation records and of the turns. |
 | Pydantic AI `ToolSearch` | yes | `capabilities.tool_search` | Hides the rarely used tools (`logs.*`, `git.show`, `git.restore`) until the model searches for them. Native search where the provider has it. A found tool is the same function, so it goes through the tool executor. |
 | Pydantic AI `UseThreadExecutor` | yes | `capabilities.use_thread_executor` | Synchronous tool functions run in a pool of 4 threads of the app. The context of the turn (meter purpose, invocation) goes with each call. |
@@ -2765,7 +2819,7 @@ turn from the flags. A pipeline agent ignores the table.
 | harness `SubAgents` | yes | `capabilities.sub_agents` | `delegate_task` runs a helper agent on the summary model (purpose `code_sub_agent`) with the same tool functions as the turn, so each of its tool calls goes through the tool executor. At most 5 delegations, 20 requests and 10 minutes each, depth 2. |
 | harness `DynamicWorkflow` | yes | `capabilities.dynamic_workflow` | `run_workflow` runs a Monty script that calls the helper agent. At most 8 helper calls. The same tool rule as `SubAgents`. |
 | harness `CodeMode` | yes | `capabilities.code_mode` | `run_code` runs a Monty script that calls the hagent tools of the core (`ha.*`, `knowledge.*`, `llm.*`). Monty has no files and no network. Each tool call goes through the tool executor. These tools are then not offered as direct tool calls. |
-| harness `TrajectoryJudge` | yes | `capabilities.trajectory_judge` | Every 10 requests, the summary model reviews the recent turn and can steer it (purpose `code_judge`). With an active goal, its review focus is the goal and the plan. |
+| harness `TrajectoryJudge` | yes | `capabilities.trajectory_judge` | Every 10 requests, the summary model reviews the recent turn and can steer it (purpose `code_judge`). With an open goal, its review focus is the goal, its criteria and the milestones. |
 | harness `RefineOutput` | yes | `capabilities.refine_output` | One more request before the turn ends: the model reviews its final text and gives it again. |
 
 Rules:

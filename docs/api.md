@@ -206,12 +206,12 @@ every default value.
 | `turns.attention_interval_minutes` | integer | `60` | 0 to 1440. Code agents only. The minimum time between two attention turns. |
 | `turns.attention_turns_per_day` | integer | `6` | 0 to 288. Code agents only. The most attention turns in the last 24 hours. |
 | `turns.commit_reminder_hours` | integer | `6` | 1 to 168. Code agents only. A working tree that stays dirty for this time adds the wake reason `commit_reminder`. |
-| `turns.goal` | string | `""` | At most 4,000 characters. Code agents only. A goal that each conversation turn works on (design-code-first section 11.2). The `goal` capability must be on. The turn handles its wake reasons first, then works on the goal while its plan is empty or has open steps. Its final text is a progress report. The plan is self-reported: the agent writes it with the plan tools. With `capabilities.planning` off, the goal has no check. After 3 rejected answers, the turn ends ok with its last answer, and a `resume` reason with `cause` `goal` starts the next turn when the turn moved the plan on: it closed a step (`completed` or `cancelled`) or added a step with new content. Otherwise the goal waits for the next wake reason. After 5 follow-up turns in a row, the goal also waits. A step that waits for time or outside data stays `pending`. This goal wins over the `[goal]` of `agent.toml`. Empty: the `[goal]` of `agent.toml` applies, if any. |
+| `turns.goal_stall_turns` | integer | `6` | 1 to 100. Code agents only. The agent distils its goal from the operator instructions (design-code-first section 11.2). After this count of ok turns in a row with an open goal and no milestone progress, the goal escalates: no follow-up turn comes, and the agent must ask the operator with `requests/OPERATOR.md` instead of going on. A request decision or a change of the operator instructions ends the escalation. TASK-100 removed `turns.goal`: an old definition with it still loads, and the next save leaves it out. |
 | `capabilities.thinking` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.announce_working_directory` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.report_stale_files` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.current_time` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
-| `capabilities.goal` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
+| `capabilities.goal` | true or false | `true` | Code agents only. The goal of the agent: distilled from the operator instructions with `set_goal`, closed only by the goal verifier after `claim_goal_done` (design-code-first section 11.2). `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1): no goal, no goal tools. |
 | `capabilities.report_tool_errors` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.handle_deferred_tool_calls` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.planning` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
@@ -834,10 +834,6 @@ invocation = "typed"            # "typed" or "dict" (the default)
 [wake]
 cron = "0 5 * * *"              # own conversation schedule; default 24 h
 
-[goal]
-text = "Fit the heat model of each room"
-done = false                    # true: the agent judges the goal met
-
 [[subscriptions]]
 id = "rooms"
 kind = "state"                  # state | event
@@ -890,8 +886,9 @@ initial = "eco"
   31622400). An output has the fields of the `self.create` output spec
   without `key`. An input has the fields of its platform (see the table
   below) and no `key`. `[tools].llm_hidden` and `[index].exclude` hold at
-  most 200 entries each. `[goal].text` has 1 to 4,000 characters, and
-  `[goal].done` is true or false. The file has at most 64 KiB, is UTF-8, nests arrays
+  most 200 entries each. An old `[goal]` table (TASK-80.1) is ignored:
+  the file stays valid, and the `agent_toml_applied` event of the new file
+  hash has a note line. The file has at most 64 KiB, is UTF-8, nests arrays
   and tables at most 32 levels deep, and holds no NaN, no infinite number
   and no TOML date or time.
 - **Core.** The declarations stay inside the core of the agent. A
@@ -922,9 +919,7 @@ initial = "eco"
   input, the app deletes the stored value of each removed input and each
   value that the new declaration refuses, and sends the agent snapshot to
   the integration. The integration then adds or removes the entities. `[wake]`, `llm_hidden` and `exclude` are stored
-  only; the conversation and the index use them in later versions. The
-  conversation turns use `[goal]` (design-code-first section 11.2): an
-  operator goal (`turns.goal`) wins over it.
+  only; the conversation and the index use them in later versions.
 - **Invalid file.** A file that fails a check, a missing file and a file
   that the copy refused change nothing. The worker starts with the entry
   function of the last valid version (else `agent:handle` and the dict
@@ -1219,8 +1214,9 @@ before it repeats such a call. A budget stop resumes when the budget is free aga
 app stops in a row of the same work, the app adds no more `resume`
 reason. A turn that fails for another reason does not resume.
 
-A turn that ends ok with its goal open gets the `resume` reason with
-`cause` `goal`: the next turn continues the goal (see `turns.goal`).
+A turn that ends ok with its goal open and with milestone progress gets
+the `resume` reason with `cause` `goal`: the next turn continues the goal,
+at most 5 times in a row (see `turns.goal_stall_turns`).
 
 When the operator turns an agent off or deletes it, or turns the setting
 `code_agents` off, the app stops the running turn of the agent. The turn
@@ -1510,6 +1506,7 @@ ID that Pydantic AI writes on each message of one run.
 | `GET api/agents/{id}/conversation?before=<turn ID>&limit=<n>` | One page of turns, oldest first. Without `before`, the page ends at the newest turn. With `before`, it ends at the turn before that one. `limit` is 1 to 30, default 10. |
 | `GET api/agents/{id}/conversation/turns/{turn_id}` | One turn, in the form of `turns` below. |
 | `GET api/agents/{id}/conversation/turns/{turn_id}/parts/{index}` | One part with each text up to 1,000,000 characters: `{"turn_id", "part"}`. |
+| `GET api/agents/{id}/conversation/goal` | The goal of the agent and the milestones of its plan (TASK-100). See "The goal" below. |
 
 The page:
 
@@ -1712,6 +1709,47 @@ newest turn of the agent, or 0 with no turn.
 
 Errors: 404 `agent_not_found`; 409 `not_code_agent` or `turn_running`
 (wait for the end of the turn); 503 `not_ready`.
+
+#### The goal
+
+TASK-100, design-code-first section 11.2. The agent distils its goal from
+the operator instructions. The app keeps it in `.hagent/goal.json` and the
+milestones in `.hagent/plan.json`. The route reads both files. It never
+changes them.
+
+```json
+{
+  "agent_id": "<agent ID>",
+  "enabled": true,
+  "stall_turns": 6,
+  "goal": {
+    "text": "Keep the rooms warm",
+    "criteria": [{"id": "c1", "text": "...", "cites": "<quote of OPERATOR.md>"}],
+    "operator_sha": "<sha256>",
+    "status": "active",
+    "set_at": "...",
+    "idle_turns": 2,
+    "requests_at_escalation": null,
+    "claim": null,
+    "verdicts": [
+      {"at": "...", "turn": 4, "accepted": false, "faithful": true,
+       "summary": "...", "criteria": [{"id": "c1", "met": false, "reason": "..."}]}
+    ],
+    "history": [{"at": "...", "turn": 3, "event": "set", "detail": "..."}]
+  },
+  "milestones": [{"content": "...", "status": "completed"}],
+  "progress": {"total": 2, "completed": 1, "pending": 1}
+}
+```
+
+- `enabled` is `capabilities.goal`. `goal` is `null` when the agent has
+  no valid goal file.
+- `status` is `active`, `stale`, `done` or `escalated`. The route shows
+  `stale` for a goal of older operator instructions before the next turn
+  marks it.
+- `history[].event` is `set`, `distilled`, `revised`, `stale`, `claimed`,
+  `done`, `rejected`, `verify_failed`, `escalated` or `resumed`.
+- `progress` counts the milestones of each status.
 
 ### Repository of a code agent
 
