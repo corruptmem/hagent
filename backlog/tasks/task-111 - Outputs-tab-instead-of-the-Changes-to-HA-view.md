@@ -1,11 +1,11 @@
 ---
 id: TASK-111
 title: Outputs tab instead of the Changes to HA view
-status: In Progress
+status: Done
 assignee:
   - '@builder-111'
 created_date: '2026-12-02 01:17'
-updated_date: '2026-12-02 07:39'
+updated_date: '2026-12-02 07:53'
 labels: []
 dependencies:
   - TASK-108
@@ -23,11 +23,11 @@ Operator feedback 2026-12-02: the 'Changes to HA' view works poorly. Replace it 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Outputs tab lists every declared output with entity, type/unit, required flag and sources, live/shadow, latest value, written time and invocation link, and freshness state
-- [ ] #2 Clicking an output shows its history with a chart for numeric values and a list otherwise; each point links to its invocation; shadow writes are marked
-- [ ] #3 Other HA actions (service calls that are not outputs) are listed separately in the tab; the old Changes to HA view is removed or redirects
-- [ ] #4 The API serves the latest value and history per output efficiently (paged); tests for the API and the UI
-- [ ] #5 Works at 360 px; a changes/ fragment
+- [x] #1 Outputs tab lists every declared output with entity, type/unit, required flag and sources, live/shadow, latest value, written time and invocation link, and freshness state
+- [x] #2 Clicking an output shows its history with a chart for numeric values and a list otherwise; each point links to its invocation; shadow writes are marked
+- [x] #3 Other HA actions (service calls that are not outputs) are listed separately in the tab; the old Changes to HA view is removed or redirects
+- [x] #4 The API serves the latest value and history per output efficiently (paged); tests for the API and the UI
+- [x] #5 Works at 360 px; a changes/ fragment
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -63,3 +63,9 @@ Second commit after review:
 
 Review S1 fixed (72114a6): the output_writes backfill copies only the shadow writes of existing outputs of agents that are not deleted, the newest 2000 per output, in id order. New test test_migration_20261202020431.py proves the bound, the filters and the order. The agent delete and the output delete (also the removal from agent.toml through declarations.py) already delete the history rows.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Outputs tab replaces Changes to HA: each declared output with entity, type/unit, required flag, live/shadow, latest value, time, invocation link and freshness; history per output (step chart for numbers, list of writes, shadow marked); other HA actions listed separately. Migration 20261202020431 adds output_writes; backfill bounded to the newest 2000 rows of existing outputs of live agents (migration test). Review: approve after S1 (fixed). Full check 4192 + 524 passed. Released in 0.5.19.
+<!-- SECTION:FINAL_SUMMARY:END -->

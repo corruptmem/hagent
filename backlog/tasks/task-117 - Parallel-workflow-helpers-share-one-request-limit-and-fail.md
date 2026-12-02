@@ -1,9 +1,10 @@
 ---
 id: TASK-117
 title: Parallel workflow helpers share one request limit and fail
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-02 07:34'
+updated_date: '2026-12-02 07:53'
 labels: []
 dependencies: []
 priority: medium
@@ -19,7 +20,13 @@ Live turn 279 of the Heating Controller (code) agent: run_workflow ran two helpe
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each helper run in a workflow gets its own request limit (or the workflow limit scales with the number of helpers), with a total cap that stays bounded
-- [ ] #2 A helper that hits its limit returns its partial answer and a clear note instead of failing the whole workflow, if the harness allows it
-- [ ] #3 Tests with a fake model: two parallel helpers each making 15 requests finish; a runaway helper is still stopped
+- [x] #1 Each helper run in a workflow gets its own request limit (or the workflow limit scales with the number of helpers), with a total cap that stays bounded
+- [x] #2 A helper that hits its limit returns its partial answer and a clear note instead of failing the whole workflow, if the harness allows it
+- [x] #3 Tests with a fake model: two parallel helpers each making 15 requests finish; a runaway helper is still stopped
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Turn limits are runaway detectors only: helper 1000 requests, 100 delegations, 2 h, 100 workflow helper calls; advisor 100; tool retries 25; goal follow-ups 100; resumes and requeues 20. GOAL_RETRIES stays 3 (replaced by TASK-118). Definition defaults (worker.model_calls, max_tool_calls, runs_per_turn, fix_attempts) move with TASK-109. Full check passed. Released in 0.5.19.
+<!-- SECTION:FINAL_SUMMARY:END -->

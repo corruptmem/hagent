@@ -1,11 +1,11 @@
 ---
 id: TASK-116
 title: Find the hidden sub-agent calls in code turns
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-02 02:16'
-updated_date: '2026-12-02 07:47'
+updated_date: '2026-12-02 07:53'
 labels: []
 dependencies: []
 priority: medium
@@ -21,9 +21,9 @@ Live turn 279 of the Heating Controller (code) agent (2026-12-02 01:01) has 19 p
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The cause is identified with evidence (reproduction with a fake model or the live run's stored history)
-- [ ] #2 Every provider call of a turn maps to a visible step in the transcript or trace (a delegation shows its task and answer); a test proves it for sub-agents and workflows
-- [ ] #3 If the purpose label was wrong, it is fixed and tested
+- [x] #1 The cause is identified with evidence (reproduction with a fake model or the live run's stored history)
+- [x] #2 Every provider call of a turn maps to a visible step in the transcript or trace (a delegation shows its task and answer); a test proves it for sub-agents and workflows
+- [x] #3 If the purpose label was wrong, it is fixed and tested
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -50,3 +50,9 @@ Revision after review: the steps are no longer a code_repo_events row (the table
 
 Review S1 (e999a33): the new summary test showed a gap. TieredCompaction changes the history in its own request hook and sends no CompactionEndEvent, so its summary tier wrote no steps file. The earlier claim that the same hook covers SummarizingCompaction was wrong. Fix: StepsSummarizingCompaction (a SummarizingCompaction that gives the messages it summarizes to CompactionSteps.save). Limit: ClearToolResults runs first, so on that path a tool result or tool arguments can be cleared; the tool call still shows. Tests added: two compactions in one turn, and one summary compaction. with_steps needs no text or thinking dedupe: both tests show the final text once.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cause (confirmed on the live event log): turn 279 ran run_workflow with two parallel helpers, which failed on a shared 20-request limit; a mid-turn provider compaction then removed those steps from the history. CompactionSteps keeps the removed steps in .hagent/history/<run>/compacted-steps.jsonl and the transcript shows them before the compaction marker, delegations included, for provider and summary compaction. Review: approve; tests for two compactions and summary compaction added. Full check passed. Released in 0.5.19.
+<!-- SECTION:FINAL_SUMMARY:END -->
