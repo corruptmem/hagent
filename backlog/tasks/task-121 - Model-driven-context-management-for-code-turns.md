@@ -1,11 +1,11 @@
 ---
 id: TASK-121
 title: Model-driven context management for code turns
-status: In Progress
+status: Done
 assignee:
   - '@builder-121'
 created_date: '2026-12-02 08:13'
-updated_date: '2026-12-02 09:19'
+updated_date: '2026-12-02 09:23'
 labels: []
 dependencies: []
 priority: high
@@ -21,12 +21,12 @@ Operator decision 2026-12-02. Add the harness compaction capabilities CompactOnR
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 CompactOnRequest, PruneToolResults, DeduplicateFileReads and ReportContextUsage are on for code turns, with guards at runaway-only levels; the chat shows a context gauge from ReportContextUsage
-- [ ] #2 No fixed token target remains; automatic compaction (tiered and provider) triggers at 0.8 of the resolved context window, with a stated fallback window when the window does not resolve
-- [ ] #3 The goal and its criteria are pinned and survive every compaction strategy (test)
-- [ ] #4 The TASK-99 cache-expiry decision uses the resolved window; tests updated
-- [ ] #5 Tests with fake models: a model-requested compaction with a focus, a pruned tool result, a deduplicated file read, the 0.8 trigger; the compacted-steps capture of TASK-116 still records removed steps
-- [ ] #6 Docs (design-code-first capability table and compaction section), help text and a changes/ fragment
+- [x] #1 CompactOnRequest, PruneToolResults, DeduplicateFileReads and ReportContextUsage are on for code turns, with guards at runaway-only levels; the chat shows a context gauge from ReportContextUsage
+- [x] #2 No fixed token target remains; automatic compaction (tiered and provider) triggers at 0.8 of the resolved context window, with a stated fallback window when the window does not resolve
+- [x] #3 The goal and its criteria are pinned and survive every compaction strategy (test)
+- [x] #4 The TASK-99 cache-expiry decision uses the resolved window; tests updated
+- [x] #5 Tests with fake models: a model-requested compaction with a focus, a pruned tool result, a deduplicated file read, the 0.8 trigger; the compacted-steps capture of TASK-116 still records removed steps
+- [x] #6 Docs (design-code-first capability table and compaction section), help text and a changes/ fragment
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -63,3 +63,9 @@ Review round 2 (lead decision): the gauge measures against the effective limit (
 
 After the merge: scripts/compaction_eval.py (TASK-122) 'tiered' strategy now has the app tiers (clamp, dedupe, clear, summary); test_compaction_eval compares it with ConversationRunner._tiered. 43 passed.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Code turns: ClampOversizedMessages guard; automatic compaction (tiered and provider) at a price-aware effective limit = lower of 0.8 x window and 12k below the long-context price tier, across chat, summary and fallback models (260k for gpt-6.1-terra/luna); compact_context(focus) compacts to 0.4 x that limit; PruneToolResults; DeduplicateFileReads inside compactions; ReportContextUsage gauge against the effective limit; goal survives through the instructions. Review: changes requested, fixed. Full check 4287 passed. Released in 0.5.23.
+<!-- SECTION:FINAL_SUMMARY:END -->
