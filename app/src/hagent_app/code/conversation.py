@@ -2008,6 +2008,7 @@ class ConversationRunner:
         summary = self.parts.model_for(
             definition.models.summary_model, agent.id, cache_lifetime=lifetime
         )
+        limit = self._limit(agent, chat, summary)
         native = flags.native_compaction and supports_native_compaction(model)
         if native:
             model = CompactionPurposeModel(model, PURPOSE_COMPACTION)
@@ -2049,10 +2050,12 @@ class ConversationRunner:
             *self._compaction(
                 model,
                 summary,
-                limit=self._limit(agent, chat, summary),
+                limit=limit,
                 native=native,
                 steps=steps,
-                gauge=None if cache_compaction else self._gauge(agent.id, turn_id),
+                gauge=None
+                if cache_compaction
+                else self._gauge(agent.id, turn_id, limit),
             ),
             # The steps that a compaction removes (TASK-116).
             steps,
@@ -2403,9 +2406,10 @@ class ConversationRunner:
             target_tokens=target,
         )
 
-    def _gauge(self, agent_id: str, turn_id: int) -> ContextGauge:
-        """The context gauge of a turn: each reading goes to the row of the
-        turn (``code_turns``)."""
+    def _gauge(self, agent_id: str, turn_id: int, limit: int) -> ContextGauge:
+        """The context gauge of a turn, against the effective limit
+        ``limit``: each reading goes to the row of the turn
+        (``code_turns``)."""
         db = self.parts.db
 
         async def save(reading: Reading) -> None:
@@ -2415,12 +2419,12 @@ class ConversationRunner:
                     agent_id,
                     turn_id,
                     used=reading.used_tokens,
-                    window=reading.window_tokens,
+                    limit=reading.limit_tokens,
                     resolved=reading.resolved,
                 )
             )
 
-        return ContextGauge(save=save)
+        return ContextGauge(save=save, limit=limit)
 
     def _turn_services(
         self,

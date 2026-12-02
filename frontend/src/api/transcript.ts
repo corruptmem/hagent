@@ -125,7 +125,9 @@ export interface TurnModel {
 /** How full the context of a turn was before its newest model request. */
 export interface ContextReading {
   used_tokens: number;
-  window_tokens: number;
+  /** The effective limit: the automatic compaction starts here. */
+  limit_tokens: number;
+  /** `used_tokens` / `limit_tokens`: 1 is the compaction point. */
   fraction: number;
   /** False when the window is the fallback: the share is an estimate. */
   resolved: boolean;

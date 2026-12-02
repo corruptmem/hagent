@@ -6,12 +6,15 @@
 --
 -- - context_tokens: the tokens of the request (the history, the
 --   instructions and the tool definitions).
--- - context_window: the context window of the model in tokens.
--- - context_resolved: 1 when the window came from the model or the price
---   registry, 0 when it is the fallback window of the app.
+-- - context_limit: the effective limit of the turn in tokens, where the
+--   automatic compaction starts (code/context.py). The gauge shows
+--   context_tokens as a share of it.
+-- - context_resolved: 1 when the window of the chat model came from the
+--   model or the price registry, 0 when it is the fallback window of the
+--   app.
 --
 -- The columns are NULL for a turn with no reading.
 
 ALTER TABLE code_turns ADD COLUMN context_tokens INTEGER;
-ALTER TABLE code_turns ADD COLUMN context_window INTEGER;
+ALTER TABLE code_turns ADD COLUMN context_limit INTEGER;
 ALTER TABLE code_turns ADD COLUMN context_resolved INTEGER;

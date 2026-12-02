@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder-121'
 created_date: '2026-12-02 08:13'
-updated_date: '2026-12-02 09:06'
+updated_date: '2026-12-02 09:15'
 labels: []
 dependencies: []
 priority: high
@@ -58,4 +58,6 @@ Review round 1 (lead, operator decision 2026-12-02): price-aware limit.
 Added PriceTable.tier_start (override, OpenRouter min_prompt_tokens, genai-prices tiers). context.py: model limit = min(0.8 x window, tier start - PRICE_TIER_MARGIN 12,000); effective limit = lowest model limit of chat, summary and refusal fallback models (ConversationRunner._limit, finding 2). Automatic compaction (tiered target_tokens, CompactAtLimit for the provider path) fires at the effective limit; compact_context compacts to 0.4 x the effective limit and accepts each request above it (min_tokens = target). gpt-6.1-terra / gpt-6-luna: limit 260,000, on-request target 104,000. TASK-99 costs() uses the same effective limit.
 Tests: 1.05M window with a 272k tier and a ~300k history compacts before the first request; the same without a tier keeps it; a requested compaction at ~150k runs with the focus; limit covers a smaller summary window; real metered gpt-6-luna gives 260,000.
 The gauge still shows the share of the chat model window, so it reads about 25% when the limit is reached on these models. The help text says so.
+
+Review round 2 (lead decision): the gauge measures against the effective limit (100% = automatic compaction). code_turns.context_window became context_limit (same unreleased migration); API field limit_tokens; hover text 'Context 73% - 190k of 260k before compaction'. Merged impl2 (TASK-124): compact_context and prune_tool_result added to EAGER_TOOLS; test_the_first_request_holds_exactly_the_eager_set passes. Touched tests: 421 passed; frontend 530 passed.
 <!-- SECTION:NOTES:END -->

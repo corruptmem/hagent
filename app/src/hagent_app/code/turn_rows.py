@@ -385,16 +385,16 @@ def set_context(  # noqa: PLR0913 - one argument for each column
     turn_id: int,
     *,
     used: int,
-    window: int,
+    limit: int,
     resolved: bool,
 ) -> None:
     """Store the newest context reading of the turn ``turn_id``
-    (``code/context.py``): the tokens of the request, the context window,
-    and whether the window resolved."""
+    (``code/context.py``): the tokens of the request, the effective limit,
+    and whether the window of the chat model resolved."""
     conn.execute(
-        "UPDATE code_turns SET context_tokens = ?, context_window = ?,"
+        "UPDATE code_turns SET context_tokens = ?, context_limit = ?,"
         " context_resolved = ? WHERE id = ? AND agent_id = ?",
-        (used, window, int(resolved), turn_id, agent_id),
+        (used, limit, int(resolved), turn_id, agent_id),
     )
 
 

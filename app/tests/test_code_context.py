@@ -574,14 +574,19 @@ async def test_the_gauge_gets_a_reading_before_each_request(
     script = _Script([_read(0), _read(1)])
     model = _model(script.main, context_window=WINDOW)
     parts = rig.runner._compaction(
-        model, model, limit=48_000, native=False, gauge=ContextGauge(save=save)
+        model,
+        model,
+        limit=48_000,
+        native=False,
+        gauge=ContextGauge(save=save, limit=48_000),
     )
     agent: Agent[None, str] = Agent(
         model, tools=[Tool(read_source)], capabilities=parts
     )
     await agent.run("Check the heating code")
     assert len(readings) == len(script.requests) == 3
-    assert all(r.window_tokens == WINDOW and r.resolved for r in readings)
+    # The gauge measures against the effective limit, not the window.
+    assert all(r.limit_tokens == 48_000 and r.resolved for r in readings)
     assert readings[-1].used_tokens > readings[0].used_tokens
 
 
@@ -592,7 +597,11 @@ async def test_a_failed_save_does_not_fail_the_turn(rig: Rig, tmp_path: Path) ->
     script = _Script([])
     model = _model(script.main, context_window=WINDOW)
     parts = rig.runner._compaction(
-        model, model, limit=48_000, native=False, gauge=ContextGauge(save=save)
+        model,
+        model,
+        limit=48_000,
+        native=False,
+        gauge=ContextGauge(save=save, limit=48_000),
     )
     agent: Agent[None, str] = Agent(model, capabilities=parts)
     assert (await agent.run("hello")).output == "done"
@@ -602,7 +611,7 @@ def test_the_gauge_json_of_a_row() -> None:
     assert gauge_json(None, None, None) is None
     assert gauge_json(50_000, 200_000, 0) == {
         "used_tokens": 50_000,
-        "window_tokens": 200_000,
+        "limit_tokens": 200_000,
         "fraction": 0.25,
         "resolved": False,
     }
@@ -611,7 +620,7 @@ def test_the_gauge_json_of_a_row() -> None:
 
 async def test_the_conversation_page_shows_the_context_of_each_turn(api: Api) -> None:
     """A real turn writes its newest reading to its row. The function model
-    of the rig has no window: the reading is of the fallback window."""
+    of the rig has no window: the limit is 0.8 of the fallback window."""
     rig = api.rig
     agent = await rig.agent(tools__ha=CONTROL_KITCHEN)
     rig.script.reply = lambda _m, _i: _text("hello")
@@ -619,7 +628,8 @@ async def test_the_conversation_page_shows_the_context_of_each_turn(api: Api) ->
     data = await api.get(_path(agent))
     [turn] = [t for t in data["turns"] if t["id"] == turn_id]
     gauge = turn["context"]
-    assert gauge["window_tokens"] == FALLBACK_CONTEXT_WINDOW
+    limit = int(FALLBACK_CONTEXT_WINDOW * AUTO_COMPACTION_FRACTION)
+    assert gauge["limit_tokens"] == limit
     assert gauge["resolved"] is False
-    assert 0 < gauge["used_tokens"] < FALLBACK_CONTEXT_WINDOW
-    assert gauge["fraction"] == round(gauge["used_tokens"] / FALLBACK_CONTEXT_WINDOW, 4)
+    assert 0 < gauge["used_tokens"] < limit
+    assert gauge["fraction"] == round(gauge["used_tokens"] / limit, 4)

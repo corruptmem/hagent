@@ -1,12 +1,24 @@
 import type { ContextReading } from "../../api/transcript";
 import { NOTES } from "../../help";
 
-/** A short line: how full the context of the model is (TASK-121). */
+/** Tokens in thousands, for example "190k". */
+function thousands(tokens: number): string {
+  return `${String(Math.round(tokens / 1000))}k`;
+}
+
+/**
+ * A short line: how full the context of the model is (TASK-121). 100% is
+ * the effective limit, where the automatic compaction starts. The hover
+ * text gives the tokens.
+ */
 export function ContextGauge({ reading }: { reading: ContextReading | null }) {
   if (!reading) return null;
-  const percent = Math.min(100, Math.round(reading.fraction * 100));
-  const tokens = `${reading.used_tokens.toLocaleString("en")} of ${reading.window_tokens.toLocaleString("en")} tokens.`;
-  const title = [NOTES.contextGauge, tokens];
+  const percent = Math.round(reading.fraction * 100);
+  const label = `Context ${reading.resolved ? "" : "~"}${String(percent)}%`;
+  const title = [
+    `${label} - ${thousands(reading.used_tokens)} of ${thousands(reading.limit_tokens)} before compaction.`,
+    NOTES.contextGauge,
+  ];
   if (!reading.resolved) title.push(NOTES.contextGuess);
   return (
     <p className="chat-context muted" title={title.join(" ")}>
@@ -16,13 +28,10 @@ export function ContextGauge({ reading }: { reading: ContextReading | null }) {
         low={40}
         high={80}
         optimum={0}
-        value={percent}
+        value={Math.min(100, percent)}
         aria-label="Context"
       />
-      <span>
-        Context {reading.resolved ? "" : "~"}
-        {percent}%
-      </span>
+      <span>{label}</span>
     </p>
   );
 }

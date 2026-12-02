@@ -1978,9 +1978,12 @@ holds the runner. The app binds it to the wake service at start.
     clamped part on. This is accepted, because the other outcome is a
     failed request.
   - `ReportContextUsage` measures the context before each request. The
-    app writes the newest reading to the row of the turn, and the chat
-    shows it as a context gauge ("Context 37%"). A reading of the fallback
-    window shows "~" before the share.
+    app writes the newest reading and the effective limit to the row of
+    the turn. The chat shows the reading as a share of the effective
+    limit, so 100% is where the automatic compaction starts ("Context
+    73%"). The hover text gives the tokens ("190k of 260k before
+    compaction"). A limit from the fallback window shows "~" before the
+    share.
   - The goal and its done criteria are in the instructions of the harness
     `Goal` capability. Each request sends the instructions again, outside
     the history, so no compaction (tiered, on request or at the provider)
@@ -2992,11 +2995,11 @@ turn from the flags. A pipeline agent ignores the table.
 | Pydantic AI `UseThreadExecutor` | yes | `capabilities.use_thread_executor` | Synchronous tool functions run in a pool of 4 threads of the app. The context of the turn (meter purpose, invocation) goes with each call. |
 | Pydantic AI `NativeCompaction` | yes | `capabilities.native_compaction` | On a model that compacts on demand (the OpenAI Responses API), the provider compacts the history when the context is above the effective limit of the turn (`CompactAtLimit`, section 11.3, TASK-121). The context is the reported usage of the last response, or an estimate of the history, the instructions and the tool definitions when that is larger. It then replaces `TieredCompaction`. Each compaction call goes through the meter (purpose `code_compaction`). Other models (OpenRouter) keep `TieredCompaction`. |
 | Cache expiry compaction (TASK-99) | yes | `capabilities.cache_expiry_compaction` | Between turns, when no turn is due before the prompt cache expires, Pydantic AI `Agent.compact_history` (reason `cache_expiry`) compacts the conversation with the provider compaction, shortly before the expiry (section 11.3). Only when the cost model says that it costs less. The call goes through the meter (purpose `code_compaction`). |
-| harness `CompactOnRequest` | always | none | The tool `compact_context(focus)`: a `TieredCompaction` to 0.4 of the effective limit (section 11.3, "Context management", TASK-121). |
+| harness `CompactOnRequest` | always | none | In the eager set (TASK-124), with `prune_tool_result`: the prompt asks for them. The tool `compact_context(focus)`: a `TieredCompaction` to 0.4 of the effective limit (section 11.3, "Context management", TASK-121). |
 | harness `PruneToolResults` | always | none | The tool `prune_tool_result(tool_call_id, summary)`. |
 | harness `DeduplicateFileReads` | always | none | A tier of each `TieredCompaction`, not a standing part, so that it does not bust the prompt cache. |
 | harness `ClampOversizedMessages` | always | none | A standing guard and the first tier of each `TieredCompaction`. A part above 50,000 tokens keeps 2,000 characters at each end. It busts the prompt cache; a failed request is the other outcome. |
-| harness `ReportContextUsage` | always | none | The context gauge of the chat. |
+| harness `ReportContextUsage` | always | none | The context gauge of the chat, as a share of the effective limit. |
 | harness `Memory` | yes | `capabilities.memory` | The notebook in `knowledge/memory/`, behind the tool executor (section 11.3). Only with the file tools. |
 | harness `Advisor` | yes | `capabilities.advisor` | The model asks the summary model for advice, at most 100 times in a turn. Local only, so the call goes through the meter (purpose `code_advisor`). |
 | harness `BackgroundTools` | yes | `capabilities.background_tools` | `run_command` (also with `hagent invoke`) runs in the background. Each call still goes through the tool executor. |

@@ -35,8 +35,9 @@ The model manages its context. The app gives it these harness parts:
   ``TieredCompaction``. It cuts one runaway part of a response (text or
   tool call arguments) to its head and tail.
 - ``ReportContextUsage``: a reading of the context before each model
-  request. ``ContextGauge`` writes the newest reading to the row of the
-  turn, for the context gauge of the chat.
+  request. ``ContextGauge`` writes the newest reading, with the effective
+  limit, to the row of the turn, for the context gauge of the chat. The
+  gauge shows 100% where the automatic compaction starts.
 
 The automatic compaction is the guardrail. It starts at the effective
 limit: ``TieredCompaction``, or the provider compaction (``CompactAtLimit``
@@ -210,25 +211,29 @@ class CompactAtLimit(AbstractCapability[None]):
 
 @dataclass(frozen=True, slots=True)
 class Reading:
-    """One reading of the context: the tokens of the request, the window
-    and whether the window resolved."""
+    """One reading of the context: the tokens of the request, the effective
+    limit of the turn, and whether the window of the chat model resolved
+    (else the limit comes from the fallback window)."""
 
     used_tokens: int
-    window_tokens: int
+    limit_tokens: int
     resolved: bool
 
 
 @dataclass
 class ContextGauge(AbstractCapability[None]):
-    """Give each reading of ``ReportContextUsage`` to ``save``. A failure
-    of ``save`` is logged: the gauge never fails a turn."""
+    """Give each reading of ``ReportContextUsage`` to ``save``, measured
+    against ``limit`` (the effective limit): 100% is where the automatic
+    compaction starts. A failure of ``save`` is logged: the gauge never
+    fails a turn."""
 
     save: Callable[[Reading], Awaitable[None]]
+    limit: int
 
     async def on_event(self, ctx: RunContext[None], *, event: AgentStreamEvent) -> None:
         if not isinstance(event, ContextUsageMeasuredEvent):
             return
-        reading = Reading(event.used_tokens, event.window_tokens, event.resolved)
+        reading = Reading(event.used_tokens, self.limit, event.resolved)
         try:
             await self.save(reading)
         except Exception:
@@ -236,16 +241,16 @@ class ContextGauge(AbstractCapability[None]):
 
 
 def gauge_json(
-    used: int | None, window: int | None, resolved: int | None
+    used: int | None, limit: int | None, resolved: int | None
 ) -> dict[str, Any] | None:
     """The ``context`` field of a turn from the columns of its row:
     ``None`` for a turn with no reading."""
-    if used is None or not window:
+    if used is None or not limit:
         return None
     return {
         "used_tokens": int(used),
-        "window_tokens": int(window),
-        "fraction": round(int(used) / int(window), 4),
+        "limit_tokens": int(limit),
+        "fraction": round(int(used) / int(limit), 4),
         "resolved": bool(resolved),
     }
 

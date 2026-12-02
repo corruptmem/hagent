@@ -7,9 +7,9 @@ import { ContextGauge } from "./ContextGauge";
 import { newestReading } from "./contextInfo";
 
 const READING: ContextReading = {
-  used_tokens: 74_000,
-  window_tokens: 200_000,
-  fraction: 0.37,
+  used_tokens: 190_000,
+  limit_tokens: 260_000,
+  fraction: 0.7308,
   resolved: true,
 };
 
@@ -18,17 +18,19 @@ function turn(id: number, context: ContextReading | null): TranscriptTurn {
 }
 
 describe("ContextGauge", () => {
-  it("shows the share of the context window", () => {
+  it("shows the share of the context limit, with the tokens on hover", () => {
     render(<ContextGauge reading={READING} />);
-    const line = screen.getByText("Context 37%").closest("p");
-    expect(line?.title).toContain("74,000 of 200,000 tokens.");
+    const line = screen.getByText("Context 73%").closest("p");
+    expect(line?.title).toContain(
+      "Context 73% - 190k of 260k before compaction.",
+    );
     expect(line?.title).not.toContain(NOTES.contextGuess);
     expect(screen.getByRole("meter", { name: "Context" })).toBeTruthy();
   });
 
   it("marks a share of the fallback window as an estimate", () => {
     render(<ContextGauge reading={{ ...READING, resolved: false }} />);
-    const line = screen.getByText("Context ~37%").closest("p");
+    const line = screen.getByText("Context ~73%").closest("p");
     expect(line?.title).toContain(NOTES.contextGuess);
   });
 

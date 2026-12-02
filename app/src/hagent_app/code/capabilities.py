@@ -171,6 +171,10 @@ EAGER_TOOLS = frozenset(
         "report_blocked",
         "load_capability",
         "tool_search",
+        # The context tools (TASK-121): the prompt asks for them at a break
+        # in the work, so the model must see them without a search.
+        "compact_context",
+        "prune_tool_result",
     }
 )
 # The description of the search tool where the search runs in hagent (the

@@ -836,7 +836,7 @@ def main_model(parts: Iterable[Mapping[str, Any]]) -> str | None:
 
 _COLUMNS = (
     "id, started_at, ended_at, reasons, status, reloaded, error, reply, wake,"
-    " request_id, context_tokens, context_window, context_resolved"
+    " request_id, context_tokens, context_limit, context_resolved"
 )
 
 
