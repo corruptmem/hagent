@@ -1,4 +1,11 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { TERMS, type TermId } from "../help";
 
 interface Place {
@@ -22,6 +29,21 @@ const MAX_WIDTH = 320;
  */
 export function Explain({ term }: { term: TermId }) {
   const { name, text } = TERMS[term];
+  return <Toggletip name={name}>{text}</Toggletip>;
+}
+
+/**
+ * A toggletip with any text (TASK-105): the "?" button "About <name>" and
+ * the text below it. Help text of a form field or a section shows here, not
+ * as a paragraph on the screen.
+ */
+export function Toggletip({
+  name,
+  children,
+}: {
+  name: string;
+  children: ReactNode;
+}) {
   const [open, setOpen] = useState(false);
   const [place, setPlace] = useState<Place | null>(null);
   const button = useRef<HTMLButtonElement>(null);
@@ -91,7 +113,7 @@ export function Explain({ term }: { term: TermId }) {
                 : undefined
             }
           >
-            {text}
+            {children}
           </span>
         ) : null}
       </span>

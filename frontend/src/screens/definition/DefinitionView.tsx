@@ -1,0 +1,229 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { ApiError, api } from "../../api/client";
+import { agentQuery, keys } from "../../api/queries";
+import type { Agent, AgentDefinition } from "../../api/types";
+import { ErrorMessage } from "../../components/ErrorMessage";
+import { Intro } from "../../components/helpText";
+import { Readable, ShowRaw } from "../../components/ShowRaw";
+import { Loading } from "../../components/ui";
+import { getPath, issuePath } from "../../definition";
+import { DEFINITION_FIELDS, NOTES } from "../../help";
+import { ago, useAgentNames, when } from "../inspect/format";
+import { SECTIONS, rowsOf, rowText } from "./rows";
+import "./definition.css";
+
+/**
+ * The definition tab of an agent (TASK-105): a read-only view of the
+ * definition. The agent changes its own definition. The operator changes
+ * only the on/off state and the operator instructions here.
+ */
+export function DefinitionView({ agentId }: { agentId: string }) {
+  const agent = useQuery(agentQuery(agentId));
+  if (agent.error) return <ErrorMessage error={agent.error} />;
+  if (!agent.data) return <Loading />;
+  const a = agent.data;
+  return (
+    <section className="definition-view">
+      <Intro id="definition" />
+      <div className="definition-status">
+        <OnOff agent={a} />
+        <span className="muted">
+          Version {a.version}
+          {a.code_commit ? (
+            <>
+              {" · code commit "}
+              <time dateTime={a.code_commit.at} title={when(a.code_commit.at)}>
+                {ago(a.code_commit.at)}
+              </time>{" "}
+              <code>{a.code_commit.sha.slice(0, 7)}</code>
+            </>
+          ) : null}
+        </span>
+      </div>
+      {a.definition.kind === "code" ? (
+        <OperatorInstructions
+          agent={a}
+          onReload={async () => {
+            await agent.refetch();
+          }}
+        />
+      ) : null}
+      <ShowRaw label="Definition" value={a.definition}>
+        <Sections definition={a.definition} />
+      </ShowRaw>
+    </section>
+  );
+}
+
+/** The on/off switch of the agent. */
+function OnOff({ agent }: { agent: Agent }) {
+  const client = useQueryClient();
+  const toggle = useMutation({
+    mutationFn: () => api.setEnabled(agent.id, !agent.enabled),
+    onSuccess: async (result) => {
+      client.setQueryData(keys.agent(agent.id), result);
+      await client.invalidateQueries({ queryKey: keys.agents });
+    },
+  });
+  return (
+    <>
+      <label className="switch definition-switch">
+        <input
+          type="checkbox"
+          aria-label="Agent on"
+          checked={agent.enabled}
+          disabled={toggle.isPending}
+          onChange={() => {
+            toggle.mutate();
+          }}
+        />
+        <span aria-hidden="true">{agent.enabled ? "On" : "Off"}</span>
+      </label>
+      <ErrorMessage error={toggle.error} />
+    </>
+  );
+}
+
+/**
+ * The editor of OPERATOR.md of a code agent. A save sends the current
+ * definition with only this field changed. A version conflict keeps the
+ * draft and loads the current definition.
+ */
+function OperatorInstructions({
+  agent,
+  onReload,
+}: {
+  agent: Agent;
+  onReload: () => Promise<void>;
+}) {
+  const client = useQueryClient();
+  const current = agent.definition.operator_instructions ?? "";
+  // null: no edit, so the text follows the saved value.
+  const [draft, setDraft] = useState<string | null>(null);
+  const text = draft ?? current;
+  const dirty = draft !== null && draft !== current;
+  const save = useMutation({
+    mutationFn: (value: string) =>
+      api.updateAgent(
+        agent.id,
+        {
+          ...agent.definition,
+          operator_instructions: value.trim() ? value : null,
+        },
+        agent.version,
+      ),
+    onSuccess: async (result) => {
+      client.setQueryData(keys.agent(agent.id), result);
+      setDraft(null);
+      await client.invalidateQueries({ queryKey: keys.agents });
+    },
+    onError: async (err) => {
+      if (err instanceof ApiError && err.code === "version_conflict")
+        await onReload();
+    },
+  });
+  const error = save.error instanceof ApiError ? save.error : null;
+  const conflict = error?.code === "version_conflict";
+  const issues = error?.issues ?? [];
+  const label =
+    DEFINITION_FIELDS.operator_instructions?.label ?? "Operator instructions";
+  return (
+    <form
+      className="operator-instructions"
+      onSubmit={(e) => {
+        e.preventDefault();
+        save.mutate(text);
+      }}
+    >
+      <label htmlFor="operator_instructions">{label}</label>
+      <textarea
+        id="operator_instructions"
+        data-path="operator_instructions"
+        rows={8}
+        value={text}
+        onChange={(e) => {
+          setDraft(e.target.value);
+        }}
+      />
+      <div className="toolbar">
+        <button
+          type="submit"
+          className="primary"
+          disabled={!dirty || save.isPending}
+          aria-busy={save.isPending}
+        >
+          Save
+        </button>
+        {dirty ? (
+          <button
+            type="button"
+            onClick={() => {
+              save.reset();
+              setDraft(null);
+            }}
+          >
+            Discard
+          </button>
+        ) : null}
+      </div>
+      {conflict ? (
+        <p className="error-box" role="alert">
+          {NOTES.operatorConflict}
+        </p>
+      ) : issues.length ? (
+        <div className="error-box" role="alert">
+          {issues.map((issue, i) => (
+            <p key={i}>
+              <code>{issuePath(issue) || "(definition)"}</code>: {issue.msg}
+            </p>
+          ))}
+        </div>
+      ) : (
+        <ErrorMessage error={save.error} />
+      )}
+    </form>
+  );
+}
+
+/** The definition in sections of label and value rows. */
+function Sections({ definition: d }: { definition: AgentDefinition }) {
+  const agentName = useAgentNames();
+  return (
+    <div className="definition-sections">
+      {SECTIONS.map((section) => {
+        const rows = rowsOf(section, d);
+        if (!rows.length) return null;
+        return (
+          <details
+            key={section.id}
+            className="definition-section"
+            open={section.id === "general"}
+          >
+            <summary>{section.title}</summary>
+            <dl className="definition-rows">
+              {rows.map((path) => {
+                const entry = DEFINITION_FIELDS[path];
+                const shown = rowText(path, d, agentName);
+                return (
+                  <div key={path} data-path={path}>
+                    <dt title={entry?.help}>
+                      {entry?.label || entry?.name || path}
+                    </dt>
+                    <dd>
+                      {shown !== undefined ? (
+                        shown
+                      ) : (
+                        <Readable value={getPath(d, path)} />
+                      )}
+                    </dd>
+                  </div>
+                );
+              })}
+            </dl>
+          </details>
+        );
+      })}
+    </div>
+  );
+}

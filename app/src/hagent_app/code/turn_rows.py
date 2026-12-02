@@ -76,6 +76,11 @@ TURN_FAILED = "turn_failed"
 INTERRUPTED = "interrupted"
 
 
+# The regular expression of the ID of a turn row (TASK-101). The turn ID has
+# at most 18 digits, as in the transcript routes.
+ID_PATTERN = r"code-[a-f0-9]{32}-[0-9]{1,18}"
+
+
 def invocation_id(agent_id: str, turn_id: int) -> str:
     """The invocation ID and meter ID of the turn ``turn_id``."""
     return f"code-{agent_id}-{turn_id}"

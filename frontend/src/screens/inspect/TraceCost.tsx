@@ -9,7 +9,15 @@ import type {
   Trace,
 } from "../../api/types";
 import { Card, LazyDetails, TableWrap } from "../../components/ui";
-import { formatCount, formatPerMillion, formatRate, formatUsd } from "./format";
+import {
+  clockTime,
+  formatCount,
+  formatPerMillion,
+  formatRate,
+  formatUsd,
+  when,
+} from "./format";
+import { formatDuration } from "./activity";
 
 /** The token types in display order, with their token field. */
 const TYPES: { type: TokenType; label: string; field: keyof BilledTokens }[] = [
@@ -130,6 +138,31 @@ function callLabel(call: ProviderCall): string {
 }
 
 /**
+ * The time of a call: its start and how long it ran. A failed call (an
+ * error or a timeout) ran until its error, so its duration says how long
+ * the app waited. Its tokens are the usage that the provider reported
+ * before the error; the meter records no other measure of a stream.
+ */
+function CallTime({ call }: { call: ProviderCall }) {
+  return (
+    <td title={`${when(call.started_at)} to ${when(call.finished_at)}`}>
+      {clockTime(call.started_at)}
+      <div className="muted">
+        {formatDuration(call.started_at, call.finished_at)}
+      </div>
+    </td>
+  );
+}
+
+/** The error line of a failed call: the error, how long the call ran and
+ * the output it got before the error. */
+function callError(call: ProviderCall): string {
+  const ran = formatDuration(call.started_at, call.finished_at);
+  const output = `${formatCount(call.output_tokens)} output tokens recorded`;
+  return `${call.error ?? "error"} (after ${ran}; ${output})`;
+}
+
+/**
  * The cost of an invocation: totals by token type, then each provider call
  * with its tokens, rates, cost by type, cache hit ratio and cost source.
  */
@@ -205,6 +238,7 @@ export function TraceCost({
           <thead>
             <tr>
               <th>Type</th>
+              <th>Started</th>
               <th>Model</th>
               {TYPES.map(({ type, label }) => (
                 <th key={type}>{label}</th>
@@ -228,10 +262,11 @@ export function TraceCost({
                 <td>
                   {callLabel(c)}
                   {c.status === "error" ? (
-                    <div className="error">{c.error ?? "error"}</div>
+                    <div className="error">{callError(c)}</div>
                   ) : null}
                   <RequestId id={c.request_id} />
                 </td>
+                <CallTime call={c} />
                 <td>
                   {c.provider}/{c.model}
                 </td>

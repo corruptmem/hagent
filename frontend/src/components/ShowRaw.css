@@ -1,0 +1,71 @@
+/* Readable data with a "Show raw" toggle (TASK-105). */
+.show-raw {
+  margin: 0 0 var(--hg-space-3);
+  min-width: 0;
+}
+
+.show-raw-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--hg-space-2);
+  margin-bottom: var(--hg-space-1);
+}
+
+.show-raw-label {
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+}
+
+.show-raw-toggle {
+  margin-left: auto;
+  font-size: var(--hg-font-size-s);
+}
+
+.readable-root {
+  overflow-wrap: anywhere;
+}
+
+dl.readable {
+  display: grid;
+  grid-template-columns: minmax(6rem, max-content) minmax(0, 1fr);
+  gap: var(--hg-space-1) var(--hg-space-3);
+  margin: 0;
+}
+
+dl.readable > div {
+  display: contents;
+}
+
+dl.readable dt {
+  color: var(--hg-color-text-muted);
+}
+
+dl.readable dd {
+  margin: 0;
+  min-width: 0;
+}
+
+ol.readable-list {
+  margin: 0;
+  padding-left: var(--hg-space-4);
+}
+
+ol.readable-list > li + li {
+  margin-top: var(--hg-space-1);
+}
+
+.readable-text {
+  white-space: pre-wrap;
+}
+
+@media (max-width: 600px) {
+  dl.readable {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  dl.readable dd {
+    margin-bottom: var(--hg-space-2);
+    padding-left: var(--hg-space-2);
+  }
+}

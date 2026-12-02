@@ -7,6 +7,7 @@ import { ApiError, api } from "../api/client";
 import type { CodeTestRun, TestRequest, TestResponse } from "../api/types";
 import { ErrorMessage } from "../components/ErrorMessage";
 import { CodeBlock } from "../components/ui";
+import { ShowRaw } from "../components/ShowRaw";
 
 const SAMPLE_STATES = `{
   "sensor.<room>_temperature": {"state": "19.5", "attributes": {}}
@@ -137,17 +138,16 @@ export function TestPanel({ agentId }: { agentId: string }) {
         <div className="panel" aria-label="Test result">
           <TestStatus data={run.data} />
           <h3>Result</h3>
-          <CodeBlock>{JSON.stringify(run.data.result, null, 2)}</CodeBlock>
+          <ShowRaw label="Result" value={run.data.result} />
           <h3>Planned service calls</h3>
-          <CodeBlock>
-            {JSON.stringify(run.data.planned_calls, null, 2)}
-          </CodeBlock>
+          <ShowRaw
+            label="Planned service calls"
+            value={run.data.planned_calls}
+          />
           {run.data.denied_calls.length ? (
             <>
               <h3>Denied calls</h3>
-              <CodeBlock>
-                {JSON.stringify(run.data.denied_calls, null, 2)}
-              </CodeBlock>
+              <ShowRaw label="Denied calls" value={run.data.denied_calls} />
             </>
           ) : null}
           {run.data.code ? <CodeRun run={run.data.code} /> : null}
@@ -186,7 +186,7 @@ function CodeRun({ run }: { run: CodeTestRun }) {
       <h3>Code run</h3>
       <p className="muted">
         Status {run.status}
-        {time}. The code ran once on a one-off worker; each write was a dry run.
+        {time} · dry run on a one-off worker.
       </p>
       {run.exception ? <p className="error">{run.exception}</p> : null}
       {run.traceback ? (
@@ -198,9 +198,7 @@ function CodeRun({ run }: { run: CodeTestRun }) {
       {run.validation_errors?.length ? (
         <>
           <h4>Validation errors</h4>
-          <CodeBlock>
-            {JSON.stringify(run.validation_errors, null, 2)}
-          </CodeBlock>
+          <ShowRaw label="Validation errors" value={run.validation_errors} />
         </>
       ) : null}
       {run.stdout ? (
@@ -221,7 +219,7 @@ function CodeRun({ run }: { run: CodeTestRun }) {
       {run.calls.length ? (
         <>
           <h4>Calls of the code</h4>
-          <CodeBlock>{JSON.stringify(run.calls, null, 2)}</CodeBlock>
+          <ShowRaw label="Calls of the code" value={run.calls} />
         </>
       ) : null}
     </>

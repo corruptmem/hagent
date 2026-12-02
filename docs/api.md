@@ -779,8 +779,10 @@ function is `def` or `async def`.
   checked result, and the failure with its **fingerprint**: a short key
   that names one kind of failure, for example
   `exception:ValueError:agent/__init__.py:handle`, `limit:timeout:event`,
-  `limit:thread_start:event` (a timeout after a failed thread start) or
-  `invalid_result:unknown_output:outputs.flow`.
+  `limit:thread_start:event` (a timeout after a failed thread start),
+  `invalid_result:unknown_output:outputs.flow` or
+  `missing_output:flow,mode:schedule` (a required output that the
+  invocation did not write, see "agent.toml").
 
 ### Input invocations
 
@@ -857,6 +859,7 @@ platform = "sensor"
 name = "Flow target"
 unit = "°C"
 device_class = "temperature"
+required = ["schedule"]         # optional: true, false or invocation kinds
 
 [tools]
 llm_hidden = ["ha.get_history"]
@@ -884,7 +887,8 @@ initial = "eco"
   `kind = "state"` with `entities`. A schedule sets exactly
   one of `cron` (5 fields, local time zone) and `every_seconds` (1 to
   31622400). An output has the fields of the `self.create` output spec
-  without `key`. An input has the fields of its platform (see the table
+  without `key`, and the optional field `required` (see "Required
+  outputs" below). An input has the fields of its platform (see the table
   below) and no `key`. `[tools].llm_hidden` and `[index].exclude` hold at
   most 200 entries each. An old `[goal]` table (TASK-80.1) is ignored:
   the file stays valid, and the `agent_toml_applied` event of the new file
@@ -932,6 +936,27 @@ initial = "eco"
 - **Interval schedules.** The `interval` schedule type (`every_seconds`)
   exists only for `agent.toml`. `self.create` refuses it with
   `invalid_spec`.
+- **Required outputs.** TASK-108. A **required output** is a managed
+  output that each invocation of the agent must write. `required = true`
+  applies to each invocation kind. A list of kinds (`event`, `schedule`,
+  `call`, `peer`, `input`) is a **source filter**: only an invocation of a
+  listed kind must write the output. `required = false` and no field
+  mean no requirement. Another value, an empty list, an unknown kind or a
+  kind twice makes the file invalid (location
+  `outputs.<key>.required`), and the last valid version stays. The field
+  belongs to the app: the output spec in HA does not have it. A **write**
+  is a key in `outputs` of the result, or a key of an `output.set` call
+  that went through (live, shadow or dry run). The value `null`, which
+  HA shows as `unknown`, counts as a write. To keep the current value,
+  the code sends it again unchanged (a confirmation). After each valid
+  result, the app checks the required outputs of the last valid version.
+  A miss keeps the status `ok` and the response. The record gets the
+  failure `missing_output`, the fingerprint
+  `missing_output:<keys>:<kind>` (the missing keys, sorted and joined
+  with commas) and an error text. The failure enters the pending wake as
+  an `error` reason (see "Wake reasons of a code agent"). If the record
+  already has the failure `outputs`, the record keeps it, and the miss
+  enters the pending wake as its own failure with the invocation ID.
 
 The fields of a declared input. Each input has `platform`, `name` (1 to
 64 characters, no control or format characters) and an optional `icon`
@@ -1174,7 +1199,9 @@ the wake reasons of one agent into one **pending wake**:
 
 - A failure merges by its **fingerprint** (the failure class): a count,
   the first and the last time, the latest case, and the IDs of the 5
-  newest invocations.
+  newest invocations. A missing required output (TASK-108, fingerprint
+  `missing_output:...`) is an `error` reason: it merges, counts and
+  starts a turn by the same rules as an exception.
 - An attention request merges by its text, with a count.
 - A schedule, a commit reminder, a request decision and a chat message
   merge into any turn.
@@ -1527,6 +1554,9 @@ The page:
       "reply": "...", "reply_size": 120, "reply_cut": false,
       "cost": {"cost_usd": 0.012, "model_calls": 2, "input_tokens": 5100,
                "output_tokens": 240},
+      "model": "provider-model-a",
+      "models": [{"purpose": "code_turn", "model": "chat-model-a",
+                  "calls": 2, "cost_usd": 0.012}],
       "history": "ok", "start_lost": false,
       "sources": [{"kind": "chat", "text": "...", "at": "...",
                    "invocation_id": "<32 hex>"}],
@@ -1536,8 +1566,9 @@ The page:
         {"kind": "tool_call", "index": 1, "tool_call_id": "c1",
          "tool": "read_file", "category": "tool", "arguments": "{...}",
          "status": "ok", "result": "...", "result_cut": true,
-         "result_size": 9000},
-        {"kind": "text", "index": 2, "final": true, "text": "..."}
+         "result_size": 9000, "model": "provider-model-a"},
+        {"kind": "text", "index": 2, "final": true, "text": "...",
+         "model": "provider-model-a"}
       ]
     }
   ]
@@ -1567,6 +1598,16 @@ The page:
   dollars, the count of model calls and the input and output tokens. A
   running turn shows the calls so far. `cost` is null when the turn made
   no provider call.
+- `model` is the model of the turn: the model of most of its parts that
+  have a model (see the part field `model` below). It is null when no part
+  has a model.
+- `models` lists the provider calls of the turn and of its compaction
+  before the cache expires (TASK-99), by purpose and model, in the order
+  of the first call: `purpose` (the meter purpose, for example
+  `code_turn`, `code_sub_agent`, `code_judge` or `code_compaction`),
+  `model` (the model ID that the app sent), `calls` and `cost_usd`. A
+  turn with no provider call has an empty list. The name of `model` comes
+  from the provider. It can differ from the model ID of `models`.
 - `history`: `ok`, `empty` (the run of the turn has no saved step yet),
   `missing` (the tree holds no run of the turn: the turn ended before its
   model run, or the tree removed its run, see "Code agents") or
@@ -1596,6 +1637,11 @@ A **part** has `kind` and `index`, and the fields of its kind:
 | `compaction` | `source` (`summary` or `provider`), `text`: the summary. |
 | `note` | `name`, `text`: a message of a capability, for example a reminder. The name `refusal_recovery` marks a step of the refusal recovery (see "Refusal recovery"). The name `cache_compaction` marks a compaction before the prompt cache expired (see "Compaction before the cache expires"). These notes come after the other parts of the turn. |
 | `other` | `name`: a part of another type. |
+
+The parts `thinking`, `text` and `tool_call` also have `model`: the model
+name of the response that holds the part, as the provider gave it. It is
+null when the response had no model name, and for a tool call that only
+the events of a running turn show.
 
 #### Refusal recovery
 
@@ -2414,6 +2460,13 @@ same time: a third one ends with the status `error` and the code
 - A failed run also has `exception` and `traceback`, or `limit`. An
   invalid run has `validation_errors`. A run that did not start has
   `kind`, `error` and `stderr`.
+- A run that ends `ok` without a write of a required output (TASK-108)
+  has `missing_outputs` (the keys, sorted) and `warning` (the text that a
+  live invocation records). The run uses the required outputs of the
+  `agent.toml` in the tree if its form is valid, else of the last valid
+  version, with the source filter of the kind `call`. A test run adds
+  nothing to the pending wake. `code.test_invoke` gives the same two
+  fields, with the filter of its kind.
 - `stdout` and `stderr` hold the last 3000 characters of each.
   `output_cut` is then true.
 
@@ -5430,6 +5483,18 @@ that is too long.
 
 `GET api/inspect/invocations/{invocation_id}`
 
+The route takes three forms of `invocation_id` (TASK-101):
+
+- 32 hex characters: an invocation of the router.
+- `code-<agent ID>-<turn ID>`: a conversation turn of a code agent (see
+  "Conversation turns in the inspect routes"). The turn ID has 1 to 18
+  digits.
+- `code-<agent ID>-<turn ID>-cache`: the run of a compaction before the
+  prompt cache expired (see "Compaction before the cache expires").
+
+An ID of another form, or an ID with no data, gives 404
+`invocation_not_found`.
+
 The example shows the trace of a pipeline agent. The trace of a
 conversation turn of a code agent has the differences in the list below.
 
@@ -5538,6 +5603,21 @@ conversation turn of a code agent has the differences in the list below.
   result before the run stopped, or `null`. A failed call takes the first
   unused denied audit row of the same tool and error code: its
   `scope_decision` is then `denied`.
+- A cache compaction run has no invocation row. The meter records its
+  provider calls under its ID. Its trace comes from these calls and has
+  no `turns`, `audit`, `trials` or `approvals`. `invocation.source` is
+  `cache_compaction` and `invocation.path` is `conversation`.
+  `invocation.created_at` and `invocation.started_at` are the start of
+  the first call. `invocation.finished_at` is the end of the last call.
+  `invocation.status` is `error` when a call failed or the event has the
+  action `failed`, else `ok`.
+  `invocation.cost_usd` is the sum of the calls. `invocation.result` is
+  the detail of the `cache_compaction` event of the run (see "Compaction
+  before the cache expires"), or `null`. `invocation.error` is the
+  `error` of that detail, or `null`. `invocation.compacted_turn` is
+  `{"invocation_id": "code-<agent ID>-<turn ID>", "turn_id": <turn ID>}`:
+  the turn whose conversation the run compacted. A run with no provider
+  call of its agent gives 404.
 - In the trace of a pipeline agent, `tool_calls[].result` is the full
   result. `cut` is `true` when the model
   received less: a summary, a result file or a cut result.

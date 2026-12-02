@@ -681,6 +681,59 @@ describe("the trace side panel", () => {
     });
   });
 
+  it("opens the trace of a conversation turn from its row (TASK-101)", async () => {
+    const turnId = `code-${AGENT_ID}-7`;
+    const turn = makeInvocation({
+      id: turnId,
+      created_at: new Date(Date.now() - 5_000).toISOString(),
+      source: "wake:chat",
+      path: "conversation",
+      turn_id: null,
+      result_preview: "the turn reply",
+      turn: {
+        turn_id: 7,
+        reasons: ["chat"],
+        status: "ok",
+        reloaded: false,
+        chat_invocation_ids: [],
+      },
+    });
+    const { router } = renderWith(
+      { rows: [turn, ...makeLog(2)] },
+      "/inspect/invocations",
+    );
+    const list = await screen.findByRole("list", { name: "Invocations" });
+    const row = rows(list)[0];
+    if (!row) throw new Error("no row");
+    await userEvent.click(within(row).getByText("the turn reply"));
+    const panel = await screen.findByRole("complementary", {
+      name: "Invocation trace",
+    });
+    expect(router.state.location.search).toEqual({ trace: turnId });
+    expect(
+      await within(panel).findByRole("heading", {
+        name: /conversation turn 7 \(chat\)/,
+      }),
+    ).toBeInTheDocument();
+    // The tool calls and the provider calls of the turn.
+    expect(
+      await within(panel).findByText("Tool calls: 2, 1 denied"),
+    ).toBeInTheDocument();
+    expect(
+      within(panel).getByText("1 provider call: openai/test-model"),
+    ).toBeInTheDocument();
+  });
+
+  it("opens the trace of a cache compaction run from a deep link", async () => {
+    renderWith(
+      { rows: makeLog(2) },
+      `/inspect/invocations?trace=code-${AGENT_ID}-7-cache`,
+    );
+    expect(
+      await screen.findByRole("complementary", { name: "Invocation trace" }),
+    ).toBeInTheDocument();
+  });
+
   it("ignores a trace parameter that is not an invocation ID", async () => {
     renderWith({ rows: makeLog(2) }, "/inspect/invocations?trace=x");
     await screen.findByRole("list", { name: "Invocations" });

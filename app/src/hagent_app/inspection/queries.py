@@ -11,6 +11,7 @@ tool result or a request never reaches the UI.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from bisect import bisect_right
 from dataclasses import dataclass
@@ -18,6 +19,8 @@ from datetime import UTC, datetime, time, timedelta, tzinfo
 from typing import Any
 
 from hagent_app.code import turn_rows
+from hagent_app.code.precompaction import EVENT as CACHE_EVENT
+from hagent_app.code.precompaction import RUN_SUFFIX
 from hagent_app.providers.prices import MILLION, from_pusd, uncached_input
 from hagent_app.repos.brain import HISTORY_DIR
 from hagent_app.scheduler.redact import redact
@@ -540,7 +543,7 @@ def invocation_trace(
         "SELECT * FROM invocations WHERE id = ?", (invocation_id,)
     ).fetchone()
     if row is None:
-        return None
+        return _cache_run_trace(conn, invocation_id)
     invocation = _invocation_brief(row)
     invocation["request"] = redact(_load(row["request"]))
     invocation["result"] = redact(_load(row["result"]))
@@ -621,6 +624,92 @@ def invocation_trace(
         "trials": trials,
         "approvals": approvals,
         "cost": _trace_cost(calls),
+    }
+
+
+# The run of a compaction before the prompt cache expired (TASK-99):
+# ``code-<agent ID>-<turn ID>-cache``. The groups are the agent ID and the
+# turn ID of the turn that it compacted.
+_CACHE_RUN = re.compile(r"code-([a-f0-9]{32})-([0-9]{1,18})" + re.escape(RUN_SUFFIX))
+# The source of the trace of a cache compaction run.
+CACHE_SOURCE = "cache_compaction"
+
+
+def _cache_run_trace(
+    conn: sqlite3.Connection, invocation_id: str
+) -> dict[str, Any] | None:
+    """The trace of a cache compaction run, or ``None`` (TASK-101).
+
+    The run has no invocation row: the meter records its provider calls
+    under the run ID. The trace takes the times, the status and the cost
+    from these calls, and the result from the ``cache_compaction`` event of
+    the agent. ``compacted_turn`` names the turn that the run compacted."""
+    match = _CACHE_RUN.fullmatch(invocation_id)
+    if match is None:
+        return None
+    agent_id, turn = match.group(1), int(match.group(2))
+    calls = [
+        _provider_call(r)
+        for r in conn.execute(
+            "SELECT * FROM provider_calls WHERE invocation_id = ? AND agent_id = ?"
+            " ORDER BY id",
+            (invocation_id, agent_id),
+        )
+    ]
+    if not calls:
+        return None
+    event = conn.execute(
+        "SELECT detail FROM code_repo_events WHERE agent_id = ? AND kind = ?"
+        " AND json_extract(detail, '$.turn_id') = ? ORDER BY id DESC LIMIT 1",
+        (agent_id, CACHE_EVENT, turn),
+    ).fetchone()
+    detail = None if event is None else redact(_load(event["detail"]))
+    failed = any(c["status"] == "error" for c in calls) or (
+        isinstance(detail, dict) and detail.get("action") == "failed"
+    )
+    cost = _trace_cost(calls)
+    started = min(c["started_at"] for c in calls)
+    finished = max(c["finished_at"] for c in calls)
+    invocation = {
+        "id": invocation_id,
+        "agent_id": agent_id,
+        "source": CACHE_SOURCE,
+        "source_key": None,
+        "conversation_id": None,
+        "dry_run": False,
+        "created_at": started,
+        "started_at": started,
+        "finished_at": finished,
+        "status": "error" if failed else "ok",
+        "path": turn_rows.CONVERSATION_PATH,
+        "fallback_reason": None,
+        "error_code": None,
+        "request_id": None,
+        "agent_version": None,
+        "rule_id": None,
+        "rule_version": None,
+        "rule_detail": None,
+        "turn_id": None,
+        "pipeline_version": None,
+        "coalesced_into": None,
+        "cost_usd": cost["total_usd"],
+        "request": None,
+        "result": detail,
+        "error": detail.get("error") if isinstance(detail, dict) else None,
+        "compacted_turn": {
+            "invocation_id": turn_rows.invocation_id(agent_id, turn),
+            "turn_id": turn,
+        },
+    }
+    return {
+        "invocation": invocation,
+        "coalesced": {"count": 0, "invocation_ids": []},
+        "turns": [],
+        "audit": [],
+        "provider_calls": calls,
+        "trials": [],
+        "approvals": [],
+        "cost": cost,
     }
 
 

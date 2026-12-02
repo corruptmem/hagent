@@ -4,7 +4,31 @@ import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { DefaultsProvider, FormSection } from "./defaults";
 import { changesUnder, sameValue } from "./defaultsContext";
-import { Checkbox, Field, NumberInput } from "./fields";
+import { Checkbox, Field } from "./fields";
+
+/** A plain number control for the test form. */
+function NumberInput({
+  path,
+  value,
+  onChange,
+}: {
+  path: string;
+  value: number;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <input
+      id={path}
+      data-path={path}
+      aria-describedby={`${path}-help`}
+      type="number"
+      value={value}
+      onChange={(e) => {
+        onChange(Number(e.target.value));
+      }}
+    />
+  );
+}
 
 const DEFAULTS = { limits: { count: 5, size: 10 }, on: false };
 
@@ -64,7 +88,10 @@ describe("modified marks and resets", () => {
   it("marks only the fields that differ and shows each default", () => {
     render(<Form />);
     expect(screen.getAllByText("Modified")).toHaveLength(2);
-    expect(screen.getByText("How many. Default: 5.")).toBeInTheDocument();
+    // The help text is in the toggletip; the description keeps it.
+    expect(screen.getByLabelText("Count")).toHaveAccessibleDescription(
+      "How many. Default: 5.",
+    );
     expect(screen.getByText("Default: 10.")).toBeInTheDocument();
     expect(screen.getByText("Default: off.")).toBeInTheDocument();
     expect(

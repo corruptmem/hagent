@@ -26,10 +26,11 @@ export function Chat({ agentId }: { agentId: string }) {
   return (
     <div className="chat">
       <div className="chat-head">
-        <Intro id={code ? "codeChat" : "chat"} />
-        {/* A code agent has no review and no own compaction (TASK-66.13.2,
+        {/* A code agent has no intro (TASK-104: no long text on its chat),
+            no review and no own compaction (TASK-66.13.2,
             design-code-first 18): its [wake] schedule and the harness
             replace them. */}
+        {code ? null : <Intro id="chat" />}
         {code ? null : <ChatActions agentId={agentId} disabled={off} />}
       </div>
       {off ? (

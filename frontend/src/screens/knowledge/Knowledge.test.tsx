@@ -868,7 +868,7 @@ describe("store view", () => {
       await within(panel).findByRole("button", { name: "Edit" }),
     );
     const editor = await within(panel).findByLabelText("File content");
-    expect(panel).toHaveTextContent("a save writes LF line ends");
+    expect(panel).toHaveTextContent("A save writes LF line ends");
     const save = within(panel).getByRole("button", { name: "Save file" });
     // The textarea gives LF line ends: the same text with LF is no change.
     fireEvent.change(editor, { target: { value: "one\ntwo\nthree" } });

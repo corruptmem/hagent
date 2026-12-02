@@ -33,25 +33,13 @@ export interface FieldText {
   example?: string;
 }
 
-/**
- * The reasoning effort of the summary model (task-40). It shows only when
- * the model is set, so it is not in the defaults, and `DEFINITION_FIELDS`
- * cannot hold it.
- */
-export const MODEL_EFFORT_FIELDS = {
-  "models.summary.reasoning_effort": {
-    label: "Summary reasoning effort",
-    help: "How much the summary model thinks before it writes a summary: minimal, low, medium or high. A summary usually needs little reasoning. When you set the summary model, this field starts with the chat effort. When it is not set, hagent sends no effort and the provider default applies.",
-  },
-} satisfies Record<string, FieldText>;
-
 /** The text of one choice in a select. */
 export type OptionText = Record<string, string>;
 
 // ------------------------------------------------------------- definition
 
 /**
- * The fields of the agent definition form, keyed by the definition path
+ * The fields of the agent definition view, keyed by the definition path
  * (design section 7.1, docs/api.md "Agent definition"). The paths are the
  * API field names. They never change for a label.
  */
@@ -619,7 +607,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
 };
 
-/** The section titles of the definition form. */
+/** The section titles of the definition view. */
 export const DEFINITION_SECTIONS = {
   general: "General",
   models: "Models",
@@ -634,7 +622,7 @@ export const DEFINITION_SECTIONS = {
   prompts: "Prompts",
 } as const;
 
-/** The choices of the select fields of the definition form. */
+/** The labels of the choice values of the definition view. */
 export const DEFINITION_OPTIONS = {
   "result.type": {
     none: "none: no result",
@@ -684,28 +672,6 @@ export const DEFINITION_OPTIONS = {
     high: "high",
   },
 } satisfies Record<string, OptionText>;
-
-/** The skill references editor of the definition form. */
-export const SKILL_EDITOR = {
-  name: "Skill",
-  version: "Version",
-  current: "Current",
-  empty: "No skills.",
-  add: "Add a skill by name",
-  addButton: "Add skill",
-  remove: "Remove",
-} as const;
-
-/** The columns of the knowledge attachments table. */
-export const KNOWLEDGE_EDITOR = {
-  store: "Store",
-  access: "Access",
-  injectMain: "Include MAIN.md in every turn",
-  empty:
-    "No stores. When you create the agent, the app attaches its private store.",
-  attach: "Attach a store…",
-  storeId: "Store ID",
-} as const;
 
 // --------------------------------------------------------------- settings
 
@@ -1041,8 +1007,8 @@ export const PIPELINE_FIELDS = {
 export const PIPELINE_TEXT = {
   core: "Core",
   coreNote:
-    "You own the core: the fallback instructions and model, the guardrails and the minimum wake-up. The agent cannot change it. Edit it in the Definition tab.",
-  editCore: "Edit the core",
+    "The agent cannot change the core: the fallback instructions and model, the guardrails and the minimum wake-up.",
+  editCore: "See the definition",
   current: "Current version",
   noVersion:
     "The pipeline has no version yet. The agent makes the first version when it adds a handler.",
@@ -1051,10 +1017,10 @@ export const PIPELINE_TEXT = {
     "The pipeline has no handlers. The fallback answers each invocation.",
   scheduler: "Schedules and subscriptions",
   schedulerNote:
-    "Schedules and subscriptions start invocations. They are live scheduler state, so they have no versions. See the Schedules tab.",
+    "Schedules and subscriptions are live scheduler state, with no versions.",
   outputs: "Managed outputs",
   outputsNote:
-    "The agent defines these HA entities itself, under its device, and sets their values. Only this agent writes them. Delete an output here: HA then removes its entity.",
+    "HA entities that the agent defines and sets: a delete here removes the entity from HA.",
   noOutputs: "The agent has no managed outputs.",
   history: "Version history",
   noHistory: "No versions.",
@@ -1081,8 +1047,7 @@ export const REQUEST_TEXT = {
   change: "Change",
   noApply: "The request does not apply to the current definition:",
   text: "Request text",
-  textHelp:
-    "The text of the request file. Edit it to change what an approval applies. The app checks the edit as it checks the file.",
+  textHelp: "Edit the request text to change what an approval applies.",
   saveEdit: "Save the edit",
   edited: "You edited this request. An approval applies the edited text.",
   note: "Note to the agent",
@@ -1091,10 +1056,10 @@ export const REQUEST_TEXT = {
   approve: "Approve",
   reject: "Reject",
   packagesNote:
-    "A package request needs no approval. The app adds the packages when each version is at least 7 days old, installs from wheels only and pins each wheel by its hash. It builds and checks the new environment, and the agent keeps the old one until the check passes. You get a notice, and you can revoke the request here. You can reject it while it waits.",
+    "A package request needs no approval: the app adds the packages, and you can revoke the request.",
   revoke: "Revoke",
   revokeNote:
-    "The agent added these packages without approval. Revoke restores the earlier requirements, then locks, builds and checks the environment again.",
+    "Revoke restores the earlier requirements and builds the environment again.",
   applying:
     "The app locks, builds and checks the new environment. The lock change shows when the lock is done.",
   lockChange: "Lock change",
@@ -1129,7 +1094,10 @@ export const TEST_FIELDS = {
 
 // ---------------------------------------------------------- introductions
 
-/** The introduction of one screen or tab. `agent` is the text in the agent view. */
+/**
+ * The introduction of one screen or tab: one short sentence (TASK-105).
+ * `agent` is the text in the agent view.
+ */
 export interface IntroText {
   all: string;
   agent?: string;
@@ -1137,99 +1105,90 @@ export interface IntroText {
 
 export const INTROS = {
   agents: {
-    all: "Each agent handles invocations from automations, schedules, events, Assist and chat. Create, copy, turn on or off and delete agents here. Open an agent to edit it.",
+    all: "Open an agent to see its chat, activity and definition.",
   },
   newAgent: {
-    all: "Write the instructions, select the models and set what the agent can reach. The app also creates a private knowledge store for the agent.",
+    all: "The other fields of the definition take their defaults.",
   },
   definition: {
-    all: "The definition is the core of the agent: the fallback instructions and model, the guardrails, the minimum wake-up and the access of the agent. You own the core, and the agent cannot change it. The agent changes only its pipeline (see the Pipeline tab). Each save makes a new version. Changes take effect between invocations, never during one.",
+    all: "Here you change only the on/off state and the operator instructions.",
   },
   versions: {
-    all: "Each save of the definition makes a version. Compare two versions, and restore an earlier one as a new version.",
+    all: "Each change of the definition makes a version.",
   },
   pipeline: {
-    all: "The pipeline is the part of the agent that the agent owns and changes itself. It holds the handlers: rules, decision handlers and model-call handlers. hagent tries the handlers in order for each invocation. The first handler that answers gives the result. When no handler answers, the fallback (the core instructions and model) runs an agent turn. Each change makes a new version with a reason. Compare a version with the version before it, or roll the pipeline back to an earlier version.",
+    all: "The handlers that the agent tries in order before an agent turn.",
   },
   test: {
-    all: "Run one agent turn with sample data. The turn uses the current definition. The app records each service call, but does not send it to HA.",
+    all: "Run one agent turn with sample data and no writes to HA.",
   },
   chat: {
-    all: "Talk to the agent. Each agent has one chat. Each message runs a real agent turn with the tools, scopes, approvals and budget of the agent, one message at a time. The chat shows the whole history of the agent, with the newest entry at the bottom. Your messages and the agent replies show as bubbles. The turns of automations, schedules, events, reviews, rules, AI Tasks and Assist show as one-line rows. Open a row to see its result and its trace link. A line marks the start of each history epoch. Scroll up to load older entries.",
-  },
-  codeChat: {
-    all: "Talk to the code agent. The chat shows the conversation turns of the agent, with the newest turn at the bottom. Each turn starts with what woke it: your message, a failed invocation of the agent code, an attention request, a schedule, a request decision, an agent.toml update or an app note (for example a new client library in the environment). Then the turn shows each step of the model: thinking, tool calls with their arguments and results, background tasks, compaction markers and the reply. Select a step to open it. The invocations of the agent code do not show here: the Invocations tab shows them. While a turn runs, the chat shows each new step after a few seconds.",
+    all: "Talk to the agent.",
   },
   skills: {
-    all: "A skill is a named, versioned document of instructions for one kind of task, in the Agent Skills format (SKILL.md). Shared skills belong to you. Agents can load them and cannot change them. An agent can write its own skills: the agent and its sub-agents can load them, and you can promote one to the shared library. Import a skill from an HTTPS address or a Git repository, or write one here. A skill never gives an agent a tool or a scope.",
+    all: "Instruction documents that agents load for one kind of task.",
   },
   skill: {
-    all: "One skill with its source and its versions. Each change makes a new version. A definition can keep one version with a version number.",
+    all: "One skill with its source and its versions.",
   },
   knowledge: {
-    all: "Knowledge stores hold notes that agents write and documents that you upload. Each agent has a private store, and can attach shared stores. Create a store here, or open one to edit it.",
+    all: "Stores of notes and documents that agents read and write.",
   },
   store: {
-    all: "Change the settings of this store, see the agents that attach it, and manage its files and documents. The items show as folders: a / in a path makes a folder. Open a folder in the tree or the table. Select an item to read it, edit a file, or replace a document. Each change of a file keeps the earlier version, so you can restore it from the history.",
+    all: "The settings, the agents and the items of this store.",
   },
   inspect: {
-    all: "See what the agents did and what they cost, for all agents. Each agent also has these screens as tabs.",
+    all: "What the agents did and what it cost.",
   },
   invocations: {
-    all: "Each invocation is one call to an agent. The chart shows the invocations of the range by path. Select a bar to list only its hour or day. Filter the list, search the history, and select an invocation to see its trace next to the list.",
-    agent:
-      "Each invocation is one call to this agent. The chart shows the invocations of the range by path. Select a bar to list only its hour or day. Filter the list, search the history, and select an invocation to see its trace next to the list.",
+    all: "Each call to an agent, with its trace.",
+    agent: "Each call to this agent, with its trace.",
   },
   trace: {
-    all: "The full record of one invocation: the inputs, the rule or the model messages, each tool call with its scope decision, each compaction, the result and the cost.",
+    all: "The full record of one invocation.",
   },
   rules: {
-    all: "Rules are fast paths that an agent writes. A rule answers an invocation without an agent turn. Select an agent to see its rules in the order that the router tests them.",
-    agent:
-      "Rules are fast paths that this agent writes. A rule answers an invocation without an agent turn. The list shows them in the order that the router tests them.",
+    all: "Fast paths that agents write to answer without an agent turn.",
+    agent: "Fast paths that this agent wrote.",
   },
   rule: {
-    all: "One rule with its versions, statistics, backtests, trials and shadow runs. Turn the rule off or on, put it in shadow (it runs next to the agent turn with no effect), delete it, or roll it back to an earlier version.",
+    all: "One rule with its versions, statistics and tests.",
   },
   schedules: {
-    all: "The timers, cron schedules and event subscriptions that the agents set, and when each one last ran. The minimum wake-up of each agent is here too.",
-    agent:
-      "The timers, cron schedules and event subscriptions that this agent set, and when each one last ran. The minimum wake-up of the agent is here too.",
+    all: "The timers, schedules and event subscriptions of the agents.",
+    agent: "The timers, schedules and event subscriptions of this agent.",
   },
   permissions: {
-    all: "The effective scope of an agent, resolved to entity IDs, its tools, and the calls that the scope check denied.",
-    agent:
-      "The effective scope of this agent, resolved to entity IDs, its tools, and the calls that the scope check denied.",
+    all: "The effective scope, the tools and the denied calls of an agent.",
+    agent: "The effective scope, the tools and the denied calls of this agent.",
   },
   changes: {
-    all: "Each change that the agents made to HA, and each denied call, from the audit log. An admin change also shows the previous version of the item.",
-    agent:
-      "Each change that this agent made to HA, and each denied call, from the audit log. An admin change also shows the previous version of the item.",
+    all: "The changes of the agents to HA, and the denied calls.",
+    agent: "The changes of this agent to HA, and the denied calls.",
   },
   cost: {
-    all: "The cost by agent, by day, by path and by call type, with the token counts. Embedding cost of uploaded documents belongs to no agent.",
-    agent:
-      "The cost of this agent by day, by path and by call type, with the token counts.",
+    all: "The cost by agent, day, path and call type.",
+    agent: "The cost of this agent by day, path and call type.",
   },
   approvals: {
-    all: "Tool calls that wait for an approver, and the earlier requests. An approver can accept or reject a pending request here, as in the notification.",
+    all: "Tool calls that wait for an approver, and earlier requests.",
     agent:
-      "Tool calls of this agent that wait for an approver, and the earlier requests. An approver can accept or reject a pending request here, as in the notification.",
+      "Tool calls of this agent that wait for an approver, and earlier requests.",
   },
   approval: {
-    all: "One approval request with its answers. An approver can accept or reject it while it is pending.",
+    all: "One approval request with its answers.",
   },
   workspace: {
-    all: "The private folder of this agent for data files. Tools write CSV and JSON files here when the agent gives an output file, and the agent can copy, read and delete them. Open a folder in the tree or the table. Select a file to see a preview. Download, copy the path or delete a file, or clear the whole workspace. The app asks HA backups to leave the workspace out, so save a file that you must keep to a knowledge store.",
+    all: "The private data files of this agent.",
   },
   code: {
-    all: "The git repository of this code agent, read-only. Files shows the working tree: open a folder in the tree or the table, and select a file to read it. Commits shows the history of the branch main, newest first, and the diff of one commit. Uncommitted changes shows the files that no commit holds, with the diff against the last commit. The repository replaces the analysis workspace of a pipeline agent.",
+    all: "The git repository of this code agent, read-only.",
   },
   requests: {
-    all: "The change requests of this code agent. The agent cannot change its protected files: core.toml (the core settings), OPERATOR.md (your instructions) and env/ (its Python packages). To ask for a change, it commits a file in requests/. Select a request to see the change against the current definition. You can edit the request text, then approve or reject it. An approval of a core or OPERATOR.md request makes a new definition version. A package request needs no approval: the app adds the packages under the package rules and tells you, and you can revoke it. Each decision goes back to the agent in requests/decisions/ and starts a turn.",
+    all: "The changes that this code agent asks you to approve.",
   },
   settings: {
-    all: "The settings of the whole installation. A changed setting shows the Modified mark and a reset action. The settings history records each change, and Undo returns to an earlier state.",
+    all: "The settings of the whole installation.",
   },
 } satisfies Record<string, IntroText>;
 
@@ -1461,6 +1420,8 @@ export type TermId = keyof typeof TERMS;
  * confirmation dialogs stay in their components.
  */
 export const NOTES = {
+  operatorConflict:
+    "The agent saved a newer version. Your text stays here. Save again.",
   shadowMode:
     "Shadow mode: the app records each write of this code agent and carries out none.",
   refresh:
@@ -1491,11 +1452,11 @@ export const NOTES = {
     "The diff is larger than 512 KiB. The view shows its start only.",
   codeClean: "The working tree has no uncommitted changes.",
   codeGitWarning: (limit: number | string) =>
-    `The git directory is above the warning limit of ${limit}. The history keeps each old version of each file, and the app never deletes history. When you remove a large file from the brain or the code of the agent, the git directory grows less, but it does not get smaller. To make it smaller, you must change the history yourself, outside the app. Or you can set a higher limit in Settings (Git size warning).`,
+    `The git directory is above the warning limit of ${limit}: only a change of the history outside the app makes it smaller.`,
   codeTooManyFiles: (count: number | string) =>
-    `The working tree has ${count} changed files. Above 200 changed files, the view lists the names only (at most 2000) and shows no diff.`,
+    `The working tree has ${count} changed files: the view lists the names only and shows no diff.`,
   codeRefused:
-    "The app does not read these entries (a symlink, a hard link, a special file, a file above 4 MiB or an embedded repository). A commit refuses them, and the diff leaves them out:",
+    "The app does not read these entries (links, special files, files above 4 MiB, embedded repositories):",
   explorerShown: (shown: string) =>
     `The table shows ${shown} entries. Load more shows the next entries.`,
   explorerNoFile: "Select a file to see a preview.",
@@ -1517,18 +1478,17 @@ export const NOTES = {
   explorerCsvWide: (columns: string) =>
     `The table shows the first ${columns} columns of each row.`,
   workspaceListingCapped: (limit: string) =>
-    `This folder has more entries than the entry limit. The table shows only the first ${limit} entries that the app found, in no fixed order.`,
+    `The table shows only the first ${limit} entries, in no fixed order.`,
   workspaceTotalsPartial:
     "The workspace has more entries than the entry limit, so the folder sizes and entry counts are the least values.",
   workspaceUsagePartial:
     "The workspace has more entries than the entry limit, so the space in use is the least value. Delete files or clear the workspace.",
   workspaceNotAddressable: (name: string) =>
-    `The app cannot open or delete ${name}: the name has characters that a workspace path does not permit, or the path is too deep. Clear the workspace, or let the agent remove it in the sandbox.`,
+    `The app cannot open or delete ${name}: clear the workspace, or let the agent remove it.`,
   storeEmpty: "The store has no items. Upload a document or create a file.",
   storeNewFileFolder: (folder: string) =>
     `The path starts with the open folder ${folder}/. Change it to put the file in another folder.`,
-  storeUpload:
-    "Upload a PDF with a text layer, a Markdown, text or HTML file. It goes into the open folder. Agents can read it, but not change it.",
+  storeUpload: "Upload a PDF, Markdown, text or HTML file to the open folder.",
   storeOpenPath:
     "Open an item by its full path. This also opens the history of a deleted file, so you can restore it.",
   storeMissing:
@@ -1546,15 +1506,14 @@ export const NOTES = {
   storeDraftTooManyBytes: (bytes: string) =>
     `A save of this text sends ${bytes} bytes. The app accepts at most 1,000,000 bytes in one save. Characters outside ASCII use 2 to 4 bytes, and control characters use up to 6. Make the text shorter, or split it into smaller files.`,
   storeLineEnds:
-    "The file has CRLF or CR line ends. The editor shows LF line ends only, so a save writes LF line ends. A change of the line ends alone does not enable Save file.",
+    "A save writes LF line ends in place of the CRLF or CR line ends of this file.",
   storeWholeLoaded: (parts: string) =>
     `The editor shows the whole file, joined from ${parts} parts. A save replaces the whole file.`,
   storeBuiltin:
     "The app writes this store itself, so you can read it but not change it.",
   storeChangedWhileEditing: (version: string) =>
     `Another change saved version ${version} while you edit. A save of your draft fails with a version conflict. Copy your text, then load the current version.`,
-  storeHistory:
-    "Each version of this path, newest first. View shows the text of a file version. Restore writes that text as a new version.",
+  storeHistory: "Each version of this path, newest first.",
   explorerTreeMore:
     "This folder has more sub-folders. Open the folder to see all of them.",
   chatComposer:
@@ -1593,12 +1552,11 @@ export const NOTES = {
     "The goal made no progress in too many turns. The agent must ask you with a request. Your decision, or a change of the operator instructions, ends this state.",
   goalDone: "The verifier accepted the goal as met.",
   goalOff: "The goal capability of this agent is off.",
-  newConversation:
-    "The next turn starts with no earlier messages. It keeps the instructions, AGENTS.md, the plan, knowledge/ and state/. The old turns stay in git, in this chat and in the conversation search of the agent.",
+  turnModel: "The model of this turn",
+  stepModel: "This step ran on another model",
   transcriptReplyCut: "The chat shows only the start of this reply",
   requestId: "Provider request ID",
-  requestIdHelp:
-    "The provider sent this ID with the failed request. Give it to the support of the provider, so that it can find the request.",
+  requestIdHelp: "Give this ID to the support of the provider.",
   requestIdCopied: "Copied the request ID.",
   requestIdCopyFailed:
     "The browser did not copy the request ID. Select the ID and copy it.",
@@ -1606,18 +1564,14 @@ export const NOTES = {
     "The message waits for a turn. A turn starts when no other turn runs and the budget of the agent allows it.",
   chatActions:
     "A review runs the wake-up note of the agent now. A compaction starts a new history epoch: the summary model replaces the history with a summary, and keeps the latest conversation messages in full. Both count against the budget of the agent.",
-  resetKeep:
-    "The private store always stays attached. The reset never deletes a store or its items.",
-  resetRules:
-    "The reset keeps the rules unless you select this. A version restore does not turn rules on again. Turn them on in Inspect, Rules.",
   settingsUndo:
     "The reset is a settings change. Undo it with the Undo action in the settings history below.",
   embeddingReset:
     "Search then uses keywords only. Choose the model again to undo it.",
   embeddingSends: (provider: string) =>
-    `With this model, the app sends text to ${provider}: the text of documents and files in all stores, the agent history and the names of HA entities. The provider charges for it.`,
+    `This model sends store texts, the agent history and HA entity names to ${provider}, at a cost.`,
   embeddingReindex:
-    "A change of model starts a full re-index in the background. Search uses keywords for texts that wait for a new vector.",
+    "A change of model starts a full re-index in the background.",
   notifyPlaceholder: "Empty: the phones of the person of this user",
   promptOwn: "Own text.",
   promptInherited: (source: string) =>

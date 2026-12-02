@@ -656,8 +656,8 @@ core of the sender lists the receiver in `send_to` and the core of the
 receiver lists the sender in `accept_from`. The agents store refuses an ID
 that names no agent (`peer_not_found`), the agent itself (`peer_self`) or
 a sub-agent (`peer_sub_agent`). It accepts the ID of a deleted agent, so
-that a restore of an old version works. The definition editor flags such
-an ID.
+that a restore of an old version works. The definition view shows such an
+ID in place of an agent name.
 
 **Checks.** The peer service (`peers/service.py`) checks each message in
 this order, with the current cores of both agents. Each refusal has a
@@ -3330,26 +3330,33 @@ the effort that applies stays the same. The trace of
 an invocation shows both. The Cost view shows the reasoning tokens next to
 the output tokens.
 
-Reasoning summaries (TASK-81). A **reasoning summary** is a readable
-summary of the reasoning of a model. Without it, OpenAI returns the
-reasoning only in encrypted form, and the chat transcript of a code agent
-shows "Thinking (hidden by the provider)". Each chat request therefore
-carries the unified Pydantic AI setting `thinking_summary=True`. Pydantic
-AI sends it to OpenAI (Responses API) as `reasoning.summary="auto"`, only
-when the request reasons: the model reference sets an effort, the code
-turn has the `thinking` capability, or the model reasons by default.
-GPT-5.1 and later do not reason by default, so with no effort they get no
-summary. OpenRouter gets nothing for it. The adapter does
-not use the provider-specific setting `openai_reasoning_summary`.
+Reasoning summaries (TASK-81, TASK-103). A **reasoning summary** is a
+readable summary of the reasoning of a model. Without it, OpenAI returns
+the reasoning only in encrypted form. Each chat request therefore carries
+the unified Pydantic AI setting `thinking_summary=True`. Pydantic AI sends
+it to OpenAI (Responses API) as `reasoning.summary="auto"`, only when the
+request reasons: the model reference sets an effort, the code turn has the
+`thinking` capability, or the model reasons by default. GPT-5.1 and later
+do not reason by default, so with no effort they get no summary.
+OpenRouter gets nothing for it.
 
-OpenAI refuses a summary when the organization is not verified. The
-refusal is an HTTP 400 error that names the summary. The chat adapter
-then sends the request again once without the summary. When that request
-gets past the error, the adapter remembers the provider and the model
-until the app restarts, so later requests to that model do not ask for a
-summary. The meter records one call for the request, and a refused
-request costs nothing. The turn history keeps the summary text in its
-thinking parts, and the transcript shows it as a Thinking step.
+With `auto`, OpenAI often returns no summary text. So an OpenAI request
+that reasons also carries the provider-specific setting
+`openai_reasoning_summary="detailed"`. Pydantic AI sends that setting also
+to a request that does not reason, so the chat adapter adds it only when
+the request reasons. It uses the same test as Pydantic AI, from public data.
+
+OpenAI refuses a summary when the organization is not verified, and a
+model can refuse `detailed`. The refusal is an HTTP 400 error that names
+the summary. The chat adapter then sends the request again: first with
+`auto`, then without a summary. When a request gets past the error, the
+adapter remembers the provider, the model and the refused level until the
+app restarts, so later requests to that model do not ask for that level.
+The meter records one call for the request, and a refused request costs
+nothing. The turn history keeps the summary text in its thinking parts.
+The transcript shows it as a Thinking step that opens to the text as
+Markdown, with the renderer of the chat reply. A thinking part without
+text shows only the label "Thinking", with nothing to open.
 
 The user enters API keys in the management UI settings. The app never sends
 keys to HA and never writes them to logs.

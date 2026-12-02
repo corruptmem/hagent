@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { useCallback } from "react";
+import { useEffect, useRef } from "react";
 import {
   codeChangesQuery,
   codeCommitQuery,
@@ -10,17 +10,13 @@ import {
   type CodeEntry,
   type CodeFileChange,
 } from "../api/code";
-import {
-  Breadcrumbs,
-  ExplorerLayout,
-  FolderPager,
-} from "../components/explorer/Explorer";
-import { FolderTree, type TreeLevel } from "../components/explorer/FolderTree";
-import { useTreeState } from "../components/explorer/hooks";
-import { baseName, readableTime } from "../components/explorer/paths";
+import { Breadcrumbs, FolderPager } from "../components/explorer/Explorer";
+import { baseName, parentOf, readableTime } from "../components/explorer/paths";
 import { formatBytes } from "../components/format";
 import { Intro } from "../components/helpText";
 import { EmptyState, ErrorMessage, Loading, TableWrap } from "../components/ui";
+import { useScrollFocus } from "../components/ui/useScrollFocus";
+import { useHighlight } from "../components/code/useHighlight";
 import { NOTES } from "../help";
 
 /** The three parts of the Code view. */
@@ -127,18 +123,12 @@ function Storage({ agentId }: { agentId: string }) {
 
 // ------------------------------------------------------------- files
 
-function useCodeLevel(agentId: string, path: string): TreeLevel {
-  const folder = useInfiniteQuery(codeFolderQuery(agentId, path));
-  const first = folder.data?.pages[0];
-  if (!first) return null;
-  const dirs = first.entries
-    .filter((e) => e.kind === "dir" && e.path !== null)
-    .map((e) => ({ path: e.path ?? "", entries: e.entries ?? 0 }));
-  const more =
-    first.truncated && first.entries[first.entries.length - 1]?.kind === "dir";
-  return { dirs, more };
-}
-
+/**
+ * The working tree in one column, like the repository browser of a code
+ * host (TASK-107): the breadcrumbs, then the open folder or the open
+ * file, never both. When a file is open, its folder is the parent of the
+ * file, so a link with only `file` works.
+ */
 function Files({
   agentId,
   place,
@@ -148,95 +138,92 @@ function Files({
   place: CodePlace;
   onOpen: (place: CodePlace) => void;
 }) {
-  const { path, file } = place;
-  const folder = useInfiniteQuery(codeFolderQuery(agentId, path));
-  const tree = useTreeState(path);
-  const useLevel = useCallback(
-    // eslint-disable-next-line react-hooks/rules-of-hooks -- the tree calls it as a hook
-    (p: string) => useCodeLevel(agentId, p),
-    [agentId],
-  );
+  const { file } = place;
   const open = (next: string) => {
     onOpen({ ...place, path: next, file: null });
   };
   const openFile = (next: string) => {
-    onOpen({ ...place, file: next });
+    onOpen({ ...place, path: parentOf(next), file: next });
   };
+  return (
+    <div className="code-files-view">
+      <Breadcrumbs
+        path={file ?? place.path}
+        rootLabel="Repository"
+        onOpen={open}
+      />
+      {file ? (
+        <FileView
+          key={file}
+          agentId={agentId}
+          path={file}
+          onFile={openFile}
+          onUp={() => {
+            open(parentOf(file));
+          }}
+        />
+      ) : (
+        <Folder
+          agentId={agentId}
+          path={place.path}
+          onFolder={open}
+          onFile={openFile}
+        />
+      )}
+    </div>
+  );
+}
+
+function Folder({
+  agentId,
+  path,
+  onFolder,
+  onFile,
+}: {
+  agentId: string;
+  path: string;
+  onFolder: (path: string) => void;
+  onFile: (path: string) => void;
+}) {
+  const folder = useInfiniteQuery(codeFolderQuery(agentId, path));
   const pages = folder.data?.pages;
   const head = pages?.[0];
   const entries = pages?.flatMap((p) => p.entries) ?? [];
   return (
     <>
-      <Breadcrumbs path={path} rootLabel="Repository" onOpen={open} />
-      <ExplorerLayout
-        tree={
-          <FolderTree
-            rootLabel="Repository"
-            current={path}
-            expanded={tree.expanded}
-            onToggle={tree.toggle}
-            onOpen={open}
-            useLevel={useLevel}
-          />
-        }
-        main={
-          <>
-            {folder.isPending ? <Loading /> : null}
-            <ErrorMessage error={folder.error} />
-            {head && entries.length === 0 ? (
-              <EmptyState>{NOTES.explorerEmptyFolder}</EmptyState>
-            ) : null}
-            {head && entries.length > 0 ? (
-              <>
-                <EntryTable
-                  entries={entries}
-                  selected={file}
-                  onFolder={open}
-                  onFile={openFile}
-                />
-                {head.listing_truncated ? (
-                  <p className="warning-box" role="note">
-                    {NOTES.codeListingCapped(head.count.toLocaleString())}
-                  </p>
-                ) : null}
-                {folder.hasNextPage ? (
-                  <FolderPager
-                    shown={entries.length}
-                    count={head.count}
-                    loading={folder.isFetchingNextPage}
-                    onMore={() => void folder.fetchNextPage()}
-                  />
-                ) : null}
-              </>
-            ) : null}
-          </>
-        }
-        preview={
-          file ? (
-            <FilePreview
-              key={file}
-              agentId={agentId}
-              path={file}
-              onFile={openFile}
-              onClose={() => {
-                onOpen({ ...place, file: null });
-              }}
+      {folder.isPending ? <Loading /> : null}
+      <ErrorMessage error={folder.error} />
+      {head && entries.length === 0 ? (
+        <EmptyState>{NOTES.explorerEmptyFolder}</EmptyState>
+      ) : null}
+      {head && entries.length > 0 ? (
+        <>
+          <EntryTable entries={entries} onFolder={onFolder} onFile={onFile} />
+          {head.listing_truncated ? (
+            <p className="warning-box" role="note">
+              {NOTES.codeListingCapped(head.count.toLocaleString())}
+            </p>
+          ) : null}
+          {folder.hasNextPage ? (
+            <FolderPager
+              shown={entries.length}
+              count={head.count}
+              loading={folder.isFetchingNextPage}
+              onMore={() => void folder.fetchNextPage()}
             />
-          ) : null
-        }
-      />
+          ) : null}
+        </>
+      ) : null}
     </>
   );
 }
 
 function EntryTable({
   entries,
-  selected,
   onFolder,
   onFile,
 }: {
   entries: CodeEntry[];
-  selected: string | null;
   onFolder: (path: string) => void;
   onFile: (path: string) => void;
 }) {
@@ -251,14 +238,7 @@ function EntryTable({
         </thead>
         <tbody>
           {entries.map((entry, index) => (
-            <tr
-              key={`${index}:${entry.name}`}
-              className={
-                entry.path !== null && selected === entry.path
-                  ? "selected"
-                  : undefined
-              }
-            >
+            <tr key={`${index}:${entry.name}`}>
               <td className="ws-name">
                 <EntryName entry={entry} onFolder={onFolder} onFile={onFile} />
               </td>
@@ -339,35 +319,39 @@ function EntryName({
   );
 }
 
-function FilePreview({
+function FileView({
   agentId,
   path,
   onFile,
-  onClose,
+  onUp,
 }: {
   agentId: string;
   path: string;
   onFile: (path: string) => void;
-  onClose: () => void;
+  onUp: () => void;
 }) {
   const file = useQuery(codeFileQuery(agentId, path));
   const data = file.data;
+  const title = useRef<HTMLHeadingElement>(null);
+  // The folder list goes away when a file opens, so the focus moves to
+  // the file name.
+  useEffect(() => {
+    title.current?.focus();
+  }, []);
+  const folder = parentOf(path);
   return (
-    <section className="ws-preview" aria-label={`File ${path}`}>
-      <div className="ws-preview-head">
-        <h3 className="ws-preview-title">
+    <section className="code-file" aria-label={`File ${path}`}>
+      <div className="code-file-head">
+        <h3 className="code-file-title" ref={title} tabIndex={-1}>
           <code>{baseName(path)}</code>
         </h3>
-        <div className="actions">
-          <button type="button" onClick={onClose}>
-            Close
-          </button>
-        </div>
+        {data?.size !== undefined ? (
+          <span className="help">{formatBytes(data.size)}</span>
+        ) : null}
+        <button type="button" className="small" onClick={onUp}>
+          Up to {folder ? baseName(folder) : "Repository"}
+        </button>
       </div>
-      <p className="help ws-preview-meta">
-        <code>{path}</code>
-        {data?.size !== undefined ? ` · ${formatBytes(data.size)}` : null}
-      </p>
       {file.isPending ? <Loading /> : null}
       <ErrorMessage error={file.error} />
       {data?.kind === "symlink" ? (
@@ -393,21 +377,26 @@ function FilePreview({
   );
 }
 
-/** A text file with line numbers. The frontend has no syntax highlighter,
- * so the text shows plain. */
+/** A text file with line numbers. A file of a known type gets syntax
+ * highlighting when the highlighter has loaded (TASK-113); until then, and
+ * for other files, the text shows plain. A long line scrolls inside the
+ * box. */
 function SourceText({ path, text }: { path: string; text: string }) {
+  const box = useRef<HTMLDivElement>(null);
+  useScrollFocus(box);
   const lines = text.endsWith("\n") ? text.slice(0, -1) : text;
+  const highlighted = useHighlight(path, lines);
   const count = lines === "" ? 1 : lines.split("\n").length;
   const numbers = Array.from({ length: count }, (_, i) => String(i + 1)).join(
     "\n",
   );
   return (
-    <div className="code-source">
+    <div className="code-source" ref={box}>
       <pre className="code-gutter" aria-hidden="true">
         {numbers}
       </pre>
       <pre className="content code-text" aria-label={`Content of ${path}`}>
-        {lines}
+        {highlighted ?? lines}
       </pre>
     </div>
   );

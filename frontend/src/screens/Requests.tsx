@@ -11,6 +11,7 @@ import {
   type RequestStatus,
 } from "../api/requests";
 import { Intro } from "../components/helpText";
+import { Readable } from "../components/ShowRaw";
 import {
   EmptyState,
   ErrorMessage,
@@ -32,12 +33,6 @@ const TONES: Record<RequestStatus, Tone> = {
   superseded: "neutral",
   withdrawn: "neutral",
 };
-
-function show(value: unknown): string {
-  if (value === null || value === undefined) return "(none)";
-  if (typeof value === "string") return value;
-  return JSON.stringify(value, null, 2);
-}
 
 /** The class of one line of a unified diff (after the two file headers). */
 function lineClass(line: string, index: number): string | undefined {
@@ -207,10 +202,14 @@ function Preview({ request }: { request: ChangeRequestWithPreview }) {
                     <code>{change.path}</code>
                   </td>
                   <td>
-                    <pre className="old">{show(change.old)}</pre>
+                    <div className="old">
+                      <Readable value={change.old} />
+                    </div>
                   </td>
                   <td>
-                    <pre className="new">{show(change.new)}</pre>
+                    <div className="new">
+                      <Readable value={change.new} />
+                    </div>
                   </td>
                 </tr>
               ))}

@@ -825,8 +825,7 @@ textarea.json {
 }
 
 .field > label,
-.field-label > label,
-.picker-label {
+.field-label > label {
   font-size: var(--hg-font-size-s);
   font-weight: var(--hg-font-weight-semibold);
 }
@@ -1306,59 +1305,6 @@ fieldset .empty-state,
   background: none;
   box-shadow: none;
   color: var(--hg-color-text);
-}
-
-/* ------------------------------------------------------------ Picker */
-
-.picker {
-  display: flex;
-  flex-direction: column;
-  gap: var(--hg-space-2);
-  min-width: 0;
-}
-
-.matches {
-  max-height: 240px;
-  margin: 0;
-  padding: var(--hg-space-1) 0;
-  overflow-y: auto;
-  border: var(--hg-card-border);
-  border-radius: var(--hg-radius-m);
-  background: var(--hg-color-surface-raised);
-  box-shadow: var(--hg-elevation-menu);
-  list-style: none;
-}
-
-.matches button {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-start;
-  gap: var(--hg-space-2);
-  width: 100%;
-  min-height: 40px;
-  padding: var(--hg-space-1) var(--hg-space-3);
-  border: none;
-  border-radius: 0;
-  color: var(--hg-color-text);
-  font-weight: var(--hg-font-weight-normal);
-  text-align: left;
-  white-space: normal;
-}
-
-.matches button:focus-visible {
-  outline-offset: -2px;
-}
-
-.matches code,
-.matches small {
-  color: var(--hg-color-text-muted);
-}
-
-.model {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--hg-space-2);
 }
 
 .attached {
@@ -2369,22 +2315,6 @@ summary:hover {
   color: var(--hg-color-warning-text);
 }
 
-/* The saved review schedule in the definition editor (task-43). */
-dl.review-status {
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 0.25rem 1rem;
-  margin: 0.5rem 0 0;
-}
-
-dl.review-status dt {
-  font-weight: 600;
-}
-
-dl.review-status dd {
-  margin: 0;
-}
-
 /* ------------------------------------------------- Invocation activity log */
 
 .activity.has-panel {
@@ -2821,33 +2751,6 @@ th.hidden-label {
 
 /* ------------------------------------------------------------ Task-56 */
 
-/* The introduction shows two lines; "More" opens the rest. */
-.intro-wrap {
-  display: flex;
-  align-items: flex-end;
-  gap: var(--hg-space-2);
-  max-width: 80ch;
-  margin: 0 0 var(--hg-space-4);
-}
-
-.intro-wrap p.intro {
-  display: -webkit-box;
-  margin: 0;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-}
-
-.intro-wrap.open p.intro {
-  display: block;
-}
-
-button.intro-more {
-  flex: none;
-  font-size: var(--hg-font-size-m);
-}
-
 /* The location line above the title of a screen. */
 .breadcrumb {
   display: flex;
@@ -2905,14 +2808,9 @@ button.small {
   margin-bottom: var(--hg-space-3);
 }
 
-.chat-head .intro-wrap {
+.chat-head p.intro {
   flex: 1 1 320px;
   margin: 0;
-}
-
-.chat-head .intro-wrap:not(.open) p.intro {
-  -webkit-line-clamp: 1;
-  line-clamp: 1;
 }
 
 .chat-head .chat-actions {
@@ -3074,7 +2972,7 @@ button.small {
     min-width: 0;
   }
 
-  .chat-head .intro-wrap {
+  .chat-head p.intro {
     display: none;
   }
 }
@@ -3470,6 +3368,36 @@ td.token-cell .formula {
   color: var(--hg-color-text);
 }
 
+/* Files: one column (TASK-107). The breadcrumbs, then the folder table
+ * or the open file. No part grows past the screen. */
+.code-files-view,
+.code-file {
+  min-width: 0;
+}
+
+.code-file-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hg-space-2) var(--hg-space-3);
+  margin-bottom: var(--hg-space-3);
+}
+
+.code-file-title {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The title takes the focus only as a start point for the keyboard. It is
+ * not a control, so it shows no focus ring. */
+.code-file-title:focus {
+  outline: none;
+}
+
+.code-file-head button {
+  margin-left: auto;
+}
+
 /* The gutter and the text scroll together in one box. */
 .code-source {
   display: grid;
@@ -3493,8 +3421,10 @@ td.token-cell .formula {
   overflow: visible;
 }
 
+/* The gutter has the same top padding as the text, so each number stays
+ * on its line. */
 .code-gutter {
-  padding-right: var(--hg-space-2);
+  padding: var(--hg-space-2);
   color: var(--hg-color-text-muted);
   text-align: right;
   user-select: none;
@@ -3579,6 +3509,7 @@ td.token-cell .formula {
  * a block on the left with a rail: its steps as quiet one-line rows, then
  * the reply in full size, then a footer. */
 .transcript-turns,
+.transcript-items,
 .transcript-parts,
 .transcript-invocations {
   margin: 0;
@@ -3593,10 +3524,6 @@ td.token-cell .formula {
   color: var(--hg-color-text-muted);
   font-size: var(--hg-font-size-s);
   text-align: center;
-}
-
-.transcript-new {
-  margin-bottom: var(--hg-space-3);
 }
 
 .transcript-turns {
@@ -3674,11 +3601,84 @@ td.token-cell .formula {
   font-weight: var(--hg-font-weight-semibold);
 }
 
-code.step-tool {
-  padding: 0;
-  background: none;
+.step-tool {
   color: var(--hg-color-text);
   font-weight: var(--hg-font-weight-medium);
+}
+
+/* The steps between two texts as one summary line (TASK-104). The line
+ * wraps on a narrow screen. */
+.transcript-items {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hg-space-1);
+}
+
+.transcript-group > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hg-space-1) var(--hg-space-2);
+  min-height: 28px;
+  padding: 2px var(--hg-space-2);
+  margin-left: calc(-1 * var(--hg-space-2));
+  border-radius: var(--hg-radius-s);
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+}
+
+.transcript-group > summary:hover {
+  background: var(--hg-color-hover);
+  color: var(--hg-color-text);
+}
+
+.transcript-group > summary .chip {
+  margin-left: 0;
+}
+
+.group-line {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.transcript-group[open] > .transcript-parts {
+  padding-left: var(--hg-space-3);
+  border-left: 1px solid var(--hg-color-divider);
+}
+
+.transcript-parts > li,
+.transcript-items > li {
+  min-width: 0;
+}
+
+/* A model other than the model of the turn: a small outlined tag. */
+.step-model {
+  display: inline-block;
+  max-width: 100%;
+  padding: 0 var(--hg-space-1);
+  overflow: hidden;
+  border: 1px solid var(--hg-color-accent-text);
+  border-radius: var(--hg-radius-s);
+  color: var(--hg-color-accent-text);
+  font-family: var(--hg-font-family-code);
+  font-size: var(--hg-font-size-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.turn-model {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: var(--hg-font-family-code);
+  font-size: var(--hg-font-size-xs);
+}
+
+.turn-model.side {
+  color: var(--hg-color-accent-text);
 }
 
 .step-args {
@@ -3713,38 +3713,74 @@ code.step-tool {
   font-weight: var(--hg-font-weight-semibold);
 }
 
-/* A wake source that is not a message of the operator: an event line. */
-.transcript-event {
-  align-self: stretch;
-  max-width: 820px;
-  padding: var(--hg-space-2) var(--hg-space-3);
-  border: 1px solid var(--hg-color-divider);
-  border-radius: var(--hg-radius-m);
-  background: var(--hg-color-surface-sunken);
+/* A wake source that is not a message of the operator (TASK-104): a
+ * bubble on the user side, with a colour and an icon for each kind. The
+ * operator bubble keeps its own colour. */
+/* The default colour; each kind below sets its own (same specificity,
+ * later rule). */
+.wake {
+  --wake-text: var(--hg-color-text-muted);
+  --wake-tint: var(--hg-color-neutral-tint);
+}
+
+.chat-bubble.user.wake {
+  border-left: 3px solid var(--wake-text);
+  background: var(--wake-tint);
   font-size: var(--hg-font-size-s);
 }
 
-.transcript-event .transcript-wake-label {
-  margin: 0;
+.chat-bubble.user.wake .icon {
+  color: var(--wake-text);
 }
 
-.transcript-event p {
+.wake p {
   margin: var(--hg-space-1) 0 0;
 }
 
-.transcript-event > .chat-tool > summary {
+.wake > .chat-tool > summary {
   min-height: 0;
   padding: var(--hg-space-1) 0 0;
   font-size: var(--hg-font-size-s);
 }
 
-.transcript-event-cross {
-  border-color: color-mix(in srgb, var(--hg-color-error) 30%, transparent);
-  background: var(--hg-color-error-tint);
+.wake-schedule {
+  --wake-text: var(--hg-color-info-text);
+  --wake-tint: var(--hg-color-info-tint);
 }
 
-.transcript-event-cross .icon {
-  color: var(--hg-color-error-text);
+.wake-error {
+  --wake-text: var(--hg-color-error-text);
+  --wake-tint: var(--hg-color-error-tint);
+}
+
+.wake-attention {
+  --wake-text: var(--hg-color-warning-text);
+  --wake-tint: var(--hg-color-warning-tint);
+}
+
+.wake-request_decision {
+  --wake-text: var(--hg-color-success-text);
+  --wake-tint: var(--hg-color-success-tint);
+}
+
+.wake-agent_toml {
+  --wake-text: var(--hg-color-accent-text);
+  --wake-tint: color-mix(in srgb, var(--hg-color-accent-text) 12%, transparent);
+}
+
+.wake-app_note {
+  --wake-text: var(--hg-color-text-muted);
+  --wake-tint: var(--hg-color-neutral-tint);
+}
+
+/* A reminder, a resumed turn or dropped reasons: neutral and dashed. */
+.wake-other {
+  border-left-style: dashed;
+}
+
+.wake pre {
+  max-width: 100%;
+  overflow-x: auto;
 }
 
 .transcript-invocations {
@@ -3764,6 +3800,24 @@ code.step-tool {
   overflow: hidden;
   font-style: italic;
   text-overflow: ellipsis;
+}
+
+/* A thinking part without text (TASK-103): the summary line of a step,
+ * without the chevron. The padding puts the label under the labels of the
+ * other steps. */
+.transcript-step-plain {
+  display: flex;
+  align-items: center;
+  min-height: 26px;
+  padding: 2px var(--hg-space-2) 2px calc(var(--hg-space-2) + 16px);
+  margin-left: calc(-1 * var(--hg-space-2));
+  font-size: var(--hg-font-size-s);
+}
+
+/* The expanded reasoning summary: Markdown in a muted style. */
+.markdown.transcript-thinking {
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
 }
 
 /* The provider call table (TASK-73): the model stays on one line, and the

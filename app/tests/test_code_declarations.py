@@ -1104,3 +1104,34 @@ async def test_an_input_invocation_reaches_the_code_with_the_input_values(
     other = await b.rig.invoke(agent, "inv-2", source="event")
     assert other.ok, other.record
     assert other.record.log == ["event", None, values]
+
+
+REQUIRED = """
+entry = "agent:handle"
+
+[outputs.flow]
+name = "Flow"
+platform = "sensor"
+required = {required}
+"""
+
+
+async def test_a_required_output_goes_through_the_real_sync(b: Both) -> None:
+    """TASK-108: a reload stores the required outputs with the last valid
+    version, and an edit of only ``required`` takes effect."""
+    agent = await _code_agent(b)
+    b.rig.handler(agent, "def handle(inv):\n    return {}\n")
+    b.rig.write(agent, "agent.toml", REQUIRED.format(required="true"))
+    assert await b.rig.runtime.reload(agent.id, "test", start_if_idle=True) == (
+        "reloaded"
+    )
+    missed = await b.rig.invoke(agent, "a")
+    assert missed.ok
+    assert missed.record.failure == "missing_output"
+    assert missed.record.fingerprint == "missing_output:flow:event"
+    b.rig.write(agent, "agent.toml", REQUIRED.format(required="false"))
+    assert await b.rig.runtime.reload(agent.id, "test") == "reloaded"
+    last = await b.s.sync.last_valid(agent.id)
+    assert last is not None and last.required_outputs == {}
+    passed = await b.rig.invoke(agent, "b")
+    assert passed.ok and passed.record.failure is None

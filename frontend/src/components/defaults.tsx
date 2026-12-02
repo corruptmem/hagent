@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { Toggletip } from "./Explain";
 import { getPath, setPath } from "../definition";
 import {
   changesUnder,
@@ -156,17 +157,28 @@ export function ModifiedMark({
  */
 export function FormSection({
   legend,
+  help,
   paths,
   children,
 }: {
   legend: string;
+  /** The help text of the section, in a toggletip next to the legend. */
+  help?: ReactNode;
   paths: string[];
   children: ReactNode;
 }) {
   const state = useDefault(paths, `the section ${legend}`);
   return (
     <fieldset>
-      <legend>{legend}</legend>
+      <legend>
+        {legend}
+        {help ? (
+          <>
+            {" "}
+            <Toggletip name={legend}>{help}</Toggletip>
+          </>
+        ) : null}
+      </legend>
       {state?.modified ? (
         <div className="section-reset">
           <button

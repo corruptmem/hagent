@@ -4,7 +4,12 @@ import { ExplainedHeader } from "../../components/Explain";
 import { Intro } from "../../components/helpText";
 import { api } from "../../api/client";
 import { rulesQuery, traceQuery } from "../../api/queries";
-import type { HandlerStep, TraceToolCall, TraceTurn } from "../../api/types";
+import type {
+  HandlerStep,
+  Trace as TraceData,
+  TraceToolCall,
+  TraceTurn,
+} from "../../api/types";
 import { ShowMore } from "../../components/ShowMore";
 import { cutText } from "../../components/markdownText";
 import { ErrorMessage } from "../../components/ErrorMessage";
@@ -18,6 +23,11 @@ import {
   RuleScript,
 } from "./common";
 import { TraceCost } from "./TraceCost";
+import {
+  FullToolCallText,
+  ToolArguments,
+  type TurnSource,
+} from "./ToolCallText";
 import { clockTime, formatUsd, useAgentNames, when } from "./format";
 import { formatDuration } from "./activity";
 import {
@@ -56,20 +66,54 @@ function Fold({
   );
 }
 
-function resultSummary(call: TraceToolCall): string {
+/**
+ * True when the trace of a conversation turn holds only a preview of the
+ * arguments: the app cut them, and they are one JSON text.
+ */
+function argumentsCut(call: TraceToolCall): boolean {
+  return call.cut && typeof call.arguments === "string";
+}
+
+/** True when the trace holds only a preview of the result. */
+function resultCut(call: TraceToolCall): boolean {
+  return (
+    call.cut &&
+    typeof call.result === "string" &&
+    call.result.length < call.result_chars
+  );
+}
+
+/**
+ * The words of a cut call. In a pipeline trace the model got less than the
+ * result. In the trace of a conversation turn the trace holds a preview.
+ */
+function cutWords(call: TraceToolCall, source: TurnSource | undefined) {
+  if (!call.cut) return "";
+  return source ? " (preview)" : " (cut for the model)";
+}
+
+function resultSummary(
+  call: TraceToolCall,
+  source: TurnSource | undefined,
+): string {
   const state = call.ok ? "ok" : (call.error_code ?? "error");
   const size = call.result_chars.toLocaleString();
-  return `${state} · ${size} characters${call.cut ? " (cut for the model)" : ""}`;
+  return `${state} · ${size} characters${cutWords(call, source)}`;
 }
 
 /** The tool calls of a turn as a table. */
 function ToolCalls({
   calls,
   compact,
+  source,
 }: {
   calls: TraceToolCall[];
   compact: boolean;
+  /** A conversation turn: the full calls load from its history. */
+  source?: TurnSource | undefined;
 }) {
+  const full = (call: TraceToolCall, cut: boolean) =>
+    cut && source && call.tool_call_id ? source : undefined;
   return (
     <TableWrap>
       <table className="data" aria-label="Tool calls">
@@ -90,7 +134,18 @@ function ToolCalls({
               <td>{call.seq}</td>
               <td>
                 <Fold compact={compact} summary={call.tool}>
-                  {() => <Json label="Arguments" value={call.arguments} />}
+                  {() => {
+                    const from = full(call, argumentsCut(call));
+                    return from ? (
+                      <FullToolCallText
+                        source={from}
+                        call={call}
+                        field="arguments"
+                      />
+                    ) : (
+                      <ToolArguments value={call.arguments} />
+                    );
+                  }}
                 </Fold>
               </td>
               <td>
@@ -108,13 +163,25 @@ function ToolCalls({
                   compact={compact}
                   summary={
                     compact
-                      ? resultSummary(call)
-                      : `${call.ok ? "ok" : (call.error_code ?? "error")}${
-                          call.cut ? " (cut for the model)" : ""
-                        }`
+                      ? resultSummary(call, source)
+                      : `${call.ok ? "ok" : (call.error_code ?? "error")}${cutWords(
+                          call,
+                          source,
+                        )}`
                   }
                 >
-                  {() => <Json label="Tool result" value={call.result} />}
+                  {() => {
+                    const from = full(call, resultCut(call));
+                    return from ? (
+                      <FullToolCallText
+                        source={from}
+                        call={call}
+                        field="result"
+                      />
+                    ) : (
+                      <Json label="Tool result" value={call.result} />
+                    );
+                  }}
                 </Fold>
               </td>
             </tr>
@@ -290,11 +357,14 @@ function TurnView({
   turn,
   compact = false,
   anchor,
+  source,
 }: {
   turn: TraceTurn;
   compact?: boolean;
   /** The element ID of the panel. */
   anchor: string;
+  /** A conversation turn: its agent and turn ID. */
+  source?: TurnSource | undefined;
 }) {
   const denied = turn.tool_calls.filter(
     (c) => c.scope_decision === "denied",
@@ -342,10 +412,10 @@ function TurnView({
             denied ? `, ${String(denied)} denied` : ""
           }`}
         >
-          {() => <ToolCalls calls={turn.tool_calls} compact />}
+          {() => <ToolCalls calls={turn.tool_calls} compact source={source} />}
         </LazyDetails>
       ) : (
-        <ToolCalls calls={turn.tool_calls} compact={false} />
+        <ToolCalls calls={turn.tool_calls} compact={false} source={source} />
       )}
       <h3>Compactions</h3>
       {turn.compactions.length === 0 ? (
@@ -397,6 +467,7 @@ const SOURCE_WORDS: Record<string, string> = {
   system: "app",
   invoke: "automation",
   assist: "Assist",
+  cache_compaction: "cache compaction",
 };
 
 const PATH_WORDS: Record<string, string> = {
@@ -406,6 +477,12 @@ const PATH_WORDS: Record<string, string> = {
   code: "code",
   conversation: "conversation turn",
 };
+
+/** The words of the path of a trace. */
+function pathWords(inv: TraceData["invocation"]): string {
+  if (inv.compacted_turn) return "cache compaction";
+  return inv.path ? (PATH_WORDS[inv.path] ?? inv.path) : "not run";
+}
 
 export function Trace({
   invocationId,
@@ -433,9 +510,11 @@ export function Trace({
           {agentName(inv.agent_id)}:{" "}
           {inv.turn
             ? `conversation turn ${String(inv.turn.turn_id)} (${inv.turn.reasons.join(", ")})`
-            : (reviewWords(requestReview(inv.source, inv.request)) ??
-              SOURCE_WORDS[inv.source] ??
-              inv.source)}
+            : inv.compacted_turn
+              ? `cache compaction after turn ${String(inv.compacted_turn.turn_id)}`
+              : (reviewWords(requestReview(inv.source, inv.request)) ??
+                SOURCE_WORDS[inv.source] ??
+                inv.source)}
         </h2>
       </div>
       {compact ? null : <Intro id="trace" />}
@@ -455,10 +534,8 @@ export function Trace({
               </InvocationLink>
             ) : inv.answered_by && inv.answered_by.turns.length > 0 ? (
               <TurnLinks turns={inv.answered_by.turns} />
-            ) : inv.path ? (
-              (PATH_WORDS[inv.path] ?? inv.path)
             ) : (
-              "not run"
+              pathWords(inv)
             )}
           </dd>
         </div>
@@ -501,6 +578,16 @@ export function Trace({
           ))}
         </p>
       ) : null}
+      {inv.compacted_turn ? (
+        <p aria-label="Compacted turn">
+          This run compacted the conversation before the prompt cache expired.
+          The last turn before it:{" "}
+          <InvocationLink invocationId={inv.compacted_turn.invocation_id}>
+            turn {inv.compacted_turn.turn_id}
+          </InvocationLink>
+          .
+        </p>
+      ) : null}
       {trace.data.coalesced && trace.data.coalesced.count > 0 ? (
         <MergedList {...trace.data.coalesced} />
       ) : null}
@@ -533,6 +620,11 @@ export function Trace({
           turn={turn}
           compact={compact}
           anchor={turnAnchor(scope, turn.id)}
+          source={
+            turn.history && inv.turn
+              ? { agentId: inv.agent_id, turnId: inv.turn.turn_id }
+              : undefined
+          }
         />
       ))}
       {trace.data.audit.length > 0 ? (

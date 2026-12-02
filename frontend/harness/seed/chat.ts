@@ -279,19 +279,19 @@ const CODE_TOOLS: [
     "Edited src/heating/rooms.py (1 change).",
   ],
   [
-    "run_tests",
-    "code",
+    "run_command",
+    "tool",
     '{"paths": ["tests/test_rooms.py"]}',
     "tests/test_rooms.py ........ 8 passed in 0.41 s",
   ],
   [
-    "ha_states",
+    "ha__get_state",
     "tool",
     '{"entity_ids": ["sensor.hall_temperature", "climate.living_room"]}',
     '{"sensor.hall_temperature": {"state": "19.4"}, "climate.living_room": {"state": "heat", "temperature": 20.5}}',
   ],
   [
-    "git_commit",
+    "git__commit",
     "tool",
     '{"message": "Fall back to the sensor when the thermostat has no current temperature"}',
     "[main 4f1c2a9] Fall back to the sensor when the thermostat has no current temperature\n 2 files changed, 18 insertions(+), 3 deletions(-)",
@@ -303,12 +303,63 @@ const CODE_TOOLS: [
     "No gap longer than 10 minutes. The longest gap is 6 minutes on 2026-11-27 at 03:12.",
   ],
   [
-    "search_code",
+    "search_files",
     "tool",
     '{"query": "current_temperature"}',
     "src/heating/rooms.py:42\nsrc/heating/control.py:17\nsrc/agent.py:88",
   ],
 ];
+
+// The models of the seed turns (TASK-104): most steps run on the chat
+// model; some on the refusal fallback model.
+const CHAT_MODEL = "chat-model-large";
+const FALLBACK_MODEL = "fallback-model-small";
+
+function extraSource(n: number, at: number): TranscriptSource | null {
+  switch (n % 7) {
+    case 1:
+      return {
+        kind: "attention",
+        text: "The bedroom valve did not answer for 20 minutes.",
+        count: 1,
+        last_at: iso(at - 3 * MINUTE),
+        invocation_ids: [hexId(0xa771, n)],
+      };
+    case 3:
+      return {
+        kind: "request_decision",
+        data: { request: 4, decision: "accepted" },
+      };
+    case 5:
+      return {
+        kind: "agent_toml",
+        events: [
+          {
+            id: n,
+            kind: "agent_toml_applied",
+            at: iso(at - MINUTE),
+            lines: ["- wake.schedule: added 'evening' at 18:00"],
+            error: null,
+          },
+        ],
+      };
+    case 6:
+      return {
+        kind: "agent_toml",
+        events: [
+          {
+            id: n,
+            kind: "client_updated",
+            at: iso(at - MINUTE),
+            lines: ["- env/uv.lock: the app updated the hagent client library"],
+            error: null,
+          },
+        ],
+      };
+    default:
+      return null;
+  }
+}
 
 function source(kind: number, at: number, n: number): TranscriptSource {
   switch (kind % 5) {
@@ -359,6 +410,7 @@ function parts(n: number, final: string, long: boolean): TranscriptPart[] {
     index: out.length,
     hidden: false,
     text: pick(random, THINKING),
+    model: CHAT_MODEL,
   });
   const count = long ? 9 : 1 + Math.floor(random() * 4);
   for (let i = 0; i < count; i += 1) {
@@ -380,6 +432,7 @@ function parts(n: number, final: string, long: boolean): TranscriptPart[] {
       result: failed ? "Error: the file changed since the last read." : result,
       result_size: result.length,
       result_cut: false,
+      model: long && i === 5 ? FALLBACK_MODEL : CHAT_MODEL,
     });
     if (i === 3 && long) {
       out.push({
@@ -396,9 +449,16 @@ function parts(n: number, final: string, long: boolean): TranscriptPart[] {
       index: out.length,
       final: false,
       text: "The tests pass. I commit the change now.",
+      model: CHAT_MODEL,
     });
   }
-  out.push({ kind: "text", index: out.length, final: true, text: final });
+  out.push({
+    kind: "text",
+    index: out.length,
+    final: true,
+    text: final,
+    model: CHAT_MODEL,
+  });
   return out;
 }
 
@@ -420,6 +480,7 @@ function turns(agent: string, count: number): TranscriptTurn[] {
     const failed = random() < 0.06;
     const long = i === 1 || i === 6;
     const p = parts(id, reply, long);
+    const extra = extraSource(id, at);
     out.unshift({
       id,
       run_id: `code-${agent}-${String(id)}`,
@@ -445,7 +506,21 @@ function turns(agent: string, count: number): TranscriptTurn[] {
       reply: failed ? null : reply,
       reply_size: reply.length,
       reply_cut: false,
-      sources: [source(kind, at, id)],
+      sources: extra ? [extra, source(kind, at, id)] : [source(kind, at, id)],
+      model: CHAT_MODEL,
+      models: [
+        { purpose: "code_turn", model: CHAT_MODEL, calls: 4, cost_usd: 0.08 },
+        ...(long
+          ? [
+              {
+                purpose: "code_judge",
+                model: FALLBACK_MODEL,
+                calls: 1,
+                cost_usd: 0.002,
+              },
+            ]
+          : []),
+      ],
       history: "ok",
       start_lost: false,
       parts: failed ? p.slice(0, -1) : p,

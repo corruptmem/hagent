@@ -1,7 +1,7 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { AGENT_ID, DEFAULTS, fakeApi, makeAgent } from "../test/fakeApi";
+import { AGENT_ID, DEFAULTS, fakeApi } from "../test/fakeApi";
 import { renderApp } from "../test/render";
 
 describe("versions", () => {
@@ -29,8 +29,8 @@ describe("versions", () => {
     ).toBe(true);
   });
 
-  it("shows a version and restores it", async () => {
-    const api = fakeApi((call) => {
+  it("shows a version and has no restore action", async () => {
+    fakeApi((call) => {
       if (call.path === `/api/agents/${AGENT_ID}/versions/1`) {
         return {
           status: 200,
@@ -43,9 +43,6 @@ describe("versions", () => {
             definition: { ...DEFAULTS, name: "Old name" },
           },
         };
-      }
-      if (call.method === "POST" && call.path.endsWith("/restore")) {
-        return { status: 200, body: makeAgent({ version: 3 }) };
       }
       if (call.path.includes("/diff")) {
         return { status: 200, body: { from: 1, to: 2, changes: [] } };
@@ -60,17 +57,7 @@ describe("versions", () => {
     expect(
       await screen.findByLabelText("Definition of version 1"),
     ).toHaveTextContent("Old name");
-    await userEvent.click(screen.getByRole("button", { name: "Restore" }));
-    const dialog = screen.getByRole("dialog", { name: "Restore version" });
-    await userEvent.click(
-      within(dialog).getByRole("button", { name: "Restore version 1" }),
-    );
-    await waitFor(() => {
-      expect(api.calls).toContainEqual({
-        method: "POST",
-        path: `/api/agents/${AGENT_ID}/versions/1/restore`,
-        body: { base_version: 2 },
-      });
-    });
+    // The agent changes its own definition (TASK-105): no restore here.
+    expect(screen.queryByRole("button", { name: /Restore/ })).toBeNull();
   });
 });

@@ -42,6 +42,12 @@ Terms:
   before its prompt cache expired, with the tokens and the cost. The run of
   the compaction (``code-<agent ID>-<turn ID>-cache``) is not a turn: the
   module does not read the turn from it.
+- **Model**: each part from a model response (a text, thinking, a tool
+  call) has ``model``, the model name of that response. The model of a
+  turn (``model``) is the model of most of its parts. ``models`` lists the
+  provider calls of the turn and of its cache expiry compaction by purpose
+  and model, so that the chat can show each call on another model (a
+  sub-agent, the judge, a compaction).
 - **Redaction**: the module replaces each secret value (an API key, the
   link secret) in each text before it cuts the text, so that a cut never
   keeps the start of a secret. The response then gets a second pass.
@@ -112,7 +118,7 @@ from hagent_app.code.history import (
     refusal_hint,
 )
 from hagent_app.code.precompaction import EVENT as CACHE_EVENT
-from hagent_app.code.precompaction import META_CACHE
+from hagent_app.code.precompaction import META_CACHE, RUN_SUFFIX
 from hagent_app.code.refusal import EVENT as REFUSAL_EVENT
 from hagent_app.code.wake_store import load as load_wake
 from hagent_app.http.errors import ApiError, json_response
@@ -233,6 +239,8 @@ class _Builder:
     parts: list[dict[str, Any]] = field(default_factory=list)
     calls: dict[str, dict[str, Any]] = field(default_factory=dict)
     prompt_seen: bool = False
+    # The model name of the response that the builder reads now.
+    model: str | None = None
 
     def add(self, part: dict[str, Any]) -> dict[str, Any]:
         part["index"] = len(self.parts)
@@ -302,19 +310,33 @@ class _Builder:
         )
 
     def response(self, message: ModelResponse) -> None:
+        self.model = message.model_name or None
         for part in message.parts:
             if isinstance(part, TextPart):
-                self.add({"kind": "text", "final": False, "text": part.content})
+                self.add(
+                    {
+                        "kind": "text",
+                        "final": False,
+                        "text": part.content,
+                        "model": self.model,
+                    }
+                )
             elif isinstance(part, ThinkingPart):
                 self.add(
                     {
                         "kind": "thinking",
                         "hidden": not part.content,
                         "text": part.content,
+                        "model": self.model,
                     }
                 )
             elif isinstance(part, BaseToolCallPart):
-                self._call(part.tool_name, part.tool_call_id, part.args_as_json_str())
+                self._call(
+                    part.tool_name,
+                    part.tool_call_id,
+                    part.args_as_json_str(),
+                    self.model,
+                )
             elif isinstance(part, BaseToolReturnPart):
                 self._request_part(part)
             elif isinstance(part, CompactionPart):
@@ -327,8 +349,11 @@ class _Builder:
                 )
             else:
                 self.add({"kind": "other", "name": type(part).__name__, "text": ""})
+        self.model = None
 
-    def _call(self, tool: str, tool_call_id: str, arguments: str) -> dict[str, Any]:
+    def _call(
+        self, tool: str, tool_call_id: str, arguments: str, model: str | None = None
+    ) -> dict[str, Any]:
         call = self.add(
             {
                 "kind": "tool_call",
@@ -338,6 +363,7 @@ class _Builder:
                 "arguments": arguments,
                 "status": "no_result",
                 "result": None,
+                "model": model,
             }
         )
         self.calls[tool_call_id] = call
@@ -464,6 +490,7 @@ def add_running(
                 "arguments": "",
                 "status": "running",
                 "result": None,
+                "model": None,
             }
             parts.append(call)
             calls[event.tool_call_id] = call
@@ -706,6 +733,41 @@ def turn_cost(conn: sqlite3.Connection, invocation_id: str) -> dict[str, Any] | 
         "input_tokens": int(row[2] or 0),
         "output_tokens": int(row[3] or 0),
     }
+
+
+def turn_models(conn: sqlite3.Connection, invocation_id: str) -> list[dict[str, Any]]:
+    """The provider calls of one turn and of its cache expiry compaction
+    (the run ``<invocation ID>-cache``), by purpose and model, in the order
+    of their first call."""
+    rows = conn.execute(
+        "SELECT purpose, model, COUNT(*), SUM(cost_pusd), MIN(id) "
+        "FROM provider_calls WHERE invocation_id IN (?, ?) "
+        "GROUP BY purpose, model ORDER BY MIN(id)",
+        (invocation_id, invocation_id + RUN_SUFFIX),
+    ).fetchall()
+    return [
+        {
+            "purpose": r[0],
+            "model": r[1],
+            "calls": int(r[2]),
+            "cost_usd": float(from_pusd(int(r[3] or 0))),
+        }
+        for r in rows
+    ]
+
+
+def main_model(parts: Iterable[Mapping[str, Any]]) -> str | None:
+    """The model of most parts with a model; on a tie, the first one."""
+    counts: dict[str, int] = {}
+    for part in parts:
+        model = part.get("model")
+        if isinstance(model, str) and model:
+            counts[model] = counts.get(model, 0) + 1
+    if not counts:
+        return None
+    # A dict keeps the order of the first part, and max keeps the first of
+    # equal counts.
+    return max(counts, key=lambda m: counts[m])
 
 
 # ------------------------------------------------------------ the rows
@@ -1015,6 +1077,7 @@ class TranscriptReader:
             sources.insert(0, redact(update, self._forms))
         ident = run_id(self._agent_id, int(row["id"]))
         cost = await self._db.run(lambda c: turn_cost(c, ident))
+        models = await self._db.run(lambda c: turn_models(c, ident))
         turn_id = int(row["id"])
         notes = await self._db.run(lambda c: refusal_notes(c, self._agent_id, turn_id))
         parts = list(read.parts)
@@ -1027,6 +1090,8 @@ class TranscriptReader:
         return row | {
             "run_id": ident,
             "cost": cost,
+            "model": main_model(read.parts),
+            "models": models,
             "sources": sources,
             "history": read.state,
             "start_lost": read.start_lost,
@@ -1259,10 +1324,12 @@ __all__ = [
     "build_parts",
     "cut",
     "listed",
+    "main_model",
     "redact",
     "secret_forms",
     "snapshot_mark",
     "turn_cost",
     "turn_messages",
+    "turn_models",
     "wake_sources",
 ]

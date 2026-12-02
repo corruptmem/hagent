@@ -1914,8 +1914,8 @@ holds the runner. The app binds it to the wake service at start.
   dropped inside one turn is not in the newest snapshot of that turn, so
   the search does not find it. The operator can still find it with git.
 - **New conversation (TASK-88).** The operator can start a new
-  conversation (`POST api/agents/{id}/conversation/new`, and a button in
-  the chat). A provider can refuse each request of a stored conversation,
+  conversation (`POST api/agents/{id}/conversation/new`). The chat has no
+  button for it (TASK-104). A provider can refuse each request of a stored conversation,
   for example with "This request was blocked by our safety systems". The
   agent then cannot run, so the operator needs this action. The app
   records the repository event `conversation_new` with the newest turn ID
@@ -1927,7 +1927,8 @@ holds the runner. The app binds it to the wake service at start.
   and `state/` do not change. A pending `resume` reason goes. The route
   refuses while a turn runs. The error of a turn that a provider content
   refusal failed starts with `refusal: `. After two such turns in a row,
-  the chat shows the operator a hint with the action.
+  the conversation page sets `new_conversation_hint`. The chat does not
+  show it (TASK-104).
 - **Refusal recovery (TASK-90).** A refusal is rare, so the app recovers
   from it automatically, and the new conversation stays the manual last
   resort. The capability `RefusalRecovery` (`code/refusal.py`) acts when a
@@ -2412,7 +2413,25 @@ starts a sandbox process.
 - a timeout with a `processes` hint: the name `thread_start` and the
   invocation kind, not `timeout` (see below);
 - an invalid result: the first validation error code and its path;
-- an `agent.toml` error or an import error: the kind and the file.
+- an `agent.toml` error or an import error: the kind and the file;
+- a missing required output (TASK-108): the missing keys and the
+  invocation kind.
+
+**Required outputs (TASK-108).** An output table in `agent.toml` can take
+`required`: `true` for each invocation kind, or a list of kinds (the
+source filter). The agent owns this declaration, as it owns the outputs.
+After each valid result, the app checks that the invocation wrote each
+required output of its kind. A write is a value in `outputs` of the
+result (`None`, which HA shows as unknown, counts; to keep a value, send it again unchanged) or an `output.set` call
+that went through. A miss does not change the status or the response of
+the invocation. It is a failure with the fingerprint
+`missing_output:<keys>:<kind>`, and it enters the pending wake as an
+`error` reason. So it merges, counts, wakes the agent and blocks after
+the fix attempts like an exception. The wake has no reason kind of its
+own for it: the existing error path carries it to the model. Live
+invocations and shadow invocations get the same check. A test run
+(section 9.5) reports the missing outputs in its result and adds nothing
+to the pending wake.
 
 **Merge.** The app reuses the coalescing of task-57. The merge key of a
 pending error wake is the agent. Each failure adds to the count of its

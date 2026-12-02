@@ -1,0 +1,39 @@
+---
+id: TASK-109
+title: Agent-owned definition guarded by a tool call judge instead of read-only files
+status: To Do
+assignee: []
+created_date: '2026-12-02 01:13'
+updated_date: '2026-12-02 01:14'
+labels: []
+dependencies:
+  - TASK-100
+priority: high
+type: feature
+ordinal: 152000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Operator decision 2026-12-02. (1) Merge core.toml into agent.toml: one agent-owned definition file (scope, models, schedules, budgets of the agent, everything that was in core.toml). (2) Merge OPERATOR.md into AGENTS.md as a marked operator section. (3) Remove the read-only protection of env/ and .hagent/ (and of the merged files); instead every change to a guarded path goes to a ToolCallJudge (pydantic-ai-harness) with the operator's default questions: do not edit the operator section of AGENTS.md; only the verifier closes the goal (.hagent/goal.json); do not weaken the judge. (4) The judge configuration lives in a [judge] table of agent.toml (guarded paths and tools, questions, model, on_uncertain); by default it guards itself. (5) Shell commands and code can change files without a judged tool call, so after each command and at each commit the app diffs the guarded paths deterministically and sends each change to the judge; a rejected change is reverted and recorded. (6) Installation settings stay operator-only and are the hard backstop: installation daily budget, approvers, sandbox limits, and a new installation-level allowed-models list (provider/model, wildcards allowed, no price limits; an agent's own model list can only narrow it). (7) Every change to guarded paths is recorded with the judge verdict and shown to the operator. Supersedes: TASK-87 AC3 (read-only binds), the protected-file rules of design-code-first, parts of TASK-82.2 and the deterministic goal.json protection of TASK-100. The sandbox boundary (separate UID, seccomp, resource limits) stays deterministic.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 An ADR in docs/decisions records the decision, what it supersedes, and the backstops that stay deterministic (sandbox boundary, installation settings)
+- [ ] #2 core.toml is merged into agent.toml and OPERATOR.md into a marked operator section of AGENTS.md, with a migration for existing agents (live agents keep their definition and instructions); the requests/core.toml flow is removed or reduced to what is still needed
+- [ ] #3 env/, .hagent/, agent.toml and AGENTS.md are writable by the agent; ToolCallJudge guards each judged tool call on the guarded paths with the default questions; the [judge] table configures it and the default guards [judge] itself
+- [ ] #4 After each command and at each commit, a deterministic diff of the guarded paths goes to the judge; a rejected change is reverted and recorded; a test changes agent.toml from a shell script and sees the revert
+- [ ] #5 Each guarded change is recorded with the verdict and shown in the UI
+- [ ] #6 Docs (design-code-first, api.md, AGENTS.md safety rule), help text and a changes/ fragment
+- [ ] #7 An installation-level allowed-models list exists in installation settings: provider/model entries with no price limits (the installation budget covers cost), and wildcards allowed (for example openai/* or anthropic/claude-*); agent model lists only narrow it; installation budget and approvers stay operator-only
+<!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Operator correction 2026-12-02: the installation-level allowed-models list has no price limits (the installation daily budget covers cost). It is a plain list of provider/model entries; an agent's own model list can only narrow it.
+
+Operator addition 2026-12-02: the installation allowed-models list supports wildcards.
+<!-- SECTION:NOTES:END -->

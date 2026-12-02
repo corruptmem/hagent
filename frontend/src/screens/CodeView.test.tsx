@@ -68,6 +68,24 @@ const FILES: Record<string, CodeFile> = {
     size: 20,
     content: "def handle():\n    pass\n",
   },
+  "notes.txt": {
+    path: "notes.txt",
+    kind: "file",
+    size: 12,
+    content: "def not code\n",
+  },
+  "big.py": {
+    path: "big.py",
+    kind: "file",
+    size: 100_004,
+    content: "def f():\n" + "#".repeat(100_000),
+  },
+  "page.html": {
+    path: "page.html",
+    kind: "file",
+    size: 40,
+    content: '<script>alert(1)</script>\n<img src=x onerror="x()">\n',
+  },
 };
 const NEWEST: CodeCommitSummary = {
   id: SHA,
@@ -223,6 +241,51 @@ describe("code view: files", () => {
     expect(gutter?.textContent).toBe("1\n2");
   });
 
+  it("highlights a known file type and keeps the text and lines", async () => {
+    withRepo();
+    renderApp(`/agents/${AGENT_ID}/code?file=src/main.py`);
+    const content = await screen.findByLabelText("Content of src/main.py");
+    await waitFor(() => {
+      expect(content.querySelector(".hljs-keyword")).not.toBeNull();
+    });
+    expect(content.querySelector(".hljs-keyword")?.textContent).toBe("def");
+    expect(content.textContent).toBe("def handle():\n    pass");
+    const gutter = content.parentElement?.querySelector(".code-gutter");
+    expect(gutter?.textContent).toBe("1\n2");
+  });
+
+  it("shows markup in a file as text, never as elements", async () => {
+    withRepo();
+    renderApp(`/agents/${AGENT_ID}/code?file=page.html`);
+    const content = await screen.findByLabelText("Content of page.html");
+    await waitFor(() => {
+      expect(content.querySelector(".hljs-tag")).not.toBeNull();
+    });
+    expect(content.querySelector("script, img")).toBeNull();
+    expect(content.textContent).toBe(
+      '<script>alert(1)</script>\n<img src=x onerror="x()">',
+    );
+  });
+
+  it("keeps an unknown file type plain", async () => {
+    withRepo();
+    renderApp(`/agents/${AGENT_ID}/code?file=notes.txt`);
+    const content = await screen.findByLabelText("Content of notes.txt");
+    // A known type in the same test run proves that the chunk loads.
+    await import("../components/code/highlighter");
+    expect(content.querySelector("span")).toBeNull();
+    expect(content.textContent).toBe("def not code");
+  });
+
+  it("keeps a file above the limit plain", async () => {
+    withRepo();
+    renderApp(`/agents/${AGENT_ID}/code?file=big.py`);
+    const content = await screen.findByLabelText("Content of big.py");
+    await import("../components/code/highlighter");
+    expect(content.querySelector("span")).toBeNull();
+    expect(content.textContent).toHaveLength(100_009);
+  });
+
   it("marks a binary file", async () => {
     withRepo();
     renderApp(`/agents/${AGENT_ID}/code?file=logo.png`);
@@ -238,6 +301,99 @@ describe("code view: files", () => {
         /the setting code_agents is off \(code_agents_off\)/,
       ),
     ).toBeInTheDocument();
+  });
+});
+
+describe("code view: one column (TASK-107)", () => {
+  it("shows no folder tree", async () => {
+    withRepo();
+    renderApp(`/agents/${AGENT_ID}/code?path=src`);
+    await screen.findByRole("table", { name: "Folder contents" });
+    expect(screen.queryByRole("tree")).toBeNull();
+    expect(document.querySelector(".ws-tree, .ws-explorer")).toBeNull();
+  });
+
+  it("opens a file in place of the folder and goes back out", async () => {
+    withRepo();
+    const user = userEvent.setup();
+    const { router } = renderApp(`/agents/${AGENT_ID}/code`);
+    const table = await screen.findByRole("table", { name: "Folder contents" });
+    await user.click(within(table).getByRole("button", { name: "Open src" }));
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({ path: "src" });
+    });
+    await user.click(
+      await screen.findByRole("button", { name: "View src/main.py" }),
+    );
+    await screen.findByLabelText("Content of src/main.py");
+    // The file replaces the folder list.
+    expect(screen.queryByRole("table", { name: "Folder contents" })).toBeNull();
+    expect(router.state.location.search).toEqual({
+      path: "src",
+      file: "src/main.py",
+    });
+    expect(screen.getByRole("heading", { name: "main.py" })).toHaveFocus();
+
+    // Up returns to the folder of the file.
+    await user.click(screen.getByRole("button", { name: "Up to src" }));
+    await screen.findByRole("button", { name: "View src/main.py" });
+    expect(screen.queryByLabelText("Content of src/main.py")).toBeNull();
+    expect(router.state.location.search).toEqual({ path: "src" });
+  });
+
+  it("shows breadcrumbs and opens each folder from them", async () => {
+    withRepo();
+    const user = userEvent.setup();
+    const { router } = renderApp(`/agents/${AGENT_ID}/code?file=src/main.py`);
+    await screen.findByLabelText("Content of src/main.py");
+    const crumbs = screen.getByRole("navigation", { name: "Breadcrumbs" });
+    const items = within(crumbs).getAllByRole("listitem");
+    expect(items.map((i) => i.textContent)).toEqual([
+      "Repository",
+      "src",
+      "main.py",
+    ]);
+    expect(within(crumbs).getByText("main.py")).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    await user.click(within(crumbs).getByRole("button", { name: "src" }));
+    await screen.findByRole("button", { name: "View src/main.py" });
+    expect(router.state.location.search).toEqual({ path: "src" });
+    const top = screen.getByRole("navigation", { name: "Breadcrumbs" });
+    await user.click(within(top).getByRole("button", { name: "Repository" }));
+    await screen.findByRole("button", { name: "Open src" });
+    expect(router.state.location.search).toEqual({});
+  });
+
+  it("follows the browser back and forward buttons", async () => {
+    withRepo();
+    const user = userEvent.setup();
+    const { router } = renderApp(`/agents/${AGENT_ID}/code?path=src`);
+    await user.click(
+      await screen.findByRole("button", { name: "View src/main.py" }),
+    );
+    await screen.findByLabelText("Content of src/main.py");
+    router.history.back();
+    await screen.findByRole("button", { name: "View src/main.py" });
+    expect(screen.queryByLabelText("Content of src/main.py")).toBeNull();
+    router.history.forward();
+    await screen.findByLabelText("Content of src/main.py");
+    expect(screen.queryByRole("table", { name: "Folder contents" })).toBeNull();
+  });
+
+  it("keeps commits and uncommitted changes reachable", async () => {
+    withRepo();
+    const user = userEvent.setup();
+    renderApp(`/agents/${AGENT_ID}/code?file=src/main.py`);
+    await screen.findByLabelText("Content of src/main.py");
+    const nav = screen.getByRole("navigation", { name: "Code view" });
+    await user.click(within(nav).getByRole("button", { name: "Commits" }));
+    await screen.findByRole("table", { name: "Commits" });
+    await user.click(
+      within(nav).getByRole("button", { name: "Uncommitted changes" }),
+    );
+    await screen.findByRole("list", { name: "Uncommitted files" });
   });
 });
 
@@ -302,7 +458,7 @@ describe("code view: history", () => {
       await screen.findByRole("list", { name: "Uncommitted files" }),
     ).toHaveTextContent("src/extra.py");
     expect(screen.getByRole("note")).toHaveTextContent(
-      "The working tree has 250 changed files.",
+      "The working tree has 250 changed files:",
     );
     expect(screen.queryByLabelText("Diff against HEAD")).toBeNull();
   });
@@ -373,7 +529,7 @@ describe("code view: footer", () => {
       "above the warning limit of 512 MiB",
     );
     expect(within(footer).getByRole("note")).toHaveTextContent(
-      "it does not get smaller",
+      "only a change of the history outside the app",
     );
   });
 });
