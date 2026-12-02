@@ -468,6 +468,26 @@ async def test_a_stall_asks_the_operator_once(tmp_path: Path) -> None:
     assert link.withdrawn == ["q1"]
 
 
+async def test_new_instructions_withdraw_the_stall_question(tmp_path: Path) -> None:
+    link = Link()
+    ctx = SimpleNamespace(retry=0, max_retries=3)
+    state = await _state(tmp_path, link, stall_turns=1)
+    await state.verify(ctx)  # type: ignore[arg-type]
+    await state.end(ok=True)
+    assert link.asked
+    changed = await GoalState.start(
+        tmp_path,
+        OPERATOR + " Also keep the rooms dry.",
+        2,
+        _now,
+        stall_turns=1,
+        operator_link=link.link(),
+    )
+    assert changed.goal is not None
+    assert (changed.goal.status, changed.goal.escalation_request) == ("stale", "")
+    assert link.withdrawn == ["q1"]
+
+
 async def test_a_stall_without_an_operator_still_pauses(tmp_path: Path) -> None:
     ctx = SimpleNamespace(retry=0, max_retries=3)
     for link in (None, Link(fail=True)):

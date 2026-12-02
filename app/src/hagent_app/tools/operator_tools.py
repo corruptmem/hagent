@@ -39,6 +39,7 @@ from hagent_app.approvals.questions import (
     OperatorQuestion,
 )
 from hagent_app.tools.base import (
+    TURN_SOURCE,
     Args,
     Prepared,
     ShadowAction,
@@ -156,7 +157,9 @@ class RequestCall(_OperatorTool):
     async def authorize(
         self, ctx: ToolContext, env: ToolEnv, args: RequestCallArgs
     ) -> Prepared:
-        if ctx.origin != "code":
+        if ctx.origin != "code" or ctx.source == TURN_SOURCE:
+            # A turn, also a command of a turn (the hagent program), files
+            # its approvals by itself.
             raise ScopeDeniedError(
                 "tool_off", "operator.request_call is for the handler code only"
             )

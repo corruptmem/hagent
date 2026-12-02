@@ -37,6 +37,7 @@ from hagent_app.approvals.service import Filed
 from hagent_app.change_requests.service import RequestRow, decision_wake
 from hagent_app.code import records, turn_rows, wake_store
 from hagent_app.code.agent_toml import Declarations
+from hagent_app.code.calls import CodeCalls
 from hagent_app.code.capabilities import GOAL_RETRIES
 from hagent_app.code.conversation import (
     AGENTS_MAX_BYTES,
@@ -687,6 +688,12 @@ async def test_a_turn_has_no_request_call(rig: Rig) -> None:
     assert "operator.request_call" not in tools.allowed
     result = await tools.run("operator.request_call", {"tool": "ha.get_state"})
     assert result.error_code == "unknown_tool"
+    # A command of the turn (the hagent program) has the origin code and
+    # the source of the turn: the tool refuses it too.
+    command = CodeCalls(rig.h.executor.for_code(), agent, "turn-1", "code_turn")
+    held = {"tool": "ha.get_state", "arguments": {"entity_id": "light.kitchen"}}
+    refused = await command.run("operator.request_call", held)
+    assert refused.error_code == "tool_off"
     assert rig.h.store_calls() == []
 
 

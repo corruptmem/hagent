@@ -677,10 +677,14 @@ class GoalState:
             _LOG.warning("the goal file is not readable; it keeps its escalation")
             state.carry = salvage(data, stall_turns)
         changed = False
+        stall_question = ""
         if goal is not None and goal.operator_sha != state.sha:
             if goal.status != "stale":
                 goal.status = "stale"
                 goal.claim = None
+                # New instructions end a stall pause: the operator no longer
+                # needs to answer its question (TASK-86).
+                stall_question, goal.escalation_request = goal.escalation_request, ""
                 goal.event(
                     state._at(), turn, "stale", "the operator instructions changed"
                 )
@@ -696,6 +700,8 @@ class GoalState:
             await state.resume()
         if changed:
             await state.save()
+        if stall_question:
+            await state._withdraw(stall_question)
         state.distil = state.has_operator and (goal is None or goal.status == "stale")
         state.instructions = goal_instructions(goal, distil=state.distil)
         return state
@@ -748,13 +754,11 @@ class GoalState:
         request, goal.escalation_request = goal.escalation_request, ""
         goal.event(self._at(), self.turn, "resumed", why)
         await self.save()
-        if request and self.operator_link is not None:
+        if request:
             # The question about the stall is open after a "Resume goal":
-            # the operator no longer needs to answer it.
-            try:
-                await self.operator_link.withdraw(request)
-            except Exception:
-                _LOG.exception("cannot withdraw the stall question %s", request)
+            # the operator no longer needs to answer it. After an answer
+            # the withdraw changes nothing.
+            await self._withdraw(request)
         self.distil = self.has_operator and goal.status == "stale"
         return True
 
@@ -1052,6 +1056,16 @@ class GoalState:
             return
         if request:
             goal.escalation_request = request
+
+    async def _withdraw(self, request_id: str) -> None:
+        """Withdraw the open stall question ``request_id``. A failure is
+        logged."""
+        if self.operator_link is None:
+            return
+        try:
+            await self.operator_link.withdraw(request_id)
+        except Exception:
+            _LOG.exception("cannot withdraw the stall question %s", request_id)
 
     async def _waiting_on_operator(self) -> bool:
         """Whether the agent has an open request to the operator."""

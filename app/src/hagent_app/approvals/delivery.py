@@ -15,8 +15,10 @@ When it leaves ``pending``, ``deliver`` gives the decision to the agent:
    reason starts the next turn. The same transaction sets
    ``delivered_at``, so the reason arrives once. A request of the handler
    code (origin ``code``) starts an invocation with the source ``operator``.
-   ``delivered_at`` is set first, and cleared again when the router refuses
-   the invocation.
+   ``delivered_at`` is set first, and cleared again when the submit to the
+   router fails. The router records the invocation; when it refuses the
+   job later (for example the agent is off), the invocation record holds
+   the refusal, and the request row keeps the decision.
 
 At start, ``recover`` delivers each decided request that no agent got yet.
 An accepted call whose run started before an app stop and has no result
@@ -160,7 +162,7 @@ class RequestDelivery:
         if record.origin == "code":
             return await self._handler(record, data)
         delivered = await self._to_turn(
-            record.agent_id, data, lambda conn: _mark(conn, request_id)
+            record.agent_id, data, lambda conn: mark_delivered(conn, request_id)
         )
         if delivered:
             self._service.published(request_id, record.status)
@@ -186,7 +188,7 @@ class RequestDelivery:
     async def _handler(self, record: ApprovalRecord, data: Mapping[str, Any]) -> bool:
         if self._to_handler is None:
             return False
-        claimed = await self._db.run(lambda c: _mark(c, record.id))
+        claimed = await self._db.run(lambda c: mark_delivered(c, record.id))
         if not claimed:
             return False
         try:
@@ -212,7 +214,8 @@ def handler_request(agent_id: str, decision: Mapping[str, Any]) -> InvocationReq
     )
 
 
-def _mark(conn: sqlite3.Connection, request_id: str) -> bool:
+def mark_delivered(conn: sqlite3.Connection, request_id: str) -> bool:
+    """Set ``delivered_at`` of a request once. False: it was set before."""
     cur = conn.execute(
         "UPDATE approval_requests SET delivered_at = ? WHERE id = ? AND "
         "delivered_at IS NULL",

@@ -56,6 +56,9 @@ class Args(BaseModel):
 # The denial codes of an approval gate. They live here, not in the
 # executor, so that the approvals package can import them without an
 # import cycle (tools.executor -> ha_tools -> ... -> approvals).
+# The source of each call of a code turn, also of a command of the turn
+# (``code/conversation.py`` ``SOURCE``, TASK-86).
+TURN_SOURCE = "code_turn"
 APPROVAL_DENIAL_CODES = frozenset(
     {
         "approval_rejected",

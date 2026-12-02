@@ -55,7 +55,12 @@ from hagent_app.approvals.notifier import ApprovalMessage, Delivery, Notifier
 from hagent_app.http.events import ChangeEvents
 from hagent_app.storage import Database, transaction
 from hagent_app.tools.admin import CHANGE_COMMANDS, HELPER_DOMAINS
-from hagent_app.tools.base import ApprovalOutcome, Prepared, ToolContext
+from hagent_app.tools.base import (
+    TURN_SOURCE,
+    ApprovalOutcome,
+    Prepared,
+    ToolContext,
+)
 
 _LOG = logging.getLogger(__name__)
 
@@ -118,11 +123,6 @@ def _now() -> datetime:
 
 def _loads(text: str | None) -> Any:
     return json.loads(text) if text is not None else None
-
-
-# The source of each call of a code turn, also of a command of the turn
-# (``code/conversation.py`` ``SOURCE``).
-TURN_SOURCE = "code_turn"
 
 
 def request_origin(ctx: ToolContext) -> Origin:
