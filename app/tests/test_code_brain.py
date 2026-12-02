@@ -1161,12 +1161,14 @@ async def test_the_prune_keeps_a_run_whose_snapshot_git_skipped(
 def test_lacking_compares_the_size_and_never_matches_a_symlink(
     tmp_path: Path,
 ) -> None:
-    """TASK-134: a run file that ``main`` lacks, holds with another size, or
-    that is a symlink is lacking."""
+    """TASK-134: a run file that ``main`` lacks (a snapshot above the file
+    limit at its first commit), holds with another size, or that is a
+    symlink is lacking."""
     run = tmp_path / HISTORY / "run-1"
     run.mkdir(parents=True)
     (run / "run.json").write_text("{}")
     (run / "big.json").write_text("x" * 10)
+    (run / "new.json").write_text("x" * 20)
     (run / "link").symlink_to(run / "run.json")
     local = brain.run_files(tmp_path, ["run-1", "nope", "../x"])
     assert list(local) == ["run-1"]
@@ -1175,4 +1177,5 @@ def test_lacking_compares_the_size_and_never_matches_a_symlink(
     assert brain.lacking(local["run-1"], held) == [
         f"{prefix}/big.json",
         f"{prefix}/link",
+        f"{prefix}/new.json",
     ]

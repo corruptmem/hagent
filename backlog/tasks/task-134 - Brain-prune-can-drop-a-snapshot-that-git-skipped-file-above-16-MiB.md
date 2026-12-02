@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-02 20:51'
-updated_date: '2026-12-02 21:06'
+updated_date: '2026-12-02 21:07'
 labels: []
 dependencies: []
 priority: medium
@@ -45,4 +45,6 @@ TASK-130 review S1 (older than TASK-130): RepoService.brain_runs treats a run as
 - _brain_failed now uses a shared _repo_event helper. A failed insert is only logged.
 - Docs: docs/api.md (event brain_run_dropped), docs/design-code-first.md 11.3. Fragment changes/TASK-134.md.
 - Tests: test_the_prune_keeps_a_run_whose_snapshot_git_skipped (checked that it fails with the old drop rule) and test_lacking_compares_the_size_and_never_matches_a_symlink. Ran test_code_brain, test_code_cache_compaction, test_code_conversation, test_code_transcript, test_changelog: all pass. ruff and mypy on the touched files: clean.
+
+- Second commit: the lacking test also covers a path that main never held (a snapshot above the limit at its first commit); design-code-first 5.3 names the new prune rule.
 <!-- SECTION:NOTES:END -->

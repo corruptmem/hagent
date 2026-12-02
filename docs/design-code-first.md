@@ -291,7 +291,9 @@ file during the commit cannot change what the commit holds.
   longer has (an old run, section 11.3) leaves the commit and the index.
   A file that the read refuses (for example above 16 MiB) keeps the bytes
   of `main`, and the app records the repository event
-  `brain_file_skipped` with the path and the reason. A brain folder that
+  `brain_file_skipped` with the path and the reason. The prune then keeps
+  that run in the tree, up to a bound, and records `brain_run_dropped`
+  when it removes the run all the same (section 11.3, TASK-134). A brain folder that
   is not a folder of the app, or that holds more than 2,000 files or more
   than 256 MiB in all, makes no commit. The app then records the
   repository event `brain_commit_failed`.
