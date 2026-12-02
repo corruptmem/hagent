@@ -1,6 +1,7 @@
 [
   "add_task",
   "advisor",
+  "claim_goal_done",
   "code__reload",
   "create_directory",
   "delegate_task",
@@ -119,6 +120,7 @@
   "self__test_template",
   "self__update",
   "self__update_sub_agent",
+  "set_goal",
   "skill__list",
   "skill__load",
   "skill__write",
@@ -126,6 +128,7 @@
   "tool_search",
   "update_task_status",
   "update_task_statuses",
+  "wait_for_milestone",
   "web_fetch",
   "web_search",
   "workspace__clear",

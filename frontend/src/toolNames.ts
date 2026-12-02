@@ -112,6 +112,9 @@ export const TOOL_NAMES: Record<string, ToolName> = {
   logs__errors: { label: "List errors", group: "logs" },
   // The plan.
   write_plan: { label: "Write plan", group: "plan" },
+  set_goal: { label: "Set goal", group: "plan" },
+  claim_goal_done: { label: "Claim goal done", group: "plan" },
+  wait_for_milestone: { label: "Mark milestone waiting", group: "plan" },
   read_plan: { label: "Read plan", group: "plan" },
   add_task: { label: "Add plan step", group: "plan" },
   remove_task: { label: "Remove plan step", group: "plan" },
