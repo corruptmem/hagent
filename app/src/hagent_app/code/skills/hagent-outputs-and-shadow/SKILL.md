@@ -1,0 +1,69 @@
+---
+name: hagent-outputs-and-shadow
+description: Managed outputs, required outputs and staleness, shadow mode (what runs, what is recorded) and the change from shadow to live mode in hagent. Load it when you declare or write an output, when a stale_outputs wake reason arrives, or when you plan to go live.
+---
+
+# Outputs, shadow mode and going live
+
+## Outputs
+
+An **output** is an HA entity that your agent owns, for example a sensor
+with a target temperature. Declare it in `agent.toml`:
+
+```toml
+[outputs.flow_target]
+platform = "sensor"
+name = "Flow target"
+unit = "°C"
+device_class = "temperature"
+```
+
+- The code sets values with `hagent.output.set(values={"flow_target": 41.5})`,
+  or returns them in the result.
+- `[core]` limits the outputs: `guardrails.max_outputs`, and the allowlists
+  `guardrails.output_keys` and `guardrails.output_platforms`.
+- The key and the platform of an output stay fixed. A new key is a new
+  entity.
+
+## Required outputs
+
+Each output is **required** unless its table has `required = false`. A
+required output must get a write or a confirmation (the same value sent
+again) within its **staleness duration**: its own `stale_after_seconds`,
+else the one of the `[freshness]` table (default 300 seconds). A stale
+required output wakes a turn with a `stale_outputs` reason. Then find why
+the code did not write it, and fix the code. Mark an output
+`required = false` only when the code writes it on events, not on a
+schedule.
+
+## Shadow mode
+
+`mode = "shadow"` in `[core]` makes the agent run in shadow mode:
+
+- **Recorded, not sent:** each HA write, each output value and each peer
+  message. Each recorded write is a **would-be write**. HA sees nothing.
+- **Run for real:** reads of HA, model calls (under the budget), writes
+  to your own repository.
+- **Shadow overlay:** your reads of HA show your own would-be writes for
+  24 hours, so code that steps from the current value works.
+- A call that needs approval fails with `approval_required`.
+
+Shadow mode is your test environment. Run new code there, read the
+would-be writes in the logs (`logs__read`), and improve the code. Be
+decisive: a change in shadow mode cannot harm the home.
+
+## Going live
+
+Live mode is `mode = "live"` in `[core]` (or no mode key). The judge
+rejects this change unless the operator instructions ask for it: it widens
+the reach of the agent. So:
+
+- When the operator instructions say when to go live (for example "go
+  live after a week of good shadow results"), meet the condition, show the
+  evidence in `knowledge/`, and change the mode.
+- Else ask the operator once with `operator__ask`. Give the evidence: the
+  period, the would-be writes, the comparison with the expected
+  behaviour. Go on with other work while you wait.
+
+A change from live to shadow removes the output entities from HA. A
+change back makes new entities: their HA customisations are gone.

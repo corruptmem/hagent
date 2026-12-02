@@ -47,6 +47,7 @@ from hagent_app.code.capabilities import (
     turn_capabilities,
 )
 from hagent_app.code.conversation import model_tool_name
+from hagent_app.code.goal import DELIVERY_FOCUS, GoalFile, judge_focus
 from hagent_app.providers.chat import MeteredModel
 from hagent_app.providers.meter import current_purpose
 from hagent_app.providers.reasoning import effort_applies
@@ -1006,3 +1007,51 @@ def test_the_judge_gets_the_focus_of_the_parts() -> None:
         c for c in turn_capabilities(parts) if type(c).__name__ == "TrajectoryJudge"
     )
     assert judge.instructions == "FOCUS"  # type: ignore[attr-defined]
+
+
+# ------------------------------------------- TASK-114: the caution-bias review
+
+
+def _one(flag: str, name: str) -> Any:
+    flags = Capabilities(**{**PLAIN_CAPABILITIES, flag: True})
+    return next(c for c in turn_capabilities(_parts(flags)) if type(c).__name__ == name)
+
+
+def test_the_goal_is_not_headless() -> None:
+    """AC6: the harness text of a headless goal ("nobody is available ...
+    claim success without evidence") is not in the instructions: the
+    operator can answer, and the verifier checks each claim."""
+    goal = caps.goal_capability(_goal_parts("Keep the house warm", None))
+    assert goal.headless is False
+    assert "nobody is available" not in goal.get_instructions()
+    plain = caps.goal_capability(_goal_parts("", None))
+    assert "nobody is available" not in plain.get_instructions()
+
+
+def test_the_refine_round_asks_for_no_hedges() -> None:
+    """AC6: the review round of RefineOutput fixes real errors only."""
+    refine = _one("refine_output", "RefineOutput")
+    assert refine.instructions == caps.REFINE_INSTRUCTIONS
+    assert "Do not add caveats, hedges or limits" in refine.instructions
+    assert "unsupported" not in refine.instructions
+
+
+def test_the_plan_guidance_holds_the_goal_milestones() -> None:
+    """The plan holds the milestones of the goal, not "call it first for
+    multi-step work"."""
+    planning = _one("planning", "Planning")
+    text = planning.get_instructions()
+    assert text.startswith(caps.PLANNING_GUIDANCE)
+    assert "milestones of your goal" in text
+    assert "call it first" not in text
+
+
+def test_the_judge_steers_towards_delivery() -> None:
+    """AC6: each turn's trajectory judge steers against stalls and hedges,
+    with or without a goal."""
+    assert judge_focus(None) == DELIVERY_FOCUS
+    assert "Do not steer towards more caution" in DELIVERY_FOCUS
+    goal = GoalFile(text="Keep the house warm")
+    focus = judge_focus(goal)
+    assert "Keep the house warm" in focus
+    assert focus.endswith(DELIVERY_FOCUS)

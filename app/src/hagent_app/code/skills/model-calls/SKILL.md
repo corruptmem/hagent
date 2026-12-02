@@ -1,6 +1,6 @@
 ---
 name: model-calls
-description: Call chat models and decision models from your Python code with hagent.llm.ask and hagent.llm.decide. It explains the arguments, the answers, the errors, the test behaviour, the cost, and when a model call in code is worth it.
+description: Call chat models and decision models from your Python code with hagent.llm.ask and hagent.llm.decide. It explains the arguments, the answers, the errors, the test behaviour and the cost. Load it before your code calls a model.
 ---
 
 # Model calls from your code
@@ -18,9 +18,9 @@ applies the price limits and counts the cost toward your daily budget.
 
 ## The operator rules win
 
-`OPERATOR.md` and `core.toml` can limit model calls, for example "a normal
-cycle makes no model call". Follow them. They win over this skill and over
-your own instructions.
+The operator instructions (the operator section of `AGENTS.md`) can limit
+model calls, for example "a normal cycle makes no model call". Follow them.
+They win over this skill and over your own instructions.
 
 ## `hagent.llm.ask`
 
@@ -39,7 +39,7 @@ summary = reply["answer"]  # also: reply["model"] and reply["usage"]
 - The model gets **no tools and no history**. Put everything that it needs
   in `question` (at most 20,000 characters).
 - The model must be your fallback model, your summary model or a model in
-  the model allowlist of `core.toml` (`guardrails.models`). Another model
+  the model allowlist of `[core]` in `agent.toml` (`guardrails.models`). Another model
   fails with `model_not_allowed`.
 - Set `max_output_tokens` to the length that you need. Output tokens cost
   money.
@@ -135,22 +135,10 @@ except ToolError as err:
 ## When a model call is worth it
 
 A model call costs money and time (often seconds). Use one only when the
-code cannot get the answer in another way:
-
-- **Ambiguous or unstructured inputs**: free text, a message of a person,
-  a sensor pattern that the rules do not know.
-- **Rare edge cases** that your rules do not cover. Let the rules handle
-  the normal case.
-- **A summary for a person**: a notification text or a report.
-- **A choice with fuzzy criteria**, when a fixed rule gives bad results.
-
-Do not use a model call:
-
-- for anything that a deterministic rule or a fitted model in `state/`
-  can do. Fit a model from the history instead of asking each time;
-- in each cycle of a frequent invocation. The cost and the latency add up;
-- for a safety limit (for example a maximum temperature or a frost guard).
-  A safety limit must be a fixed rule in code.
+code cannot get the answer in another way. A safety limit (for example a
+maximum temperature or a frost guard) must be a fixed rule in code, never
+a model call. The library skill `choosing-a-model`, when your turns load
+it, gives the full rules.
 
 ## Good practice
 

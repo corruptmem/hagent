@@ -1,10 +1,10 @@
 ---
 id: TASK-82.3
 title: Move the turn preamble into a default AGENTS.md
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 00:25'
-updated_date: '2026-12-01 01:19'
+updated_date: '2026-12-02 13:29'
 labels:
   - code-first
 dependencies: []
@@ -28,4 +28,12 @@ The turn preamble (code/conversation.py) holds layout, workflow and tool guidanc
 
 <!-- SECTION:NOTES:BEGIN -->
 Operator (2026-12-01): the default instructions must say, as a general rule: shadow mode is the agent's test environment (every HA and output write is recorded, nothing reaches HA); the agent's own agent.toml declarations need no approval, only requests/ need an operator decision; chat messages in the management UI come from the operator. Seen live: an agent without this rule reverted a shadow activation as 'unapproved' and filed a request for an isolated test environment.
+
+Superseded by TASK-114 (operator decision 2026-12-02): harness guidance stays in the app (preamble and app skills) and is never copied into AGENTS.md, so AC 2 (a seeded AGENTS.md section) is dropped. The preamble now holds only the core and the safety rules; the how-to moved into app skills (AC 1 in spirit). The rules of the implementation notes (shadow mode is the test environment, agent.toml needs no approval, chat messages come from the operator) are in the TASK-114 preamble and in hagent-definition.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Folded into TASK-114: the turn preamble keeps only the core and the safety rules, and the guidance moved into app skills instead of a default AGENTS.md section.
+<!-- SECTION:FINAL_SUMMARY:END -->

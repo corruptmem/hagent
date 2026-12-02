@@ -1,8 +1,8 @@
 """The Pydantic AI and harness capabilities of a code turn (TASK-66.19).
 
-Design-code-first section 19 lists them. Each one is on by default, and the
-operator turns each one off in ``core.toml`` (``[capabilities]``, the
-definition section ``Capabilities``). ``turn_capabilities`` builds the list
+Design-code-first section 19 lists them. Each one is on by default, and
+``[core.capabilities]`` of ``agent.toml`` (the definition section
+``Capabilities``) turns each one off. ``turn_capabilities`` builds the list
 for one turn from these flags.
 
 Safety rules:
@@ -223,6 +223,28 @@ THREADS = 4
 GOAL = (
     "Handle each wake reason of the prompt. Leave the code of the agent "
     "running, and commit the work when it is done."
+)
+# The review round of ``RefineOutput`` (TASK-114). The harness default asks
+# for "anything unclear or unsupported", and the agents answered with the
+# same reply and more hedges. This text asks for a fix of real errors only.
+REFINE_INSTRUCTIONS = (
+    "Check your last answer against the request. If a fact in it is wrong or "
+    "a requested part is missing, fix it, with tools where needed. Do not add "
+    "caveats, hedges or limits that the answer did not need. Then give the "
+    "complete final answer again, revised or unchanged, without the check "
+    "itself."
+)
+# The guidance of ``Planning`` (TASK-114). It replaces the harness text
+# "for multi-step work, call it first": the plan of a code agent persists
+# across turns and holds the milestones of its goal.
+PLANNING_GUIDANCE = (
+    "Your plan persists across turns. It holds the milestones of your goal, "
+    "not the steps of one turn: write each milestone with `write_plan` when "
+    "you set or revise the goal, and pass the full plan each time. Keep one "
+    "step `in_progress`, and mark a step `completed` as soon as it is done. "
+    "Use `add_task` to add one step, `update_task_status` or "
+    "`update_task_statuses` to change the status of steps, and `read_plan` "
+    "to see the step IDs."
 )
 # The most output retries of a turn with a goal: each rejection of the goal
 # verifier uses one. A runaway limit only (TASK-117, TASK-118): the verifier
@@ -490,10 +512,15 @@ class CapabilityParts:
 
 def goal_capability(parts: CapabilityParts) -> Goal[None]:
     """The harness ``Goal`` capability of a turn (TASK-100): the goal of the
-    agent with the goal verifier, or the generic goal with no verifier."""
+    agent with the goal verifier, or the generic goal with no verifier.
+
+    ``headless=False`` (TASK-114): the harness text of a headless goal says
+    that nobody can answer and adds "do not ... claim success without
+    evidence". The operator can answer (``operator__ask``), the verifier
+    checks each claim, and the preamble holds the safety rules."""
     if not parts.goal.strip():
-        return Goal(goal=GOAL)
-    return Goal(goal=parts.goal, verify=parts.verify)
+        return Goal(goal=GOAL, headless=False)
+    return Goal(goal=parts.goal, verify=parts.verify, headless=False)
 
 
 def helper_agent(parts: CapabilityParts) -> ModelAgent[None, str]:
@@ -591,7 +618,7 @@ def _prompt_capabilities(  # noqa: PLR0912 - one branch for each flag
     if flags.handle_deferred_tool_calls:
         out.append(HandleDeferredToolCalls(handler=refuse_deferred))
     if flags.planning:
-        out.append(Planning() if parts.plan is None else Planning(store=parts.plan))
+        out.append(Planning(guidance=PLANNING_GUIDANCE, store=parts.plan))
     if flags.tool_search:
         out.append(
             ToolSearch(tools=_deferred, tool_description=TOOL_SEARCH_DESCRIPTION)
@@ -610,7 +637,7 @@ def _prompt_capabilities(  # noqa: PLR0912 - one branch for each flag
         sandboxed = [t for t in parts.tools if t.name in parts.code_tools]
         out.append(DirectCodeMode(sandboxed=sandboxed))
     if flags.refine_output:
-        out.append(RefineOutput())
+        out.append(RefineOutput(instructions=REFINE_INSTRUCTIONS))
     return out
 
 

@@ -1633,11 +1633,15 @@ invocation rows.
 The instructions of each turn have these parts, the most stable first,
 so that the provider prompt cache works:
 
-1. A fixed hagent preamble: the contract of section 9, the layout, the
-   protected files, the request files, and the rule "fix the cause, keep
-   the code running, commit when done".
-2. `OPERATOR.md`. The preamble states that it wins over `AGENTS.md` on
-   a conflict.
+1. A fixed hagent preamble: the identity, the contract of section 9, a
+   short layout, the judge, the trust frames, the safety rules and the
+   work defaults. TASK-114 cut it to about 3,000 characters (see "Core
+   prompt and app skills" below).
+2. The operator instructions: the operator section of `AGENTS.md`
+   (TASK-109), under the heading `# Operator instructions`, in a
+   `hagent_operator` element with the source `AGENTS.md operator
+   section`. The preamble states that it wins over the rest of
+   `AGENTS.md` on a conflict.
 3. The skill catalogue (the `Skills` capability).
 4. `AGENTS.md` (the `RepoContext` capability loads it). Pydantic AI puts
    the catalogue of deferred capabilities in front of the `RepoContext`
@@ -1650,6 +1654,61 @@ so that the provider prompt cache works:
    latest case, and the IDs of up to 5 invocations. For an invalid
    result: the validation errors and the result. For an attention
    request: each text with its count and the invocation IDs.
+
+**Core prompt and app skills (TASK-114).** The operator decided on
+2026-12-02 to split the guidance of a code agent by one test: would the
+statement change if hagent changed? If yes, it is **harness guidance**.
+It lives in the app: in the preamble or in an app skill. Each release
+updates it, and the app never copies it into an agent repository. If
+no, it is **build guidance**. It lives in the skill library
+(`skills-library/`, section 15). This replaces TASK-82.3, which planned
+to copy the guidance into a default `AGENTS.md` section.
+
+The preamble holds only what each turn needs: the identity, the
+contract, a short layout, the judge, the trust frames
+(`hagent_operator`, `hagent_data`, `hagent_chat`), the safety rules,
+the commit rule and the work defaults. A test keeps it at most 3,100
+characters in both chat variants (`MAX_PREAMBLE_CHARS`). The how-to
+detail is in the app skills. The harness lists each skill as a
+**deferred capability**, and the model loads it with `load_capability`.
+The preamble tells the agent to load `hagent-testing` before it changes
+the entry function: one live agent never used `hagent invoke` in 147
+turns.
+
+**Work defaults (TASK-114).** The operator found the code agents too
+cautious. The preamble says: be decisive; shadow mode is the test
+environment (the app records each HA and output write and sends nothing
+to HA); change the code, test it, commit it; prefer a working change and a
+test to a note about a limit; ask the operator with `operator__ask` only
+for what only the operator can give, ask once, and go on with other work.
+The skill `hagent-repository` adds: state a limit once, briefly, in
+`knowledge/`, not in `AGENTS.md` or in each reply. The review of the
+capabilities that add caution changed three parts (section 19.1):
+
+- harness `Goal`: `headless=False`. The headless text says that nobody
+  can answer, and adds "do not ... claim success without evidence". The
+  operator can answer through `operator__ask`, and the verifier checks
+  each claim. The preamble keeps the safety part: do not invent
+  credentials, and do not work around a scope check, an approval or the
+  judge.
+- harness `RefineOutput`: own instructions (`REFINE_INSTRUCTIONS`). The
+  default asked for "anything unclear or unsupported", and the agents
+  gave the same answer with more hedges. The new text asks for a fix of
+  real errors and missing parts only, and for no added caveats. The
+  capability stays on by default.
+- harness `TrajectoryJudge`: each turn gets a review focus
+  (`DELIVERY_FOCUS`). It steers when the agent documents a limit instead
+  of a fix, hedges, asks for what it can decide or test, or treats shadow
+  mode as unsafe. It never steers towards more caution. With an open
+  goal, the focus also holds the goal.
+
+The goal text (`GOAL_FRAME`) is shorter: the rules of the goal tools and
+of the turn end are in the skill `hagent-goals`. The rejection texts of
+the verifier still name each way out (`WAYS_OUT`).
+
+The work could not measure the turn length and the output before and
+after the change on recorded turns: the build has no access to the live
+system. Compare them on the live system after the release.
 
 **Goal and plan (TASK-100).** ADR
 [2026-12-02](decisions/2026-12-02-distil-the-agent-goal-and-close-it-with-a-verifier.md)
@@ -1844,8 +1903,8 @@ agent, so a load at the start and a write at the end lose no change.
 With an open goal, the preamble changes the chat rule: the agent goes on
 with the goal after a chat message, and the final text is a progress
 report that also answers each message. The trajectory judge gets the goal
-and its criteria as its review focus. It only steers: the goal verifier
-decides completion.
+and its criteria as its review focus, with the delivery focus of TASK-114.
+It only steers: the goal verifier decides completion.
 
 Built-ins: the goal uses the harness `Goal` (the loop and the retry text),
 `Planning` (the milestones) and `TrajectoryJudge` (the steering). The
@@ -2813,7 +2872,23 @@ later.
   it and commits. Each agent sees it read-only.
 - The harness `Skills` capability reads both libraries. A private skill
   with the name of a shared skill wins.
-- **App skills (TASK-84).** Until the shared repository exists
+- **App skills (TASK-84, TASK-114).** The app skills hold the harness
+  guidance (section 11.2, "Core prompt and app skills"). Each name starts
+  with `hagent-`, except `model-calls`, so that it is clear which skills
+  describe hagent:
+
+  | Skill | Content |
+  |---|---|
+  | `hagent-testing` | The test workflow of the entry function: unit tests with mocks, `hagent invoke`, commit, the check of the real invocations. Shadow mode as the test environment. |
+  | `hagent-cli` | The reference of the `hagent` program and the client library in commands: dry run, `--live`, the channel, the limits. |
+  | `model-calls` | `llm.ask` and `llm.decide` from code: arguments, answers, errors, tests and cost. |
+  | `hagent-goals` | `set_goal`, the milestones, `wait_for_milestone`, `claim_goal_done`, the verifier, the turn end and the stall pause. |
+  | `hagent-repository` | Where things go: `AGENTS.md`, `knowledge/`, the memory tools, `state/`, `workspace/`, private skills, the history search and git. The rules of the file, git and command tools. |
+  | `hagent-outputs-and-shadow` | Outputs, required outputs and staleness, shadow mode, and the change to live mode. |
+  | `hagent-definition` | `agent.toml` and `[core]`, the judge, package requests and questions to the operator. |
+
+  The text below gives the first form (TASK-84).
+- Until the shared repository exists
   (TASK-66.12), the app ships its skills in
   `app/src/hagent_app/code/skills/`: `hagent-cli` (the `hagent` program of
   section 10.4, its safety rules and workflows) and `model-calls` (how and
@@ -3107,7 +3182,8 @@ to the conversation, so that the new agent can study the difference.
 
 The operator decided on 2026-11-29: each capability of this table is on
 by default, and the operator turns each one off in `core.toml`, in the
-table `[capabilities]`. A **capability** is a Pydantic AI or harness part
+table `[capabilities]` (since TASK-109: `[core.capabilities]` of
+`agent.toml`). A **capability** is a Pydantic AI or harness part
 that adds instructions, tools, model settings or hooks to the agent run of
 a turn. `app/src/hagent_app/code/capabilities.py` builds the list for a
 turn from the flags. A pipeline agent ignores the table.
@@ -3118,10 +3194,10 @@ turn from the flags. A pipeline agent ignores the table.
 | harness `AnnounceWorkingDirectory` | yes | `capabilities.announce_working_directory` | Names `/repo` in the instructions. `FileSystem` and `Shell` add the same line; the lines merge. |
 | harness `ReportStaleFiles` | yes | `capabilities.report_stale_files` | Before each request, names the files that changed since the model read or wrote them, for example a `state/` file of the code. |
 | harness `CurrentTime` | yes | `capabilities.current_time` | The date and hour in the time zone of HA. A change of the hour is appended to the history, so the prompt cache stays valid. |
-| harness `Goal` | yes | `capabilities.goal` | The goal of the agent in the instructions, distilled from the operator instructions, with the goal tools `set_goal` and `claim_goal_done` (section 11.2, TASK-100). The verifier checks a claim with the summary model (purpose `code_goal_verify`), and only it marks the goal done. Off: no goal and no goal tools; a turn ends at its final answer. |
+| harness `Goal` | yes | `capabilities.goal` | The goal of the agent in the instructions, distilled from the operator instructions, with the goal tools `set_goal` and `claim_goal_done` (section 11.2, TASK-100). `headless=False` (TASK-114): no harness text "nobody is available ... claim success without evidence". The verifier checks a claim with the summary model (purpose `code_goal_verify`), and only it marks the goal done. Off: no goal and no goal tools; a turn ends at its final answer. |
 | harness `ReportToolErrors` | yes | `capabilities.report_tool_errors` | An exception of a tool goes to the model as a failed result with the tool name and the exception type. A budget stop still ends the turn: the next chat request goes through the same meter. |
 | Pydantic AI `HandleDeferredToolCalls` | yes | `capabilities.handle_deferred_tool_calls` | Refuses each deferred call (an approval or an external call), so the turn continues. The approval rules stay in the tool executor. |
-| harness `Planning` | yes | `capabilities.planning` | Plan tools for the turn. The plan stays in the tool results, so the prompt cache stays valid. The plan persists across turns in `.hagent/plan.json` (TASK-80.1) and holds the milestones of the goal (TASK-100). |
+| harness `Planning` | yes | `capabilities.planning` | Plan tools for the turn. The plan stays in the tool results, so the prompt cache stays valid. The plan persists across turns in `.hagent/plan.json` (TASK-80.1) and holds the milestones of the goal (TASK-100). Own guidance (`PLANNING_GUIDANCE`, TASK-114): the plan holds the goal milestones, not the steps of one turn. It replaces the harness text "for multi-step work, call it first". |
 | harness `SmartSearch` | yes | `capabilities.smart_search` | Code search by description in the tree. It needs a workspace with commands and `rg`, so it is offered only with `run_command`. Its file listing is a sandbox run of `rg`, which counts toward `sandbox.runs_per_turn`. The summary model judges up to 128 snippets for each search: one model call each (purpose `code_smart_search`). It covers the code search of TASK-66.10, not the search of the invocation records and of the turns. |
 | Pydantic AI `ToolSearch` | yes | `capabilities.tool_search` | Each request sends only the eager set (`EAGER_TOOLS` in `code/capabilities.py`, TASK-124) in full. The eager set holds the most used tools of 326 live turns and the tools that the turn contract needs (the goal tools, `load_capability`, the tool search). The tool search defers each other tool, also the direct core tools (`ha.*`, `knowledge.*`, `llm.*`, `output.set`), until the model searches for it. Native search where the provider has it, a local keyword search elsewhere. A found tool is the same function, so it goes through the tool executor. |
 | Pydantic AI `UseThreadExecutor` | yes | `capabilities.use_thread_executor` | Synchronous tool functions run in a pool of 4 threads of the app. The context of the turn (meter purpose, invocation) goes with each call. |
@@ -3141,8 +3217,8 @@ turn from the flags. A pipeline agent ignores the table.
 | harness `SubAgents` | yes | `capabilities.sub_agents` | `delegate_task` runs a helper agent on the chat model (purpose `code_sub_agent`) with the same tool functions as the turn, so each of its tool calls goes through the tool executor. A model menu lets the model pick another model for one delegation (TASK-123). The menu holds the chat model, the summary model and each model of `guardrails.models`, each with a note. A model is on the menu only if the agent and the installation setting `allowed_models` allow it. An allowlist entry with a price limit stays off the menu, because the helper path does not check price limits. `delegate_task` refuses a key off the menu before any request. The meter records each delegation with its model, so the turn footer and the step show it. A menu with one model is no menu. Definition files of sub-agents stay off. At most 100 delegations, 1000 requests and 2 hours each, depth 2: runaway detectors only, the cost budget is the real limit. |
 | harness `DynamicWorkflow` | yes | `capabilities.dynamic_workflow` | `run_workflow` runs a Monty script that calls the helper agent on the chat model. The harness has no model menu for a workflow. At most 100 helper calls, sharing the 1000 requests of the helper. The same tool rule as `SubAgents`. |
 | harness `CodeMode` | yes | `capabilities.code_mode` | `run_code` runs a Monty script that calls the hagent tools of the core (`ha.*`, `knowledge.*`, `llm.*`, `output.set`). Monty has no files and no network. Each tool call goes through the tool executor. The harness `CodeMode` puts a tool either in `run_code` or on the wire. `DirectCodeMode` wraps its own copy of the core tools, so each core tool is also a direct tool (TASK-124). The tool search does not defer the functions of `run_code`. |
-| harness `TrajectoryJudge` | yes | `capabilities.trajectory_judge` | Every 10 requests, the summary model reviews the recent turn and can steer it (purpose `code_judge`). With an open goal, its review focus is the goal, its criteria and the milestones. |
-| harness `RefineOutput` | yes | `capabilities.refine_output` | One more request before the turn ends: the model reviews its final text and gives it again. |
+| harness `TrajectoryJudge` | yes | `capabilities.trajectory_judge` | Every 10 requests, the summary model reviews the recent turn and can steer it (purpose `code_judge`). Its review focus steers towards delivery (`DELIVERY_FOCUS`, TASK-114). With an open goal, the focus also holds the goal, its criteria and the milestones. |
+| harness `RefineOutput` | yes | `capabilities.refine_output` | One more request before the turn ends: the model reviews its final text and gives it again. Own instructions (`REFINE_INSTRUCTIONS`, TASK-114): fix real errors and missing parts only, add no caveats or hedges. |
 
 Rules:
 

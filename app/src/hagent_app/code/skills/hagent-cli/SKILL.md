@@ -1,6 +1,6 @@
 ---
 name: hagent-cli
-description: Use the hagent command-line program and the client library in run_command to call your tools, test your entry function and read your logs. It explains the dry-run default, --live, shadow mode and the common workflows.
+description: Reference of the hagent command-line program and the client library in run_command - the subcommands, the dry-run default, --live, shadow mode, the channel, the limits and the common workflows. Load it before you call a tool from a command or a script. For the test workflow of the entry function, load hagent-testing.
 ---
 
 # The hagent command-line program
@@ -49,15 +49,13 @@ can repeat. `--args '<JSON object>'` gives all arguments at once.
 
 ## Common workflows
 
-Test the entry function after a change:
+Test the entry function after a change (`hagent-testing` gives the full
+workflow):
 
 ```bash
 hagent invoke --kind event --data '{"entity_id": "sensor.room_a_temperature"}'
 hagent invoke --invocation-id <ID>     # run a recorded invocation again
 ```
-
-The output has the status, the checked result, the would-be writes, the
-calls, stdout and stderr.
 
 Find a failure and its cause:
 
@@ -127,6 +125,7 @@ EOF
 
 ## When `hagent` is missing
 
-The program comes with the client library of your environment. An
-environment with an older client library has no `hagent` program. Then
-`hagent` says so: ask the operator to approve the new environment lock.
+The program comes with the client library of your environment. The app
+updates the client library at its start, with no approval, and the next
+turn prompt shows a `client_updated` entry. When `hagent` is still
+missing, ask the operator once with `operator__ask`.
