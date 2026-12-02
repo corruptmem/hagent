@@ -13,7 +13,7 @@ const APP = process.env.HARNESS_URL ?? "http://127.0.0.1:5199/";
 const out = process.argv[2];
 if (!out) throw new Error("Give the output folder.");
 const filter = new RegExp(process.argv[3] ?? ".");
-const widths = (process.argv[4] ?? "390,1440").split(",").map(Number);
+const widths = (process.argv[4] ?? "360,390,430,1440").split(",").map(Number);
 const schemes = (process.argv[5] ?? "light,dark").split(",");
 fs.mkdirSync(out, { recursive: true });
 
@@ -117,6 +117,75 @@ async function firstCommit(page) {
   return data.commits[0].id;
 }
 
+/**
+ * Runs in the page. Returns `small`: each visible control with a touch
+ * target under 44 by 44 px, and `cut`: each element that ends right of the
+ * window outside a box that scrolls or clips sideways. The target of a
+ * control is its box, grown by an absolute ::after box (styles.css, "Touch
+ * targets at phone width"). Exempt: a link in running text (WCAG 2.5.8),
+ * a link in an invocation row (the whole row takes the tap) and a bar of
+ * the activity chart (the filter chips do the same).
+ */
+function auditPage() {
+  const W = innerWidth;
+  const MIN = 44;
+  const CONTROLS =
+    "a[href],button,input:not([type=hidden]),select,textarea,summary,[role=tab]";
+  const px = (v) => (v.endsWith("px") ? Number.parseFloat(v) : 0);
+  const small = [];
+  for (const el of document.querySelectorAll(CONTROLS)) {
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0) continue;
+    const cs = getComputedStyle(el);
+    if (cs.visibility === "hidden") continue;
+    if (el.closest(".visually-hidden,.activity-row,.activity-chart")) continue;
+    if (el.tagName === "A" && cs.display === "inline" && el.closest("p,li"))
+      continue;
+    // A control inside a label: the label takes the tap.
+    const label = el.closest("label");
+    const box =
+      label && el.tagName === "INPUT" ? label.getBoundingClientRect() : r;
+    let w = box.width;
+    let h = box.height;
+    const after = getComputedStyle(el, "::after");
+    if (after.content !== "none" && after.position === "absolute") {
+      w = Math.max(w, r.width - px(after.left) - px(after.right));
+      h = Math.max(h, r.height - px(after.top) - px(after.bottom));
+    }
+    if (w < MIN - 0.5 || h < MIN - 0.5) {
+      const text = (
+        el.getAttribute("aria-label") ||
+        el.textContent ||
+        el.getAttribute("placeholder") ||
+        ""
+      )
+        .trim()
+        .slice(0, 30);
+      small.push(
+        `${el.tagName.toLowerCase()}.${[...el.classList].join(".")} [${text}] ${Math.round(w)}x${Math.round(h)}`,
+      );
+    }
+  }
+  const cut = [];
+  for (const el of document.querySelectorAll("body *")) {
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 || r.right <= W + 1) continue;
+    let box = el.parentElement;
+    while (box && box !== document.body) {
+      if (getComputedStyle(box).overflowX !== "visible") break;
+      box = box.parentElement;
+    }
+    if (
+      box &&
+      box !== document.body &&
+      box.getBoundingClientRect().right <= W + 1
+    )
+      continue;
+    cut.push(`${el.tagName.toLowerCase()}.${[...el.classList].join(".")}`);
+  }
+  return { small: [...new Set(small)], cut: [...new Set(cut)].slice(0, 20) };
+}
+
 const browser = await chromium.launch({
   executablePath: process.env.CHROME ?? "/usr/bin/google-chrome",
 });
@@ -154,9 +223,12 @@ for (const scheme of schemes) {
         const nav = document.querySelector(".nav-links");
         return nav ? nav.scrollWidth - nav.clientWidth : 0;
       });
+      // Touch targets under 44 px and content cut at the right edge
+      // (TASK-106). Only at phone width: a desktop has a mouse.
+      const audit = width <= 720 ? await page.evaluate(auditPage) : {};
       const file = `${out}/${name}-${width}-${scheme}.png`;
       await page.screenshot({ path: file, fullPage: true });
-      report.push({ name, width, scheme, overflow, navOverflow });
+      report.push({ name, width, scheme, overflow, navOverflow, ...audit });
     }
     if (misses.length)
       console.log(`${scheme} ${width}:`, [...new Set(misses)].join("\n"));
@@ -167,10 +239,15 @@ await browser.close();
 fs.writeFileSync(`${out}/report.json`, JSON.stringify(report, null, 1));
 console.log(
   report
-    .filter((r) => r.overflow > 0 || r.navOverflow > 0)
+    .filter(
+      (r) =>
+        r.overflow > 0 || r.navOverflow > 0 || r.small?.length || r.cut?.length,
+    )
     .map(
       (r) =>
-        `${r.name}-${r.width}: ${r.overflow}px overflow, ${r.navOverflow}px nav overflow`,
+        `${r.name}-${r.width}: ${r.overflow}px overflow, ${r.navOverflow}px nav overflow` +
+        (r.small?.length ? `, small targets: ${r.small.join("; ")}` : "") +
+        (r.cut?.length ? `, cut: ${r.cut.join("; ")}` : ""),
     )
-    .join("\n") || "no overflow",
+    .join("\n") || "no overflow, no small targets",
 );

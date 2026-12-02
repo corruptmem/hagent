@@ -68,6 +68,11 @@ const STATUSES = [
 ];
 /** The height of one row of the log, in pixels (see `.activity-row`). */
 const ROW_HEIGHT = 60;
+/**
+ * The height of one row at phone width (TASK-106): three lines, so that
+ * the agent and the numbers are not cut (see `.activity-row.phone`).
+ */
+const PHONE_ROW_HEIGHT = 84;
 // The browser keeps the choice to show the token counts.
 const TOKEN_COLUMNS_KEY = "hagent.inspect.tokenColumns";
 
@@ -326,6 +331,7 @@ export function Invocations({
 }: { traceId?: string | undefined } = {}) {
   const scoped = useScopedAgent();
   const phone = useMediaQuery(PHONE_QUERY);
+  const rowHeight = phone ? PHONE_ROW_HEIGHT : ROW_HEIGHT;
   const [agent, setAgent] = useState("");
   const [source, setSource] = useState("");
   const [path, setPath] = useState("");
@@ -674,44 +680,43 @@ export function Invocations({
               // Not the end time: a live reload keeps the list and the focus.
               key={JSON.stringify({ base, bucket, range })}
               items={items}
-              rowHeight={ROW_HEIGHT}
+              rowHeight={rowHeight}
               topKey={top}
               label="Invocations"
               getKey={(inv) => inv.id}
               // After a failed page, only the button tries again.
               onNearEnd={log.isFetchNextPageError ? undefined : loadMore}
               onScroll={(top) => {
-                atTop.current = top < ROW_HEIGHT;
+                atTop.current = top < rowHeight;
               }}
-              renderRow={(inv) => (
-                <div
-                  data-invocation={inv.id}
-                  className={
-                    inv.id === traceId
-                      ? "activity-row selected"
-                      : "activity-row"
-                  }
-                  aria-current={inv.id === traceId ? "true" : undefined}
-                  onClick={openRow}
-                >
-                  <span className="activity-line">
-                    <TraceRowLink invocationId={inv.id}>
-                      {rowTime(inv.created_at, now)}
-                    </TraceRowLink>
-                    {scoped ? null : (
-                      <span className="activity-agent">
-                        <AgentLink agentId={inv.agent_id} tab="invocations" />
-                      </span>
-                    )}
-                    <span className="activity-source">{sourceText(inv)}</span>
-                    <span
-                      className={`badge path-badge path-${inv.path ?? "none"}`}
-                    >
-                      {pathText(inv, ruleName(inv))}
-                    </span>
-                    <StatusChip tone={statusTone(inv.status)}>
-                      {inv.status}
-                    </StatusChip>
+              renderRow={(inv) => {
+                const time = (
+                  <TraceRowLink invocationId={inv.id}>
+                    {rowTime(inv.created_at, now)}
+                  </TraceRowLink>
+                );
+                const agent = scoped ? null : (
+                  <span className="activity-agent">
+                    <AgentLink agentId={inv.agent_id} tab="invocations" />
+                  </span>
+                );
+                const source = (
+                  <span className="activity-source">{sourceText(inv)}</span>
+                );
+                const path = (
+                  <span
+                    className={`badge path-badge path-${inv.path ?? "none"}`}
+                  >
+                    {pathText(inv, ruleName(inv))}
+                  </span>
+                );
+                const status = (
+                  <StatusChip tone={statusTone(inv.status)}>
+                    {inv.status}
+                  </StatusChip>
+                );
+                const code = (
+                  <>
                     {inv.error_code ? (
                       <span className="activity-code">{inv.error_code}</span>
                     ) : null}
@@ -724,23 +729,71 @@ export function Invocations({
                         into {inv.coalesced_into.slice(0, 8)}
                       </TraceRowLink>
                     ) : null}
-                    <span className="activity-num duration" title="Duration">
-                      {formatDuration(inv.started_at, inv.finished_at)}
-                    </span>
-                    <span className="activity-num cost" title={costOf(inv)[1]}>
-                      {formatUsd(costOf(inv)[0])}
-                    </span>
-                    {showTokens ? (
-                      <span className="activity-num tokens" title="Tokens">
-                        {tokenText(inv)}
+                  </>
+                );
+                const duration = (
+                  <span className="activity-num duration" title="Duration">
+                    {formatDuration(inv.started_at, inv.finished_at)}
+                  </span>
+                );
+                const cost = (
+                  <span className="activity-num cost" title={costOf(inv)[1]}>
+                    {formatUsd(costOf(inv)[0])}
+                  </span>
+                );
+                const tokens = showTokens ? (
+                  <span className="activity-num tokens" title="Tokens">
+                    {tokenText(inv)}
+                  </span>
+                ) : null;
+                return (
+                  <div
+                    data-invocation={inv.id}
+                    className={[
+                      "activity-row",
+                      phone ? "phone" : "",
+                      inv.id === traceId ? "selected" : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" ")}
+                    aria-current={inv.id === traceId ? "true" : undefined}
+                    onClick={openRow}
+                  >
+                    {phone ? (
+                      <>
+                        <span className="activity-line">
+                          {time}
+                          {agent}
+                          {status}
+                          {cost}
+                        </span>
+                        <span className="activity-line activity-meta">
+                          {source}
+                          {path}
+                          {code}
+                          {duration}
+                          {tokens}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="activity-line">
+                        {time}
+                        {agent}
+                        {source}
+                        {path}
+                        {status}
+                        {code}
+                        {duration}
+                        {cost}
+                        {tokens}
                       </span>
-                    ) : null}
-                  </span>
-                  <span className="activity-preview">
-                    {inv.result_preview ?? inv.fallback_reason ?? ""}
-                  </span>
-                </div>
-              )}
+                    )}
+                    <span className="activity-preview">
+                      {inv.result_preview ?? inv.fallback_reason ?? ""}
+                    </span>
+                  </div>
+                );
+              }}
             />
             <p className="activity-footer">
               <span className="muted">

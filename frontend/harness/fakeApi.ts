@@ -6,7 +6,12 @@
 import { CACHE_LIFETIMES, LIBRARY_SKILLS } from "./seed/cache";
 import defaults from "../src/test/fixtures/defaults.json";
 import { AGENTS, AGENT_SUMMARIES, versionsOf } from "./seed/agents";
-import { chatTimeline, conversation, conversationTurn } from "./seed/chat";
+import {
+  chatTimeline,
+  conversation,
+  conversationTurn,
+  goalView,
+} from "./seed/chat";
 import {
   APPROVALS,
   approvalList,
@@ -124,6 +129,7 @@ const GET: Route[] = [
         ),
       ),
   ],
+  [/^api\/agents\/(\w+)\/conversation\/goal$/, (m) => ok(goalView(m[1] ?? ""))],
   [
     /^api\/agents\/(\w+)\/conversation\/turns\/(\d+)$/,
     (m) => {

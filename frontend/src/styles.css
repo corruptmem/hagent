@@ -259,16 +259,19 @@ main {
 }
 
 @media (max-width: 720px) {
+  :root {
+    /* The height of the bottom navigation bar, without the safe area. */
+    --hg-bottom-bar: 57px;
+  }
+
   .shell {
     flex-direction: column;
   }
 
-  /* At phone width the navigation is one bar at the top: the brand, the
-   * status and the refresh on the first row, the sections below. */
+  /* At phone width (TASK-106) the brand, the status and Refresh are one
+   * row at the top. The row scrolls away with the page. The sections are
+   * a fixed bar at the bottom of the window, in reach of one thumb. */
   .sidebar {
-    position: sticky;
-    top: 0;
-    z-index: 5;
     width: auto;
     border-right: none;
     border-bottom: 1px solid var(--hg-color-divider);
@@ -276,23 +279,23 @@ main {
 
   .sidebar-inner {
     position: static;
-    display: grid;
-    grid-template-columns: 1fr auto;
-    gap: 0;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--hg-space-2);
     height: auto;
-    padding: var(--hg-space-2) var(--hg-space-3) 0;
+    padding: var(--hg-space-1) var(--hg-space-3);
   }
 
   .brand {
-    grid-area: 1 / 1;
-    min-height: 32px;
+    min-height: 44px;
     margin: 0;
     padding: 0;
     font-size: var(--hg-font-size-m);
   }
 
   .sidebar-foot {
-    grid-area: 1 / 2;
     margin: 0;
     padding: 0;
     border: none;
@@ -303,29 +306,37 @@ main {
   }
 
   button.refresh {
-    width: 32px;
+    width: 44px;
+    min-height: 44px;
     padding: 0;
   }
 
-  .nav-links {
-    grid-area: 2 / 1 / 3 / 3;
+  /* Two classes: .scroll-x below sets a position too. */
+  .nav-links.scroll-x {
+    position: fixed;
+    z-index: 8;
+    right: 0;
+    bottom: 0;
+    left: 0;
     flex-direction: row;
-    gap: var(--hg-space-1);
-    margin: 0 calc(-1 * var(--hg-space-3));
-    padding: 0 var(--hg-space-2);
+    gap: 0;
+    padding: 0 var(--hg-space-1) env(safe-area-inset-bottom);
+    border-top: 1px solid var(--hg-color-divider);
+    background: var(--hg-color-nav-bg);
+    box-shadow: 0 -1px 3px var(--hg-shadow-color);
   }
 
   /* A tab bar: five items of equal width, the icon above a short label,
-   * so that no item is cut at 390 px. */
+   * so that no item is cut at 360 px. */
   .nav-links a {
     flex: 1 1 0;
     flex-direction: column;
     justify-content: center;
     gap: 2px;
     min-width: 0;
-    min-height: 48px;
+    min-height: 56px;
     padding: var(--hg-space-1) 0;
-    border-bottom: 2px solid transparent;
+    border-top: 2px solid transparent;
     border-radius: 0;
     font-size: var(--hg-font-size-xs);
     line-height: var(--hg-line-height-condensed);
@@ -340,13 +351,16 @@ main {
   }
 
   .nav-links a.active {
-    border-bottom-color: var(--hg-color-primary-fill);
+    border-top-color: var(--hg-color-primary-fill);
     background: none;
     box-shadow: none;
   }
 
   main {
-    padding: var(--hg-space-4) var(--hg-space-3) var(--hg-space-5);
+    padding: var(--hg-space-4) var(--hg-space-3)
+      calc(
+        var(--hg-space-5) + var(--hg-bottom-bar) + env(safe-area-inset-bottom)
+      );
   }
 }
 
@@ -1167,6 +1181,15 @@ fieldset .empty-state,
   display: flex;
   justify-content: center;
   pointer-events: none;
+}
+
+/* At phone width, a toast shows above the bottom navigation bar. */
+@media (max-width: 720px) {
+  .toast-region {
+    bottom: calc(
+      var(--hg-space-4) + var(--hg-bottom-bar) + env(safe-area-inset-bottom)
+    );
+  }
 }
 
 .toast {
@@ -3125,15 +3148,42 @@ a.agent-name {
   text-overflow: ellipsis;
 }
 
-@media (max-width: 720px) {
-  .activity-line > .path-badge {
-    flex: 0 1 9em;
-    max-width: 9em;
-  }
+/* The phone row (TASK-106): three lines. The time, the agent, the result
+ * and the cost; then the source, the path and the duration; then the
+ * preview. The agent and the source take the free width. */
+.activity-row.phone {
+  gap: var(--hg-space-1);
+}
 
-  .activity-line > a:first-child {
-    flex-basis: auto;
-  }
+.activity-row.phone .activity-line > a:first-child {
+  flex: 0 0 auto;
+}
+
+.activity-row.phone .activity-line > .activity-agent {
+  flex: 1 1 auto;
+  max-width: none;
+}
+
+.activity-row.phone .activity-num.cost {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
+.activity-row.phone .activity-meta > .activity-source {
+  flex: 0 1 auto;
+}
+
+.activity-row.phone .activity-meta > .path-badge {
+  flex: 0 1 auto;
+  max-width: 12em;
+}
+
+.activity-row.phone .activity-num.duration {
+  flex: 0 0 auto;
+}
+
+.activity-row.phone .activity-num.tokens {
+  flex: 0 1 auto;
 }
 
 /* Key figures as tiles (task-56). */
@@ -4046,4 +4096,152 @@ a.agent-name:hover {
   display: inline-block;
   margin-top: var(--hg-space-1);
   text-decoration: none;
+}
+
+/* ------------------------------------------- Touch targets at phone width */
+
+/*
+ * TASK-106: at phone width each control is a touch target of at least
+ * 44 by 44 px. Text controls and buttons grow to 44 px. A small control
+ * (an About button, a tree toggle, a switch, a link in a table) keeps its
+ * look: an invisible ::after box around it takes the tap. harness/shots.mjs
+ * measures the targets, the ::after box included.
+ */
+@media (max-width: 720px) {
+  :root {
+    --hg-control-height: 44px;
+    --hg-control-height-s: 36px;
+  }
+
+  button.small,
+  button.reset-field,
+  table.data td .actions button.small,
+  table.data td.actions button.small,
+  table.data td .actions button.icon-button {
+    min-height: 44px;
+  }
+
+  table.data td .actions button.icon-button {
+    width: 44px;
+  }
+
+  .tabs a {
+    min-height: 44px;
+  }
+
+  summary {
+    min-height: 44px;
+  }
+
+  /* A label around a check box or a radio button is its touch target. */
+  label:has(> input[type="checkbox"]),
+  label:has(> input[type="radio"]) {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--hg-space-2);
+    min-height: 44px;
+  }
+
+  input[type="checkbox"],
+  input[type="radio"] {
+    width: 22px;
+    height: 22px;
+  }
+
+  /* The filter chips and the 36 px buttons: 4 px more above and below. */
+  .filter-chips {
+    row-gap: var(--hg-space-2);
+  }
+
+  .filter-chips .filter-chip,
+  .code-sections button,
+  .chip button {
+    position: relative;
+  }
+
+  .filter-chips .filter-chip::after,
+  .code-sections button::after {
+    position: absolute;
+    inset: -4px 0;
+    content: "";
+  }
+
+  .chip button {
+    min-height: 36px;
+  }
+
+  .chip button::after {
+    position: absolute;
+    inset: -4px -2px;
+    content: "";
+  }
+
+  /* The collapsible lines of the chat and the transcript. */
+  .chat-system > summary,
+  .chat-tool > summary,
+  .wake > .chat-tool > summary,
+  .transcript-step > summary,
+  .transcript-group > summary {
+    min-height: 44px;
+  }
+
+  /* Small controls that keep their size: a larger invisible box. */
+  button.explain-button,
+  .ws .ws-tree .ws-tree-toggle,
+  .switch input[type="checkbox"],
+  button.link,
+  table.data td a,
+  a.agent-name,
+  a.waiting-marker,
+  .breadcrumb a,
+  .chat-meta a,
+  .card-actions a,
+  .trace-panel-header a {
+    position: relative;
+  }
+
+  button.explain-button::after {
+    position: absolute;
+    inset: -13px;
+    content: "";
+  }
+
+  /* A tree row is 44 px high, so the tap areas of two rows do not meet. */
+  .ws .ws-tree-row {
+    min-height: 44px;
+  }
+
+  .ws .ws-tree .ws-tree-toggle::after {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 44px;
+    height: 44px;
+    content: "";
+    transform: translate(-50%, -50%);
+  }
+
+  .switch input[type="checkbox"]::after {
+    position: absolute;
+    inset: -12px -5px;
+    content: "";
+  }
+
+  /* A text link: 44 px high, and at least 44 px wide around its centre. */
+  button.link::after,
+  table.data td a::after,
+  a.agent-name::after,
+  a.waiting-marker::after,
+  .breadcrumb a::after,
+  .chat-meta a::after,
+  .card-actions a::after,
+  .trace-panel-header a::after {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: max(calc(100% + 8px), 44px);
+    height: max(100%, 44px);
+    content: "";
+    transform: translate(-50%, -50%);
+  }
 }

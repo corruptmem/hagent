@@ -39,10 +39,23 @@ finds a seed that no longer matches the API.
      node harness/shots.mjs <out dir> [filter] [widths] [schemes]
    ```
 
-   The defaults are all screens, 390 and 1440 px, light and dark. The
+   The defaults are all screens, 360, 390, 430 and 1440 px, light and
+   dark. The
    browser clock stops at 2026-11-30 12:00 UTC, so each run gives the same
    relative times.
 
 `shots.mjs` writes `report.json` with the sideways overflow of each
-screen, and prints each route that the fake API does not know. Add a new
+screen, and prints each route that the fake API does not know. At 720 px
+or less it also writes two lists for each screen (TASK-106):
+
+- `small`: each visible control with a **touch target** under 44 by
+  44 px. The touch target is the box of the control, grown by its
+  absolute `::after` box. A link in running text, a link in an invocation
+  row (the row takes the tap) and a bar of the activity chart are exempt.
+- `cut`: each element that ends right of the window outside a box that
+  scrolls or clips sideways.
+
+The script prints each screen with an overflow, a small target or a cut
+element. A full-page screenshot shows the fixed bottom navigation bar at
+the bottom of the first window height, not at the end of the page. Add a new
 route to `fakeApi.ts` when a new screen needs one.
