@@ -230,6 +230,107 @@ describe("invocation trace", () => {
     ).toHaveLength(1);
   });
 
+  it("shows how long a failed provider call ran (TASK-101)", async () => {
+    const trace = makeTrace({
+      provider_calls: [
+        makeProviderCall({
+          status: "error",
+          error: "TimeoutError: ",
+          started_at: "2026-12-01T10:00:00+00:00",
+          finished_at: "2026-12-01T10:05:00+00:00",
+          output_tokens: 0,
+        }),
+      ],
+    });
+    fakeApi((call) =>
+      call.path === `/api/inspect/invocations/${INV_ID}`
+        ? { status: 200, body: trace }
+        : undefined,
+    );
+    renderApp(`/inspect/invocations/${INV_ID}`);
+    const table = await screen.findByRole("table", { name: "Provider calls" });
+    const headers = within(table)
+      .getAllByRole("columnheader")
+      .map((h) => h.getAttribute("aria-label") ?? h.textContent);
+    const column = headers.indexOf("Started");
+    expect(column).toBeGreaterThan(0);
+    const [row] = within(table).getAllByRole("row").slice(1);
+    if (!row) throw new Error("no row");
+    expect(row).toHaveTextContent(
+      "TimeoutError: (after 5 min 0 s; 0 output tokens recorded)",
+    );
+    expect(within(row).getAllByRole("cell")[column]).toHaveTextContent(
+      "5 min 0 s",
+    );
+  });
+
+  it("shows a code argument as plain text (TASK-101)", async () => {
+    const base = makeTrace();
+    const [turn] = base.turns;
+    const [first] = turn?.tool_calls ?? [];
+    if (!turn || !first) throw new Error("no tool call");
+    const trace: Trace = {
+      ...base,
+      turns: [
+        {
+          ...turn,
+          tool_calls: [
+            {
+              ...first,
+              tool: "run_code",
+              arguments: { code: "a = 1\nprint(a)", timeout: 5 },
+            },
+            { ...first, seq: 2, arguments: '{"code": "x = ' },
+          ],
+        },
+      ],
+    };
+    fakeApi((call) =>
+      call.path === `/api/inspect/invocations/${INV_ID}`
+        ? { status: 200, body: trace }
+        : undefined,
+    );
+    renderApp(`/inspect/invocations/${INV_ID}`);
+    const code = await screen.findByLabelText("Argument code");
+    expect(code.textContent).toBe("a = 1\nprint(a)");
+    const [rest, cut] = screen.getAllByLabelText("Arguments");
+    expect(rest?.textContent).toContain('"timeout": 5');
+    expect(rest?.textContent).not.toContain("print");
+    // A cut argument text shows as it is.
+    expect(cut?.textContent).toBe('{"code": "x = ');
+  });
+
+  it("links a cache compaction run to the turn it compacted", async () => {
+    const base = makeTrace({ turns: [] });
+    const runId = `code-${AGENT_ID}-7-cache`;
+    const trace: Trace = {
+      ...base,
+      invocation: {
+        ...base.invocation,
+        id: runId,
+        source: "cache_compaction",
+        path: "conversation",
+        compacted_turn: { invocation_id: `code-${AGENT_ID}-7`, turn_id: 7 },
+      },
+    };
+    fakeApi((call) =>
+      call.path === `/api/inspect/invocations/${runId}`
+        ? { status: 200, body: trace }
+        : undefined,
+    );
+    renderApp(`/inspect/invocations/${runId}`);
+    expect(
+      await screen.findByRole("heading", {
+        name: /cache compaction after turn 7/,
+      }),
+    ).toBeInTheDocument();
+    expect(
+      within(screen.getByLabelText("Compacted turn")).getByRole("link", {
+        name: "turn 7",
+      }),
+    ).toHaveAttribute("href", `/inspect/invocations/code-${AGENT_ID}-7`);
+  });
+
   it("shows the spec of the rule version that answered", async () => {
     const trace = makeTrace({ turns: [] });
     trace.invocation = {

@@ -62,6 +62,44 @@ function resultSummary(call: TraceToolCall): string {
   return `${state} · ${size} characters${call.cut ? " (cut for the model)" : ""}`;
 }
 
+/**
+ * The arguments of a tool call. A text argument with more than one line,
+ * for example the code of a code tool, shows as its plain text, so that
+ * its line breaks do not show as escapes. The other arguments show as
+ * JSON. The trace of a conversation turn cuts long arguments: they are
+ * then one JSON text.
+ */
+function ToolArguments({ value }: { value: unknown }) {
+  if (typeof value === "string") {
+    return (
+      <CodeBlock label="Arguments" variant="content">
+        {value}
+      </CodeBlock>
+    );
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return <Json label="Arguments" value={value} />;
+  }
+  const entries = Object.entries(value);
+  const lines = (v: unknown): v is string =>
+    typeof v === "string" && v.includes("\n");
+  const texts = entries.filter((e): e is [string, string] => lines(e[1]));
+  if (texts.length === 0) return <Json label="Arguments" value={value} />;
+  const rest = entries.filter((e) => !lines(e[1]));
+  return (
+    <>
+      {rest.length > 0 ? (
+        <Json label="Arguments" value={Object.fromEntries(rest)} />
+      ) : null}
+      {texts.map(([key, text]) => (
+        <CodeBlock key={key} label={`Argument ${key}`} variant="content">
+          {text}
+        </CodeBlock>
+      ))}
+    </>
+  );
+}
+
 /** The tool calls of a turn as a table. */
 function ToolCalls({
   calls,
@@ -90,7 +128,7 @@ function ToolCalls({
               <td>{call.seq}</td>
               <td>
                 <Fold compact={compact} summary={call.tool}>
-                  {() => <Json label="Arguments" value={call.arguments} />}
+                  {() => <ToolArguments value={call.arguments} />}
                 </Fold>
               </td>
               <td>
@@ -397,6 +435,7 @@ const SOURCE_WORDS: Record<string, string> = {
   system: "app",
   invoke: "automation",
   assist: "Assist",
+  cache_compaction: "cache compaction",
 };
 
 const PATH_WORDS: Record<string, string> = {
@@ -433,9 +472,11 @@ export function Trace({
           {agentName(inv.agent_id)}:{" "}
           {inv.turn
             ? `conversation turn ${String(inv.turn.turn_id)} (${inv.turn.reasons.join(", ")})`
-            : (reviewWords(requestReview(inv.source, inv.request)) ??
-              SOURCE_WORDS[inv.source] ??
-              inv.source)}
+            : inv.compacted_turn
+              ? `cache compaction after turn ${String(inv.compacted_turn.turn_id)}`
+              : (reviewWords(requestReview(inv.source, inv.request)) ??
+                SOURCE_WORDS[inv.source] ??
+                inv.source)}
         </h2>
       </div>
       {compact ? null : <Intro id="trace" />}
@@ -499,6 +540,16 @@ export function Trace({
               </InvocationLink>
             </span>
           ))}
+        </p>
+      ) : null}
+      {inv.compacted_turn ? (
+        <p aria-label="Compacted turn">
+          This run compacted the conversation before the prompt cache expired.
+          The last turn before it:{" "}
+          <InvocationLink invocationId={inv.compacted_turn.invocation_id}>
+            turn {inv.compacted_turn.turn_id}
+          </InvocationLink>
+          .
         </p>
       ) : null}
       {trace.data.coalesced && trace.data.coalesced.count > 0 ? (

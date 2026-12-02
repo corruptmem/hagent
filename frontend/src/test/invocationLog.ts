@@ -177,7 +177,8 @@ export function logApi(state: {
       );
       return ok(summarise(state.rows, since, until));
     }
-    const trace = /^\/api\/inspect\/invocations\/([0-9a-f]{32})$/.exec(
+    // Each ID form: 32 hex characters or a conversation turn (TASK-101).
+    const trace = /^\/api\/inspect\/invocations\/([0-9a-z-]+)$/.exec(
       url.pathname,
     );
     if (trace?.[1]) {

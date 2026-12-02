@@ -628,6 +628,133 @@ async def test_a_trace_shows_tool_calls_with_their_scope_decision(
     assert (status, body["error"]["code"]) == (404, "invocation_not_found")
 
 
+async def test_the_trace_route_takes_a_conversation_turn_id(
+    env: Env, api: TestClient[Any, Any]
+) -> None:
+    """TASK-101: the trace of a conversation turn (``code-<agent>-<turn>``)
+    has its provider calls, its tool calls with their arguments and
+    results, and its cost."""
+    agent = await env.h.agent()
+    ident = f"code-{agent.id}-7"
+    await env.invocation(
+        agent, ident, path="conversation", source="wake:chat", result="done"
+    )
+    await env.provider_call(agent.id, ident, usd=0.02)
+    await env.sql(
+        "INSERT INTO provider_calls (started_at, finished_at, budget_day,"
+        " agent_id, provider, call_type, model, status, error, input_tokens,"
+        " cache_read_tokens, output_tokens, cost_pusd, cost_source,"
+        " invocation_id, purpose) VALUES ('2026-12-01T10:00:00+00:00',"
+        " '2026-12-01T10:05:00+00:00', ?, ?, 'openai', 'chat', 'm', 'error',"
+        " 'TimeoutError: ', 0, 0, 0, 0, 'none', ?, 'code_turn')",
+        local_now().date().isoformat(),
+        agent.id,
+        ident,
+    )
+    await env.sql(
+        "INSERT INTO code_turn_tool_calls (invocation_id, seq, created_at,"
+        " tool_call_id, tool, arguments, ok, error_code, result, result_chars,"
+        " cut) VALUES (?, 1, ?, 'c1', 'run_code', ?, 1, NULL, ?, 2, 0)",
+        ident,
+        datetime.now(UTC).isoformat(),
+        json.dumps({"code": "print(1)"}),
+        "1",
+    )
+
+    status, body = await _get(api, f"/api/inspect/invocations/{ident}")
+    assert status == 200, body
+    assert body["invocation"]["id"] == ident
+    [turn] = body["turns"]
+    [call] = turn["tool_calls"]
+    assert (call["tool"], call["arguments"], call["result"]) == (
+        "run_code",
+        {"code": "print(1)"},
+        "1",
+    )
+    ok, failed = body["provider_calls"]
+    assert ok["status"] == "ok"
+    assert (failed["status"], failed["purpose"], failed["error"]) == (
+        "error",
+        "code_turn",
+        "TimeoutError: ",
+    )
+    assert (failed["started_at"], failed["finished_at"]) == (
+        "2026-12-01T10:00:00+00:00",
+        "2026-12-01T10:05:00+00:00",
+    )
+    assert body["cost"]["total_usd"] == pytest.approx(0.02)
+
+
+async def test_the_trace_route_takes_a_cache_compaction_run_id(
+    env: Env, api: TestClient[Any, Any]
+) -> None:
+    """TASK-101: a cache compaction run (``code-<agent>-<turn>-cache``) has
+    no invocation row. Its trace holds its provider calls, its event and
+    the turn that it compacted."""
+    agent = await env.h.agent()
+    other = await env.h.agent(name="Other")
+    ident = f"code-{agent.id}-7-cache"
+    await env.provider_call(agent.id, ident, usd=0.03)
+    await env.sql(
+        "INSERT INTO code_repo_events (agent_id, kind, path, detail, created_at)"
+        " VALUES (?, 'cache_compaction', '.hagent/history', ?, ?)",
+        agent.id,
+        json.dumps({"turn_id": 7, "action": "compacted", "cost_usd": 0.03}),
+        datetime.now(UTC).isoformat(),
+    )
+
+    status, body = await _get(api, f"/api/inspect/invocations/{ident}")
+    assert status == 200, body
+    inv = body["invocation"]
+    assert (inv["id"], inv["agent_id"], inv["source"], inv["status"]) == (
+        ident,
+        agent.id,
+        "cache_compaction",
+        "ok",
+    )
+    assert inv["compacted_turn"] == {
+        "invocation_id": f"code-{agent.id}-7",
+        "turn_id": 7,
+    }
+    assert inv["result"]["action"] == "compacted"
+    assert inv["cost_usd"] == pytest.approx(0.03)
+    [call] = body["provider_calls"]
+    assert call["model"] == "m"
+    assert body["turns"] == []
+    assert body["cost"]["total_usd"] == pytest.approx(0.03)
+
+    # A well-formed ID with no data, or with the calls of another agent.
+    await env.provider_call(agent.id, f"code-{other.id}-3-cache")
+    for missing in (
+        f"code-{agent.id}-8-cache",
+        f"code-{agent.id}-8",
+        f"code-{other.id}-3-cache",
+    ):
+        status, body = await _get(api, f"/api/inspect/invocations/{missing}")
+        assert (status, body["error"]["code"]) == (404, "invocation_not_found")
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "code-xyz-1",
+        f"code-{'a' * 32}-",
+        f"code-{'a' * 32}-1-cachex",
+        f"code-{'a' * 32}-1-other",
+        f"code-{'a' * 31}-1",
+        f"code-{'a' * 32}-{'1' * 19}",
+        f"x{'a' * 32}",
+        "A" * 32,
+    ],
+)
+async def test_the_trace_route_refuses_other_ids(
+    api: TestClient[Any, Any], bad: str
+) -> None:
+    """TASK-101: the route takes only the three ID forms."""
+    resp = await api.get(f"/api/inspect/invocations/{bad}")
+    assert resp.status == 404
+
+
 async def test_a_rule_trace_has_the_rule_version_and_its_trial(
     env: Env, api: TestClient[Any, Any]
 ) -> None:
