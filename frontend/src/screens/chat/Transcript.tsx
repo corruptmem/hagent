@@ -50,7 +50,7 @@ import { NOTES } from "../../help";
 import { toolName } from "../../toolNames";
 import { InvocationLink } from "../inspect/common";
 import { clockTime, formatUsd, when } from "../inspect/format";
-import { summarize, turnItems } from "./steps";
+import { stepModel, summarize, turnItems, TURN_PURPOSE } from "./steps";
 import { Composer } from "./Thread";
 
 /**
@@ -358,7 +358,7 @@ function TurnView({
             item.kind === "text" ? (
               <li key={`text-${String(item.part.index)}`}>
                 <PartView agentId={agentId} turn={turn} part={item.part} />
-                <ModelTag model={partModel(item.part)} turn={turn} />
+                <ModelTag part={item.part} turn={turn} />
               </li>
             ) : (
               <li key={`steps-${String(item.key)}`}>
@@ -411,9 +411,6 @@ function TurnView({
   );
 }
 
-/** The meter purpose of the calls of a turn itself. */
-const TURN_PURPOSE = "code_turn";
-
 /** The name of each meter purpose of a side call of a turn. */
 const PURPOSE_LABEL: Record<string, string> = {
   code_sub_agent: "Sub-agent",
@@ -460,19 +457,16 @@ function sideTitle(m: TurnModel): string {
   return `${calls}, ${formatUsd(m.cost_usd)}`;
 }
 
-function partModel(part: TranscriptPart): string | null {
-  return "model" in part ? (part.model ?? null) : null;
-}
-
 /** The model of a step, when it is not the model of the turn. */
 function ModelTag({
-  model,
+  part,
   turn,
 }: {
-  model: string | null;
+  part: TranscriptPart;
   turn: TranscriptTurn;
 }) {
-  if (!model || model === turn.model) return null;
+  const model = stepModel(part, turn.model, turn.models);
+  if (!model) return null;
   return (
     <span className="step-model" title={NOTES.stepModel}>
       {model}
@@ -494,7 +488,7 @@ function StepGroup({
   turn: TranscriptTurn;
   parts: TranscriptPart[];
 }) {
-  const summary = summarize(parts, turn.model);
+  const summary = summarize(parts, turn.model, turn.models);
   return (
     <details className="chat-tool transcript-group">
       <summary>
@@ -515,7 +509,7 @@ function StepGroup({
         {parts.map((part) => (
           <li key={part.index}>
             <PartView agentId={agentId} turn={turn} part={part} />
-            <ModelTag model={partModel(part)} turn={turn} />
+            <ModelTag part={part} turn={turn} />
           </li>
         ))}
       </ol>

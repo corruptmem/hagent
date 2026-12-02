@@ -1,4 +1,4 @@
-import type { TranscriptPart } from "../../api/transcript";
+import type { TranscriptPart, TurnModel } from "../../api/transcript";
 import { groupPhrase, toolName, type ToolGroup } from "../../toolNames";
 
 // The steps of a turn between two texts, as one summary line (TASK-104).
@@ -23,6 +23,56 @@ export interface StepSummary {
 }
 
 const FAILED = new Set(["failed", "denied", "interrupted"]);
+
+/** The meter purpose of the calls of a turn itself. */
+export const TURN_PURPOSE = "code_turn";
+
+/** The meter purpose of the side calls of a step, by tool. */
+const TOOL_PURPOSE: Record<string, string> = {
+  delegate_task: "code_sub_agent",
+  run_workflow: "code_sub_agent",
+  advisor: "code_advisor",
+  smart_search: "code_smart_search",
+};
+
+function purposeOf(part: TranscriptPart): string | null {
+  switch (part.kind) {
+    case "tool_call":
+    case "background_result":
+      return TOOL_PURPOSE[part.tool] ?? null;
+    case "compaction":
+      return part.source === "summary" ? "code_compaction" : null;
+    case "note":
+      return part.name === "cache_compaction" ? "code_compaction" : null;
+    default:
+      return null;
+  }
+}
+
+/**
+ * The model of a step when it is not the model of the turn, or null.
+ *
+ * - A response part has the model of its response. It compares with the
+ *   model of the turn (`turnModel`), the model of most response parts.
+ * - A step that makes its own calls (a sub-agent, the advisor, a
+ *   compaction) takes the model of its purpose in `models`. It compares
+ *   with the model of the turn calls in `models`: both names come from
+ *   the meter, not from the provider.
+ */
+export function stepModel(
+  part: TranscriptPart,
+  turnModel: string | null | undefined,
+  models: TurnModel[] = [],
+): string | null {
+  const purpose = purposeOf(part);
+  if (purpose) {
+    const side = models.find((m) => m.purpose === purpose)?.model;
+    const main = models.find((m) => m.purpose === TURN_PURPOSE)?.model;
+    if (side && side !== main) return side;
+  }
+  const model = "model" in part ? part.model : null;
+  return model && model !== turnModel ? model : null;
+}
 
 /**
  * Split the parts of a turn into texts and runs of steps. A text of the
@@ -69,6 +119,7 @@ const NOTE_PHRASES: Record<string, [string, string]> = {
 export function summarize(
   parts: TranscriptPart[],
   turnModel: string | null | undefined,
+  models: TurnModel[] = [],
 ): StepSummary {
   const counts = new Map<string, number>();
   const phrases = new Map<string, (n: number) => string>();
@@ -82,9 +133,8 @@ export function summarize(
   let prompt = false;
   const otherModels: string[] = [];
   for (const part of parts) {
-    const model = "model" in part ? part.model : null;
-    if (model && model !== turnModel && !otherModels.includes(model))
-      otherModels.push(model);
+    const model = stepModel(part, turnModel, models);
+    if (model && !otherModels.includes(model)) otherModels.push(model);
     switch (part.kind) {
       case "tool_call": {
         const group: ToolGroup = toolName(part.tool).group;

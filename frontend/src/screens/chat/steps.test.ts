@@ -1,7 +1,7 @@
 /** The summary line of the steps of a turn (TASK-104). */
 import { describe, expect, it } from "vitest";
 import type { TranscriptPart } from "../../api/transcript";
-import { summarize, turnItems } from "./steps";
+import { stepModel, summarize, turnItems } from "./steps";
 
 function call(
   index: number,
@@ -81,6 +81,30 @@ describe("steps of a turn", () => {
       running: true,
       otherModels: ["b"],
     });
+  });
+
+  it("marks a sub-agent or a compaction on another model", () => {
+    const models = [
+      { purpose: "code_turn", model: "chat-m", calls: 3, cost_usd: 0.1 },
+      { purpose: "code_sub_agent", model: "side-m", calls: 2, cost_usd: 0.01 },
+      { purpose: "code_compaction", model: "chat-m", calls: 1, cost_usd: 0 },
+    ];
+    // The response model of the turn has another name than the meter.
+    const sub = call(0, "delegate_task", { model: "chat-model-2026" });
+    expect(stepModel(sub, "chat-model-2026", models)).toBe("side-m");
+    const compaction = {
+      kind: "compaction",
+      index: 1,
+      source: "summary",
+      text: "",
+    } as const;
+    // Same model as the turn calls: no mark.
+    expect(stepModel(compaction, "chat-model-2026", models)).toBeNull();
+    expect(
+      summarize([sub, compaction], "chat-model-2026", models).otherModels,
+    ).toEqual(["side-m"]);
+    // A plain step keeps the model of its response.
+    expect(stepModel(call(2, "read_file"), "x", models)).toBeNull();
   });
 
   it("names thinking, compaction and notes", () => {

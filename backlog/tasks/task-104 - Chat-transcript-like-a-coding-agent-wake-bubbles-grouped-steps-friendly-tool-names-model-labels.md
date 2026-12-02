@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-02 00:56'
-updated_date: '2026-12-02 01:12'
+updated_date: '2026-12-02 01:22'
 labels: []
 dependencies: []
 priority: high
@@ -54,4 +54,10 @@ Implemented:
 - Removed: new conversation button and refusal hint box, code chat Intro, long notes (now short labels with tooltip). design-code-first.md and README updated.
 - Harness seed: real tool names, models, all wake kinds.
 Validation: npm run check passes (46 files, 489 tests). Touched Python tests pass (test_tool_names_fixture, test_code_transcript, test_changelog, test_frontend_fixture: 40 passed); ruff and mypy clean on touched files. Harness screenshots of the code chat at 360 and 1440 px, light and dark: no sideways overflow, colours apply in both themes.
+
+Follow-up after review:
+- Tool map now covers every tool of the app: the fixture adds ALL_TOOLS (140 names, pipeline tools included). toolName reads dotted pipeline names too (ha.get_state). The pipeline Thread screen is not wired to the map and still shows raw names (out of scope).
+- The fixture test collects tools from every request of a turn. A scratch run that called load_capability for both bundled skills showed no new tools after a load.
+- Sub-agent, workflow, advisor, smart search, summary compaction and the cache compaction note take the model of their meter purpose from turn.models. They compare with the code_turn model of the meter (stepModel in steps.ts). A different model shows on the step and on the summary line.
+Validation: npm run check passes (46 files, 491 tests). Touched Python tests pass (40). Full mise run check not run (lead runs it after merge).
 <!-- SECTION:NOTES:END -->
