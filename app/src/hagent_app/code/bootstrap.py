@@ -31,6 +31,20 @@ Each frame is a 4-byte big-endian length, then UTF-8 JSON. The app reads
 the length first and stops the worker when it passes 4 MiB. The bootstrap
 sends a smaller frame in place of a result that is too large.
 
+**Warnings** (TASK-82.4). During each invocation the bootstrap collects
+the warnings of the code: each record of the ``logging`` module at level
+WARNING or higher (a log record factory, so the handlers and the
+``basicConfig`` of the code do not change), and each warning of the
+``warnings`` module (``warnings.showwarning``). Items of the same source
+and place merge, with a count and the newest text; at most
+``MAX_WARNINGS`` items. The ``result`` and ``error`` frames carry them.
+The warnings filter ``always`` comes last, so a warning that the default
+filters show once shows in each invocation; the filters of the code and
+the default ignore rules still come first. The warnings still go to
+stderr, but in one invocation only the first warning of each category and
+file goes there. The bootstrap writes each lone surrogate in a text as a
+backslash escape, so each text encodes as UTF-8.
+
 ``sys.stdout`` and ``sys.stderr`` count the bytes that they write. Each
 ``result`` and ``error`` frame holds the counts, so the app knows how much
 output to read before it closes the record of the invocation. Output that a
@@ -44,13 +58,19 @@ from hagent_app.sandbox.launcher import CODE_MOUNT, ENV_MOUNT
 ENV_SITE = f"{ENV_MOUNT}/lib/python3.14/site-packages"
 CODE_SRC = f"{CODE_MOUNT}/src"
 MAX_FRAME = 4 * 1024 * 1024
+# The most warning items in one result or error frame (TASK-82.4), and the
+# most bytes of their JSON form: the frame keeps 64 KiB for them.
+MAX_WARNINGS = 20
+MAX_WARNING_BYTES = 32768
 FILE_NAME = "worker.py"
 
 BOOTSTRAP_CODE = f"""\
-import asyncio, importlib, inspect, io, json, os, site, struct, sys, threading
-import traceback, types
+import asyncio, importlib, inspect, io, json, logging, os, site, struct, sys
+import threading, traceback, types, warnings
 
 MAX_FRAME = {MAX_FRAME}
+MAX_WARNINGS = {MAX_WARNINGS}
+MAX_WARNING_BYTES = {MAX_WARNING_BYTES}
 
 
 class _Count(io.RawIOBase):
@@ -122,7 +142,101 @@ def _recv():
 
 
 _lock = threading.Lock()
-_state = {{"active": False, "seq": 0}}
+_state = {{"active": False, "seq": 0, "dropped": 0}}
+
+# The warnings of the active invocation, by source and place, and the keys
+# of the warnings that went to stderr in it.
+_warned = {{}}
+_forwarded = set()
+
+
+# A lone surrogate (from os.fsdecode or surrogateescape data) cannot encode
+# as UTF-8. The text keeps it as a backslash escape, as stderr does.
+def _clean(value):
+    return str(value).encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+def _note(kind, source, level, path, function, line, text):
+    if not _state["active"]:
+        return
+    key = (kind, source, level, path, function)
+    item = _warned.get(key)
+    if item is None:
+        if len(_warned) >= MAX_WARNINGS:
+            _state["dropped"] += 1
+            return
+        item = _warned[key] = {{
+            "kind": kind, "source": _clean(source)[:200],
+            "level": _clean(level)[:20], "file": _clean(path)[-300:],
+            "function": _clean(function)[:200],
+            "line": max(0, int(line or 0)), "text": "", "count": 0,
+        }}
+    item["count"] += 1
+    item["text"] = _clean(text)[-2000:]
+
+
+_record_factory = logging.getLogRecordFactory()
+
+
+# A record factory, not a handler: the logging set-up of the code
+# (basicConfig, dictConfig, logging.lastResort) stays as it is.
+def _log_record(*args, **kwargs):
+    record = _record_factory(*args, **kwargs)
+    try:
+        if record.levelno >= logging.WARNING:
+            _note("log", record.name, record.levelname, record.pathname,
+                  record.funcName, record.lineno, record.getMessage())
+    except Exception:
+        pass
+    return record
+
+
+logging.setLogRecordFactory(_log_record)
+warnings.simplefilter("always", append=True)
+_showwarning = warnings.showwarning
+
+
+# During an invocation only the first warning of each source and place goes
+# to stderr, so a warning in a loop does not fill stderr. The count of the
+# item holds the rest.
+def _show(message, category, filename, lineno, file=None, line=None):
+    first = True
+    try:
+        _note("warning", category.__qualname__, "WARNING", filename, "",
+              lineno, message)
+        if _state["active"]:
+            key = (category.__qualname__, filename)
+            first = key not in _forwarded and len(_forwarded) < 1000
+            if first:
+                _forwarded.add(key)
+    except Exception:
+        pass
+    if first:
+        _showwarning(message, category, filename, lineno, file, line)
+
+
+warnings.showwarning = _show
+
+
+# A bad item drops the warnings of the invocation, never the worker.
+def _take_warnings(frame):
+    items = list(_warned.values())
+    dropped = _state["dropped"]
+    try:
+        while items and len(
+            json.dumps(items, ensure_ascii=False, allow_nan=False).encode()
+        ) > MAX_WARNING_BYTES:
+            items.pop()
+            dropped += 1
+    except Exception:
+        dropped += len(items)
+        items = []
+    frame["warnings"] = items
+    frame["warnings_dropped"] = dropped
+    _warned.clear()
+    _forwarded.clear()
+    _state["dropped"] = 0
+    return frame
 
 
 def _fail(code, message):
@@ -152,13 +266,16 @@ _channel.call = _call
 sys.modules["_hagent_channel"] = _channel
 
 
+# Each text goes through _clean: an exception with a lone surrogate still
+# reaches the app as an error frame, and the worker keeps running.
 def _describe(err):
     frames = traceback.extract_tb(err.__traceback__)
     return {{
-        "exc_type": type(err).__qualname__[:200],
-        "message": str(err)[:4000],
-        "traceback": "".join(traceback.format_exception(err))[-16000:],
-        "frames": [[f.filename, f.name, f.lineno or 0] for f in frames][-50:],
+        "exc_type": _clean(type(err).__qualname__)[:200],
+        "message": _clean(err)[:4000],
+        "traceback": _clean("".join(traceback.format_exception(err)))[-16000:],
+        "frames": [[_clean(f.filename), _clean(f.name), f.lineno or 0]
+                   for f in frames][-50:],
     }}
 
 
@@ -209,6 +326,9 @@ def main():
         if message.get("type") != "invoke":
             continue
         ident = message.get("id")
+        _warned.clear()
+        _forwarded.clear()
+        _state["dropped"] = 0
         with _lock:
             _state["active"] = True
         try:
@@ -224,7 +344,7 @@ def main():
             frame = _result(ident, value)
         with _lock:
             _state["active"] = False
-            _send(frame)
+            _send(_take_warnings(frame))
 
 
 sys.exit(main())

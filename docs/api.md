@@ -200,12 +200,6 @@ every default value.
 | `worker.output_kb` | integer | `64` | 1 to 1024. Code agents only. The stdout and the stderr of one invocation that the record keeps, in KiB. The app cuts the rest and records the cut. |
 | `worker.tool_calls` | integer | `100000` | 1 to 10,000,000. Code agents only. The most calls of one invocation through the client library. A call past it fails with `tool_call_limit`. |
 | `worker.model_calls` | integer | `1000` | 0 to 100000. Code agents only. The most `llm.ask` and `llm.decide` calls of one invocation. A call past it fails with `model_call_limit`. `guardrails.max_model_calls` also applies. |
-| `turns.error_interval_minutes` | integer | `15` | 0 to 1440. Code agents only. The minimum time between two error turns. An error turn is a conversation turn that handles `error` or `invalid_result` wake reasons (see "Wake reasons of a code agent"). |
-| `turns.error_turns_per_day` | integer | `12` | 0 to 288. Code agents only. The most error turns in the last 24 hours. |
-| `turns.fix_attempts` | integer | `50` | 1 to 1000. Code agents only. The most failed fix attempts for one fingerprint. After the last one, the app starts no more error turns for the fingerprint. |
-| `turns.fix_quiet_hours` | integer | `24` | 1 to 720. Code agents only. A fix attempt with no failure of its fingerprint for this time after the new worker took over ends as a success. The count of failed attempts goes back to 0. A fingerprint with no open attempt and no failure for this time also starts again at 0. |
-| `turns.attention_interval_minutes` | integer | `60` | 0 to 1440. Code agents only. The minimum time between two attention turns. |
-| `turns.attention_turns_per_day` | integer | `6` | 0 to 288. Code agents only. The most attention turns in the last 24 hours. |
 | `turns.commit_reminder_hours` | integer | `6` | 1 to 168. Code agents only. A working tree that stays dirty for this time adds the wake reason `commit_reminder`. |
 | `turns.goal_stall_turns` | integer | `6` | 1 to 100. Code agents only. The agent distils its goal from the operator instructions (design-code-first section 11.2). After this count of idle turns in a row, the goal escalates. An idle turn is an ok turn in which the goal loop ran, the agent had goal work that it could do (not every open milestone waits for time or outside data), and no milestone progressed. A turn that a runaway limit ends while the goal verifier rejects its answer also counts (TASK-118): the verifier accepts the answer of a scheduled or goal follow-up turn only after progress, a wait mark on each open milestone, an open request to the operator (a question with `operator__ask` or a held call, TASK-86) or a judged claim. A turn that ends only on an open request still counts. A turn that a chat message, a request decision, an error or an attention text woke ends at its answer and does not count. Then no follow-up turn comes, the goal panel shows "needs operator" with the reason (TASK-109), and the app asks the operator one question about the stall (TASK-86). The answer to the question, "Resume goal" (`POST .../goal/resume`), or a change of the operator instructions ends the escalation. "Resume goal" withdraws the open question. A decision on a change request does not. TASK-100 removed `turns.goal`: an old definition with it still loads, and the next save leaves it out. |
 | `capabilities.thinking` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
@@ -1226,7 +1220,7 @@ An unknown agent gives 404 `agent_not_found`. A bad parameter gives 400
 
 TASK-66.8.1, design-code-first 11.1, 12 and 13. A **wake reason** is a
 cause for a conversation turn of a code agent. The kinds are `schedule`,
-`error`, `invalid_result`, `attention`, `commit_reminder`,
+`error`, `invalid_result`, `attention`, `warning`, `commit_reminder`,
 `request_decision`, `chat` and `resume`. No invocation starts a turn. The app merges
 the wake reasons of one agent into one **pending wake**:
 
@@ -1236,16 +1230,42 @@ the wake reasons of one agent into one **pending wake**:
   `stale_outputs:...`, see "agent.toml") is an `error` reason: it merges,
   counts and starts a turn by the same rules as an exception.
 - An attention request merges by its text, with a count.
+- A **warning** (TASK-82.4) is a record of the `logging` module at level
+  WARNING or higher, or a warning of the `warnings` module, that the code
+  made during an invocation. It merges by its fingerprint: the module, the
+  logger name and level or the warning category, the file and the
+  function. The entry keeps a count, the first and the last time, and the
+  newest text. The worker sends at most 20 warning items for each
+  invocation. The warnings still go to stderr.
 - A schedule, a commit reminder, a request decision and a chat message
   merge into any turn.
 
-The `turns` fields of the definition set the rate limits. A turn takes the
-failures only when the error limits pass, and the attention requests only
-when the attention limits pass. A chat message passes each rate limit: a
-person waits. The app binds the conversation runner (TASK-66.8.2) at start.
-Without a runner, the wakes stay pending, and no turn counts against the
-limits. A wake reason that arrives while a turn runs joins that turn
-before its next model request (TASK-80.3), under the same rate limits. The
+An **issues turn** is a turn that takes `error`, `invalid_result` or
+`attention` reasons, or a turn of `warning` reasons alone. Its prompt shows
+all these items as one digest, with their counts. The pacing has fixed
+values (TASK-82.4). TASK-82.4 removed the settings
+`turns.error_interval_minutes`, `turns.error_turns_per_day`,
+`turns.fix_attempts`, `turns.fix_quiet_hours`,
+`turns.attention_interval_minutes` and `turns.attention_turns_per_day`. An
+old definition with them still loads: the app ignores them, and the next
+save drops them.
+
+- At most one issues turn starts in 10 minutes.
+- A **delivery** is an issues turn that takes the entry of a fingerprint
+  (for an attention request: of its text). A fingerprint with no delivery
+  goes into the next issues turn. A fingerprint with `n` deliveries waits
+  10 minutes x 1.5^(n - 1) after its last delivery, at most 2 hours. Only
+  that fingerprint waits: the others go into the turn.
+- Warnings join any turn. A turn of warnings alone starts at most once in
+  24 hours.
+- A fingerprint with no failure for 24 hours starts again at 0
+  deliveries.
+
+A chat message passes the pacing: a person waits. The app binds the
+conversation runner (TASK-66.8.2) at start. Without a runner, the wakes
+stay pending, and no turn counts. A wake reason that arrives while a turn
+runs joins that turn before its next model request (TASK-80.3), under the
+same pacing. The
 turn record (`reasons`, `wake`) and the source of its invocation row then
 hold it, and a chat message that joins gets the final text of the turn as
 its reply. The chat waits for the end of the turn. With a goal
@@ -1314,8 +1334,7 @@ daily budget of the agent and the budget of the installation stop it, and
 next save drops them. A turn that ends ok, or that made a tool call, ends with
 a reload point (`turn_end`). A turn with no `error` or `invalid_result`
 wake reason makes the reload point only when the code identity changed
-during the turn, or when a blocked fingerprint failed on other code than
-the current code.
+during the turn.
 
 A **fix attempt** starts at a reload point that a turn makes after it
 handled a fingerprint (the tool `code.reload`, or the reload at the end of
@@ -1324,17 +1343,19 @@ core or environment change starts no attempt. The same fingerprint from
 the reload itself fails the attempt. The same fingerprint from an
 invocation fails it only when the invocation started after the new worker
 took over. One turn fails at most one attempt of a fingerprint. An attempt
-with no such failure for `turns.fix_quiet_hours` after the new worker took
-over ends as a success, and the count of failed attempts goes back to 0.
-After `turns.fix_attempts` failed attempts, the fingerprint is
-**blocked**: its failures add no wake reason, the agent status in HA is
-`error`, and the integration raises an HA repair issue. A reload that a
-turn of another reason makes gives each blocked fingerprint one more
-attempt, but only when the code identity differs from the code identity of
-its last failed attempt. The **code identity** is one git object ID for
+with no such failure for 24 hours after the new worker took over ends as a
+success, and the count of failed attempts goes back to 0.
+`failed_attempts` counts each issues turn that took the fingerprint and
+after which the fingerprint failed again. A failed fix attempt counts. With
+no open attempt, any failure after the delivery counts, so an issues turn
+that does not change the code counts too. Each turn counts once. After 3
+such turns, the fingerprint is **blocked**: the app raises one HA repair issue for it, and the agent
+status in HA is `error`. This is a notification only: the failures of the
+fingerprint still wake the agent under the pacing. The issue clears when
+the fingerprint has no failure for 24 hours, or when the operator clears
+it. The fix attempt row keeps the **code identity**: one git object ID for
 each of `src`, `agent.toml` and `env`, with the changes that no commit
-holds. A reload with an unknown code identity (a git error) lifts no
-block.
+holds.
 
 A turn that fails, or that an app stop interrupts, puts its request
 decisions and chat messages back into the pending wake. The next timer
@@ -1347,10 +1368,10 @@ drops them and logs a warning. Failed turns of other reasons do not count.
 
 | Field | Meaning |
 |---|---|
-| `pending` | The pending wake. `schedule`, `failures` (one object for each fingerprint: `fingerprint`, `kind`, `count`, `first_at`, `last_at`, `source`, `commit`, `dirty`, `case`, `validation_errors`, `result`, `invocation_ids`), `attention` (one object for each text: `text`, `count`, `first_at`, `last_at`, `invocation_ids`), `commit_reminder` (`dirty_since`, `count`, `files`), `request_decisions`, `chat`, `resume` (`turn_id`, `cause`: `interrupted`, `budget` or `goal`, `at`, `attempt`) and `dropped` (the failures and texts past the limit of 50 entries). A field with no content is left out. |
+| `pending` | The pending wake. `schedule`, `failures` (one object for each fingerprint: `fingerprint`, `kind`, `count`, `first_at`, `last_at`, `source`, `commit`, `dirty`, `case`, `validation_errors`, `result`, `invocation_ids`), `attention` (one object for each text: `text`, `count`, `first_at`, `last_at`, `invocation_ids`), `warnings` (one object for each fingerprint: `fingerprint`, `kind` (`log` or `warning`), `source`, `level`, `file`, `function`, `text`, `count`, `first_at`, `last_at`, `invocation_ids`), `commit_reminder` (`dirty_since`, `count`, `files`), `request_decisions`, `chat`, `resume` (`turn_id`, `cause`: `interrupted`, `budget` or `goal`, `at`, `attempt`) and `dropped` (the failures and texts past the limit of 50 entries). A field with no content is left out. |
 | `reasons` | The wake reason kinds of `pending`. |
 | `dirty_since` | The first time when the 15-minute check saw a dirty tree, or `null`. |
-| `fingerprints` | The fix attempts of each blocked fingerprint, then of the 100 other fingerprints with the newest `last_at`: `fingerprint`, `failed_attempts`, `attempt_at`, `attempt_turn`, `adopted_at` (the time when the new worker of the attempt took over), `blocked_at`, `blocked_count`, `last_at`, `attempt_code` (the code identity at the reload point of the open attempt) and `failed_code` (the code identity of the last failed attempt). A code identity is one git object ID for each of `src`, `agent.toml` and `env`, with the changes that no commit holds. A fingerprint has a row only from its first fix attempt on. Each part of a fingerprint (a class, file or function name, a result path) has at most 120 characters: a longer part ends with `~` and a hash. |
+| `fingerprints` | The fix attempts of each blocked fingerprint, then of the 100 other fingerprints with the newest `last_at`: `fingerprint`, `failed_attempts`, `attempt_at`, `attempt_turn`, `adopted_at` (the time when the new worker of the attempt took over), `blocked_at`, `blocked_count`, `last_at`, `attempt_code` (the code identity at the reload point of the open attempt), `failed_code` (the code identity of the last failed attempt), `shown_count` (the count of deliveries) and `shown_at` (the start of the last delivery). A code identity is one git object ID for each of `src`, `agent.toml` and `env`, with the changes that no commit holds. A fingerprint has a row only from its first delivery on. The row of an attention text has the fingerprint `attention:<hash of the text>`. `blocked_at` is the time of the repair issue. Each part of a fingerprint (a class, file or function name, a result path) has at most 120 characters: a longer part ends with `~` and a hash. |
 | `turns` | The 20 newest turns: `id`, `number` (the number of the turn within its agent, TASK-119), `started_at`, `ended_at`, `reasons`, `status` (`running`, `ok`, `failed` or `interrupted`), `reloaded`, `error`. The list leaves out the wake of each turn. |
 | `running` | True while a turn runs. |
 | `runner` | True when a conversation runner is bound and the setting `code_agents` is on. |
@@ -1368,7 +1389,7 @@ form of `pending`. A turn of another agent, or an unknown turn, gives 404
 #### Clear a block
 
 `POST api/agents/{id}/wakes/unblock` with `{"fingerprint": "<text>"}`
-clears the block and the fix attempts of one fingerprint. It returns
+clears the repair issue and the fix attempts of one fingerprint. It returns
 `{"fingerprint": "<text>", "blocked": false}`. A fingerprint that is not
 blocked gives 404 `not_blocked`. A body without a text `fingerprint` gives
 400 `invalid_body`.
@@ -6266,7 +6287,7 @@ Each later message has this form:
 | `invocations` | `finished` | `agent_id`, `status`, `path`. The app sends it when an invocation ends. `id` is the invocation ID. |
 | `workspaces` | `changed` | none. The app sends it after a file of the agent workspace changes through a tool or the API, and after the app removes the workspace. `id` is the agent ID. |
 | `outputs` | `created`, `updated`, `deleted`, `value` | `key`. The app sends it after each change of a managed output: its spec, or its value (`value`). A confirmation sends none. `id` is the agent ID. |
-| `code_wakes` | `blocked`, `unblocked`, `turn_started`, `turn_ended`, `cache_compaction_started`, `cache_compaction_ended` | none. The app sends it when a fingerprint of a code agent is blocked or cleared, when a conversation turn starts or ends (TASK-66.8.1), and when a compaction before the prompt cache expires starts or ends (TASK-99). `id` is the agent ID. The UI loads the inspect lists again on `turn_started` and `turn_ended`: the turn row changed (TASK-71). |
+| `code_wakes` | `blocked`, `unblocked`, `turn_started`, `turn_ended`, `cache_compaction_started`, `cache_compaction_ended` | none. The app sends it when a fingerprint of a code agent gets a repair issue or the issue clears, when a conversation turn starts or ends (TASK-66.8.1), and when a compaction before the prompt cache expires starts or ends (TASK-99). `id` is the agent ID. The UI loads the inspect lists again on `turn_started` and `turn_ended`: the turn row changed (TASK-71). |
 | `tools` | `scope_grown` | `version`, `added_read`, `added_control`: lists of entity IDs. The app sends it when an HA registry change makes the scope of an agent grow. `id` is the agent ID. |
 
 Rules for the UI:

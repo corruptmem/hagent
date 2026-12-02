@@ -500,6 +500,8 @@ class CodeRuntime:
             "output_cut": out.output_cut,
         }
         frame = out.frame
+        if isinstance(frame, (ErrorFrame, ResultFrame)) and frame.warnings:
+            fields["warnings"] = [w.model_dump() for w in frame.warnings]
         if frame is None:
             limit = out.limit or "stopped"
             fields |= {

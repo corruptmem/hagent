@@ -109,7 +109,7 @@ user deleted while the link was down.
 | `outputs` | Revision 2. The complete list of the managed outputs of the agent, with their values (see "Managed outputs"). An app before revision 2 sends no `outputs`. |
 | `outputs_withheld` | Revision 2. `true` when the app left out `outputs` for their size (see "Size limits"). Else the field is not there. |
 | `inputs` | Revision 4. The complete list of the declared inputs of the agent, with their values (see "Declared inputs"). An empty list for an agent that is not a code agent. The app leaves the field out when it cannot read the inputs. |
-| `blocked` | Revision 3. Code agents only. The blocked fingerprints of the agent: the failure classes that the agent could not fix in its fix attempts (`docs/api.md`, "Wake reasons of a code agent"). An empty list when none is blocked. A pipeline agent has no `blocked`. |
+| `blocked` | Revision 3. Code agents only. The blocked fingerprints of the agent: the failure classes that three issues turns did not fix (TASK-82.4, `docs/api.md`, "Wake reasons of a code agent"). The agent still works on them. An empty list when none is blocked. A pipeline agent has no `blocked`. |
 
 The app sets `status` in this order:
 
@@ -430,7 +430,8 @@ Error codes of the link:
   state. Its attributes hold the full `last_result` object.
 - Managed output entities follow the rules in "Managed outputs".
 - A snapshot with a non-empty `blocked` list raises one HA repair issue
-  for the agent (`code_agent_blocked`, severity error). The issue shows
+  for the agent (`code_agent_blocked`, severity warning since TASK-82.4: a
+  notification only). The issue shows
   the count of blocked fingerprints, not their text: agent code controls
   the text, and HA shows the issue as Markdown. An empty list, an
   `agent_removed` message, a `hello` without the agent and the removal of

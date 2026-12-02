@@ -30,7 +30,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
 from pydantic import ValidationError as PydanticValidationError
 
-from hagent_app.code.bootstrap import MAX_FRAME
+from hagent_app.code.bootstrap import MAX_FRAME, MAX_WARNINGS
 
 _HEADER = struct.Struct(">I")
 _TEXT = 20_000
@@ -58,6 +58,34 @@ class _Failure(_Frame):
     frames: list[tuple[str, str, int]] = Field(default_factory=list, max_length=50)
 
 
+class WarningItem(BaseModel):
+    """The merged warnings of one source and place during one invocation
+    (TASK-82.4). ``kind`` is ``log`` (the ``logging`` module) or
+    ``warning`` (the ``warnings`` module). ``source`` is the logger name or
+    the warning category. ``text`` is the newest text."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    kind: Literal["log", "warning"]
+    source: str = Field(max_length=200)
+    level: str = Field(max_length=20)
+    file: str = Field(max_length=300)
+    function: str = Field(max_length=200)
+    line: int = Field(ge=0, le=2**31)
+    text: str = Field(max_length=2000)
+    count: int = Field(ge=1, le=2**53)
+
+
+class _Done(BaseModel):
+    """The warnings of a finished invocation."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    warnings: list[WarningItem] = Field(default_factory=list, max_length=MAX_WARNINGS)
+    # The warnings of other sources and places that did not fit.
+    warnings_dropped: int = Field(default=0, ge=0, le=2**53)
+
+
 class ReadyFrame(_Frame):
     """The worker imported the entry function."""
 
@@ -70,7 +98,7 @@ class ImportErrorFrame(_Failure):
     type: Literal["import_error"]
 
 
-class ResultFrame(_Frame):
+class ResultFrame(_Frame, _Done):
     """The return value of the entry function."""
 
     type: Literal["result"]
@@ -81,7 +109,7 @@ class ResultFrame(_Frame):
     size: int | None = Field(default=None, ge=0)
 
 
-class ErrorFrame(_Failure):
+class ErrorFrame(_Failure, _Done):
     """The entry function raised."""
 
     type: Literal["error"]

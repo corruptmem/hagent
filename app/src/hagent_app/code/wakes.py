@@ -11,8 +11,15 @@ Terms:
 - **Fingerprint**: the failure class of an invocation (``contract.py``).
   Each failure adds to the count of its fingerprint in the pending wake,
   and keeps the first time, the last time and the latest case.
-- **Error turn**: a turn that handles ``error`` or ``invalid_result``
-  reasons. **Attention turn**: a turn that handles ``attention`` reasons.
+- **Issues turn** (TASK-82.4): a turn that takes ``error``,
+  ``invalid_result`` or ``attention`` reasons, or a turn of ``warning``
+  reasons alone. Its wake text is one digest of all these items.
+- **Warning**: a warning that the agent code logged during an invocation
+  (the ``logging`` module at level WARNING or higher, or the ``warnings``
+  module). The worker merges the warnings of one invocation by their
+  fingerprint; the pending wake merges them again.
+- **Delivery**: an issues turn took the entry of a fingerprint. ``Seen``
+  holds the count of deliveries and the time of the last one.
 - **Resume**: something outside the agent stopped a turn: an app stop or
   crash (``interrupted``) or the daily budget (``budget``) (TASK-80.4).
   The next turn continues the work of the stopped turn from its last safe
@@ -22,24 +29,36 @@ The router coalescing of task-57 merges the HA state changes of queued
 invocations. A wake is not an invocation, so this module merges with the
 same rule (one pending item for each merge key) but its own data.
 
-``admit`` is the rate policy of section 12. It is a pure function of the
-pending wake, the limits of the core and the recent turns.
+``admit`` is the pacing of section 12. It is a pure function of the
+pending wake, the deliveries of its fingerprints, the recent turns and the
+time. Its values are fixed (TASK-82.4), not settings:
+
+- At most one issues turn starts in ``ISSUE_INTERVAL`` (10 minutes).
+- A fingerprint with no delivery goes into the next issues turn.
+- A fingerprint with ``n`` deliveries waits ``backoff(n)`` after its last
+  delivery: 10 minutes times 1.5 to the power ``n - 1``, at most 2 hours.
+  The attention requests of one text have the fingerprint
+  ``attention_key(text)``.
+- Warnings join any turn. A turn of warnings alone starts at most once in
+  24 hours.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import hashlib
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
-from hagent_app.agents.definition import TurnLimits
+from hagent_app.code.contract import fingerprint_part
 
 type ReasonKind = Literal[
     "schedule",
     "error",
     "invalid_result",
     "attention",
+    "warning",
     "commit_reminder",
     "request_decision",
     "chat",
@@ -50,12 +69,17 @@ REASONS: tuple[ReasonKind, ...] = (
     "error",
     "invalid_result",
     "attention",
+    "warning",
     "commit_reminder",
     "request_decision",
     "chat",
     "resume",
 )
 ERROR_KINDS = frozenset({"error", "invalid_result"})
+# The reasons of an issues turn that wait for their pacing. ``warning``
+# joins any turn.
+ISSUE_KINDS = frozenset({"error", "invalid_result", "attention"})
+WARNING_ONLY = frozenset({"warning"})
 
 # The invocation IDs that one entry keeps: the newest ones.
 MAX_INVOCATION_IDS = 5
@@ -69,6 +93,46 @@ MAX_ENTRIES = 50
 # The most request decisions and chat messages in one pending wake.
 MAX_ITEMS = 50
 DAY = timedelta(hours=24)
+# The fixed pacing of the issues turns (TASK-82.4).
+ISSUE_INTERVAL = timedelta(minutes=10)
+BACKOFF_START = timedelta(minutes=10)
+BACKOFF_FACTOR = 1.5
+BACKOFF_CAP = timedelta(hours=2)
+# A turn of warnings alone starts at most once in this time.
+WARNING_TURN_EVERY = DAY
+# The most characters of the example text of a warning.
+MAX_WARNING_CHARS = 2000
+
+
+def backoff(deliveries: int) -> timedelta:
+    """The wait after the last delivery of a fingerprint with
+    ``deliveries`` deliveries: 10 min x 1.5^(deliveries - 1), at most 2 h."""
+    if deliveries <= 0:
+        return timedelta(0)
+    # Above 12 deliveries the wait is at the cap; the power stays small.
+    wait = BACKOFF_START * BACKOFF_FACTOR ** min(deliveries - 1, 12)
+    return min(wait, BACKOFF_CAP)
+
+
+def attention_key(text: str) -> str:
+    """The fingerprint of the attention requests of one text."""
+    digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+    return f"attention:{digest[:16]}"
+
+
+def warning_fingerprint(item: Mapping[str, Any]) -> str:
+    """The fingerprint of one warning of the worker: the module (``log``
+    or ``warning``), the logger name and level or the warning category, and
+    the file and the function. The text is no part of it: the same warning
+    with other values merges."""
+    kind = str(item.get("kind", "log"))
+    source = fingerprint_part(str(item.get("source", "")))
+    where = fingerprint_part(str(item.get("file", "")))
+    if kind == "warning":
+        return f"warning:{source}:{where}"
+    level = fingerprint_part(str(item.get("level", "")))
+    function = fingerprint_part(str(item.get("function", "")))
+    return f"log:{source}:{level}:{where}:{function}"
 
 
 def _keep_ids(ids: list[str], new: str | None) -> list[str]:
@@ -241,6 +305,86 @@ class AttentionEntry:
 
 
 @dataclass(slots=True)
+class WarningEntry:
+    """The merged warnings of one fingerprint (TASK-82.4). ``text`` is the
+    newest example."""
+
+    fingerprint: str
+    kind: str
+    source: str
+    level: str
+    file: str
+    function: str
+    text: str
+    count: int
+    first_at: str
+    last_at: str
+    invocation_ids: list[str] = field(default_factory=list)
+
+    def absorb(self, other: WarningEntry) -> None:
+        """Merge the entry of the same fingerprint. The newer text wins."""
+        self.count += other.count
+        self.first_at = min(self.first_at, other.first_at)
+        if other.last_at >= self.last_at:
+            self.last_at = other.last_at
+            self.text = other.text
+        for ident in other.invocation_ids:
+            self.invocation_ids = _keep_ids(self.invocation_ids, ident)
+
+    def to_data(self) -> dict[str, Any]:
+        """The JSON form."""
+        return {
+            "fingerprint": self.fingerprint,
+            "kind": self.kind,
+            "source": self.source,
+            "level": self.level,
+            "file": self.file,
+            "function": self.function,
+            "text": self.text,
+            "count": self.count,
+            "first_at": self.first_at,
+            "last_at": self.last_at,
+            "invocation_ids": list(self.invocation_ids),
+        }
+
+    @classmethod
+    def from_data(cls, data: Mapping[str, Any]) -> WarningEntry:
+        """The entry of its JSON form."""
+        return cls(
+            fingerprint=str(data["fingerprint"]),
+            kind=str(data.get("kind", "log")),
+            source=str(data.get("source", "")),
+            level=str(data.get("level", "")),
+            file=str(data.get("file", "")),
+            function=str(data.get("function", "")),
+            text=str(data.get("text", "")),
+            count=int(data["count"]),
+            first_at=str(data["first_at"]),
+            last_at=str(data["last_at"]),
+            invocation_ids=list(data.get("invocation_ids", [])),
+        )
+
+    @classmethod
+    def of_item(
+        cls, item: Mapping[str, Any], at: str, invocation_id: str | None
+    ) -> WarningEntry:
+        """The entry of one warning item of an invocation record."""
+        return cls(
+            fingerprint=warning_fingerprint(item),
+            kind=str(item.get("kind", "log")),
+            source=str(item.get("source", ""))[:200],
+            level=str(item.get("level", ""))[:20],
+            file=str(item.get("file", ""))[-300:],
+            function=str(item.get("function", ""))[:200],
+            text=str(item.get("text", ""))[-MAX_WARNING_CHARS:],
+            count=max(1, int(item.get("count", 1))),
+            first_at=at,
+            last_at=at,
+            invocation_ids=[] if invocation_id is None else [invocation_id],
+        )
+
+
+@dataclass(slots=True)
 class Wake:
     """The pending wake of one agent: the merged wake reasons.
 
@@ -248,6 +392,7 @@ class Wake:
     - ``failures``: one entry for each fingerprint (``error`` and
       ``invalid_result``).
     - ``attention``: one entry for each text.
+    - ``warnings``: one entry for each warning fingerprint (TASK-82.4).
     - ``commit_reminder``: the dirty state, or ``None``.
     - ``request_decisions``: the new decisions of change requests.
     - ``chat``: the chat messages that wait.
@@ -260,6 +405,7 @@ class Wake:
     schedule: dict[str, Any] | None = None
     failures: dict[str, FailureEntry] = field(default_factory=dict)
     attention: dict[str, AttentionEntry] = field(default_factory=dict)
+    warnings: dict[str, WarningEntry] = field(default_factory=dict)
     commit_reminder: dict[str, Any] | None = None
     request_decisions: list[dict[str, Any]] = field(default_factory=list)
     chat: list[dict[str, Any]] = field(default_factory=list)
@@ -290,6 +436,16 @@ class Wake:
         entry.first_at = min(entry.first_at, at)
         entry.last_at = max(entry.last_at, at)
         entry.invocation_ids = _keep_ids(entry.invocation_ids, invocation_id)
+
+    def add_warning(self, entry: WarningEntry) -> None:
+        """Merge the warnings of one fingerprint."""
+        mine = self.warnings.get(entry.fingerprint)
+        if mine is not None:
+            mine.absorb(entry)
+        elif len(self.warnings) >= MAX_ENTRIES:
+            self.dropped += entry.count
+        else:
+            self.warnings[entry.fingerprint] = WarningEntry.from_data(entry.to_data())
 
     def add_schedule(self, data: dict[str, Any]) -> None:
         """Set the due schedule. A second one keeps the first time."""
@@ -338,6 +494,8 @@ class Wake:
             current.last_at = max(current.last_at, item.last_at)
             for ident in item.invocation_ids:
                 current.invocation_ids = _keep_ids(current.invocation_ids, ident)
+        for warning in other.warnings.values():
+            self.add_warning(warning)
         if other.commit_reminder is not None:
             self.commit_reminder = dict(other.commit_reminder)
         self.request_decisions = [
@@ -381,6 +539,8 @@ class Wake:
         found.update(e.kind for e in self.failures.values())
         if self.attention:
             found.add("attention")
+        if self.warnings:
+            found.add("warning")
         if self.commit_reminder is not None:
             found.add("commit_reminder")
         if self.request_decisions:
@@ -395,12 +555,20 @@ class Wake:
         """True when no reason waits."""
         return not self.kinds()
 
-    def split(self, *, errors: bool, attention: bool) -> tuple[Wake, Wake]:
+    def split(
+        self,
+        *,
+        failures: Collection[str] = (),
+        attention: Collection[str] = (),
+        warnings: bool = False,
+    ) -> tuple[Wake, Wake]:
         """The wake of a turn and the rest that stays pending.
 
-        The turn takes the failures only with ``errors`` and the attention
-        requests only with ``attention``. It always takes the other reasons:
-        they merge into any turn.
+        The turn takes the failures whose fingerprints are in ``failures``,
+        the attention requests whose texts are in ``attention``, and the
+        warnings with ``warnings``. The rest stays pending. The turn always
+        takes the other reasons: they merge into any turn. The count of
+        dropped items goes with the turn when it takes a failure.
         """
         turn = Wake(
             schedule=self.schedule,
@@ -409,17 +577,25 @@ class Wake:
             chat=self.chat,
             resume=self.resume,
         )
-        rest = Wake(dropped=self.dropped)
-        if errors:
-            turn.failures = self.failures
+        rest = Wake()
+        for fingerprint, entry in self.failures.items():
+            if fingerprint in failures:
+                turn.failures[fingerprint] = entry
+            else:
+                rest.failures[fingerprint] = entry
+        for text, item in self.attention.items():
+            if text in attention:
+                turn.attention[text] = item
+            else:
+                rest.attention[text] = item
+        if warnings:
+            turn.warnings = self.warnings
+        else:
+            rest.warnings = self.warnings
+        if turn.failures or turn.attention:
             turn.dropped = self.dropped
-            rest.dropped = 0
         else:
-            rest.failures = self.failures
-        if attention:
-            turn.attention = self.attention
-        else:
-            rest.attention = self.attention
+            rest.dropped = self.dropped
         return turn, rest
 
     # --------------------------------------------------------------- JSON
@@ -433,6 +609,8 @@ class Wake:
             data["failures"] = [e.to_data() for e in self.failures.values()]
         if self.attention:
             data["attention"] = [e.to_data() for e in self.attention.values()]
+        if self.warnings:
+            data["warnings"] = [e.to_data() for e in self.warnings.values()]
         if self.commit_reminder is not None:
             data["commit_reminder"] = self.commit_reminder
         if self.request_decisions:
@@ -450,10 +628,12 @@ class Wake:
         """The wake of its JSON form."""
         failures = [FailureEntry.from_data(e) for e in data.get("failures", [])]
         attention = [AttentionEntry.from_data(e) for e in data.get("attention", [])]
+        warnings = [WarningEntry.from_data(e) for e in data.get("warnings", [])]
         return cls(
             schedule=data.get("schedule"),
             failures={e.fingerprint: e for e in failures},
             attention={e.text: e for e in attention},
+            warnings={e.fingerprint: e for e in warnings},
             commit_reminder=data.get("commit_reminder"),
             request_decisions=list(data.get("request_decisions", [])),
             chat=list(data.get("chat", [])),
@@ -467,96 +647,118 @@ class Wake:
 
 @dataclass(frozen=True, slots=True)
 class PastTurn:
-    """One turn of the last 24 hours, for the rate limits."""
+    """One turn of the last 24 hours, for the pacing."""
 
     started_at: datetime
     reasons: frozenset[str]
 
 
 @dataclass(frozen=True, slots=True)
+class Seen:
+    """The deliveries of one fingerprint: their count and the start time of
+    the last issues turn that took it."""
+
+    count: int
+    at: datetime
+
+
+@dataclass(frozen=True, slots=True)
 class Admission:
     """The decision of ``admit``.
 
-    ``start`` True: a turn starts now. ``errors`` and ``attention`` say
-    whether it takes those reasons. ``start`` False: ``retry_at`` is the
-    earliest time when a pending reason can pass its limits, or ``None``
-    when only a new reason can start a turn.
+    ``start`` True: a turn starts now (or the reasons join the running
+    turn). ``failures`` and ``attention`` are the fingerprints and the texts
+    that it takes, and ``warnings`` says whether it takes the warnings.
+    ``start`` False: ``retry_at`` is the earliest time when a pending
+    reason can pass its pacing, or ``None`` when only a new reason can
+    start a turn.
     """
 
     start: bool
-    errors: bool = False
-    attention: bool = False
+    failures: frozenset[str] = frozenset()
+    attention: frozenset[str] = frozenset()
+    warnings: bool = False
     retry_at: datetime | None = None
 
 
-def _window(
-    turns: Sequence[PastTurn],
-    kinds: frozenset[str] | None,
-    now: datetime,
-    interval: timedelta,
-    per_day: int,
-) -> tuple[bool, datetime | None]:
-    """Whether a turn of ``kinds`` (``None``: of any kind) passes its limits
-    now, and if not, when it can."""
-    day_ago = now - DAY
-    mine = sorted(
-        t.started_at
-        for t in turns
-        if t.started_at > day_ago and (kinds is None or t.reasons & kinds)
-    )
-    retry: list[datetime] = []
-    if len(mine) >= per_day:
-        if per_day == 0:
-            return False, None
-        retry.append(mine[len(mine) - per_day] + DAY)
-    if mine and now - mine[-1] < interval:
-        retry.append(mine[-1] + interval)
-    if retry:
-        return False, max(retry)
-    return True, None
+def issues_turn(reasons: Collection[str]) -> bool:
+    """True for the reasons of an issues turn: a failure or an attention
+    request, or warnings alone."""
+    kinds = frozenset(reasons)
+    return bool(kinds & ISSUE_KINDS) or kinds == WARNING_ONLY
+
+
+def _due(seen: Seen | None, now: datetime) -> datetime | None:
+    """``None`` when a fingerprint is due now, else the time when it is."""
+    if seen is None or seen.count <= 0:
+        return None
+    at = seen.at + backoff(seen.count)
+    return None if at <= now else at
 
 
 def admit(
     wake: Wake,
-    limits: TurnLimits,
+    seen: Mapping[str, Seen],
     turns: Sequence[PastTurn],
     now: datetime,
+    *,
+    joining: bool = False,
 ) -> Admission:
-    """The rate policy (design-code-first 12).
+    """The pacing of the issues turns (design-code-first 12, TASK-82.4).
 
-    - No limit counts the turns of all reasons (TASK-80.2): the budgets
-      limit their cost.
-    - A turn takes the failures only when the error limits pass, and the
-      attention requests only when the attention limits pass.
-    - The other reasons (schedule, commit reminder, request decision, chat,
-      resume) start a turn alone, and merge into any turn.
+    - ``seen``: the deliveries of each fingerprint. The key of the
+      attention requests of a text is ``attention_key(text)``.
+    - ``turns``: the turns of the last 24 hours, the running one too.
+    - ``joining``: a turn runs, and the reasons would join it (``deliver``).
+
+    A failure or an attention request is due when its fingerprint has no
+    delivery or its backoff is over. Due items go into a turn only when no
+    issues turn started in ``ISSUE_INTERVAL``. The other reasons
+    (schedule, commit reminder, request decision, chat, resume) start a turn
+    alone, and the warnings join any turn. A turn of warnings alone starts
+    at most once in ``WARNING_TURN_EVERY``.
     """
     kinds = set(wake.kinds())
     if not kinds:
         return Admission(start=False)
-    errors_ok = attention_ok = False
+    day_ago = now - DAY
+    recent = [t for t in turns if t.started_at > day_ago]
+    issue_starts = [t.started_at for t in recent if issues_turn(t.reasons)]
+    interval_at = max(issue_starts) + ISSUE_INTERVAL if issue_starts else None
+    interval_ok = interval_at is None or interval_at <= now
     retry: list[datetime] = []
-    if kinds & ERROR_KINDS:
-        errors_ok, at = _window(
-            turns,
-            ERROR_KINDS,
-            now,
-            timedelta(minutes=limits.error_interval_minutes),
-            limits.error_turns_per_day,
-        )
-        if at is not None:
+    failures: set[str] = set()
+    for fingerprint in wake.failures:
+        at = _due(seen.get(fingerprint), now)
+        if at is None:
+            failures.add(fingerprint)
+        else:
             retry.append(at)
-    if "attention" in kinds:
-        attention_ok, at = _window(
-            turns,
-            frozenset({"attention"}),
-            now,
-            timedelta(minutes=limits.attention_interval_minutes),
-            limits.attention_turns_per_day,
-        )
-        if at is not None:
+    attention: set[str] = set()
+    for text in wake.attention:
+        at = _due(seen.get(attention_key(text)), now)
+        if at is None:
+            attention.add(text)
+        else:
             retry.append(at)
-    others = kinds - ERROR_KINDS - {"attention"}
-    if others or errors_ok or attention_ok:
-        return Admission(start=True, errors=errors_ok, attention=attention_ok)
+    due = bool(failures or attention)
+    if due and not interval_ok and interval_at is not None:
+        retry.append(interval_at)
+    take = interval_ok and due
+    others = kinds - ISSUE_KINDS - WARNING_ONLY
+    if others or take or (joining and wake.warnings):
+        return Admission(
+            start=True,
+            failures=frozenset(failures) if take else frozenset(),
+            attention=frozenset(attention) if take else frozenset(),
+            warnings=bool(wake.warnings),
+        )
+    if wake.warnings:
+        alone = [t.started_at for t in recent if t.reasons == WARNING_ONLY]
+        alone_at = max(alone) + WARNING_TURN_EVERY if alone else None
+        if interval_ok and (alone_at is None or alone_at <= now):
+            return Admission(start=True, warnings=True)
+        retry.extend(
+            at for at in (alone_at, interval_at) if at is not None and at > now
+        )
     return Admission(start=False, retry_at=min(retry) if retry else None)

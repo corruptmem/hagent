@@ -305,30 +305,6 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "LLM calls per invocation",
     help: "Code agents only. The most llm.ask and llm.decide calls of one invocation, 0 to 100,000. A call past it fails with model_call_limit. The max_model_calls guardrail, the price limits and the daily budget also apply. The default is 1000.",
   },
-  "turns.error_interval_minutes": {
-    label: "Minutes between error turns",
-    help: "Code agents only. The minimum time between two conversation turns that handle failures, 0 to 1440 minutes. Failures that arrive in between merge by fingerprint into the next turn. The default is 15.",
-  },
-  "turns.error_turns_per_day": {
-    label: "Error turns per day",
-    help: "Code agents only. The most conversation turns that handle failures in 24 hours, 0 to 288. The default is 12.",
-  },
-  "turns.fix_attempts": {
-    label: "Fix attempts",
-    help: "Code agents only. The most failed fix attempts for one failure fingerprint, 1 to 1000. After the last one, the app starts no more error turns for it and raises an HA repair issue. The default is 50.",
-  },
-  "turns.fix_quiet_hours": {
-    label: "Quiet time of a fix (h)",
-    help: "Code agents only. A fix attempt with no failure of its fingerprint for this time after the new code took over ends as a success, and the count of failed attempts goes back to 0. 1 to 720 hours. The default is 24.",
-  },
-  "turns.attention_interval_minutes": {
-    label: "Minutes between attention turns",
-    help: "Code agents only. The minimum time between two conversation turns that handle attention requests of the code, 0 to 1440 minutes. The same text merges into one entry with a count. The default is 60.",
-  },
-  "turns.attention_turns_per_day": {
-    label: "Attention turns per day",
-    help: "Code agents only. The most conversation turns that handle attention requests in 24 hours, 0 to 288. The default is 6.",
-  },
   "turns.commit_reminder_hours": {
     label: "Commit reminder (h)",
     help: "Code agents only. A working tree with changes that no commit holds for this time adds a commit reminder to the next conversation turn, 1 to 168 hours. The default is 6.",

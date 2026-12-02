@@ -192,7 +192,7 @@ from hagent_app.agents.service import AgentReader
 from hagent_app.approvals.questions import OperatorQuestion
 from hagent_app.approvals.service import Filed
 from hagent_app.code import guard as guard_judge
-from hagent_app.code import turn_rows, wake_store
+from hagent_app.code import turn_rows
 from hagent_app.code.capabilities import (
     GOAL_RETRIES,
     PURPOSE_COMPACTION,
@@ -790,11 +790,38 @@ RAN_TEXT = (
 )
 
 
+def issues_head(wake: Wake) -> str:
+    """The head of the issues digest of a turn (TASK-82.4), or empty text
+    with no issue: the counts of the merged items of each kind."""
+    counts = [
+        (sum(1 for e in wake.failures.values() if e.kind == "error"), "errors"),
+        (
+            sum(1 for e in wake.failures.values() if e.kind == "invalid_result"),
+            "invalid results",
+        ),
+        (len(wake.attention), "attention requests"),
+        (len(wake.warnings), "warnings"),
+    ]
+    shown = [f"{n} {name}" for n, name in counts if n]
+    if not shown:
+        return ""
+    return (
+        "### issues\n\nThe issues of the agent code since the last issues "
+        f"turn: {', '.join(shown)}. Each item merges the same fingerprint "
+        "(an attention request: the same text), with a count, the first and "
+        "the last time, and the newest example. Fix the cause in the code, "
+        "or change the code so that it does not report the item again."
+    )
+
+
 def wake_text(wake: Wake) -> str:
     """The wake reasons of the turn (design 11.2 part 6)."""
     parts = ["## Wake reasons", ", ".join(wake.kinds()) or "none"]
     if wake.schedule is not None:
         parts.append("### schedule\n\n" + _block(_json(wake.schedule), "schedule"))
+    digest = issues_head(wake)
+    if digest:
+        parts.append(digest)
     for entry in wake.failures.values():
         head = (
             f"### {entry.kind}: {entry.count} failures, "
@@ -806,6 +833,12 @@ def wake_text(wake: Wake) -> str:
     for item in wake.attention.values():
         head = f"### attention: {item.count} requests, last {item.last_at}"
         parts.append(head + "\n\n" + _block(_json(item.to_data()), "attention"))
+    for warning in wake.warnings.values():
+        head = (
+            f"### warning: {warning.count} times, "
+            f"first {warning.first_at}, last {warning.last_at}"
+        )
+        parts.append(head + "\n\n" + _block(_json(warning.to_data()), "warning"))
     if wake.commit_reminder is not None:
         parts.append(
             "### commit_reminder\n\nThe tree has changes that no commit holds. "
@@ -2142,19 +2175,11 @@ class ConversationRunner:
         failures always does: the reload starts the fix attempts, and the
         same code fails them. A turn of another reason does only when the
         code identity changed (or the app cannot read it): a reload of the
-        same code would restart the worker for nothing. A reload of the
-        same code still happens when a blocked fingerprint failed on other
-        code (for example code that an error turn changed): the reload
-        gives it the one more attempt of the waker."""
+        same code would restart the worker for nothing."""
         if wake.failures or before is None:
             return True
         after = await self._code_identity(agent_id, repos)
-        if after is None or after != before:
-            return True
-        blocked = await self.parts.db.run(
-            lambda c: wake_store.fingerprints(c, agent_id, blocked_only=True)
-        )
-        return any(row.failed_code != after for row in blocked)
+        return after is None or after != before
 
     async def _code_identity(self, agent_id: str, repos: RepoService) -> str | None:
         if not repos.paths(agent_id).git_dir.exists():

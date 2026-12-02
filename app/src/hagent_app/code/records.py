@@ -58,6 +58,9 @@ class CodeRecord:
     outputs: dict[str, Any] | None = None
     attention: str | None = None
     log: Any = None
+    # The warnings that the code logged (TASK-82.4): one item for each
+    # source and place, with a count and the newest text.
+    warnings: list[dict[str, Any]] | None = None
     stdout: str = ""
     stderr: str = ""
     stdout_bytes: int = 0
@@ -88,6 +91,7 @@ class CodeRecord:
             "outputs": self.outputs,
             "attention": self.attention,
             "log": self.log,
+            "warnings": self.warnings,
             "stdout": self.stdout,
             "stderr": self.stderr,
             "stdout_bytes": self.stdout_bytes,
@@ -119,13 +123,14 @@ _COLUMNS = (
     "outputs",
     "attention",
     "log",
+    "warnings",
     "stdout",
     "stderr",
     "stdout_bytes",
     "stderr_bytes",
     "output_cut",
 )
-_JSON = frozenset({"validation_errors", "result", "outputs", "log"})
+_JSON = frozenset({"validation_errors", "result", "outputs", "log", "warnings"})
 
 
 def _encode(name: str, value: Any) -> Any:

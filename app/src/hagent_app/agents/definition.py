@@ -535,27 +535,32 @@ class WorkerLimits(_Model):
 # goal that TASK-100 removed (the agent distils its goal from the operator
 # instructions). An old definition that holds them still loads.
 REMOVED_TURN_FIELDS = frozenset(
-    {"turns_per_day", "max_tokens", "max_minutes", "max_tool_calls", "goal"}
+    {
+        "turns_per_day",
+        "max_tokens",
+        "max_minutes",
+        "max_tool_calls",
+        "goal",
+        # TASK-82.4: fixed internal pacing of the issues turns replaces them
+        # (``code/wakes.py``).
+        "error_interval_minutes",
+        "error_turns_per_day",
+        "fix_attempts",
+        "fix_quiet_hours",
+        "attention_interval_minutes",
+        "attention_turns_per_day",
+    }
 )
 
 
 class TurnLimits(_Model):
-    """The rate limits of the conversation turns of a code agent
+    """The turn settings of a code agent
     (design-code-first 11.1, 12 and 13). A pipeline agent ignores them.
 
-    A day is the rolling 24 hours before now.
+    The pacing of the issues turns (errors, invalid results, attention
+    requests and warnings) has fixed internal values, not settings
+    (TASK-82.4, ``code/wakes.py``).
 
-    - ``error_interval_minutes``: the minimum time between two error turns.
-      An error turn is a turn that handles ``error`` or ``invalid_result``
-      wake reasons.
-    - ``error_turns_per_day``: the most error turns in a day.
-    - ``fix_attempts``: the most failed fix attempts for one fingerprint.
-      After the last one, the app starts no more error turns for it.
-    - ``fix_quiet_hours``: a fix attempt with no failure of its fingerprint
-      for this time after the new worker took over ends as a success, and
-      the count of failed attempts goes back to 0.
-    - ``attention_interval_minutes`` and ``attention_turns_per_day``: the
-      same limits for turns that handle ``attention`` wake reasons.
     - ``commit_reminder_hours``: a dirty tree for this time adds the wake
       reason ``commit_reminder``.
     - ``goal_stall_turns``: the ok turns in a row with an open goal and no
@@ -573,12 +578,6 @@ class TurnLimits(_Model):
     next save leaves it out.
     """
 
-    error_interval_minutes: int = Field(default=15, ge=0, le=1440)
-    error_turns_per_day: int = Field(default=12, ge=0, le=288)
-    fix_attempts: int = Field(default=50, ge=1, le=1000)
-    fix_quiet_hours: int = Field(default=24, ge=1, le=720)
-    attention_interval_minutes: int = Field(default=60, ge=0, le=1440)
-    attention_turns_per_day: int = Field(default=6, ge=0, le=288)
     commit_reminder_hours: int = Field(default=6, ge=1, le=168)
     goal_stall_turns: int = Field(default=6, ge=1, le=100)
 

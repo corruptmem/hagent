@@ -36,6 +36,16 @@ export type TranscriptSource =
       invocation_ids: string[];
     }
   | {
+      /** A warning that the code logged (TASK-82.4), merged by fingerprint. */
+      kind: "warning";
+      fingerprint: string | null;
+      text: string | null;
+      count: number | null;
+      first_at: string | null;
+      last_at: string | null;
+      invocation_ids: string[];
+    }
+  | {
       kind: "schedule" | "commit_reminder" | "request_decision" | "resume";
       data: unknown;
     }

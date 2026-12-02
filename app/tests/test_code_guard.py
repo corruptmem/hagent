@@ -723,8 +723,10 @@ async def test_an_accepted_core_becomes_a_definition_version(env: Env) -> None:
     tree = env.service.paths(agent.id).tree
     path = tree / AGENT_TOML
     text = path.read_text()
-    assert "error_turns_per_day = 12" in text
-    path.write_text(text.replace("error_turns_per_day = 12", "error_turns_per_day = 5"))
+    assert "commit_reminder_hours = 6" in text
+    path.write_text(
+        text.replace("commit_reminder_hours = 6", "commit_reminder_hours = 5")
+    )
     checker = env.checker()
     judge = Judge("no")
     [record] = await checker.check(agent, source="command", model=judge.model())
@@ -732,7 +734,7 @@ async def test_an_accepted_core_becomes_a_definition_version(env: Env) -> None:
     assert record.flags == ("core",)
     now = await env.reread(agent)
     assert now.version == agent.version + 1
-    assert now.definition.turns.error_turns_per_day == 5
+    assert now.definition.turns.commit_reminder_hours == 5
     assert record.applied == f"definition version {now.version}"
     # No ping-pong: the sync wrote the same core, and the snapshot has it.
     await env.repos.idle()
@@ -748,7 +750,7 @@ async def test_a_core_that_fails_the_checks_never_reaches_the_judge(env: Env) ->
     accepted = path.read_bytes()
     path.write_text(
         path.read_text().replace(
-            "error_turns_per_day = 12", "error_turns_per_day = 999"
+            "commit_reminder_hours = 6", "commit_reminder_hours = 999"
         )
     )
     checker = env.checker()
@@ -903,14 +905,16 @@ async def test_two_core_changes_with_one_agent_object_are_two_versions(
     judge = Judge("no")
     for value in (5, 4):
         text = path.read_text()
-        old = next(line for line in text.splitlines() if "error_turns_per_day" in line)
-        path.write_text(text.replace(old, f"error_turns_per_day = {value}"))
+        old = next(
+            line for line in text.splitlines() if "commit_reminder_hours" in line
+        )
+        path.write_text(text.replace(old, f"commit_reminder_hours = {value}"))
         [record] = await checker.check(agent, source="command", model=judge.model())
         assert record.accepted, record
         await env.repos.idle()
     now = await env.reread(agent)
     assert now.version == agent.version + 2
-    assert now.definition.turns.error_turns_per_day == 4
+    assert now.definition.turns.commit_reminder_hours == 4
 
 
 async def test_the_turn_hooks_read_the_agent_again_after_an_apply(env: Env) -> None:
@@ -920,7 +924,9 @@ async def test_the_turn_hooks_read_the_agent_again_after_an_apply(env: Env) -> N
     hooks = GuardHooks(checker, agent, 1, config, Judge("no").model(), "")
     path = env.service.paths(agent.id).tree / AGENT_TOML
     path.write_text(
-        path.read_text().replace("error_turns_per_day = 12", "error_turns_per_day = 5")
+        path.read_text().replace(
+            "commit_reminder_hours = 6", "commit_reminder_hours = 5"
+        )
     )
     records = await checker.check(agent, source="command", model=Judge("no").model())
     await hooks._refresh(records)
@@ -1369,7 +1375,9 @@ async def test_the_definition_writer_writes_only_an_accepted_changed_core(
     # A changed core in the tree that the judge has not accepted.
     path = env.service.paths(agent.id).tree / AGENT_TOML
     path.write_text(
-        path.read_text().replace("error_turns_per_day = 12", "error_turns_per_day = 5")
+        path.read_text().replace(
+            "commit_reminder_hours = 6", "commit_reminder_hours = 5"
+        )
     )
     assert await writer.apply(agent.id, "core") == Applied()
     assert (await env.reread(agent)).version == agent.version
@@ -1378,7 +1386,7 @@ async def test_the_definition_writer_writes_only_an_accepted_changed_core(
     assert record.accepted, record
     now = await env.reread(agent)
     assert now.version == agent.version + 1
-    assert now.definition.turns.error_turns_per_day == 5
+    assert now.definition.turns.commit_reminder_hours == 5
     # Nothing more to write.
     assert await writer.apply(agent.id, "core") == Applied()
     assert (await env.reread(agent)).version == now.version

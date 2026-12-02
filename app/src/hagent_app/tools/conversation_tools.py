@@ -706,7 +706,10 @@ class LogsErrors(_TurnTool):
     group = LOGS_GROUP
     description = (
         "The error fingerprints of the agent: the failures of the last 7 "
-        "days with counts, and the fix attempts and blocks."
+        "days with counts, and the delivery and fix state of each "
+        "fingerprint ('fix_attempts'; rows 'attention:<hash>' are attention "
+        "texts). The app keeps waking the agent for a failure that comes "
+        "again. 'blocked_at' only marks the HA repair issue for the operator."
     )
     args_model = LogsErrorsArgs
 
