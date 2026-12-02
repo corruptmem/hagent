@@ -971,8 +971,9 @@ initial = "eco"
   or confirm each required output within its duration, or to set
   `required = false`. The same set adds no second reason. When no output
   is stale, the warning clears: a reason that still waits goes, and the
-  next stale set adds a new reason. After an app restart, a set that is
-  still stale adds one new reason.
+  next stale set adds a new reason. The app stores the reported set of
+  each agent (table `code_stale_outputs`), so an app restart adds no
+  second reason for a set that is still stale.
 
 The fields of a declared input. Each input has `platform`, `name` (1 to
 64 characters, no control or format characters) and an optional `icon`

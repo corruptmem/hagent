@@ -575,11 +575,6 @@ class Waker:
         self._reader = AgentReader(parts.db)
         self._states: dict[str, _State] = {}
         self._blocked: dict[str, tuple[str, ...]] = {}
-        # The fingerprint of the last stale-outputs warning of each agent
-        # (TASK-126). The same set of stale outputs gives no second warning.
-        # It lives in memory: after an app restart, a set that is still
-        # stale gives one new warning.
-        self._stale: dict[str, str] = {}
         self._tasks: set[asyncio.Task[Any]] = set()
         # The tickets of the chat messages that a caller waits for.
         self._chats: dict[str, _ChatWait] = {}
@@ -1685,10 +1680,7 @@ class Waker:
         if not self.enabled() or source is None:
             return
         now = self.parts.now()
-        agents = await self._code_agents()
-        for gone in set(self._stale) - {a.id for a in agents}:
-            del self._stale[gone]
-        for agent in agents:
+        for agent in await self._code_agents():
             try:
                 stale = await source(agent, now)
                 await self._stale_check(agent.id, stale, now)
@@ -1698,19 +1690,32 @@ class Waker:
     async def _stale_check(
         self, agent_id: str, stale: Sequence[StaleOutput], now: datetime
     ) -> None:
-        last = self._stale.get(agent_id)
-        if not stale:
-            if last is not None:
-                del self._stale[agent_id]
-                await self._drop_pending(agent_id, last, now)
+        # The last reported set lives in the database (``code_stale_outputs``),
+        # so an app restart gives no second warning for the same set, and
+        # so never a failed fix attempt.
+        fingerprint = stale_fingerprint(stale) if stale else None
+        at = now.isoformat()
+
+        def swap(conn: sqlite3.Connection) -> str | None:
+            """Store the new set. Return the old one when the set changed,
+            after its pending reason went; else the new one."""
+            with transaction(conn):
+                last = wake_store.reported_stale(conn, agent_id)
+                if last == fingerprint:
+                    return fingerprint
+                if last is not None:
+                    # A reason of the old set that still waits is out of date.
+                    row = wake_store.load(conn, agent_id)
+                    if last in row.wake.failures:
+                        row.wake.drop_fingerprint(last)
+                        wake_store.save(conn, agent_id, row, at)
+                wake_store.set_reported_stale(conn, agent_id, fingerprint, at)
+                return last
+
+        async with self._state(agent_id).lock:
+            last = await self.parts.db.run(swap)
+        if fingerprint is None or last == fingerprint:
             return
-        fingerprint = stale_fingerprint(stale)
-        if fingerprint == last:
-            return
-        self._stale[agent_id] = fingerprint
-        if last is not None:
-            # A reason of the old set that still waits is out of date.
-            await self._drop_pending(agent_id, last, now)
         await self.failure(
             agent_id,
             Failure(
@@ -1721,22 +1726,6 @@ class Waker:
                 case=stale_text(stale, now),
             ),
         )
-
-    async def _drop_pending(
-        self, agent_id: str, fingerprint: str, now: datetime
-    ) -> None:
-        """Remove the failure ``fingerprint`` from the pending wake, if it
-        still waits there."""
-
-        def drop(conn: sqlite3.Connection) -> None:
-            with transaction(conn):
-                row = wake_store.load(conn, agent_id)
-                if fingerprint in row.wake.failures:
-                    row.wake.drop_fingerprint(fingerprint)
-                    wake_store.save(conn, agent_id, row, now.isoformat())
-
-        async with self._state(agent_id).lock:
-            await self.parts.db.run(drop)
 
     async def close(self) -> None:
         """Cancel each turn and each background step."""

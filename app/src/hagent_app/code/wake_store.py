@@ -1,5 +1,6 @@
 """The tables of the wake reasons and the turns of code agents (migration
-1450): ``code_wakes``, ``code_turns`` and ``code_fingerprints``.
+1450): ``code_wakes``, ``code_turns`` and ``code_fingerprints``, and the
+last stale-outputs warning of each agent (``code_stale_outputs``, TASK-126).
 
 Each function takes a connection and runs inside ``Database.run``.
 """
@@ -100,6 +101,31 @@ def save(conn: sqlite3.Connection, agent_id: str, row: WakeRow, now: str) -> Non
             row.schedule_checked_at,
             now,
         ),
+    )
+
+
+def reported_stale(conn: sqlite3.Connection, agent_id: str) -> str | None:
+    """The fingerprint of the last stale-outputs warning of an agent, or
+    ``None`` when no warning is open."""
+    row = conn.execute(
+        "SELECT fingerprint FROM code_stale_outputs WHERE agent_id = ?", (agent_id,)
+    ).fetchone()
+    return None if row is None else str(row[0])
+
+
+def set_reported_stale(
+    conn: sqlite3.Connection, agent_id: str, fingerprint: str | None, now: str
+) -> None:
+    """Store the fingerprint of the last stale-outputs warning of an agent.
+    ``None`` clears it."""
+    if fingerprint is None:
+        conn.execute("DELETE FROM code_stale_outputs WHERE agent_id = ?", (agent_id,))
+        return
+    conn.execute(
+        "INSERT INTO code_stale_outputs (agent_id, fingerprint, reported_at)"
+        " VALUES (?, ?, ?) ON CONFLICT (agent_id) DO UPDATE SET"
+        " fingerprint = excluded.fingerprint, reported_at = excluded.reported_at",
+        (agent_id, fingerprint, now),
     )
 
 

@@ -281,6 +281,47 @@ async def test_a_changed_set_without_a_turn_replaces_the_old_reason(
     assert list((await env.pending(agent)).failures) == ["stale_outputs:flow"]
 
 
+async def test_a_restart_does_not_warn_again_for_the_same_set(
+    se: StaleEnv, tmp_path: Path
+) -> None:
+    """The reported set is in the database: a new wake service (an app
+    restart) adds no reason for a set that is still stale, also after a
+    turn took the first one. So a restart never fails a fix attempt."""
+    env = se.env
+    agent = await env.agent()
+    se.stale[agent.id] = [_stale(env, "flow", 6)]
+    await env.waker.check_stale_outputs()
+    [(_, wake, _)] = await env.turn()
+    assert "stale_outputs:flow" in wake.failures
+    await env.waker.close()
+
+    async def source(agent: Agent, now: datetime) -> Sequence[StaleOutput]:
+        return se.stale.get(agent.id, [])
+
+    restarted = _make_env(env.db, tmp_path / "restart")
+    restarted.waker.parts.stale_outputs = source
+    await restarted.waker.load()
+    try:
+        await restarted.waker.check_stale_outputs()
+        assert (await restarted.pending(agent)).empty()
+        assert await restarted.turn() == []
+        # A new set after the restart still warns.
+        se.stale[agent.id] = [_stale(env, "flow", 7), _stale(env, "mode", 6)]
+        await restarted.waker.check_stale_outputs()
+        assert list((await restarted.pending(agent)).failures) == [
+            "stale_outputs:flow,mode"
+        ]
+        # Cleared, then the old set again: a new warning.
+        se.stale[agent.id] = []
+        await restarted.waker.check_stale_outputs()
+        se.stale[agent.id] = [_stale(env, "flow", 6), _stale(env, "mode", 6)]
+        await restarted.waker.check_stale_outputs()
+        entry = (await restarted.pending(agent)).failures["stale_outputs:flow,mode"]
+        assert entry.count == 1
+    finally:
+        await restarted.waker.close()
+
+
 async def test_live_and_shadow_agents_are_checked(se: StaleEnv) -> None:
     env = se.env
     live = await env.agent()
