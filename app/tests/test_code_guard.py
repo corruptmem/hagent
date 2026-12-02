@@ -26,6 +26,7 @@ from hagent_app.code.guard import Change, GuardConfig
 from hagent_app.code.guard_apply import GuardApplier, wanted_requirements
 from hagent_app.code.guard_model import judge_model
 from hagent_app.code.guard_service import GuardChecker, GuardHooks
+from hagent_app.code.tree_workspace import tree_path
 from hagent_app.config import Config
 from hagent_app.envs.builder import BuildError
 from hagent_app.http import HttpServer
@@ -890,3 +891,96 @@ async def test_the_production_judge_model_runs_outside_a_turn(env: Env) -> None:
     assert record.accepted, record
     assert purposes
     assert set(purposes) == {guard.PURPOSE}
+
+
+# ------------------------------------------------- review: path shapes (B1)
+
+
+@pytest.mark.parametrize(
+    ("raw", "path"),
+    [
+        ("./AGENTS.md", "AGENTS.md"),
+        ("/repo/./agent.toml", "agent.toml"),
+        ("src/../agent.toml", "agent.toml"),
+        ("//repo/AGENTS.md", "AGENTS.md"),
+        ("/repo//AGENTS.md", "AGENTS.md"),
+        ("./.agents/skills/x/SKILL.md", ".agents/skills/x/SKILL.md"),
+        ("/repo/.agents//skills/./x/SKILL.md", ".agents/skills/x/SKILL.md"),
+        ("agents.md", "agents.md"),
+        ("/repo/.AGENTS/Skills/x/SKILL.md", ".AGENTS/Skills/x/SKILL.md"),
+    ],
+)
+async def test_each_path_shape_of_a_guarded_file_goes_to_the_judge(
+    env: Env, raw: str, path: str
+) -> None:
+    """B1: the guard decides on the path that the write reaches (the
+    normalisation of the tree workspace), and matches case as the harness
+    does. The tool here resolves the path with ``tree_path``, as the tree
+    workspace does."""
+    agent = await env.agent()
+    tree = env.service.paths(agent.id).tree
+    checker = GuardChecker(env.ctx.db, env.service)
+    _snap, config = await checker.snapshot(agent.id)
+    judge = Judge("yes")
+    hooks = GuardHooks(checker, agent, 3, config, judge.model(), "Be careful.")
+    calls = [ToolCallPart("write_file", {"path": raw, "content": "new\n"})]
+
+    def respond(messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        step = sum(isinstance(m, ModelResponse) for m in messages)
+        if step < len(calls):
+            return ModelResponse(parts=[calls[step]])
+        return ModelResponse(parts=[TextPart("done")])
+
+    model_agent = ModelAgent(
+        FunctionModel(respond),
+        capabilities=[
+            hooks,
+            *guard.tool_judges(
+                judge.model(),
+                config,
+                hooks.operator,
+                current=hooks.current,
+                on_verdict=hooks.on_verdict,
+            ),
+        ],
+    )
+    written: list[str] = []
+
+    @model_agent.tool_plain
+    def write_file(path: str, content: str) -> str:
+        parts = tree_path(path)
+        assert parts
+        target = tree.joinpath(*parts)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content)
+        written.append("/".join(parts))
+        return "ok"
+
+    await model_agent.run("go")
+    await hooks.drain()
+    assert guard.clean_path(raw) == path
+    # The judge (or a deterministic check, for agent.toml) rejected the
+    # change: the tool never ran.
+    assert written == []
+    rows = await guarded_changes(env.ctx.db, agent.id)
+    assert [(r["path"], r["verdict"]) for r in rows] == [(path, "rejected")]
+
+
+async def test_a_case_spelling_on_disk_is_found_by_the_diff_check(env: Env) -> None:
+    """The scan finds each case spelling of a guarded root, so a command
+    write of ``.Agents/skills`` is judged like ``.agents/skills``."""
+    agent = await env.agent()
+    tree = env.service.paths(agent.id).tree
+    target = tree / ".Agents/SKILLS/x/SKILL.md"
+    target.parent.mkdir(parents=True)
+    target.write_text("---\nname: x\n---\n")
+    judge = Judge("yes")
+    [record] = await env.checker().check(agent, source="command", model=judge.model())
+    assert record.path == ".Agents/SKILLS/x/SKILL.md"
+    assert not record.accepted
+    assert not target.exists()
+
+
+def test_a_path_outside_the_tree_is_no_tree_path() -> None:
+    for raw in ("../x", "/etc/passwd", "/AGENTS.md", "/repo/../AGENTS.md"):
+        assert guard.clean_path(raw) == ""

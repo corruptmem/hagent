@@ -521,7 +521,13 @@ class GuardChecker:
 # The tools after which the diff check runs: they can change the tree with
 # no judged file tool call.
 COMMAND_TOOLS = frozenset(
-    {"run_command", "git__restore", "code__reload", "code__test_invoke"}
+    {
+        "run_command",
+        "git__restore",
+        "code__reload",
+        "code__test_invoke",
+        "create_directory",
+    }
 )
 # The tools before which the diff check runs: a rejected change must not
 # enter a commit or a one-off run. ``code__reload`` checks in the runtime.

@@ -71,6 +71,32 @@ def _roots(patterns: tuple[str, ...]) -> set[str]:
     return roots
 
 
+def _spellings(tree: Path, root: str) -> list[str]:
+    """Each path of ``tree`` that spells ``root`` in another case, and
+    ``root`` itself. The guard matches paths with no regard to case (the
+    harness rule), so the scan must find each spelling. It follows no
+    symlink."""
+    found = [""]
+    for part in root.split("/") if root else []:
+        folded = part.casefold()
+        nxt: list[str] = []
+        for rel in found:
+            full = tree / rel if rel else tree
+            try:
+                info = os.lstat(full)
+                names = (
+                    [p.name for p in full.iterdir()]
+                    if stat.S_ISDIR(info.st_mode)
+                    else []
+                )
+            except OSError:
+                names = []
+            matches = {n for n in names if n.casefold() == folded} | {part}
+            nxt.extend(f"{rel}/{n}" if rel else n for n in sorted(matches))
+        found = nxt[:MAX_FILES]
+    return found
+
+
 def scan(
     tree: Path, patterns: tuple[str, ...], guarded: Callable[[str], bool]
 ) -> dict[str, bytes | Refusal]:
@@ -78,7 +104,9 @@ def scan(
     walk follows no symlink. A symlink or another non-file at a guarded
     path is a refusal."""
     found: dict[str, bytes | Refusal] = {}
-    stack = sorted(_roots(patterns), reverse=True)
+    stack = sorted(
+        {s for r in _roots(patterns) for s in _spellings(tree, r)}, reverse=True
+    )
     seen: set[str] = set()
     while stack and len(found) < MAX_FILES:
         rel = stack.pop()
@@ -93,7 +121,7 @@ def scan(
         if stat.S_ISDIR(info.st_mode) and not stat.S_ISLNK(info.st_mode):
             if rel == ".git" or rel.startswith(".hagent"):
                 continue
-            if rel in _files(patterns):
+            if rel.casefold() in {f.casefold() for f in _files(patterns)}:
                 # A folder at a guarded file path: a refused file.
                 found[rel] = Refusal("not_a_file")
                 continue

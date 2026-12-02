@@ -48,6 +48,7 @@ from pydantic_ai.tools import RunContext, ToolDefinition
 from pydantic_ai_harness.file_system._access import first_matching_pattern
 from pydantic_ai_harness.tool_call_judge import ToolCallJudge, ToolCallVerdict
 
+from hagent_app.code.tree_workspace import tree_path
 from hagent_app.repos.render import (
     AGENT_TOML,
     AGENTS_MD,
@@ -538,6 +539,14 @@ def tool_new_bytes(
 
 
 def clean_path(path: str) -> str:
-    """A tool path relative to the tree: ``/repo/x`` and ``/x`` are ``x``."""
-    clean = path.strip().lstrip("/")
-    return clean.removeprefix("repo/") if clean.startswith("repo/") else clean
+    """The path below the tree that a file tool call on ``path`` reaches,
+    with the normalisation of the tree workspace (``tree_path``): ``./x``,
+    ``/repo/./x``, ``src/../x`` and ``/repo//x`` are ``x``. A leading
+    ``//`` counts as ``/``, so that the guard sees each path that a
+    workspace could accept. An empty text: the tree root, or a path
+    outside the tree (the workspace refuses it)."""
+    text = path.strip()
+    if text.startswith("/"):
+        text = "/" + text.lstrip("/")
+    parts = tree_path(text)
+    return "" if not parts else "/".join(parts)
