@@ -84,7 +84,51 @@ The app keeps all data in `/data`: the SQLite database `hagent.db`, the
 scheduler job store `scheduler.sqlite` and the link secret `link_secret`.
 HA backups include `/data`.
 
-The app uses a cold backup. The Supervisor stops the app during a backup
-and starts it again after the backup. Agents do not run during that time.
-A timer that falls due during the backup runs after the restart, if the
-delay is less than the missed-run grace time (600 seconds by default).
+### Backup and restore
+
+The app uses a hot backup: the app and its agents run on during a backup.
+A copy of a SQLite file that changes during the copy can be inconsistent.
+So the backup also holds a snapshot of each database. A snapshot is a
+consistent copy that the SQLite online backup API makes.
+
+A backup has three steps:
+
+1. The Supervisor runs `backup_pre` in the app container. The command
+   pauses each git write of the agent repositories and waits until no git
+   write runs. Then it writes a marker and makes the snapshots
+   `hagent.db.snapshot` and `scheduler.sqlite.snapshot` in `/data/backup`.
+2. The Supervisor copies `/data`. It leaves out the workspaces and the
+   file `/data/backup-token`. It keeps the live database files.
+3. The Supervisor runs `backup_post`. The command removes the snapshots and
+   the marker, and resumes the git writes. The log line `the backup took
+   N s` gives the time of the backup.
+
+During the backup, a turn that commits to its repository waits for the
+end of the backup. Reads of the repository and database writes go on. If
+`backup_post` does not run, the app ends the pause by itself 30 minutes
+after the start of the backup. The snapshots then stay until the next
+backup or start. If the pause cannot start in 150 seconds, `backup_pre`
+fails, and the Supervisor fails the backup of the app. The app then
+resumes at once.
+
+If the app stops or restarts during a backup, it keeps its live database.
+At the stop it makes the snapshots again, so they hold each write. After a
+restart during a backup, the git writes stay paused until `backup_post`,
+or at most 30 minutes after the start of the backup. A backup of a stopped
+app holds the closed database files.
+
+A hot backup holds each database twice: the live file and the snapshot.
+
+To restore, use the normal HA restore of the app. At its first start after
+the restore, the app finds the snapshots and no `/data/backup-token`. It
+moves each snapshot into the place of its database file and logs
+`restored hagent.db from its backup snapshot`. The restore needs no other
+step. A backup without snapshots (a backup of a stopped app, or of an
+older version) holds the database files: the app uses them as they are.
+
+### Stop
+
+The app stops in a few seconds after SIGTERM. A turn of a code agent that
+runs at the stop ends as interrupted, and the next start resumes it. A
+running turn of a legacy pipeline agent ends as failed. The Supervisor
+waits 40 seconds (`timeout`) before it kills the app.

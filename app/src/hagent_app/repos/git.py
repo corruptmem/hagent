@@ -48,6 +48,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from hagent_app.backup.gate import GIT_WRITES
 from hagent_app.repos.brain import BRAIN_DIR
 from hagent_app.repos.render import PROTECTED_PATHS
 
@@ -120,6 +121,22 @@ REFUSED_OPTIONS = (
 )
 # Short options that read a file (``-O<file>``).
 REFUSED_SHORT = ("-O",)
+# The subcommands that only read. Each other subcommand (also each internal
+# step) can write, and waits while a backup pauses the writes (TASK-135,
+# ``hagent_app.backup.gate``).
+READ_COMMANDS = frozenset(
+    {
+        "rev-parse",
+        "rev-list",
+        "log",
+        "ls-files",
+        "for-each-ref",
+        "cat-file",
+        "diff",
+        "show",
+        "ls-tree",
+    }
+)
 # The subcommands that read the .gitignore files of the working tree
 # (``ls-files`` only with ``--others``).
 IGNORE_READERS = frozenset({"ls-files", "status", "add"})
@@ -500,6 +517,34 @@ class Git:
         if not self.available():
             msg = "the git command is not installed"
             raise GitError(msg, "git_missing")
+        write = (
+            contextlib.nullcontext() if args[0] in READ_COMMANDS else GIT_WRITES.write()
+        )
+        async with write:
+            return await self._spawn(
+                args,
+                author,
+                data=data,
+                index=index,
+                max_output=max_output,
+                seconds=seconds,
+                group=group,
+                config=config,
+            )
+
+    async def _spawn(  # noqa: PLR0913 - the options of ``_exec``
+        self,
+        args: tuple[str, ...],
+        author: Identity | None,
+        *,
+        data: bytes | None,
+        index: Path | None,
+        max_output: int | None,
+        seconds: float | None,
+        group: bool,
+        config: Sequence[str],
+    ) -> tuple[int, bytes, bytes]:
+        """Start git and wait for it. ``_exec`` checks the command first."""
         env = self.environment(author)
         if index is not None:
             env["GIT_INDEX_FILE"] = str(index)

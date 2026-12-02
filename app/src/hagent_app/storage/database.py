@@ -8,6 +8,7 @@ so a slow query never blocks the event loop. Only one call runs at a time.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import sqlite3
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -88,7 +89,17 @@ class Database:
         return await loop.run_in_executor(self._executor, fn, self._conn)
 
     async def close(self) -> None:
-        """Close the connection and stop the worker thread."""
+        """Write the WAL file into the database file, close the connection
+        and stop the worker thread. After the close, the database file alone
+        holds every write (a closed copy is consistent)."""
         loop = asyncio.get_running_loop()
-        await loop.run_in_executor(self._executor, self._conn.close)
+        await loop.run_in_executor(self._executor, _checkpoint_and_close, self._conn)
         self._executor.shutdown(wait=True)
+
+
+def _checkpoint_and_close(conn: sqlite3.Connection) -> None:
+    # A failed checkpoint (for example a busy database) is no error: the
+    # close then keeps the WAL file, and SQLite reads it on the next open.
+    with contextlib.suppress(sqlite3.Error):
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    conn.close()

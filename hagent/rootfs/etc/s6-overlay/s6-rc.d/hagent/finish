@@ -1,8 +1,23 @@
 #!/command/with-contenv bashio
 # shellcheck shell=bash
+# s6 gives the exit code in $1 and the signal number in $2. An exit code of
+# 256 means that a signal ended the app (for example SIGKILL after an
+# out-of-memory error).
+#
+# After each exit while the marker of a backup exists (TASK-135), renew the
+# database snapshots (``python -m hagent_app.backup stopped``). A clean stop
+# renews them too, but it can run out of time. Then a later backup of the
+# stopped app does not hold a snapshot that is older than the live
+# database. The command ends 10 s after its start, imports included;
+# `timeout` (14 s) is a second bound. s6 ends this script after 15 s
+# (timeout-finish), so the halt below still runs.
+if [[ -e /data/backup/marker.json ]]; then
+  cd /opt/hagent || true
+  timeout 14 /opt/venv/bin/python -m hagent_app.backup stopped \
+    || bashio::log.warning "hagent could not renew the backup snapshots"
+fi
 # When the app stops with an error, stop the container. The Supervisor then
 # shows the app as stopped (or restarts it, if the watchdog is on).
-# s6 gives the exit code in $1 and the signal number in $2.
 if [[ "${1}" -ne 0 ]] && [[ "${1}" -ne 256 ]]; then
   bashio::log.warning "hagent stopped with exit code ${1}"
   echo "${1}" > /run/s6-linux-init-container-results/exitcode

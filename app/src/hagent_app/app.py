@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import sqlite3
+import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -23,6 +24,12 @@ from hagent_app.agents import AgentsComponent
 from hagent_app.approvals import ApprovalsComponent
 from hagent_app.approvals.delivery import DeliveryComponent
 from hagent_app.approvals.desk import OperatorDesk
+from hagent_app.backup import BackupComponent
+from hagent_app.backup.snapshot import (
+    database_files,
+    prepare_start,
+    refresh_snapshots,
+)
 from hagent_app.change_requests.component import RequestsComponent
 from hagent_app.code import CodeComponent
 from hagent_app.code.definition_writer import AcceptedDefinitionWriter
@@ -41,6 +48,16 @@ if TYPE_CHECKING:
     from hagent_app.router import RouterComponent
 
 _LOG = logging.getLogger(__name__)
+
+# The stop budget of the app (TASK-135), counted from the stop signal. The
+# watchdog of ``__main__`` ends the process 5 s after it, and the Supervisor
+# waits the ``timeout`` of ``config.yaml``. s6-rc sets no limit of its own.
+STOP_SECONDS = 15.0
+# The most seconds of one component stop. A component that takes longer is
+# left behind, so that the database still closes inside the budget.
+COMPONENT_STOP_SECONDS = 5.0
+# The stop log names the components whose stop took this long or longer.
+SLOW_STOP_SECONDS = 0.5
 
 
 @dataclass(frozen=True, slots=True)
@@ -421,7 +438,11 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     tools.manage_writer = manage_writer
     ui = UiComponent()
     http.add_routes(ui.routes())
+    # The backup control socket (TASK-135). It stops late: its stop ends a
+    # backup pause of the git writes.
+    backup = BackupComponent()
     return [
+        backup,
         settings,
         providers,
         guard,
@@ -499,13 +520,25 @@ class App:
         self._client = client
         self._started: list[Component] = []
         self.ctx: AppContext | None = None
+        # The ``time.monotonic`` time of the stop signal. The stop budget
+        # counts from it (``__main__`` sets it; else the stop start).
+        self.stop_requested_at: float | None = None
 
-    async def start(self) -> AppContext:
-        """Start the app. The HA connection continues in the background."""
+    async def start(self, stop: asyncio.Event | None = None) -> AppContext:
+        """Start the app. The HA connection continues in the background.
+
+        When ``stop`` is set during the start, the start ends after the
+        component that starts now: the stop then has its full budget.
+        """
         self.config.data_dir.mkdir(parents=True, exist_ok=True)
         # The sandbox users must pass through the data folder, and nothing
         # more (review-36 M2).
         secure_data_folder(self.config.data_dir)
+        # After a restore of a hot backup, the snapshots replace the live
+        # files (TASK-135). This goes before the first open.
+        await asyncio.to_thread(
+            prepare_start, self.config.data_dir, database_files(self.config)
+        )
         db = await Database.open(self.config.database_path)
         installation_id = await db.run(_installation_id)
         ha = self._client or HAClient(self.config.ha_url, self.config.ha_token)
@@ -516,28 +549,71 @@ class App:
         self.ctx = AppContext(self.config, db, ha, states, installation_id)
         _LOG.info("hagent installation %s started", installation_id)
         for component in self._components:
+            if stop is not None and stop.is_set():
+                _LOG.info("the stop signal came during the start")
+                break
             await component.start(self.ctx)
             self._started.append(component)
         return self.ctx
 
     async def stop(self) -> None:
-        """Stop the components in reverse order, then the core services."""
+        """Stop the components in reverse order, then the core services.
+
+        The stop keeps to ``STOP_SECONDS`` after the stop signal (TASK-135).
+        Each component has ``COMPONENT_STOP_SECONDS`` at most. The app logs a
+        component that takes longer and continues with the next one. The
+        database closes last, after a checkpoint of its WAL file.
+        """
+        started = time.monotonic()
+        deadline = (self.stop_requested_at or started) + STOP_SECONDS
+        slow: list[str] = []
         while self._started:
             component = self._started.pop()
-            try:
-                await component.stop()
-            except Exception:
-                _LOG.exception("component %s failed to stop", component.name)
+            await self._stop_one(component.name, component.stop(), deadline, slow)
         if self.ctx is not None:
-            await self.ctx.states.stop()
-            await self.ctx.ha.stop()
-            await self.ctx.db.close()
+            ctx = self.ctx
+            await self._stop_one("states", ctx.states.stop(), deadline, slow)
+            await self._stop_one("ha", ctx.ha.stop(), deadline, slow)
+            await ctx.db.close()
             self.ctx = None
+            # The stop during or after a backup: the snapshots get each
+            # write up to now (``hagent_app.backup.snapshot``).
+            await asyncio.to_thread(
+                refresh_snapshots,
+                self.config.data_dir,
+                database_files(self.config),
+                max(deadline, time.monotonic() + 1.0),
+            )
+            _LOG.info(
+                "hagent stopped in %.1f s%s",
+                time.monotonic() - started,
+                f"; slow: {', '.join(slow)}" if slow else "",
+            )
+
+    @staticmethod
+    async def _stop_one(
+        name: str, stop: Awaitable[None], deadline: float, slow: list[str]
+    ) -> None:
+        """Run one stop step inside its time limit. Log a failure."""
+        begin = time.monotonic()
+        limit = max(0.1, min(COMPONENT_STOP_SECONDS, deadline - begin))
+        timed_out = False
+        try:
+            async with asyncio.timeout(limit):
+                await stop
+        except TimeoutError:
+            timed_out = True
+            _LOG.warning("component %s did not stop in %.1f s", name, limit)
+        except Exception:
+            _LOG.exception("component %s failed to stop", name)
+        took = time.monotonic() - begin
+        if timed_out or took >= SLOW_STOP_SECONDS:
+            slow.append(f"{name} {took:.1f} s")
 
     async def run(self, stop: asyncio.Event) -> None:
         """Start the app, wait for ``stop``, then stop the app."""
         try:
-            await self.start()
+            await self.start(stop)
             await stop.wait()
         finally:
             await self.stop()

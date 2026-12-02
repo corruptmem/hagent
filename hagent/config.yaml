@@ -28,16 +28,36 @@ homeassistant_api: true
 # The Supervisor lets an app post only for the services listed here.
 discovery:
   - hagent
-# The Supervisor stops the app during a backup. SQLite in WAL mode keeps
-# recent writes in hagent.db-wal. A hot copy of the database file and the
-# WAL file can be inconsistent. A cold backup copies closed files.
-backup: cold
+# The Supervisor gives the app this many seconds to stop after SIGTERM, then
+# it kills the container (exit code 137). The default is 10. The app stops
+# in its own budget of 15 s after the signal (``STOP_SECONDS``), and a
+# watchdog ends the process 20 s after the signal. s6-rc waits for the
+# service with no limit (S6_SERVICES_GRACETIME applies only to the legacy
+# services.d folder). While a backup marker exists, the s6 finish script
+# can take 15 s more (timeout-finish). This value is longer than 20 + 15 s
+# (TASK-135).
+timeout: 40
+# The backup is hot: the app runs on during the backup (TASK-135). A copy of a
+# live SQLite file can be inconsistent, so the backup also holds a
+# consistent snapshot of each database. The Supervisor runs backup_pre in the
+# container before its copy of /data: it pauses the git writes of the agent
+# repositories, writes a marker and makes the snapshots in /data/backup.
+# backup_post removes them and resumes the git writes. At the first start
+# after a restore, the app moves each snapshot into the place of its
+# database file. See DOCS.md, "Backup and restore". "backup: hot" is the
+# default, so the key is left out.
+backup_pre: /opt/venv/bin/python -m hagent_app.backup pre
+backup_post: /opt/venv/bin/python -m hagent_app.backup post
 # The agent workspaces (/data/workspaces) hold derived data files and can be
 # large. The backup leaves them out. An agent saves a file that it must keep
-# to a knowledge store, which is in the database.
+# to a knowledge store, which is in the database. The backup also leaves out
+# the instance token (/data/backup-token): its absence tells the app that a
+# restore happened. The database files and their WAL files stay in the
+# backup: a backup of a stopped app needs them.
 backup_exclude:
   - "*/workspaces"
   - "*/workspaces/*"
+  - "*/backup-token"
 options:
   log_level: info
   providers:

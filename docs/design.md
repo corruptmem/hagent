@@ -157,8 +157,9 @@ hagent has two parts: an app and an integration.
   API for state, events and service calls.
 - It keeps agent definitions, agent state, knowledge stores and history in
   SQLite, in the app data directory. HA backups include this directory.
-  The app uses a cold backup: the Supervisor stops the app during a backup,
-  so that the SQLite files are consistent.
+  The app uses a hot backup: the app runs on during a backup. The backup
+  holds a consistent snapshot of each SQLite file next to the live file,
+  and the git writes pause for the backup (section 13.5, "Backups").
 - It serves a management UI through Ingress. Ingress shows an app web page
   in the HA sidebar, behind HA login. Only HA administrators can open it.
   Section 7.2 describes the UI.
@@ -2670,11 +2671,93 @@ of each agent with size, and can delete one entry or clear the workspace.
 After the agent is deleted, a tool call that still runs fails with
 `not_found` and does not create the workspace again.
 
-**Backups.** The app uses a cold backup. The workspaces hold derived data,
-and they can be large. So the app configuration asks the HA backup to leave
-them out (`backup_exclude`). The exact pattern rules of the Supervisor are
-not confirmed yet: check a backup of a test installation. An agent that must keep a result saves it to a
-knowledge store, which is in the database and in the backup.
+**Backups.** The app uses a hot backup (TASK-135). The workspaces hold
+derived data, and they can be large. So the app configuration asks the HA
+backup to leave them out (`backup_exclude`). The exact pattern rules of the
+Supervisor are not confirmed yet: check a backup of a test installation. An
+agent that must keep a result saves it to a knowledge store, which is in the
+database and in the backup.
+
+A copy of a live SQLite file can be inconsistent, and so can a copy of a
+git repository during a commit. The `hagent_app.backup` package handles
+both:
+
+Terms:
+
+- **Snapshot**: a consistent copy of one database file in `/data/backup`,
+  which the SQLite online backup API makes. A new snapshot always replaces
+  the old file. It is never a hard link and never changes in place.
+- **Marker**: `/data/backup/marker.json`. It holds the start time of the
+  backup, the instance token, and the device and inode of each database
+  file.
+- **Instance token**: a random value in `/data/backup-token`. The backup
+  leaves out only this file. A restore removes `/data` first, so after a
+  restore the token is missing. (Assumption from the Supervisor source,
+  not checked live. The new inode of each restored file is a second sign.)
+
+The steps:
+
+- `backup_pre` (`python -m hagent_app.backup pre`) asks the app, through a
+  Unix socket in `/run` (the control socket), to pause the git writes. The
+  app holds each new git command that can write and waits until no such
+  command runs. Git reads go on. Then the command writes the marker and
+  makes a snapshot of each database. If a step fails, the command removes
+  the marker and the snapshots, and the app resumes.
+- The backup holds the live database files and their WAL files too. A
+  live file of a running app can be a torn copy, but a backup of a stopped
+  app needs it: the Supervisor runs no `backup_pre` for a stopped app.
+- `backup_post` removes the snapshots and the marker, logs the time of the
+  backup, and ends the pause.
+- The app ends a pause by itself 30 minutes after the start of the backup.
+  It then keeps the snapshots, because a slow copy can still read them.
+- At each stop while the marker exists, the app makes the snapshots again
+  from the closed databases: in a clean stop, and again in the s6
+  `finish` script after each exit (also a kill by a signal, and a clean
+  stop that ran out of time). The `finish` script has 15 seconds
+  (`timeout-finish`); the renewal has 10 seconds from the start of its
+  process, imports included, and `timeout` ends it at 14. A copy that
+  does not end leaves the old snapshot; its temporary file goes at the
+  next start or `backup_post`.
+  So a later backup of the stopped app holds no snapshot that is older
+  than the live file.
+- At start, before the first open, a snapshot with a marker is a restore
+  when the token is missing or different, or when a database file has a
+  new inode. The app then moves each snapshot into the place of its
+  database file and removes the marker. In each other case the app keeps
+  the live file: it stopped or crashed during or after a backup. With a
+  marker younger than 30 minutes, the app starts with the git writes
+  paused, until `backup_post` or the end of the 30 minutes. The app
+  removes the snapshots of a marker that is 6 hours old or older. A
+  snapshot without a marker never replaces a live file.
+
+Accepted limit: if the renewal at an exit with an error fails (for example
+a SIGKILL of the container), the app stays stopped, a later backup of the
+stopped app runs, and then a restore of that backup runs, the restore uses
+the older snapshot. It loses the writes after `backup_pre` of the earlier
+backup. The database is never missing from a backup. A hot backup holds
+each database twice: the live file and the snapshot.
+
+The control socket is not an HTTP route: through Ingress, each HA user
+could pause the app.
+
+**Stop.** After SIGTERM, the app stops each component in reverse start
+order. Each component stop has 5 seconds at most, and the whole stop has
+15 seconds (`STOP_SECONDS`). The HTTP server waits at most 1 second for
+open requests and WebSocket connections. The database closes last, after a
+WAL checkpoint. The 15 seconds count from the stop signal: a signal
+during the start ends the start after the component that starts at that
+time. A watchdog thread ends the process 20 seconds after the signal, if a
+thread keeps it alive. s6-rc waits for the service with no limit of its
+own (`S6_SERVICES_GRACETIME` applies only to legacy services). The
+Supervisor waits 40 seconds (`timeout` in `config.yaml`): the watchdog
+plus the 15 seconds of the `finish` script.
+
+A turn of a code agent that the stop cuts off ends as interrupted, and the
+next start resumes it. A chat message of a code agent stays running and
+reaches the resumed turn. Accepted limits: a running invocation of
+another kind records the fallback `app_stopped` and does not run again (a
+queued invocation runs after the next start). A running turn of a legacy
+pipeline agent (`TurnsComponent`) ends as failed at the next start.
 
 ### 13.6 Large tool results
 
