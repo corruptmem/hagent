@@ -1,11 +1,11 @@
 ---
 id: TASK-109
 title: Agent-owned definition guarded by a tool call judge instead of read-only files
-status: In Progress
+status: Done
 assignee:
   - '@builder-109'
 created_date: '2026-12-02 01:13'
-updated_date: '2026-12-02 10:51'
+updated_date: '2026-12-02 10:54'
 labels: []
 dependencies:
   - TASK-100
@@ -22,13 +22,13 @@ Operator decision 2026-12-02. (1) Merge core.toml into agent.toml: one agent-own
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 An ADR in docs/decisions records the decision, what it supersedes, and the backstops that stay deterministic (sandbox boundary, installation settings)
-- [ ] #2 core.toml is merged into agent.toml and OPERATOR.md into a marked operator section of AGENTS.md, with a migration for existing agents (live agents keep their definition and instructions); the requests/core.toml flow is removed or reduced to what is still needed
-- [ ] #3 env/, .hagent/, agent.toml and AGENTS.md are writable by the agent; ToolCallJudge guards each judged tool call on the guarded paths with the default questions; the [judge] table configures it and the default guards [judge] itself
-- [ ] #4 After each command and at each commit, a deterministic diff of the guarded paths goes to the judge; a rejected change is reverted and recorded; a test changes agent.toml from a shell script and sees the revert
-- [ ] #5 Each guarded change is recorded with the verdict and shown in the UI
-- [ ] #6 Docs (design-code-first, api.md, AGENTS.md safety rule), help text and a changes/ fragment
-- [ ] #7 An installation-level allowed-models list exists in installation settings: provider/model entries with no price limits (the installation budget covers cost), and wildcards allowed (for example openai/* or anthropic/claude-*); agent model lists only narrow it; installation budget and approvers stay operator-only
+- [x] #1 An ADR in docs/decisions records the decision, what it supersedes, and the backstops that stay deterministic (sandbox boundary, installation settings)
+- [x] #2 core.toml is merged into agent.toml and OPERATOR.md into a marked operator section of AGENTS.md, with a migration for existing agents (live agents keep their definition and instructions); the requests/core.toml flow is removed or reduced to what is still needed
+- [x] #3 env/, .hagent/, agent.toml and AGENTS.md are writable by the agent; ToolCallJudge guards each judged tool call on the guarded paths with the default questions; the [judge] table configures it and the default guards [judge] itself
+- [x] #4 After each command and at each commit, a deterministic diff of the guarded paths goes to the judge; a rejected change is reverted and recorded; a test changes agent.toml from a shell script and sees the revert
+- [x] #5 Each guarded change is recorded with the verdict and shown in the UI
+- [x] #6 Docs (design-code-first, api.md, AGENTS.md safety rule), help text and a changes/ fragment
+- [x] #7 An installation-level allowed-models list exists in installation settings: provider/model entries with no price limits (the installation budget covers cost), and wildcards allowed (for example openai/* or anthropic/claude-*); agent model lists only narrow it; installation budget and approvers stay operator-only
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -75,3 +75,9 @@ Re-review fixes (28abf1c): F1 the revert file lowers each limit above the old bo
 
 Full check fixes (535b1cd, d2be782): the sandbox limit tests set runs_per_turn; option A: AcceptedDefinitionWriter (agent id + change kind, bytes from the accepted record) replaces CodeComponent.agents and is the third allowed path in test_tools_no_writer.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+core.toml merged into an agent-owned [core] table of agent.toml and OPERATOR.md into a marked operator section of AGENTS.md; read-only protection replaced by a ToolCallJudge plus a diff-then-judge check after each command and at each commit, with revert on reject; a floor of default guarded paths and questions; judge model is the operator-only guard_judge_model; fail closed on every error and a per-check call limit; the accepted snapshot feeds commit, reload, tests, instructions and skills; a narrow AcceptedDefinitionWriter is the only writer tools can reach; installation allowed models with wildcards; escalate() helper; runaway-only limits with a revertible migration. Two independent reviews (2 blocking + 6 should-fix, then 2 should-fix) all fixed. Full check 4415 + 535 passed. Released in 0.5.25.
+<!-- SECTION:FINAL_SUMMARY:END -->

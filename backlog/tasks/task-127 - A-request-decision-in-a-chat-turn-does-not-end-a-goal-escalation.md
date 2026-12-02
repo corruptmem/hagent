@@ -1,11 +1,11 @@
 ---
 id: TASK-127
 title: A request decision in a chat turn does not end a goal escalation
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-02 10:24'
-updated_date: '2026-12-02 10:29'
+updated_date: '2026-12-02 10:54'
 labels:
   - code
   - goal
@@ -22,9 +22,9 @@ Live evidence 2026-12-02: the operator rejected an operator request of an agent 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A turn whose reasons include request_decision and chat resumes an escalated goal and records the resumed event before the prompt is built
-- [ ] #2 Regression test: a decision and a chat message coalesced into one wake end the escalation
-- [ ] #3 The turn prompt of that turn shows the goal as active
+- [x] #1 A turn whose reasons include request_decision and chat resumes an escalated goal and records the resumed event before the prompt is built
+- [x] #2 Regression test: a decision and a chat message coalesced into one wake end the escalation
+- [x] #3 The turn prompt of that turn shows the goal as active
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -46,3 +46,9 @@ Fix: GoalState.resume holds the resume branch of GoalState.start (idempotent, sa
 Tests: a decision and a chat in one start wake (passed before the fix, kept as regression guard); a decision that joins a chat turn (failed before the fix; now one resumed event and Status: active after the inbox head); a package decision that joins a turn keeps the escalation. test_code_conversation.py and test_code_goal.py: 151 passed.
 Not fixed (out of scope, for the lead): a decision does not end the escalation of an unreadable goal file (GoalState.carry), also at the turn start.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+A request decision that joins a running turn now ends a goal escalation through GoalState.resume(); one operator_decided(wake) rule at turn start and mid-turn; package decisions do not resume. Cause: the decision reaches the wake service after the git commit and does not start a turn, so a chat message sent at once started the turn first. Released in 0.5.25.
+<!-- SECTION:FINAL_SUMMARY:END -->
