@@ -1246,6 +1246,13 @@ decision 2026-12-01: a command runs in place.
 - The tree quota and the entry limit of the worker apply before and
   during the command, without the brain folder. Nothing is evicted.
 - One command at a time runs in the tree of an agent.
+- The live worker shares the tree quota and the entry limit. A command
+  that passes them stops, and its files stay. The worker then stops at
+  its next check of the tree, and each new worker stops too, until the
+  agent removes files. The note of the command says so.
+- The caches of the tools of a command go to the private `/tmp` of the
+  run: `PYTHONPYCACHEPREFIX`, `RUFF_CACHE_DIR`, `MYPY_CACHE_DIR` and the
+  pytest `cache_dir` (`CACHE_ENV`). A command can set other values.
 
 **Outer UID of a command.** A command runs as the outer UID of the
 worker, which owns the tree files (mode 0600). The operator decision of
@@ -1254,13 +1261,14 @@ separate UID with a shared group (files 0660 with the group of the agent)
 was the alternative. It does not work in place, for these reasons:
 
 - A shared group needs each file and folder of the tree to be group
-  writable. The worker code and the commands write the tree with modes
-  of their own choice (atomic renames, `mkdir` with umask 022, `chmod`).
-  So a file or a folder that the worker makes is not group writable, and
-  a later command cannot change it.
-- Only a mode walk after each write could fix that. Such a walk races the
-  live worker in the same tree. The app walks a workspace only when no
+  writable. The code of the agent can set any mode on its files at any
+  time (`chmod`, atomic renames of new files). A file or a folder with a
+  mode of 0600 or 0700 then shuts out each command.
+- Only a mode walk could repair the modes. The live worker writes the same
+  tree at the same time, and the app walks a workspace only when no
   sandbox code runs in it.
+- A shared group also changes the mode rule of section 5.4 (files 0600)
+  and the mode restore of the sync.
 - The worker sandbox already mounts the tree read-write at `/repo` as
   this UID. A command adds no new access.
 

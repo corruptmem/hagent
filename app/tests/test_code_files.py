@@ -1218,6 +1218,65 @@ async def test_pytest_runs_on_the_tree_in_a_command(tmp_path: Path) -> None:
         await rig.close()
 
 
+async def test_the_tool_caches_of_a_command_stay_out_of_the_tree(
+    tmp_path: Path,
+) -> None:
+    """TASK-87: a command runs in place, so the caches of Python, pytest,
+    ruff and mypy go to the private /tmp of the run, not into the tree."""
+    rig, runner, agent = await _real_runner(tmp_path)
+    try:
+        _install_pytest(rig.builds[agent.id])
+        rig.handler(agent, "def double(x):\n    return 2 * x\n")
+        rig.write(
+            agent,
+            "tests/test_double.py",
+            "from agent import double\n\n\ndef test_double():\n"
+            "    assert double(2) == 4\n",
+        )
+        result = await runner.command(
+            agent,
+            "python -m pytest -q tests/test_double.py\n"
+            "echo ruff=$RUFF_CACHE_DIR mypy=$MYPY_CACHE_DIR\n",
+            invocation_id="t",
+        )
+        assert result.exit_code == 0, result.stdout + result.stderr
+        assert "passed" in result.stdout
+        assert "ruff=/tmp/hagent-cache/ruff mypy=/tmp/hagent-cache/mypy" in (
+            result.stdout
+        )
+        tree = rig.tree(agent)
+        caches = [
+            p.relative_to(tree).as_posix()
+            for p in tree.rglob("*")
+            if p.name in {"__pycache__", ".pytest_cache"}
+        ]
+        assert caches == []
+        assert "changed during" not in result.stderr
+    finally:
+        await rig.close()
+
+
+async def test_a_command_past_the_tree_quota_says_the_worker_stops(
+    tmp_path: Path,
+) -> None:
+    """TASK-87: the tree quota applies to a command; the note says that the
+    live worker shares it."""
+    rig, runner, agent = await _real_runner(tmp_path)
+    try:
+        runner.parts = dataclasses.replace(
+            runner.parts, quota=lambda _d: (2 * 1024 * 1024, 2000)
+        )
+        script = (
+            "for i in 1 2 3 4 5 6; do "
+            "head -c 1000000 /dev/zero > state/big$i.bin; sleep 0.3; done\n"
+        )
+        result = await runner.command(agent, script, invocation_id="t")
+        assert "the limit workspace_quota" in result.stderr, result.stderr
+        assert "the live worker shares the limits of the tree" in result.stderr
+    finally:
+        await rig.close()
+
+
 async def test_a_client_call_in_a_command_has_no_channel(tmp_path: Path) -> None:
     """AC5 and design 16: a command cannot reach HA: the client library has
     no channel in a test run."""

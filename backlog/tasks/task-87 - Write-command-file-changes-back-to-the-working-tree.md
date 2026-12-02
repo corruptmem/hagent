@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder-87'
 created_date: '2026-12-01 01:10'
-updated_date: '2026-12-02 17:17'
+updated_date: '2026-12-02 17:22'
 labels:
   - code-first
 dependencies:
@@ -57,6 +57,8 @@ Built (builder-87):
 - Texts: hagent-repository and hagent-cli skills, run_command tool description, docstrings (repo_tools, repo_workspace, cli_channel, conversation, oneoff), design-code-first 7.2/9.2/9.5/10.4/11.4, changes/TASK-87.md.
 - Tests (test_code_files.py, real bwrap, non-root): in-place test mode run; AC1 formatter-like script modifies/creates/deletes; AC2 run tree file and worker pid unchanged after a src/ edit; AC3 .hagent write/mkdir/mv/rm refused, agent.toml shell edit rejected by the judge and reverted; AC4 40 background processes end with the command at its wall time, same worker answers. Spy test: worker UID, tree as workspace, .hagent bind, processes = limit + tasks. Root-gated (skipped here, I am not root): command runs as the worker UID and owns the new file; a 200-fork flood stops with BlockingIOError and the worker answers. test_code_guard: a failed check now also blocks run_command.
 - Touched tests: test_code_files, test_code_guard, test_sandbox, test_code_turn_tools, test_code_cli, test_code_cli_channel, test_code_brain, test_code_conversation, test_skills, test_skills_library, test_changelog all pass (root-only tests skipped).
+
+Advisor follow-ups: (1) tool caches go to the private /tmp of the command (CACHE_ENV: PYTHONPYCACHEPREFIX, RUFF_CACHE_DIR, MYPY_CACHE_DIR, PYTEST_ADDOPTS cache_dir; a command can override), test without -p no:cacheprovider finds no __pycache__/.pytest_cache in the tree. (2) Open for the lead: the live worker shares the tree quota and entry limit. A command that passes them stops, but its files stay, so the worker stops at its next tree check and each new worker stops too until the agent removes files. With the copy this could not happen. The command note now says so (test). No automatic cleanup: it would delete agent files. (3) run_command in BEFORE_TOOLS: a failed check (for example the judge model down with an unjudged guarded change in the tree) now blocks each command, not only commits. (4) tasks_of loosens the memory x processes bound of effective_limits a little: if the worker ends during a command, the command can use the worker's process slots. (5) repos owner_of = SandboxUids.uid_for (repos/component.py), the same UID that the worker start uses for the group.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
@@ -66,5 +68,11 @@ author: @builder-87
 created: 2026-12-02 17:08
 ---
 Builder: brief/task conflict. The lead brief (2026-12-02) says keep the separate outer UID with a shared group if it works. The operator note in this task (2026-12-01) says run in place as the worker UID, no cgroup or shared-group machinery. I follow the operator note. Evidence that a shared group does not work in place without more machinery: the live worker and the commands write the same tree with modes of their own choice (atomic writes, mkdir with umask 022, chmod), so files and folders that the worker makes are not group-writable; a later command cannot rewrite them. Only a chmod walk after each worker write could fix that, and such a walk races the live worker in the same tree (give_to is safe only because no sandbox code runs during it). The worker sandbox already mounts the tree read-write at /repo as this UID, so the in-place command adds no new access.
+---
+
+author: @builder-87
+created: 2026-12-02 17:22
+---
+Builder correction to the UID evidence above: the decisive point is that agent code can set any mode on its files at any time (chmod, atomic renames of new files), and the app cannot repair modes with a walk while the live worker writes the same tree. A shared group would also change the 0600 mode rule of design-code-first 5.4 (repos/tree.py FILE_MODE) and the mode restore of the sync. The umask is not the decisive point.
 ---
 <!-- COMMENTS:END -->

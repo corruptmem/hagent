@@ -24,6 +24,9 @@ worker:
   ends each process of the command when the command ends or times out.
 - The result names the changed files. The tree stays untrusted: the app
   reads it with the rules of design-code-first 5.4.
+- The caches of Python, pytest, ruff and mypy go to the private ``/tmp`` of
+  the run (``CACHE_ENV``), so they use none of the tree quota that the
+  live worker shares.
 - ``code.test_invoke`` (``code/oneoff.py``) still runs on a **copy** of the
   tree (``copy_tree_for_test``), as the outer UID ``<agent ID>/test``
   (``uid_key_of_test_runs``): its writes stay in the copy.
@@ -113,6 +116,19 @@ _FILE_MODE = 0o600
 _NEW = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
+# The cache folders of the tools of a command, in the private /tmp of the
+# run (TASK-87). A command runs in place, so a cache in the tree would use
+# up the tree quota and the entry limit, which the live worker shares, and
+# fill the list of changed files.
+CACHE_DIR = "/tmp/hagent-cache"  # noqa: S108 - a private tmpfs inside the sandbox
+CACHE_ENV: dict[str, str] = {
+    "PYTHONPYCACHEPREFIX": f"{CACHE_DIR}/pycache",
+    "RUFF_CACHE_DIR": f"{CACHE_DIR}/ruff",
+    "MYPY_CACHE_DIR": f"{CACHE_DIR}/mypy",
+    "PYTEST_ADDOPTS": f"-o cache_dir={CACHE_DIR}/pytest",
+}
+
+
 def uid_key_of_test_runs(agent_id: str) -> str:
     """The ``sandbox_uids`` key of the outer UID of the test runs of an
     agent. It is not the key of the worker (the agent ID)."""
@@ -129,6 +145,9 @@ def env_of_test_runs(extra: Mapping[str, str] | None = None) -> dict[str, str]:
     }
     for name, value in (extra or {}).items():
         # The variables of the app win: a caller cannot move the paths.
+        env.setdefault(name, value)
+    for name, value in CACHE_ENV.items():
+        # A default: a command can set its own cache folder.
         env.setdefault(name, value)
     return env
 
@@ -294,13 +313,19 @@ def _notes(data: Mapping[str, Any]) -> list[str]:
         extra = len(changed) - MAX_NOTED
         more = f" and {extra} more" if extra > 0 else ""
         notes.append(
-            "the command ran in the working tree and changed these files: "
-            f"{shown}{more}. The live worker runs them after the next reload "
-            "point."
+            "the command ran in the working tree. These files changed during "
+            f"the command: {shown}{more}. The live code changes only at the "
+            "next reload point."
         )
     limit = data.get("limit")
     if limit:
         notes.append(f"the run stopped at the limit {limit}")
+    if limit in {"workspace_quota", "workspace_entries"}:
+        notes.append(
+            "the live worker shares the limits of the tree, so it stops at "
+            "its next check of the tree, and each new worker stops too, until "
+            "you remove files with remove_path"
+        )
     return notes
 
 
