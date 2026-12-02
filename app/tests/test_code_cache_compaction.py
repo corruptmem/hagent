@@ -21,7 +21,8 @@ from typing import Any
 import pytest
 from hagent_app.agents.models import Agent
 from hagent_app.code.compaction_steps import STEPS_FILE
-from hagent_app.code.conversation import COMPACTION_TARGET_TOKENS, run_id
+from hagent_app.code.context import AUTO_COMPACTION_FRACTION, FALLBACK_CONTEXT_WINDOW
+from hagent_app.code.conversation import run_id
 from hagent_app.code.history import NEW_CONVERSATION
 from hagent_app.code.precompaction import (
     EVENT,
@@ -60,6 +61,8 @@ from test_code_wakes import START, Env, env
 __all__ = ["env", "rig"]
 
 LUNA = ("openai", "gpt-5.6-luna")
+# The automatic compaction target of a model with the fallback window.
+TARGET = int(FALLBACK_CONTEXT_WINDOW * AUTO_COMPACTION_FRACTION)
 
 
 # ------------------------------------------------------------ cost model
@@ -77,7 +80,7 @@ def _luna_costs(context: int, writes: int = 100_000) -> Costs:
         entry=entry,
         context=context,
         turn_writes=writes,
-        target=COMPACTION_TARGET_TOKENS,
+        target=TARGET,
     )
 
 
@@ -91,14 +94,14 @@ def test_the_cost_model_compacts_a_large_history_only() -> None:
     assert large.compact < large.nothing
     assert decide(large, reads_cache=True)
     # At the target the next turn compacts on a cold cache: more to save.
-    full = _luna_costs(COMPACTION_TARGET_TOKENS)
+    full = _luna_costs(TARGET)
     assert full.nothing - full.compact > large.nothing - large.compact
 
 
 def test_the_summary_path_never_compacts_before_the_expiry() -> None:
     """The summary model never reads the conversation cache, so its timing
     saves nothing."""
-    assert not decide(_luna_costs(COMPACTION_TARGET_TOKENS), reads_cache=False)
+    assert not decide(_luna_costs(TARGET), reads_cache=False)
 
 
 def test_the_cost_model_prices_the_longest_lifetime_of_the_form() -> None:
@@ -124,7 +127,7 @@ def test_the_cost_model_prices_the_longest_lifetime_of_the_form() -> None:
         entry=table.entry("openai", "gpt-5.5"),
         context=45_000,
         turn_writes=1000,
-        target=COMPACTION_TARGET_TOKENS,
+        target=TARGET,
     )
     assert only.longer is None
 

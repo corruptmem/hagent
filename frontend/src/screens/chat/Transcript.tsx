@@ -50,6 +50,8 @@ import { NOTES } from "../../help";
 import { toolName } from "../../toolNames";
 import { InvocationLink } from "../inspect/common";
 import { clockTime, formatUsd, when } from "../inspect/format";
+import { ContextGauge } from "./ContextGauge";
+import { newestReading } from "./contextInfo";
 import { GoalPanel } from "./Goal";
 import { stepModel, summarize, turnItems, TURN_PURPOSE } from "./steps";
 import { Composer } from "./Thread";
@@ -235,6 +237,9 @@ export function Transcript({
           ) : null}
         </ol>
       </div>
+      <ContextGauge
+        reading={newestReading(turns, head.data?.conversation_start ?? null)}
+      />
       <Composer
         boxRef={boxRef}
         text={text}

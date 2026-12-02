@@ -85,6 +85,7 @@ from pydantic_ai_harness.tool_output_limits import (
 )
 from pydantic_ai_harness.trajectory_judge import TrajectoryJudge
 
+from hagent_app.code.context import AUTO_COMPACTION_FRACTION, CompactAtFraction
 from hagent_app.providers.meter import current_purpose
 from hagent_app.providers.retry import agent_model
 
@@ -285,22 +286,6 @@ def _context_tokens(request_context: ModelRequestContext) -> int:
         chars += len(tool.name) + len(tool.description or "")
         chars += len(str(tool.parameters_json_schema))
     return max(reported, chars // CHARS_PER_TOKEN)
-
-
-@dataclass
-class CompactAtTarget(AbstractCapability[None]):
-    """Ask for a compaction when the context of the newest response is above
-    ``target_tokens``. ``NativeCompaction`` then compacts at the provider.
-    It replaces ``TieredCompaction`` for a model that compacts on demand."""
-
-    target_tokens: int = 1
-
-    async def before_model_request(
-        self, ctx: RunContext[None], request_context: ModelRequestContext
-    ) -> ModelRequestContext:
-        if _context_tokens(request_context) > self.target_tokens:
-            ctx.request_compaction(reason="threshold")
-        return request_context
 
 
 def refuse_deferred(
@@ -519,7 +504,12 @@ def _model_capabilities(parts: CapabilityParts) -> list[AbstractCapability[None]
     return out
 
 
-def native_compaction(target: int) -> list[AbstractCapability[None]]:
-    """The provider compaction of a turn: the trigger at the target, and
-    ``NativeCompaction``."""
-    return [CompactAtTarget(target_tokens=target), NativeCompaction()]
+def native_compaction(
+    fraction: float = AUTO_COMPACTION_FRACTION,
+) -> list[AbstractCapability[None]]:
+    """The provider compaction of a turn: the trigger at ``fraction`` of the
+    context window (``code/context.py``), and ``NativeCompaction``."""
+    return [
+        CompactAtFraction(tokens=_context_tokens, fraction=fraction),
+        NativeCompaction(),
+    ]

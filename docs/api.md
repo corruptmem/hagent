@@ -1559,6 +1559,8 @@ The page:
       "models": [{"purpose": "code_turn", "model": "chat-model-a",
                   "calls": 2, "cost_usd": 0.012}],
       "history": "ok", "start_lost": false,
+      "context": {"used_tokens": 74000, "window_tokens": 200000,
+                  "fraction": 0.37, "resolved": true},
       "sources": [{"kind": "chat", "text": "...", "at": "...",
                    "invocation_id": "<32 hex>"}],
       "parts": [
@@ -1615,6 +1617,14 @@ The page:
   `unreadable`. A turn without its history keeps its row fields.
 - `start_lost` is true when a compaction replaced the start of the turn
   and the steps file of the run does not hold its prompt.
+- `context` is the newest context reading of the turn (TASK-121), or null
+  for a turn with no reading. The app measures the context before each
+  model request of the turn: `used_tokens` (the history, the instructions
+  and the tool definitions of the request), `window_tokens` (the context
+  window of the model), `fraction` (`used_tokens` / `window_tokens`) and
+  `resolved` (false when the model and the price registry state no window,
+  so the app uses its fallback window of 200,000 tokens). A running turn
+  shows the reading so far.
 - A compaction during a turn removes its older steps from the snapshot.
   The app keeps these steps in the steps file of the run (TASK-116), and
   `parts` shows them first. So a part can come before a `compaction`

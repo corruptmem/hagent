@@ -34,12 +34,12 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
-from hagent_app.code import conversation
+from hagent_app.code import context
 from hagent_app.code.capabilities import (
     PURPOSE_COMPACTION,
-    CompactAtTarget,
     CompactionPurposeModel,
 )
+from hagent_app.code.context import CompactAtFraction
 from hagent_app.code.history import history_store
 from hagent_app.providers.chat import MeteredModel
 from hagent_app.providers.retry import RetryingModel, RetryPolicy, model_retries
@@ -156,11 +156,11 @@ async def test_a_turn_continues_with_provider_compaction(
 ) -> None:
     """Each capability on, the real model chain. The second turn continues
     from the history of the first one, and its first request is above the
-    compaction target (a small ``COMPACTION_TARGET_TOKENS``). The provider compacts
+    compaction target (a small context window). The provider compacts
     the history and the turn ends ok."""
     env = await _env(providers_env, monkeypatch)
     rig.runner.parts.model_for = _factory(env)
-    monkeypatch.setattr(conversation, "COMPACTION_TARGET_TOKENS", 1_000)
+    monkeypatch.setattr(context, "resolve_context_window", lambda _m: 1_250)
     agent = await rig.agent(tools__ha=CONTROL_KITCHEN, capabilities=ALL_ON)
     # A goal that the verifier accepted: no goal work in these turns.
     _write_goal(rig, agent, status="done")
@@ -266,7 +266,7 @@ async def test_native_compaction_on_the_model_chain_continues(
     second = await agent.run(
         "And another?",
         message_history=first.all_messages(),
-        capabilities=[CompactAtTarget(target_tokens=1)],
+        capabilities=[CompactAtFraction(tokens=lambda _r: 2, fraction=1e-9)],
     )
     assert second.output
     [body] = _compactions(env)

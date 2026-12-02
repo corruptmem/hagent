@@ -122,6 +122,15 @@ export interface TurnModel {
   cost_usd: number;
 }
 
+/** How full the context of a turn was before its newest model request. */
+export interface ContextReading {
+  used_tokens: number;
+  window_tokens: number;
+  fraction: number;
+  /** False when the window is the fallback: the share is an estimate. */
+  resolved: boolean;
+}
+
 /** One conversation turn. */
 export interface TranscriptTurn {
   id: number;
@@ -148,6 +157,8 @@ export interface TranscriptTurn {
   sources: TranscriptSource[];
   history: TurnHistory;
   start_lost: boolean;
+  /** The newest context reading of the turn (TASK-121), or null. */
+  context?: ContextReading | null;
   parts: TranscriptPart[];
 }
 

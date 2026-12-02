@@ -21,6 +21,7 @@ export type ToolGroup =
   | "plan"
   | "memory"
   | "history"
+  | "context"
   | "tools"
   | "ha_read"
   | "ha_change"
@@ -60,6 +61,7 @@ export const GROUP_PHRASES: Record<ToolGroup, [string, string]> = {
   plan: ["updated the plan 1 time", "updated the plan {n} times"],
   memory: ["used memory 1 time", "used memory {n} times"],
   history: ["searched the history 1 time", "searched the history {n} times"],
+  context: ["managed the context 1 time", "managed the context {n} times"],
   tools: ["looked up tools 1 time", "looked up tools {n} times"],
   ha_read: ["read HA 1 time", "read HA {n} times"],
   ha_change: ["changed HA 1 time", "changed HA {n} times"],
@@ -125,6 +127,8 @@ export const TOOL_NAMES: Record<string, ToolName> = {
   write_memory: { label: "Write memory", group: "memory" },
   delete_memory: { label: "Delete memory", group: "memory" },
   search_memory: { label: "Search memory", group: "memory" },
+  compact_context: { label: "Compact context", group: "context" },
+  prune_tool_result: { label: "Trim tool result", group: "context" },
   search_conversation_history: {
     label: "Search conversation",
     group: "history",
