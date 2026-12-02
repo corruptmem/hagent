@@ -1274,8 +1274,8 @@ failure in an outage or in its grace time is not an error of the agent:
   run, and the router returns the on-failure result with the reason
   `ha_unavailable`. Other sources do not wait: a caller waits for them.
 
-A real bug in the grace time also gets `ha_unavailable`. It fails again
-after the grace time and then counts as an error.
+A real bug of a code agent in the grace time also gets `ha_unavailable`.
+It fails again after the grace time and then counts as an error.
 
 An **outage episode** is a chain of outages: an outage that starts in the
 grace time of the last one continues the episode. An episode longer than
@@ -3454,7 +3454,7 @@ keys to HA and never writes them to logs.
 | Failure | Behaviour |
 |---|---|
 | The app stops. | `hagent.invoke` and the AI Task entities fail with an error. The connectivity sensor turns off. When the app starts again, it runs queued invocations and records running ones as failed (section 9.6). |
-| HA Core restarts. | The app reconnects and restores subscriptions. Rules with template actions continue to work during the restart. A handler failure during the restart and for 2 minutes after it is an HA outage, not an agent error: no fallback turn, no wake reason, no rollback count (section 9.7). Code agent invocations of events, schedules and inputs wait for HA, at most 5 minutes. |
+| HA Core restarts. | The app reconnects and restores subscriptions. Rules with template actions continue to work during the restart. A handler failure during the restart, and a code agent failure for 2 minutes after it, is an HA outage, not an agent error: no wake reason, no rollback count, and no fallback turn when the cache is not current or the failure names an HA outage cause (section 9.7). Code agent invocations of events, schedules and inputs wait for HA, at most 5 minutes. After an outage episode of 15 minutes, failures count as agent errors again. |
 | The internet connection is down. | Template rules continue. Decision rules decline. Agent turns return the fallback (section 9.7). |
 | A decision call fails. | The runtime retries with backoff. If it still fails, the rule declines, and the router starts an agent turn. |
 | A chat model call fails. | The runtime retries the request with backoff. It never repeats the whole turn. An agent run retries with the Pydantic AI capability `RetryOnModelErrors`. A model that a Pydantic AI capability gives to an agent of its own retries in `RetryingModel`. The wait doubles after each attempt. In an agent run, the wait has jitter. When the provider sends `retry_after`, an agent run waits that long. It does not retry when that wait is longer than `retry_max_delay`. `RetryingModel` adds no jitter and does not read `retry_after`. One `chat_request_timeout_seconds` deadline covers all attempts and waits. If the request still fails, the router returns the fallback. |

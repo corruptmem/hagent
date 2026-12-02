@@ -23,7 +23,7 @@ Terms:
 - **Stale**: the count is longer than the staleness duration.
 
 The Outputs tab (``overview``) and the periodic check of the wake service
-use this one rule.
+use this one rule. Only the periodic check uses the recovery floor.
 """
 
 from __future__ import annotations
