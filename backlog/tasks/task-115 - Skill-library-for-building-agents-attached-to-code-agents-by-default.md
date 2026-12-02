@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder-115b'
 created_date: '2026-12-02 02:05'
-updated_date: '2026-12-02 12:29'
+updated_date: '2026-12-02 13:17'
 labels: []
 dependencies:
   - TASK-109
@@ -61,4 +61,6 @@ Phase 2 (builder 115b, 2026-12-02):
 Review fixes (builder 115b): a reset of a code agent now applies the default set, as a create does (AgentService._with_library in reset and reset_target); api.md says a restore of a version from before the migration gives null, and that an older definition saves with no new version (update_agent compares the parsed to_json). skills-library/README: removing or renaming a skill needs a migration of library_skills. New test: the default set loads beside the app skills with nothing skipped and nothing in the run workspace.
 AC evidence: #1 test_library_skills_load_read_only_from_the_app_folder, test_the_default_set_loads_cleanly_beside_the_app_skills, test_a_library_skill_selection_is_a_judged_core_change; #2 test_a_new_code_agent_gets_the_installation_default_set, test_a_reset_code_agent_gets_the_default_set, test_the_operator_changes_the_selection, test_live_code_agents_get_the_default_set, test_a_migrated_selection_is_rendered_as_an_app_write, vitest DefinitionView 'shows the library skills and saves only the selection'; #3 test_skills_library.py (phase 1) plus the serving test; #4 test_an_attached_library_skill_is_in_the_catalogue; #5 design 15 as-built, ADR, api.md, changes/TASK-115.md, TASK-66.12 notes.
 Validation: touched pytest files (about 1,100 tests) pass; vitest 537 pass; tsc, eslint, prettier, ruff, mypy strict pass. Full check not run. Status stays In Progress for the lead.
+
+Review round 1 (lead decisions): (1) the deterministic guard check refuses a private skill with a library or app skill name (folder or frontmatter name, NFKC + casefold; removal allowed; no judge call; reverted), plus a default judge question on removing a name from core.library_skills; (2) _with_library leaves out default-set names the library lacks, with a warning; README rule covers the stored setting; (3) Dockerfile asserts check_library(); AgentsComponent.start logs an error when the default set is missing; (4) migration name in the comment fixed. Tests: test_a_private_skill_cannot_take_a_library_or_app_name (3 cases), test_the_judge_asks_about_a_dropped_library_skill, test_a_removal_of_a_shadowing_skill_is_not_refused, test_a_stored_default_with_a_removed_skill_still_creates, test_a_missing_library_logs_an_error. Merged impl2 (TASK-86, then e593d18); ADR index conflict resolved by keeping both lines. Touched tests: 691 passed after the merges (test_code_cli passes now that the disk has space); npm run check passes (541 vitest); mypy strict passes.
 <!-- SECTION:NOTES:END -->
