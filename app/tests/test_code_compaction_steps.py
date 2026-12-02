@@ -14,14 +14,16 @@ then replaces the start of the turn. The tests prove:
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import pytest
-from hagent_app.code import capabilities
-from hagent_app.code.capabilities import PURPOSE_SUB_AGENT
+from hagent_app.code import capabilities, conversation
+from hagent_app.code.capabilities import PURPOSE_COMPACTION, PURPOSE_SUB_AGENT
 from hagent_app.code.compaction_steps import STEPS_FILE
+from hagent_app.code.conversation import COMPACTION_TARGET_TOKENS
 from hagent_app.code.history import history_store
 from hagent_app.code.transcript import (
     TranscriptReader,
@@ -36,11 +38,14 @@ from helpers.code import PLAIN_CAPABILITIES
 from pydantic_ai.messages import (
     CompactionPart,
     ModelMessage,
+    ModelRequest,
     ModelResponse,
     ToolCallPart,
+    ToolReturnPart,
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.usage import RequestUsage
+from pydantic_ai_harness.compaction import _tiered_compaction as tiered
 from test_code_conversation import _chat, _text, _tool_returns, rig
 from test_code_transcript import SECRET, Api, _path, api
 
@@ -50,57 +55,95 @@ DELEGATIONS = ("delegate_task", "run_workflow")
 TASKS = ("Find the valve code", "Find the flow code")
 # The tool call of the main agent after the delegation.
 LATER_TOOL = "knowledge__list"
+# The text of a summary of the summary model.
+SUMMARY = "the summary of the work so far"
 
 
 class _CompactingModel(FunctionModel):
     """A function model whose provider compacts on demand."""
 
 
-async def _compact(
-    _self: Any, _request_context: Any, *, instructions: str | None = None
-) -> ModelResponse:
-    return ModelResponse(
-        parts=[CompactionPart(content="the work so far", provider_name="test")],
-        usage=RequestUsage(input_tokens=1000, output_tokens=100),
-    )
+# A main reply: the next response of the main agent for its messages.
+Main = Callable[[list[ModelMessage]], ModelResponse]
 
 
 def _delegated(messages: list[ModelMessage]) -> bool:
     return any(p.tool_name in DELEGATIONS for p in _tool_returns(messages))
 
 
-def _compacted(messages: list[ModelMessage]) -> bool:
-    return any(
-        isinstance(p, CompactionPart)
-        for m in messages
-        if isinstance(m, ModelResponse)
-        for p in m.parts
-    )
-
-
 def _looked(messages: list[ModelMessage]) -> bool:
     return any(p.tool_name == LATER_TOOL for p in _tool_returns(messages))
 
 
-def _tokens(request_context: Any) -> int:
-    """The context is above the target once the result of the tool call
-    after the delegation is in, until the compaction. The compaction keeps
-    the newest exchange, so the delegation must be older, as in the live
-    turn."""
-    messages = request_context.messages
-    return 10**9 if _looked(messages) and not _compacted(messages) else 0
+def _new_look(messages: list[ModelMessage], compacted: set[str]) -> str | None:
+    """The ID of a call of ``LATER_TOOL`` whose result the last request
+    holds, if no compaction followed it yet."""
+    last = messages[-1] if messages else None
+    if not isinstance(last, ModelRequest):
+        return None
+    return next(
+        (
+            p.tool_call_id
+            for p in last.parts
+            if isinstance(p, ToolReturnPart)
+            and p.tool_name == LATER_TOOL
+            and p.tool_call_id not in compacted
+        ),
+        None,
+    )
+
+
+def _delegations(*tasks: tuple[int, str]) -> ModelResponse:
+    return ModelResponse(
+        parts=[
+            ToolCallPart(
+                "delegate_task",
+                {"agent_name": "helper", "task": task},
+                tool_call_id=f"d{n}",
+            )
+            for n, task in tasks
+        ]
+    )
+
+
+def _one_compaction(call: ToolCallPart | None) -> Main:
+    """Two delegations (or ``call``), a call of ``LATER_TOOL``, the answer."""
+
+    def main(messages: list[ModelMessage]) -> ModelResponse:
+        if _looked(messages):
+            return _text("done")
+        if _delegated(messages):
+            return ModelResponse(parts=[ToolCallPart(LATER_TOOL, {})])
+        if call is not None:
+            return ModelResponse(parts=[call])
+        return _delegations(*enumerate(TASKS))
+
+    return main
 
 
 async def _turn(
-    api: Api, monkeypatch: pytest.MonkeyPatch, flag: str, call: ToolCallPart | None
+    api: Api,
+    monkeypatch: pytest.MonkeyPatch,
+    flag: str,
+    main: Main,
+    *,
+    native: bool = True,
 ) -> tuple[Any, int, list[str | None]]:
-    """One turn whose main agent sends ``call`` (or two delegations), and
-    whose helper answers each task. Return the agent, the turn ID and the
-    meter purpose of each helper request."""
+    """One turn whose main agent answers with ``main``, and whose helper
+    answers each task. With ``native``, the provider compacts the history
+    each time the result of a new call of ``LATER_TOOL`` is in: the
+    compaction keeps the newest exchange, so a delegation must be older, as
+    in the live turn. With no ``native``, ``TieredCompaction`` compacts at
+    the same point, and its summary tier keeps only the newest exchange.
+    Return the agent, the turn ID and the meter purpose of each helper
+    request."""
     rig = api.rig
     purposes: list[str | None] = []
+    compacted: set[str] = set()
 
     def reply(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if current_purpose.get() == PURPOSE_COMPACTION:
+            return _text(SUMMARY)
         names = {t.name for t in info.function_tools}
         if not names & set(DELEGATIONS):
             purposes.append(current_purpose.get())
@@ -111,22 +154,25 @@ async def _turn(
                 if p.part_kind == "user-prompt"
             )
             return _text(f"The answer to: {task}. {SECRET}")
-        if _looked(messages):
-            return _text("done")
-        if _delegated(messages):
-            return ModelResponse(parts=[ToolCallPart(LATER_TOOL, {})])
-        if call is not None:
-            return ModelResponse(parts=[call])
+        return main(messages)
+
+    async def compact(
+        _self: Any, request_context: Any, *, instructions: str | None = None
+    ) -> ModelResponse:
+        look = _new_look(request_context.messages, compacted)
+        if look is not None:
+            compacted.add(look)
         return ModelResponse(
-            parts=[
-                ToolCallPart(
-                    "delegate_task",
-                    {"agent_name": "helper", "task": task},
-                    tool_call_id=f"d{n}",
-                )
-                for n, task in enumerate(TASKS)
-            ]
+            parts=[CompactionPart(content="the work so far", provider_name="test")],
+            usage=RequestUsage(input_tokens=1000, output_tokens=100),
         )
+
+    def tokens(request_context: Any) -> int:
+        return 10**9 if _new_look(request_context.messages, compacted) else 0
+
+    def estimate(messages: list[ModelMessage], *_args: Any, **_kwargs: Any) -> int:
+        summarized = SUMMARY in str(messages)
+        return 10**9 if _new_look(messages, compacted) and not summarized else 0
 
     script = rig.script
     script.reply = reply
@@ -139,10 +185,12 @@ async def _turn(
             profile={"supports_compaction_on_demand": True},
         )
 
-    monkeypatch.setattr(_CompactingModel, "compact_messages", _compact)
-    monkeypatch.setattr(capabilities, "_context_tokens", _tokens)
+    monkeypatch.setattr(_CompactingModel, "compact_messages", compact)
+    monkeypatch.setattr(capabilities, "_context_tokens", tokens)
+    monkeypatch.setattr(tiered, "estimate_context_tokens", estimate)
+    monkeypatch.setattr(conversation, "SUMMARY_KEEP_SHARE", COMPACTION_TARGET_TOKENS)
     rig.runner.parts.model_for = model_for
-    flags = dict(PLAIN_CAPABILITIES, native_compaction=True, **{flag: True})
+    flags = dict(PLAIN_CAPABILITIES, native_compaction=native, **{flag: True})
     agent = await rig.agent(capabilities=flags)
     turn_id = await api.turn(agent, _chat("Check the heating code"))
     turn = await api.get(_path(agent, f"/turns/{turn_id}"))
@@ -174,7 +222,9 @@ async def _snapshot_only(api: Api, agent: Any, turn_id: int) -> _Snapshot:
 async def test_delegations_before_a_compaction_show_their_task_and_answer(
     api: Api, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    agent, turn_id, purposes = await _turn(api, monkeypatch, "sub_agents", None)
+    agent, turn_id, purposes = await _turn(
+        api, monkeypatch, "sub_agents", _one_compaction(None)
+    )
     # The two helper runs are on the purpose of a sub-agent.
     assert purposes == [PURPOSE_SUB_AGENT, PURPOSE_SUB_AGENT]
 
@@ -224,7 +274,9 @@ async def test_a_workflow_before_a_compaction_shows_its_code_and_answer(
         "r"
     )
     call = ToolCallPart("run_workflow", {"code": code}, tool_call_id="w1")
-    agent, turn_id, purposes = await _turn(api, monkeypatch, "dynamic_workflow", call)
+    agent, turn_id, purposes = await _turn(
+        api, monkeypatch, "dynamic_workflow", _one_compaction(call)
+    )
     assert purposes == [PURPOSE_SUB_AGENT, PURPOSE_SUB_AGENT]
     read = await _snapshot_only(api, agent, turn_id)
     assert read.start_lost is True
@@ -239,6 +291,73 @@ async def test_a_workflow_before_a_compaction_shows_its_code_and_answer(
         assert f"The answer to: {task}" in calls[0]["result"]
 
 
+async def test_two_compactions_in_a_turn_keep_each_step_once(
+    api: Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A delegation, a compaction, a second delegation, a second
+    compaction: each compaction appends its own steps."""
+    responses = iter(
+        [
+            _delegations((0, TASKS[0])),
+            ModelResponse(parts=[ToolCallPart(LATER_TOOL, {}, tool_call_id="k1")]),
+            _delegations((1, TASKS[1])),
+            ModelResponse(parts=[ToolCallPart(LATER_TOOL, {}, tool_call_id="k2")]),
+            _text("done"),
+        ]
+    )
+    agent, turn_id, purposes = await _turn(
+        api, monkeypatch, "sub_agents", lambda _messages: next(responses)
+    )
+    assert purposes == [PURPOSE_SUB_AGENT, PURPOSE_SUB_AGENT]
+    read = await _snapshot_only(api, agent, turn_id)
+    assert len(read.steps.read_bytes().splitlines()) == 2
+
+    turn = await api.get(_path(agent, f"/turns/{turn_id}"))
+    assert turn["start_lost"] is False
+    parts = turn["parts"]
+    assert [p["kind"] for p in parts].count("prompt") == 1
+    assert [p["kind"] for p in parts].count("compaction") == 1
+    calls = [p for p in parts if p.get("tool") == "delegate_task"]
+    assert [c["tool_call_id"] for c in calls] == ["d0", "d1"]
+    for task, part in zip(TASKS, calls, strict=True):
+        assert f"The answer to: {task}" in part["result"]
+    looks = [p["tool_call_id"] for p in parts if p.get("tool") == LATER_TOOL]
+    assert looks == ["k1", "k2"]
+    texts = [p for p in parts if p["kind"] in {"text", "thinking"}]
+    assert [p["text"] for p in texts] == ["done"]
+
+
+async def test_a_summary_compaction_keeps_the_steps(
+    api: Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no provider compaction, the summary tier of
+    ``TieredCompaction`` (``SummarizingCompaction``) compacts the turn."""
+    agent, turn_id, purposes = await _turn(
+        api, monkeypatch, "sub_agents", _one_compaction(None), native=False
+    )
+    assert purposes == [PURPOSE_SUB_AGENT, PURPOSE_SUB_AGENT]
+    # The summary keeps the first prompt in the snapshot, but not the
+    # delegations.
+    read = await _snapshot_only(api, agent, turn_id)
+    assert read.start_lost is False
+    assert [p["kind"] for p in read.parts].count("compaction") == 1
+    assert not [p for p in read.parts if p.get("tool") == "delegate_task"]
+    assert len(read.steps.read_bytes().splitlines()) == 1
+
+    turn = await api.get(_path(agent, f"/turns/{turn_id}"))
+    assert turn["start_lost"] is False
+    parts = turn["parts"]
+    assert [p["kind"] for p in parts].count("prompt") == 1
+    calls = [p for p in parts if p.get("tool") == "delegate_task"]
+    assert [c["tool_call_id"] for c in calls] == ["d0", "d1"]
+    for task, part in zip(TASKS, calls, strict=True):
+        assert f"The answer to: {task}" in part["result"]
+    # The kept newest exchange shows once.
+    assert [p.get("tool") for p in parts].count(LATER_TOOL) == 1
+    texts = [p["text"] for p in parts if p["kind"] in {"text", "thinking"}]
+    assert texts.count("done") == 1
+
+
 async def test_a_turn_with_no_compaction_stores_no_steps(api: Api) -> None:
     agent = await api.rig.agent()
     turn_id = await api.turn(agent)
@@ -251,7 +370,9 @@ async def test_a_turn_with_no_compaction_stores_no_steps(api: Api) -> None:
 async def test_a_bad_or_linked_steps_file_is_never_read(
     api: Api, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    agent, turn_id, _purposes = await _turn(api, monkeypatch, "sub_agents", None)
+    agent, turn_id, _purposes = await _turn(
+        api, monkeypatch, "sub_agents", _one_compaction(None)
+    )
     steps = (await _snapshot_only(api, agent, turn_id)).steps
     good = steps.read_bytes()
     rig = api.rig

@@ -8,12 +8,22 @@ the turn. Before this module, the transcript showed only a compaction marker
 for these steps. A delegation (``delegate_task``, ``run_workflow``) in them
 was hidden, but the meter still showed the calls of its helper agent.
 
-``CompactionSteps`` reads each ``CompactionEndEvent`` of the run. The event
-record holds the messages that the compaction summarized
-(``CompactionRecord.summarized``). The capability keeps the messages of the
-model run of the turn and appends them as one JSON line to the steps file
-of the run: ``<run ID>/compacted-steps.jsonl`` in the history folder of the
-tree, next to the snapshot. The file goes with its run: the tree prunes it
+Two paths compact a turn, and each gives the summarized messages:
+
+- The provider compaction sends a ``CompactionEndEvent``. Its record holds
+  the summarized messages (``CompactionRecord.summarized``).
+  ``CompactionSteps.on_event`` reads it.
+- ``TieredCompaction`` changes the history in its own model request hook
+  and sends no event. Its summary tier is ``StepsSummarizingCompaction``:
+  a ``SummarizingCompaction`` that gives the messages that it summarizes
+  to ``CompactionSteps.save``. ``ClearToolResults`` runs before the
+  summary tier. So the steps of this path can hold a cleared tool result
+  or cleared tool arguments, but each tool call still shows.
+
+``CompactionSteps.save`` keeps the messages of the model run of the turn
+and appends them as one JSON line to the steps file of the run:
+``<run ID>/compacted-steps.jsonl`` in the history folder of the tree, next
+to the snapshot. The file goes with its run: the tree prunes it
 with the run folder, and git keeps it. The transcript builds the parts of
 these messages and puts them before the parts of the snapshot
 (``transcript.with_steps``).
@@ -31,12 +41,14 @@ from typing import TYPE_CHECKING
 
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import CompactionEndEvent, ModelMessagesTypeAdapter
+from pydantic_ai_harness.compaction import SummarizingCompaction
 
 if TYPE_CHECKING:
     from pathlib import Path
 
     from pydantic_ai import RunContext
-    from pydantic_ai.messages import AgentStreamEvent
+    from pydantic_ai.messages import AgentStreamEvent, ModelMessage
+    from pydantic_ai_harness.compaction._summary import WrittenSummary
 
 # The steps file in the folder of a run of the history store.
 STEPS_FILE = "compacted-steps.jsonl"
@@ -68,11 +80,12 @@ class CompactionSteps(AbstractCapability[None]):
     _last: bytes | None = field(default=None, repr=False)
 
     async def on_event(self, ctx: RunContext[None], *, event: AgentStreamEvent) -> None:
-        if not isinstance(event, CompactionEndEvent):
-            return
-        summarized = event.record.summarized
-        if not summarized:
-            return
+        if isinstance(event, CompactionEndEvent) and event.record.summarized:
+            await self.save(ctx, event.record.summarized)
+
+    async def save(self, ctx: RunContext[None], summarized: list[ModelMessage]) -> None:
+        """Append the messages of ``summarized`` that the model run of the
+        turn made."""
         own = [m for m in summarized if m.run_id == ctx.run_id]
         if not own:
             return
@@ -83,4 +96,31 @@ class CompactionSteps(AbstractCapability[None]):
         await asyncio.to_thread(append_line, self.run_dir / STEPS_FILE, line)
 
 
-__all__ = ["STEPS_FILE", "CompactionSteps", "append_line"]
+@dataclass
+class StepsSummarizingCompaction(SummarizingCompaction[None]):
+    """A ``SummarizingCompaction`` that gives the messages that it
+    summarizes to ``steps``, after the summary model wrote the summary."""
+
+    steps: CompactionSteps | None = None
+
+    async def _summarize(
+        self,
+        messages: list[ModelMessage],
+        ctx: RunContext[None],
+        *,
+        previous_summary: str | None = None,
+    ) -> WrittenSummary | str:
+        written = await super()._summarize(
+            messages, ctx, previous_summary=previous_summary
+        )
+        if self.steps is not None:
+            await self.steps.save(ctx, messages)
+        return written
+
+
+__all__ = [
+    "STEPS_FILE",
+    "CompactionSteps",
+    "StepsSummarizingCompaction",
+    "append_line",
+]
