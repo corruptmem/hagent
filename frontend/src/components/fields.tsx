@@ -5,6 +5,7 @@ import type {
   ValidationIssue,
 } from "../api/types";
 import { ModifiedMark } from "./defaults";
+import { Toggletip } from "./Explain";
 import { useDefault } from "./defaultsContext";
 import { helpId } from "./helpProps";
 import { NOTES } from "../help";
@@ -12,6 +13,37 @@ import { NOTES } from "../help";
 /** "Default: <value>." with one full stop, also when the value ends with one. */
 function defaultSentence(text: string): string {
   return `Default: ${text}${text.endsWith(".") ? "" : "."}`;
+}
+
+/**
+ * The description of a control (TASK-105). The help text shows in the "?"
+ * toggletip, so here it is only for a screen reader. The default value
+ * shows as one short line.
+ */
+function HelpLine({
+  path,
+  help,
+  state,
+}: {
+  path: string;
+  help: ReactNode;
+  state: { defaultText: string } | null | undefined;
+}) {
+  if (!help && !state) return null;
+  return state ? (
+    <small className="help" id={helpId(path)}>
+      {help ? (
+        <>
+          <span className="visually-hidden">{help}</span>{" "}
+        </>
+      ) : null}
+      {defaultSentence(state.defaultText)}
+    </small>
+  ) : (
+    <span className="visually-hidden" id={helpId(path)}>
+      {help}
+    </span>
+  );
 }
 
 interface FieldProps {
@@ -44,20 +76,15 @@ export function Field({
   if (state?.modified) classes.push("is-modified");
   return (
     <div className={classes.join(" ")}>
-      {label || state?.modified ? (
+      {label || help || state?.modified ? (
         <div className="field-label">
           {label ? <label htmlFor={path}>{label}</label> : null}
+          {help ? <Toggletip name={fieldName}>{help}</Toggletip> : null}
           <ModifiedMark state={state} name={fieldName} />
         </div>
       ) : null}
       {children}
-      {help || state ? (
-        <small className="help" id={helpId(path)}>
-          {help}
-          {help && state ? " " : null}
-          {state ? defaultSentence(state.defaultText) : null}
-        </small>
-      ) : null}
+      <HelpLine path={path} help={help} state={state} />
       {issues.map((issue, i) => (
         <small key={i} className="error" role="alert">
           {issue.msg}
@@ -107,12 +134,9 @@ export function Checkbox({
       }
     >
       {box}
+      {help ? <Toggletip name={label}>{help}</Toggletip> : null}
       {state ? <ModifiedMark state={state} name={label} /> : null}
-      <small className="help" id={helpId(path)}>
-        {help}
-        {help && state ? " " : null}
-        {state ? defaultSentence(state.defaultText) : null}
-      </small>
+      <HelpLine path={path} help={help} state={state} />
     </div>
   );
 }

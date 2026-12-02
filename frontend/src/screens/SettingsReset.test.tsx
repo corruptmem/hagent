@@ -143,13 +143,13 @@ describe("settings defaults", () => {
         name: "Reset Default agent budget (USD per day) to default",
       }),
     ).toBeNull();
-    expect(screen.getByText(/ Default: 5\.$/)).toBeInTheDocument();
-    expect(screen.getByText(/ Default: 0\.5\.$/)).toBeInTheDocument();
+    expect(screen.getByText(/^Default: 5\.$/)).toBeInTheDocument();
+    expect(screen.getByText(/^Default: 0\.5\.$/)).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Reset Approvers to default" }),
     ).toBeInTheDocument();
     expect(screen.getByText(/Default: 300\./)).toBeInTheDocument();
-    expect(screen.getByText(/ Default: none\.$/)).toBeInTheDocument();
+    expect(screen.getByText(/^Default: none\.$/)).toBeInTheDocument();
   });
 
   it("does not mark a stored value that equals its default", async () => {
@@ -384,7 +384,7 @@ describe("settings defaults", () => {
     const form = screen.getByRole("form", { name: "OpenAI API key" });
     expect(within(form).getByText("Modified")).toBeInTheDocument();
     expect(
-      within(form).getByText(/ Default: the key from the app options\.$/),
+      within(form).getByText(/^Default: the key from the app options\.$/),
     ).toBeInTheDocument();
     await userEvent.click(
       within(form).getByRole("button", { name: "Remove key" }),

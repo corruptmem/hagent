@@ -1095,7 +1095,10 @@ export const TEST_FIELDS = {
 
 // ---------------------------------------------------------- introductions
 
-/** The introduction of one screen or tab. `agent` is the text in the agent view. */
+/**
+ * The introduction of one screen or tab: one short sentence (TASK-105).
+ * `agent` is the text in the agent view.
+ */
 export interface IntroText {
   all: string;
   agent?: string;
@@ -1103,99 +1106,93 @@ export interface IntroText {
 
 export const INTROS = {
   agents: {
-    all: "Each agent handles invocations from automations, schedules, events, Assist and chat. Create, copy, turn on or off and delete agents here. Open an agent to edit it.",
+    all: "Open an agent to see its chat, activity and definition.",
   },
   newAgent: {
-    all: "Write the instructions, select the models and set what the agent can reach. The app also creates a private knowledge store for the agent.",
+    all: "The agent sets all other fields of its definition itself.",
   },
   definition: {
-    all: "The definition is the core of the agent: the fallback instructions and model, the guardrails, the minimum wake-up and the access of the agent. You own the core, and the agent cannot change it. The agent changes only its pipeline (see the Pipeline tab). Each save makes a new version. Changes take effect between invocations, never during one.",
+    all: "The agent changes its own definition: you change the operator instructions and the on/off state.",
   },
   versions: {
-    all: "Each save of the definition makes a version. Compare two versions, and restore an earlier one as a new version.",
+    all: "Each change of the definition makes a version.",
   },
   pipeline: {
-    all: "The pipeline is the part of the agent that the agent owns and changes itself. It holds the handlers: rules, decision handlers and model-call handlers. hagent tries the handlers in order for each invocation. The first handler that answers gives the result. When no handler answers, the fallback (the core instructions and model) runs an agent turn. Each change makes a new version with a reason. Compare a version with the version before it, or roll the pipeline back to an earlier version.",
+    all: "The handlers that the agent tries in order before an agent turn.",
   },
   test: {
-    all: "Run one agent turn with sample data. The turn uses the current definition. The app records each service call, but does not send it to HA.",
+    all: "Run one agent turn with sample data and no writes to HA.",
   },
   chat: {
-    all: "Talk to the agent. Each agent has one chat. Each message runs a real agent turn with the tools, scopes, approvals and budget of the agent, one message at a time. The chat shows the whole history of the agent, with the newest entry at the bottom. Your messages and the agent replies show as bubbles. The turns of automations, schedules, events, reviews, rules, AI Tasks and Assist show as one-line rows. Open a row to see its result and its trace link. A line marks the start of each history epoch. Scroll up to load older entries.",
+    all: "Talk to the agent.",
   },
   codeChat: {
-    all: "Talk to the code agent. The chat shows the conversation turns of the agent, with the newest turn at the bottom. Each turn starts with what woke it: your message, a failed invocation of the agent code, an attention request, a schedule, a request decision, an agent.toml update or an app note (for example a new client library in the environment). Then the turn shows each step of the model: thinking, tool calls with their arguments and results, background tasks, compaction markers and the reply. Select a step to open it. The invocations of the agent code do not show here: the Invocations tab shows them. While a turn runs, the chat shows each new step after a few seconds.",
+    all: "Talk to the code agent and follow its turns.",
   },
   skills: {
-    all: "A skill is a named, versioned document of instructions for one kind of task, in the Agent Skills format (SKILL.md). Shared skills belong to you. Agents can load them and cannot change them. An agent can write its own skills: the agent and its sub-agents can load them, and you can promote one to the shared library. Import a skill from an HTTPS address or a Git repository, or write one here. A skill never gives an agent a tool or a scope.",
+    all: "Instruction documents that agents load for one kind of task.",
   },
   skill: {
-    all: "One skill with its source and its versions. Each change makes a new version. A definition can keep one version with a version number.",
+    all: "One skill with its source and its versions.",
   },
   knowledge: {
-    all: "Knowledge stores hold notes that agents write and documents that you upload. Each agent has a private store, and can attach shared stores. Create a store here, or open one to edit it.",
+    all: "Stores of notes and documents that agents read and write.",
   },
   store: {
-    all: "Change the settings of this store, see the agents that attach it, and manage its files and documents. The items show as folders: a / in a path makes a folder. Open a folder in the tree or the table. Select an item to read it, edit a file, or replace a document. Each change of a file keeps the earlier version, so you can restore it from the history.",
+    all: "The settings, the agents and the items of this store.",
   },
   inspect: {
-    all: "See what the agents did and what they cost, for all agents. Each agent also has these screens as tabs.",
+    all: "What the agents did and what it cost.",
   },
   invocations: {
-    all: "Each invocation is one call to an agent. The chart shows the invocations of the range by path. Select a bar to list only its hour or day. Filter the list, search the history, and select an invocation to see its trace next to the list.",
-    agent:
-      "Each invocation is one call to this agent. The chart shows the invocations of the range by path. Select a bar to list only its hour or day. Filter the list, search the history, and select an invocation to see its trace next to the list.",
+    all: "Each call to an agent, with its trace.",
+    agent: "Each call to this agent, with its trace.",
   },
   trace: {
-    all: "The full record of one invocation: the inputs, the rule or the model messages, each tool call with its scope decision, each compaction, the result and the cost.",
+    all: "The full record of one invocation.",
   },
   rules: {
-    all: "Rules are fast paths that an agent writes. A rule answers an invocation without an agent turn. Select an agent to see its rules in the order that the router tests them.",
-    agent:
-      "Rules are fast paths that this agent writes. A rule answers an invocation without an agent turn. The list shows them in the order that the router tests them.",
+    all: "Fast paths that agents write to answer without an agent turn.",
+    agent: "Fast paths that this agent wrote.",
   },
   rule: {
-    all: "One rule with its versions, statistics, backtests, trials and shadow runs. Turn the rule off or on, put it in shadow (it runs next to the agent turn with no effect), delete it, or roll it back to an earlier version.",
+    all: "One rule with its versions, statistics and tests.",
   },
   schedules: {
-    all: "The timers, cron schedules and event subscriptions that the agents set, and when each one last ran. The minimum wake-up of each agent is here too.",
-    agent:
-      "The timers, cron schedules and event subscriptions that this agent set, and when each one last ran. The minimum wake-up of the agent is here too.",
+    all: "The timers, schedules and event subscriptions of the agents.",
+    agent: "The timers, schedules and event subscriptions of this agent.",
   },
   permissions: {
-    all: "The effective scope of an agent, resolved to entity IDs, its tools, and the calls that the scope check denied.",
-    agent:
-      "The effective scope of this agent, resolved to entity IDs, its tools, and the calls that the scope check denied.",
+    all: "The effective scope, the tools and the denied calls of an agent.",
+    agent: "The effective scope, the tools and the denied calls of this agent.",
   },
   changes: {
-    all: "Each change that the agents made to HA, and each denied call, from the audit log. An admin change also shows the previous version of the item.",
-    agent:
-      "Each change that this agent made to HA, and each denied call, from the audit log. An admin change also shows the previous version of the item.",
+    all: "The changes of the agents to HA, and the denied calls.",
+    agent: "The changes of this agent to HA, and the denied calls.",
   },
   cost: {
-    all: "The cost by agent, by day, by path and by call type, with the token counts. Embedding cost of uploaded documents belongs to no agent.",
-    agent:
-      "The cost of this agent by day, by path and by call type, with the token counts.",
+    all: "The cost by agent, day, path and call type.",
+    agent: "The cost of this agent by day, path and call type.",
   },
   approvals: {
-    all: "Tool calls that wait for an approver, and the earlier requests. An approver can accept or reject a pending request here, as in the notification.",
+    all: "Tool calls that wait for an approver, and earlier requests.",
     agent:
-      "Tool calls of this agent that wait for an approver, and the earlier requests. An approver can accept or reject a pending request here, as in the notification.",
+      "Tool calls of this agent that wait for an approver, and earlier requests.",
   },
   approval: {
-    all: "One approval request with its answers. An approver can accept or reject it while it is pending.",
+    all: "One approval request with its answers.",
   },
   workspace: {
-    all: "The private folder of this agent for data files. Tools write CSV and JSON files here when the agent gives an output file, and the agent can copy, read and delete them. Open a folder in the tree or the table. Select a file to see a preview. Download, copy the path or delete a file, or clear the whole workspace. The app asks HA backups to leave the workspace out, so save a file that you must keep to a knowledge store.",
+    all: "The private data files of this agent.",
   },
   code: {
-    all: "The git repository of this code agent, read-only. Files shows the working tree: open a folder in the tree or the table, and select a file to read it. Commits shows the history of the branch main, newest first, and the diff of one commit. Uncommitted changes shows the files that no commit holds, with the diff against the last commit. The repository replaces the analysis workspace of a pipeline agent.",
+    all: "The git repository of this code agent, read-only.",
   },
   requests: {
-    all: "The change requests of this code agent. The agent cannot change its protected files: core.toml (the core settings), OPERATOR.md (your instructions) and env/ (its Python packages). To ask for a change, it commits a file in requests/. Select a request to see the change against the current definition. You can edit the request text, then approve or reject it. An approval of a core or OPERATOR.md request makes a new definition version. A package request needs no approval: the app adds the packages under the package rules and tells you, and you can revoke it. Each decision goes back to the agent in requests/decisions/ and starts a turn.",
+    all: "The changes that this code agent asks you to approve.",
   },
   settings: {
-    all: "The settings of the whole installation. A changed setting shows the Modified mark and a reset action. The settings history records each change, and Undo returns to an earlier state.",
+    all: "The settings of the whole installation.",
   },
 } satisfies Record<string, IntroText>;
 

@@ -231,7 +231,7 @@ describe("skills screen", () => {
     await userEvent.click(
       screen.getByRole("button", { name: "Update from source" }),
     );
-    expect(await screen.findByRole("status")).toHaveTextContent("same content");
+    expect(await screen.findByText(/same content/)).toBeInTheDocument();
     const update = calls.find(
       (c) => c.path === `/api/skills/${SHARED_ID}/update`,
     );

@@ -30,6 +30,7 @@ import {
   type SettingsResponse,
 } from "../api/types";
 import { ErrorMessage } from "../components/ErrorMessage";
+import { Toggletip } from "../components/Explain";
 import {
   ChangeList,
   DefaultsProvider,
@@ -362,8 +363,10 @@ const SOURCE_TEXT = {
 function ApiKeys({ data }: { data: SettingsResponse }) {
   return (
     <fieldset>
-      <legend>{SECTION.keys.title}</legend>
-      <p className="help">{SECTION.keys.intro}</p>
+      <legend>
+        {SECTION.keys.title}{" "}
+        <Toggletip name={SECTION.keys.title}>{SECTION.keys.intro}</Toggletip>
+      </legend>
       {PROVIDERS.map((provider) => (
         <ApiKey key={provider} provider={provider} data={data} />
       ))}
@@ -414,6 +417,9 @@ function ApiKey({
     >
       <div className="field-label">
         <label htmlFor={`key-${provider}`}>{text(keyPath).label}</label>
+        <Toggletip name={text(keyPath).label}>
+          {helpContent(text(keyPath))}
+        </Toggletip>
         {modified ? (
           <span className="badge info modified-mark">Modified</span>
         ) : null}
@@ -462,7 +468,8 @@ function ApiKey({
         ) : null}
       </div>
       <small className="help" id={helpId(keyPath)}>
-        {helpContent(text(keyPath))} Default: {defaultText}.
+        <span className="visually-hidden">{helpContent(text(keyPath))}</span>{" "}
+        Default: {defaultText}.
       </small>
       <ErrorMessage error={save.error ?? remove.error} />
       {confirmRemove ? (
@@ -576,8 +583,11 @@ function EmbeddingForm({
         busy: save.isPending,
       }}
     >
-      <FormSection legend={SECTION.embedding.title} paths={["embedding"]}>
-        <p className="help">{SECTION.embedding.intro}</p>
+      <FormSection
+        legend={SECTION.embedding.title}
+        help={SECTION.embedding.intro}
+        paths={["embedding"]}
+      >
         <Field path="embedding" {...fieldProps(text("embedding"))}>
           <p data-path="embedding">
             Current:{" "}
@@ -711,9 +721,9 @@ function Budgets({ data }: { data: SettingsResponse }) {
   return (
     <FormSection
       legend={SECTION.budgets.title}
+      help={SECTION.budgets.intro}
       paths={["installation_daily_budget_usd", "agent_daily_budget_usd"]}
     >
-      <p className="help">{SECTION.budgets.intro}</p>
       <div className="row">
         <Field
           path="installation_daily_budget_usd"
@@ -788,6 +798,7 @@ function WorkspaceQuota({ data }: { data: SettingsResponse }) {
   return (
     <FormSection
       legend={SECTION.workspace.title}
+      help={SECTION.workspace.intro}
       paths={[
         "workspace_quota_mb",
         "workspace_max_entries",
@@ -795,7 +806,6 @@ function WorkspaceQuota({ data }: { data: SettingsResponse }) {
         "tool_result_retention_days",
       ]}
     >
-      <p className="help">{SECTION.workspace.intro}</p>
       <Field
         path="workspace_quota_mb"
         {...fieldProps(text("workspace_quota_mb"))}
@@ -985,6 +995,7 @@ function SandboxSettings({ data }: { data: SettingsResponse }) {
   return (
     <FormSection
       legend={SECTION.sandbox.title}
+      help={SECTION.sandbox.intro}
       paths={[
         ...SANDBOX_LIMITS.map(([name]) => `sandbox_limits.${name}`),
         "sandbox_min_free_disk_mb",
@@ -992,7 +1003,6 @@ function SandboxSettings({ data }: { data: SettingsResponse }) {
         "rule_backtest_seconds",
       ]}
     >
-      <p className="help">{SECTION.sandbox.intro}</p>
       <SandboxStatusView />
       {SANDBOX_LIMITS.map(([name, min, max]) => {
         const path = `sandbox_limits.${name}`;
@@ -1129,11 +1139,14 @@ function Approvals({ data }: { data: SettingsResponse }) {
   // HA refused to list) stay visible as IDs.
   const unknown = checked.filter((id) => !knownIds.has(id));
   return (
-    <FormSection legend={SECTION.approvals.title} paths={["approvals"]}>
-      <p className="help">
-        {SECTION.approvals.intro}{" "}
-        {stored === null ? SECTION.approvals.fromOptions : ""}
-      </p>
+    <FormSection
+      legend={SECTION.approvals.title}
+      help={SECTION.approvals.intro}
+      paths={["approvals"]}
+    >
+      {stored === null ? (
+        <p className="help">{SECTION.approvals.fromOptions}</p>
+      ) : null}
       <Field
         path="approvals.approvers"
         {...fieldProps(text("approvals.approvers"))}
@@ -1328,9 +1341,9 @@ function Prices({ data }: { data: SettingsResponse }) {
   return (
     <FormSection
       legend={SECTION.prices.title}
+      help={SECTION.prices.intro}
       paths={["price_overrides", "genai_prices_auto_update"]}
     >
-      <p className="help">{SECTION.prices.intro}</p>
       <Field path="price_overrides" {...fieldProps(text("price_overrides"))}>
         <TableWrap>
           <table className="data" data-path="price_overrides">
@@ -1494,6 +1507,7 @@ function CodeAgents({ data }: { data: SettingsResponse }) {
   return (
     <FormSection
       legend={SECTION.codeAgents.title}
+      help={SECTION.codeAgents.intro}
       paths={[
         "code_agents",
         "max_workers",
@@ -1501,7 +1515,6 @@ function CodeAgents({ data }: { data: SettingsResponse }) {
         "refusal_fallback_model",
       ]}
     >
-      <p className="help">{SECTION.codeAgents.intro}</p>
       <Checkbox
         path="code_agents"
         label={text("code_agents").label}
@@ -1615,9 +1628,9 @@ function DecisionModels({ data }: { data: SettingsResponse }) {
   return (
     <FormSection
       legend={SECTION.decisionModels.title}
+      help={SECTION.decisionModels.intro}
       paths={["decision_models"]}
     >
-      <p className="help">{SECTION.decisionModels.intro}</p>
       <ul>
         {data.built_in_decision_models.map((m) => (
           <li key={`${m.provider}:${m.model}`}>
@@ -1857,8 +1870,16 @@ function SettingsHistory({ data }: { data: SettingsResponse }) {
   const [undo, setUndo] = useState<SettingsHistoryEntry | null>(null);
   const entries = history.data ?? [];
   return (
-    <Card title={SECTION.history.title}>
-      <p className="help">{SECTION.history.intro}</p>
+    <Card
+      title={
+        <>
+          {SECTION.history.title}{" "}
+          <Toggletip name={SECTION.history.title}>
+            {SECTION.history.intro}
+          </Toggletip>
+        </>
+      }
+    >
       <ErrorMessage error={history.error} />
       {history.isPending ? (
         <Loading />
@@ -2007,9 +2028,9 @@ function PromptSettings({ data }: { data: SettingsResponse }) {
   return (
     <FormSection
       legend={SECTION.prompts.title}
+      help={SECTION.prompts.intro}
       paths={["review_prompt", "summary_instructions"]}
     >
-      <p className="help">{SECTION.prompts.intro}</p>
       {PROMPT_FIELDS.map((name) => (
         <Field key={name} path={name} {...fieldProps(text(name))}>
           <PromptField
@@ -2062,9 +2083,9 @@ function PromptCache({ data }: { data: SettingsResponse }) {
   return (
     <FormSection
       legend={SECTION.cache.title}
+      help={SECTION.cache.intro}
       paths={["default_cache_lifetime", "cache_lifetime_overrides"]}
     >
-      <p className="help">{SECTION.cache.intro}</p>
       <Field
         path="default_cache_lifetime"
         {...fieldProps(text("default_cache_lifetime"))}

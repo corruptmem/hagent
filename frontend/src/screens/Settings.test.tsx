@@ -370,7 +370,7 @@ describe("settings", () => {
     });
 
     await userEvent.click(
-      screen.getByLabelText(/Update the genai-prices data/),
+      screen.getByRole("checkbox", { name: /Update the genai-prices data/ }),
     );
     await waitFor(() => {
       expect(api.calls).toContainEqual({
