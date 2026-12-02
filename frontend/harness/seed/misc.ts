@@ -6,7 +6,6 @@ import type {
   ItemContent,
   ItemVersion,
   KnowledgeStatus,
-  ManagedOutput,
   Pipeline,
   PipelineRollback,
   PipelineVersionSummary,
@@ -37,6 +36,7 @@ import {
   STORE_HOUSE,
 } from "./agents";
 import { RULE_IDS } from "./inspect";
+import type { OutputState, OutputWrite } from "../../src/api/outputs";
 import { DAY, HOUR, MINUTE, ago, hexId } from "./util";
 
 // ----------------------------------------------------------- knowledge
@@ -534,12 +534,91 @@ export const ROLLBACKS: PipelineRollback[] = [
   },
 ];
 
-export function outputsOf(id: string): ManagedOutput[] {
+/** One write of an output, at `minutes` ago. */
+function outputWrite(
+  key: string,
+  id: number,
+  minutes: number,
+  value: OutputWrite["value"],
+  change: Partial<OutputWrite> = {},
+): OutputWrite {
+  return {
+    id,
+    key,
+    invocation_id: hexId(0x1001, (id % 5) + 1),
+    written_at: ago(minutes * MINUTE),
+    value,
+    shadow: false,
+    changed: true,
+    ...change,
+  };
+}
+
+/** The write history of the flow target: every 15 minutes for 12 hours,
+ * with a few shadow writes and confirmations. */
+export function outputHistoryOf(id: string, key: string): OutputWrite[] {
   if (id !== HEATING && id !== LIGHTING) return [];
+  if (key === "flow_target") {
+    const writes: OutputWrite[] = [];
+    for (let i = 0; i < 48; i++) {
+      const value = Math.round((38 + 6 * Math.sin(i / 6)) * 2) / 2;
+      writes.push(
+        outputWrite(key, 100 - i, 5 + 15 * i, value, { changed: i % 4 !== 3 }),
+      );
+      if (i % 6 === 0)
+        writes.push(
+          outputWrite(key, 200 - i, 7 + 15 * i, value + 1.5, { shadow: true }),
+        );
+    }
+    // IDs grow with time, as in the table.
+    return writes
+      .sort((a, b) => b.written_at.localeCompare(a.written_at))
+      .map((w, i, all) => ({ ...w, id: all.length - i }));
+  }
+  if (key === "heating_mode")
+    return [
+      outputWrite(key, 3, 12, "eco"),
+      outputWrite(key, 2, 190, "comfort"),
+      outputWrite(key, 1, 600, "eco"),
+    ];
+  return [outputWrite(key, 1, 180, false)];
+}
+
+export function outputsOf(id: string): OutputState[] {
+  if (id !== HEATING && id !== LIGHTING) return [];
+  const base = {
+    agent_id: id,
+    entity_id: null,
+    created_at: ago(20 * DAY),
+    last_shadow: null,
+  };
+  const flow = outputHistoryOf(id, "flow_target");
   return [
     {
+      ...base,
+      id: hexId(0x0a01, 3),
+      key: "flow_target",
+      name: "Flow target",
+      platform: "sensor",
+      spec: {
+        name: "Flow target",
+        unit: "°C",
+        device_class: "temperature",
+        state_class: "measurement",
+      },
+      value: flow.find((w) => !w.shadow)?.value ?? null,
+      value_at: ago(5 * MINUTE),
+      last_confirmed: ago(5 * MINUTE),
+      unique_id: `hagent_${id.slice(0, 8)}_flow_target`,
+      updated_at: ago(5 * MINUTE),
+      required: ["event", "schedule"],
+      last_live: flow.find((w) => !w.shadow) ?? null,
+      last_shadow: flow.find((w) => w.shadow) ?? null,
+      freshness: "fresh",
+    },
+    {
+      ...base,
       id: hexId(0x0a01, 1),
-      agent_id: id,
       key: "heating_mode",
       name: "Heating mode",
       platform: "sensor",
@@ -548,12 +627,14 @@ export function outputsOf(id: string): ManagedOutput[] {
       value_at: ago(12 * MINUTE),
       last_confirmed: ago(12 * MINUTE),
       unique_id: `hagent_${id.slice(0, 8)}_heating_mode`,
-      created_at: ago(20 * DAY),
       updated_at: ago(12 * MINUTE),
+      required: [],
+      last_live: outputWrite("heating_mode", 3, 12, "eco"),
+      freshness: "stale",
     },
     {
+      ...base,
       id: hexId(0x0a01, 2),
-      agent_id: id,
       key: "window_open",
       name: "A window is open",
       platform: "binary_sensor",
@@ -562,8 +643,26 @@ export function outputsOf(id: string): ManagedOutput[] {
       value_at: ago(3 * HOUR),
       last_confirmed: ago(3 * HOUR),
       unique_id: `hagent_${id.slice(0, 8)}_window_open`,
-      created_at: ago(20 * DAY),
       updated_at: ago(3 * HOUR),
+      required: null,
+      last_live: outputWrite("window_open", 1, 180, false),
+      freshness: "fresh",
+    },
+    {
+      ...base,
+      id: hexId(0x0a01, 4),
+      key: "boost_until",
+      name: "Boost until",
+      platform: "sensor",
+      spec: { name: "Boost until" },
+      value: null,
+      value_at: null,
+      last_confirmed: null,
+      unique_id: `hagent_${id.slice(0, 8)}_boost_until`,
+      updated_at: ago(20 * DAY),
+      required: null,
+      last_live: null,
+      freshness: "missing",
     },
   ];
 }

@@ -319,7 +319,14 @@ The management UI is a web application in the app. It has four areas.
 - Changes to HA: the changes to HA from the audit log, with the previous
   version of each `admin` change, and the denied calls. The full audit log
   also holds each `manage` call. The Changes to HA view leaves those calls
-  out, because they do not change HA.
+  out, because they do not change HA. The agent view has no Changes to HA
+  tab. It has the Outputs tab instead (TASK-111).
+- Outputs (agent view only): each managed output of the agent, with its
+  type, its required invocation kinds, the latest value, the last write
+  and its invocation, and a state (fresh, stale, missing or unavailable).
+  An output opens its write history: a chart for a numeric output and the
+  list of writes. The tab also lists the other HA actions of the agent:
+  the Changes to HA rows without the output writes.
 - Cost: by agent, by day and by path, including cached tokens and embedding
   cost.
 - Approvals: pending approval requests, as an alternative to the HA

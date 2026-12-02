@@ -3170,13 +3170,67 @@ A rule write can name a managed output instead of a service:
 ### List and delete outputs
 
 `GET api/agents/{id}/outputs` returns `{"items": [...]}`: the outputs of
-the agent, as `self.list` returns them.
+the agent, as `self.list` returns them, with their state (TASK-111). The
+Outputs tab of the UI shows this list. Each item also has these fields:
+
+- `required`: the invocation kinds that must write the output (TASK-108,
+  the last valid `agent.toml`). `[]` means each kind. `null` means that
+  the output is not required, and is the value for each agent that is not
+  a code agent.
+- `last_live`: the newest live write, or `null`. A live write is a write
+  that went to HA: a change or a confirmation. A value from before the
+  write history has `id` 0 and no invocation ID.
+- `last_shadow`: the newest would-be write of shadow mode, or `null`.
+- `entity_id`: the HA entity ID of the output, from the HA entity
+  registry (platform `hagent` and the unique ID), or `null` when the
+  registry has no such entity, for example for a code agent in shadow
+  mode.
+- `freshness`: `fresh`, `stale`, `missing` or `unavailable`. It uses the
+  writes of the current mode of the agent (`live`, or `shadow` for a code
+  agent in shadow mode), in this order of check:
+  1. `missing`: the output has no write in the current mode.
+  2. `unavailable`: HA shows no value. The last value is `null` (HA shows
+     unknown). For a live agent, also when the integration link is down
+     or the link leaves out the outputs of the agent for their size.
+  3. `stale`: the output is required, and a code invocation of a required
+     kind started after the last write.
+  4. `fresh`: none of the above.
+
+A write has this form:
+
+```json
+{"id": 41, "key": "flow_target", "invocation_id": "<32 hex>",
+ "written_at": "...", "value": 21.5, "shadow": false, "changed": true}
+```
+
+`changed` is `false` for a confirmation: a live write of the current
+value. A shadow write always has `changed` `true`. `invocation_id` is
+`null` when the writer had no invocation. A spec change that refuses the
+current value clears it: the history gets a live write of `null` with no
+invocation.
+
+`GET api/agents/{id}/outputs/{key}/history?before=&limit=&mode=` returns
+the writes of one output, newest first:
+`{"items": [<write>], "next_before": 17}`. `mode` is `all` (the default),
+`live` or `shadow`. `limit` is 1 to 500 (default 100; a larger value
+counts as 500). `before` is a write ID: only older writes. `next_before`
+is the `before` of the next page, or `null` on the last page. Error:
+`bad_request` (400) for a bad parameter, `agent_not_found` (404). An
+unknown key gives an empty list.
+
+The app keeps the write history in the table `output_writes`: one row for
+each live write (`output.set` and the outputs of a code result) and each
+shadow write. It keeps at most 2000 rows for each output and mode, and
+deletes the rows of an output with the output.
+When the app adds the table, it copies the earlier shadow writes of the
+outputs that exist. It copies only the newest 2000 rows for each output, and
+no rows of a deleted agent or of a removed output.
 
 `DELETE api/agents/{id}/outputs/{key}` deletes one output. The response is
 `{"deleted": "<key>"}`. HA removes the entity. Errors: `agent_not_found`
 (404), `not_found` (404, the agent has no output with this key).
 
-Deleting an agent deletes its outputs.
+Deleting an agent deletes its outputs and their write history.
 
 ## Workspaces
 
@@ -5726,12 +5780,16 @@ holds each change to HA, each denied call, each `manage` tool call
 `decision=denied` the denied calls only. `before` is an audit row ID: only
 older rows.
 
-`view` is `all` (the default) or `changes`. `view=changes` is the "Changes
+`view` is `all` (the default), `changes` or `actions`. `view=changes` is the "Changes
 to HA" view of the UI: it leaves out each permitted call of a tool that
 does not change HA, for example a `manage` read, and each permitted call
 with the level `read`, for example a call from code on the read path of
 `ha.call_service`. Denied calls stay in this view. The tools that change HA
-are `ha.call_service` and `ha.admin_change`.
+are `ha.call_service`, `ha.admin_change` and `output.set`.
+
+`view=actions` is the "Other HA actions" list of the Outputs tab
+(TASK-111): the `changes` view without the rows of `output.set`. The
+Outputs tab shows the value writes for each output.
 
 ```json
 {"id": 12, "created_at": "...", "finished_at": "...",

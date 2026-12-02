@@ -63,6 +63,10 @@ class EntityEntry:
     name: str | None = None
     # Extra names for the entity catalogue search (task-11).
     aliases: tuple[str, ...] = ()
+    # The integration and its unique ID, to find the entity of a managed
+    # output (TASK-111). The scope check does not use them.
+    platform: str | None = None
+    unique_id: str | None = None
 
     @property
     def indirect_target(self) -> bool:
@@ -320,6 +324,8 @@ def parse_snapshot(  # noqa: PLR0913
             entity_category=_opt(item.get("entity_category")),
             name=_opt(item.get("name")) or _opt(item.get("original_name")),
             aliases=_aliases(item.get("aliases")),
+            platform=_opt(item.get("platform")),
+            unique_id=_opt(item.get("unique_id")),
         )
     device_map = {}
     for item in devices:

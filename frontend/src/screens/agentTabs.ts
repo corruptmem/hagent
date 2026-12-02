@@ -12,7 +12,7 @@ export type AgentTabPath =
   | "invocations"
   | "approvals"
   | "requests"
-  | "changes"
+  | "outputs"
   | "cost"
   | "pipeline"
   | "rules"
@@ -38,7 +38,7 @@ export const AGENT_TAB_GROUPS: {
       ["invocations", "Invocations"],
       ["approvals", "Approvals"],
       ["requests", "Requests"],
-      ["changes", "Changes to HA"],
+      ["outputs", "Outputs"],
       ["cost", "Cost"],
     ],
   },
@@ -109,6 +109,8 @@ export function agentTabOf(
   const rest = pathname.slice(at + base.length).replace(/^\/+/, "");
   const first = rest.split("/", 1)[0] ?? "";
   if (first === "code") return { group: "Talk", label: "Code" };
+  // The old "Changes to HA" tab redirects to Outputs (TASK-111).
+  if (first === "changes") return { group: "Activity", label: "Outputs" };
   for (const group of AGENT_TAB_GROUPS) {
     for (const [path, label] of group.tabs) {
       if (path === first) return { group: group.label, label };

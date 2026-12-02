@@ -3,7 +3,10 @@
 It holds the kind ``output`` of the ``self`` tools, the values that
 ``output.set`` and rule writes store, and the management routes:
 
-- ``GET api/agents/{id}/outputs``: the managed outputs of an agent.
+- ``GET api/agents/{id}/outputs``: the managed outputs of an agent, with
+  their state (``overview.py``, TASK-111).
+- ``GET api/agents/{id}/outputs/{key}/history``: the write history of one
+  output, newest first, in pages (``history.py``).
 - ``DELETE api/agents/{id}/outputs/{key}``: the user deletes one output.
 
 Each change publishes the change event ``outputs`` with the agent ID. The
@@ -39,7 +42,9 @@ from aiohttp import web
 
 from hagent_app.agents.store import find_agent
 from hagent_app.http.errors import ApiError, json_response
-from hagent_app.outputs import store
+from hagent_app.outputs import history, store
+from hagent_app.outputs.overview import LinkState
+from hagent_app.outputs.overview import overview as output_overview
 from hagent_app.outputs.spec import (
     KEY_PATTERN,
     OutputSpec,
@@ -69,6 +74,18 @@ VALUE_ROOM_BYTES = 1600
 
 def _now() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def _int_param(text: str | None, name: str, *, minimum: int) -> int | None:
+    if text is None:
+        return None
+    try:
+        value = int(text)
+    except ValueError:
+        raise ApiError(400, "bad_request", f"{name} must be an integer") from None
+    if value < minimum:
+        raise ApiError(400, "bad_request", f"{name} must be at least {minimum}")
+    return value
 
 
 def _check_link_size(conn: sqlite3.Connection, agent_id: str) -> None:
@@ -113,6 +130,12 @@ class OutputsComponent:
         # The times of the recent value changes of each agent. Only the
         # database worker thread reads and writes it.
         self._changes: dict[str, deque[float]] = {}
+        # Why HA cannot show the outputs of an agent now (the link
+        # component sets it), for the freshness of the Outputs tab.
+        self.link_state: Callable[[str], LinkState] | None = None
+        # The HA entity ID of an output unique ID (the app sets it from the
+        # HA entity registry), or ``None`` when HA has no such entity.
+        self.entity_id: Callable[[str], str | None] | None = None
 
     def bind(self, database: Database | None) -> None:
         """Use ``database``, or none."""
@@ -251,11 +274,13 @@ class OutputsComponent:
                     current.value_at,
                     current.context_id,
                 )
+                cleared = False
                 try:
                     check_value(new.parsed(), current.value)
                 except OutputValueError:
                     # The new spec refuses the old value: HA shows unknown.
                     value, value_at, context_id = None, now, store.new_context_id()
+                    cleared = True
                 store.replace_spec(
                     conn,
                     item_id,
@@ -265,6 +290,17 @@ class OutputsComponent:
                     context_id=context_id,
                     now=now,
                 )
+                if cleared:
+                    # The new spec cleared the value: HA shows unknown, and
+                    # the write history says so (TASK-111).
+                    history.record(
+                        conn,
+                        agent_id=agent_id,
+                        writes=[(current.key, None, True)],
+                        invocation_id=None,
+                        written_at=now,
+                        shadow=False,
+                    )
                 _check_link_size(conn, agent_id)
                 got = store.get(conn, item_id)
             assert got is not None  # noqa: S101 - written above
@@ -311,6 +347,7 @@ class OutputsComponent:
                         "not_owner", "the output does not belong to the agent"
                     )
                 store.delete(conn, item_id)
+                history.delete(conn, agent_id, current.key)
                 return current.key
 
         key = await self._db().run(delete)
@@ -328,13 +365,20 @@ class OutputsComponent:
         return {key: row.parsed() for key, row in (await self.specs(agent_id)).items()}
 
     async def set_values(
-        self, agent_id: str, values: Mapping[str, Any], *, context_id: str
+        self,
+        agent_id: str,
+        values: Mapping[str, Any],
+        *,
+        context_id: str,
+        invocation_id: str | None = None,
     ) -> dict[str, Any]:
         """Store the values of the agent's outputs in one transaction.
 
         Each value passes the check of its spec again, inside the
         transaction, so that a parallel spec change cannot slip a bad value
-        through. An unchanged value only records ``last_confirmed``.
+        through. An unchanged value only records ``last_confirmed``. Each
+        write, changed or not, gets a row of the write history (TASK-111)
+        with ``invocation_id``.
         """
         now = _now()
 
@@ -373,6 +417,16 @@ class OutputsComponent:
                             conn, row.id, value, context_id=context_id, now=now
                         )
                         changed.append(row.key)
+                history.record(
+                    conn,
+                    agent_id=agent_id,
+                    writes=[
+                        (row.key, value, row.key in changed) for row, value in checked
+                    ],
+                    invocation_id=invocation_id,
+                    written_at=now,
+                    shadow=False,
+                )
             # Count the changes only after the commit, so that a failed
             # transaction uses no quota (review R3). This runs on the
             # database worker thread, as the check does.
@@ -419,8 +473,45 @@ class OutputsComponent:
         """The management routes."""
         return [
             web.get(_BASE, self._list),
+            web.get(f"{_BASE}/{_KEY}/history", self._history),
             web.delete(f"{_BASE}/{_KEY}", self._delete),
         ]
+
+    async def overview(self, agent_id: str) -> list[dict[str, Any]]:
+        """The outputs of the agent with their state (TASK-111): the
+        required kinds, the latest live and shadow write and the freshness."""
+        # Imported here: the declarations import the tools, and the tools
+        # import this package (import cycle).
+        from hagent_app.code.declarations import get_last_valid  # noqa: PLC0415
+
+        link = self.link_state(agent_id) if self.link_state is not None else None
+        find_entity = self.entity_id
+
+        def read(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+            agent = find_agent(conn, agent_id)
+            if agent is None:
+                raise StoreError("agent_not_found", "the agent is gone")
+            rows = store.list_for(conn, agent_id)
+            required: Mapping[str, tuple[str, ...]] = {}
+            if agent.definition.kind == "code":
+                last = get_last_valid(conn, agent_id)
+                if last is not None:
+                    required = last.required_outputs
+            return output_overview(
+                conn,
+                agent_id,
+                rows,
+                required=required,
+                shadow=agent.definition.mode == "shadow",
+                link=link,
+            )
+
+        items = await self._db().run(read)
+        for item in items:
+            item["entity_id"] = (
+                None if find_entity is None else find_entity(item["unique_id"])
+            )
+        return items
 
     async def _agent(self, request: web.Request) -> str:
         agent_id = request.match_info["agent_id"]
@@ -432,10 +523,38 @@ class OutputsComponent:
     async def _list(self, request: web.Request) -> web.Response:
         try:
             agent_id = await self._agent(request)
-            items = await self.list_items(agent_id, "output")
+            items = await self.overview(agent_id)
         except StoreError as err:
             raise ApiError(503, err.code, err.message) from err
         return json_response({"items": items})
+
+    async def _history(self, request: web.Request) -> web.Response:
+        key = request.match_info["key"]
+        query = request.query
+        before = _int_param(query.get("before"), "before", minimum=1)
+        limit = _int_param(query.get("limit"), "limit", minimum=1)
+        mode = query.get("mode", "all")
+        if mode not in {"all", "live", "shadow"}:
+            raise ApiError(400, "bad_request", "mode is all, live or shadow")
+        shadow = None if mode == "all" else mode == "shadow"
+        size = history.DEFAULT_PAGE if limit is None else min(limit, history.MAX_PAGE)
+        try:
+            agent_id = await self._agent(request)
+            rows = await self._db().run(
+                lambda c: history.page(
+                    c, agent_id, key, shadow=shadow, before=before, limit=size + 1
+                )
+            )
+        except StoreError as err:
+            raise ApiError(503, err.code, err.message) from err
+        more = len(rows) > size
+        rows = rows[:size]
+        return json_response(
+            {
+                "items": [r.public() for r in rows],
+                "next_before": rows[-1].id if more and rows else None,
+            }
+        )
 
     async def _delete(self, request: web.Request) -> web.Response:
         key = request.match_info["key"]

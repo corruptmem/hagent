@@ -29,6 +29,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from hagent_app import json_text
+from hagent_app.outputs import history
 from hagent_app.tools.output_tools import output_entries
 from hagent_app.tools.shadow_overlay import (
     DEFAULT_MAX_AGE,
@@ -103,6 +104,20 @@ def insert(  # noqa: PLR0913 - one argument for each column
             )
             for e in entries
         ],
+    )
+    # The would-be writes of outputs also go to the write history of the
+    # outputs (TASK-111), the source of the Outputs tab.
+    history.record(
+        conn,
+        agent_id=agent_id,
+        writes=[
+            (e.target, e.value, True)
+            for e in entries
+            if e.kind == "output" and e.target is not None
+        ],
+        invocation_id=invocation_id,
+        written_at=at,
+        shadow=True,
     )
 
 

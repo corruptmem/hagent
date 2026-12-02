@@ -483,9 +483,15 @@ class OutputAccess(Protocol):
         ...
 
     async def set_values(
-        self, agent_id: str, values: Mapping[str, Any], *, context_id: str
+        self,
+        agent_id: str,
+        values: Mapping[str, Any],
+        *,
+        context_id: str,
+        invocation_id: str | None = None,
     ) -> dict[str, Any]:
-        """Store the values. Raise ``StoreError`` for a key or a bad value."""
+        """Store the values. Raise ``StoreError`` for a key or a bad value.
+        ``invocation_id`` goes to the write history (TASK-111)."""
         ...
 
 
