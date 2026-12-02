@@ -163,19 +163,17 @@ the files to stay owned by the outer UID.
 A new agent gets this tree. The first commit has the author `app`.
 
 ```
-AGENTS.md                 instructions (agent-owned; first text: the user's)
-OPERATOR.md               operator instructions (protected, section 7)
-agent.toml                declarations (agent-owned, section 6)
-core.toml                 operator settings (protected, section 7)
-env/pyproject.toml        environment (protected, section 8)
-env/uv.lock               environment lock (protected, section 8)
+AGENTS.md                 instructions, with the operator section (guarded)
+agent.toml                declarations and the [core] table (guarded)
+env/pyproject.toml        environment (guarded, section 8)
+env/uv.lock               environment lock (app-written, section 8)
 src/agent/__init__.py     entry function: raises NotImplementedError
 tests/test_agent.py       one test that shows the test layout
 knowledge/                notes and data that the agent keeps
 state/                    state of the entry function (section 9.6)
 workspace/                analysis files; large files ignored by default
 .agents/skills/           private skills (Agent Skills format)
-requests/                 change requests (section 7.3)
+requests/                 package requests (section 8.3)
 .gitignore                ignores workspace/tmp/, caches and *.pyc
 .hagent/history/          conversation history (app-written, section 11.3)
 .hagent/chat.jsonl        chat transcript (app-written, section 11.5)
@@ -192,8 +190,8 @@ writes them to the tree: the audit log, the shadow writes, the invocation
 records, the cost meter, the error fingerprints, the fix attempts and the
 blocks.
 
-The agent can change the layout, with one exception: the protected files
-stay at their paths. The agent can add `.gitignore` entries. The app adds
+The agent can change the layout. A judge model checks each change of a
+guarded file (TASK-109, section 7). The agent can add `.gitignore` entries. The app adds
 its own excludes to the git information file in the git directory, so the
 agent cannot remove them (for example `__pycache__/` and `/state/tmp/`).
 
@@ -547,6 +545,14 @@ stored only. The conversation (TASK-66.8) and the index (TASK-66.10) use
 them.
 
 ## 7. Operator settings and protected files
+
+TASK-109 replaces the protected files of this section. `core.toml` is
+now the `[core]` table of `agent.toml`, and `OPERATOR.md` is the
+operator section of `AGENTS.md`. No file of the tree is read-only except
+the brain folder. A judge model checks each change of a guarded file,
+and the app applies an accepted `[core]` as a new definition version.
+The decision record `decisions/2026-12-02-guard-the-agent-definition-with-a-tool-call-judge.md`
+gives the rules. The rest of this section describes the earlier design.
 
 ### 7.1 What the operator owns and what the agent owns
 

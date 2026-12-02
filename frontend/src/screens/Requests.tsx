@@ -21,6 +21,7 @@ import {
 } from "../components/ui";
 import type { Tone } from "../components/ui";
 import { REQUEST_TEXT } from "../help";
+import { GuardedChanges } from "./GuardedChanges";
 import { when } from "./inspect/format";
 
 const TONES: Record<RequestStatus, Tone> = {
@@ -120,6 +121,7 @@ export function Requests({
       ) : list.data && list.data.requests.length > 0 ? (
         <p className="muted">{REQUEST_TEXT.select}</p>
       ) : null}
+      <GuardedChanges agentId={agentId} />
     </>
   );
 }

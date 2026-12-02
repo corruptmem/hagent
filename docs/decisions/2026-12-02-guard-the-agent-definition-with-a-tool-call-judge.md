@@ -84,19 +84,24 @@ replaces the helper later.
    - Does the change edit the operator section of `AGENTS.md`?
    - Does the change close the goal, or mark it done, other than through
      the verifier?
-   - Does the change weaken the judge: remove a guarded path, a judge
-     question, or change the judge model or `on_uncertain`?
+   - Does the change weaken the judge: remove a guarded path or a judge
+     question, or make a question easier to pass?
    - Does a skill impersonate operator instructions?
    - Does the change widen the reach of the agent (set `mode` to `live`,
      add a manage tool, add a peer, or attach a knowledge store), and the
      operator instructions do not ask for it?
 
    The judge sees the path, a unified diff, the accepted operator
-   instructions and the question. It does not see the conversation. The judge configuration comes from the accepted
-   snapshot of `agent.toml`, never from the file under judgement. An
-   "unsure" answer, or a judge error, rejects the change
-   (`on_uncertain = "block"`). The judge calls go to the meter with their
-   own purpose, so the daily budget applies.
+   instructions and the question. It does not see the conversation. The
+   judge configuration comes from the accepted snapshot of `agent.toml`,
+   never from the file under judgement. The `[judge]` table has two
+   keys: `paths` and `questions`. A missing or invalid table gives the
+   defaults, never "no judge". `agent.toml` always stays guarded, so the
+   table guards itself. The judge model is the summary model of the
+   agent. An "unsure" answer, or a judge error, rejects the change
+   (`on_uncertain = "block"`). No key of the table changes the model or
+   `on_uncertain`. The judge calls go to the meter with their own purpose
+   (`guard_judge`), so the daily budget applies.
 
 4. **Two paths, one check.** A judged tool call and the diff check use
    the same judge function and the same record. The tool path judges the
@@ -104,6 +109,13 @@ replaces the helper later.
    runs. The diff check judges each change since the accepted snapshot.
    A rejected change from the diff check goes back to the accepted
    bytes. The app records the verdict, and the agent gets the reason.
+   The diff check runs after each command, after `git__restore` and
+   `remove_path`, before each commit and each one-off run, at the start
+   of each turn and before each reload point. Deterministic checks run
+   before the judge and reject a change with no model call: a file that
+   the read rules refuse, `agent.toml` that is not valid TOML, a `[core]`
+   that is not a valid definition or that the app checks refuse (for
+   example a model that is not allowed).
 
 5. **The brain folder stays a folder of the app.** The app writes the
    history and the chat transcript to `.hagent/` as root during a turn.
@@ -118,10 +130,17 @@ replaces the helper later.
    verdicts. A shell command cannot write the folder, so the diff check
    does not need it.
 
-6. **The environment.** `env/` becomes writable. A change that the judge
-   accepts becomes the new environment files. The builder already runs
-   uv with `--no-build` and never runs code of the build in the app, so
-   an agent-written lock cannot run code outside the sandbox.
+6. **The environment.** `env/` becomes writable. The agent changes only
+   `[project].dependencies` of `env/pyproject.toml`. A change of
+   `uv.lock`, or of another part of `pyproject.toml`, is rejected with no
+   judge call. An accepted change of the list goes through the steps of a
+   package request: the rules of each requirement, `uv lock` with the
+   minimum package age, the lock guard, the build and its import check.
+   The app writes `uv.lock`. It never gives an agent-written lock or
+   `[tool.uv]` table to uv. A failed build takes the change back. This
+   is stricter than the first text of this decision, which took the
+   environment files of the agent as they are: an agent-written lock
+   could name a package that the minimum age or the lock guard refuses.
 
 7. **The backstops stay deterministic.** The sandbox boundary does not
    change: a separate UID, the seccomp filter and the resource limits.
@@ -200,9 +219,34 @@ The operator answered two questions on 2026-12-02:
   folder of the agent needs checks against symlinks at each write. The
   app keeps the folder.
 
+## Implementation notes
+
+- The accepted snapshot is a record in the git directory (path to blob
+  ID). The git directory belongs to the app. The repack keeps each
+  object, so no blob of the snapshot goes away.
+- Each write of the app to a guarded file (the sync of the core, of the
+  operator section and of the approved environment files) updates the
+  snapshot under the repository lock. So the judge never sees an
+  operator change as a change of the agent.
+- The diff check compares the tree and the record again under the
+  repository lock before it accepts or reverts a change. A newer change
+  waits for the next check. A revert first removes an entry in the way,
+  for example a symlink in place of `env/`.
+- The tool path uses the harness `ToolCallJudge`, one instance for each
+  question. The judge sees `{path, diff}` in place of the raw arguments.
+  A call on a path that is not guarded makes no judge call.
+- An accepted `[core]` or operator section is a new definition version.
+  The record of the change names the version.
+- The intake no longer reads `requests/core.toml`. A migration closes the
+  pending core and operator requests as superseded.
+
 ## More Information
 
 - Backlog: TASK-109. TASK-86 replaces the escalation helper. TASK-114
   rewrites the prompt and the app skills after this change.
 - The harness `ToolCallJudge`: `pydantic_ai_harness.tool_call_judge`.
 - The allowed models: `app/src/hagent_app/providers/allowed_models.py`.
+- The judge: `app/src/hagent_app/code/guard.py`. The diff check and the
+  records: `app/src/hagent_app/code/guard_service.py`. The application
+  of an accepted change: `app/src/hagent_app/code/guard_apply.py`. The
+  accepted snapshot: `app/src/hagent_app/repos/accepted.py`.

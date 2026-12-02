@@ -1077,6 +1077,29 @@ export const REQUEST_TEXT = {
   packages: "Packages",
 } as const;
 
+export const GUARD_TEXT = {
+  list: "Guarded changes",
+  none: "The agent changed no guarded file.",
+  applied: "Applied",
+  answers: "Answers of the judge",
+  diff: "Diff",
+  failed: "failed",
+  flags: {
+    reach: "wider reach",
+    operator_section: "operator section",
+    judge: "judge table",
+    core: "core",
+    goal: "goal",
+  },
+  sources: {
+    tool: "file tool",
+    command: "after a command",
+    commit: "before a commit",
+    turn_start: "at the turn start",
+    reload: "before a reload",
+  },
+} as const;
+
 // ----------------------------------------------------------- test panel
 
 export const TEST_FIELDS = {
@@ -1190,7 +1213,7 @@ export const INTROS = {
     all: "The git repository of this code agent, read-only.",
   },
   requests: {
-    all: "The changes that this code agent asks you to approve.",
+    all: "The package requests and the judged changes of this code agent.",
   },
   settings: {
     all: "The settings of the whole installation.",
