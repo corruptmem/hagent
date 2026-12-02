@@ -897,6 +897,7 @@ class ApprovalsArgs(Args):
             "pending",
             "accepted",
             "rejected",
+            "answered",
             "timeout",
             "failed",
             "cancelled",
