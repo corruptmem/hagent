@@ -597,7 +597,11 @@ environment of the agent, and runs each invocation in a warm worker (see
   the end of each conversation turn, the app commits the folder with the
   author `app`. The commit holds no other file, so the uncommitted changes
   of the agent stay uncommitted. The tree keeps the newest 50 turns, and
-  git keeps the older ones. The agent reads the folder, but its tools
+  git keeps the older ones. The app also removes the oldest turns until
+  the folder holds at most 192 MiB. The newest turn and the turn that the
+  next turn continues from stay. A turn that
+  fails before its first provider call (for example when the daily budget
+  is spent) keeps no history in the tree. The agent reads the folder, but its tools
   cannot write it (`protected_file`). The tree quota does not count it.
   Operational records (audit rows, shadow writes, invocation records,
   cost, error fingerprints, fix attempts and blocks) stay in the app
@@ -607,14 +611,21 @@ environment of the agent, and runs each invocation in a warm worker (see
   agent, the app copies the history of each code agent into the tree once.
   It then records the event `history_migrated` with the count of copied
   turns (`detail.runs`). Then it commits the old runs to git in batches,
-  oldest first, removes the oldest runs past the newest 50, and commits
-  the brain folder. Each copied run reaches the git history. A failed copy records no event: the app
+  oldest first, removes the oldest runs past the newest 50 or past the
+  size limit, and commits the brain folder. Each copied run reaches the git history. A failed copy records no event: the app
   logs it and starts, and each turn of that agent fails with an error that
   starts with `history:` until a copy works. A failed commit is only
   logged: the next turn commits again.
 - When the brain commit skips a file of `.hagent/` (for example a file
   above 16 MiB), the app records the event `brain_file_skipped` with the
   path and `detail.reason`. `main` keeps the old bytes of that path.
+- When the brain commit cannot read the brain folder (more than 2,000
+  files or more than 256 MiB in all), the app commits nothing and records
+  the event `brain_commit_failed`. `detail` holds `commit` (the commit
+  message), `error`, `limit_bytes` and `limit_files`. The tree keeps the
+  history, and the next commit tries again. Before each commit, the app
+  first commits the old turns to git in batches and then removes them
+  from the tree, so a folder above the limit comes back below it.
 - Each turn fails with an error that holds `diverged` when the history in
   the tree holds a run of that turn or of a later turn. The app database
   and the tree then diverged, for example after a restore of only one of
@@ -1688,7 +1699,8 @@ The page:
   from the provider. It can differ from the model ID of `models`.
 - `history`: `ok`, `empty` (the run of the turn has no saved step yet),
   `missing` (the tree holds no run of the turn: the turn ended before its
-  model run, or the tree removed its run, see "Code agents") or
+  model run or before its first provider call, or the tree removed its
+  run, see "Code agents") or
   `unreadable`. A turn without its history keeps its row fields.
 - `start_lost` is true when a compaction replaced the start of the turn
   and the steps file of the run does not hold its prompt.

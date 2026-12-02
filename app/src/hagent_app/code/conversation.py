@@ -36,8 +36,8 @@ merged wake reasons. The runner runs one Pydantic AI agent run:
   conversation, so a restart continues from the tree. ``ConversationSearch``
   with the scope ``conversation`` lets the model find older turns of the
   same agent only. Before the first turn of an agent, the runner makes the
-  brain folder, migrates the legacy history once, removes the oldest runs
-  past ``brain.MAX_TREE_RUNS`` and commits the brain folder (``prepare``).
+  brain folder, migrates the legacy history once, removes the old runs
+  (``brain.prune_plan``) and commits the brain folder (``prepare``).
   A failure of that commit is logged: the next turn commits again. Before
   each turn, ``prepare`` checks that the tree holds no run of the turn or
   of a later turn: else the database and the tree diverged.
@@ -46,8 +46,11 @@ merged wake reasons. The runner runs one Pydantic AI agent run:
   ``.hagent/chat.jsonl``. It skips a message whose invocation ID the
   transcript already holds, so the transcript keeps the first reply of each
   invocation. At the end of each turn the runner removes the
-  oldest runs past ``brain.MAX_TREE_RUNS``, and commits the brain folder
-  with the author ``app`` (``RepoService.commit_brain``). The prune removes
+  old runs (``brain.prune_plan``: past ``brain.MAX_TREE_RUNS``, and the
+  oldest until the folder is at ``brain.TARGET_TOTAL_BYTES``), and commits
+  the brain folder with the author ``app`` (``RepoService.commit_brain``).
+  A failed turn with no provider call and no tool call keeps no run
+  folder (TASK-130). The prune removes
   only runs that ``main`` holds. Old runs that ``main`` lacks go first into
   batch commits within the bounds of ``brain.files``. The commit holds
   no other path, so the dirty files of the agent stay dirty.
@@ -1462,24 +1465,37 @@ class ConversationRunner:
     async def _commit_brain(
         self, agent_id: str, repos: RepoService, message: str
     ) -> str | None:
-        """Commit the old runs that ``main`` lacks, remove the oldest runs
-        past ``brain.MAX_TREE_RUNS``, and commit the brain folder. Return
-        the commit of ``main`` that holds the brain folder, or ``None``. A
-        failure is logged and returns ``None``: the history stays in the
-        tree, and the next commit tries again.
+        """Commit the old runs that ``main`` lacks, remove the old runs, and
+        commit the brain folder. Return the commit of ``main`` that holds
+        the brain folder, or ``None``. A failure is logged and returns
+        ``None``: the history stays in the tree, and the next commit tries
+        again.
 
-        The prune removes only runs that ``main`` holds, so each run reaches
-        git before it leaves the tree. The old runs that ``main`` lacks (for
-        example after the migration of a large legacy history) go first into
-        commits of their own, oldest first. Each of these commits stays
-        within the bounds of ``brain.files``."""
+        The old runs are those of ``brain.prune_plan``: the runs past the
+        newest ``brain.MAX_TREE_RUNS``, and the oldest runs until the brain
+        folder holds at most ``brain.TARGET_TOTAL_BYTES`` bytes (TASK-130).
+        The run that the next turn continues from stays. The prune removes
+        only runs that ``main`` holds, so each run reaches git before it
+        leaves the tree. The old runs that ``main`` lacks (for example
+        after the migration of a large legacy history, or after full
+        commits that failed on the byte bound) go first into commits of
+        their own, oldest first. Each of these commits stays within the
+        bounds of ``brain.files``. So a brain folder above
+        ``brain.MAX_TOTAL_BYTES`` comes back under the bound at its next
+        commit. A full commit that still fails on a bound records the
+        repository event ``brain_commit_failed``."""
         tree = repos.paths(agent_id).tree
         history = brain.history_root(tree)
         try:
             sizes = await asyncio.to_thread(brain.run_sizes, history)
+            total = await asyncio.to_thread(brain.brain_bytes, tree)
+            # The run that the next turn continues from always stays, also
+            # behind many failed turns that left no complete snapshot.
+            found = await self._newest_complete(agent_id)
+            protect = frozenset() if found is None else frozenset({found[0].run_id})
+            old = brain.prune_plan(sizes, total, protect=protect)
             in_main = await repos.brain_runs(agent_id)
-            old = sizes[: max(0, len(sizes) - brain.MAX_TREE_RUNS)]
-            pending = [r for r in old if r.name not in in_main]
+            pending = [r for r in sizes if r.name in old and r.name not in in_main]
             groups = brain.batches(pending)
             for index, group in enumerate(groups, 1):
                 try:
@@ -1492,17 +1508,17 @@ class ConversationRunner:
                         agent_id,
                         len(group),
                     )
-            in_main = await repos.brain_runs(agent_id)
-            # The run that the next turn continues from always stays, also
-            # behind many failed turns that left no complete snapshot.
-            found = await self._newest_complete(agent_id)
-            keep = {r.name for r in sizes if r.name not in in_main}
-            if found is not None:
-                keep.add(found[0].run_id)
+            if pending:
+                in_main = await repos.brain_runs(agent_id)
+            # A run that main lacks stays in the tree.
             await asyncio.to_thread(
-                brain.prune_runs, history, brain.MAX_TREE_RUNS, frozenset(keep)
+                brain.drop_runs, history, [n for n in old if n in in_main]
             )
-            sha = await repos.commit_brain(agent_id, message)
+            try:
+                sha = await repos.commit_brain(agent_id, message)
+            except brain.BrainError as err:
+                await self._brain_failed(agent_id, message, err)
+                raise
             if sha is None and repos.paths(agent_id).git_dir.exists():
                 # ``main`` already holds the brain files.
                 async with repos.lock(agent_id):
@@ -1513,6 +1529,32 @@ class ConversationRunner:
             )
             return None
         return sha
+
+    async def _brain_failed(
+        self, agent_id: str, message: str, err: brain.BrainError
+    ) -> None:
+        """Record the repository event ``brain_commit_failed`` for a full
+        brain commit that ``brain.files`` refused (TASK-130)."""
+        data = json.dumps(
+            {
+                "commit": message,
+                "error": str(err)[:2000],
+                "limit_bytes": brain.MAX_TOTAL_BYTES,
+                "limit_files": brain.MAX_FILES,
+            }
+        )
+        at = self.parts.now().isoformat()
+        try:
+            await self.parts.db.run(
+                lambda c: c.execute(
+                    "INSERT INTO code_repo_events "
+                    "(agent_id, kind, path, detail, created_at) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (agent_id, brain.BRAIN_FAILED, brain.BRAIN_DIR, data, at),
+                )
+            )
+        except Exception:
+            _LOG.exception("code agent %s: cannot record the brain failure", agent_id)
 
     async def __call__(self, agent: Agent, wake: Wake, turn_id: int) -> TurnOutcome:
         """Run the turn ``turn_id`` of ``agent`` for ``wake``."""
@@ -1894,6 +1936,7 @@ class ConversationRunner:
         await _guard_drain(guard)
         if plan is not None:
             await self._save_plan(agent.id, tree, plan)
+        await self._drop_unused_run(agent.id, tree, rid, used=ok or tools.calls > 0)
         commit = await self._save_brain(
             agent.id, repos, wake, turn_id, (reply or "") if ok else None
         )
@@ -2114,6 +2157,37 @@ class ConversationRunner:
             return TurnOutcome(
                 ok=False, error=f"history: {type(err).__name__}: {err}"[:2000]
             )
+
+    async def _drop_unused_run(
+        self, agent_id: str, tree: Path, rid: str, *, used: bool
+    ) -> None:
+        """Remove the run folder ``rid`` of a failed turn with no tool call
+        (``used`` False) when no model call of the turn reached a provider
+        (TASK-130). The meter writes no ``provider_calls`` row for a call
+        that it refused before the provider (the budget, a guardrail). The
+        harness still saves the whole conversation as a snapshot of the
+        failed run, so each refused turn would add a full copy of the
+        history to the brain folder. The model saw nothing of the turn, so the next turn
+        continues from the run before it. A failure is logged."""
+        if used:
+            return
+        try:
+            rows = await self.parts.db.run(
+                lambda c: c.execute(
+                    "SELECT COUNT(*) FROM provider_calls WHERE invocation_id = ?",
+                    (rid,),
+                ).fetchone()[0]
+            )
+            if int(rows) == 0 and await asyncio.to_thread(
+                brain.drop_run, brain.history_root(tree), rid
+            ):
+                _LOG.info(
+                    "code agent %s: removed the run %s, which made no model call",
+                    agent_id,
+                    rid,
+                )
+        except Exception:
+            _LOG.exception("code agent %s: cannot remove the run %s", agent_id, rid)
 
     async def _save_brain(
         self,

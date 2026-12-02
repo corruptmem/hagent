@@ -41,6 +41,7 @@ from hagent_app.code.repo_tools import READ_ONLY_PATTERNS
 from hagent_app.code.repo_workspace import RepoFiles, tree_usage
 from hagent_app.code.test_runs import copy_tree_for_test
 from hagent_app.code.worker import Worker
+from hagent_app.providers.errors import BudgetExceededError
 from hagent_app.repos import agent_git, brain
 from hagent_app.repos.git import BRANCH_REF
 from hagent_app.repos.service import BRAIN_SKIPPED
@@ -83,6 +84,22 @@ def _tables(conn: sqlite3.Connection) -> set[str]:
 def _texts(rig: Rig) -> str:
     messages, _info = rig.script.requests[-1]
     return " ".join(str(m) for m in messages)
+
+
+async def _provider_call(rig: Rig, agent_id: str, rid: str) -> None:
+    """Store a failed ``provider_calls`` row for the invocation ``rid``: the
+    test model is not metered, so a failed turn of the rig has no row and
+    loses its run folder (TASK-130). A real failed provider call has one."""
+    now = datetime.now(UTC).isoformat()
+    await rig.h.db.run(
+        lambda c: c.execute(
+            "INSERT INTO provider_calls (started_at, finished_at, budget_day,"
+            " agent_id, provider, call_type, model, status, cost_pusd,"
+            " cost_source, invocation_id, purpose) VALUES (?, ?, ?, ?, 'openai',"
+            " 'chat', 'm', 'error', 0, 'price_table', ?, 'code_turn')",
+            (now, now, now[:10], agent_id, rid),
+        )
+    )
 
 
 # ------------------------------------------------------------ AC1
@@ -574,11 +591,15 @@ async def test_pruning_keeps_the_run_that_the_next_turn_continues_from(
 
     rig.script.reply = fail
     for turn in (2, 3):
+        # The failed provider calls keep the runs in the tree.
+        await _provider_call(rig, agent.id, run_id(agent.id, turn))
         outcome = await rig.runner(agent, _chat("FAILED_TURN"), turn)
         assert not outcome.ok
     history = rig.tree(agent) / HISTORY
     # The bound holds: the newest run, and the run to continue from.
-    assert 1 <= len(list(history.iterdir())) <= 2
+    names = [p.name for p in history.iterdir()]
+    assert 1 <= len(names) <= 2
+    assert run_id(agent.id, 3) in names
     rig.script.reply = lambda _m, _i: _text("done")
     outcome = await rig.runner(agent, _chat("NEXT_TURN"), 4)
     assert outcome.ok, outcome.error
@@ -920,3 +941,155 @@ async def test_a_tree_turn_at_or_above_the_next_turn_fails(
     assert "diverged" in outcome.error
     assert len(rig.script.requests) == requests
     assert (await rig.runner(agent, _chat("THIRD"), 6)).ok
+
+
+# ------------------------------------------------------------ TASK-130
+
+
+def _run(name: str, hour: int, size: int) -> brain.RunSize:
+    return brain.RunSize(f"2026-12-02T{hour:02d}:00:00+00:00", name, 2, size)
+
+
+def test_the_size_rule_removes_the_oldest_runs_and_keeps_the_protected_one() -> None:
+    """TASK-130 AC2: the prune removes the oldest runs until the brain folder
+    is at the target. The protected run and the newest run stay, also when
+    the folder then stays above the target. The count rule still applies."""
+    runs = [_run(f"run-{i}", i, 10) for i in range(6)]
+    # 60 bytes of runs and 5 other bytes; a target of 35 removes 3 runs.
+    assert brain.prune_plan(runs, 65, keep=50, target=35) == [
+        "run-0",
+        "run-1",
+        "run-2",
+    ]
+    assert brain.prune_plan(
+        runs, 65, keep=50, target=35, protect=frozenset({"run-0"})
+    ) == ["run-1", "run-2", "run-3"]
+    # The count rule alone.
+    assert brain.prune_plan(runs, 65, keep=2, target=1000) == [
+        "run-0",
+        "run-1",
+        "run-2",
+        "run-3",
+    ]
+    # No target reachable: all but the protected and the newest run go.
+    assert brain.prune_plan(
+        runs, 1000, keep=50, target=1, protect=frozenset({"run-2"})
+    ) == ["run-0", "run-1", "run-3", "run-4"]
+
+
+def test_prune_runs_applies_the_size_rule(tmp_path: Path) -> None:
+    """TASK-130 AC2: ``prune_runs`` removes large old run folders."""
+    for index in range(4):
+        folder = tmp_path / f"run-{index}"
+        (folder / "snapshots").mkdir(parents=True)
+        (folder / "run.json").write_text(
+            f'{{"started_at": "2026-11-29T0{index}:00:00+00:00"}}'
+        )
+        (folder / "snapshots" / "0.json").write_bytes(b"x" * 1000)
+    removed = brain.prune_runs(tmp_path, 50, frozenset({"run-0"}), target=2500)
+    assert removed == ["run-1", "run-2"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["run-0", "run-3"]
+
+
+async def _repo_events(rig: Rig, agent_id: str, kind: str) -> list[str]:
+    rows = await rig.h.db.run(
+        lambda c: c.execute(
+            "SELECT detail FROM code_repo_events WHERE agent_id = ? AND kind = ?",
+            (agent_id, kind),
+        ).fetchall()
+    )
+    return [str(r[0]) for r in rows]
+
+
+async def test_a_brain_above_the_byte_bound_recovers_at_its_next_turn(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-130 AC2: while the brain folder is above ``MAX_TOTAL_BYTES``,
+    each full commit fails and records ``brain_commit_failed``; the tree
+    keeps each run. With the size rule, the next turn commits the old runs
+    in batches, removes them from the tree and commits. git keeps each
+    run, and the tree holds at most the target."""
+    agent = await rig.agent()
+    head = (await _git(rig, agent.id, "rev-parse", BRANCH_REF)).strip()
+    # Without a size rule, as in 0.5.31: the folder grows past the bound.
+    monkeypatch.setattr(brain, "TARGET_TOTAL_BYTES", 10**12)
+    monkeypatch.setattr(brain, "MAX_TOTAL_BYTES", 1)
+    for turn in range(1, 5):
+        outcome = await rig.runner(agent, _chat(f"TURN_{turn}"), turn)
+        assert outcome.ok, outcome.error
+    assert (await _git(rig, agent.id, "rev-parse", BRANCH_REF)).strip() == head
+    failed = await _repo_events(rig, agent.id, brain.BRAIN_FAILED)
+    assert failed
+    assert "bytes" in failed[-1]
+    tree = rig.tree(agent)
+    history = tree / HISTORY
+    assert len(list(history.iterdir())) == 4
+    # The bound now holds about 80 % of the folder, and the target is 3/4
+    # of the bound.
+    bound = brain.brain_bytes(tree) * 4 // 5
+    monkeypatch.setattr(brain, "MAX_TOTAL_BYTES", bound)
+    monkeypatch.setattr(brain, "TARGET_TOTAL_BYTES", bound * 3 // 4)
+    outcome = await rig.runner(agent, _chat("TURN_5"), 5)
+    assert outcome.ok, outcome.error
+    assert brain.brain_bytes(tree) <= brain.TARGET_TOTAL_BYTES
+    names = sorted(p.name for p in history.iterdir())
+    assert run_id(agent.id, 5) in names
+    assert len(names) < 5
+    # main holds the tree, and git keeps each run.
+    paths = await _main_paths(rig, agent.id)
+    assert f"{HISTORY}/{run_id(agent.id, 5)}/run.json" in paths
+    assert not any(run_id(agent.id, 1) + "/" in p for p in paths)
+    log = await _git(
+        rig, agent.id, "log", "--name-only", "--format=", BRANCH_REF, "--", HISTORY
+    )
+    for turn in range(1, 6):
+        assert f"{HISTORY}/{run_id(agent.id, turn)}/run.json" in log.split()
+    assert len(await _repo_events(rig, agent.id, brain.BRAIN_FAILED)) == len(failed)
+
+
+async def test_a_budget_refused_turn_adds_no_run_to_the_history(rig: Rig) -> None:
+    """TASK-130 AC1: the meter refuses the model call before the provider,
+    so the turn writes no run folder and no snapshot. The next turn
+    continues from the run before it."""
+    agent = await rig.agent()
+    outcome = await rig.runner(agent, _chat("GOOD_TURN"), 1)
+    assert outcome.ok, outcome.error
+
+    def broke(_m: Any, _i: Any) -> Any:
+        msg = "the daily budget of the agent is used up"
+        raise BudgetExceededError(msg, "agent")
+
+    rig.script.reply = broke
+    for turn in (2, 3):
+        outcome = await rig.runner(agent, _chat("REFUSED_TURN"), turn)
+        assert outcome.held
+    history = rig.tree(agent) / HISTORY
+    assert [p.name for p in history.iterdir()] == [run_id(agent.id, 1)]
+    paths = await _main_paths(rig, agent.id)
+    assert not any(run_id(agent.id, 2) in p for p in paths)
+    rig.script.reply = lambda _m, _i: _text("done")
+    outcome = await rig.runner(agent, _chat("NEXT_TURN"), 4)
+    assert outcome.ok, outcome.error
+    assert "GOOD_TURN" in _texts(rig)
+    assert sorted(p.name for p in history.iterdir()) == [
+        run_id(agent.id, 1),
+        run_id(agent.id, 4),
+    ]
+
+
+async def test_a_failed_turn_with_a_provider_call_keeps_its_run(rig: Rig) -> None:
+    """TASK-130: a turn whose model call reached the provider keeps its run
+    folder, also when it failed."""
+    agent = await rig.agent()
+    outcome = await rig.runner(agent, _chat("GOOD_TURN"), 1)
+    assert outcome.ok, outcome.error
+    rid = run_id(agent.id, 2)
+    await _provider_call(rig, agent.id, rid)
+
+    def fail(_m: Any, _i: Any) -> Any:
+        raise ModelAPIError("test-model", "provider down")
+
+    rig.script.reply = fail
+    outcome = await rig.runner(agent, _chat("FAILED_TURN"), 2)
+    assert not outcome.ok
+    assert (rig.tree(agent) / HISTORY / rid / "run.json").is_file()

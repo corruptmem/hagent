@@ -18,7 +18,9 @@ brain folder of its tree, at ``.hagent/history/`` (``repos/brain.py``).
   snapshots.
 
 The store has no media store, so a large part stays in the snapshot JSON.
-The tree keeps the newest ``MAX_TREE_RUNS`` runs. git keeps the older ones.
+The tree keeps the newest ``MAX_TREE_RUNS`` runs, and fewer when the brain
+folder is above ``TARGET_TOTAL_BYTES`` (``brain.prune_plan``). git keeps
+the older ones.
 
 Terms:
 

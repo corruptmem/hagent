@@ -293,7 +293,8 @@ file during the commit cannot change what the commit holds.
   of `main`, and the app records the repository event
   `brain_file_skipped` with the path and the reason. A brain folder that
   is not a folder of the app, or that holds more than 2,000 files or more
-  than 256 MiB in all, makes no commit.
+  than 256 MiB in all, makes no commit. The app then records the
+  repository event `brain_commit_failed`.
   The commit holds no other path. So the dirty files of the agent stay
   dirty, and their index entries do not change. Each commit then holds
   the brain at the end of the turn and the code that the agent committed
@@ -2153,17 +2154,38 @@ holds the runner. The app binds it to the wake service at start.
   turn fails before the model runs until the operator fixes the file
   (fail closed). Only the app and the operator write that file.
 - **Bound.** `max_snapshots_per_run=1` keeps one snapshot for each turn.
-  After each turn the app removes the oldest run folders past the newest
-  50 (`MAX_TREE_RUNS`). The run that the next turn continues from always
-  stays, also behind many failed turns. The prune removes only a run whose
-  `run.json` is in `main`. So each run reaches git before it leaves the
-  tree. When old runs past the newest 50 are not in `main` (for example
-  after the migration of a large legacy history), the app first commits
-  them in batches, oldest first (`brain.batches`). Each batch stays within
+  After each turn the app removes old run folders (`brain.prune_plan`).
+  Two rules apply:
+  - The count rule: the runs past the newest 50 (`MAX_TREE_RUNS`).
+  - The size rule (TASK-130): the oldest runs until the brain folder holds
+    at most 192 MiB (`TARGET_TOTAL_BYTES`, 3/4 of the 256 MiB bound of the
+    commit). A snapshot holds the full conversation, so one run can hold
+    more than 10 MiB, and 50 runs can be above the bound of the commit.
+    The space under the bound lets the next turn add a run.
+
+  The run that the next turn continues from always stays, also behind
+  many failed turns. The newest run also stays. The folder can then stay
+  above the target, and the commit tries it all the same. The prune
+  removes only a run whose `run.json` is in `main`. So each run reaches
+  git before it leaves the tree. When old runs of either rule are not in
+  `main` (for example after the migration of a large legacy history, or
+  after full commits that failed on the byte bound), the app first commits
+  them in batches, oldest first (`brain.batches`). So a brain folder above
+  the bound comes back below it at the next commit, with no operator
+  action. A full commit that still fails on a bound records the repository
+  event `brain_commit_failed`. Each batch stays within
   2,000 files and 256 MiB. The message of a batch is the message of the
   commit with `(<n>/<count>)`. A run whose batch fails stays in the tree,
   and the next commit tries again. git keeps the removed runs and the
-  older snapshots in earlier commits. The trade-off: `ConversationSearch` reads
+  older snapshots in earlier commits.
+- **A turn with no model call** (TASK-130). The harness saves the whole
+  conversation as a snapshot of a failed run. A turn that fails before
+  its first provider call (the meter refused the call for the budget or a
+  guardrail) has no `provider_calls` row. The app then removes the run
+  folder of that turn before the brain commit, so a budget retry loop
+  adds no copy of the history. The model saw nothing of that turn, so the
+  next turn continues from the run before it. A turn with a provider
+  call or a tool call keeps its run. The trade-off: `ConversationSearch` reads
   only the runs and snapshots in the tree. A message that compaction
   dropped inside one turn is not in the newest snapshot of that turn, so
   the search does not find it. The operator can still find it with git.
@@ -2338,7 +2360,8 @@ holds the runner. The app binds it to the wake service at start.
   start with `code_agents` on, the runner prepares the history
   (`ConversationRunner.prepare`): it makes or checks the brain folder,
   opens the store and migrates the legacy history once. Then it removes
-  the oldest run folders past the newest 50 and commits the brain folder.
+  the old run folders (the count rule and the size rule of section 11.3)
+  and commits the brain folder.
   A failure of the migration fails the turn before the model runs (the
   error starts with `history:`). So no turn starts a new conversation over
   a history that did not migrate. A failure of the commit is only logged:

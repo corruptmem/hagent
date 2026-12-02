@@ -668,9 +668,9 @@ async def test_an_agent_with_no_history_folder_shows_its_rows(api: Api) -> None:
 
 
 async def test_a_failed_turn_never_shows_the_turn_before_it(api: Api) -> None:
-    """A model request that fails can leave a snapshot with the prompt of the
-    turn and no response. The turn shows its own prompt, never the prompt or
-    the reply of the turn before it."""
+    """A turn that fails before its first provider call keeps no run in the
+    tree (TASK-130). The turn never shows the prompt or the reply of the
+    turn before it."""
     from hagent_app.providers.errors import BudgetExceededError  # noqa: PLC0415
 
     rig = api.rig
@@ -689,7 +689,7 @@ async def test_a_failed_turn_never_shows_the_turn_before_it(api: Api) -> None:
     assert "FIRST_PROMPT" not in text
     assert "FIRST_REPLY" not in text
     assert turn["parts"] == []
-    assert turn["history"] == "empty"
+    assert turn["history"] == "missing"
     assert turn["status"] == "failed"
 
 
