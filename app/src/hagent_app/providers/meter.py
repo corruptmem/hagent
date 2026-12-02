@@ -333,7 +333,13 @@ class Meter:
             # After the transaction: a row inside it would roll back with
             # the refusal (TASK-131).
             key = _payer_key(found.payer)
-            await self._db.run(lambda c: _put_hold(c, key, day, amount_pusd, now))
+            try:
+                await self._db.run(lambda c: _put_hold(c, key, day, amount_pusd, now))
+            except Exception:
+                # The refusal still reaches the caller.
+                _LOG.warning(
+                    "cannot store the refusal of budget %s", key, exc_info=True
+                )
             raise found
         return found
 

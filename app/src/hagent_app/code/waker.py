@@ -147,8 +147,8 @@ TOPIC = "code_wakes"
 # ``commit``: a commit of ``git.commit`` during a turn (TASK-66.8.4).
 TURN_RELOADS = frozenset({"code_reload", "commit", "turn_end"})
 BUDGET_HELD = (
-    "the daily budget of the agent is spent; the message waits until the "
-    "budget allows a turn"
+    "a daily budget of the agent or of the installation is spent; the "
+    "message waits until the budget allows a turn"
 )
 # The most failed or interrupted turns in a row that put their request
 # decisions and chat messages back into the pending wake.
