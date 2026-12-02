@@ -16,6 +16,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+import aiohttp
 import pytest
 from hagent_app.agents import Agent
 from hagent_app.approvals.delivery import RequestDelivery
@@ -37,6 +38,7 @@ from test_approvals import (
     OTHER,
     Env,
     actions,
+    api_env,
     approval_env,
     light_calls,
     notify_calls,
@@ -468,3 +470,95 @@ def test_answer_must_fit_the_question() -> None:
     assert check_answer({**QUESTION, "multi_select": True}, ["Kitchen", "Hall"], "")[
         "selected"
     ] == ["Kitchen", "Hall"]
+
+
+# ------------------------------------------------------------- the API
+
+
+async def test_api_answers_a_question(tmp_path: Path) -> None:
+    """The answer route takes an answer of a question: one tap on an
+    option, an optional short text. A bad answer or a wrong decision fails
+    and changes nothing."""
+    async with (
+        api_env(tmp_path) as (env, base),
+        aiohttp.ClientSession() as session,
+    ):
+        _, turns = bind(env)
+        agent = await env.agent()
+        service = env.approvals.service()
+        await service.ask(
+            agent_id=agent.id,
+            agent_version=agent.version,
+            agent_name=agent.name,
+            invocation_id="inv-1",
+            origin="turn",
+            tool_call_id=None,
+            question=QUESTION,
+        )
+        record = await env.record()
+        headers = {"X-Remote-User-Id": APPROVER}
+        async with session.get(f"{base}?status=pending", headers=headers) as resp:
+            [item] = (await resp.json())["approvals"]
+        assert (item["kind"], item["mode"]) == ("question", "async")
+        assert item["question"]["options"][1]["label"] == "Hall"
+        url = f"{base}/{record.id}/answer"
+        for body, code in (
+            ({"decision": "accept"}, "invalid_body"),
+            ({"decision": "answer", "selected": ["Garage"]}, "invalid_answer"),
+            ({"decision": "answer", "selected": "Hall"}, "invalid_body"),
+        ):
+            async with session.post(url, json=body, headers=headers) as resp:
+                assert resp.status == 400
+                assert (await resp.json())["error"]["code"] == code
+        assert (await env.record(record.id)).status == "pending"
+        async with session.post(
+            url,
+            json={"decision": "answer", "selected": ["Hall"], "text": "today"},
+            headers={"X-Remote-User-Id": OTHER},
+        ) as resp:
+            assert resp.status == 403
+        async with session.post(
+            url,
+            json={"decision": "answer", "selected": ["Hall"], "text": "today"},
+            headers=headers,
+        ) as resp:
+            assert resp.status == 200
+            body = await resp.json()
+        assert body["status"] == "answered"
+        assert body["answer"] == {"selected": ["Hall"], "text": "today"}
+        await wait_until(lambda: len(turns.decisions) == 1)
+        async with session.post(
+            url, json={"decision": "reject"}, headers=headers
+        ) as resp:
+            assert resp.status == 409
+
+
+async def test_api_rejects_a_question(tmp_path: Path) -> None:
+    async with (
+        api_env(tmp_path) as (env, base),
+        aiohttp.ClientSession() as session,
+    ):
+        _, turns = bind(env)
+        agent = await env.agent()
+        await env.approvals.service().ask(
+            agent_id=agent.id,
+            agent_version=agent.version,
+            agent_name=agent.name,
+            invocation_id="inv-1",
+            origin="turn",
+            tool_call_id=None,
+            question={"question": "Target?", "options": []},
+        )
+        record = await env.record()
+        async with session.post(
+            f"{base}/{record.id}/answer",
+            json={"decision": "reject"},
+            headers={"X-Remote-User-Id": APPROVER},
+        ) as resp:
+            assert resp.status == 200
+        await wait_until(lambda: len(turns.decisions) == 1)
+        decision = turns.decisions[0][1]
+        assert (decision["kind"], decision["status"]) == (
+            "operator_question",
+            "rejected",
+        )

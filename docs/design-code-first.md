@@ -921,7 +921,7 @@ def handle(invocation: Invocation) -> Result:
 The entry function can be `def` or `async def`. `Invocation` is a
 Pydantic discriminated union on `kind` (`EventInvocation`,
 `ScheduleInvocation`, `CallInvocation`, `PeerInvocation`,
-`InputInvocation`, `TestInvocation`):
+`InputInvocation`, `OperatorInvocation`, `TestInvocation`):
 
 | Kind | Source | Data |
 |---|---|---|
@@ -930,6 +930,7 @@ Pydantic discriminated union on `kind` (`EventInvocation`,
 | `call` | `hagent.invoke`, the AI Task entity, or Assist with code answers on (section 18). | The caller data, the inputs, and the expected result type or JSON schema. |
 | `peer` | A peer message (`docs/design.md` section 7.7). | The sender, the message and the depth. |
 | `input` | A change of a declared input in HA (section 6, TASK-83). | The input ID, the platform, the new value, the HA user who acted, the HA context ID and the time. |
+| `operator` | The decision of an operator request of the handler code (`operator.ask` or `operator.request_call`, TASK-86). | The request ID, the decision kind, the status, and the question and its answer or the tool call and its result. |
 | `test` | The conversation (`hagent invoke`) or the management UI. | One of the kinds above, marked as a test. |
 
 Each invocation also has `id`, `agent_id`, `now` (time zone aware, in the
@@ -1344,7 +1345,10 @@ tool call of an agent turn, through the current tool executor:
 - **Approval.** A tool call that needs approval fails at once with
   `approval_required`, because the function cannot wait for a person.
   The approval gate never sees the call, so the approval queue never gets
-  it. The conversation can still ask for an approved call.
+  it. The conversation can still ask for an approved call. The function
+  can file the call as an operator request with `operator.request_call`
+  (section 11.6, TASK-86): it does not wait, and the decision comes back
+  as an invocation of the kind `operator`.
 - **Budget.** LLM and decision calls go through the meter and the guard
   of the invocation. The model allowlist and the price limits of the
   core apply. The cost counts toward the daily budget of the agent.
@@ -1703,14 +1707,13 @@ the state does not permit.
   for at most 20 criteria, each with up to 10 paths of the working tree
   (at most 500 characters each). It refuses while the goal is missing,
   stale or escalated.
-- `report_blocked(reason)`: record that the agent cannot go on with the
-  goal without the operator (TASK-118), for example a missing permission
-  or instructions that conflict. The reason goes to the goal file
-  (`blocked`) and to `escalate`: the goal escalates at once (TASK-109,
-  lead decision). In a distil turn with no goal file it
-  writes a placeholder goal file. It refuses while the goal is done, and
-  refuses an empty reason. It writes only the goal
-  file.
+
+TASK-86 removed the tool `report_blocked`. When the agent needs a decision
+or a fact that only the operator has, it asks with `operator__ask` (see
+"Operator requests" below) and goes on with the other work. A question
+does not pause the goal. Old goal files can still hold a `blocked` entry
+of the old tool. The app reads it and clears it at the next milestone
+progress.
 
 The app never writes a goal file over 1 MiB, because the next read refuses
 it. A tool call that would make the file larger is refused. A save of the
@@ -1721,8 +1724,10 @@ the goal file:
 
 - A goal whose hash is not the hash of the current operator instructions
   becomes `stale`, and its claim goes.
-- An escalated goal becomes `active` again when the wake has the decision
-  of an operator request (`requests/OPERATOR.md`).
+- An escalated goal becomes `active` again when the wake has the answer
+  of the operator to a question (`operator_question`, TASK-86), or a
+  decision of an old request of the kind `operator`. A "Resume goal" also
+  ends it, and then the app withdraws the open stall question.
 - A goal file that is present but not readable or not valid does not
   count as no goal. The app keeps its status, idle count and request count
   when it can read them. Else it counts the goal as escalated. The agent
@@ -1739,13 +1744,9 @@ At the final answer of a turn it decides in this order:
 
 1. No goal, or a stale goal: reject with the request to distil the goal.
 2. A done goal: accept.
-3. An open claim: run the judge (see below). A claim is judged first,
-   also in a turn with a blocker.
-4. A blocker in this turn: accept. The agent reported with
-   `report_blocked` that it cannot go on without the operator.
-5. An escalated goal: accept when the agent filed an operator request
-   (`requests/OPERATOR.md`, any status but `invalid`) after the
-   escalation; else reject with the request to file one.
+3. An escalated goal: accept. The app asked the operator about the stall.
+4. An open claim: run the judge (see below).
+5. An answer turn: accept.
 6. The judge of an open claim. The judge is a Pydantic AI agent on the
    summary model with the meter purpose `code_goal_verify`, so the meter
    records it and the daily budget applies. Its prompt holds the operator
@@ -1766,9 +1767,13 @@ At the final answer of a turn it decides in this order:
    model error of the judge records the event `verify_failed` and accepts
    the answer: the next turn claims again.
 7. No claim: accept when the turn made milestone progress (or set or
-   accepted the goal), when each open milestone waits, or when the turn
-   judged a claim. Else reject. With the `planning` capability off there
-   are no milestones: accept.
+   accepted the goal), when each open milestone waits, when the turn
+   judged a claim, or when the agent has an **open request** to the
+   operator (a question or a held call, filed in this turn or before,
+   TASK-86). Else reject. With the `planning` capability off there are no
+   milestones: accept. The open-request rule lets the agent end a turn
+   without a second question. A turn that ends only on it is still an idle
+   turn, so a real stall still pauses the goal.
 
 An **answer turn** is a turn that a reason outside the goal woke: a chat
 message, a request decision, an error or an attention text. The verifier
@@ -1778,7 +1783,8 @@ follow-up and a scheduled turn keep the turn-end rule. A commit reminder
 alone does not make an answer turn.
 
 Each rejection names the ways out: complete a milestone,
-`wait_for_milestone`, `claim_goal_done` or `report_blocked` (TASK-118).
+`wait_for_milestone`, `claim_goal_done` or a question with
+`operator__ask` (TASK-118, TASK-86).
 The verifier reads no retry count, so no count of rejections ends a turn
 ok. The output retries (50) are a runaway limit only. A model that
 varies its answer and never reaches a turn-end state ends there. A model
@@ -1790,25 +1796,14 @@ same output retries and keeps no count of its own. A turn that a runaway
 limit ends while the verifier rejects its answer is not ok. Its goal
 records the event `runaway`.
 
-A distil turn (no goal, or a stale goal) ends after `set_goal` or
-`report_blocked`. When there is no goal file, `report_blocked` writes a
-**placeholder** goal file: an empty `text`, the status `stale`, and the
-blocker. A blocker escalates the placeholder at once (TASK-109), and the
-end of that escalation asks for a distil again. A runaway distil turn adds
-one idle turn to the goal file (the placeholder, or the stale goal). At
+A distil turn (no goal, or a stale goal) ends after `set_goal`, or on an
+open request to the operator. A distil turn that ends only on an open
+request, or a runaway distil turn, adds one idle turn to the goal file.
+When there is no goal file, the app writes a **placeholder** goal file
+for it: an empty `text` and the status `stale`. At
 `turns.goal_stall_turns` the goal escalates; the end of that escalation
 asks for a distil again (`distil_pending`). A successful distil sets the
 idle count back to 0.
-
-`report_blocked` records the reason in the goal file (`blocked`) and
-hands it to `escalate` (TASK-109): the goal status becomes `escalated`
-with the blocker as the reason, and the event is `escalated`. No
-follow-up turn comes until the operator resumes the goal or changes the
-operator instructions. A wait for time or outside data is
-`wait_for_milestone`, not a blocker. TASK-86 replaces `escalate` with a
-question to the operator. The blocker stays until the next milestone
-progress, a new distil, or the end of an escalation. A reworded goal
-keeps it.
 
 At the end of an ok turn with an `active` goal, the app counts milestone
 progress. With progress, the idle count goes back to 0, and the wake
@@ -1822,12 +1817,17 @@ capability is on. A runaway turn (see above) is also an idle turn, so a
 model that ignores the verifier still escalates. An idle turn adds one to
 the idle count. A turn while each open milestone waits leaves the count as
 it is. When the idle
-count reaches `turns.goal_stall_turns` (default 6), the goal is
-`escalated`. An escalated goal gets no follow-up turn. The prompt of the
-next turns tells the agent to stop the goal work and to ask the operator
-with `requests/OPERATOR.md`. A decision of the operator on a request of
-the kind `operator`, or a change of the operator instructions, ends the
-escalation. A decision on a request of another kind does not.
+count reaches `turns.goal_stall_turns` (default 6), the app pauses the
+goal (the **stall pause**): the status becomes `escalated`, with the
+reason and the event `escalated`. The app also asks the operator one
+free-text question about the stall (TASK-86). The goal file keeps its
+request ID (`escalation_request`). An escalated goal gets no follow-up
+turn. The prompt of the next turns tells the agent to stop the goal work
+and not to ask again. The answer to the question, a "Resume goal", or a
+change of the operator instructions ends the escalation. A decision on a
+held call or a change request does not. Without the approvals component
+the stall pause asks nothing, and only "Resume goal" or an instruction
+change ends it.
 
 The plan persists in the brain folder (`.hagent/plan.json`). Each turn
 with the `planning` capability loads it into the harness
@@ -1906,7 +1906,9 @@ holds the runner. The app binds it to the wake service at start.
   definition turns on, without the tools of `[tools].llm_hidden`. Each
   call goes through the tool executor. The runner reads the current
   definition before each call: a switch to shadow takes effect at the next
-  call. A call that needs approval goes to the approval gate.
+  call. A call that needs approval goes to the approval gate, which files
+  an operator request and returns `approval_pending` at once (section
+  11.6). The turn does not wait for the decision.
 - A turn that ends ok, or that made a tool call, ends with the reload
   point `turn_end`. A turn that failed before any tool call (a provider
   outage or a used-up budget) makes no reload point, so it is no fix
@@ -2539,6 +2541,64 @@ A test invocation of a code agent runs on a one-off worker as a dry run,
 as `code.test_invoke` does. It never reaches the warm worker or HA. At
 most 2 test invocations of one agent run at the same time, because each one
 starts a sandbox process.
+
+### 11.6 Operator requests (TASK-86)
+
+An **operator request** is a question or a held tool call of a code agent
+that waits for the operator and does not block the agent. The app keeps
+it as an approval request in the mode `async` (`docs/api.md`,
+"Approvals"). The operator answers it in the Requests tab of the
+management UI: one tap on an option or on accept or reject, and an
+optional short text.
+
+The agent files a request in three ways:
+
+- A call of a turn that needs approval. The approval gate files the
+  request and the call returns the error `approval_pending` with the
+  request ID. The model goes on with its next request.
+- `operator.ask` (in a turn `operator__ask`): a question. It is free
+  text, or 2 to 6 options with an optional text, single or multiple
+  choice. The tool returns the request ID at once. The notification of a
+  question holds no text of the model and no actions, so text of the
+  model never reaches a phone notification.
+- `operator.request_call` (handler code only): one call of the code tool
+  set. A call that needs approval files a request. Each other call runs
+  at once.
+
+Each request has a key: a hash of the agent, the kind, the tool and the
+checked request or the question. While a request is open, the same
+request again gets the open request, not a second one. The turn prompt
+lists the open requests of the agent (`## Open requests to the
+operator`). So the agent does not ask again, and does not repeat a
+question in each final text.
+
+When a request leaves `pending`, the delivery gives the decision to the
+agent:
+
+1. After an accept, the app runs the stored call one time, through the
+   tool executor, with the scope check, the approval rules, shadow mode
+   and the audit log. The gate accepts only the call that the approver
+   saw. A run that an app stop interrupts gets the result
+   `approval_interrupted` and does not run again.
+2. A request of a turn becomes a `request_decision` wake reason (kind
+   `operator_approval` or `operator_question`). The wake service puts it
+   into a running turn before its next model request, or the reason
+   starts the next turn. The same database transaction marks the request
+   delivered, so the reason arrives one time.
+3. A request of the handler code starts an invocation with the source
+   and the kind `operator`, and `data.operator`.
+
+A request survives the turn end and an app restart. At start, the app
+delivers each decided request that no agent got yet. A request expires
+after 30 days. The goal uses operator requests too (section 11.2): an
+open request is a turn-end state, and the stall pause asks the operator
+one question.
+
+The research note of TASK-86 compares this design with the deferred-tool
+features of Pydantic AI and the harness. `BackgroundTools` and
+`HandleDeferredToolCalls` with a resume token hold the run open in the
+process, so they cannot survive a restart. The app reuses the
+`QuestionOption` type of the harness `AskUser` capability.
 
 ## 12. Errors, invalid results and rate limits
 

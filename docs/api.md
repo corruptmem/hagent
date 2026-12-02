@@ -206,7 +206,7 @@ every default value.
 | `turns.attention_interval_minutes` | integer | `60` | 0 to 1440. Code agents only. The minimum time between two attention turns. |
 | `turns.attention_turns_per_day` | integer | `6` | 0 to 288. Code agents only. The most attention turns in the last 24 hours. |
 | `turns.commit_reminder_hours` | integer | `6` | 1 to 168. Code agents only. A working tree that stays dirty for this time adds the wake reason `commit_reminder`. |
-| `turns.goal_stall_turns` | integer | `6` | 1 to 100. Code agents only. The agent distils its goal from the operator instructions (design-code-first section 11.2). After this count of idle turns in a row, the goal escalates. An idle turn is an ok turn in which the goal loop ran, the agent had goal work that it could do (not every open milestone waits for time or outside data), and no milestone progressed. A turn that a runaway limit ends while the goal verifier rejects its answer also counts (TASK-118): the verifier accepts the answer of a scheduled or goal follow-up turn only after progress, a wait mark on each open milestone, a blocker (`report_blocked`) or a judged claim. A turn that a chat message, a request decision, an error or an attention text woke ends at its answer and does not count. Then no follow-up turn comes, and the goal panel shows "needs operator" with the reason (TASK-109). A blocker that the agent reports (`report_blocked`) escalates the goal at once, with the blocker as the reason. "Resume goal" (`POST .../goal/resume`), or a change of the operator instructions, ends the escalation. A decision on a change request does not. TASK-100 removed `turns.goal`: an old definition with it still loads, and the next save leaves it out. |
+| `turns.goal_stall_turns` | integer | `6` | 1 to 100. Code agents only. The agent distils its goal from the operator instructions (design-code-first section 11.2). After this count of idle turns in a row, the goal escalates. An idle turn is an ok turn in which the goal loop ran, the agent had goal work that it could do (not every open milestone waits for time or outside data), and no milestone progressed. A turn that a runaway limit ends while the goal verifier rejects its answer also counts (TASK-118): the verifier accepts the answer of a scheduled or goal follow-up turn only after progress, a wait mark on each open milestone, an open request to the operator (a question with `operator__ask` or a held call, TASK-86) or a judged claim. A turn that ends only on an open request still counts. A turn that a chat message, a request decision, an error or an attention text woke ends at its answer and does not count. Then no follow-up turn comes, the goal panel shows "needs operator" with the reason (TASK-109), and the app asks the operator one question about the stall (TASK-86). The answer to the question, "Resume goal" (`POST .../goal/resume`), or a change of the operator instructions ends the escalation. "Resume goal" withdraws the open question. A decision on a change request does not. TASK-100 removed `turns.goal`: an old definition with it still loads, and the next save leaves it out. |
 | `capabilities.thinking` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.announce_working_directory` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.report_stale_files` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
@@ -688,9 +688,11 @@ default `agent:handle`, the function `handle` of the module `agent` in
 function is `def` or `async def`.
 
 - The runtime runs the sources `event`, `schedule`, `invoke`, `ai_task`,
-  `ai_task_evaluate`, `assist`, `peer` and `input`. The invocation kind is
-  `event`, `schedule`, `call` (the four call sources), `peer` or `input`
-  (a change of a declared input, see "Input invocations"). A chat
+  `ai_task_evaluate`, `assist`, `peer`, `input` and `operator`. The
+  invocation kind is `event`, `schedule`, `call` (the four call sources),
+  `peer`, `input` (a change of a declared input, see "Input invocations")
+  or `operator` (the decision of an operator request of the handler code,
+  see "Approvals"). A chat
   message (source `chat`) goes to the conversation of the agent (see
   "Chat"). A test invocation runs on a one-off worker as a dry run (see
   "Test invocation"). Each other source (`review`, `system`, `fork`,
@@ -1857,8 +1859,10 @@ changes them.
 - An `escalated` goal waits for the operator (TASK-109). The app
   escalates a goal with no milestone progress in `turns.goal_stall_turns`
   turns. `escalation_reason` says why, and `needs_operator` is `true`.
-  "Resume goal" (`POST .../goal/resume`) or a change of the operator
-  instructions ends it. `requests_at_escalation` is not used since
+  `escalation_request` is the ID of the question of the app to the
+  operator about the stall (TASK-86), or an empty text. The answer to
+  that question, "Resume goal" (`POST .../goal/resume`) or a change of
+  the operator instructions ends it. `requests_at_escalation` is not used since
   TASK-109.
 - The operator instructions are the operator section of `AGENTS.md`
   (TASK-109). The route compares the goal with the section that the app
@@ -1866,17 +1870,17 @@ changes them.
 - `history[].event` is `set`, `distilled`, `revised`, `stale`, `claimed`,
   `done`, `rejected`, `verify_failed`, `waiting`, `wait_ended`,
   `escalation`, `runaway`, `escalated` or `resumed`. `escalation` holds
-  the reason of a blocker that the agent reported. `runaway`: a runaway
+  the reason of a blocker in an old goal file. `runaway`: a runaway
   limit (the output retries or the loop stop) ended a turn while the
   verifier rejected its answer.
 - A goal with an empty `text` is a placeholder (TASK-118): no goal is
-  distilled yet, but a distil turn recorded a blocker or a runaway. Its
+  distilled yet, but a distil turn recorded an idle turn or a runaway. Its
   status is `stale` or `escalated`. `distil_pending` is true when an
   escalation began in a distil turn: its end asks for a distil again.
-- `blocked` is the last blocker that the agent reported with
-  `report_blocked` (TASK-118): the reason, and when. It is `null` (or
-  missing in an older file) when there is none. The next milestone
-  progress, a new distil or the end of an escalation clears it.
+- `blocked` is the last blocker of the old `report_blocked` tool
+  (TASK-118): the reason, and when. TASK-86 removed the tool, so only an
+  older file holds it. The next milestone progress, a new distil or the
+  end of an escalation clears it.
 - `waits` holds the open milestones that wait for time or outside data.
   `at` and `turn` tell when the first mark was set. A new reason keeps
   them.
@@ -4910,6 +4914,25 @@ approval (design section 8). The app sends an HA notification with accept
 and reject actions to the approvers. An approver can also answer through
 this API. The first valid answer wins.
 
+An **operator request** (TASK-86) is an approval request in the mode
+`async`. Nothing waits for its answer. It is one of two kinds:
+
+- `call`: a held tool call of a code agent. A code turn files it when a
+  call needs approval. The handler code files it with
+  `operator.request_call`. After an accept, the app runs the stored call
+  one time, through the normal checks. Then the agent gets the decision.
+- `question`: a question of a code agent to the operator
+  (`operator.ask`), or a question of the app about a paused goal. The
+  question is free text, or 2 to 6 options with an optional short text.
+  Its notification holds no text of the model and no actions. The
+  approver answers in the Requests tab.
+
+The decision goes to the agent later. A code turn gets a
+`request_decision` wake reason. The handler code gets an invocation with
+the source and the kind `operator`, and `data.operator`. An operator
+request has no time limit of the settings. It expires after 30 days. An
+app restart does not expire it.
+
 The answer route needs the `X-Remote-User-Id` header. The Supervisor sets
 this header on each Ingress request to the ID of the HA user who is logged
 in. It removes a copy that the client sends. Only a user in
@@ -4927,7 +4950,8 @@ then logs a warning at start.
 
 `GET api/approvals?status=<status>&agent_id=<id>&limit=<n>`
 
-Returns the newest requests first. `status` is optional. `agent_id` is
+Returns the newest requests first. `status` is optional. It is one of the
+statuses of the table below. `agent_id` is
 optional. It is the 32 hex character ID of an agent. When it is set, the
 list holds only the requests of that agent. Another value gets 400
 `invalid_query`. `limit` is 1 to 500. The default is 100.
@@ -4944,7 +4968,8 @@ list holds only the requests of that agent. Another value gets 400
 
 Returns one approval request, with `answers` and `can_answer`. `answers`
 lists every answer that the app received for the request, oldest first:
-`received_at`, `decision`, `user_id`, `via` and `outcome`. `outcome` is
+`received_at`, `decision` (`accept`, `reject` or `answer`), `user_id`,
+`via` and `outcome`. `outcome` is
 one of these:
 
 | Outcome | Meaning |
@@ -4965,14 +4990,27 @@ Here `can_answer` is true only while the request is pending.
 {"decision": "accept"}
 ```
 
-`decision` is `accept` or `reject`. The response is the changed approval
-request.
+`decision` is `accept` or `reject` for a call. For a question, it is
+`answer` or `reject`:
+
+```json
+{"decision": "answer", "selected": ["Kitchen"], "text": "after lunch"}
+```
+
+- `selected` lists the labels of the chosen options. It is empty for a
+  free-text question. A single-select question takes one label.
+- `text` is optional, at most 2000 characters, with no control
+  characters. A free-text question needs it. A question with
+  `allow_text: false` refuses it.
+
+The response is the changed approval request.
 
 Errors:
 
 | Status | Code | Cause |
 |---|---|---|
-| 400 | `invalid_body` | `decision` is not `accept` or `reject`. |
+| 400 | `invalid_body` | `decision` does not fit the kind of the request, or `selected` or `text` has the wrong type. |
+| 400 | `invalid_answer` | The answer does not fit the question. |
 | 403 | `no_user` | The request has no `X-Remote-User-Id` header. |
 | 403 | `not_approver` | The user is not an approver. |
 | 404 | `approval_not_found` | No request has this ID. |
@@ -5000,9 +5038,28 @@ Errors:
   "answered_via": null,
   "reason": null,
   "diff": null,
-  "channel": "notify"
+  "channel": "notify",
+  "mode": "wait",
+  "kind": "call",
+  "origin": null,
+  "question": null,
+  "answer": null,
+  "result": null,
+  "delivered_at": null
 }
 ```
+
+- `mode` is `wait` (a call waits for the answer) or `async` (an operator
+  request).
+- `kind` is `call` or `question`.
+- `origin` is `turn` (a code turn) or `code` (the handler code) for an
+  operator request, else `null`.
+- `question` holds the question: `question`, `options` (each with
+  `label` and `description`), `multi_select` and `allow_text`.
+- `answer` holds the answer of a question: `selected` and `text`.
+- `result` holds the tool result of an accepted call of an operator
+  request, after the app ran it.
+- `delivered_at` is the time when the agent got the decision.
 
 `diff` is `null`, except for a `manage` change tool (design section 8). It
 then holds the change against the current state. The app computes it from
@@ -5044,7 +5101,8 @@ the same frozen result that runs after an accept:
 | `timeout` | No valid answer arrived before `expires_at`. The tool result has `approval_timeout`. |
 | `failed` | No notification reached an approver. `problems` says why. The tool result has `approval_unavailable`. |
 | `cancelled` | The agent turn stopped while it waited, or the agent changed (deleted, turned off or a new version). For an agent change, the tool result has `approval_stale`. |
-| `expired` | The app stopped or restarted while the request was pending. |
+| `answered` | An approver answered the question (operator request). |
+| `expired` | The app stopped or restarted while the request was pending. An operator request expires after 30 days, or when the operator resumes a paused goal in another way. |
 
 - `summary` is the notification text. It names only the checked services
   and entities, never free-form service data. The agent name keeps only
