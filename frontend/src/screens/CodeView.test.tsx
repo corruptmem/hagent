@@ -68,6 +68,24 @@ const FILES: Record<string, CodeFile> = {
     size: 20,
     content: "def handle():\n    pass\n",
   },
+  "notes.txt": {
+    path: "notes.txt",
+    kind: "file",
+    size: 12,
+    content: "def not code\n",
+  },
+  "big.py": {
+    path: "big.py",
+    kind: "file",
+    size: 100_004,
+    content: "def f():\n" + "#".repeat(100_000),
+  },
+  "page.html": {
+    path: "page.html",
+    kind: "file",
+    size: 40,
+    content: '<script>alert(1)</script>\n<img src=x onerror="x()">\n',
+  },
 };
 const NEWEST: CodeCommitSummary = {
   id: SHA,
@@ -221,6 +239,51 @@ describe("code view: files", () => {
     expect(content.textContent).toBe("def handle():\n    pass");
     const gutter = content.parentElement?.querySelector(".code-gutter");
     expect(gutter?.textContent).toBe("1\n2");
+  });
+
+  it("highlights a known file type and keeps the text and lines", async () => {
+    withRepo();
+    renderApp(`/agents/${AGENT_ID}/code?file=src/main.py`);
+    const content = await screen.findByLabelText("Content of src/main.py");
+    await waitFor(() => {
+      expect(content.querySelector(".hljs-keyword")).not.toBeNull();
+    });
+    expect(content.querySelector(".hljs-keyword")?.textContent).toBe("def");
+    expect(content.textContent).toBe("def handle():\n    pass");
+    const gutter = content.parentElement?.querySelector(".code-gutter");
+    expect(gutter?.textContent).toBe("1\n2");
+  });
+
+  it("shows markup in a file as text, never as elements", async () => {
+    withRepo();
+    renderApp(`/agents/${AGENT_ID}/code?file=page.html`);
+    const content = await screen.findByLabelText("Content of page.html");
+    await waitFor(() => {
+      expect(content.querySelector(".hljs-tag")).not.toBeNull();
+    });
+    expect(content.querySelector("script, img")).toBeNull();
+    expect(content.textContent).toBe(
+      '<script>alert(1)</script>\n<img src=x onerror="x()">',
+    );
+  });
+
+  it("keeps an unknown file type plain", async () => {
+    withRepo();
+    renderApp(`/agents/${AGENT_ID}/code?file=notes.txt`);
+    const content = await screen.findByLabelText("Content of notes.txt");
+    // A known type in the same test run proves that the chunk loads.
+    await import("../components/code/highlighter");
+    expect(content.querySelector("span")).toBeNull();
+    expect(content.textContent).toBe("def not code");
+  });
+
+  it("keeps a file above the limit plain", async () => {
+    withRepo();
+    renderApp(`/agents/${AGENT_ID}/code?file=big.py`);
+    const content = await screen.findByLabelText("Content of big.py");
+    await import("../components/code/highlighter");
+    expect(content.querySelector("span")).toBeNull();
+    expect(content.textContent).toHaveLength(100_009);
   });
 
   it("marks a binary file", async () => {

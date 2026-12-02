@@ -16,6 +16,7 @@ import { formatBytes } from "../components/format";
 import { Intro } from "../components/helpText";
 import { EmptyState, ErrorMessage, Loading, TableWrap } from "../components/ui";
 import { useScrollFocus } from "../components/ui/useScrollFocus";
+import { useHighlight } from "../components/code/useHighlight";
 import { NOTES } from "../help";
 
 /** The three parts of the Code view. */
@@ -376,12 +377,15 @@ function FileView({
   );
 }
 
-/** A text file with line numbers. The frontend has no syntax highlighter,
- * so the text shows plain. A long line scrolls inside the box. */
+/** A text file with line numbers. A file of a known type gets syntax
+ * highlighting when the highlighter has loaded (TASK-113); until then, and
+ * for other files, the text shows plain. A long line scrolls inside the
+ * box. */
 function SourceText({ path, text }: { path: string; text: string }) {
   const box = useRef<HTMLDivElement>(null);
   useScrollFocus(box);
   const lines = text.endsWith("\n") ? text.slice(0, -1) : text;
+  const highlighted = useHighlight(path, lines);
   const count = lines === "" ? 1 : lines.split("\n").length;
   const numbers = Array.from({ length: count }, (_, i) => String(i + 1)).join(
     "\n",
@@ -392,7 +396,7 @@ function SourceText({ path, text }: { path: string; text: string }) {
         {numbers}
       </pre>
       <pre className="content code-text" aria-label={`Content of ${path}`}>
-        {lines}
+        {highlighted ?? lines}
       </pre>
     </div>
   );

@@ -521,9 +521,24 @@ and queries (`docs/api.md`, "Repository of a code agent").
   browser back and forward buttons move between folders and files. The
   `Up to <folder>` button closes the file. The file name takes the focus when a
   file opens.
-- A file shows as plain text with line numbers. The UI has no syntax
-  highlighter, and the view adds none. A long line scrolls inside the
-  code box, not the page.
+- A file shows with line numbers. A long line scrolls inside the code
+  box, not the page.
+- Syntax highlighting (TASK-113) uses the core of highlight.js with a
+  fixed set of languages: Python, TOML and INI, JSON, YAML, Markdown,
+  shell, SQL, TypeScript, JavaScript, CSS and HTML/XML.
+  `src/components/code/languages.ts` maps each file extension to a
+  language. Other file types stay plain. The UI never guesses a language
+  from the content.
+- The highlighter is a separate chunk (`highlighter.ts` and
+  `syntax.css`). `useHighlight` loads it with a dynamic import when the
+  first file opens. Until it loads, the text shows plain. The main
+  bundle must never import it.
+- A file above 100,000 characters (`HIGHLIGHT_MAX_CHARS`) stays plain.
+- The UI never writes highlighter output as HTML. `parseHighlight` reads
+  the output into a tree of spans and text, and refuses any other tag.
+- The token colours are CSS variables on `.code-source`, with a set for
+  each scheme. Each colour has a contrast of at least 4.5:1. They change
+  no font size and no line height, so the line numbers stay aligned.
 - A symlink shows its target. The view never reads through it: a click
   opens the target path.
 - A diff shows each added, removed, hunk and header line with its own
