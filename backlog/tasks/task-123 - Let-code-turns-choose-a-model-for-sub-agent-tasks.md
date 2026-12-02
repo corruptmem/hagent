@@ -1,11 +1,11 @@
 ---
 id: TASK-123
 title: Let code turns choose a model for sub-agent tasks
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-02 08:20'
-updated_date: '2026-12-02 10:54'
+updated_date: '2026-12-02 13:17'
 labels: []
 dependencies:
   - TASK-109
@@ -22,10 +22,10 @@ Operator decision 2026-12-02. Sub-agents (delegate_task, run_workflow) always ru
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A model outside the installation or agent allowed list is refused before any request; a test proves it
-- [ ] #2 The chosen model is metered and shown per call in the transcript and the turn footer
-- [ ] #3 Docs, help text and a changes/ fragment
-- [ ] #4 delegate_task (and run_workflow helpers if supported) take an optional model from a menu of allowed models; the default is the agent's own chat model (operator decision), not the summary model
+- [x] #1 A model outside the installation or agent allowed list is refused before any request; a test proves it
+- [x] #2 The chosen model is metered and shown per call in the transcript and the turn footer
+- [x] #3 Docs, help text and a changes/ fragment
+- [x] #4 delegate_task (and run_workflow helpers if supported) take an optional model from a menu of allowed models; the default is the agent's own chat model (operator decision), not the summary model
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -47,3 +47,9 @@ Implemented. Harness SubAgents model menu (keys <provider>/<model>, ModelOption 
 
 Review fixes: model_menu skips an entry on any ProviderError (for example a missing API key), so one bad allowlist entry does not stop the turn. An allowlist entry with a price limit stays off the menu (fail closed: the helper path does not check price limits). The step of a sub-agent call uses the purpose lookup only when the turn has one model for that purpose, so a call with no pick never shows a picked model. Tests added for both; touched tests, frontend steps test and mypy pass.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Sub-agents (delegate_task, run_workflow) run on the agent's chat model; delegate_task picks from a menu of the chat model, the summary model and allowed guardrails.models entries that the installation allows; an unknown model is refused before any request; the step shows the picked model. Full check passed. Released in 0.5.26.
+<!-- SECTION:FINAL_SUMMARY:END -->

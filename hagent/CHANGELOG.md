@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.5.26
+
+- Requests to the operator no longer block the agent (TASK-86). A call
+  of a code turn that needs approval files the request and returns
+  `approval_pending` at once; the decision arrives later as a
+  `request_decision` wake reason. The new tool `operator.ask` asks the
+  operator a question (free text, or 2 to 6 options with an optional
+  text). The handler code files a held call with `operator.request_call`
+  and gets the decision as an invocation of the new kind `operator`.
+  Requests survive the turn end and an app restart, and the same open
+  request is never filed twice. After an accept, the app runs the stored
+  call one time through the normal checks. A shadow agent asks questions
+  for real, but files no held call. An agent can have at most 50 open
+  requests.
+- The goal tool `report_blocked` is gone. An open request to the operator
+  ends a goal turn, so the agent does not ask again in each turn. The
+  stall pause also asks the operator one question. An answer to it, or a
+  Decline of it, resumes the goal.
+- The Requests tab of an agent starts with "Waiting for you": one-tap
+  answers to questions, and Accept or Reject for held calls. The agents
+  list marks each agent with waiting requests. `POST
+  api/approvals/{id}/answer` takes `{"decision": "answer", "selected",
+  "text"}` for a question.
+
+- Code agents: a sub-agent (`delegate_task`, `run_workflow`) now runs on the chat model of the agent by default, not on the summary model. `delegate_task` takes an optional `model` from a menu: the chat model, the summary model and each model of `guardrails.models` that the installation setting `allowed_models` allows. The tool refuses a model off the menu before any request. The turn footer and the step show the model of each delegation (TASK-123).
+
 ## 0.5.25
 
 - New installation setting `allowed_models`: the models that agents may use, as `<provider>/<model>` patterns with wildcards (for example `openai/*`). A definition save with another model fails, and the app refuses a model call of an agent with another model. The list has no price limits. Unset: each model.

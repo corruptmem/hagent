@@ -1,11 +1,11 @@
 ---
 id: TASK-86
 title: Asynchronous approvals and questions for code agents
-status: In Progress
+status: Done
 assignee:
   - '@builder-task86'
 created_date: '2026-12-01 01:09'
-updated_date: '2026-12-02 12:12'
+updated_date: '2026-12-02 13:17'
 labels:
   - code-first
   - approvals
@@ -111,3 +111,9 @@ Follow-ups:
 - The harness ApprovalReviewer can review a request before the operator does.
 - N2: notification option buttons for a single-select question with up to 3 options were not built. The operator answers in the Requests tab (two steps).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Code-turn calls that need approval file an asynchronous request and return approval_pending; the decision returns as a wake reason in the running or next turn and an accepted call runs once through the normal executor with an audit row. operator.ask (free text or multiple choice) and operator.request_call (handler code). Durable across turn end and restart, deduplicated, at most 50 open per agent, retried every 5 minutes. report_blocked removed; a stalled goal asks one question, and only its answer or Decline resumes. Shadow agents ask questions for real but file no held calls. Requests tab 'Waiting for you' with one-tap answers; 'N waiting' marker. Two reviews (1 blocking + 4 should-fix, then approve). Full check 4477 + 540 passed. Released in 0.5.26. Follow-ups: ApprovalReviewer as first reviewer; option buttons in phone notifications.
+<!-- SECTION:FINAL_SUMMARY:END -->
