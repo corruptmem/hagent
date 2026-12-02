@@ -525,6 +525,9 @@ class HARegistry:
     async def _on_disconnect(self) -> None:
         self._stale = True
         self._synced = False
+        # A failure of the last connection must not count as a stuck load
+        # of the next one (TASK-136): the next connect loads again.
+        self._failed = False
 
     def _schedule(self) -> None:
         self._dirty = True

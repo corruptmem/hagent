@@ -780,3 +780,71 @@ async def test_a_stuck_first_load_at_app_start_expires() -> None:
         assert not _masking(cache)
     finally:
         await cache.stop()
+
+
+class GateClient(FakeClient):
+    """A client whose state load and registry commands can block, and
+    whose registry commands can fail."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.state_gate: asyncio.Event | None = None
+        self.cmd_fail = 0
+
+    async def get_states(self) -> list[dict[str, Any]]:
+        if self.state_gate is not None:
+            await self.state_gate.wait()
+        return await super().get_states()
+
+    async def command(self, _message: dict[str, Any]) -> Any:
+        if self.cmd_fail:
+            self.cmd_fail -= 1
+            raise TimeoutError
+        return []
+
+
+def _load_failed(registry: registry_module.HARegistry) -> bool:
+    return registry.load_failed
+
+
+async def test_an_old_registry_failure_is_not_a_stuck_load_later(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Second re-review S8, with the real registry registered after the
+    cache (as in the app): a registry failure before a disconnect does not
+    start the stuck-load clock during the normal load after the connect."""
+    monkeypatch.setattr(registry_module, "RETRY_FIRST_SECONDS", 0.01)
+    monkeypatch.setattr(registry_module, "RETRY_MAX_SECONDS", 0.02)
+    client = GateClient()
+    clock = Clock()
+    cache = StateCache(client, report_refresh_seconds=0, now=clock)  # type: ignore[arg-type]
+    await cache.start()
+    registry = registry_module.HARegistry(client)  # type: ignore[arg-type]
+    await registry.start()
+    cache.attach_registry(registry)
+    try:
+        await client.connect()
+        await asyncio.wait_for(registry.wait_loaded(), 1)
+        assert cache.current
+        client.cmd_fail = 1_000
+        registry._on_event({})
+        await asyncio.sleep(0.005)
+        assert _load_failed(registry)
+        await client.disconnect()
+        assert not _load_failed(registry)
+        clock.advance(minutes=40)
+        client.cmd_fail = 0
+        client.state_gate = asyncio.Event()
+        connecting = asyncio.create_task(client.connect())
+        await asyncio.sleep(0.01)
+        assert cache.masking
+        client.state_gate.set()
+        await connecting
+        await asyncio.wait_for(registry.wait_loaded(), 1)
+        clock.advance(minutes=20)
+        await client.disconnect()
+        await client.connect()
+        assert cache.masking
+    finally:
+        await registry.stop()
+        await cache.stop()
