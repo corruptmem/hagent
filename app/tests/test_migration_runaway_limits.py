@@ -71,3 +71,83 @@ def test_old_defaults_are_lifted_and_other_values_stay(tmp_path: Path) -> None:
     assert limits == {"runs_per_turn": 1000, "cpu_seconds": 30}
     # The lifted definitions are valid.
     assert store.get_agent(conn, old.id).definition.worker.model_calls == 1000
+
+
+REVERT = (
+    Path(__file__).resolve().parents[1]
+    / "src/hagent_app/storage/revert/20261202074107_raise_runaway_limits.sql"
+)
+
+
+def test_the_revert_file_restores_the_old_json(tmp_path: Path) -> None:
+    """Review S6: the migration copies each row that it changes, and the
+    revert file puts the old JSON back byte for byte. A row that changed
+    after the migration keeps that change, and gets the old limit back."""
+    conn = connect(tmp_path / "db.sqlite")
+    migrate(conn, default_source())
+    conn.execute("DELETE FROM schema_migrations WHERE version = 20261202074107")
+    conn.execute("DROP TABLE runaway_limits_backup")
+    same = store.create_agent(
+        conn, store.parse_definition(json.dumps(definition(kind="code")))
+    )
+    edited = store.create_agent(
+        conn,
+        store.parse_definition(json.dumps(definition(kind="code", name="Other"))),
+    )
+    for path, (value, _new) in OLD.items():
+        conn.execute(
+            "UPDATE agent_versions SET definition = json_set(definition, ?, ?)",
+            (path, value),
+        )
+    # Text with spaces: json_set would write it in another form.
+    conn.execute(
+        "UPDATE agent_versions SET definition = json_set(definition, '$.x', 1) "
+        "WHERE agent_id = ?",
+        (same.id,),
+    )
+    conn.execute(
+        "UPDATE agent_versions SET definition = replace(definition, ',', ', ') "
+        "WHERE agent_id = ?",
+        (same.id,),
+    )
+    settings = json.dumps({"runs_per_turn": 10, "cpu_seconds": 30}, indent=1)
+    conn.execute(
+        "INSERT INTO app_settings (key, value, updated_at) VALUES "
+        "('sandbox_limits', ?, 't')",
+        (settings,),
+    )
+
+    def rows() -> dict[str, str]:
+        found = conn.execute(
+            "SELECT agent_id, definition FROM agent_versions"
+        ).fetchall()
+        return {r[0]: r[1] for r in found}
+
+    before = rows()
+    migrate(conn, default_source())
+    assert rows() != before
+    # A change after the migration: a new field in the edited agent.
+    conn.execute(
+        "UPDATE agent_versions SET definition = json_set(definition, '$.y', 2) "
+        "WHERE agent_id = ?",
+        (edited.id,),
+    )
+    conn.executescript(REVERT.read_text())
+    after = rows()
+    assert after[same.id] == before[same.id]
+    for path, (value, _new) in OLD.items():
+        got = conn.execute(
+            "SELECT json_extract(definition, ?), json_extract(definition, '$.y') "
+            "FROM agent_versions WHERE agent_id = ?",
+            (path, edited.id),
+        ).fetchone()
+        assert tuple(got) == (value, 2), path
+    value = conn.execute(
+        "SELECT value FROM app_settings WHERE key = 'sandbox_limits'"
+    ).fetchone()[0]
+    assert value == settings
+    assert 20261202074107 not in {
+        r[0] for r in conn.execute("SELECT version FROM schema_migrations")
+    }
+    # A later upgrade runs the migration again.
+    assert 20261202074107 in migrate(conn, default_source())

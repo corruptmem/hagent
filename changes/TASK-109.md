@@ -9,3 +9,4 @@
 - A blocker that a code agent reports (`report_blocked`) now escalates its goal at once, with the blocker as the reason: no follow-up turn comes until the operator resumes the goal. A wait for time or outside data stays `wait_for_milestone`.
 - A new installation setting `guard_judge_model` names the judge model of the guarded files; only the operator sets it. A judge model that the app cannot build rejects each change of a guarded file.
 - Each guarded change record keeps the hash of the operator instructions after the decision (`operator_sha`). The Requests tab shows the marker "operator section changed" first when the operator section changed.
+- The migration that raises the runaway limits keeps a copy of each row that it changes (table `runaway_limits_backup`). A revert file puts the old values back before an install of an older release; `app/README.md` ("How to revert a migration") gives the steps.
