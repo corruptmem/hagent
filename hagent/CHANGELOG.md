@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.33
+
+- Fix: the history prune of a code agent no longer removes a turn that git holds only in part. Before, the prune removed a turn when `main` held its `run.json`. The brain commit skips each file above 16 MiB, so a large conversation snapshot could leave the tree with no copy in git. Now the prune removes a turn only when `main` holds each file of the turn with the same size. A turn with a skipped file stays in the tree, up to the newest 3 such turns. The app removes an older one all the same, so that the folder size stays bounded, and records the repository event `brain_run_dropped` with the files that git lacks (TASK-134).
+- Change: the brain commit of a code agent now stores a conversation snapshot file (`.hagent/history/<run>/snapshots/<file>`) of up to 64 MiB. Before, the limit was 16 MiB, so the snapshots of a long conversation did not reach git. Each other brain file keeps the limit of 16 MiB (TASK-134).
+
 ## 0.5.32
 
 - Fix: the brain folder of a code agent no longer grows past the 256 MiB bound of its commit. Before, the tree kept the newest 50 turns, and each turn holds a snapshot of the full conversation (often more than 10 MiB). 50 turns then went past the bound, and each brain commit failed. Now the app also removes the oldest turns until the folder holds at most 192 MiB. The turn that the next turn continues from stays. The app commits each old turn to git first, so git keeps every turn. An agent that is already above the bound comes back below it at its next turn, with no operator action. A commit that still fails on a bound records the repository event `brain_commit_failed` (TASK-130).

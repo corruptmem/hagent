@@ -1,11 +1,11 @@
 ---
 id: TASK-134
 title: Brain prune can drop a snapshot that git skipped (file above 16 MiB)
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-02 20:51'
-updated_date: '2026-12-02 21:22'
+updated_date: '2026-12-02 21:25'
 labels: []
 dependencies: []
 priority: medium
@@ -59,3 +59,9 @@ Session 2 (AC #1):
 - Tests: test_a_snapshot_above_the_file_limit_reaches_git (middle band reaches git, prune as usual, no brain_run_dropped, batch read, chat.jsonl at 300 kB still skipped), test_file_limit_raises_only_the_snapshot_files; test_the_prune_keeps_a_run_whose_snapshot_git_skipped now patches MAX_SNAPSHOT_BYTES (above the new limit). The first two fail with the old 16 MiB limit. Ran test_code_brain, test_code_conversation, test_code_cache_compaction, test_code_transcript, test_changelog: 249 passed. ruff and mypy on the touched files: clean.
 - Docs: design-code-first 5.3 and 11.3, api.md (brain_file_skipped), changes/TASK-134.md.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Two builder sessions, independent review approved with no findings, merged into impl2; full check passed. Released in 0.5.33.
+<!-- SECTION:FINAL_SUMMARY:END -->
