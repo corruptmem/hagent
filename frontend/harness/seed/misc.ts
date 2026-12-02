@@ -591,8 +591,11 @@ export function outputsOf(id: string): OutputState[] {
     entity_id: null,
     created_at: ago(20 * DAY),
     last_shadow: null,
+    mode: "live" as const,
   };
   const flow = outputHistoryOf(id, "flow_target");
+  const heating = outputWrite("heating_mode", 3, 12, "eco");
+  const windowOpen = outputWrite("window_open", 1, 180, false);
   return [
     {
       ...base,
@@ -614,6 +617,8 @@ export function outputsOf(id: string): OutputState[] {
       required: ["event", "schedule"],
       last_live: flow.find((w) => !w.shadow) ?? null,
       last_shadow: flow.find((w) => w.shadow) ?? null,
+      last: flow.find((w) => !w.shadow) ?? null,
+      changed_at: ago(5 * MINUTE),
       freshness: "fresh",
     },
     {
@@ -629,7 +634,9 @@ export function outputsOf(id: string): OutputState[] {
       unique_id: `hagent_${id.slice(0, 8)}_heating_mode`,
       updated_at: ago(12 * MINUTE),
       required: [],
-      last_live: outputWrite("heating_mode", 3, 12, "eco"),
+      last_live: heating,
+      last: heating,
+      changed_at: ago(12 * MINUTE),
       freshness: "stale",
     },
     {
@@ -645,8 +652,10 @@ export function outputsOf(id: string): OutputState[] {
       unique_id: `hagent_${id.slice(0, 8)}_window_open`,
       updated_at: ago(3 * HOUR),
       required: null,
-      last_live: outputWrite("window_open", 1, 180, false),
-      freshness: "fresh",
+      last_live: windowOpen,
+      last: windowOpen,
+      changed_at: ago(8 * HOUR),
+      freshness: null,
     },
     {
       ...base,
@@ -662,6 +671,8 @@ export function outputsOf(id: string): OutputState[] {
       updated_at: ago(20 * DAY),
       required: null,
       last_live: null,
+      last: null,
+      changed_at: null,
       freshness: "missing",
     },
   ];

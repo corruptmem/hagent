@@ -21,7 +21,8 @@ export interface OutputWrite {
   changed: boolean;
 }
 
-export type Freshness = "fresh" | "stale" | "missing" | "unavailable";
+/** null: the output is not required, so it has only an age (TASK-125). */
+export type Freshness = "fresh" | "stale" | "missing" | "unavailable" | null;
 
 /** An output with its state (`GET api/agents/{id}/outputs`). */
 export interface OutputState extends ManagedOutput {
@@ -29,6 +30,12 @@ export interface OutputState extends ManagedOutput {
   required: string[] | null;
   last_live: OutputWrite | null;
   last_shadow: OutputWrite | null;
+  /** The mode of the agent: shadow for a code agent in shadow mode. */
+  mode: "live" | "shadow";
+  /** The newest write of the mode of the agent, never of the other mode. */
+  last: OutputWrite | null;
+  /** The oldest write of the current value in that mode, or null. */
+  changed_at: string | null;
   freshness: Freshness;
   /** The HA entity ID, or null when the HA entity registry has none. */
   entity_id: string | null;

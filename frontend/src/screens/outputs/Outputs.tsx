@@ -17,8 +17,8 @@ import {
 import { InvocationLink } from "../inspect/common";
 import { when } from "../inspect/format";
 import {
+  ageText,
   FRESHNESS_TONE,
-  lastWrite,
   requiredText,
   typeText,
   valueText,
@@ -30,7 +30,10 @@ import "./outputs.css";
 /**
  * The Outputs tab of an agent (TASK-111). It replaces the "Changes to HA"
  * view: one row for each managed output with its type, the required kinds,
- * the latest value and write, and its freshness. A press on a row opens
+ * the current value and write, and its state. The app picks the write of
+ * the mode of the agent (`last`): a shadow agent shows its shadow write,
+ * never the HA value (TASK-125). A required output has a fresh or stale
+ * state; another output shows only the age of its value. A press on a row opens
  * the write history (`?output=<key>`). The HA actions that are not output
  * values follow in their own list.
  */
@@ -48,12 +51,11 @@ export function Outputs({
   const phone = useMediaQuery(PHONE_QUERY);
   const definition = agent.data?.definition;
   const code = definition?.kind === "code";
-  const shadowMode = definition?.mode === "shadow";
   const items = outputs.data?.items ?? [];
+  const shadowMode = items.some((o) => o.mode === "shadow");
   // live or shadow: each code agent shows it. A pipeline agent is always
   // live.
-  const anyShadow =
-    code || shadowMode || items.some((o) => o.last_shadow !== null);
+  const anyShadow = code || shadowMode;
   const open = items.find((o) => o.key === selected) ?? null;
 
   return (
@@ -72,7 +74,6 @@ export function Outputs({
               <OutputCard
                 output={o}
                 code={code}
-                shadowMode={shadowMode}
                 anyShadow={anyShadow}
                 open={o.key === selected}
                 onOpen={() => {
@@ -102,7 +103,7 @@ export function Outputs({
             </thead>
             <tbody>
               {items.map((o) => {
-                const last = lastWrite(o, shadowMode);
+                const last = o.last;
                 return (
                   <tr
                     key={o.key}
@@ -127,15 +128,13 @@ export function Outputs({
                     {code ? <td>{requiredText(o.required)}</td> : null}
                     <td>{last ? valueText(last.value, o) : "–"}</td>
                     <td>
-                      <WrittenAt output={o} shadowMode={shadowMode} />
+                      <WrittenAt output={o} />
                     </td>
                     {anyShadow ? (
                       <td>{last ? (last.shadow ? "shadow" : "live") : "–"}</td>
                     ) : null}
                     <td>
-                      <StatusChip tone={FRESHNESS_TONE[o.freshness]}>
-                        {o.freshness}
-                      </StatusChip>
+                      <StateCell output={o} />
                     </td>
                   </tr>
                 );
@@ -159,15 +158,21 @@ export function Outputs({
   );
 }
 
+/** The state of an output: a chip, or the age of a value that is not
+ * required. */
+function StateCell({ output }: { output: OutputState }) {
+  if (output.freshness === null)
+    return <span className="output-age">{ageText(output)}</span>;
+  return (
+    <StatusChip tone={FRESHNESS_TONE[output.freshness]}>
+      {output.freshness}
+    </StatusChip>
+  );
+}
+
 /** The time of the last write, linked to its invocation. */
-function WrittenAt({
-  output,
-  shadowMode,
-}: {
-  output: OutputState;
-  shadowMode: boolean;
-}) {
-  const last = lastWrite(output, shadowMode);
+function WrittenAt({ output }: { output: OutputState }) {
+  const last = output.last;
   if (!last) return <>never</>;
   return isInvocationId(last.invocation_id) ? (
     <InvocationLink invocationId={last.invocation_id}>
@@ -182,19 +187,17 @@ function WrittenAt({
 function OutputCard({
   output,
   code,
-  shadowMode,
   anyShadow,
   open,
   onOpen,
 }: {
   output: OutputState;
   code: boolean;
-  shadowMode: boolean;
   anyShadow: boolean;
   open: boolean;
   onOpen: () => void;
 }) {
-  const last = lastWrite(output, shadowMode);
+  const last = output.last;
   return (
     <div className={open ? "output-card selected" : "output-card"}>
       <div className="output-card-head">
@@ -206,10 +209,12 @@ function OutputCard({
         >
           {output.name || output.key}
         </button>
-        <StatusChip tone={FRESHNESS_TONE[output.freshness]}>
-          {output.freshness}
-        </StatusChip>
-        <Explain term="output.freshness" />
+        {output.freshness === null ? null : (
+          <>
+            <StateCell output={output} />
+            <Explain term="output.freshness" />
+          </>
+        )}
       </div>
       <div className="muted output-key">{output.entity_id ?? output.key}</div>
       <div className="output-card-value">
@@ -224,9 +229,15 @@ function OutputCard({
         <div>
           <dt>Written</dt>
           <dd>
-            <WrittenAt output={output} shadowMode={shadowMode} />
+            <WrittenAt output={output} />
           </dd>
         </div>
+        {output.freshness === null && last ? (
+          <div>
+            <dt>Age</dt>
+            <dd>{ageText(output)}</dd>
+          </div>
+        ) : null}
         <div>
           <dt>Type</dt>
           <dd>{typeText(output)}</dd>

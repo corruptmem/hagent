@@ -1,5 +1,6 @@
 import type { Freshness, OutputState, OutputWrite } from "../../api/outputs";
 import type { Tone } from "../../components/ui";
+import { formatDate } from "../../components/dateTime";
 
 /** The unit of an output, or null. */
 export function unitOf(output: OutputState): string | null {
@@ -45,21 +46,37 @@ export function requiredText(required: string[] | null): string {
   return required.length ? required.join(", ") : "each";
 }
 
-export const FRESHNESS_TONE: Record<Freshness, Tone> = {
+export const FRESHNESS_TONE: Record<NonNullable<Freshness>, Tone> = {
   fresh: "success",
   stale: "warning",
   missing: "error",
   unavailable: "error",
 };
 
-/** The write of the current mode of the agent, else the other one. */
-export function lastWrite(
-  output: OutputState,
-  shadowMode: boolean,
-): OutputWrite | null {
-  return shadowMode
-    ? (output.last_shadow ?? output.last_live)
-    : (output.last_live ?? output.last_shadow);
+/** A length of time as short text, for example "8 h" or "5 min". */
+export function durationText(ms: number): string {
+  const minutes = Math.floor(Math.max(0, ms) / 60000);
+  if (minutes < 1) return "less than 1 min";
+  if (minutes < 60) return `${String(minutes)} min`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) return `${String(hours)} h`;
+  return `${String(Math.floor(hours / 24))} d`;
+}
+
+/**
+ * The age of the value of an output that is not required (TASK-125):
+ * "unchanged for 8 h, last written 00:28:22". Empty with no write.
+ */
+export function ageText(output: OutputState, now: number = Date.now()): string {
+  const last = output.last;
+  if (!last) return "";
+  const since = new Date(output.changed_at ?? last.written_at).getTime();
+  const at = new Date(last.written_at);
+  const time =
+    now - at.getTime() < 86400000
+      ? formatDate(at, "timeSeconds")
+      : formatDate(at);
+  return `unchanged for ${durationText(now - since)}, last written ${time}`;
 }
 
 function texts(value: unknown): string[] {

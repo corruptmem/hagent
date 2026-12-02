@@ -24,6 +24,7 @@ from hagent_app.providers.meter import local_now
 from hagent_app.scheduler.redact import redact_text
 from hagent_app.tools.executor import HA_CHANGE_TOOLS
 from hagent_app.tools.output_tools import OUTPUT_TOOLS
+from hagent_app.tools.scope import READ_ALLOWLIST
 
 if TYPE_CHECKING:
     from hagent_app.inspection.component import InspectComponent
@@ -47,6 +48,8 @@ VIEWS = frozenset({"all", "changes", "actions"})
 # The "Other HA actions" list of the Outputs tab (TASK-111): the changes to
 # HA without the value writes of outputs, which the tab shows per output.
 HA_ACTION_TOOLS: frozenset[str] = HA_CHANGE_TOOLS - {t.name for t in OUTPUT_TOOLS}
+# The rule of an HA action (TASK-125, ``queries.HaActions``).
+HA_ACTIONS = queries.HaActions(HA_ACTION_TOOLS, READ_ALLOWLIST)
 MAX_LIMIT = 500
 MAX_DAYS = 366
 MAX_TEXT = 200
@@ -314,7 +317,10 @@ class InspectApi:
 
         ``view=changes`` is the "Changes to HA" view: it leaves out the
         permitted calls that do not change HA, for example ``manage`` reads.
-        ``view=actions`` also leaves out the value writes of outputs.
+        ``view=actions`` lists only the HA actions (``queries.HaActions``):
+        calls that changed HA or would change it, without the value writes
+        of outputs. ``decision`` splits them into the permitted and the
+        refused ones.
         """
         before = request.query.get("before")
         if before is not None and not before.isdigit():
@@ -326,13 +332,8 @@ class InspectApi:
             tool=_text(request, "tool"),
             before=None if before is None else int(before),
             limit=_limit(request),
-            change_tools=(
-                HA_CHANGE_TOOLS
-                if view == "changes"
-                else HA_ACTION_TOOLS
-                if view == "actions"
-                else None
-            ),
+            change_tools=HA_CHANGE_TOOLS if view == "changes" else None,
+            ha_actions=HA_ACTIONS if view == "actions" else None,
         )
 
         def run(conn: sqlite3.Connection) -> list[dict[str, Any]]:

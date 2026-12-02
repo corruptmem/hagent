@@ -1337,11 +1337,11 @@ export const TERMS = {
   },
   "change.status": {
     name: "Status",
-    text: "pending: the call runs. ok: the change succeeded. error: HA refused the call. denied: the scope check refused the call before it reached HA. dry_run: a test invocation planned the call, and the app did not send it.",
+    text: "pending: the call runs. ok: the change succeeded. error: HA refused the call. denied: the scope check refused the call before it reached HA. dry_run: a test invocation planned the call, and the app did not send it. shadow: a shadow agent planned the call, and the app did not send it.",
   },
   "output.freshness": {
     name: "State",
-    text: "fresh: the last write is current. stale: the output is required, and a later invocation of a required kind did not write it. missing: the agent did not write the output yet. unavailable: HA shows no value, because the last value is empty (unknown) or the link to HA is down. A shadow agent uses its shadow writes.",
+    text: "fresh: the required output is current. stale: the output is required, and a later invocation of a required kind did not write or confirm it. missing: the agent did not write the output yet. unavailable: HA shows no value, because the value is empty or the link to HA is down. An output that is not required shows only the age of its value. A shadow agent uses its shadow writes.",
   },
   "output.required": {
     name: "Required",

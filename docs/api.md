@@ -3203,16 +3203,28 @@ Outputs tab of the UI shows this list. Each item also has these fields:
   registry (platform `hagent` and the unique ID), or `null` when the
   registry has no such entity, for example for a code agent in shadow
   mode.
-- `freshness`: `fresh`, `stale`, `missing` or `unavailable`. It uses the
-  writes of the current mode of the agent (`live`, or `shadow` for a code
-  agent in shadow mode), in this order of check:
+- `mode`: `live`, or `shadow` for a code agent in shadow mode.
+- `last`: the **current write**: the newest write of the mode of the
+  agent, or `null`. A shadow agent never gets a live write here, and a
+  live agent never gets a shadow write (TASK-125). The Outputs tab shows
+  this write.
+- `changed_at`: the time of the oldest write of the current value in the
+  mode of the agent, or `null`. For a live agent, it is the time when the
+  value in HA changed. The history keeps a bound of rows, so the time can
+  be later than the true start of the value.
+- `freshness`: `fresh`, `stale`, `missing`, `unavailable` or `null`. It
+  uses the current write, in this order of check:
   1. `missing`: the output has no write in the current mode.
-  2. `unavailable`: HA shows no value. The last value is `null` (HA shows
-     unknown). For a live agent, also when the integration link is down
-     or the link leaves out the outputs of the agent for their size.
-  3. `stale`: the output is required, and a code invocation of a required
+  2. `unavailable`: HA shows no value. The value is empty: `null` (HA
+     shows unknown) or `""`. `0` and `false` are values. For a live agent,
+     also when the integration link is down or the link leaves out the
+     outputs of the agent for their size.
+  3. `null`: the output is not required. A value that does not change can
+     stay for a long time, so the app does not judge its age. The tab
+     shows the age from `changed_at` and `last` instead.
+  4. `stale`: the output is required, and a code invocation of a required
      kind started after the last write.
-  4. `fresh`: none of the above.
+  5. `fresh`: none of the above.
 
 A write has this form:
 
@@ -5806,8 +5818,26 @@ with the level `read`, for example a call from code on the read path of
 are `ha.call_service`, `ha.admin_change` and `output.set`.
 
 `view=actions` is the "Other HA actions" list of the Outputs tab
-(TASK-111): the `changes` view without the rows of `output.set`. The
-Outputs tab shows the value writes for each output.
+(TASK-111, TASK-125). It lists only the **HA actions**: the calls that
+changed HA or would change it. A row is an HA action when both of these
+are true:
+
+- Its tool writes to HA: `ha.call_service` or `ha.admin_change`. The
+  Outputs tab shows the value writes of `output.set` for each output, so
+  this view leaves them out. A tool that does not reach HA, for example
+  `git.status`, is not an HA action.
+- It is not a read. A read is a permitted call with the level `read`, or
+  an `ha.call_service` call with `return_response` that is on the read
+  path or names a data-only service (`weather.get_forecasts`,
+  `calendar.get_events`, `todo.get_items`, `schedule.get_schedule`). A
+  denied row keeps the level of the tool, so the request decides for it.
+
+The view holds permitted rows (live, shadow and dry run) and denied rows.
+Use `decision=allowed` for the actions that ran or would run, and
+`decision=denied` for the refused attempts. Each entry of this view also
+has `shadow`: `true` for a would-be write of shadow mode (status
+`dry_run` and a row in the shadow log). A test invocation also gives
+`dry_run`, with `shadow` `false`.
 
 ```json
 {"id": 12, "created_at": "...", "finished_at": "...",

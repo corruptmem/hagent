@@ -8,17 +8,27 @@ Terms:
 - **Required kinds**: the invocation kinds that must write the output
   (TASK-108), from the last valid ``agent.toml``. An empty list means each
   kind. ``None`` means that the output is not required.
+- **Current write**: the newest write of the output in the mode of the
+  agent: the newest live write for a live agent, the newest shadow write
+  for a shadow agent. A shadow agent never shows a live write, and a live
+  agent never shows a shadow write (TASK-125).
+- **Empty value**: ``null`` (HA shows unknown) or the empty text ``""``.
+  ``0`` and ``false`` are values.
 - **Freshness**: one of these states, in this order of check:
 
   1. ``missing``: the output has no write in the current mode.
-  2. ``unavailable``: HA does not show a value. The last value is ``null``
-     (HA shows unknown), the integration link is down, or the link leaves
-     out the outputs of the agent for their size. The link checks apply to
-     a live agent only.
-  3. ``stale``: the output is required, and a code invocation of a
+  2. ``unavailable``: HA does not show a value. The current value is
+     empty, the integration link is down, or the link leaves out the
+     outputs of the agent for their size. The link checks apply to a live
+     agent only.
+  3. ``None`` (no state): the output is not required. Many writers write
+     only on a change, so the age of the value tells nothing about the
+     agent. The tab shows the age instead (``changed_at``).
+  4. ``stale``: the output is required, and a code invocation of a
      required kind started after the last write. That invocation did not
-     write the output, so the value is older than the agent expects.
-  4. ``fresh``: none of the above.
+     write or confirm the output, so the value is older than the agent
+     expects.
+  5. ``fresh``: none of the above.
 
 The state uses no time limit: it comes from the records only.
 """
@@ -32,7 +42,7 @@ from typing import Any, Literal
 from hagent_app.outputs import history
 from hagent_app.outputs.store import OutputRow
 
-type Freshness = Literal["fresh", "stale", "missing", "unavailable"]
+type Freshness = Literal["fresh", "stale", "missing", "unavailable"] | None
 # Why HA cannot show the value of a live output: the link is down, or the
 # link leaves out the outputs of the agent (``outputs_withheld``).
 type LinkState = Literal["link_down", "withheld"] | None
@@ -53,11 +63,16 @@ def freshness(
     invocation of a required kind started after ``last``."""
     if last is None:
         return "missing"
-    if last.value is None or (not shadow and link is not None):
+    if is_empty(last.value) or (not shadow and link is not None):
         return "unavailable"
-    if required is not None and later_run:
-        return "stale"
-    return "fresh"
+    if required is None:
+        return None
+    return "stale" if later_run else "fresh"
+
+
+def is_empty(value: Any) -> bool:
+    """True for a value that HA shows as no value: ``null`` or ``""``."""
+    return value is None or value == ""
 
 
 def _later_run(
@@ -82,9 +97,10 @@ def overview(  # noqa: PLR0913 - the parts of one state
     shadow: bool,
     link: LinkState,
 ) -> list[dict[str, Any]]:
-    """The state of each output: the latest live and shadow write and the
-    freshness in the current mode. Each output costs at most three indexed
-    reads, so the cost does not grow with the history."""
+    """The state of each output: the latest live and shadow write, the
+    current write, the time of its value and the freshness. Each output
+    costs at most four indexed reads, so the cost does not grow past the
+    bound of the history."""
     items: list[dict[str, Any]] = []
     for row in rows:
         live = history.latest(conn, agent_id, row.key, shadow=False)
@@ -109,12 +125,22 @@ def overview(  # noqa: PLR0913 - the parts of one state
             and last is not None
             and _later_run(conn, agent_id, last.written_at, kinds)
         )
+        changed_at = (
+            None
+            if last is None
+            else history.unchanged_since(conn, agent_id, row.key, last)
+            if shadow
+            else row.value_at or last.written_at
+        )
         items.append(
             {
                 **row.public(),
                 "required": None if kinds is None else list(kinds),
                 "last_live": None if live is None else live.public(),
                 "last_shadow": None if would is None else would.public(),
+                "mode": "shadow" if shadow else "live",
+                "last": None if last is None else last.public(),
+                "changed_at": changed_at,
                 "freshness": freshness(
                     last,
                     required=kinds,
