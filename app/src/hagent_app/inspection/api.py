@@ -23,6 +23,7 @@ from hagent_app.inspection import queries
 from hagent_app.providers.meter import local_now
 from hagent_app.scheduler.redact import redact_text
 from hagent_app.tools.executor import HA_CHANGE_TOOLS
+from hagent_app.tools.output_tools import OUTPUT_TOOLS
 
 if TYPE_CHECKING:
     from hagent_app.inspection.component import InspectComponent
@@ -42,7 +43,10 @@ INVOCATION_STATUSES = frozenset(
 )
 PATHS = frozenset({"rule", "agent_turn", "fallback", "code"})
 DECISIONS = frozenset({"allowed", "denied"})
-VIEWS = frozenset({"all", "changes"})
+VIEWS = frozenset({"all", "changes", "actions"})
+# The "Other HA actions" list of the Outputs tab (TASK-111): the changes to
+# HA without the value writes of outputs, which the tab shows per output.
+HA_ACTION_TOOLS: frozenset[str] = HA_CHANGE_TOOLS - {t.name for t in OUTPUT_TOOLS}
 MAX_LIMIT = 500
 MAX_DAYS = 366
 MAX_TEXT = 200
@@ -310,6 +314,7 @@ class InspectApi:
 
         ``view=changes`` is the "Changes to HA" view: it leaves out the
         permitted calls that do not change HA, for example ``manage`` reads.
+        ``view=actions`` also leaves out the value writes of outputs.
         """
         before = request.query.get("before")
         if before is not None and not before.isdigit():
@@ -321,7 +326,13 @@ class InspectApi:
             tool=_text(request, "tool"),
             before=None if before is None else int(before),
             limit=_limit(request),
-            change_tools=HA_CHANGE_TOOLS if view == "changes" else None,
+            change_tools=(
+                HA_CHANGE_TOOLS
+                if view == "changes"
+                else HA_ACTION_TOOLS
+                if view == "actions"
+                else None
+            ),
         )
 
         def run(conn: sqlite3.Connection) -> list[dict[str, Any]]:

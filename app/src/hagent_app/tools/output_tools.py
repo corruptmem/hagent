@@ -134,7 +134,10 @@ class OutputSet(Tool):
         stored = False
         try:
             result = await _outputs(env).set_values(
-                ctx.agent.id, values, context_id=context_id
+                ctx.agent.id,
+                values,
+                context_id=context_id,
+                invocation_id=ctx.invocation_id,
             )
             stored = True
         finally:

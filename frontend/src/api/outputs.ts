@@ -1,0 +1,73 @@
+import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
+import { request } from "./client";
+import { keys } from "./queries";
+import type { ManagedOutput } from "./types";
+
+/**
+ * The state and the write history of the managed outputs of an agent
+ * (TASK-111, docs/api.md "List and delete outputs").
+ */
+
+/** One write of an output value: live (sent to HA) or shadow. */
+export interface OutputWrite {
+  /** 0 for a value from before the write history. */
+  id: number;
+  key: string;
+  invocation_id: string | null;
+  written_at: string;
+  value: string | number | boolean | null;
+  shadow: boolean;
+  /** false for a live write of the same value (a confirmation). */
+  changed: boolean;
+}
+
+export type Freshness = "fresh" | "stale" | "missing" | "unavailable";
+
+/** An output with its state (`GET api/agents/{id}/outputs`). */
+export interface OutputState extends ManagedOutput {
+  /** The invocation kinds that must write it; [] each kind; null not required. */
+  required: string[] | null;
+  last_live: OutputWrite | null;
+  last_shadow: OutputWrite | null;
+  freshness: Freshness;
+}
+
+export interface OutputHistoryPage {
+  items: OutputWrite[];
+  next_before: number | null;
+}
+
+export const HISTORY_PAGE = 100;
+
+function outputsPath(agentId: string): string {
+  return `api/agents/${encodeURIComponent(agentId)}/outputs`;
+}
+
+export const outputsApi = {
+  list: (agentId: string) =>
+    request<{ items: OutputState[] }>("GET", outputsPath(agentId)),
+  history: (agentId: string, key: string, before: number | null) => {
+    const search = new URLSearchParams({ limit: String(HISTORY_PAGE) });
+    if (before !== null) search.set("before", String(before));
+    return request<OutputHistoryPage>(
+      "GET",
+      `${outputsPath(agentId)}/${encodeURIComponent(key)}/history?${search.toString()}`,
+    );
+  },
+};
+
+/** The outputs with their state. The key is the key of the managed outputs
+ * list, so the `outputs` events and the invocation events update it. */
+export const outputStatesQuery = (agentId: string) =>
+  queryOptions({
+    queryKey: [...keys.agentOutputs(agentId), "state"] as const,
+    queryFn: () => outputsApi.list(agentId),
+  });
+
+export const outputHistoryQuery = (agentId: string, key: string) =>
+  infiniteQueryOptions({
+    queryKey: [...keys.agentOutputs(agentId), "history", key] as const,
+    queryFn: ({ pageParam }) => outputsApi.history(agentId, key, pageParam),
+    initialPageParam: null as number | null,
+    getNextPageParam: (last: OutputHistoryPage) => last.next_before,
+  });

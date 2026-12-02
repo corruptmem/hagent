@@ -30,7 +30,7 @@ import sqlite3
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 import aiohttp
 from aiohttp import WSMsgType, web
@@ -264,6 +264,15 @@ class LinkComponent:
                 "connections": len(self._connections),
             }
         )
+
+    def output_state(self, agent_id: str) -> Literal["link_down", "withheld"] | None:
+        """Why HA cannot show the outputs of the agent now, or ``None``:
+        no link is open, or the link leaves out the outputs for their size."""
+        if not self._connections:
+            return "link_down"
+        if agent_id in self._withheld:
+            return "withheld"
+        return None
 
     async def _link_ws(self, request: web.Request) -> web.StreamResponse:
         if self._ctx is None:

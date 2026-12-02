@@ -333,6 +333,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         inputs=inputs,
     )
     http.add_routes(link.routes())
+    outputs.link_state = link.output_state
 
     def inspect_secrets() -> list[str]:
         # The link secret, the HA access token and every API key.

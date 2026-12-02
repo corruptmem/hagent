@@ -1166,6 +1166,9 @@ export const INTROS = {
     all: "The changes of the agents to HA, and the denied calls.",
     agent: "The changes of this agent to HA, and the denied calls.",
   },
+  outputs: {
+    all: "The HA entities that this agent writes, and its other HA actions.",
+  },
   cost: {
     all: "The cost by agent, day, path and call type.",
     agent: "The cost of this agent by day, path and call type.",
@@ -1335,6 +1338,18 @@ export const TERMS = {
   "change.status": {
     name: "Status",
     text: "pending: the call runs. ok: the change succeeded. error: HA refused the call. denied: the scope check refused the call before it reached HA. dry_run: a test invocation planned the call, and the app did not send it.",
+  },
+  "output.freshness": {
+    name: "State",
+    text: "fresh: the last write is current. stale: the output is required, and a later invocation of a required kind did not write it. missing: the agent did not write the output yet. unavailable: HA shows no value, because the last value is empty (unknown) or the link to HA is down. A shadow agent uses its shadow writes.",
+  },
+  "output.required": {
+    name: "Required",
+    text: "The invocations that must write this output (agent.toml). each: every invocation kind. no: the output is not required. An invocation that does not write a required output gets the error missing output.",
+  },
+  "output.mode": {
+    name: "Mode",
+    text: "live: the value went to HA. shadow: the agent runs in shadow mode, so the app recorded the value and did not send it to HA.",
   },
   "change.previous": {
     name: "Previous version",

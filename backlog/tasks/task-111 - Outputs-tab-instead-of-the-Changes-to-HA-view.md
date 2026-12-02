@@ -1,9 +1,11 @@
 ---
 id: TASK-111
 title: Outputs tab instead of the Changes to HA view
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder-111'
 created_date: '2026-12-02 01:17'
+updated_date: '2026-12-02 02:04'
 labels: []
 dependencies:
   - TASK-108
@@ -27,3 +29,13 @@ Operator feedback 2026-12-02: the 'Changes to HA' view works poorly. Replace it 
 - [ ] #4 The API serves the latest value and history per output efficiently (paged); tests for the API and the UI
 - [ ] #5 Works at 360 px; a changes/ fragment
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. New table output_writes (timestamp migration): one row for each live write (change and confirmation) and each shadow write of an output, with the invocation ID. At most 2000 rows for each output; delete the rows with the output and the agent.
+2. set_values takes invocation_id (output.set and the code runtime pass it). shadow.insert records output rows too.
+3. API: GET api/agents/{id}/outputs gets required kinds, the latest live and shadow write and a freshness state. New GET api/agents/{id}/outputs/{key}/history (paged, before cursor). Audit filter to leave out output.set for the Other HA actions list. docs/api.md.
+4. Frontend: Outputs tab in place of Changes to HA (agent route /changes redirects to /outputs). Output list, history with SVG chart for numbers and a list otherwise, invocation links, shadow marks, Other HA actions list. help.ts texts. 360 px check.
+5. Tests (pytest touched files, vitest), changes/TASK-111.md, commit.
+<!-- SECTION:PLAN:END -->
