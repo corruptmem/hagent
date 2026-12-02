@@ -231,7 +231,7 @@ every default value.
 | `capabilities.dynamic_workflow` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.code_mode` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.trajectory_judge` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
-| `capabilities.refine_output` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
+| `capabilities.refine_output` | true or false | `false` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `peers.send_to` | list of agent IDs | `[]` | At most 50, each once. The peer agents that the agent may send messages to. Each ID names an agent that is not this agent and not a sub-agent: else `definition_invalid` with the type `peer_not_found`, `peer_self` or `peer_sub_agent`. The ID of a deleted agent passes, so that a restore works; a message to it fails. A sub-agent has an empty list. |
 | `peers.accept_from` | list of agent IDs | `[]` | As `peers.send_to`. The peer agents whose messages the agent accepts. |
 | `peers.max_depth` | integer | 3 | 1 to 10. The most messages in one chain (see "Peer tools"). The app uses the lower value of the sender and the receiver. |

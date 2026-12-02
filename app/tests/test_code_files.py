@@ -38,7 +38,6 @@ from hagent_app.agents.models import Agent
 from hagent_app.code.capabilities import TOOL_RETRIES
 from hagent_app.code.cli_channel import CliCalls
 from hagent_app.code.conversation import (
-    PREAMBLE,
     ConversationParts,
     ConversationRunner,
     ConversationTools,
@@ -76,6 +75,7 @@ from hagent_app.sandbox.service import (
     SandboxUids,
     effective_limits,
 )
+from hagent_app.skills_library import APP_SKILLS
 from hagent_app.tools.executor import ALL_TOOLS, CODE_TOOL_NAMES
 from hagent_app.tools.tree_tools import CURRENT, TREE_TOOLS, HarnessCall
 from helpers.code import INTERPRETER, PLAIN_CAPABILITIES, make_rig
@@ -365,8 +365,10 @@ async def test_the_model_gets_the_file_tools_and_run_command(rig: Rig) -> None:
     assert {"read_file", "write_file", "edit_file", "run_command"} <= names
     # Only run_command of the shell: no background commands.
     assert not names & {"start_command", "check_command", "stop_command", "shell"}
-    assert "expected_hash" in PREAMBLE
-    assert "copy of the working tree" in PREAMBLE
+    # TASK-114: the file and command rules are in the hagent-repository skill.
+    skill = (APP_SKILLS / "hagent-repository" / "SKILL.md").read_text()
+    assert "expected_hash" in skill
+    assert "copy of the" in skill
 
 
 # ------------------------------------------------------------ AC2: protected

@@ -586,15 +586,17 @@ async def test_the_hagent_cli_skill_loads_read_only_for_each_agent(
     assert skill.in_run_workspace
 
 
-APP_SKILL_NAMES = {"hagent-cli", "model-calls"}
+# Each folder of the app skills (TASK-114 adds more than the two of TASK-84).
+APP_SKILL_NAMES = {p.parent.name for p in APP_SKILLS.glob("*/SKILL.md")}
 
 
 @pytest.mark.parametrize("owner", ["agent-a", "agent-b"])
-async def test_both_app_skills_load_for_every_code_agent(
+async def test_each_app_skill_loads_for_every_code_agent(
     tmp_path: Path, owner: str
 ) -> None:
-    """Lead addition: hagent-cli and model-calls load for each code agent,
-    from the app folder, and nothing is skipped."""
+    """Lead addition: each app skill (hagent-cli, model-calls and the
+    skills of TASK-114) loads for each code agent, from the app folder, and
+    nothing is skipped."""
     tree = tmp_path / owner
     tree.mkdir()
     catalog = await turn_skills().load(TreeBackend(tree, owner))
@@ -606,9 +608,11 @@ async def test_both_app_skills_load_for_every_code_agent(
 
 
 def test_the_preamble_points_to_the_skill() -> None:
-    """AC6: the preamble names the skill, not python.run or test_invoke."""
-    assert "hagent-cli" in PREAMBLE
+    """AC6: the preamble names the skills, not python.run or test_invoke
+    (TASK-114: the app skills by their prefix, and the testing skill)."""
+    assert "hagent-testing" in PREAMBLE
     assert "model-calls" in PREAMBLE
+    assert {"hagent-cli", "model-calls"} <= APP_SKILL_NAMES
     assert "python__run" not in PREAMBLE
     assert "code__test_invoke" not in PREAMBLE
     assert "no_channel" not in PREAMBLE

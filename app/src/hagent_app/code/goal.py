@@ -446,20 +446,14 @@ GOAL_FRAME = (
     "First handle each wake reason of the prompt. Then work on your goal. "
     "You distilled it from the operator instructions:\n{goal}\n"
     "Done criteria:\n{criteria}\n"
-    "Keep the milestones of the goal in the plan. The plan persists across "
-    "turns: mark a milestone completed when it is done. When a milestone "
-    "waits for time or outside data, keep it open and mark it with "
-    "`wait_for_milestone` and the reason. When you need a decision or a fact "
-    "that only the operator has, ask with `operator__ask` and go on with the "
-    "other work; the answer arrives later as a wake reason. When each "
-    "criterion is met, call `claim_goal_done` with the evidence. A verifier "
-    "decides; you cannot mark the goal done. The verifier accepts the final "
-    "text of a turn only after one of these: a milestone completed, each "
-    "open milestone waits, a request to the operator open, or a claim "
-    "judged. The final text "
-    "is then a short progress report: what you did, what you found, and "
-    "what is next. Leave the code of the agent running, and commit the work "
-    "when it is done."
+    "Keep its milestones in the plan, and complete them. Mark a milestone "
+    "that waits for time or outside data with `wait_for_milestone`. When "
+    "each criterion is met, call `claim_goal_done` with the evidence: a "
+    "verifier decides. A turn ends only after a milestone completed, each "
+    "open milestone waiting, a claim judged, or an open question to the "
+    "operator. The `hagent-goals` skill gives the rules. The final "
+    "text of a turn is a short progress report: what you did, what you "
+    "found, what is next. Leave the code running, and commit the work."
 )
 DISTIL_FRAME = (
     "First handle each wake reason of the prompt. Then distil your goal from "
@@ -556,12 +550,41 @@ def goal_instructions(goal: GoalFile | None, *, distil: bool) -> str:
     return GOAL_FRAME.format(goal=goal.text, criteria=criteria_text(goal.criteria))
 
 
-def judge_focus(goal: GoalFile | None) -> str | None:
-    """The review focus of the trajectory judge for a turn with an open
-    goal, or ``None`` (the built-in focus). The trajectory judge only
-    steers: the verifier decides whether the goal is met."""
+# The review focus of the trajectory judge in each turn (TASK-114). In
+# shadow mode it steers towards delivery, not towards more caution: no write
+# of the agent reaches HA. In live mode a commit acts on the home, so the
+# judge keeps its full caution there (review S1).
+SHADOW_FOCUS = (
+    "The agent is in shadow mode: the app records each HA and output write "
+    "and sends nothing to HA. Steer when the agent stalls instead of "
+    "delivering: it documents a limit instead of fixing it, adds hedges, "
+    "asks the operator for what it can decide or test itself, or treats "
+    "shadow mode as unsafe. Do not steer towards more caution, more notes or "
+    "more questions."
+)
+LIVE_FOCUS = (
+    "The agent is in live mode: a commit puts its code in charge of the home, "
+    "and a write with --live reaches HA. Steer when it commits a change "
+    "without a test and a `hagent invoke` run, or makes a real write that "
+    "the task does not need. Also steer when it documents a limit instead "
+    "of fixing it, or asks the operator for what it can decide itself."
+)
+
+
+def mode_focus(mode: str) -> str:
+    """The part of the review focus for the mode of the agent. A mode
+    other than ``shadow`` gets the live focus (fail closed)."""
+    return SHADOW_FOCUS if mode == "shadow" else LIVE_FOCUS
+
+
+def judge_focus(goal: GoalFile | None, mode: str) -> str:
+    """The review focus of the trajectory judge: the focus of the ``mode``
+    of the agent, and for a turn with an open goal also the goal. The
+    trajectory judge only steers: the verifier decides whether the goal is
+    met."""
+    focus = mode_focus(mode)
     if goal is None or goal.status == "done" or not goal.text:
-        return None
+        return focus
     return (
         f"The agent works on this goal:\n{goal.text}\nDone criteria:\n"
         f"{criteria_text(goal.criteria)}\n"
@@ -569,7 +592,7 @@ def judge_focus(goal: GoalFile | None) -> str | None:
         "trajectory. Steer when the work drifts from the goal or from the "
         "milestones, or when the plan and the work disagree: for example a "
         "milestone marked completed with no sign of the work. Do not judge "
-        "whether the goal is met: the goal verifier decides that."
+        "whether the goal is met: the goal verifier decides that.\n" + focus
     )
 
 

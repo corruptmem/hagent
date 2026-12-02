@@ -47,6 +47,7 @@ from hagent_app.code.capabilities import (
     turn_capabilities,
 )
 from hagent_app.code.conversation import model_tool_name
+from hagent_app.code.goal import LIVE_FOCUS, SHADOW_FOCUS, GoalFile, judge_focus
 from hagent_app.providers.chat import MeteredModel
 from hagent_app.providers.meter import current_purpose
 from hagent_app.providers.reasoning import effort_applies
@@ -154,13 +155,28 @@ def _names(found: list[AbstractCapability[None]]) -> set[str]:
 # ------------------------------------------------------------ AC2: the flags
 
 
-def test_each_capability_is_on_by_default() -> None:
+# The flags that are off by default: RefineOutput (TASK-114 lead decision).
+OFF_BY_DEFAULT = {"refine_output"}
+
+
+def test_each_capability_is_on_by_default_except_refine_output() -> None:
     flags = Capabilities()
-    assert all(getattr(flags, name) for name in Capabilities.model_fields)
+    for name in Capabilities.model_fields:
+        assert getattr(flags, name) is (name not in OFF_BY_DEFAULT), name
     # Two flags change the compaction, not the capabilities of a turn.
     compaction = {"native_compaction", "cache_expiry_compaction"}
     assert set(ADDS) | compaction == set(Capabilities.model_fields)
-    assert _names(turn_capabilities(_parts(flags))) == set(ADDS.values())
+    assert _names(turn_capabilities(_parts(flags))) == set(ADDS.values()) - {
+        ADDS[name] for name in OFF_BY_DEFAULT
+    }
+
+
+def test_a_stored_definition_keeps_its_refine_output_value() -> None:
+    """TASK-114: the new default changes only new agents. A stored
+    definition holds each flag, so an agent with RefineOutput on keeps it."""
+    stored = Capabilities(refine_output=True).model_dump()
+    assert Capabilities.model_validate(stored).refine_output is True
+    assert Capabilities().model_dump()["refine_output"] is False
 
 
 @pytest.mark.parametrize("flag", sorted(ADDS))
@@ -1006,3 +1022,66 @@ def test_the_judge_gets_the_focus_of_the_parts() -> None:
         c for c in turn_capabilities(parts) if type(c).__name__ == "TrajectoryJudge"
     )
     assert judge.instructions == "FOCUS"  # type: ignore[attr-defined]
+
+
+# ------------------------------------------- TASK-114: the caution-bias review
+
+
+def _one(flag: str, name: str) -> Any:
+    flags = Capabilities(**{**PLAIN_CAPABILITIES, flag: True})
+    return next(c for c in turn_capabilities(_parts(flags)) if type(c).__name__ == name)
+
+
+def test_the_goal_is_not_headless() -> None:
+    """AC6: the harness text of a headless goal ("nobody is available ...
+    claim success without evidence") is not in the instructions: the
+    operator can answer, and the verifier checks each claim."""
+    goal = caps.goal_capability(_goal_parts("Keep the house warm", None))
+    assert goal.headless is False
+    assert "nobody is available" not in goal.get_instructions()
+    plain = caps.goal_capability(_goal_parts("", None))
+    assert "nobody is available" not in plain.get_instructions()
+
+
+def test_the_refine_round_asks_for_no_hedges() -> None:
+    """AC6: the review round of RefineOutput fixes real errors only."""
+    refine = _one("refine_output", "RefineOutput")
+    assert refine.instructions == caps.REFINE_INSTRUCTIONS
+    assert "Do not add caveats, hedges or limits" in refine.instructions
+    assert "unsupported" not in refine.instructions
+
+
+def test_the_plan_guidance_holds_the_goal_milestones() -> None:
+    """The plan holds the milestones of the goal, not "call it first for
+    multi-step work"."""
+    planning = _one("planning", "Planning")
+    text = planning.get_instructions()
+    assert text.startswith(caps.PLANNING_GUIDANCE)
+    assert "milestones of your goal" in text
+    assert "call it first" not in text
+
+
+def test_the_judge_steers_towards_delivery_in_shadow_mode() -> None:
+    """AC6, review S1: in shadow mode the focus states the mode and steers
+    against stalls and hedges, with or without a goal."""
+    assert judge_focus(None, "shadow") == SHADOW_FOCUS
+    assert "The agent is in shadow mode" in SHADOW_FOCUS
+    assert "Do not steer towards more caution" in SHADOW_FOCUS
+    goal = GoalFile(text="Keep the house warm")
+    focus = judge_focus(goal, "shadow")
+    assert "Keep the house warm" in focus
+    assert focus.endswith(SHADOW_FOCUS)
+
+
+@pytest.mark.parametrize("mode", ["live", "unknown"])
+def test_the_judge_keeps_its_caution_in_live_mode(mode: str) -> None:
+    """Review S1: in live mode (and for a mode that the app does not know)
+    the focus states live mode and never tells the judge to avoid
+    caution."""
+    assert judge_focus(None, mode) == LIVE_FOCUS
+    assert "The agent is in live mode" in LIVE_FOCUS
+    assert "hagent invoke" in LIVE_FOCUS
+    assert "caution" not in LIVE_FOCUS
+    focus = judge_focus(GoalFile(text="Keep the house warm"), mode)
+    assert focus.endswith(LIVE_FOCUS)
+    assert "Do not steer towards more caution" not in focus

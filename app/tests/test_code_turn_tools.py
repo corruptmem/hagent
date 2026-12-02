@@ -905,7 +905,7 @@ async def test_a_turn_commits_through_the_model_tool(tmp_path: Path) -> None:
             f"{agent.id} From the turn",
         ]
         assert (agent.id, "commit", False) in runtime.calls
-        assert "git__commit" in PREAMBLE and "hagent-cli" in PREAMBLE
+        assert "hagent-testing" in PREAMBLE
         assert "python__run" not in PREAMBLE
 
 
