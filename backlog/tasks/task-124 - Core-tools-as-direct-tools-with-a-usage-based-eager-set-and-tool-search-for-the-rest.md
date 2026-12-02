@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-02 08:26'
-updated_date: '2026-12-02 08:49'
+updated_date: '2026-12-02 08:58'
 labels: []
 dependencies: []
 priority: high
@@ -102,4 +102,6 @@ Builder notes (2026-12-02):
 
 Review follow-up: the eager-set test also fails on a stale name in EAGER_TOOLS (only report_blocked and tool_search may be absent). The long turn asserts tool returns of search_memory, write_memory, advisor and delegate_task, so a call of an unrevealed tool cannot pass as a retry. New AC3 test on the turn path: a search_tools call returns llm__decide / ha__get_state, and the next request offers it. frontend/src/help.ts: new tool_search help text; npm run check passes (524 tests).
 Open for the lead: (1) live behaviour change: advisor, delegate_task, run_workflow, the memory tools, add_task/remove_task, find_files, git__log and the direct core tools now need a search first. (2) Parallel builders (TASK-118, TASK-121, TASK-109): a new tool is deferred unless it is in EAGER_TOOLS. (3) client/src/hagent/* and the uv.lock wheel hash: on a merge conflict, regenerate (python -m hagent_app.code.library, then python -m hagent_app.code.wheel --lock); do not resolve by hand. (4) Not tested offline: the native provider search (OpenAI Responses). The default search_tools description says it cannot find capability-owned tools; a live check should confirm that the model searches for advisor and delegate_task.
+
+Lead follow-up: ToolSearch gets tool_description=TOOL_SEARCH_DESCRIPTION. It names the deferred groups (delegate_task, run_workflow, advisor, memory, HA, knowledge, llm with llm__decide for yes/no, choice and score) and tells the model to search when it needs a tool it does not see. Test: a model with no native tool search gets search_tools with this description. Limit: with strategy None, a provider with a hosted native search (OpenAI Responses) drops the local search_tools and uses its own description, so the text does not reach that request. strategy='keywords' would send it everywhere (client-executed search), at the cost of the provider's own search.
 <!-- SECTION:NOTES:END -->

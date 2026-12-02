@@ -39,6 +39,7 @@ from hagent_app.code.capabilities import (
     DEFERRED_REFUSAL,
     EAGER_TOOLS,
     TOOL_RETRIES,
+    TOOL_SEARCH_DESCRIPTION,
     CapabilityParts,
     CompactAtTarget,
     PurposeModel,
@@ -416,6 +417,57 @@ async def test_search_tools_of_a_turn_finds_a_deferred_tool(
     assert tool not in _tool_names(seen[0])
     assert f"'name': '{tool}'" in found[0], found[0]
     assert tool in _tool_names(seen[1])
+
+
+class _NoNativeSearch(FunctionModel):
+    """A model with no native tool search: the search runs in hagent."""
+
+    @classmethod
+    def supported_native_tools(cls) -> frozenset[Any]:
+        return frozenset(
+            t
+            for t in super().supported_native_tools()
+            if t.__name__ != "ToolSearchTool"
+        )
+
+
+async def test_the_search_tool_description_reaches_the_request() -> None:
+    """The ``search_tools`` tool of the turn carries
+    ``TOOL_SEARCH_DESCRIPTION``, which names each group of deferred tools,
+    so the model searches for a tool of a capability too."""
+    seen: list[AgentInfo] = []
+
+    def reply(_messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen.append(info)
+        return _text("done")
+
+    flags = Capabilities(**{**dict.fromkeys(ADDS, False), "tool_search": True})
+    parts = replace(_parts(flags), code_tools=frozenset())
+
+    def get_state(entity_id: str) -> str:
+        """Read the state of an entity."""
+        return entity_id
+
+    agent = Agent(
+        _NoNativeSearch(reply),
+        tools=[Tool(get_state, name="ha__get_state")],
+        capabilities=turn_capabilities(parts),
+    )
+    await agent.run("x")
+    [search] = [t for t in seen[0].function_tools if t.name == "search_tools"]
+    assert search.description == TOOL_SEARCH_DESCRIPTION
+    for name in (
+        "delegate_task",
+        "run_workflow",
+        "advisor",
+        "write_memory",
+        "ha__get_state",
+        "knowledge__search",
+        "llm__decide",
+    ):
+        assert name in TOOL_SEARCH_DESCRIPTION, name
+    assert "yes or no" in TOOL_SEARCH_DESCRIPTION
+    assert "ha__get_state" not in {t.name for t in seen[0].function_tools}
 
 
 # ------------------------------------------------------------ AC3: the paths

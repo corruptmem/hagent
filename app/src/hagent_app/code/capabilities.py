@@ -172,6 +172,24 @@ EAGER_TOOLS = frozenset(
         "tool_search",
     }
 )
+# The description of the search tool where the search runs in hagent (the
+# local ``search_tools``, a provider with no native search, TASK-124). The
+# default description says that the search cannot find the tools of a
+# capability, so a model could skip the search for the helper or the
+# advisor. A provider with a native hosted search uses its own text.
+TOOL_SEARCH_DESCRIPTION = (
+    "Find a tool that you need but do not see. The search finds each "
+    "deferred tool of this turn: delegate_task (a helper agent), "
+    "run_workflow, advisor, the memory tools (read_memory, write_memory, "
+    "search_memory), the HA tools (ha__get_state, ha__find_entities, "
+    "ha__get_history, ha__get_statistics, ha__call_service), the knowledge "
+    "tools (knowledge__list, knowledge__read, knowledge__search, "
+    "knowledge__write), the llm tools (llm__ask, and llm__decide for each "
+    "yes or no, choice or score judgement), output__set, and the rarely "
+    "used file and git tools. Search with words of the task, for example "
+    "'state of an entity' or 'yes or no judgement'. If no tool is found, "
+    "do not retry with the same words."
+)
 # The memory folder in the working tree (below ``knowledge/``, the memory
 # of a code agent, design-code-first 11.3).
 MEMORY_FOLDER = "knowledge/memory"
@@ -509,7 +527,9 @@ def _prompt_capabilities(  # noqa: PLR0912 - one branch for each flag
     if flags.planning:
         out.append(Planning() if parts.plan is None else Planning(store=parts.plan))
     if flags.tool_search:
-        out.append(ToolSearch(tools=_deferred))
+        out.append(
+            ToolSearch(tools=_deferred, tool_description=TOOL_SEARCH_DESCRIPTION)
+        )
     if flags.use_thread_executor:
         out.append(UseThreadExecutor(executor=_thread_pool()))
     if flags.memory and parts.memory is not None:
