@@ -499,8 +499,8 @@ and queries (`docs/api.md`, "Repository of a code agent").
   never both. It has no folder tree.
 - When `file` is set, the folder is the parent of the file, so a link
   with only `file` works. Each step pushes a history entry, so the
-  browser back and forward buttons move between folders and files. "Up
-  to <folder>" closes the file. The file name takes the focus when a
+  browser back and forward buttons move between folders and files. The
+  `Up to <folder>` button closes the file. The file name takes the focus when a
   file opens.
 - A file shows as plain text with line numbers. The UI has no syntax
   highlighter, and the view adds none. A long line scrolls inside the
