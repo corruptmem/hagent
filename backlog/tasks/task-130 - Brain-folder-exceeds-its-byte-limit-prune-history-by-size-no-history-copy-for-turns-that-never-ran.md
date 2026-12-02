@@ -3,9 +3,11 @@ id: TASK-130
 title: >-
   Brain folder exceeds its byte limit: prune history by size, no history copy
   for turns that never ran
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder'
 created_date: '2026-12-02 19:51'
+updated_date: '2026-12-02 20:02'
 labels: []
 dependencies: []
 priority: high
@@ -25,3 +27,21 @@ Live 0.5.31: a code agent's brain commit fails with BrainError 'holds more than 
 - [ ] #2 Pruning keeps the brain folder below the byte limit with large runs; the protected run stays
 - [ ] #3 Tests cover both cases; docs/api.md and the design describe the size rule
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. code/conversation.py _turn: after a failed turn with no provider_calls row for its invocation (the meter refused the reservation, so no model call reached a provider) and no tool call, remove the run folder of the turn from .hagent/history before the brain commit (brain.drop_run). The harness on_run_error saves the whole prior conversation as a snapshot, so this is the place to stop the 14 MB copy.
+2. repos/brain.py: TARGET_TOTAL_BYTES (3/4 of MAX_TOTAL_BYTES), brain_bytes (walk of .hagent), prune_plan (count rule + size rule, oldest first, keep the protected run and the newest run), prune_runs gets the size rule.
+3. _commit_brain: compute the full prune set first, batch-commit its runs that main lacks, refresh, then remove only runs that main holds, then the full commit. An agent above the limit recovers on its next commit. A BrainError of the full commit records the repository event brain_commit_failed.
+4. Tests in app/tests for brain prune and the commit recovery and the budget-refused turn.
+5. Docs: docs/api.md, docs/design-code-first.md, docstrings, frontend help text; changes/TASK-130.md.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Implemented. brain.py: TARGET_TOTAL_BYTES (3/4 of MAX_TOTAL_BYTES, 192 MiB), brain_bytes, prune_plan (count rule + size rule, oldest first; the protected run and the newest run stay), drop_run/drop_runs, prune_runs with the size rule, BRAIN_FAILED event kind.
+conversation.py: _commit_brain computes the prune set first, batch-commits its runs that main lacks, then removes only runs that main holds, then the full commit. An over-limit agent recovers at its next commit. A BrainError of the full commit records brain_commit_failed. _turn calls _drop_unused_run: a failed turn with no tool call and no provider_calls row for its invocation (meter refused before the provider) loses its run folder before the brain commit. waker.py and the link issue code are untouched.
+Tests: test_code_brain.py (size rule unit tests, recovery of an over-limit brain with git keeping every run, budget-refused turn adds no run, a failed turn with a provider call keeps its run). test_code_transcript.py: a budget-refused turn now shows history 'missing' (was 'empty'). Ran test_code_brain, test_code_transcript, test_code_conversation, goal, cache/compaction, memory, refusal, chat, turn_cost, changelog: pass. Docs: api.md, design-code-first.md, help.ts, docstrings; changes/TASK-130.md.
+<!-- SECTION:NOTES:END -->

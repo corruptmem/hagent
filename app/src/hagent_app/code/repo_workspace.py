@@ -128,7 +128,7 @@ def new_entries(tree: Path, parts: Sequence[str]) -> int:
 def tree_usage(tree: Path, limit: int) -> tuple[int, int]:
     """The quota size and the count of entries of the files of the agent in
     ``tree``: ``usage`` without the brain folder (TASK-66.18). Only the app
-    writes the brain folder, and ``brain.MAX_TREE_RUNS`` bounds it, so it
+    writes the brain folder, and ``brain.prune_plan`` bounds it, so it
     does not use up the quota of the agent. It runs in a thread."""
     return usage(tree, limit, skip=(BRAIN_DIR,))
 

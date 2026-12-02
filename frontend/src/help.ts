@@ -1595,7 +1595,7 @@ export const NOTES = {
   transcriptFull:
     "The chat shows only the start of this text. Select to load the full text.",
   transcriptMissing:
-    "The tree keeps the history of the newest 50 turns, and git keeps the older ones. The tree has no history of this turn, so the chat shows only its wake reasons, its status and its reply.",
+    "The tree keeps the history of the newest turns (at most 50, and at most 192 MiB), and git keeps the older ones. A turn that stopped before its first model call keeps no history. The tree has no history of this turn, so the chat shows only its wake reasons, its status and its reply.",
   transcriptUnreadable:
     "The app cannot read the history of this turn now. The chat shows only its wake reasons, its status and its reply.",
   transcriptStartLost:

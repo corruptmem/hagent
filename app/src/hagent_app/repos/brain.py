@@ -79,7 +79,7 @@ BRAIN_TOPS: frozenset[str] = frozenset({BRAIN_DIR})
 # The mode of the brain folders: the app writes, every user reads.
 FOLDER_MODE = 0o755
 # The most runs (turns) that the history in the tree keeps. git keeps the
-# older ones.
+# older ones. ``TARGET_TOTAL_BYTES`` can keep fewer.
 MAX_TREE_RUNS = 50
 # The largest brain file that the commit reads.
 MAX_FILE_BYTES = 16 * 1024 * 1024
@@ -87,6 +87,14 @@ MAX_FILE_BYTES = 16 * 1024 * 1024
 MAX_FILES = 2_000
 # The most bytes of all brain files that the commit reads.
 MAX_TOTAL_BYTES = 256 * 1024 * 1024
+# The size target of the brain folder (TASK-130): the prune removes the
+# oldest runs until the folder holds at most this many bytes. It is below
+# ``MAX_TOTAL_BYTES``, so that the next turn can add a run and the commit
+# still reads the folder.
+TARGET_TOTAL_BYTES = MAX_TOTAL_BYTES * 3 // 4
+# The repository event of a full brain commit that ``files`` refused on a
+# bound (TASK-130). The commit made no change: the tree keeps the history.
+BRAIN_FAILED = "brain_commit_failed"
 # The prefix of an entry that ``ensure`` moved aside.
 MOVED_PREFIX = ".hagent-moved-"
 
@@ -331,32 +339,94 @@ def missing(tree: Path, path: str) -> bool:
     return False
 
 
-def prune_runs(
-    history: Path, keep: int = MAX_TREE_RUNS, protect: frozenset[str] = frozenset()
+def brain_bytes(tree: Path) -> int:
+    """The bytes of all files of the brain folder of ``tree``, with no
+    symlink followed. It runs in a thread."""
+    total = 0
+    for folder, _names, names in os.walk(tree / BRAIN_DIR, followlinks=False):
+        for name in names:
+            with contextlib.suppress(OSError):
+                total += os.lstat(Path(folder, name)).st_size
+    return total
+
+
+def prune_plan(
+    runs: Iterable[RunSize],
+    total: int,
+    *,
+    keep: int | None = None,
+    target: int | None = None,
+    protect: Collection[str] = frozenset(),
 ) -> list[str]:
-    """Remove the oldest run folders of ``history`` past the newest ``keep``.
-    The age is the start time in ``run.json``. A run that ``protect`` names
-    stays (the run that the next turn continues from). Return the removed
-    names. git keeps the removed runs. It runs in a thread."""
-    runs: list[tuple[str, str]] = []
-    try:
-        entries = list(os.scandir(history))
-    except FileNotFoundError:
-        return []
-    for entry in entries:
-        if not entry.is_dir(follow_symlinks=False):
+    """The names of the runs to remove, oldest first. ``runs`` are the run
+    folders of the history (``run_sizes``) and ``total`` is the size of the
+    whole brain folder (``brain_bytes``). Two rules:
+
+    - The count rule: the runs past the newest ``keep`` (default
+      ``MAX_TREE_RUNS``).
+    - The size rule (TASK-130): the oldest runs until the brain folder holds
+      at most ``target`` bytes (default ``TARGET_TOTAL_BYTES``).
+
+    A run that ``protect`` names stays, and the newest run stays. The folder
+    can then stay above ``target``: the commit tries it all the same."""
+    keep = MAX_TREE_RUNS if keep is None else keep
+    target = TARGET_TOTAL_BYTES if target is None else target
+    ordered = sorted(runs, key=lambda r: (r.started, r.name))
+    count = {r.name for r in ordered[: max(0, len(ordered) - keep)]}
+    newest = ordered[-1].name if ordered else None
+    removed: list[str] = []
+    for run in ordered:
+        if run.name in protect or run.name == newest:
             continue
-        started = _started(Path(entry.path))
-        if started is None:
-            continue
-        runs.append((started, entry.name))
-    runs.sort()
-    removed = [
-        name for _, name in runs[: max(0, len(runs) - keep)] if name not in protect
-    ]
-    for name in removed:
-        shutil.rmtree(history / name)
+        if run.name in count or total > target:
+            removed.append(run.name)
+            total -= run.size
     return removed
+
+
+def drop_run(history: Path, name: str) -> bool:
+    """Remove the run folder ``name`` of ``history``. Return True when it
+    removed a folder. A name with a path part, or an entry that is not a
+    real folder, stays. It runs in a thread."""
+    if "/" in name or name in {"", ".", ".."}:
+        return False
+    folder = history / name
+    try:
+        info = os.lstat(folder)
+    except OSError:
+        return False
+    if not stat.S_ISDIR(info.st_mode):
+        return False
+    shutil.rmtree(folder)
+    return True
+
+
+def drop_runs(history: Path, names: Iterable[str]) -> list[str]:
+    """Remove the run folders ``names`` of ``history`` (``drop_run``).
+    Return the removed names. It runs in a thread."""
+    return [name for name in names if drop_run(history, name)]
+
+
+def prune_runs(
+    history: Path,
+    keep: int | None = None,
+    protect: frozenset[str] = frozenset(),
+    target: int | None = None,
+    total: int | None = None,
+) -> list[str]:
+    """Remove the oldest run folders of ``history`` with the rules of
+    ``prune_plan``: the runs past the newest ``keep``, and the oldest runs
+    until the brain folder holds at most ``target`` bytes. ``total`` is the
+    size of the brain folder (``brain_bytes``); without it, the size of the
+    runs. The age is the start time in ``run.json``. A run that ``protect``
+    names stays (the run that the next turn continues from). Return the
+    removed names. The caller commits each run to git first. It runs in a
+    thread."""
+    runs = run_sizes(history)
+    if total is None:
+        total = sum(r.size for r in runs)
+    removed = prune_plan(runs, total, keep=keep, target=target, protect=protect)
+    return drop_runs(history, removed)
 
 
 def append_chat(tree: Path, entries: Iterable[Mapping[str, Any]]) -> int:
@@ -523,23 +593,29 @@ def read_chat(tree: Path) -> list[dict[str, Any]]:
 
 __all__ = [
     "BRAIN_DIR",
+    "BRAIN_FAILED",
     "BRAIN_TOPS",
     "CHAT_FILE",
     "HISTORY_DIR",
     "MAX_TOTAL_BYTES",
     "MAX_TREE_RUNS",
     "PLAN_FILE",
+    "TARGET_TOTAL_BYTES",
     "BrainError",
     "BrainFiles",
     "RunSize",
     "append_chat",
     "batches",
+    "brain_bytes",
+    "drop_run",
+    "drop_runs",
     "ensure",
     "files",
     "history_root",
     "is_brain_parts",
     "is_brain_path",
     "missing",
+    "prune_plan",
     "prune_runs",
     "read_chat",
     "read_plan",
