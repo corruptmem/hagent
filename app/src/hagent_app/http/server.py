@@ -47,6 +47,11 @@ _LOG = logging.getLogger(__name__)
 DEFAULT_HOST = "0.0.0.0"  # noqa: S104
 EVENTS_PATH = "/api/events"
 EVENT_QUEUE_SIZE = 256
+# The most seconds that the stop waits for open requests and WebSocket
+# connections (the link, the UI event stream) to end. Then aiohttp cancels
+# their handlers. The aiohttp default is 60 s, much longer than the stop
+# time that the Supervisor gives the app (TASK-135).
+SHUTDOWN_SECONDS = 1.0
 
 
 @web.middleware
@@ -110,7 +115,9 @@ class HttpServer:
     async def start(self, ctx: AppContext) -> None:
         """Start to serve on the configured port."""
         port = ctx.config.port if self._port is None else self._port
-        runner = web.AppRunner(self.make_app(), access_log=None)
+        runner = web.AppRunner(
+            self.make_app(), access_log=None, shutdown_timeout=SHUTDOWN_SECONDS
+        )
         await runner.setup()
         self._runner = runner
         self._site = web.TCPSite(runner, self._host, port)

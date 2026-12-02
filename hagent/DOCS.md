@@ -84,7 +84,43 @@ The app keeps all data in `/data`: the SQLite database `hagent.db`, the
 scheduler job store `scheduler.sqlite` and the link secret `link_secret`.
 HA backups include `/data`.
 
-The app uses a cold backup. The Supervisor stops the app during a backup
-and starts it again after the backup. Agents do not run during that time.
-A timer that falls due during the backup runs after the restart, if the
-delay is less than the missed-run grace time (600 seconds by default).
+### Backup and restore
+
+The app uses a hot backup: the app and its agents run on during a backup.
+A copy of a SQLite file that changes during the copy can be inconsistent.
+So the backup holds a snapshot of each database instead of the live file.
+A snapshot is a consistent copy that the SQLite online backup API makes.
+
+A backup has three steps:
+
+1. The Supervisor runs `backup_pre` in the app container. The command
+   pauses each git write of the agent repositories and waits until no git
+   write runs. Then it makes the snapshots `hagent.db.snapshot` and
+   `scheduler.sqlite.snapshot` in `/data/backup`.
+2. The Supervisor copies `/data`. It leaves out the live database files,
+   their WAL, shared-memory and journal files, and the workspaces.
+3. The Supervisor runs `backup_post`. The command removes the snapshots and
+   resumes the git writes.
+
+During the backup, a turn that commits to its repository waits for the
+end of the backup. Reads of the repository and database writes go on. If
+`backup_post` does not run, the app ends the pause by itself after 30
+minutes and removes the snapshots. If the pause cannot start in 150
+seconds, `backup_pre` fails, and the Supervisor fails the backup of the
+app. The app then resumes at once.
+
+A clean stop of the app links each closed database file as its snapshot.
+So a backup of a stopped app also holds each database.
+
+To restore, use the normal HA restore of the app. At its first start after
+the restore, the app finds the snapshots and no database files. It moves
+each snapshot into the place of its database file and logs
+`restored hagent.db from its backup snapshot`. The restore needs no other
+step. A backup of an older version (a cold backup) holds the database files
+and no snapshot: the app uses the files as they are.
+
+### Stop
+
+The app stops in a few seconds after SIGTERM. A turn of a code agent that
+runs at the stop ends as interrupted, and the next start resumes it. The
+Supervisor waits 40 seconds (`timeout`) before it kills the app.

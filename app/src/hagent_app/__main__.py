@@ -1,21 +1,63 @@
 """Start the hagent app: ``python -m hagent_app``.
 
 The app stops cleanly on SIGTERM (s6-overlay sends it when the container
-stops) and on SIGINT.
+stops) and on SIGINT. A stop signal also starts a watchdog (TASK-135): if
+the process still runs ``EXIT_SECONDS`` later, the watchdog ends it. The
+exit code is 0 when the app stop finished, and 1 when it did not.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import signal
 import sys
+import threading
 
-from hagent_app.app import App
+from hagent_app.app import STOP_SECONDS, App
 from hagent_app.config import ConfigError, load_config
 from hagent_app.storage.modes import set_umask
 
 _LOG = logging.getLogger("hagent_app")
+
+# The watchdog ends the process this many seconds after the stop signal.
+# It leaves the app stop its full budget, and stays inside the s6 grace time
+# (``S6_SERVICES_GRACETIME`` in the Dockerfile).
+EXIT_SECONDS = STOP_SECONDS + 5.0
+
+
+class _Watchdog:
+    """End the process if it does not exit in time after a stop signal.
+
+    A thread that does not end (for example a blocked ``to_thread`` call)
+    keeps the interpreter alive after ``asyncio.run`` returns. Without the
+    watchdog, s6 and then the Supervisor kill the app (exit code 137).
+    """
+
+    def __init__(self, seconds: float = EXIT_SECONDS) -> None:
+        self._seconds = seconds
+        self._timer: threading.Timer | None = None
+        self.stopped = False
+
+    def arm(self) -> None:
+        if self._timer is None:
+            self._timer = threading.Timer(self._seconds, self._fire)
+            self._timer.daemon = True
+            self._timer.start()
+
+    def _fire(self) -> None:
+        code = 0 if self.stopped else 1
+        _LOG.warning(
+            "hagent did not exit %.0f s after the stop signal; exit now (%d)",
+            self._seconds,
+            code,
+        )
+        logging.shutdown()
+        os._exit(code)
+
+
+_WATCHDOG = _Watchdog()
 
 
 async def _main() -> None:
@@ -23,9 +65,15 @@ async def _main() -> None:
     logging.getLogger().setLevel(config.log_level)
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
+
+    def on_signal() -> None:
+        _WATCHDOG.arm()
+        stop.set()
+
     for sig in (signal.SIGTERM, signal.SIGINT):
-        loop.add_signal_handler(sig, stop.set)
+        loop.add_signal_handler(sig, on_signal)
     await App(config).run(stop)
+    _WATCHDOG.stopped = True
 
 
 def main() -> int:

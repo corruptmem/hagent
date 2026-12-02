@@ -16,6 +16,7 @@ ways:
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 import re
@@ -26,14 +27,29 @@ from typing import Any
 import jsonschema
 import pytest
 import yaml
-from hagent_app.config import DEFAULT_PORT, LOG_LEVELS, Config, load_config
+from hagent_app.__main__ import EXIT_SECONDS
+from hagent_app.backup.snapshot import SIDE_SUFFIXES, SNAPSHOT_DIR, SNAPSHOT_SUFFIX
+from hagent_app.config import (
+    DATABASE_FILE,
+    DEFAULT_PORT,
+    LOG_LEVELS,
+    Config,
+    load_config,
+)
 from hagent_app.ha.state_cache import StatesConfig
 from hagent_app.link.config import LinkConfig
 from hagent_app.providers.config import ProvidersConfig
+from hagent_app.scheduler.config import SchedulerConfig
 from jsonschema import Draft7Validator, ValidationError, validators
 
 ROOT = Path(__file__).resolve().parents[2]
 APP_DIR = ROOT / "hagent"
+# The s6 grace time of the hagent service (the Dockerfile ENV).
+S6_GRACE_MS = int(
+    re.search(
+        r"S6_SERVICES_GRACETIME=(\d+)", (APP_DIR / "Dockerfile").read_text()
+    ).group(1)  # type: ignore[union-attr]
+)
 LINTER_SCHEMA = Path(__file__).parent / "fixtures" / "app_linter" / "config.schema.json"
 
 # The option sections in config.yaml and the dataclass that reads each one.
@@ -149,8 +165,24 @@ def test_config_has_what_the_app_needs(config: dict[str, Any]) -> None:
     assert config["discovery"] == ["hagent"]
     # s6-overlay of the base image must be PID 1.
     assert config["init"] is False
-    # SQLite in WAL mode: a backup must copy closed files.
-    assert config["backup"] == "cold"
+    # A hot backup (TASK-135): the backup leaves out each live database
+    # file, and the pre and post commands make and remove its snapshot.
+    assert config.get("backup", "hot") == "hot"
+    assert config["backup_pre"].endswith(" -m hagent_app.backup pre")
+    assert config["backup_post"].endswith(" -m hagent_app.backup post")
+    assert config["backup_pre"].startswith("/opt/venv/bin/python ")
+    excluded = set(config["backup_exclude"])
+    for name in (DATABASE_FILE, SchedulerConfig().job_store):
+        for suffix in ("", *SIDE_SUFFIXES):
+            assert f"*/{name}{suffix}" in excluded
+    # The snapshots stay in the backup.
+    assert not any(
+        fnmatch.fnmatch(f"data/{SNAPSHOT_DIR}/{DATABASE_FILE}{SNAPSHOT_SUFFIX}", p)
+        for p in excluded
+    )
+    # The Supervisor waits longer than s6, and s6 longer than the watchdog.
+    assert config["timeout"] * 1000 > S6_GRACE_MS + 3000
+    assert S6_GRACE_MS > EXIT_SECONDS * 1000
 
 
 # ----------------------------------------------------- the Supervisor rules

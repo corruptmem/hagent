@@ -1020,12 +1020,18 @@ class CodeRuntime:
             await self.stop_worker(agent_id, reason)
 
     async def close(self) -> None:
-        """Stop each worker and each background task. The runtime stays shut."""
+        """Stop each worker and each background task. The runtime stays shut.
+        The run folders stay: the next app start removes them."""
         self._closed = True
         for task in list(self._tasks):
             task.cancel()
         await asyncio.gather(*list(self._tasks), return_exceptions=True)
-        await self.stop_all()
+        # The workers stop at the same time, so that the app stop stays
+        # short (TASK-135). The next start removes the run folders.
+        workers = [s.worker for s in self._slots.values() if s.worker is not None]
+        await asyncio.gather(
+            *(w.stop("stopped") for w in workers), return_exceptions=True
+        )
 
     # ------------------------------------------------------------ timers
 

@@ -157,8 +157,9 @@ hagent has two parts: an app and an integration.
   API for state, events and service calls.
 - It keeps agent definitions, agent state, knowledge stores and history in
   SQLite, in the app data directory. HA backups include this directory.
-  The app uses a cold backup: the Supervisor stops the app during a backup,
-  so that the SQLite files are consistent.
+  The app uses a hot backup: the app runs on during a backup. The backup
+  holds a consistent snapshot of each SQLite file, not the live file, and
+  the git writes pause for the backup (section 13.5, "Backups").
 - It serves a management UI through Ingress. Ingress shows an app web page
   in the HA sidebar, behind HA login. Only HA administrators can open it.
   Section 7.2 describes the UI.
@@ -2620,11 +2621,48 @@ of each agent with size, and can delete one entry or clear the workspace.
 After the agent is deleted, a tool call that still runs fails with
 `not_found` and does not create the workspace again.
 
-**Backups.** The app uses a cold backup. The workspaces hold derived data,
-and they can be large. So the app configuration asks the HA backup to leave
-them out (`backup_exclude`). The exact pattern rules of the Supervisor are
-not confirmed yet: check a backup of a test installation. An agent that must keep a result saves it to a
-knowledge store, which is in the database and in the backup.
+**Backups.** The app uses a hot backup (TASK-135). The workspaces hold
+derived data, and they can be large. So the app configuration asks the HA
+backup to leave them out (`backup_exclude`). The exact pattern rules of the
+Supervisor are not confirmed yet: check a backup of a test installation. An
+agent that must keep a result saves it to a knowledge store, which is in the
+database and in the backup.
+
+A copy of a live SQLite file can be inconsistent, and so can a copy of a
+git repository during a commit. The `hagent_app.backup` package handles
+both:
+
+- `backup_pre` (`python -m hagent_app.backup pre`) asks the app, through a
+  Unix socket in `/run` (the control socket), to pause the git writes. The
+  app holds each new git command that can write and waits until no such
+  command runs. Git reads go on. Then the command makes a snapshot of each
+  database with the SQLite online backup API, in `/data/backup`.
+- `backup_exclude` leaves out the live database files and their side files.
+  The backup holds the snapshots.
+- `backup_post` removes the snapshots and ends the pause. The app also ends
+  a pause after 30 minutes, and at its stop.
+- A clean app stop links each closed database file as its snapshot, so a
+  backup of a stopped app holds the databases too.
+- At start, before the first open, the app removes a snapshot that is a
+  link to its database file. It moves each other snapshot into the place
+  of its database file: that snapshot comes from a restore. A snapshot next
+  to a live database file of another inode can also come from an app crash
+  during a backup. The app then also uses the snapshot and logs that the
+  writes after it are lost. This rule keeps a restore consistent when the
+  `backup_exclude` patterns do not match.
+
+The control socket is not an HTTP route: through Ingress, each HA user
+could pause the app.
+
+**Stop.** After SIGTERM, the app stops each component in reverse start
+order. Each component stop has 5 seconds at most, and the whole stop has
+15 seconds (`STOP_SECONDS`). The HTTP server waits at most 1 second for
+open requests and WebSocket connections. The database closes last, after a
+WAL checkpoint. A watchdog thread ends the process 20 seconds after the
+signal, if a thread keeps it alive. s6-overlay waits 25 seconds
+(`S6_SERVICES_GRACETIME`), and the Supervisor waits 40 seconds (`timeout`
+in `config.yaml`). A conversation turn that the stop cuts off ends as
+interrupted, and the next start resumes it.
 
 ### 13.6 Large tool results
 

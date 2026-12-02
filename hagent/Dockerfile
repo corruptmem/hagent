@@ -56,7 +56,12 @@ ENV UV_PYTHON_INSTALL_DIR=/opt/python \
     UV_PROJECT_ENVIRONMENT=/opt/venv \
     VIRTUAL_ENV=/opt/venv \
     PATH=/opt/venv/bin:${PATH} \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    # s6-overlay waits this many milliseconds for the hagent service after
+    # SIGTERM (TASK-135). It is longer than the watchdog of the app (20 s)
+    # and shorter than the ``timeout`` of config.yaml (40 s).
+    S6_SERVICES_GRACETIME=25000 \
+    S6_KILL_GRACETIME=3000
 
 COPY --from=uv /uv /usr/local/bin/uv
 

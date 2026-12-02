@@ -1,9 +1,11 @@
 ---
 id: TASK-135
 title: 'Graceful stop within the Supervisor timeout, and backups without downtime'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder'
 created_date: '2026-12-02 21:49'
+updated_date: '2026-12-02 22:10'
 labels: []
 dependencies: []
 priority: high
@@ -23,3 +25,20 @@ Live 2026-12-02: every stop of the hagent app (each deploy, and the cold backup 
 - [ ] #2 A backup does not stop the app; the backup holds a consistent database; restore works
 - [ ] #3 Tests without a live HA; docs and CHANGELOG fragment
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Measure the stop of the full app with an open link WebSocket and UI event stream (test). 2. Fix the slow part and bound App.stop per component and in total; WAL checkpoint at DB close; parallel worker stop; watchdog in __main__; config.yaml timeout and s6 grace time. 3. Hot backup: git write gate in Git._exec, control socket in /run, backup_pre/backup_post commands with SQLite online-backup snapshots, backup_exclude of the live DB files, restore at start, link of closed DB files at clean stop. 4. Tests, DOCS.md, design.md, changes/TASK-135.md.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Measurement: with an open link WebSocket and UI event stream, App.stop took 46 s. All of it was HttpServer.stop: aiohttp AppRunner waits shutdown_timeout (default 60 s) for open handlers, and the link closes its sockets only in its own, later stop. Now shutdown_timeout = 1 s; the same test stops in about 1 s; the SIGTERM test of the real process (python -m hagent_app) exits 0 in about 1 s.
+Stop: App.stop gives each component 5 s and the whole stop 15 s, logs 'hagent stopped in N s; slow: ...'. Database.close runs wal_checkpoint(TRUNCATE). CodeRuntime.close stops the workers in parallel and leaves the run folders to the next start (which already removes them). __main__ arms a watchdog thread at SIGTERM: os._exit 20 s later (0 if App.stop finished). Dockerfile: S6_SERVICES_GRACETIME=25000, S6_KILL_GRACETIME=3000. config.yaml: timeout 40.
+Turn resume: code turns already resume after a stop (waker.load marks running turns interrupted; tests in test_code_wakes). Router invocations of code chats stay running and resume; other invocations get the app_stopped fallback (unchanged). The legacy TurnsComponent still marks its running turns failed at start (legacy agents only; not changed).
+Hot backup: new package hagent_app.backup (gate, snapshot, control, __main__). Git._exec runs each non-read subcommand inside GIT_WRITES.write(). backup_pre pauses via the Unix socket /run/hagent/control.sock (mode 0600; not an HTTP route), then makes snapshots of hagent.db and scheduler.sqlite with sqlite3 backup API into /data/backup/*.snapshot (quick_check, fsync, replace). backup_post removes them and resumes. Pause auto-ends after 30 min (and removes snapshots) and at app stop; a pause that cannot drain writes in 150 s fails pre (exit 1) and resumes. Clean stop hard-links the closed DB files as snapshots (backup of a stopped app). Start: link snapshot -> removed; other snapshot -> moved into place (restore), also when a live file exists (covers exclude patterns that do not match, and a crash during backup: logged as lost writes).
+Assumptions (from knowledge, no network): Supervisor timeout default 10 s; backup_pre/backup_post run via docker exec in the container with the container env and are only called for a running app on a hot backup; a non-zero exit fails the backup of the app; backup_post runs also after a failed copy; a restore replaces /data; backup_exclude patterns match like the existing '*/workspaces' entries (not confirmed live, design.md says so). Not paused: uv env builds in /data/envs and skill-import clones (temporary work folders); working-tree file writes (not git state).
+Tests: tests/test_app_stop.py, tests/test_backup.py; updated test_app_package.py, test_http_server.py.
+<!-- SECTION:NOTES:END -->
