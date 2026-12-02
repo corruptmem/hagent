@@ -190,7 +190,6 @@ from hagent_app.code.capabilities import (
     turn_capabilities,
 )
 from hagent_app.code.cli_channel import cli_calls
-from hagent_app.code.compaction_steps import EVENT as STEPS_EVENT
 from hagent_app.code.compaction_steps import CompactionSteps
 from hagent_app.code.declarations import APPLIED, APPLY_FAILED, get_last_valid
 from hagent_app.code.goal import GoalState, judge_focus
@@ -2012,7 +2011,8 @@ class ConversationRunner:
             ),
             skills,
             *self._compaction(model, summary, target, native=native),
-            self._compaction_steps(agent, turn_id),
+            # The steps that a compaction removes (TASK-116).
+            CompactionSteps(run_dir=brain.history_root(tree) / rid),
             *output_limits(TOOL_RESULT_CHARS),
             Caching(),
             WarnOnCacheBusts(),
@@ -2090,25 +2090,6 @@ class ConversationRunner:
             },
             capabilities=capabilities,
         )
-
-    def _compaction_steps(self, agent: Agent, turn_id: int) -> CompactionSteps:
-        """The record of the steps of the turn that a compaction removes
-        from its history (TASK-116, ``code/compaction_steps.py``)."""
-        agent_id = agent.id
-
-        async def record(messages: list[Any]) -> None:
-            at = self.parts.now().isoformat()
-            data = json.dumps({"turn_id": turn_id, "messages": messages})
-            await self.parts.db.run(
-                lambda c: c.execute(
-                    "INSERT INTO code_repo_events "
-                    "(agent_id, kind, path, detail, created_at) "
-                    "VALUES (?, ?, ?, ?, ?)",
-                    (agent_id, STEPS_EVENT, ".hagent/history", data, at),
-                )
-            )
-
-        return CompactionSteps(record=record)
 
     def _refusal_ref(self, agent: Agent) -> ModelRef | None:
         """The refusal fallback model of ``agent``: the definition, else the

@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-02 02:16'
-updated_date: '2026-12-02 02:29'
+updated_date: '2026-12-02 02:36'
 labels: []
 dependencies: []
 priority: medium
@@ -45,4 +45,6 @@ Fix (AC2): new capability CompactionSteps (code/compaction_steps.py, added in co
 AC3: code_sub_agent is the right purpose for both SubAgents and DynamicWorkflow (the tests assert it); no rename.
 Limits: the steps of turns before this change stay lost. The event row holds the full summarized messages of the turn (bounded by the 60k-token target per compaction).
 Tests run: test_code_compaction_steps, test_code_transcript, test_code_compaction, test_code_cache_compaction, test_code_capabilities, test_code_conversation, test_changelog (all pass). Full check not run (lead runs it after merge).
+
+Revision after review: the steps are no longer a code_repo_events row (the table holds small events, its rows are never pruned, and the read parsed JSON of every row on each poll). CompactionSteps now appends one JSON line of the summarized messages per compaction to .hagent/history/<run ID>/compacted-steps.jsonl (O_NOFOLLOW, mode 0644; a repeat of the same line after a discarded attempt is skipped). The file is pruned with its run folder and committed with the brain. TranscriptReader._read reads it in the worker thread (regular file only, bad lines skipped) and merges it with with_steps, so the parts cache keeps it with the snapshot mark. docs/api.md (start_lost, parts before a marker) and docs/design-code-first.md updated. test_code_cache_compaction asserts that the cache compaction run writes no steps file. Touched tests: 233 passed.
 <!-- SECTION:NOTES:END -->

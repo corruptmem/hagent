@@ -14,12 +14,22 @@ then replaces the start of the turn. The tests prove:
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import pytest
 from hagent_app.code import capabilities
 from hagent_app.code.capabilities import PURPOSE_SUB_AGENT
-from hagent_app.code.transcript import TranscriptReader, turn_row, with_steps
+from hagent_app.code.compaction_steps import STEPS_FILE
+from hagent_app.code.history import history_store
+from hagent_app.code.transcript import (
+    TranscriptReader,
+    build_parts,
+    turn_messages,
+    turn_row,
+    with_steps,
+)
 from hagent_app.providers.meter import current_purpose
 from hagent_app.repos import brain
 from helpers.code import PLAIN_CAPABILITIES
@@ -140,13 +150,25 @@ async def _turn(
     return agent, turn_id, purposes
 
 
-async def _snapshot_only(api: Api, agent: Any, turn_id: int) -> Any:
-    """The parts of the snapshot of the turn alone (no compaction steps)."""
+@dataclass
+class _Snapshot:
+    """The parts of the snapshot of a turn alone, and its steps file."""
+
+    parts: list[dict[str, Any]]
+    start_lost: bool
+    steps: Path
+
+
+async def _snapshot_only(api: Api, agent: Any, turn_id: int) -> _Snapshot:
     rig = api.rig
-    reader = TranscriptReader(rig.h.db, brain.history_root(rig.tree(agent)), agent.id)
-    row = await rig.h.db.run(lambda c: turn_row(c, agent.id, turn_id))
-    assert row is not None
-    return await reader.history(row)
+    root = brain.history_root(rig.tree(agent))
+    record = (await TranscriptReader(rig.h.db, root, agent.id).runs())[turn_id]
+    snapshot = await history_store(root).latest_snapshot(
+        run_id=record.run_id, include_interrupted=True
+    )
+    assert snapshot is not None
+    messages, lost = turn_messages(snapshot.messages, record.started_at)
+    return _Snapshot(build_parts(messages), lost, root / record.run_id / STEPS_FILE)
 
 
 async def test_delegations_before_a_compaction_show_their_task_and_answer(
@@ -162,6 +184,8 @@ async def test_delegations_before_a_compaction_show_their_task_and_answer(
     assert read.start_lost is True
     assert read.parts[0]["kind"] == "compaction"
     assert not [p for p in read.parts if p.get("tool") == "delegate_task"]
+    # The steps file of the run holds them, once for the one compaction.
+    assert len(read.steps.read_bytes().splitlines()) == 1
 
     # AC2: the transcript shows the prompt and each delegation with its
     # task and its answer, before the compaction marker.
@@ -218,14 +242,38 @@ async def test_a_workflow_before_a_compaction_shows_its_code_and_answer(
 async def test_a_turn_with_no_compaction_stores_no_steps(api: Api) -> None:
     agent = await api.rig.agent()
     turn_id = await api.turn(agent)
-    rows = await api.rig.h.db.run(
-        lambda c: c.execute(
-            "SELECT COUNT(*) FROM code_repo_events WHERE kind = 'compaction_steps'"
-        ).fetchone()[0]
-    )
-    assert rows == 0
+    read = await _snapshot_only(api, agent, turn_id)
+    assert not read.steps.exists()
     turn = await api.get(_path(agent, f"/turns/{turn_id}"))
     assert [p["kind"] for p in turn["parts"]] == ["prompt", "text"]
+
+
+async def test_a_bad_or_linked_steps_file_is_never_read(
+    api: Api, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    agent, turn_id, _purposes = await _turn(api, monkeypatch, "sub_agents", None)
+    steps = (await _snapshot_only(api, agent, turn_id)).steps
+    good = steps.read_bytes()
+    rig = api.rig
+    row = await rig.h.db.run(lambda c: turn_row(c, agent.id, turn_id))
+    assert row is not None
+
+    async def tools() -> list[str | None]:
+        # A reader with no cache: the API caches an ended turn by the mark
+        # of its snapshot, and the steps file is written before it.
+        root = brain.history_root(rig.tree(agent))
+        turn = await TranscriptReader(rig.h.db, root, agent.id).turn(dict(row))
+        return [p.get("tool") for p in turn["parts"]]
+
+    # A line that does not parse is left out; the good line still shows.
+    steps.write_bytes(b"not json\n" + good)
+    assert (await tools()).count("delegate_task") == len(TASKS)
+    # A symbolic link in its place is never read.
+    other = tmp_path / "other.jsonl"
+    other.write_bytes(good)
+    steps.unlink()
+    steps.symlink_to(other)
+    assert "delegate_task" not in await tools()
 
 
 def test_the_steps_come_first_and_each_call_and_the_prompt_show_once() -> None:

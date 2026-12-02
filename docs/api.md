@@ -1612,7 +1612,12 @@ The page:
   `missing` (the tree holds no run of the turn: the turn ended before its
   model run, or the tree removed its run, see "Code agents") or
   `unreadable`. A turn without its history keeps its row fields.
-- `start_lost` is true when a compaction replaced the start of the turn.
+- `start_lost` is true when a compaction replaced the start of the turn
+  and the steps file of the run does not hold its prompt.
+- A compaction during a turn removes its older steps from the snapshot.
+  The app keeps these steps in the steps file of the run (TASK-116), and
+  `parts` shows them first. So a part can come before a `compaction`
+  marker.
 
 A **source** is one wake reason of the turn. `kind` is one of:
 
