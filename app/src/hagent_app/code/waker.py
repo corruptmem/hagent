@@ -336,6 +336,22 @@ def _minutes(seconds: float) -> str:
     return f"{minutes // 60} h"
 
 
+def next_fire(cron: str, zone: tzinfo, after: datetime) -> datetime | None:
+    """The first fire of ``cron`` strictly after ``after``, the time of the
+    last schedule check (TASK-128).
+
+    APScheduler rounds its start time up to a whole second. Before, the
+    check started at ``after`` plus one second. A check at 10:59:59.4 then
+    started at 11:00:00.4, which rounds up to 11:00:01, and the 11:00 fire
+    was lost. Cron fires fall on whole seconds, so a start one microsecond
+    after ``after`` skips no fire. A check at 11:00:00.000000 already
+    counted the 11:00 fire, and the next check does not count it again."""
+    fire: datetime | None = cron_trigger(cron, zone).get_next_fire_time(
+        None, after + timedelta(microseconds=1)
+    )
+    return fire
+
+
 def stale_text(stale: Sequence[StaleOutput], now: datetime) -> str:
     """The text of a stale-outputs warning: each key, how long it had no
     write, its duration, and what the agent must do."""
@@ -1641,11 +1657,19 @@ class Waker:
                 due: dict[str, Any] | None = None
                 if cron is not None:
                     if checked is not None:
-                        fire = cron_trigger(cron, zone).get_next_fire_time(
-                            None, datetime.fromisoformat(checked) + timedelta(seconds=1)
-                        )
+                        fire = next_fire(cron, zone, datetime.fromisoformat(checked))
                         if fire is not None and fire <= now:
                             due = {"at": fire.astimezone(UTC).isoformat(), "cron": cron}
+                        _LOG.debug(
+                            "code agent %s: wake cron %r checked at %s: next fire "
+                            "after %s is %s: %s",
+                            agent.id,
+                            cron,
+                            now.isoformat(),
+                            checked,
+                            None if fire is None else fire.isoformat(),
+                            "due" if due is not None else "not due",
+                        )
                 else:
                     base = datetime.fromisoformat(last_turn or agent.created_at)
                     if now - base >= DEFAULT_WAKE:
@@ -1694,14 +1718,11 @@ class Waker:
         if cron is not None:
             row = await self.parts.db.run(lambda c: wake_store.load(c, agent.id))
             checked = row.schedule_checked_at
-            start = (
-                datetime.fromisoformat(checked) + timedelta(seconds=1)
-                if checked is not None
-                else now
-            )
-            fire = cron_trigger(cron, self.parts.time_zone()).get_next_fire_time(
-                None, start
-            )
+            zone = self.parts.time_zone()
+            if checked is not None:
+                fire = next_fire(cron, zone, datetime.fromisoformat(checked))
+            else:
+                fire = cron_trigger(cron, zone).get_next_fire_time(None, now)
             return fire is not None and fire <= at
         last_turn = await self.parts.db.run(
             lambda c: wake_store.last_turn_at(c, agent.id)
