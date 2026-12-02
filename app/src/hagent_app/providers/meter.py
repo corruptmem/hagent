@@ -39,9 +39,10 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import anyio
 
@@ -392,12 +393,14 @@ class Meter:
     def resets_at(self) -> datetime:
         """The start of the next budget day: the next local midnight."""
         now = self._clock()
-        midnight = datetime.combine(
-            now.date() + timedelta(days=1), datetime.min.time(), now.tzinfo
-        )
-        # A round trip through UTC sets the right offset on a day with a
-        # clock change.
-        return midnight.astimezone(UTC).astimezone(now.tzinfo)
+        naive = datetime.combine(now.date() + timedelta(days=1), datetime.min.time())
+        if isinstance(now.tzinfo, ZoneInfo):
+            return naive.replace(tzinfo=now.tzinfo)
+        if now.utcoffset() == now.astimezone().utcoffset():
+            # The clock is the system clock with a fixed offset. The system
+            # zone gives midnight its own offset, also across a clock change.
+            return naive.astimezone()
+        return naive.replace(tzinfo=now.tzinfo)
 
     async def clear_reservations(self) -> int:
         """Delete all reservations. Call it on start: no call survives a restart."""

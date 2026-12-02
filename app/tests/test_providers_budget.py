@@ -7,6 +7,8 @@ import sqlite3
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 from hagent_app.providers import (
@@ -18,6 +20,7 @@ from hagent_app.providers import (
     TokenUsage,
     YesNoQuestion,
 )
+from hagent_app.providers.meter import Meter
 from helpers.fake_providers import Reply, fixture, route
 from helpers.providers_env import ProvidersEnv
 from helpers.wait import wait_until
@@ -328,3 +331,14 @@ async def test_start_clears_refusals_of_older_days(providers_env: StartEnv) -> N
     clock.now += timedelta(days=1)
     await meter.clear_reservations()
     assert await env.db.run(count) == 0
+
+
+def test_resets_at_uses_the_zone_offset_across_a_clock_change() -> None:
+    """The next local midnight takes the offset of that midnight, not the
+    offset of now (TASK-131 review): the clocks go back during the night."""
+    zone = ZoneInfo("Europe/London")
+    now = datetime(2026, 10, 25, 0, 30, tzinfo=zone)  # still +01:00
+    fake = SimpleNamespace(_clock=lambda: now)
+    reset = Meter.resets_at(fake)  # type: ignore[arg-type]
+    assert reset.utcoffset() == timedelta(0)
+    assert reset == datetime(2026, 10, 26, 0, 0, tzinfo=UTC)

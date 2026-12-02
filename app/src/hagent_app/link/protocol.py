@@ -223,7 +223,8 @@ def agent_snapshot(  # noqa: PLR0913
     """The ``agent`` object of the ``hello`` and ``agent`` messages.
 
     ``budgets`` lists the spent daily budgets that stop the calls of the
-    agent (revision 5, TASK-131): its own and the installation budget. An
+    agent (revision 5, TASK-131): its own, those of the parent agents that
+    pay for its calls, and the installation budget. An
     empty list clears their repair issues in HA. ``None`` leaves the field
     out when the app cannot read the budgets: the integration then changes
     no budget issue.

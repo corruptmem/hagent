@@ -109,7 +109,7 @@ user deleted while the link was down.
 | `outputs` | Revision 2. The complete list of the managed outputs of the agent, with their values (see "Managed outputs"). An app before revision 2 sends no `outputs`. |
 | `outputs_withheld` | Revision 2. `true` when the app left out `outputs` for their size (see "Size limits"). Else the field is not there. |
 | `inputs` | Revision 4. The complete list of the declared inputs of the agent, with their values (see "Declared inputs"). An empty list for an agent that is not a code agent. The app leaves the field out when it cannot read the inputs. |
-| `budgets` | Revision 5. The spent daily budgets that stop the model calls of the agent (TASK-131): the budget of the agent itself and the budget of the installation. An empty list when every budget is free. The app leaves the field out when it cannot read the budgets. See "Spent budgets". |
+| `budgets` | Revision 5. The spent daily budgets that stop the model calls of the agent (TASK-131): the budget of the agent itself, the budget of each parent agent that pays for its calls (a sub-agent), and the budget of the installation. An empty list when every budget is free. The app leaves the field out when it cannot read the budgets. See "Spent budgets". |
 | `blocked` | Revision 3. Code agents only. The blocked fingerprints of the agent: the failure classes that three issues turns did not fix (TASK-82.4, `docs/api.md`, "Wake reasons of a code agent"). The agent still works on them. An empty list when none is blocked. A pipeline agent has no `blocked`. |
 
 The app sets `status` in this order:
@@ -141,7 +141,7 @@ Each item of `budgets` has these fields:
 | Field | Content |
 |---|---|
 | `scope` | `agent` (the budget of the agent) or `installation`. |
-| `agent_id` | The agent of an `agent` budget. An `installation` budget has no `agent_id`. |
+| `agent_id` | The agent of an `agent` budget. It can be a parent agent that pays for the calls. The integration raises the agent issue only for the item with the ID of the agent itself. An `installation` budget has no `agent_id`. |
 | `budget_usd` | The daily budget in USD. |
 | `spent_usd` | The spend of the budget day in USD. |
 | `resets_at` | The start of the next budget day (ISO 8601 with offset). |
