@@ -1279,9 +1279,10 @@ It fails again after the grace time and then counts as an error.
 
 An **outage episode** is a chain of outages: an outage that starts in the
 grace time of the last one continues the episode. An episode longer than
-15 minutes expires when it is a load that keeps failing while HA is
-connected, or a connection that keeps dropping (more than one outage):
-these must not hide agent errors. A single disconnect (an HA update or a
+15 minutes expires when it is a connection that keeps dropping (more than
+one outage). A load of the states or the registry that keeps failing while
+HA is connected expires 15 minutes after its first failure. These must not
+hide agent errors. The normal load after a connect is not a failure. A single disconnect (an HA update or a
 restore) does not expire, however long it lasts, because every failure in
 it has the outage as its cause. The app then logs one WARNING, and
 the outage handling stops until the episode ends (no outage for the grace

@@ -566,6 +566,7 @@ class FakeRegistry:
 
     def __init__(self) -> None:
         self.synced = False
+        self.load_failed = False
         self.listeners: list[Callable[[Any], Awaitable[None]]] = []
 
     def add_reload_listener(self, listener: Callable[[Any], Awaitable[None]]) -> None:
@@ -713,3 +714,69 @@ async def test_a_pipeline_bug_in_the_grace_time_gets_the_fallback_turn(
             assert len(turns.calls) == 1
         finally:
             await router.stop()
+
+
+async def test_a_long_disconnect_with_a_late_registry_keeps_masking() -> None:
+    """Re-review B1: after a 40 min disconnect the registry loads a few
+    seconds after the states. The normal load is not a stuck load."""
+    cache, client, clock = await _cache()
+    registry = FakeRegistry()
+    try:
+        cache.attach_registry(registry)
+        await client.connect()
+        await registry.loaded()
+        clock.advance(minutes=10)
+        registry.synced = False
+        await client.disconnect()
+        clock.advance(minutes=40)
+        await client.connect()
+        clock.advance(seconds=5)
+        assert not _current(cache)
+        assert _masking(cache)
+        assert cache.outage_overlaps(clock.now, clock.now)
+        await registry.loaded()
+        assert _current(cache)
+        clock.advance(minutes=1)
+        assert _masking(cache)
+        assert cache.outage_overlaps(clock.now, clock.now)
+    finally:
+        await cache.stop()
+
+
+async def test_a_failing_registry_load_expires_after_the_bound() -> None:
+    """A registry load that keeps failing while HA is connected is a stuck
+    load: it expires OUTAGE_BOUND after the first failure."""
+    cache, client, clock = await _cache()
+    registry = FakeRegistry()
+    try:
+        cache.attach_registry(registry)
+        await client.connect()
+        await registry.loaded()
+        registry.synced = False
+        await client.disconnect()
+        clock.advance(minutes=30)
+        await client.connect()
+        registry.load_failed = True
+        assert _masking(cache)  # the first failure starts the clock
+        clock.advance(minutes=14)
+        assert _masking(cache)
+        clock.advance(minutes=2)
+        assert not _masking(cache)
+    finally:
+        await cache.stop()
+
+
+@pytest.mark.usefixtures("fast_retry")
+async def test_a_stuck_first_load_at_app_start_expires() -> None:
+    """Re-review S7: the outage at app start has a bound too when the
+    first load keeps failing while the client is connected."""
+    cache, client, clock = await _cache()
+    try:
+        client.fail = 1_000_000
+        await client.connect()
+        await asyncio.sleep(0.05)
+        assert _masking(cache)
+        clock.advance(minutes=16)
+        assert not _masking(cache)
+    finally:
+        await cache.stop()

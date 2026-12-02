@@ -441,6 +441,9 @@ class HARegistry:
         self._stale = True
         # True when a reload ended after the last connect (TASK-136).
         self._synced = False
+        # True when a load failed after the last connect and no load
+        # worked after it (TASK-136).
+        self._failed = False
         self._dirty = False
         self._task: asyncio.Task[None] | None = None
         self._subs: list[Subscription] = []
@@ -459,6 +462,12 @@ class HARegistry:
         event while HA is up does not change it: the HA outage view of the
         state cache uses it (TASK-136)."""
         return self._synced
+
+    @property
+    def load_failed(self) -> bool:
+        """True when a load failed after the last connect and no load
+        worked after it: the state cache counts it as a stuck load."""
+        return self._failed
 
     def current(self) -> RegistrySnapshot:
         """The current snapshot. Raise if it is stale."""
@@ -510,6 +519,7 @@ class HARegistry:
     async def _on_connect(self) -> None:
         self._stale = True
         self._synced = False
+        self._failed = False
         self._schedule()
 
     async def _on_disconnect(self) -> None:
@@ -529,6 +539,7 @@ class HARegistry:
                 snapshot = await self._load()
             except (HAError, TimeoutError) as err:
                 _LOG.warning("cannot load the HA registries: %s", err)
+                self._failed = True
                 if not self._ha.connected:
                     # The next connect loads again.
                     return
@@ -545,6 +556,7 @@ class HARegistry:
             self._snapshot = snapshot
             self._stale = False
             self._synced = True
+            self._failed = False
             self.reload_count += 1
             self._loaded.set()
             for listener in list(self._listeners):
