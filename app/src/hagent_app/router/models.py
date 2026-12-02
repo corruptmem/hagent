@@ -59,6 +59,9 @@ SOURCES = frozenset(
         "peer",
         "fork",
         "input",
+        # A decision of the operator on a request of the handler code of a
+        # code agent (TASK-86). Only the delivery of the approvals makes it.
+        "operator",
     }
 )
 # A change of a declared input of a code agent in HA (TASK-83). Only the

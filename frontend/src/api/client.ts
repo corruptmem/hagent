@@ -607,6 +607,13 @@ export const api = {
       `api/approvals/${encodeURIComponent(id)}/answer`,
       { decision },
     ),
+  /** Answer a question of an operator request (TASK-86). */
+  answerQuestion: (id: string, selected: string[], text: string | null) =>
+    request<ApprovalRequest>(
+      "POST",
+      `api/approvals/${encodeURIComponent(id)}/answer`,
+      { decision: "answer", selected, text },
+    ),
 
   // Chat
   chatTimeline: (agentId: string, before?: string) =>

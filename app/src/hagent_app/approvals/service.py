@@ -37,12 +37,13 @@ Rules (design section 8, task-4 findings):
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
 import secrets
 import sqlite3
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -54,7 +55,12 @@ from hagent_app.approvals.notifier import ApprovalMessage, Delivery, Notifier
 from hagent_app.http.events import ChangeEvents
 from hagent_app.storage import Database, transaction
 from hagent_app.tools.admin import CHANGE_COMMANDS, HELPER_DOMAINS
-from hagent_app.tools.base import ApprovalOutcome, Prepared, ToolContext
+from hagent_app.tools.base import (
+    TURN_SOURCE,
+    ApprovalOutcome,
+    Prepared,
+    ToolContext,
+)
 
 _LOG = logging.getLogger(__name__)
 
@@ -80,9 +86,22 @@ DIFF_TARGET_KINDS = frozenset(
     {"agent", "rule", "schedule", "subscription", "store", "file", "settings"}
 )
 MAX_LISTED = 10
+# The days after which an asynchronous request expires: a runaway limit
+# only (TASK-86). A real request gets an answer much sooner.
+ASYNC_DAYS = 30
+# A runaway limit (review S1): the most open asynchronous requests of one
+# agent. Normal use stays far below it. It is no higher than the wake cap
+# of request decisions (``code.wakes.MAX_ITEMS``), so that no decision of
+# a burst drops out of a wake.
+MAX_OPEN_PER_AGENT = 50
+REQUEST_LIMIT = "request_limit"
+APPROVAL_PENDING = "approval_pending"
+# The most characters of a free-text answer of a question.
+MAX_ANSWER_CHARS = 2000
 
 type Decision = Literal["accept", "reject"]
 type Via = Literal["notification", "api"]
+type Origin = Literal["turn", "code"]
 type Channel = Literal["notify", "chat"]
 CHAT_SOURCE = "chat"
 type AnswerOutcome = Literal[
@@ -93,16 +112,52 @@ _COLUMNS = (
     "id, created_at, expires_at, agent_id, agent_version, invocation_id, tool, "
     "summary, request, approvers, targets, problems, status, finished_at, "
     "answered_by, answered_via, reason, diff, "
+    "mode, kind, origin, tool_call_id, arguments, question, answer, result, "
+    "run_at, delivered_at, dedupe_key, "
     # The channel follows from the source of the invocation: a request of a
     # chat turn goes to the chat. The invocation row never changes source.
     "CASE WHEN EXISTS (SELECT 1 FROM invocations i WHERE"
     " i.id = approval_requests.invocation_id AND i.source = 'chat')"
+    " AND approval_requests.mode = 'wait'"
     " THEN 'chat' ELSE 'notify' END AS channel"
 )
 
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+def _loads(text: str | None) -> Any:
+    return json.loads(text) if text is not None else None
+
+
+def request_origin(ctx: ToolContext) -> Origin:
+    """Where the decision of a request goes: ``code`` for the handler code,
+    ``turn`` for a code turn. A command of a turn (the ``hagent`` program
+    in ``run_command``) has the origin ``code`` and the source of the turn:
+    its request belongs to the turn."""
+    if ctx.origin == "code" and ctx.source != TURN_SOURCE:
+        return "code"
+    return "turn"
+
+
+def request_key(agent_id: str, kind: str, tool: str, body: Any) -> str:
+    """The key of an asynchronous request: the agent, the kind, the tool and
+    the checked request (or the question), as canonical JSON. Two calls with
+    the same key while one is pending are the same request."""
+    text = json_text.dumps(
+        [agent_id, kind, tool, body], sort_keys=True, default=str, ensure_ascii=False
+    )
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class Filed:
+    """An asynchronous request: its ID, and False when a pending request
+    with the same key existed."""
+
+    request_id: str
+    new: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,6 +182,17 @@ class ApprovalRecord:
     answered_via: str | None
     reason: str | None
     diff: Any = None
+    mode: str = "wait"
+    kind: str = "call"
+    origin: str | None = None
+    tool_call_id: str | None = None
+    arguments: Any = None
+    question: Any = None
+    answer: Any = None
+    result: Any = None
+    run_at: str | None = None
+    delivered_at: str | None = None
+    dedupe_key: str | None = None
     channel: str = "notify"
 
     @classmethod
@@ -150,8 +216,19 @@ class ApprovalRecord:
             answered_by=row[14],
             answered_via=row[15],
             reason=row[16],
-            diff=json.loads(row[17]) if row[17] is not None else None,
-            channel=row[18],
+            diff=_loads(row[17]),
+            mode=row[18],
+            kind=row[19],
+            origin=row[20],
+            tool_call_id=row[21],
+            arguments=_loads(row[22]),
+            question=_loads(row[23]),
+            answer=_loads(row[24]),
+            result=_loads(row[25]),
+            run_at=row[26],
+            delivered_at=row[27],
+            dedupe_key=row[28],
+            channel=row[29],
         )
 
     def to_json(self) -> dict[str, Any]:
@@ -176,6 +253,13 @@ class ApprovalRecord:
             "reason": self.reason,
             "diff": self.diff,
             "channel": self.channel,
+            "mode": self.mode,
+            "kind": self.kind,
+            "origin": self.origin,
+            "question": self.question,
+            "answer": self.answer,
+            "result": self.result,
+            "delivered_at": self.delivered_at,
         }
 
 
@@ -263,6 +347,26 @@ def _diff_lines(diff: Any) -> list[str]:
     return lines
 
 
+QUESTION_TOOL = "operator.ask"
+
+
+def question_message(request_id: str, agent_name: str) -> ApprovalMessage:
+    """The notification of a question. It holds no text of the model: the
+    approver reads the question in the Requests tab and answers there."""
+    return ApprovalMessage(
+        request_id=request_id,
+        tag=f"hagent-approval-{request_id}",
+        title="hagent: question",
+        message=(
+            f"Agent '{safe_name(agent_name)}' asks a question. Answer it in "
+            "the Requests tab of the agent."
+        ),
+        accept_action="",
+        reject_action="",
+        buttons=False,
+    )
+
+
 def message_for(request_id: str, summary: str) -> ApprovalMessage:
     """The notification of one request."""
     return ApprovalMessage(
@@ -302,6 +406,9 @@ class ApprovalService:
         self._waiters: dict[str, _Waiter] = {}
         self._tasks: set[asyncio.Task[Any]] = set()
         self._closed = False
+        # The delivery of asynchronous decisions (TASK-86). It gets the ID
+        # of each asynchronous request that leaves ``pending``.
+        self.on_decided: Callable[[str], Awaitable[object]] | None = None
 
     @property
     def notifier(self) -> Notifier:
@@ -411,6 +518,395 @@ class ApprovalService:
             self._waiters.pop(request_id, None)
         await self._notifier.clear(message, delivery.targets)
         return await self._outcome(ctx, request_id, status, prepared)
+
+    # -- asynchronous requests (TASK-86)
+
+    async def file_call(
+        self, ctx: ToolContext, tool: str, prepared: Prepared
+    ) -> ApprovalOutcome:
+        """File the request of a held call and return at once with
+        ``approval_pending``. The decision reaches the agent later."""
+        refusal = self._refusal()
+        if refusal is not None:
+            return refusal
+        request = dict(prepared.request)
+        try:
+            filed_or_refused = await self._file(
+                agent_id=ctx.agent.id,
+                agent_version=ctx.agent.version,
+                agent_name=ctx.agent.name,
+                invocation_id=ctx.invocation_id,
+                origin=request_origin(ctx),
+                tool_call_id=ctx.tool_call_id,
+                kind="call",
+                tool=tool,
+                summary=summarize(ctx.agent.name, tool, prepared),
+                request=request,
+                arguments=dict(ctx.arguments or {}),
+                question=None,
+                diff=prepared.diff,
+                key=request_key(ctx.agent.id, "call", tool, request),
+            )
+        except Exception:
+            _LOG.exception("cannot file an approval request")
+            return _unavailable("the approval request failed")
+        if isinstance(filed_or_refused, ApprovalOutcome):
+            return filed_or_refused
+        filed = filed_or_refused
+        again = "" if filed.new else " The same request was already pending."
+        return ApprovalOutcome(
+            False,
+            APPROVAL_PENDING,
+            f"filed as approval request {filed.request_id}.{again} The call "
+            "did not run. The decision, and the result of an accepted call, "
+            "arrive later as a request_decision wake reason. Do not call it "
+            "again; go on with other work.",
+            request_id=filed.request_id,
+        )
+
+    async def ask(  # noqa: PLR0913 - keyword-only fields
+        self,
+        *,
+        agent_id: str,
+        agent_version: int,
+        agent_name: str,
+        invocation_id: str | None,
+        origin: Origin,
+        tool_call_id: str | None,
+        question: Mapping[str, Any],
+    ) -> Filed | ApprovalOutcome:
+        """File a question to the operator. Return the request, or the
+        refusal when the service cannot take a request now."""
+        refusal = self._refusal()
+        if refusal is not None:
+            return refusal
+        body = dict(question)
+        return await self._file(
+            agent_id=agent_id,
+            agent_version=agent_version,
+            agent_name=agent_name,
+            invocation_id=invocation_id,
+            origin=origin,
+            tool_call_id=tool_call_id,
+            kind="question",
+            tool=QUESTION_TOOL,
+            summary=f"Agent '{safe_name(agent_name)}' asks a question.",
+            request=body,
+            arguments=None,
+            question=body,
+            diff=None,
+            key=request_key(agent_id, "question", QUESTION_TOOL, body),
+        )
+
+    async def approved(
+        self, ctx: ToolContext, tool: str, prepared: Prepared
+    ) -> ApprovalOutcome:
+        """The gate answer for the run of an accepted asynchronous call
+        (``ToolContext.approved_request``). The call must be the call that
+        the approver saw: the same agent, tool and checked request."""
+        request_id = ctx.approved_request or ""
+        record = await self.get(request_id)
+        if (
+            record is None
+            or record.mode != "async"
+            or record.kind != "call"
+            or record.status != "accepted"
+            or record.agent_id != ctx.agent.id
+            or record.tool != tool
+        ):
+            return ApprovalOutcome(
+                False, "approval_stale", "the approval request does not fit the call"
+            )
+        key = request_key(ctx.agent.id, "call", tool, dict(prepared.request))
+        if key != record.dedupe_key:
+            return ApprovalOutcome(
+                False,
+                "approval_stale",
+                "the call changed since the approval: the checked request "
+                "differs from the request that the approver saw",
+            )
+        return ApprovalOutcome(
+            True,
+            "approved",
+            "an approver accepted the call",
+            request_id=request_id,
+            approver=record.answered_by,
+        )
+
+    async def _file(  # noqa: PLR0913 - keyword-only fields
+        self,
+        *,
+        agent_id: str,
+        agent_version: int,
+        agent_name: str,
+        invocation_id: str | None,
+        origin: Origin,
+        tool_call_id: str | None,
+        kind: str,
+        tool: str,
+        summary: str,
+        request: Mapping[str, Any],
+        arguments: Mapping[str, Any] | None,
+        question: Mapping[str, Any] | None,
+        diff: Any,
+        key: str,
+    ) -> Filed | ApprovalOutcome:
+        """File a request, or return the refusal of the runaway limit. A
+        refused request gets no row and no notification."""
+        await self.expire_async()
+        approvers = sorted(self.current_approvers())
+        created = _now()
+        expires = created + timedelta(days=ASYNC_DAYS)
+        request_id = secrets.token_hex(16)
+        values = (
+            request_id,
+            created.isoformat(),
+            expires.isoformat(),
+            agent_id,
+            agent_version,
+            invocation_id,
+            tool,
+            summary,
+            json_text.dumps(dict(request), default=str),
+            json.dumps(approvers),
+            None if diff is None else json_text.dumps(diff, default=str),
+            kind,
+            origin,
+            tool_call_id,
+            key,
+            None
+            if arguments is None
+            else json_text.dumps(dict(arguments), default=str),
+            None if question is None else json_text.dumps(dict(question), default=str),
+        )
+
+        def run(conn: sqlite3.Connection) -> Filed | None:
+            with transaction(conn):
+                row = conn.execute(
+                    "SELECT id FROM approval_requests WHERE agent_id = ? AND "
+                    "dedupe_key = ? AND status = 'pending'",
+                    (agent_id, key),
+                ).fetchone()
+                if row is not None:
+                    return Filed(row[0], new=False)
+                (open_count,) = conn.execute(
+                    "SELECT count(*) FROM approval_requests WHERE agent_id = ? "
+                    "AND mode = 'async' AND status = 'pending'",
+                    (agent_id,),
+                ).fetchone()
+                if open_count >= MAX_OPEN_PER_AGENT:
+                    return None
+                conn.execute(
+                    "INSERT INTO approval_requests (id, created_at, expires_at, "
+                    "agent_id, agent_version, invocation_id, tool, summary, "
+                    "request, approvers, diff, status, mode, kind, origin, "
+                    "tool_call_id, dedupe_key, arguments, question) VALUES "
+                    "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'async', ?, ?, "
+                    "?, ?, ?, ?)",
+                    values,
+                )
+                return Filed(request_id, new=True)
+
+        filed = await self._db.run(run)
+        if filed is None:
+            _LOG.warning(
+                "agent %s has %d open operator requests: refused a new one",
+                agent_id,
+                MAX_OPEN_PER_AGENT,
+            )
+            return ApprovalOutcome(
+                False,
+                REQUEST_LIMIT,
+                f"the agent has {MAX_OPEN_PER_AGENT} open requests to the "
+                "operator, the most that the app allows. The app filed no new "
+                "request. Wait for the decisions of the open requests.",
+            )
+        if not filed.new:
+            return filed
+        self._publish(request_id, "created", "pending")
+        message = (
+            message_for(request_id, summary)
+            if kind == "call"
+            else question_message(request_id, agent_name)
+        )
+        try:
+            delivery = await self._notifier.send(message, approvers)
+        except Exception as err:
+            # The request stays pending: the Requests tab shows it.
+            _LOG.exception("cannot send the notification of request %s", request_id)
+            delivery = Delivery((), (str(err),))
+        await self._set_delivery(request_id, delivery)
+        return filed
+
+    async def expire_async(self) -> int:
+        """Expire the asynchronous requests past their runaway limit, and
+        hand each one to the delivery. Return the count."""
+        now = _now().isoformat()
+
+        def run(conn: sqlite3.Connection) -> list[str]:
+            with transaction(conn):
+                ids = [
+                    r[0]
+                    for r in conn.execute(
+                        "SELECT id FROM approval_requests WHERE mode = 'async' "
+                        "AND status = 'pending' AND expires_at <= ?",
+                        (now,),
+                    )
+                ]
+                for request_id in ids:
+                    conn.execute(
+                        "UPDATE approval_requests SET status = 'expired', "
+                        "finished_at = ?, reason = 'no answer in time' "
+                        "WHERE id = ? AND status = 'pending'",
+                        (now, request_id),
+                    )
+                return ids
+
+        ids = await self._db.run(run)
+        for request_id in ids:
+            self._publish(request_id, "updated", "expired")
+            self._decided(request_id)
+        return len(ids)
+
+    def _decided(self, request_id: str) -> None:
+        """Hand an asynchronous request that left ``pending`` to the
+        delivery."""
+        if self.on_decided is not None:
+            self._spawn(self.on_decided(request_id))
+
+    async def answer_question(
+        self,
+        request_id: str,
+        answer: Mapping[str, Any],
+        user_id: str | None,
+        via: Via,
+    ) -> AnswerOutcome:
+        """Apply the answer of an approver to a question. ``answer`` must
+        fit the question (``check_answer``): the caller checks it first."""
+        if not REQUEST_ID.fullmatch(request_id):
+            return "unknown"
+        record = await self.get(request_id)
+        if record is None or record.kind != "question":
+            return "unknown"
+        outcome = self._answer_outcome(record, user_id)
+        if outcome is None:
+            won = await self._finish(
+                request_id,
+                "answered",
+                answered_by=user_id,
+                answered_via=via,
+                before_expiry=True,
+                answer=dict(answer),
+            )
+            outcome = "applied" if won else "late"
+            if won:
+                await self._clear_async(record, question_message(request_id, ""))
+                self._decided(request_id)
+        await self._record_answer(request_id, "answer", user_id, via, outcome)
+        return outcome
+
+    async def withdraw(self, request_id: str, reason: str) -> bool:
+        """End an open asynchronous request that no longer needs an answer,
+        for example the stall question of a goal that the operator resumed
+        in another way. The agent gets no decision: the row is marked
+        delivered. Return False when it was not pending."""
+        record = await self.get(request_id)
+        if record is None or record.mode != "async":
+            return False
+        now = _now().isoformat()
+
+        def run(conn: sqlite3.Connection) -> bool:
+            cur = conn.execute(
+                "UPDATE approval_requests SET status = 'expired', finished_at = ?, "
+                "reason = ?, delivered_at = ? WHERE id = ? AND status = 'pending'",
+                (now, reason[:200], now, request_id),
+            )
+            return cur.rowcount == 1
+
+        won = await self._db.run(run)
+        if won:
+            self._publish(request_id, "updated", "expired")
+            message = (
+                question_message(request_id, "")
+                if record.kind == "question"
+                else message_for(request_id, record.summary)
+            )
+            await self._clear_async(record, message)
+        return won
+
+    def _answer_outcome(
+        self, record: ApprovalRecord, user_id: str | None
+    ) -> AnswerOutcome | None:
+        """Why an answer to an asynchronous request has no effect, or
+        ``None`` when it can decide it."""
+        if user_id is None:
+            return "no_user"
+        if user_id == self._app_user():
+            return "app_user"
+        if user_id not in record.approvers or user_id not in self.current_approvers():
+            return "not_approver"
+        if record.status != "pending":
+            return "late"
+        return None
+
+    async def _clear_async(
+        self, record: ApprovalRecord, message: ApprovalMessage
+    ) -> None:
+        if record.targets:
+            await self._notifier.clear(message, record.targets)
+
+    # -- the delivery of asynchronous requests
+
+    async def claim_run(self, request_id: str) -> bool:
+        """Mark the start of the run of an accepted call. Return False when
+        it started before: a call runs at most once."""
+        now = _now().isoformat()
+
+        def run(conn: sqlite3.Connection) -> bool:
+            cur = conn.execute(
+                "UPDATE approval_requests SET run_at = ? WHERE id = ? AND "
+                "mode = 'async' AND status = 'accepted' AND run_at IS NULL",
+                (now, request_id),
+            )
+            return cur.rowcount == 1
+
+        return await self._db.run(run)
+
+    async def set_result(self, request_id: str, result: Mapping[str, Any]) -> None:
+        """Store the tool result of an accepted call. The first result
+        stays: a later ``approval_interrupted`` never replaces the result
+        of a run (review D1)."""
+        text = json_text.dumps(dict(result), default=str)
+
+        def run(conn: sqlite3.Connection) -> None:
+            conn.execute(
+                "UPDATE approval_requests SET result = ? WHERE id = ? "
+                "AND result IS NULL",
+                (text, request_id),
+            )
+
+        await self._db.run(run)
+        self._publish(request_id, "updated", "accepted")
+
+    async def undelivered(self) -> list[str]:
+        """The IDs of the decided asynchronous requests that no agent got
+        yet, oldest first."""
+
+        def run(conn: sqlite3.Connection) -> list[str]:
+            return [
+                r[0]
+                for r in conn.execute(
+                    "SELECT id FROM approval_requests WHERE mode = 'async' AND "
+                    "delivered_at IS NULL AND status != 'pending' "
+                    "ORDER BY created_at, id"
+                )
+            ]
+
+        return await self._db.run(run)
+
+    def published(self, request_id: str, status: str) -> None:
+        """Tell the UI that a request changed."""
+        self._publish(request_id, "updated", status)
 
     def _refusal(self) -> ApprovalOutcome | None:
         """Why the service cannot send a request now, or ``None``."""
@@ -537,7 +1033,7 @@ class ApprovalService:
             )
         )
 
-    async def answer(
+    async def answer(  # noqa: PLR0912 - one branch for each outcome
         self, request_id: str, decision: Decision, user_id: str | None, via: Via
     ) -> AnswerOutcome:
         """Apply one answer. Return what happened to it."""
@@ -547,6 +1043,8 @@ class ApprovalService:
         if record is None:
             _LOG.debug("answer for an unknown approval request")
             return "unknown"
+        if record.mode == "async":
+            return await self._answer_async(record, decision, user_id, via)
         outcome: AnswerOutcome
         waiter = self._waiters.get(request_id)
         if user_id is None:
@@ -587,16 +1085,48 @@ class ApprovalService:
             )
         return outcome
 
+    async def _answer_async(
+        self, record: ApprovalRecord, decision: Decision, user_id: str | None, via: Via
+    ) -> AnswerOutcome:
+        """Apply an accept or a reject to an asynchronous request. No call
+        waits: the delivery gets the decision. A question takes only a
+        reject here (the approver declines it); its answer goes through
+        ``answer_question``."""
+        outcome = self._answer_outcome(record, user_id)
+        if outcome is None and record.kind == "question" and decision == "accept":
+            outcome = "late"
+        if outcome is None:
+            status = "accepted" if decision == "accept" else "rejected"
+            won = await self._finish(
+                record.id,
+                status,
+                answered_by=user_id,
+                answered_via=via,
+                before_expiry=True,
+            )
+            outcome = "applied" if won else "late"
+            if won:
+                message = (
+                    message_for(record.id, record.summary)
+                    if record.kind == "call"
+                    else question_message(record.id, "")
+                )
+                await self._clear_async(record, message)
+                self._decided(record.id)
+        await self._record_answer(record.id, decision, user_id, via, outcome)
+        return outcome
+
     # -- life cycle
 
     async def expire_pending(self, reason: str) -> int:
-        """Mark every pending row as expired. Return the count."""
+        """Mark every pending row that a call waited for as expired. Return
+        the count. An asynchronous request stays (TASK-86)."""
         now = _now().isoformat()
 
         def run(conn: sqlite3.Connection) -> int:
             cur = conn.execute(
                 "UPDATE approval_requests SET status = 'expired', finished_at = ?, "
-                "reason = ? WHERE status = 'pending'",
+                "reason = ? WHERE status = 'pending' AND mode = 'wait'",
                 (now, reason),
             )
             return cur.rowcount
@@ -732,6 +1262,7 @@ class ApprovalService:
         answered_by: str | None = None,
         answered_via: str | None = None,
         before_expiry: bool = False,
+        answer: Mapping[str, Any] | None = None,
     ) -> bool:
         """Move a pending row to ``status``. Return False if it was not pending.
 
@@ -742,9 +1273,18 @@ class ApprovalService:
         now = _now().isoformat()
         sql = (
             "UPDATE approval_requests SET status = ?, finished_at = ?, reason = ?, "
-            "answered_by = ?, answered_via = ? WHERE id = ? AND status = 'pending'"
+            "answered_by = ?, answered_via = ?, answer = ? WHERE id = ? AND "
+            "status = 'pending'"
         )
-        params: list[Any] = [status, now, reason, answered_by, answered_via, request_id]
+        params: list[Any] = [
+            status,
+            now,
+            reason,
+            answered_by,
+            answered_via,
+            None if answer is None else json_text.dumps(dict(answer)),
+            request_id,
+        ]
         if before_expiry:
             sql += " AND expires_at > ?"
             params.append(now)
@@ -761,7 +1301,7 @@ class ApprovalService:
     async def _record_answer(
         self,
         request_id: str,
-        decision: Decision,
+        decision: Decision | Literal["answer"],
         user_id: str | None,
         via: Via,
         outcome: AnswerOutcome,

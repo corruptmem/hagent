@@ -1430,10 +1430,25 @@ export type ApprovalStatus =
   | "pending"
   | "accepted"
   | "rejected"
+  | "answered"
   | "timeout"
   | "failed"
   | "cancelled"
   | "expired";
+
+/** A question of an operator request (TASK-86). */
+export interface OperatorQuestion {
+  question: string;
+  options: { label: string; description?: string | null }[];
+  multi_select?: boolean;
+  allow_text?: boolean;
+}
+
+/** The answer of an operator question. */
+export interface OperatorAnswer {
+  selected: string[];
+  text: string | null;
+}
 
 export interface ApprovalRequest {
   id: string;
@@ -1457,6 +1472,14 @@ export interface ApprovalRequest {
   diff?: ApprovalDiff | null;
   /** `chat`: the request waits in the chat, and no phone gets it. */
   channel?: "notify" | "chat";
+  /** `async`: an operator request; nothing waits for it (TASK-86). */
+  mode?: "wait" | "async";
+  kind?: "call" | "question";
+  origin?: "turn" | "code" | null;
+  question?: OperatorQuestion | null;
+  answer?: OperatorAnswer | null;
+  result?: unknown;
+  delivered_at?: string | null;
   can_answer?: boolean;
   answers?: {
     received_at: string;

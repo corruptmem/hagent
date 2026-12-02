@@ -29,6 +29,7 @@ export type ToolGroup =
   | "model"
   | "output"
   | "peer"
+  | "operator"
   | "web_search"
   | "web_fetch"
   | "sub_agent"
@@ -69,6 +70,7 @@ export const GROUP_PHRASES: Record<ToolGroup, [string, string]> = {
   model: ["asked a model 1 time", "asked a model {n} times"],
   output: ["set 1 output", "set {n} outputs"],
   peer: ["used peers 1 time", "used peers {n} times"],
+  operator: ["asked the operator 1 time", "asked the operator {n} times"],
   web_search: ["searched the web 1 time", "searched the web {n} times"],
   web_fetch: ["fetched 1 web page", "fetched {n} web pages"],
   sub_agent: ["ran 1 sub-agent", "ran {n} sub-agents"],
@@ -117,6 +119,7 @@ export const TOOL_NAMES: Record<string, ToolName> = {
   set_goal: { label: "Set goal", group: "plan" },
   claim_goal_done: { label: "Claim goal done", group: "plan" },
   wait_for_milestone: { label: "Mark milestone waiting", group: "plan" },
+  // The tool of old turns (TASK-86 replaced it with operator__ask).
   report_blocked: { label: "Report blocker", group: "plan" },
   read_plan: { label: "Read plan", group: "plan" },
   add_task: { label: "Add plan step", group: "plan" },
@@ -156,6 +159,8 @@ export const TOOL_NAMES: Record<string, ToolName> = {
   output__set: { label: "Set output", group: "output" },
   peer__list: { label: "List peers", group: "peer" },
   peer__send: { label: "Message peer", group: "peer" },
+  operator__ask: { label: "Ask operator", group: "operator" },
+  operator__request_call: { label: "Ask for approval", group: "operator" },
   // The web.
   web_search: { label: "Web search", group: "web_search" },
   web_fetch: { label: "Fetch web page", group: "web_fetch" },

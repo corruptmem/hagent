@@ -22,6 +22,7 @@ import pytest
 from hagent_app.agents import store
 from hagent_app.agents.definition import REMOVED_TURN_FIELDS, TurnLimits
 from hagent_app.agents.models import Agent
+from hagent_app.approvals.delivery import mark_delivered
 from hagent_app.code import wake_store
 from hagent_app.code.contract import (
     MAX_FINGERPRINT_PART,
@@ -694,6 +695,49 @@ async def test_a_request_decision_starts_a_turn_that_shows_it(env: Env) -> None:
     env.clock.advance(hours=1)
     await env.waker.request_decision(agent.id, {"request_id": "r3"})
     assert len(await env.turn()) == 1
+
+
+async def test_an_operator_decision_merges_once_with_its_mark(env: Env) -> None:
+    """TASK-86 AC #4: the decision of an operator request and the mark of
+    its delivery commit together. The decision starts a turn that shows it.
+    A second delivery of the same request finds the mark and merges
+    nothing."""
+    agent = await env.agent()
+    request_id = "d" * 32
+    await env.db.run(
+        lambda c: c.execute(
+            "INSERT INTO approval_requests (id, created_at, expires_at, agent_id, "
+            "agent_version, tool, summary, request, approvers, status, mode, "
+            "kind, origin) VALUES (?, '2026-12-02T10:00:00+00:00', '9999', ?, ?, "
+            "'operator.ask', 's', '{}', '[]', 'answered', 'async', 'question', "
+            "'turn')",
+            (request_id, agent.id, agent.version),
+        )
+    )
+    decision = {
+        "kind": "operator_question",
+        "request_id": request_id,
+        "status": "answered",
+    }
+
+    def mark(conn: Any) -> bool:
+        return mark_delivered(conn, request_id)
+
+    assert await env.waker.operator_decision(agent.id, decision, mark)
+    await env.waker.idle()
+    [(_, wake, _)] = env.starter.turns
+    assert wake.request_decisions == [decision]
+    delivered = await env.db.run(
+        lambda c: c.execute(
+            "SELECT delivered_at FROM approval_requests WHERE id = ?", (request_id,)
+        ).fetchone()[0]
+    )
+    assert delivered is not None
+    # The same request again: the mark fails, so the merge rolls back.
+    assert not await env.waker.operator_decision(agent.id, decision, mark)
+    await env.waker.idle()
+    assert len(env.starter.turns) == 1
+    assert (await env.pending(agent)).request_decisions == []
 
 
 async def test_a_schedule_comes_24_hours_after_the_last_turn(env: Env) -> None:

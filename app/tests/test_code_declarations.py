@@ -22,6 +22,7 @@ from typing import Any
 import pytest
 from apscheduler.triggers.interval import IntervalTrigger
 from hagent_app.agents import Agent
+from hagent_app.approvals.delivery import handler_request
 from hagent_app.code import records
 from hagent_app.code.agent_toml import GOAL_NOTE, MAX_LOC_CHARS, Declarations
 from hagent_app.code.declarations import (
@@ -1105,6 +1106,36 @@ async def test_an_input_invocation_reaches_the_code_with_the_input_values(
     other = await b.rig.invoke(agent, "inv-2", source="event")
     assert other.ok, other.record
     assert other.record.log == ["event", None, values]
+
+
+async def test_an_operator_decision_reaches_the_handler_code(b: Both) -> None:
+    """TASK-86 AC #5: the decision of a request of the handler code starts
+    an invocation with the kind ``operator`` and ``data.operator``."""
+    agent = await _code_agent(b)
+    b.rig.handler(
+        agent,
+        "from hagent import OperatorInvocation, parse_invocation\n"
+        "def handle(raw):\n"
+        "    inv = parse_invocation(raw)\n"
+        "    assert isinstance(inv, OperatorInvocation)\n"
+        "    return {'log': [inv.kind, inv.data['operator']]}\n",
+    )
+    decision = {
+        "kind": "operator_approval",
+        "request_id": "r" * 32,
+        "status": "accepted",
+        "tool": "ha.call_service",
+        "result": {"ok": True, "data": None},
+    }
+    request = handler_request(agent.id, decision)
+    outcome = await b.rig.invoke(
+        agent,
+        source=request.source,
+        data=request.data,
+        caller=request.caller,
+    )
+    assert outcome.ok, outcome.record
+    assert outcome.record.log == ["operator", decision]
 
 
 REQUIRED = """

@@ -41,7 +41,7 @@ from hagent_app.guardrails.runtime import (
 )
 from hagent_app.sandbox.launcher import SANDBOX_ENV, WORKER_ENV
 from hagent_app.tools.audit import AuditCall
-from hagent_app.tools.base import Prepared, ToolContext
+from hagent_app.tools.base import ApprovalOutcome, Prepared, ToolContext
 from hagent_app.tools.executor import (
     ALL_TOOLS,
     CODE_ORIGIN,
@@ -72,8 +72,8 @@ def _code_case(case: Case) -> Case | None:
     tool = _LLM.get(case.tool, case.tool)
     if tool not in CODE_TOOL_NAMES:
         return None
-    if tool.startswith("llm.") and case.code == "tool_off":
-        # The llm tools are on for each code agent.
+    if tool.startswith(("llm.", "operator.")) and case.code == "tool_off":
+        # The llm and operator tools are on for each code agent.
         return None
     # Code cannot wait for a person: approval_required, not the gate.
     expected = "approval_required" if case.code == "approval_unavailable" else case.code
@@ -86,6 +86,34 @@ def _code_case(case: Case) -> Case | None:
 
 
 CODE_CASES = [c for c in map(_code_case, CASES) if c is not None]
+# operator.request_call (TASK-86): an inner call out of scope fails with its
+# own code, and neither call reaches HA, a store or the approval gate.
+CODE_CASES += [
+    Case(
+        "operator.request_call",
+        {"tool": c.tool, "arguments": c.args},
+        c.code,
+        c.definition,
+        c.setup,
+    )
+    for c in CODE_CASES
+    if c.tool in {"ha.call_service", "knowledge.write", "peer.send"}
+    and c.code not in NOT_SCOPE_CODES | {"approval_required"}
+][:6]
+CODE_CASES += [
+    Case(
+        "operator.request_call",
+        {"tool": "operator.ask", "arguments": {"question": "q"}},
+        "invalid_arguments",
+        {"kind": "code"},
+    ),
+    Case(
+        "operator.request_call",
+        {"tool": "sandbox.run", "arguments": {}},
+        "unknown_tool",
+        {"kind": "code"},
+    ),
+]
 
 
 @dataclass
@@ -147,7 +175,8 @@ def test_the_code_tools_exist_and_the_origin_matches() -> None:
 def test_each_code_tool_has_an_out_of_scope_case_from_code() -> None:
     covered = {c.tool for c in CODE_CASES if c.code not in NOT_SCOPE_CODES}
     filters = {t for t in FILTER_TOOLS if t in CODE_TOOL_NAMES}
-    assert CODE_TOOL_NAMES - covered == filters == {"peer.list"}
+    assert CODE_TOOL_NAMES - covered == filters | {"operator.ask"}
+    assert filters == {"peer.list"}
 
 
 @pytest.mark.parametrize("case", CODE_CASES, ids=lambda c: f"{c.tool}-{c.code}")
@@ -169,11 +198,14 @@ async def test_an_out_of_scope_call_from_code_never_reaches_ha_or_a_store(
     assert h.workspace_files() == files
     assert gate.requests == []
     entries = await h.audit.entries(agent.id)
-    assert entries[0].decision == "denied"
-    assert entries[0].reason_code == case.code
-    assert entries[0].tool == case.tool
-    assert entries[0].origin == "code"
-    assert entries[0].invocation_id == "inv-code"
+    # The inner call of operator.request_call (TASK-86) is the denied row;
+    # a refusal of the outer arguments denies the outer call itself.
+    inner = case.tool == "operator.request_call" and case.code != "invalid_arguments"
+    denied = [e for e in entries if e.decision == "denied"]
+    assert denied[0].reason_code == case.code
+    assert denied[0].tool == (case.args["tool"] if inner else case.tool)
+    assert {e.origin for e in entries} == {"code"}
+    assert {e.invocation_id for e in entries} == {"inv-code"}
 
 
 async def test_peer_list_from_code_uses_the_invocation_agent(h: Harness) -> None:
@@ -187,6 +219,63 @@ async def test_peer_list_from_code_uses_the_invocation_agent(h: Harness) -> None
     assert listed.ok, listed.error
     assert h.peers is not None
     assert all(call[1] == agent.id for call in h.peers.calls), h.peers.calls
+
+
+async def test_operator_ask_from_code_uses_the_invocation_agent(h: Harness) -> None:
+    """operator.ask takes no agent ID (TASK-86): an agent_id argument fails,
+    a bad question fails before the operator gets it, and the question is
+    the question of the invocation agent."""
+    agent = await h.agent(kind="code")
+    calls = _calls(h, agent)
+    refused = await calls.run("operator.ask", {"question": "q", "agent_id": "x"})
+    assert refused.error_code == "invalid_arguments"
+    one = await calls.run(
+        "operator.ask", {"question": "q", "options": [{"label": "A"}]}
+    )
+    assert one.error_code == "invalid_arguments"
+    assert h.operator.calls == []
+    asked = await calls.run("operator.ask", {"question": "Which room?"})
+    assert asked.ok, asked.error
+    assert h.operator.calls == [("operator_ask", agent.id, "Which room?")]
+
+
+async def test_request_call_files_a_held_call_and_never_runs_it(
+    h: Harness, gate: SpyGate
+) -> None:
+    """A call from code that needs approval goes to the gate with a deferred
+    context only through operator.request_call (TASK-86)."""
+    agent = await h.agent(
+        kind="code",
+        tools__ha={"level": "control", "scope": {"areas": ["kitchen"]}},
+        approval__services=["light.turn_on"],
+    )
+    calls = _calls(h, agent)
+    call = {
+        "domain": "light",
+        "service": "turn_on",
+        "target": {"entity_id": "light.kitchen"},
+    }
+    plain = await calls.run("ha.call_service", call)
+    assert plain.error_code == "approval_required"
+    assert gate.requests == []
+    seen: list[ToolContext] = []
+
+    async def pending(ctx: ToolContext, tool: str, prepared: Prepared) -> Any:
+        seen.append(ctx)
+        return ApprovalOutcome(
+            False, "approval_pending", "filed as r1", request_id="r1"
+        )
+
+    gate.request = pending  # type: ignore[method-assign]
+    h.reset()
+    filed = await calls.run(
+        "operator.request_call", {"tool": "ha.call_service", "arguments": call}
+    )
+    assert filed.error_code == "approval_pending"
+    assert h.ha.ha_commands() == []
+    [ctx] = seen
+    assert (ctx.origin, ctx.deferred) == ("code", True)
+    assert ctx.arguments == call
 
 
 async def test_a_tool_outside_the_code_set_fails_with_unknown_tool(

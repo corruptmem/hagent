@@ -14,6 +14,7 @@ from hagent_app.agents import Agent, AgentService
 from hagent_app.agents.definition import AgentDefinition, DecisionModelRef
 from hagent_app.agents.pipeline import PipelineSettings
 from hagent_app.agents.store import get_agent
+from hagent_app.approvals.desk import run_deferred
 from hagent_app.ha import HAClient, StateCache
 from hagent_app.http import ChangeEvents
 from hagent_app.outputs import OutputsComponent
@@ -530,6 +531,30 @@ class SpyPeers:
         return await self.service.send(sender, ref, text, invocation_id)
 
 
+class SpyOperator:
+    """The ``OperatorAccess`` of the operator tools (TASK-86), with a record
+    of each question. ``request_call`` runs the inner call through the
+    executor of the harness, as ``OperatorDesk`` does: the inner call
+    records its own store calls."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[Any, ...]] = []
+        self.executor: Any = None
+        # A real ``OperatorDesk``: a test of the approval service sets it.
+        self.desk: Any = None
+
+    async def ask(self, ctx: Any, question: dict[str, Any]) -> dict[str, Any]:
+        self.calls.append(("operator_ask", ctx.agent.id, question["question"]))
+        if self.desk is not None:
+            return await self.desk.ask(ctx, question)  # type: ignore[no-any-return]
+        return {"request_id": "f" * 32, "status": "pending"}
+
+    async def request_call(
+        self, ctx: Any, tool: str, arguments: dict[str, Any]
+    ) -> dict[str, Any]:
+        return await run_deferred(self.executor, ctx, tool, arguments)
+
+
 class FakeForks:
     """The ``ForkAccess`` of the router, with a record of each start (task-58).
 
@@ -661,6 +686,7 @@ class Harness:
     peers: SpyPeers | None = None
     forks: FakeForks = field(default_factory=FakeForks)
     outputs: SpyOutputs | None = None
+    operator: SpyOperator = field(default_factory=SpyOperator)
 
     def workspace_files(self) -> list[str]:
         """Every file and link below the workspaces folder (all agents)."""
@@ -716,6 +742,7 @@ class Harness:
             + (self.peers.calls if self.peers is not None else [])
             + self.forks.calls
             + (self.outputs.calls if self.outputs is not None else [])
+            + self.operator.calls
             + (
                 [("sub_submit", r.agent_id) for r, _ in self.sub_router.submitted]
                 if self.sub_router is not None
@@ -735,6 +762,7 @@ class Harness:
         if self.skills is not None:
             self.skills.calls.clear()
         self.models.calls.clear()
+        self.operator.calls.clear()
         if self.sub_agents is not None:
             self.sub_agents.calls.clear()
         if self.peers is not None:
@@ -802,6 +830,7 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
             peer_service.use_router(sub_router)
             peers = SpyPeers(peer_service)
             forks = FakeForks()
+            operator = SpyOperator()
             outputs = SpyOutputs(db)
             env = ToolEnv(
                 ha=client,
@@ -820,11 +849,13 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 peers=peers,
                 forks=forks,
                 outputs=outputs,
+                operator=operator,
                 shadow=ShadowLog(db),
                 shadow_overlay=ShadowLog(db),
             )
             audit = AuditLog(db)
             executor = ToolExecutor(env, audit, **executor_options)
+            operator.executor = executor
             yield Harness(
                 ha,
                 client,
@@ -848,6 +879,7 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 peers,
                 forks,
                 outputs,
+                operator,
             )
         finally:
             await registry.stop()

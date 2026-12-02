@@ -144,6 +144,19 @@ COMMANDS: tuple[Command, ...] = (
         "hagent peer send --to AGENT_ID --text 'The heating is off.' --live",
     ),
     Command(
+        ("operator", "ask"),
+        "operator.ask",
+        "hagent operator ask --question 'Which room first?' --options "
+        '\'[{"label": "Kitchen"}, {"label": "Hall"}]\' --live',
+    ),
+    Command(
+        ("operator", "request-call"),
+        "operator.request_call",
+        "hagent operator request-call --tool ha.call_service --arguments "
+        '\'{"domain": "light", "service": "turn_on", "target": {"entity_id": '
+        '"light.room_a"}}\' --live',
+    ),
+    Command(
         ("logs", "invocations"),
         "logs.invocations",
         "hagent logs invocations --status failed --limit 5",
@@ -179,6 +192,7 @@ GROUPS = {
     "llm": "Ask a chat model or a decision model.",
     "output": "Set the values of an output of the agent.",
     "peer": "List the peer agents and send them a message.",
+    "operator": "Ask the operator a question or for an approved call.",
     "logs": "Read the invocation records of the agent code.",
 }
 LIVE_RULE = (

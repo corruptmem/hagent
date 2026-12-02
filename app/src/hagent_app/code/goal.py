@@ -32,14 +32,16 @@ Terms:
   open in the plan.
 - **Turn-end state** (TASK-118): a recorded state in which the verifier
   accepts the final answer of a turn: milestone progress (or the goal was
-  set or accepted), each open milestone waits, the agent reported a
-  blocker (``report_blocked``), or the verifier judged a claim. Without
-  one, the verifier rejects the answer and names these ways out. No count
-  of rejections ends a turn ok.
-- **Blocker**: the reason of the agent why it cannot go on with the goal
-  without the operator (``report_blocked``). The goal file keeps it until
-  the operator resumes the goal, the next milestone progress or a new
-  distil. It escalates the goal at once (``escalate``, TASK-109).
+  set or accepted), each open milestone waits, the agent has an open
+  request to the operator, or the verifier judged a claim. Without one,
+  the verifier rejects the answer and names these ways out. No count of
+  rejections ends a turn ok.
+- **Open request** (TASK-86): a question of the agent to the operator
+  (``operator__ask``) or a held call that waits for a decision. It does
+  not pause the goal: the agent goes on with the other work. The agent
+  does not ask again in each turn: an open request is a turn-end state.
+  A turn that only waits on an open request is still an idle turn, unless
+  each open milestone waits.
 - **Runaway**: a turn that the runaway rules end while the verifier
   rejects its answer: the output retries (``GOAL_RETRIES``) run out, or
   ``DetectLoops`` stops a repeated answer. The turn is not ok.
@@ -54,13 +56,13 @@ Terms:
   open milestone waits), and no milestone progressed. A runaway also
   counts as an idle turn, so a model that ignores the verifier escalates.
 - **Escalated goal**: a goal with ``turns.goal_stall_turns`` idle turns in
-  a row. The app escalates it with ``escalate(goal, reason)`` (TASK-109):
-  the goal file records the event and the reason, and the goal panel shows
-  "needs operator". The agent does not go on with the goal work. The
-  operator ends the escalation: with "Resume goal" in the goal panel (the
-  repository event ``goal_resumed``), or with a change of the operator
-  instructions. TASK-86 replaces the helper with a question to the
-  operator.
+  a row (the stall pause). The goal file records the event and the reason,
+  and the goal panel shows "needs operator". The app also asks the
+  operator one question about the stall (``GoalOperator.ask``, TASK-86).
+  The agent does not go on with the goal work. The operator ends the
+  escalation: with an answer to the question, with "Resume goal" in the
+  goal panel (the repository event ``goal_resumed``), or with a change of
+  the operator instructions.
 """
 
 from __future__ import annotations
@@ -70,7 +72,7 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
@@ -210,7 +212,9 @@ class MilestoneWait(_Model):
 
 
 class Blocker(_Model):
-    """The blocker that the agent reported (``report_blocked``)."""
+    """The blocker that the agent reported with the old ``report_blocked``
+    tool. Old goal files hold it. TASK-86 replaced the tool with a question
+    to the operator, so the app no longer writes it."""
 
     reason: str
     at: str
@@ -230,17 +234,19 @@ class GoalFile(_Model):
     """The content of ``.hagent/goal.json``.
 
     - ``idle_turns``: the ok goal turns in a row with no milestone progress.
-    - ``escalation_reason``: why the goal escalated (``escalate``). The
+    - ``escalation_reason``: why the goal escalated (the stall pause). The
       goal panel shows it with "needs operator".
+    - ``escalation_request``: the ID of the question to the operator about
+      the stall, or an empty text (TASK-86).
     - ``requests_at_escalation``: not used since TASK-109. Old goal files
       hold it.
     - ``first_criteria``: the criteria of the last distil. A revision keeps
       them, for the judge.
     - ``rejected``: the last rejected claim since the last distil.
-    - ``blocked``: the last blocker that the agent reported, until the next
-      milestone progress or a new distil.
+    - ``blocked``: the blocker of the old ``report_blocked`` tool. Old goal
+      files hold it; the app clears it at the next milestone progress.
     - A **placeholder** goal file has an empty ``text``: the agent has not
-      distilled a goal yet, but a distil turn recorded a blocker or a
+      distilled a goal yet, but a distil turn recorded an idle turn or a
       runaway (TASK-118). Its status is ``stale`` (a distil is due) or
       ``escalated``.
     """
@@ -253,6 +259,7 @@ class GoalFile(_Model):
     idle_turns: int = 0
     requests_at_escalation: int | None = None
     escalation_reason: str = ""
+    escalation_request: str = ""
     claim: Claim | None = None
     first_criteria: list[Criterion] = Field(default_factory=list)
     rejected: Rejection | None = None
@@ -442,12 +449,14 @@ GOAL_FRAME = (
     "Keep the milestones of the goal in the plan. The plan persists across "
     "turns: mark a milestone completed when it is done. When a milestone "
     "waits for time or outside data, keep it open and mark it with "
-    "`wait_for_milestone` and the reason. When you cannot go on without the "
-    "operator, call `report_blocked` with the reason. When each criterion is "
-    "met, call `claim_goal_done` with the evidence. A verifier decides; you "
-    "cannot mark the goal done. The verifier accepts the final text of a "
-    "turn only after one of these: a milestone completed, each open "
-    "milestone waits, a blocker reported, or a claim judged. The final text "
+    "`wait_for_milestone` and the reason. When you need a decision or a fact "
+    "that only the operator has, ask with `operator__ask` and go on with the "
+    "other work; the answer arrives later as a wake reason. When each "
+    "criterion is met, call `claim_goal_done` with the evidence. A verifier "
+    "decides; you cannot mark the goal done. The verifier accepts the final "
+    "text of a turn only after one of these: a milestone completed, each "
+    "open milestone waits, a request to the operator open, or a claim "
+    "judged. The final text "
     "is then a short progress report: what you did, what you found, and "
     "what is next. Leave the code of the agent running, and commit the work "
     "when it is done."
@@ -470,24 +479,37 @@ DISTIL_GAP = (
     "`set_goal` before you end the turn."
 )
 ESCALATE_GAP = (
-    "The goal made no milestone progress in {turns} turns, and the app "
-    'escalated it to the operator: the goal panel shows "needs operator". '
-    "Do not go on with the goal work. Say in your report what blocks the "
-    "goal and what you need from the operator. Then end the turn."
+    "The goal made no milestone progress in {turns} turns. The app paused it "
+    "and asked the operator about it in the Requests tab. Do not go on with "
+    "the goal work, and do not ask the operator again. End the turn with a "
+    "short report. The answer of the operator resumes the goal."
 )
+# The question of the app to the operator about a stalled goal. The text is
+# the same for each stall of a goal, so a second filing finds the open one.
+STALL_QUESTION = (
+    "The agent paused its goal: {reason}. Goal: {goal} What should the agent "
+    "do now? Your answer resumes the goal."
+)
+STALL_NO_GOAL = "(no goal distilled yet)."
 # The repository event of an operator action that ends an escalation.
 RESUMED_EVENT = "goal_resumed"
 
 
-def escalate(goal: GoalFile, reason: str, *, at: str, turn: int) -> None:
-    """Escalate ``goal`` to the operator (TASK-109): the one way of the app
-    to ask the operator about a goal. It records the event and the reason
-    in the goal file. The goal panel shows "needs operator" with the
-    reason. TASK-86 replaces it with a question to the operator."""
-    goal.status = "escalated"
-    goal.escalation_reason = reason[:MAX_DETAIL]
-    goal.requests_at_escalation = None
-    goal.event(at, turn, "escalated", reason)
+@dataclass(frozen=True, slots=True)
+class GoalOperator:
+    """The link of the goal to the operator (TASK-86), from the runner.
+
+    - ``open_requests``: the count of the open requests of the agent to the
+      operator (questions and held calls).
+    - ``ask``: file one free-text question of the app to the operator.
+      Return the request ID, or ``None`` when no operator can get it.
+    - ``withdraw``: end an open question that the operator no longer needs
+      to answer (the operator resumed the goal in another way).
+    """
+
+    open_requests: Callable[[], Awaitable[int]]
+    ask: Callable[[str], Awaitable[str | None]]
+    withdraw: Callable[[str], Awaitable[None]]
 
 
 def escalated_at(goal: GoalFile) -> str | None:
@@ -504,13 +526,13 @@ WAYS_OUT = (
     "The turn ends only after one of these: complete a milestone of the plan "
     "(mark it completed); mark each open milestone that waits for time or "
     "outside data with `wait_for_milestone`; call `claim_goal_done` when each "
-    "criterion is met; or call `report_blocked` with the reason when you "
-    "cannot go on without the operator."
+    "criterion is met; or, when you cannot go on without the operator, ask "
+    "with `operator__ask` (once: an open question also ends the turn)."
 )
 DISTIL_WAYS_OUT = (
     "The turn ends only after `set_goal`. When the operator instructions give "
-    "no goal that you can distil, set a goal that says so, then call "
-    "`report_blocked` with the reason."
+    "no goal that you can distil, ask the operator with `operator__ask` "
+    "(once: an open question also ends the turn)."
 )
 NUDGE_GAP = "No milestone of the plan was completed in this turn. " + WAYS_OUT
 CLAIM_JUDGED = (
@@ -586,8 +608,11 @@ class GoalState:
     rejected_now: bool = False
     # The verifier judged a claim in this turn (accepted, rejected or failed).
     judged_now: bool = False
-    # The agent reported a blocker in this turn.
-    blocked_now: bool = False
+    # The verifier accepted an answer only for an open request to the
+    # operator (TASK-86).
+    waited_now: bool = False
+    # The link to the operator, or ``None``: a stall then only pauses.
+    operator_link: GoalOperator | None = None
     # The last check of a final answer rejected it.
     unmet: bool = False
     # The verifier rejected the answer at the last output retry: the run
@@ -619,17 +644,20 @@ class GoalState:
         *,
         stall_turns: int,
         resumed_at: str | None = None,
-        decided: bool = False,
+        decided: frozenset[str] = frozenset(),
         plan: PlanStore | None = None,
         side_model: Callable[[str], Model] | None = None,
         answer: bool = False,
+        operator_link: GoalOperator | None = None,
     ) -> GoalState:
         """Load the goal file at the start of a turn. A change of the
         operator instructions marks the goal stale. ``resumed_at``: the time
         of the last "Resume goal" of the operator. A resume after the last
-        escalation ends it. ``decided``: the turn has a decision of an
-        operator request, which ends an escalation too (TASK-127).
-        ``answer``: the turn is an answer turn."""
+        escalation ends it. ``decided``: the IDs of the questions that the
+        operator answered or declined. A decision of the stall question
+        ends the escalation (TASK-86 review S3).
+        ``answer``: the turn is an answer turn. ``operator_link``: the link
+        to the operator (``GoalOperator``)."""
         data = await asyncio.to_thread(brain.read_goal, tree)
         goal = load(data)
         state = cls(
@@ -642,6 +670,7 @@ class GoalState:
             plan=plan,
             side_model=side_model,
             answer=answer,
+            operator_link=operator_link,
         )
         if plan is not None:
             state.plan_before = [i.model_copy() for i in await plan.get_items()]
@@ -649,10 +678,14 @@ class GoalState:
             _LOG.warning("the goal file is not readable; it keeps its escalation")
             state.carry = salvage(data, stall_turns)
         changed = False
+        stall_question = ""
         if goal is not None and goal.operator_sha != state.sha:
             if goal.status != "stale":
                 goal.status = "stale"
                 goal.claim = None
+                # New instructions end a stall pause: the operator no longer
+                # needs to answer its question (TASK-86).
+                stall_question, goal.escalation_request = goal.escalation_request, ""
                 goal.event(
                     state._at(), turn, "stale", "the operator instructions changed"
                 )
@@ -665,9 +698,11 @@ class GoalState:
         ):
             await state.resume("the operator resumed the goal")
         elif decided:
-            await state.resume()
+            await state.resume_on(decided)
         if changed:
             await state.save()
+        if stall_question:
+            await state._withdraw(stall_question)
         state.distil = state.has_operator and (goal is None or goal.status == "stale")
         state.instructions = goal_instructions(goal, distil=state.distil)
         return state
@@ -700,6 +735,18 @@ class GoalState:
         await self.save()
         return "The app wrote the goal file."
 
+    async def resume_on(self, decided: frozenset[str]) -> bool:
+        """End an escalation when ``decided`` holds its stall question: the
+        operator answered or declined it. A decision of another question
+        does not end it (TASK-86 review S3). Return True if the goal was
+        escalated."""
+        goal = self.goal
+        if goal is None or not goal.escalation_request:
+            return False
+        if goal.escalation_request not in decided:
+            return False
+        return await self.resume("the operator decided the stall question")
+
     async def resume(self, why: str = "the operator decided a request") -> bool:
         """End an escalation: the operator resumed the goal ("Resume goal",
         TASK-109) or decided an operator request. The turn start calls it,
@@ -717,8 +764,14 @@ class GoalState:
         goal.escalation_reason = ""
         goal.requests_at_escalation = None
         goal.blocked = None
+        request, goal.escalation_request = goal.escalation_request, ""
         goal.event(self._at(), self.turn, "resumed", why)
         await self.save()
+        if request:
+            # The question about the stall is open after a "Resume goal":
+            # the operator no longer needs to answer it. After an answer
+            # the withdraw changes nothing.
+            await self._withdraw(request)
         self.distil = self.has_operator and goal.status == "stale"
         return True
 
@@ -994,38 +1047,48 @@ class GoalState:
         self.carry = None
         return goal
 
-    async def report_blocked(self, reason: str) -> str:
-        """Record that the agent cannot go on with the goal without the
-        operator, and escalate the goal at once with the reason (lead
-        decision, TASK-109). A wait for time or outside data is
-        ``wait_for_milestone``, not a blocker."""
-        if not self.has_operator:
-            return "Refused: the operator instructions are empty, so there is no goal."
-        if self.goal is not None and self.goal.status == "done" and not self.distil:
-            return "Refused: the verifier already accepted the goal."
-        reason = reason.strip()[:MAX_CRITERION]
-        if not reason:
-            return "Refused: say what blocks the goal and what you need."
+    async def _pause(self, goal: GoalFile, reason: str) -> None:
+        """The stall pause (TASK-86): escalate ``goal`` and ask the operator
+        one question about it. The goal file records the event, the reason
+        and the request ID. A failed question still pauses the goal: the
+        goal panel shows "needs operator"."""
         at = self._at()
-        # A distil turn with no goal file records the blocker in a
-        # placeholder goal file.
-        goal = self._placeholder()
-        goal.blocked = Blocker(reason=reason, at=at, turn=self.turn)
-        if self.distil:
-            # The current hash keeps the escalation: a stale hash would end
-            # it at the next turn. The end of the escalation asks for a
-            # distil again.
-            goal.operator_sha = self.sha
-            goal.distil_pending = True
-        escalate(goal, reason, at=at, turn=self.turn)
-        self.blocked_now = True
-        await self.save()
-        return (
-            "The blocker is recorded, and the goal is escalated to the "
-            "operator: no follow-up turn comes until the operator resumes "
-            "the goal or changes the instructions. End the turn with a short "
-            "report of what blocks the goal and what you need."
+        goal.status = "escalated"
+        goal.escalation_reason = reason[:MAX_DETAIL]
+        goal.requests_at_escalation = None
+        goal.event(at, self.turn, "escalated", reason)
+        if self.operator_link is None:
+            return
+        question = STALL_QUESTION.format(
+            reason=reason, goal=goal.text[:MAX_CRITERION] or STALL_NO_GOAL
         )
+        try:
+            request = await self.operator_link.ask(question)
+        except Exception:
+            _LOG.exception("cannot ask the operator about the stalled goal")
+            return
+        if request:
+            goal.escalation_request = request
+
+    async def _withdraw(self, request_id: str) -> None:
+        """Withdraw the open stall question ``request_id``. A failure is
+        logged."""
+        if self.operator_link is None:
+            return
+        try:
+            await self.operator_link.withdraw(request_id)
+        except Exception:
+            _LOG.exception("cannot withdraw the stall question %s", request_id)
+
+    async def _waiting_on_operator(self) -> bool:
+        """Whether the agent has an open request to the operator."""
+        if self.operator_link is None:
+            return False
+        try:
+            return await self.operator_link.open_requests() > 0
+        except Exception:
+            _LOG.exception("cannot count the open operator requests")
+            return False
 
     def tools(self) -> list[ModelTool[None]]:
         """The goal tools of the turn. The set is the same in each turn, so
@@ -1062,21 +1125,10 @@ class GoalState:
             step is completed or cancelled."""
             return await self.wait_for_milestone(milestone, reason)
 
-        async def report_blocked(reason: str) -> str:
-            """Report that you cannot go on with your goal without the
-            operator: for example a missing permission, a missing device or
-            instructions that conflict. `reason` says what blocks the goal
-            and what you need. The goal escalates to the operator at once,
-            and no follow-up turn comes until the operator resumes it. Use
-            `wait_for_milestone` instead when a milestone only waits for
-            time or outside data."""
-            return await self.report_blocked(reason)
-
         return [
             ModelTool(set_goal),
             ModelTool(claim_goal_done),
             ModelTool(wait_for_milestone),
-            ModelTool(report_blocked),
         ]
 
     # -------------------------------------------------------- the verifier
@@ -1101,22 +1153,24 @@ class GoalState:
         if not self.has_operator:
             return None
         if goal is None or self.distil:
-            if self.answer or self.blocked_now:
+            if self.answer:
+                return None
+            if await self._waiting_on_operator():
+                self.waited_now = True
                 return None
             return f"{DISTIL_GAP} {DISTIL_WAYS_OUT}"
         if goal.status == "done":
             return None
         if goal.status == "escalated":
-            # The prompt asks for a report of what blocks the goal. The
-            # verifier accepts the answer: the operator decides next.
+            # The app asked the operator about the stall. The verifier
+            # accepts the answer: the operator decides next.
             return None
         if goal.claim is not None:
-            # A claim of the turn is judged first, also after a blocker.
             gap = await self._judge(goal, goal.claim)
-            if gap is None or self.blocked_now:
+            if gap is None:
                 return None
             return f"{gap}\n{CLAIM_JUDGED}"
-        if self.blocked_now or self.answer:
+        if self.answer:
             return None
         if (
             # With the plan tools off there are no milestones: no nudge.
@@ -1126,6 +1180,9 @@ class GoalState:
             or await self.progress()
             or await self.all_waiting()
         ):
+            return None
+        if await self._waiting_on_operator():
+            self.waited_now = True
             return None
         return NUDGE_GAP
 
@@ -1303,11 +1360,8 @@ class GoalState:
             # that it could do.
             goal.idle_turns += 1
             if goal.idle_turns >= self.stall_turns:
-                escalate(
-                    goal,
-                    f"no milestone progress in {goal.idle_turns} turns",
-                    at=self._at(),
-                    turn=self.turn,
+                await self._pause(
+                    goal, f"no milestone progress in {goal.idle_turns} turns"
                 )
         await self.save()
         if goal.status != "active" or not ok:
@@ -1315,10 +1369,11 @@ class GoalState:
         return "open", progress
 
     async def _end_distil(self, *, ran_away: bool) -> None:
-        """Count a distil turn that did not distil (TASK-118): a runaway
-        adds one idle turn, so that a goal that cannot be distilled still
-        escalates. A blocker already escalated the goal (TASK-109)."""
-        if not (ran_away or (self.blocked_now and not self.answer)):
+        """Count a distil turn that did not distil (TASK-118): a runaway,
+        or a turn that ended only on an open request to the operator, adds
+        one idle turn, so that a goal that cannot be distilled still
+        escalates."""
+        if not (ran_away or (self.waited_now and not self.answer)):
             return
         goal = self._placeholder()
         if goal.status == "escalated":
@@ -1340,12 +1395,7 @@ class GoalState:
             # distil again.
             goal.operator_sha = self.sha
             goal.distil_pending = True
-            escalate(
-                goal,
-                f"no goal distilled in {goal.idle_turns} turns",
-                at=at,
-                turn=self.turn,
-            )
+            await self._pause(goal, f"no goal distilled in {goal.idle_turns} turns")
         await self.save()
 
     def prompt_text(self) -> str:
@@ -1367,11 +1417,6 @@ class GoalState:
                     f" Turns in a row with no goal distilled: {goal.idle_turns} "
                     f"of {self.stall_turns}."
                 )
-                if goal.blocked is not None:
-                    text += (
-                        f" You reported a blocker in turn {goal.blocked.turn}: "
-                        f"{goal.blocked.reason}."
-                    )
             return text
         lines = [f"## Goal\n\nStatus: {goal.status}. Goal: {goal.text}"]
         if goal.status == "stale":
@@ -1390,11 +1435,6 @@ class GoalState:
                 f'Milestone "{w.milestone}" waits since turn {w.turn} ({w.at}): '
                 f"{w.reason}."
                 for w in goal.waits
-            )
-        if goal.blocked is not None and goal.status in ("active", "escalated"):
-            lines.append(
-                f"You reported a blocker in turn {goal.blocked.turn}: "
-                f"{goal.blocked.reason}."
             )
         if goal.verdicts:
             last = goal.verdicts[-1]

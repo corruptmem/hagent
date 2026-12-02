@@ -110,6 +110,11 @@ if TYPE_CHECKING:
 
 _LOG = logging.getLogger(__name__)
 
+
+class _NoMergeError(Exception):
+    """Rolls back a merge whose ``also`` step returned False."""
+
+
 TICK_SECONDS = 30.0
 SCHEDULE_CHECK_SECONDS = 60.0
 DIRTY_CHECK_SECONDS = 15 * 60.0
@@ -818,6 +823,27 @@ class Waker:
             agent_id, lambda wake: wake.add_request_decision(dict(decision))
         )
 
+    async def operator_decision(
+        self,
+        agent_id: str,
+        decision: Mapping[str, Any],
+        mark: Callable[[sqlite3.Connection], object],
+    ) -> bool:
+        """Merge the decision of an asynchronous operator request (TASK-86)
+        as a ``request_decision`` reason. ``mark`` runs in the same
+        transaction, so the delivery and the reason commit together. When
+        ``mark`` returns False (another delivery marked the request first),
+        the transaction rolls back and adds no reason. The operator
+        answered, so a turn starts soon when none runs; a running turn
+        takes the reason before its next model request. False: the wake
+        service took no reason."""
+        merged = await self._merge(
+            agent_id, lambda wake: wake.add_request_decision(dict(decision)), mark
+        )
+        if merged:
+            self._kick(agent_id)
+        return merged
+
     async def chat(self, agent_id: str, message: Mapping[str, Any]) -> None:
         """Merge one chat message of the user. A person waits, so a turn
         starts at once when none runs."""
@@ -1029,20 +1055,32 @@ class Waker:
             if wait.agent_id == agent_id and wait.state == "pending":
                 wait.reason = reason
 
-    async def _merge(self, agent_id: str, change: Callable[[Wake], None]) -> bool:
+    async def _merge(
+        self,
+        agent_id: str,
+        change: Callable[[Wake], None],
+        also: Callable[[sqlite3.Connection], object] | None = None,
+    ) -> bool:
+        """Merge ``change`` into the pending wake of the agent. ``also``
+        runs in the same transaction; a False result rolls it back."""
         if not self.enabled() or await self._limits(agent_id) is None:
             return False
         now = self._iso()
 
-        def merge(conn: sqlite3.Connection) -> None:
-            with transaction(conn):
-                row = wake_store.load(conn, agent_id)
-                change(row.wake)
-                wake_store.save(conn, agent_id, row, now)
+        def merge(conn: sqlite3.Connection) -> bool:
+            try:
+                with transaction(conn):
+                    row = wake_store.load(conn, agent_id)
+                    change(row.wake)
+                    wake_store.save(conn, agent_id, row, now)
+                    if also is not None and also(conn) is False:
+                        raise _NoMergeError  # noqa: TRY301 - rolls back
+            except _NoMergeError:
+                return False
+            return True
 
         async with self._state(agent_id).lock:
-            await self.parts.db.run(merge)
-        return True
+            return await self.parts.db.run(merge)
 
     # ------------------------------------------------------------ turns
 

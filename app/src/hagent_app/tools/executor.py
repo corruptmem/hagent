@@ -17,7 +17,12 @@
    if the target changed, the call fails with ``approval_stale``. The gate
    can return ``ApprovalOutcome`` with a denial code, for example
    ``approval_timeout``. If the invocation is cancelled during the wait,
-   the executor records ``approval_cancelled``.
+   the executor records ``approval_cancelled``. A context with ``deferred``
+   (a code turn, TASK-86) waits for no person: the gate files an
+   asynchronous request and the call fails with ``approval_pending``. The
+   app runs the call again after an accept, with ``approved_request``: the
+   same steps run, and the gate accepts only the call that the approver
+   saw.
 6. For a call that changes HA, or a tool that is ``audited`` (the
    ``manage`` tools): write the audit row with status ``pending``. If the
    write fails, stop.
@@ -83,6 +88,7 @@ from hagent_app.tools.fork_tools import FORK_TOOLS
 from hagent_app.tools.ha_tools import HA_TOOLS
 from hagent_app.tools.manage import MANAGE_TOOLS
 from hagent_app.tools.manage_change import MANAGE_CHANGE_TOOLS
+from hagent_app.tools.operator_tools import OPERATOR_TOOLS
 from hagent_app.tools.output_tools import OUTPUT_TOOLS
 from hagent_app.tools.peer_tools import PEER_TOOLS
 from hagent_app.tools.pipeline_tools import PIPELINE_TOOLS
@@ -123,6 +129,7 @@ ALL_TOOLS: tuple[Tool, ...] = (
     + PEER_TOOLS
     + FORK_TOOLS
     + OUTPUT_TOOLS
+    + OPERATOR_TOOLS
 )
 # The tools that the code of a code agent can call through the client
 # library (design-code-first 10.3). The app enforces this set: the worker is
@@ -148,6 +155,9 @@ CODE_TOOL_NAMES: frozenset[str] = frozenset(
         "output.set",
         "peer.list",
         "peer.send",
+        # TASK-86: asynchronous requests to the operator.
+        "operator.ask",
+        "operator.request_call",
     }
 )
 # The origin of a call from code (``ToolContext.origin``). ``code/calls.py``
@@ -290,7 +300,9 @@ class ToolExecutor:
         copy._tools = self._tools
         return copy
 
-    def for_code(self, extra: Iterable[Tool] = ()) -> ToolExecutor:
+    def for_code(
+        self, extra: Iterable[Tool] = (), *, deferred_approvals: bool = False
+    ) -> ToolExecutor:
         """A copy of this executor for the calls from code.
 
         It knows only the tools of ``CODE_TOOL_NAMES``, and ``extra``: a
@@ -298,9 +310,12 @@ class ToolExecutor:
         command of a code turn adds the CLI tools of the turn
         (``conversation_tools.CLI_TOOLS``). It has no approval gate. The
         calls must have the origin ``code``, so a call that needs approval
-        fails with ``approval_required``.
+        fails with ``approval_required``. With ``deferred_approvals``
+        (``operator.request_call``, TASK-86) the copy keeps the gate: a
+        call with a ``deferred`` context files an asynchronous request.
         """
-        copy = ToolExecutor(self._env, self._audit, approval=None)
+        gate = self._approval if deferred_approvals else None
+        copy = ToolExecutor(self._env, self._audit, approval=gate)
         copy._tools = {n: t for n, t in self._tools.items() if n in CODE_TOOL_NAMES}
         copy._tools |= {t.name: t for t in extra}
         return copy
@@ -442,8 +457,13 @@ class ToolExecutor:
 
         # Code cannot wait for a person: no approval request, no queue entry.
         # This check comes before the dry run and the shadow step, so that a
-        # shadow call gets the same refusal as a live call (task-66.7).
-        if approval_needed and (from_code or ctx.shadow):
+        # shadow call gets the same refusal as a live call (task-66.7). A
+        # call from code with ``deferred`` (``operator.request_call``,
+        # TASK-86) waits for no person: the gate files it. The run of an
+        # accepted request (``approved_request``) waits for no person
+        # either: the gate checks it against the request.
+        code_waits = from_code and not ctx.deferred and ctx.approved_request is None
+        if approval_needed and (code_waits or ctx.shadow):
             return await self._deny(
                 call,
                 APPROVAL_REQUIRED,
@@ -466,9 +486,11 @@ class ToolExecutor:
             if shadow is not None:
                 return shadow
 
-        # The approval hook.
+        # The approval hook. The gate of an asynchronous approval (TASK-86)
+        # stores the raw arguments, to run the call again after an accept.
         if approval_needed:
-            outcome = await self._approve(ctx, call, name, prepared)
+            gate_ctx = replace(ctx, arguments=dict(arguments)) if ctx.deferred else ctx
+            outcome = await self._approve(gate_ctx, call, name, prepared)
             if isinstance(outcome, ToolResult):
                 return outcome
             stale = await self._recheck(prepared)
@@ -483,7 +505,12 @@ class ToolExecutor:
             )
 
         audit_id = None
-        if call_changes_ha(tool, prepared) or tool.audited or from_code:
+        if (
+            call_changes_ha(tool, prepared)
+            or tool.audited
+            or from_code
+            or ctx.approved_request is not None
+        ):
             # No HA change, no audited call and no call from code without
             # its audit row.
             try:
