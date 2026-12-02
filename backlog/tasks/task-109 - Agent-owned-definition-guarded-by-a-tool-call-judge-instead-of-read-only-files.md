@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder-109'
 created_date: '2026-12-02 01:13'
-updated_date: '2026-12-02 09:25'
+updated_date: '2026-12-02 10:07'
 labels: []
 dependencies:
   - TASK-100
@@ -63,7 +63,9 @@ Phase 4 (aa6563b): minimal preamble edits (layout lines, Guarded files paragraph
 Phase 5 (b9de0e8): Requests tab lists guarded changes (reach first); ADR, design-code-first note, api.md, changes/TASK-109.md.
 Merge impl2 (2df3343): TASK-118 escalate renamed note_blocker; escalate stays the TASK-109 helper.
 
-Review fixes (ac8575b): the apply re-reads the live agent and the hooks refresh it (two cores in one turn = two versions); the parser ignores [judge]; the reach flag reads the rendered core (tool group booleans, HA level/scope/services, store access, removed approvals); a cut diff and a full scan fail closed; a test runs the production judge_model outside a turn. Open for the lead: report_blocked records a note only (note_blocker), not an escalation; the goal.json write skips gate.call (no executor audit row); the core/operator approval code paths are dead and their tests were removed; the prompt keeps the '# OPERATOR.md' header and source label (TASK-114).
+Review fixes (ac8575b): the apply re-reads the live agent and the hooks refresh it (two cores in one turn = two versions); the parser ignores [judge]; the reach flag reads the rendered core (tool group booleans, HA level/scope/services, store access, removed approvals); a cut diff and a full scan fail closed; a test runs the production judge_model outside a turn. Open for the lead: the goal.json write skips gate.call (no executor audit row); the core/operator approval code paths are dead and their tests were removed; the prompt keeps the '# OPERATOR.md' header and source label (TASK-114).
 
 Lead decision (cafce86): report_blocked escalates the goal at once with the blocker reason; note_blocker removed. In a distil turn the escalated placeholder keeps the current hash and asks for a distil at the resume. The resume clears the blocker.
+
+Review fixes (aad1359..b45a396): B1 tool paths normalised as the tree workspace does; B2 commit, run and test copies, AGENTS.md and private skills read the accepted view, a change during the judge call is reverted and recorded, a failed check blocks the commit, test run and reload; S1 diff prompt through the harness tool_call_prompt; S2 judge model from the operator-only setting guard_judge_model, a build failure rejects each change; S3 reach flag on the parsed core with more fields; S4 operator_sha on each record and an 'operator section changed' marker; S6 backup table and revert file for the runaway-limits migration.
 <!-- SECTION:NOTES:END -->
