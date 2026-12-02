@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder-109'
 created_date: '2026-12-02 01:13'
-updated_date: '2026-12-02 02:21'
+updated_date: '2026-12-02 08:05'
 labels: []
 dependencies:
   - TASK-100
@@ -54,4 +54,6 @@ Lead note 2026-12-02: hagent never lowers workspace authority, so skills in an a
 Phase 1 done (commit on task-109): ADR docs/decisions/2026-12-02-guard-the-agent-definition-with-a-tool-call-judge.md; installation setting allowed_models (providers/allowed_models.py; fnmatch on provider/model, unset = each model) checked by DefinitionChecker at each save and by ProvidersComponent.check_allowed at each chat and decision model call charged to an agent; OPERATOR_ONLY_SETTINGS (installation_daily_budget_usd, approvals, sandbox_limits, allowed_models) refused for agent actors in SettingsService and manage.change_settings (operator_only_setting); Settings UI field. Pre-existing failure not from this branch: test_tool_names_fixture (TASK-100 goal tools missing from frontend tool-names.json). Phase 2 blocked on operator questions in the ADR: reach fields (mode, tools.manage, peers, knowledge) in [core], and .hagent/ staying app-owned.
 
 Phase 1 fix: ModelNotAllowedError derives from ProviderError (turn, rule and decision paths catch it). An installation refusal_fallback_model out of allowed_models counts as off (SettingsComponent.refusal_fallback_model), so a narrowed list does not stop each code turn; the definition models (chat, summary, own fallback, guardrails.models) are checked at save. ADR decision 5 reworded: .hagent/ stays root-owned with its read-only bind; the goal.json refusal becomes a judged, app-executed write. Open questions rephrased as confirmations with defaults.
+
+Phase 2 (41db51f): core = [core] table of agent.toml between marker lines; operator section of AGENTS.md between markers, byte-exact. DB stays source of truth in phase 2: the sync writes both parts back (event rendered_part_restored); phase 3 swaps this for the accepted snapshot + judge. Sync migrates core.toml/OPERATOR.md away. Operator readers go through RepoService.operator_instructions (falls back to the definition text). requests/OPERATOR.md intake removed; goal escalation via goal.escalate(goal, reason), goal panel 'needs operator' + Resume goal (POST conversation/goal/resume, event goal_resumed). Lead limits decision: model_calls 1000, tool_calls 100000, budget.max_tool_calls 10000, fix_attempts 50, runs_per_turn ceiling 1000, wider ranges; migration 20261202074107 lifts old defaults.
 <!-- SECTION:NOTES:END -->
