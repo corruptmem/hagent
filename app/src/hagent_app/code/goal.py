@@ -619,6 +619,7 @@ class GoalState:
         *,
         stall_turns: int,
         resumed_at: str | None = None,
+        decided: bool = False,
         plan: PlanStore | None = None,
         side_model: Callable[[str], Model] | None = None,
         answer: bool = False,
@@ -626,7 +627,9 @@ class GoalState:
         """Load the goal file at the start of a turn. A change of the
         operator instructions marks the goal stale. ``resumed_at``: the time
         of the last "Resume goal" of the operator. A resume after the last
-        escalation ends it. ``answer``: the turn is an answer turn."""
+        escalation ends it. ``decided``: the turn has a decision of an
+        operator request, which ends an escalation too (TASK-127).
+        ``answer``: the turn is an answer turn."""
         data = await asyncio.to_thread(brain.read_goal, tree)
         goal = load(data)
         state = cls(
@@ -660,15 +663,9 @@ class GoalState:
             and resumed_at is not None
             and resumed_at > (escalated_at(goal) or "")
         ):
-            pending = goal.distil_pending or not goal.text
-            goal.status = "stale" if pending else "active"
-            goal.distil_pending = False
-            goal.idle_turns = 0
-            goal.escalation_reason = ""
-            goal.requests_at_escalation = None
-            goal.blocked = None
-            goal.event(state._at(), turn, "resumed", "the operator resumed the goal")
-            changed = True
+            await state.resume("the operator resumed the goal")
+        elif decided:
+            await state.resume()
         if changed:
             await state.save()
         state.distil = state.has_operator and (goal is None or goal.status == "stale")
@@ -702,6 +699,28 @@ class GoalState:
         self.goal = goal
         await self.save()
         return "The app wrote the goal file."
+
+    async def resume(self, why: str = "the operator decided a request") -> bool:
+        """End an escalation: the operator resumed the goal ("Resume goal",
+        TASK-109) or decided an operator request. The turn start calls it,
+        and also the delivery of a decision that joins a running turn
+        (TASK-127). The instructions of a running turn stay as they are;
+        the goal part of the next request shows the new status. Return True
+        if the goal was escalated."""
+        goal = self.goal
+        if goal is None or goal.status != "escalated":
+            return False
+        pending = goal.distil_pending or not goal.text
+        goal.status = "stale" if pending else "active"
+        goal.distil_pending = False
+        goal.idle_turns = 0
+        goal.escalation_reason = ""
+        goal.requests_at_escalation = None
+        goal.blocked = None
+        goal.event(self._at(), self.turn, "resumed", why)
+        await self.save()
+        self.distil = self.has_operator and goal.status == "stale"
+        return True
 
     async def save(self) -> None:
         """Write the goal file. A file over ``MAX_GOAL_BYTES`` first loses

@@ -892,6 +892,13 @@ INBOX_HEAD = (
 )
 
 
+def operator_decided(wake: Wake) -> bool:
+    """Whether ``wake`` has a decision of the operator on an operator
+    request: it ends a goal escalation. A decision of another kind (a
+    package request) does not."""
+    return any(d.get("kind") == "operator" for d in wake.request_decisions)
+
+
 def inbox_text(wake: Wake) -> str:
     """The text of the wake reasons that join a running turn (TASK-80.3)."""
     body = wake_text(wake).removeprefix("## Wake reasons")
@@ -904,9 +911,14 @@ class WakeInbox(AbstractCapability[None]):
     turn, before each model request (TASK-80.3). ``take`` asks the wake
     service for them; it marks them as handled by this turn. The text goes
     into the request with ``RunContext.enqueue``, the built-in way of
-    Pydantic AI to add a message mid-run."""
+    Pydantic AI to add a message mid-run.
+
+    A decision of the operator that joins the turn ends a goal escalation
+    of ``goal`` at once, as at the start of a turn (TASK-127). The text then
+    also shows the new goal status."""
 
     take: Callable[[], Awaitable[Wake | None]] | None = None
+    goal: GoalState | None = None
 
     async def before_model_request(
         self, ctx: RunContext[None], request_context: ModelRequestContext
@@ -915,7 +927,13 @@ class WakeInbox(AbstractCapability[None]):
             return request_context
         joined = await self.take()
         if joined is not None and not joined.empty():
-            ctx.enqueue(inbox_text(joined))
+            text = inbox_text(joined)
+            goal = self.goal
+            if goal is not None and operator_decided(joined) and await goal.resume():
+                goal_text = goal.prompt_text()
+                if goal_text:
+                    text += "\n\n" + goal_text
+            ctx.enqueue(text)
         return request_context
 
 
@@ -1682,6 +1700,7 @@ class ConversationRunner:
             plan,
             turn_id,
             operator=operator,
+            decided=operator_decided(wake),
             # A turn that answers the operator or another reason outside
             # the goal ends with its answer (TASK-118, lead decision).
             answer=bool(ANSWER_REASONS & set(wake.kinds())),
@@ -1885,12 +1904,14 @@ class ConversationRunner:
         turn_id: int,
         *,
         operator: str,
+        decided: bool = False,
         answer: bool = False,
     ) -> GoalState | None:
         """The goal of the turn (TASK-100), or ``None`` with the ``goal``
         capability off. It loads ``.hagent/goal.json``: a change of the
         operator instructions (``operator``, the operator section of
-        ``AGENTS.md``) marks the goal stale."""
+        ``AGENTS.md``) marks the goal stale. A "Resume goal" of the
+        operator or a request decision (``decided``) ends an escalation."""
         definition = agent.definition
         if not definition.capabilities.goal:
             return None
@@ -1909,6 +1930,7 @@ class ConversationRunner:
             self.parts.now,
             stall_turns=definition.turns.goal_stall_turns,
             resumed_at=resumed_at,
+            decided=decided,
             plan=plan,
             answer=answer,
         )
@@ -2166,7 +2188,8 @@ class ConversationRunner:
             ),
             RepairToolArguments(),
             WakeInbox(
-                take=None if cache_compaction else self._inbox(agent.id, turn_id)
+                take=None if cache_compaction else self._inbox(agent.id, turn_id),
+                goal=goal,
             ),
             PlanSaver(plan=plan, tree=tree),
             *self._refusal(agent, chat, model, turn_id),
