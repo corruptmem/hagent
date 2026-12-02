@@ -1,0 +1,1 @@
+- UI: clock times show seconds (TASK-112), for example 14:05:09.

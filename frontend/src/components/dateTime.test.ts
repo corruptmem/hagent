@@ -8,8 +8,15 @@ describe("formatDate", () => {
     const expected = new Intl.DateTimeFormat(undefined, {
       hour: "2-digit",
       minute: "2-digit",
+      second: "2-digit",
     }).format(new Date(AT));
     expect(formatDate(AT, "time")).toBe(expected);
+  });
+
+  it("shows seconds in clock times", () => {
+    expect(formatDate(AT, "time")).toContain("09");
+    expect(formatDate(AT, "dateTime")).toContain("09");
+    expect(formatDate(AT, "readable")).toContain("09");
   });
 
   it("takes a Date, a number or an ISO text", () => {
