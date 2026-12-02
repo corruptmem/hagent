@@ -759,4 +759,42 @@ describe("the trace side panel", () => {
       await screen.findByRole("list", { name: "Invocations" }),
     ).toBeVisible();
   });
+
+  it("shows a taller row of three lines at phone width (TASK-106)", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(max-width: 720px)",
+      media: query,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    }));
+    renderWith({ rows: makeLog(3) }, "/inspect/invocations");
+    const list = await screen.findByRole("list", { name: "Invocations" });
+    const item = within(list).getAllByRole("listitem")[0];
+    expect(item).toHaveStyle({ height: "84px" });
+    const row = item?.querySelector(".activity-row");
+    expect(row).toHaveClass("phone");
+    const lines = row?.querySelectorAll(":scope > .activity-line") ?? [];
+    expect(lines).toHaveLength(2);
+    // Line 1: the time, the agent, the result and the cost.
+    expect(lines[0]?.querySelector("a.activity-time")).not.toBeNull();
+    expect(lines[0]?.querySelector(".activity-agent")).not.toBeNull();
+    expect(lines[0]?.querySelector(".badge:not(.path-badge)")).not.toBeNull();
+    expect(lines[0]?.querySelector(".activity-num.cost")).not.toBeNull();
+    // Line 2: the source, the path and the duration.
+    expect(lines[1]).toHaveClass("activity-meta");
+    expect(lines[1]?.querySelector(".activity-source")).not.toBeNull();
+    expect(lines[1]?.querySelector(".path-badge")).not.toBeNull();
+    expect(lines[1]?.querySelector(".activity-num.duration")).not.toBeNull();
+    expect(row?.querySelector(":scope > .activity-preview")).not.toBeNull();
+  });
+
+  it("keeps the one-line row at desktop width", async () => {
+    renderWith({ rows: makeLog(3) }, "/inspect/invocations");
+    const list = await screen.findByRole("list", { name: "Invocations" });
+    const item = within(list).getAllByRole("listitem")[0];
+    expect(item).toHaveStyle({ height: `${String(ROW)}px` });
+    const row = item?.querySelector(".activity-row");
+    expect(row).not.toHaveClass("phone");
+    expect(row?.querySelectorAll(":scope > .activity-line")).toHaveLength(1);
+  });
 });

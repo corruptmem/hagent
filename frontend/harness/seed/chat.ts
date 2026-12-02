@@ -5,6 +5,7 @@ import type {
 } from "../../src/api/types";
 import type {
   Conversation,
+  GoalView,
   TranscriptPart,
   TranscriptSource,
   TranscriptTurn,
@@ -562,6 +563,79 @@ export function conversationTurn(
   id: number,
 ): TranscriptTurn | undefined {
   return CONVERSATIONS[agent]?.find((t) => t.id === id);
+}
+
+/** `GET api/agents/{id}/conversation/goal`: a goal for the heating agent. */
+export function goalView(agent: string): GoalView {
+  const set = NOW - 2 * DAY;
+  return {
+    agent_id: agent,
+    enabled: true,
+    stall_turns: 6,
+    goal:
+      agent === HEATING
+        ? {
+            text: "Keep each room within 0.5 °C of its target in the day.",
+            criteria: [
+              {
+                id: "c1",
+                text: "Each room is within 0.5 °C of its target from 07:00 to 22:00.",
+                cites: "keep each room near its target",
+              },
+              {
+                id: "c2",
+                text: "The night setback starts at 22:00.",
+                cites: "lower the heat at night",
+              },
+            ],
+            status: "active",
+            set_at: iso(set),
+            idle_turns: 1,
+            waits: [
+              {
+                milestone: "Check a cold morning",
+                reason: "Needs an outside temperature below 3 °C.",
+                at: iso(NOW - 6 * HOUR),
+                turn: 162,
+              },
+            ],
+            verdicts: [
+              {
+                at: iso(NOW - 3 * HOUR),
+                turn: 163,
+                accepted: false,
+                faithful: true,
+                summary: "The study is 0.8 °C below its target at 08:00.",
+                criteria: [
+                  {
+                    id: "c1",
+                    met: false,
+                    reason: "The study is cold at 08:00.",
+                  },
+                  {
+                    id: "c2",
+                    met: true,
+                    reason: "The setback starts at 22:00.",
+                  },
+                ],
+              },
+            ],
+            history: [
+              {
+                at: iso(set),
+                turn: 150,
+                event: "set",
+                detail: "Operator goal",
+              },
+            ],
+          }
+        : null,
+    milestones: [
+      { content: "Add the study schedule", status: "completed" },
+      { content: "Check a cold morning", status: "pending" },
+    ],
+    progress: { completed: 1, total: 2 },
+  };
 }
 
 export { DAY };

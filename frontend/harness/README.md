@@ -39,10 +39,36 @@ finds a seed that no longer matches the API.
      node harness/shots.mjs <out dir> [filter] [widths] [schemes]
    ```
 
-   The defaults are all screens, 390 and 1440 px, light and dark. The
+   The defaults are all screens, 360, 390, 430 and 1440 px, light and
+   dark. The
    browser clock stops at 2026-11-30 12:00 UTC, so each run gives the same
    relative times.
 
 `shots.mjs` writes `report.json` with the sideways overflow of each
 screen, and prints each route that the fake API does not know. Add a new
-route to `fakeApi.ts` when a new screen needs one.
+route to `fakeApi.ts` when a new screen needs one. At 720 px
+or less it also writes three lists for each screen (TASK-106):
+
+- `small`: each visible control with a **touch target** under 44 by
+  44 px. The touch target is the box of the control, grown by its
+  absolute `::after` box.
+- `taps`: each control whose real tap area is under 44 by 44 px. The
+  script taps each point on the lines through the centre of the control,
+  sideways and up and down, and counts the points that reach it. This
+  finds a target that a box clips or that a neighbour covers, and names
+  the neighbour. The tap test runs in the first colour scheme only.
+- `cut`: each element that ends right of the window outside a box that
+  scrolls or clips sideways.
+
+Exempt: a link or an About button in running text, a link in an
+invocation row (the row takes the tap), a bar of the activity chart, a
+control in a closed section, a control under an open sheet or dialog and
+a control of the chat (a virtual list renders other rows after a scroll).
+
+Each screen at phone width has a second entry, "(open)": the same checks
+with each closed section open. The script prints each entry with an
+overflow, a small target, a missed tap or a cut element. A full run takes
+about 15 minutes.
+
+A full-page screenshot shows the fixed bottom navigation bar at the
+bottom of the first window height, not at the end of the page.

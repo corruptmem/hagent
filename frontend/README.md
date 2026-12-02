@@ -129,6 +129,9 @@ To test the build with the app, run `npm run build`. The app serves
   from now: new invocations show, and a running invocation shows its end.
   Else a button shows the new invocations and scrolls to the top. The
   list renders only the rows in view (`VirtualList`, fixed row height).
+  At phone width a row is 84 px high and has three lines: the time, the
+  agent, the result and the cost; the source, the path and the duration;
+  the preview. Else a row is 60 px high.
 - The Outputs tab of an agent (`src/screens/outputs/`, TASK-111) replaced
   the "Changes to HA" tab. The agent route `changes` redirects to it. The
   app computes the state of each output (`freshness`); the UI does not
@@ -394,9 +397,25 @@ Classes for the other patterns:
 
 ### Layout rules
 
-- At 720 px wide or less, the side navigation becomes a top bar: the
-  brand, the event status and the Refresh icon on the first row, the
-  sections below.
+- At 720 px wide or less (the **phone width**, `PHONE_QUERY`), the
+  sections of the side navigation become a fixed bar at the bottom of the
+  window, in reach of one thumb (TASK-106). The brand, the event status
+  and the Refresh icon are one row at the top. This row scrolls away with
+  the page. The page, the toasts and the chat height (`useFillHeight`)
+  leave room for the bar. A dialog and the trace sheet show above it.
+- At phone width, each control is a **touch target** of at least 44 by
+  44 px. A touch target is the area that takes a tap. Buttons, text
+  fields, selects, tabs and collapsible lines grow to 44 px. A small
+  control (an About button, a switch, a text link) keeps
+  its look and gets an invisible `::after` box around it. The section
+  "Touch targets at phone width" at the end of `src/styles.css` holds
+  these rules. Add a new small control to it.
+- A visible control is above the invisible boxes (`z-index: 1`): where a
+  box meets a neighbour, the neighbour takes the tap. Give a small control
+  room on each side, so that its box keeps 44 px.
+- Run `harness/shots.mjs` after a layout change. At phone width it taps
+  each control and reports each tap area under 44 px, and each element
+  that the window cuts at the right edge.
 - The agent screen shows the location (Agents › agent › tab), the agent
   kind ("Code agent" or "Pipeline agent") and the shadow mode in its header,
   and one row of tabs. Every agent screen is two steps from the agent
