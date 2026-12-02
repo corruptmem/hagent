@@ -23,6 +23,7 @@ from hagent_app.agents import AgentsComponent
 from hagent_app.approvals import ApprovalsComponent
 from hagent_app.change_requests.component import RequestsComponent
 from hagent_app.code import CodeComponent
+from hagent_app.code.definition_writer import AcceptedDefinitionWriter
 from hagent_app.config import Config
 from hagent_app.envs import EnvsComponent
 from hagent_app.ha import HAClient, StateCache, StatesConfig
@@ -199,7 +200,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         inputs=inputs,
     )
     code.definition_check = agents.definition_check
-    code.agents = agents.service
+    code.definitions = AcceptedDefinitionWriter(agents.service, lambda: repos.service)
     http.add_routes(code.routes())
     # The change requests of code agents (TASK-66.9): the intake after each
     # agent commit, the notices and the decisions. It starts after the code
