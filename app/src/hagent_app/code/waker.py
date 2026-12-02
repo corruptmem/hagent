@@ -40,8 +40,13 @@ conversation turn only for them:
   old worker does not count. One turn fails at most one attempt of a
   fingerprint. An attempt with no such failure for ``QUIET_RESET`` (24
   hours) after the new worker took over ends as a success, and its row
-  goes. After ``REPAIR_AFTER`` (3) failed attempts, the app raises an HA
-  repair issue for the fingerprint (``blocked`` on the link): a
+  goes.
+- **Repair issue.** The app counts each issues turn that took a
+  fingerprint and after which the fingerprint failed again: a failed fix
+  attempt, or, with no open attempt, any failure after the last delivery.
+  So an issues turn that does not change the code counts too. Each turn
+  counts once. After ``REPAIR_AFTER`` (3) such turns, the app raises an
+  HA repair issue for the fingerprint (``blocked`` on the link): a
   notification only. The failures still wake the agent. The issue clears
   when the row goes after 24 quiet hours, or when the operator clears it
   (``unblock``).
@@ -522,6 +527,26 @@ def _fails_attempt(fp: FingerprintRow, failure: Failure) -> bool:
     return fp.adopted_at is not None and failure.at >= fp.adopted_at
 
 
+def _failed_again(fp: FingerprintRow, failure: Failure) -> bool:
+    """True if ``failure`` shows that the last issues turn that took ``fp``
+    did not fix it. Close a failed fix attempt.
+
+    With an open fix attempt, only a failure that fails the attempt counts
+    (``_fails_attempt``). With no open attempt, each failure after the last
+    delivery counts: the issues turn did not try a fix, or its fix did not
+    help.
+    """
+    if fp.attempt_at is not None:
+        if not _fails_attempt(fp, failure):
+            return False
+        fp.failed_code = fp.attempt_code
+        fp.attempt_at = None
+        fp.attempt_code = None
+        fp.adopted_at = None
+        return True
+    return fp.shown_at is not None and failure.at >= fp.shown_at
+
+
 def _quiet_success(fp: FingerprintRow, at: str, quiet: timedelta) -> bool:
     """True if ``fp`` had no failure for ``quiet`` before the failure at
     ``at``: after the new worker of its open fix attempt took over, or, with
@@ -811,9 +836,10 @@ class Waker:
             await self.warnings(record.agent_id, entries)
 
     async def failure(self, agent_id: str, failure: Failure) -> None:
-        """Merge one failure by its fingerprint, and count a failed fix
-        attempt. After ``REPAIR_AFTER`` failed attempts, raise the repair
-        issue of the fingerprint. The failure always merges."""
+        """Merge one failure by its fingerprint, and count an issues turn
+        after which the fingerprint failed again (``_failed_again``). After
+        ``REPAIR_AFTER`` such turns, raise the repair issue of the
+        fingerprint. The failure always merges."""
         if not self.enabled() or failure.fingerprint in APP_SIDE:
             return
         if await self._limits(agent_id) is None:
@@ -835,14 +861,14 @@ class Waker:
                     fp.last_at = max(fp.last_at, failure.at)
                     if fp.blocked_at is not None:
                         fp.blocked_count += 1
-                    if _fails_attempt(fp, failure):
-                        fp.failed_code = fp.attempt_code
-                        fp.attempt_at = None
-                        fp.attempt_code = None
-                        fp.adopted_at = None
-                        if fp.failed_turn != fp.attempt_turn:
-                            fp.failed_attempts += 1
-                            fp.failed_turn = fp.attempt_turn
+                    # One count for each issues turn that took the
+                    # fingerprint and after which it failed again.
+                    turn = fp.attempt_turn
+                    if fp.shown_at is not None:
+                        turn = wake_store.turn_at(conn, agent_id, fp.shown_at)
+                    if _failed_again(fp, failure) and fp.failed_turn != turn:
+                        fp.failed_attempts += 1
+                        fp.failed_turn = turn
                         if fp.failed_attempts >= REPAIR_AFTER and fp.blocked_at is None:
                             fp.blocked_at = now
                             fp.blocked_count = 1

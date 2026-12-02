@@ -546,7 +546,7 @@ _DATA = r"""{
  },
  "logs.errors": {
   "args": [],
-  "description": "The error fingerprints of the agent: the failures of the last 7 days with counts, and the fix attempts and blocks.",
+  "description": "The error fingerprints of the agent: the failures of the last 7 days with counts, and the delivery and fix state of each fingerprint ('fix_attempts'; rows 'attention:<hash>' are attention texts). The app keeps waking the agent for a failure that comes again. 'blocked_at' only marks the HA repair issue for the operator.",
   "writes": false
  },
  "logs.invocations": {

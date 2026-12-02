@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-01 00:31'
-updated_date: '2026-12-02 17:35'
+updated_date: '2026-12-02 17:49'
 labels:
   - code-first
   - settings
@@ -56,4 +56,11 @@ Implemented on branch task-82.4.
 Note: bootstrap.py runs in the sandbox; TASK-87 may touch nearby code.
 
 Follow-up: the bootstrap captures log records through a log record factory, not a root handler, so basicConfig/dictConfig/lastResort of the agent code behave as before (tests for basicConfig and a traceback with no handler). The warning size cap counts bytes. mark_shown prunes the fingerprint rows (attention rows could grow). Agent status stays error while a repair issue is open (unchanged link rule). logs.errors description unchanged to avoid regenerating the client wheel.
+
+Review fixes:
+- S1: the bootstrap writes each lone surrogate in a warning text (and in source, file and function) as a backslash escape. _take_warnings drops the warnings of the invocation on any error, never the worker. Test with surrogates in a log record and a warning.
+- S2: AC5 as written. failed_attempts counts each issues turn that took a fingerprint and after which it failed again: a failed fix attempt, or, with no open attempt, any failure after the last delivery. failed_turn now holds that turn (wake_store.turn_at of shown_at), so each turn counts once. Fake-clock tests: three turns without a code change raise one repair issue; a quiet day resets the count. Design 12, api.md and the fragment updated.
+- N6: logs.errors description no longer says blocks; it says the app keeps waking the agent and names the attention:<hash> rows. Client _commands.py and the template lock hash regenerated with hagent_app.code.library and hagent_app.code.wheel --lock.
+- N2: during an invocation only the first warning of each category and file goes to stderr; the item counts all.
+- N5 unchanged (link status stays error while a repair issue is open).
 <!-- SECTION:NOTES:END -->

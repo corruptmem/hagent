@@ -41,9 +41,11 @@ class FingerprintRow:
 
     A row starts at the first delivery of the fingerprint to an issues turn
     (TASK-82.4). ``shown_count`` and ``shown_at`` are the deliveries for the
-    backoff. ``failed_attempts`` counts the issues turns that did not fix
-    the fingerprint. ``blocked_at`` is set when the app raised the HA repair
-    issue for it (the name stays from the old blocks), and
+    backoff. ``failed_attempts`` counts the issues turns that took the
+    fingerprint and after which it failed again: the turns that did not fix
+    it. ``failed_turn`` is the last turn that ``failed_attempts`` counted,
+    so each turn counts once. ``blocked_at`` is set when the app raised
+    the HA repair issue for it (the name stays from the old blocks), and
     ``blocked_count`` counts the failures since then.
     """
 
@@ -340,6 +342,17 @@ def recent_turns(
         PastTurn(datetime.fromisoformat(r[0]), frozenset(json.loads(r[1])))
         for r in rows
     ]
+
+
+def turn_at(conn: sqlite3.Connection, agent_id: str, at: str) -> int | None:
+    """The ID of the turn of an agent that ran at ``at``: the newest turn
+    that started at or before ``at``. ``None`` when there is none."""
+    row = conn.execute(
+        "SELECT id FROM code_turns WHERE agent_id = ? AND started_at <= ? "
+        "ORDER BY started_at DESC, id DESC LIMIT 1",
+        (agent_id, at),
+    ).fetchone()
+    return None if row is None else int(row[0])
 
 
 def last_turn_at(conn: sqlite3.Connection, agent_id: str) -> str | None:

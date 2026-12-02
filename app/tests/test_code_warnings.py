@@ -192,6 +192,59 @@ def test_a_traceback_without_handlers_still_goes_to_stderr(tmp_path: Path) -> No
     assert "Traceback" in err
 
 
+SURROGATE_CODE = """
+import logging
+import warnings
+
+
+def handle(invocation):
+    logging.getLogger("bad\\udcff name").warning("bad \\ud800 text")
+    warnings.warn("odd \\udcff value", UserWarning, stacklevel=1)
+    return {"ok": True}
+"""
+
+
+def test_a_lone_surrogate_in_a_warning_keeps_the_worker(tmp_path: Path) -> None:
+    """S1: a lone surrogate cannot encode as UTF-8. The bootstrap writes it
+    as a backslash escape, and the worker keeps running."""
+    found = _Channel(tmp_path, SURROGATE_CODE)
+    assert found.frame()["type"] == "ready"
+    for ident in ("i1", "i2"):
+        frame = found.invoke(ident, {})
+        assert frame["type"] == "result"
+        items = {w["kind"]: w for w in frame["warnings"]}
+        assert items["log"]["text"] == "bad \\ud800 text"
+        assert items["log"]["source"] == "bad\\udcff name"
+        assert items["warning"]["text"] == "odd \\udcff value"
+    found.close()
+
+
+LOOP_CODE = """
+import warnings
+
+
+def handle(invocation):
+    for n in range(invocation["n"]):
+        warnings.warn(f"loop {n}", UserWarning, stacklevel=1)
+    return None
+"""
+
+
+def test_a_warning_in_a_loop_goes_to_stderr_once_per_invocation(
+    tmp_path: Path,
+) -> None:
+    """N2: only the first warning of each category and file of an
+    invocation goes to stderr. The item counts all of them."""
+    found = _Channel(tmp_path, LOOP_CODE)
+    assert found.frame()["type"] == "ready"
+    for ident in ("i1", "i2"):
+        [item] = found.invoke(ident, {"n": 50})["warnings"]
+        assert (item["count"], item["text"]) == (50, "loop 49")
+    err = found.close()
+    assert err.count("loop 0") == 2
+    assert "loop 1" not in err
+
+
 def test_the_bootstrap_caps_the_warnings(channel: _Channel) -> None:
     frame = channel.invoke("i1", {"logs": 0, "many": MAX_WARNINGS + 5})
     assert len(frame["warnings"]) == MAX_WARNINGS

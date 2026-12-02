@@ -2823,6 +2823,12 @@ wake service, and `code/wakes.py` holds the merge and the rate policy:
   started after the new worker took over: the old worker runs until then,
   and its failures say nothing about the fix. One turn fails at most one
   attempt of a fingerprint.
+- The repair count (`failed_attempts`) counts each issues turn that took
+  a fingerprint and after which the fingerprint failed again. With an
+  open fix attempt, only a failure that fails the attempt counts. With no
+  open attempt, each failure after the last delivery counts. So an issues
+  turn that does not change the code counts too. Each turn counts once.
+  After 3 such turns, the app raises the HA repair issue.
 - An attempt with no such failure for 24 hours after the new worker took
   over ends as a success. A row with no open attempt and no failure for
   that time goes too, also a row with a repair issue: the issue clears.

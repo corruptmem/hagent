@@ -1344,9 +1344,12 @@ the reload itself fails the attempt. The same fingerprint from an
 invocation fails it only when the invocation started after the new worker
 took over. One turn fails at most one attempt of a fingerprint. An attempt
 with no such failure for 24 hours after the new worker took over ends as a
-success, and the count of failed attempts goes back to 0. After 3 failed
-attempts (three issues turns that did not fix it), the fingerprint is
-**blocked**: the app raises one HA repair issue for it, and the agent
+success, and the count of failed attempts goes back to 0.
+`failed_attempts` counts each issues turn that took the fingerprint and
+after which the fingerprint failed again. A failed fix attempt counts. With
+no open attempt, any failure after the delivery counts, so an issues turn
+that does not change the code counts too. Each turn counts once. After 3
+such turns, the fingerprint is **blocked**: the app raises one HA repair issue for it, and the agent
 status in HA is `error`. This is a notification only: the failures of the
 fingerprint still wake the agent under the pacing. The issue clears when
 the fingerprint has no failure for 24 hours, or when the operator clears

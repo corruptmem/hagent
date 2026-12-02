@@ -683,16 +683,54 @@ async def test_a_reload_point_outside_a_turn_starts_no_attempt(env: Env) -> None
     assert await env.db.run(lambda c: wake_store.fingerprints(c, agent.id)) == []
 
 
-async def test_a_turn_without_a_reload_starts_no_attempt(env: Env) -> None:
+async def test_issues_turns_without_a_code_change_raise_the_repair_issue(
+    env: Env,
+) -> None:
+    """AC5 (review S2): an issues turn that does not change the code starts
+    no fix attempt, but it did not fix the fingerprint either. Each issues
+    turn after which the fingerprint fails again counts once, with the fake
+    clock. The third raises the one repair issue."""
     agent = await env.agent()
     fp = "limit:wall:event"
-    for _ in range(4):
+    await env.fail(agent, fp)
+    for turn in (1, 2, 3):
+        assert len(await env.turn()) == 1
+        # Many failures after one turn count once.
+        for _ in range(3):
+            env.clock.advance(minutes=5)
+            await env.fail(agent, fp)
+        row = await _row(env, agent)
+        assert (row.failed_attempts, row.attempt_at, row.shown_count) == (
+            turn,
+            None,
+            turn,
+        )
+        assert env.waker.blocked(agent.id) == ((fp,) if turn == 3 else ())
+        env.clock.advance(hours=2)
+    blocks = [e.action for e in env.events if e.topic == "code_wakes"]
+    assert blocks.count("blocked") == 1
+    # The agent keeps going: the next issues turn takes the fingerprint.
+    [(_, wake, _)] = await env.turn()
+    assert set(wake.failures) == {fp}
+
+
+async def test_a_quiet_day_between_issues_turns_resets_the_count(env: Env) -> None:
+    """AC5: the count of issues turns without a fix starts again after 24
+    hours with no failure."""
+    agent = await env.agent()
+    fp = "limit:wall:event"
+    for _ in range(2):
         await env.fail(agent, fp)
         assert len(await env.turn()) == 1
+        env.clock.advance(minutes=5)
+        await env.fail(agent, fp)
         env.clock.advance(hours=2)
+    assert (await _row(env, agent)).failed_attempts == 2
+    await env.turn()
+    env.clock.advance(hours=25)
+    await env.fail(agent, fp)
     assert env.waker.blocked(agent.id) == ()
-    row = await _row(env, agent)
-    assert (row.failed_attempts, row.attempt_at, row.shown_count) == (0, None, 4)
+    assert await env.db.run(lambda c: wake_store.fingerprints(c, agent.id)) == []
 
 
 async def test_a_restart_keeps_the_counts_and_the_blocks(tmp_path: Path) -> None:
@@ -1307,8 +1345,10 @@ async def test_reloads_that_the_turn_does_not_make_start_no_attempt(
         await env.waker.adopted(agent.id, env.clock.now.isoformat())
     env.clock.advance(seconds=1)
     await env.fail(agent, fp)
+    # No fix attempt starts. The failure after the delivery still counts
+    # the issues turn as a turn without a fix (review S2).
     row = await _row(env, agent)
-    assert (row.attempt_at, row.failed_attempts, row.shown_count) == (None, 0, 1)
+    assert (row.attempt_at, row.failed_attempts, row.shown_count) == (None, 1, 1)
     assert env.waker.blocked(agent.id) == ()
     gate.set()
     await env.waker.idle()

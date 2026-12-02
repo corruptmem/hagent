@@ -41,7 +41,9 @@ and place merge, with a count and the newest text; at most
 The warnings filter ``always`` comes last, so a warning that the default
 filters show once shows in each invocation; the filters of the code and
 the default ignore rules still come first. The warnings still go to
-stderr, as before.
+stderr, but in one invocation only the first warning of each category and
+file goes there. The bootstrap writes each lone surrogate in a text as a
+backslash escape, so each text encodes as UTF-8.
 
 ``sys.stdout`` and ``sys.stderr`` count the bytes that they write. Each
 ``result`` and ``error`` frame holds the counts, so the app knows how much
@@ -142,8 +144,16 @@ def _recv():
 _lock = threading.Lock()
 _state = {{"active": False, "seq": 0, "dropped": 0}}
 
-# The warnings of the active invocation, by source and place.
+# The warnings of the active invocation, by source and place, and the keys
+# of the warnings that went to stderr in it.
 _warned = {{}}
+_forwarded = set()
+
+
+# A lone surrogate (from os.fsdecode or surrogateescape data) cannot encode
+# as UTF-8. The text keeps it as a backslash escape, as stderr does.
+def _clean(value):
+    return str(value).encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 def _note(kind, source, level, path, function, line, text):
@@ -156,12 +166,13 @@ def _note(kind, source, level, path, function, line, text):
             _state["dropped"] += 1
             return
         item = _warned[key] = {{
-            "kind": kind, "source": str(source)[:200], "level": str(level)[:20],
-            "file": str(path)[-300:], "function": str(function)[:200],
+            "kind": kind, "source": _clean(source)[:200],
+            "level": _clean(level)[:20], "file": _clean(path)[-300:],
+            "function": _clean(function)[:200],
             "line": max(0, int(line or 0)), "text": "", "count": 0,
         }}
     item["count"] += 1
-    item["text"] = str(text)[-2000:]
+    item["text"] = _clean(text)[-2000:]
 
 
 _record_factory = logging.getLogRecordFactory()
@@ -185,29 +196,45 @@ warnings.simplefilter("always", append=True)
 _showwarning = warnings.showwarning
 
 
+# During an invocation only the first warning of each source and place goes
+# to stderr, so a warning in a loop does not fill stderr. The count of the
+# item holds the rest.
 def _show(message, category, filename, lineno, file=None, line=None):
+    first = True
     try:
         _note("warning", category.__qualname__, "WARNING", filename, "",
               lineno, message)
+        if _state["active"]:
+            key = (category.__qualname__, filename)
+            first = key not in _forwarded and len(_forwarded) < 1000
+            if first:
+                _forwarded.add(key)
     except Exception:
         pass
-    _showwarning(message, category, filename, lineno, file, line)
+    if first:
+        _showwarning(message, category, filename, lineno, file, line)
 
 
 warnings.showwarning = _show
 
 
+# A bad item drops the warnings of the invocation, never the worker.
 def _take_warnings(frame):
     items = list(_warned.values())
     dropped = _state["dropped"]
-    while items and len(
-        json.dumps(items, ensure_ascii=False).encode()
-    ) > MAX_WARNING_BYTES:
-        items.pop()
-        dropped += 1
+    try:
+        while items and len(
+            json.dumps(items, ensure_ascii=False, allow_nan=False).encode()
+        ) > MAX_WARNING_BYTES:
+            items.pop()
+            dropped += 1
+    except Exception:
+        dropped += len(items)
+        items = []
     frame["warnings"] = items
     frame["warnings_dropped"] = dropped
     _warned.clear()
+    _forwarded.clear()
     _state["dropped"] = 0
     return frame
 
@@ -297,6 +324,7 @@ def main():
             continue
         ident = message.get("id")
         _warned.clear()
+        _forwarded.clear()
         _state["dropped"] = 0
         with _lock:
             _state["active"] = True
