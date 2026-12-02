@@ -206,7 +206,7 @@ every default value.
 | `turns.attention_interval_minutes` | integer | `60` | 0 to 1440. Code agents only. The minimum time between two attention turns. |
 | `turns.attention_turns_per_day` | integer | `6` | 0 to 288. Code agents only. The most attention turns in the last 24 hours. |
 | `turns.commit_reminder_hours` | integer | `6` | 1 to 168. Code agents only. A working tree that stays dirty for this time adds the wake reason `commit_reminder`. |
-| `turns.goal_stall_turns` | integer | `6` | 1 to 100. Code agents only. The agent distils its goal from the operator instructions (design-code-first section 11.2). After this count of idle turns in a row, the goal escalates. An idle turn is an ok turn in which the goal loop ran, the agent had goal work that it could do (not every open milestone waits for time or outside data), and no milestone progressed. Then no follow-up turn comes, and the agent must ask the operator with `requests/OPERATOR.md` instead of going on. The decision of the operator on a request of the kind `operator`, or a change of the operator instructions, ends the escalation. A decision on a request of another kind does not. TASK-100 removed `turns.goal`: an old definition with it still loads, and the next save leaves it out. |
+| `turns.goal_stall_turns` | integer | `6` | 1 to 100. Code agents only. The agent distils its goal from the operator instructions (design-code-first section 11.2). After this count of idle turns in a row, the goal escalates. An idle turn is an ok turn in which the goal loop ran, the agent had goal work that it could do (not every open milestone waits for time or outside data), and no milestone progressed. A turn that a runaway limit ends while the goal verifier rejects its answer also counts (TASK-118): the verifier accepts the answer only after progress, a wait mark on each open milestone, a blocker (`report_blocked`) or a judged claim. Then no follow-up turn comes, and the agent must ask the operator with `requests/OPERATOR.md` instead of going on. The decision of the operator on a request of the kind `operator`, or a change of the operator instructions, ends the escalation. A decision on a request of another kind does not. TASK-100 removed `turns.goal`: an old definition with it still loads, and the next save leaves it out. |
 | `capabilities.thinking` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.announce_working_directory` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.report_stale_files` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
@@ -1782,6 +1782,7 @@ changes them.
     "first_criteria": [{"id": "c1", "text": "...", "cites": "..."}],
     "rejected": null,
     "waits": [{"milestone": "...", "reason": "a week of readings", "at": "...", "turn": 5}],
+    "blocked": {"reason": "no permission for the boiler", "at": "...", "turn": 6},
     "verdicts": [
       {"at": "...", "turn": 4, "accepted": false, "faithful": true,
        "summary": "...", "criteria": [{"id": "c1", "met": false, "reason": "..."}]}
@@ -1800,7 +1801,14 @@ changes them.
   marks it.
 - `history[].event` is `set`, `distilled`, `revised`, `stale`, `claimed`,
   `done`, `rejected`, `verify_failed`, `waiting`, `wait_ended`,
-  `escalated` or `resumed`.
+  `escalation`, `runaway`, `escalated` or `resumed`. `escalation` holds
+  the reason of a blocker that the agent reported. `runaway`: a runaway
+  limit (the output retries or the loop stop) ended a turn while the
+  verifier rejected its answer.
+- `blocked` is the last blocker that the agent reported with
+  `report_blocked` (TASK-118): the reason, and when. It is `null` (or
+  missing in an older file) when there is none. The next milestone
+  progress, a new distil or the end of an escalation clears it.
 - `waits` holds the open milestones that wait for time or outside data.
   `at` and `turn` tell when the first mark was set. A new reason keeps
   them.

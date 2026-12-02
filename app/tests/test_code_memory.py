@@ -31,7 +31,7 @@ from helpers.code import PLAIN_CAPABILITIES
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
 from pydantic_ai.models.function import AgentInfo
 from pydantic_ai_harness.memory import MemoryConflictError
-from test_code_conversation import _chat, _text, _tool_returns
+from test_code_conversation import _chat, _text, _tool_returns, _write_goal
 from test_code_files import Rig, _entries
 from test_code_files import rig as files_rig
 
@@ -146,6 +146,7 @@ async def test_the_background_and_deferred_names_are_real_tools(
     turn the capability off without notice."""
     rig = files_rig
     agent = await rig.agent(capabilities={})
+    _write_goal(rig, agent, status="done")
     await rig.turn(agent)
     _messages, info = rig.script.requests[0]
     offered = {t.name for t in info.function_tools}
@@ -219,6 +220,7 @@ async def test_a_long_turn_fits_in_the_default_tool_call_limit(
     3 times the old limit of 20), and ends ok."""
     rig = files_rig
     agent = await rig.agent(capabilities={})
+    _write_goal(rig, agent, status="done")
     rig.script.reply, made = _long_turn()
     outcome = await rig.runner(agent, _chat("work"), 1)
     assert outcome.ok, outcome.error

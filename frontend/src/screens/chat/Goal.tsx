@@ -88,6 +88,13 @@ export function GoalDetails({ view }: { view: GoalView }) {
               Turns with no progress: {goal.idle_turns} of {view.stall_turns}
             </p>
           ) : null}
+          {goal.blocked && goal.status !== "done" ? (
+            <p title={`Reported at ${goal.blocked.at}`}>
+              <StatusChip tone="warning">blocked</StatusChip>{" "}
+              {NOTES.goalBlocked} (turn {goal.blocked.turn}):{" "}
+              {goal.blocked.reason}
+            </p>
+          ) : null}
           <h4>Done criteria</h4>
           <ul aria-label="Done criteria">
             {goal.criteria.map((c) => {

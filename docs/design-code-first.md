@@ -1697,6 +1697,12 @@ the state does not permit.
   for at most 20 criteria, each with up to 10 paths of the working tree
   (at most 500 characters each). It refuses while the goal is missing,
   stale or escalated.
+- `report_blocked(reason)`: record that the agent cannot go on with the
+  goal without the operator (TASK-118), for example a missing permission
+  or instructions that conflict. The reason goes to the goal file
+  (`blocked`) and to `escalate`. It refuses while the goal is missing,
+  stale or done, and refuses an empty reason. It writes only the goal
+  file.
 
 The app never writes a goal file over 1 MiB, because the next read refuses
 it. A tool call that would make the file larger is refused. A save of the
@@ -1725,10 +1731,14 @@ At the final answer of a turn it decides in this order:
 
 1. No goal, or a stale goal: reject with the request to distil the goal.
 2. A done goal: accept.
-3. An escalated goal: accept when the agent filed an operator request
+3. An open claim: run the judge (see below). A claim is judged first,
+   also in a turn with a blocker.
+4. A blocker in this turn: accept. The agent reported with
+   `report_blocked` that it cannot go on without the operator.
+5. An escalated goal: accept when the agent filed an operator request
    (`requests/OPERATOR.md`, any status but `invalid`) after the
    escalation; else reject with the request to file one.
-4. An open claim: run the judge. The judge is a Pydantic AI agent on the
+6. The judge of an open claim. The judge is a Pydantic AI agent on the
    summary model with the meter purpose `code_goal_verify`, so the meter
    records it and the daily budget applies. Its prompt holds the operator
    instructions, the goal, the criteria, the claim and the evidence files,
@@ -1741,16 +1751,34 @@ At the final answer of a turn it decides in this order:
    answers for each criterion (`met`, `reason`) and for the goal as a
    whole (`faithful`: the goal serves the operator instructions without
    weakening them). The app records the verdict. All criteria met and
-   faithful: the goal is `done`. Else the reasons go back to the model. A
+   faithful: the goal is `done`. Else the reasons go back to the model
+   once: the claim is judged, so the next answer of the turn ends it. A
    model error of the judge records the event `verify_failed` and accepts
    the answer: the next turn claims again.
-5. No claim: one nudge when the turn made no milestone progress and not
-   every open milestone waits, then accept. With the `planning`
-   capability off there are no milestones: no nudge.
+7. No claim: accept when the turn made milestone progress (or set or
+   accepted the goal), when each open milestone waits, or when the turn
+   judged a claim. Else reject. With the `planning` capability off there
+   are no milestones: accept.
 
-The output retries (3) bound the rejections. At the last one, the
-verifier accepts the answer: the turn ends ok with the answer as its
-progress report, and the goal stays open.
+Each rejection names the ways out: complete a milestone,
+`wait_for_milestone`, `claim_goal_done` or `report_blocked` (TASK-118).
+The verifier reads no retry count, so no count of rejections ends a turn
+ok. The output retries (50) are a runaway limit only. A model that
+varies its answer and never reaches a turn-end state ends there. A model
+that repeats one answer meets the loop stop of `DetectLoops` first (12
+equal answers in a row): in a goal turn only a verifier rejection makes a
+final answer come again, so that stop counts the rejections of one
+answer. The harness `Goal` capability raises each rejection against the
+same output retries and keeps no count of its own. A turn that a runaway
+limit ends while the verifier rejects its answer is not ok. Its goal
+records the event `runaway`.
+
+`report_blocked` records the reason in the goal file (`blocked`) and
+hands it to `escalate`. In this version, `escalate` records the event
+`escalation` and nothing more: the goal status does not change. TASK-109
+and TASK-86 replace it with a request to the operator. The blocker stays
+until the next milestone progress, a new distil, or the end of an
+escalation. A reworded goal keeps it.
 
 At the end of an ok turn with an `active` goal, the app counts milestone
 progress. With progress, the idle count goes back to 0, and the wake
@@ -1760,7 +1788,9 @@ detector only; the cost budget is the real limit). With no progress,
 no follow-up turn comes. The turn is an **idle turn** only when the goal
 loop ran (the verifier checked a final answer) and the agent had goal work
 that it could do: not every open milestone waits, and the `planning`
-capability is on. An idle turn adds one to
+capability is on. A runaway turn (see above) is also an idle turn, so a
+model that ignores the verifier still escalates. A turn with a blocker
+and no progress is an idle turn too. An idle turn adds one to
 the idle count. A turn while each open milestone waits leaves the count as
 it is. When the idle
 count reaches `turns.goal_stall_turns` (default 6), the goal is

@@ -80,9 +80,14 @@ mechanism. The new verifier replaces the plan verifier as its `verify`.
    open milestone as waiting for time or outside data, with the reason
    (`wait_for_milestone`). An idle turn is an ok turn in which the goal
    loop ran, the agent had goal work that it could do (not every open
-   milestone waits), and no milestone progressed. A turn
-   with no progress and no claim gets one nudge, except while each open
-   milestone waits. After `turns.goal_stall_turns` idle turns in a row
+   milestone waits), and no milestone progressed. The verifier accepts the
+   final answer of a turn only in a turn-end state: milestone progress,
+   each open milestone waits, a blocker that the agent reported
+   (`report_blocked`), or a judged claim (TASK-118). Else it rejects the
+   answer and names these ways out. No count of rejections ends a turn
+   ok: the output retries (50) and the loop stop of `DetectLoops` are
+   runaway limits, and a runaway turn is not ok but counts as an idle
+   turn. After `turns.goal_stall_turns` idle turns in a row
    (default 6), the goal escalates. The app then starts no goal follow-up turn. The
    verifier rejects the final answer until the agent has filed a request
    in `requests/OPERATOR.md`. A decision of the operator on such a
@@ -152,3 +157,6 @@ Tradeoffs:
 - `docs/api.md` describes `turns.goal_stall_turns` and the route
   `GET api/agents/{id}/conversation/goal`.
 - The code is in `app/src/hagent_app/code/goal.py`.
+- TASK-118 replaced the fixed count of 3 rejections with the turn-end
+  states. Before it, the verifier accepted the answer at the last output
+  retry, so the retry count decided when a turn ended.

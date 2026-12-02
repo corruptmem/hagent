@@ -29,9 +29,22 @@ Terms:
   waiting for time or outside data, with the reason
   (``wait_for_milestone``). The mark ends when the milestone is no longer
   open in the plan.
+- **Turn-end state** (TASK-118): a recorded state in which the verifier
+  accepts the final answer of a turn: milestone progress (or the goal was
+  set or accepted), each open milestone waits, the agent reported a
+  blocker (``report_blocked``), or the verifier judged a claim. Without
+  one, the verifier rejects the answer and names these ways out. No count
+  of rejections ends a turn ok.
+- **Blocker**: the reason of the agent why it cannot go on with the goal
+  without the operator (``report_blocked``). The goal file keeps it until
+  the next milestone progress or a new distil. It goes to ``escalate``.
+- **Runaway**: a turn that the runaway rules end while the verifier
+  rejects its answer: the output retries (``GOAL_RETRIES``) run out, or
+  ``DetectLoops`` stops a repeated answer. The turn is not ok.
 - **Idle turn**: an ok turn in which the goal loop ran (the verifier
   checked a final answer), the agent had goal work it could do (not every
-  open milestone waits), and no milestone progressed.
+  open milestone waits), and no milestone progressed. A runaway also
+  counts as an idle turn, so a model that ignores the verifier escalates.
 - **Escalated goal**: a goal with ``turns.goal_stall_turns`` idle turns in
   a row. The agent must then ask the
   operator through a request (``requests/OPERATOR.md``) instead of going
@@ -178,6 +191,14 @@ class MilestoneWait(_Model):
     turn: int
 
 
+class Blocker(_Model):
+    """The blocker that the agent reported (``report_blocked``)."""
+
+    reason: str
+    at: str
+    turn: int
+
+
 class GoalEvent(_Model):
     """One event of the history of the goal."""
 
@@ -196,6 +217,8 @@ class GoalFile(_Model):
     - ``first_criteria``: the criteria of the last distil. A revision keeps
       them, for the judge.
     - ``rejected``: the last rejected claim since the last distil.
+    - ``blocked``: the last blocker that the agent reported, until the next
+      milestone progress or a new distil.
     """
 
     text: str
@@ -209,6 +232,7 @@ class GoalFile(_Model):
     first_criteria: list[Criterion] = Field(default_factory=list)
     rejected: Rejection | None = None
     waits: list[MilestoneWait] = Field(default_factory=list)
+    blocked: Blocker | None = None
     verdicts: list[Verdict] = Field(default_factory=list)
     history: list[GoalEvent] = Field(default_factory=list)
 
@@ -295,6 +319,17 @@ def same_criteria(a: Sequence[Criterion], b: Sequence[Criterion]) -> bool:
     return [(_norm(c.text), _norm(c.cites)) for c in a] == [
         (_norm(c.text), _norm(c.cites)) for c in b
     ]
+
+
+def escalate(goal: GoalFile, reason: str, *, at: str, turn: int) -> None:
+    """Hand a blocker of ``goal`` to the operator.
+
+    A minimal stand-in (TASK-118): it records an ``escalation`` event with
+    the reason, and nothing more. The goal status does not change: only a
+    decision of the operator ends an escalated goal, and the idle rule of
+    ``GoalState.end`` still escalates a goal that stays blocked. TASK-109
+    and TASK-86 replace the body with a request to the operator."""
+    goal.event(at, turn, "escalation", reason)
 
 
 class _Carry(_Model):
@@ -389,11 +424,15 @@ GOAL_FRAME = (
     "Keep the milestones of the goal in the plan. The plan persists across "
     "turns: mark a milestone completed when it is done. When a milestone "
     "waits for time or outside data, keep it open and mark it with "
-    "`wait_for_milestone` and the reason. When each criterion is met, call "
-    "`claim_goal_done` with the evidence. A verifier decides; you cannot "
-    "mark the goal done. The final text is then a short progress report: "
-    "what you did, what you found, and what is next. Leave the code of the "
-    "agent running, and commit the work when it is done."
+    "`wait_for_milestone` and the reason. When you cannot go on without the "
+    "operator, call `report_blocked` with the reason. When each criterion is "
+    "met, call `claim_goal_done` with the evidence. A verifier decides; you "
+    "cannot mark the goal done. The verifier accepts the final text of a "
+    "turn only after one of these: a milestone completed, each open "
+    "milestone waits, a blocker reported, or a claim judged. The final text "
+    "is then a short progress report: what you did, what you found, and "
+    "what is next. Leave the code of the agent running, and commit the work "
+    "when it is done."
 )
 DISTIL_FRAME = (
     "First handle each wake reason of the prompt. Then distil your goal from "
@@ -419,11 +458,28 @@ ESCALATE_GAP = (
     "commit it. Say what blocks the goal and what you need. Then end the "
     "turn."
 )
-NUDGE_GAP = (
-    "No milestone of the plan was completed in this turn. Do the next "
-    "milestone, or call `claim_goal_done` when each criterion is met. When "
-    "the next milestone waits for time or for outside data, say so in the "
-    "report and end the turn."
+# The ways out of the verifier (TASK-118). Each rejection of a final answer
+# names them: no count of rejections ends a turn ok.
+WAYS_OUT = (
+    "The turn ends only after one of these: complete a milestone of the plan "
+    "(mark it completed); mark each open milestone that waits for time or "
+    "outside data with `wait_for_milestone`; call `claim_goal_done` when each "
+    "criterion is met; or call `report_blocked` with the reason when you "
+    "cannot go on without the operator."
+)
+DISTIL_WAYS_OUT = (
+    "The turn ends only after `set_goal`. When the operator instructions give "
+    "no goal that you can distil, set a goal that says so, then call "
+    "`report_blocked` with the reason."
+)
+ESCALATE_WAYS_OUT = (
+    "The turn ends only after the request is filed, or after `report_blocked` "
+    "with the reason when you cannot file it."
+)
+NUDGE_GAP = "No milestone of the plan was completed in this turn. " + WAYS_OUT
+CLAIM_JUDGED = (
+    "The claim is judged, so the turn can end now with a short report. Or do "
+    "the work that the verdict asks for and claim again."
 )
 
 
@@ -495,6 +551,15 @@ class GoalState:
     ran: bool = False
     # The verifier rejected a claim in this turn.
     rejected_now: bool = False
+    # The verifier judged a claim in this turn (accepted, rejected or failed).
+    judged_now: bool = False
+    # The agent reported a blocker in this turn.
+    blocked_now: bool = False
+    # The last check of a final answer rejected it.
+    unmet: bool = False
+    # The verifier rejected the answer at the last output retry: the run
+    # ends with the runaway error.
+    exhausted: bool = False
     # The escalation state of a goal file that is not readable.
     carry: _Carry | None = None
 
@@ -564,6 +629,7 @@ class GoalState:
             goal.status = "active"
             goal.idle_turns = 0
             goal.requests_at_escalation = None
+            goal.blocked = None
             goal.event(state._at(), turn, "resumed", "the operator decided a request")
             changed = True
         if changed:
@@ -750,6 +816,8 @@ class GoalState:
             # revision keeps them. The prune below drops those of closed
             # milestones.
             goal.waits = [w.model_copy() for w in old.waits]
+            # A reworded goal does not end a blocker: progress does.
+            goal.blocked = old.blocked
         event = (
             "set"
             if old is None
@@ -815,6 +883,28 @@ class GoalState:
             "reasons."
         )
 
+    async def report_blocked(self, reason: str) -> str:
+        """Record that the agent cannot go on with the goal without the
+        operator, and hand the reason to ``escalate``."""
+        goal = self.goal
+        if goal is None or self.distil:
+            return "Refused: " + DISTIL_GAP
+        if goal.status == "done":
+            return "Refused: the verifier already accepted the goal."
+        reason = reason.strip()[:MAX_CRITERION]
+        if not reason:
+            return "Refused: say what blocks the goal and what you need."
+        at = self._at()
+        goal.blocked = Blocker(reason=reason, at=at, turn=self.turn)
+        escalate(goal, reason, at=at, turn=self.turn)
+        self.blocked_now = True
+        await self.save()
+        return (
+            "The blocker is recorded and goes to the operator. End the turn "
+            "with a short report. Until a milestone progresses, the turns "
+            "count toward an escalation."
+        )
+
     def tools(self) -> list[ModelTool[None]]:
         """The goal tools of the turn. The set is the same in each turn, so
         that the prompt cache stays valid: a tool refuses a call that the
@@ -849,43 +939,64 @@ class GoalState:
             step is completed or cancelled."""
             return await self.wait_for_milestone(milestone, reason)
 
+        async def report_blocked(reason: str) -> str:
+            """Report that you cannot go on with your goal without the
+            operator: for example a missing permission, a missing device or
+            instructions that conflict. `reason` says what blocks the goal
+            and what you need. The operator sees it. Use
+            `wait_for_milestone` instead when a milestone only waits for
+            time or outside data."""
+            return await self.report_blocked(reason)
+
         return [
             ModelTool(set_goal),
             ModelTool(claim_goal_done),
             ModelTool(wait_for_milestone),
+            ModelTool(report_blocked),
         ]
 
     # -------------------------------------------------------- the verifier
 
-    async def verify(  # noqa: PLR0911 - one return for each goal status
+    async def verify(
         self, ctx: RunContext[None], _output: object = None, /
     ) -> str | None:
         """The check of the final answer of a turn: what remains, or
-        ``None``. At the last output retry it accepts the answer: the turn
-        ends ok with the answer as its progress report, and the goal stays
-        open."""
-        last = ctx.retry >= ctx.max_retries
+        ``None``. It accepts the answer only in a turn-end state (TASK-118).
+        It reads no retry count: the output retries of the agent are a
+        runaway limit only."""
         self.ran = True
+        gap = await self._gap()
+        self.unmet = gap is not None
+        if gap is not None and ctx.retry >= ctx.max_retries:
+            # The run raises the runaway error after this rejection.
+            self.exhausted = True
+        return gap
+
+    async def _gap(self) -> str | None:  # noqa: PLR0911 - one return for each state
         goal = self.goal
         if not self.has_operator:
             return None
         if goal is None or self.distil:
-            return None if last else DISTIL_GAP
+            return f"{DISTIL_GAP} {DISTIL_WAYS_OUT}"
         if goal.status == "done":
             return None
-        if goal.status == "escalated":
-            if last or await self._asked():
-                return None
-            return ESCALATE_GAP.format(turns=goal.idle_turns)
         if goal.claim is not None:
+            # A claim of the turn is judged first, also after a blocker.
             gap = await self._judge(goal, goal.claim)
-            return None if last else gap
+            if gap is None or self.blocked_now:
+                return None
+            return f"{gap}\n{CLAIM_JUDGED}"
+        if self.blocked_now:
+            return None
+        if goal.status == "escalated":
+            if await self._asked():
+                return None
+            return f"{ESCALATE_GAP.format(turns=goal.idle_turns)} {ESCALATE_WAYS_OUT}"
         if (
             # With the plan tools off there are no milestones: no nudge.
             self.plan is None
-            or last
-            or ctx.retry > 0
             or self.changed
+            or self.judged_now
             or await self.progress()
             or await self.all_waiting()
         ):
@@ -903,6 +1014,7 @@ class GoalState:
         """Run the judge on ``claim``, record the verdict, and return the
         reasons of a rejection, or ``None`` (accepted)."""
         goal.claim = None
+        self.judged_now = True
         if self.side_model is None:
             goal.event(self._at(), self.turn, "verify_failed", "no judge model")
             await self.save()
@@ -1031,23 +1143,34 @@ class GoalState:
 
     # -------------------------------------------------------- the turn end
 
-    async def end(self, *, ok: bool) -> tuple[str | None, bool]:
+    async def end(self, *, ok: bool, runaway: bool = False) -> tuple[str | None, bool]:
         """Count the turn at its end. Return the goal state for the wake
         service (``"open"``: the goal goes on) and the progress flag.
 
         An ok turn with an open goal and no milestone progress adds one
-        idle turn. At ``stall_turns`` idle turns the goal escalates: no
+        idle turn. So does a runaway: a turn that ``runaway`` (the loop
+        stop) or the last output retry ended while the verifier rejected
+        its answer. At ``stall_turns`` idle turns the goal escalates: no
         follow-up turns until the operator decides a request or changes the
         instructions."""
         goal = self.goal
-        if not ok or goal is None or self.distil or goal.status in ("done", "stale"):
+        ran_away = not ok and self.unmet and (runaway or self.exhausted)
+        if goal is None or self.distil or goal.status in ("done", "stale"):
             return None, False
-        if goal.status == "escalated":
+        if (not ok and not ran_away) or goal.status == "escalated":
             return None, False
         await self._prune_waits()
         progress = await self.progress() or self.changed
+        if ran_away:
+            goal.event(
+                self._at(),
+                self.turn,
+                "runaway",
+                "a runaway rule ended the turn while the verifier rejected its answer",
+            )
         if progress:
             goal.idle_turns = 0
+            goal.blocked = None
         elif self.ran and self.plan is not None and not await self.all_waiting():
             # An idle turn: the goal loop ran, and the agent had goal work
             # that it could do.
@@ -1064,7 +1187,7 @@ class GoalState:
                     f"no milestone progress in {goal.idle_turns} turns",
                 )
         await self.save()
-        if goal.status != "active":
+        if goal.status != "active" or not ok:
             return None, False
         return "open", progress
 
@@ -1099,6 +1222,11 @@ class GoalState:
                 f'Milestone "{w.milestone}" waits since turn {w.turn} ({w.at}): '
                 f"{w.reason}."
                 for w in goal.waits
+            )
+        if goal.blocked is not None and goal.status in ("active", "escalated"):
+            lines.append(
+                f"You reported a blocker in turn {goal.blocked.turn}: "
+                f"{goal.blocked.reason}."
             )
         if goal.verdicts:
             last = goal.verdicts[-1]

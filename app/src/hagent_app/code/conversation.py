@@ -157,7 +157,7 @@ from pydantic_ai_harness.conversation_search import (
     SnapshotHistorySource,
     SnapshotStore,
 )
-from pydantic_ai_harness.detect_loops import DetectLoops
+from pydantic_ai_harness.detect_loops import DetectLoops, LoopDetectedError
 from pydantic_ai_harness.planning import InMemoryPlanStore, PlanItem
 from pydantic_ai_harness.repair_tool_arguments import RepairToolArguments
 from pydantic_ai_harness.repo_context import RepoContext
@@ -1594,6 +1594,8 @@ class ConversationRunner:
         request_id: str | None = None
         reply: str | None = None
         held = False
+        # The loop stop ended the turn (TASK-118): a runaway for the goal.
+        runaway = False
         # The messages of the run, also of a run that fails, for the tool
         # calls of the trace (TASK-71).
         captured: list[ModelMessage] = []
@@ -1633,6 +1635,7 @@ class ConversationRunner:
         except (ModelAPIError, UnexpectedModelBehavior, AgentRunError) as err:
             error = error_text(err)
             request_id = provider_request_id(err)
+            runaway = isinstance(err, LoopDetectedError)
         except FallbackExceptionGroup as group:
             # The chat model and the refusal fallback model each failed
             # (TASK-90). The first error of the group is the error of the
@@ -1647,7 +1650,9 @@ class ConversationRunner:
             request_id = provider_request_id(err)
         ok = error is None
         reply = cut_utf8(reply, MAX_REPLY_BYTES) if reply else None
-        goal_open, progress = (None, False) if goal is None else await goal.end(ok=ok)
+        goal_open, progress = (
+            (None, False) if goal is None else await goal.end(ok=ok, runaway=runaway)
+        )
         await self._save_tool_calls(rid, captured)
         if plan is not None:
             await self._save_plan(agent.id, tree, plan)

@@ -148,12 +148,16 @@ GOAL = (
     "running, and commit the work when it is done."
 )
 # The most output retries of a turn with a goal: each rejection of the goal
-# verifier uses one. Not a runaway limit (TASK-117): after the last one the
-# turn ends ok with its answer as the progress report, and the goal goes on
-# in the next turn, so no work is lost. It also stays below the hard stop of
-# DetectLoops (12 equal answers), and the harness Goal capability counts its
-# own retries against it, so a higher value changes when a turn ends.
-GOAL_RETRIES = 3
+# verifier uses one. A runaway limit only (TASK-117, TASK-118): the verifier
+# accepts an answer only in a turn-end state and reads no retry count, so
+# this value does not change when an ok turn ends. A model that varies its
+# answer and never reaches a turn-end state ends here, not ok. A model that
+# repeats one answer meets the hard stop of DetectLoops first (12 equal
+# answers in a row): in a goal turn only a verifier rejection makes a final
+# answer come again, so that stop counts rejections of one answer. The
+# harness Goal capability raises each rejection as a ``ModelRetry`` against
+# this same budget; it keeps no count of its own.
+GOAL_RETRIES = 50
 # The retries of one tool for each agent of a turn (TASK-94): a tool that
 # fails so many times in a row goes back to the model each time, and the
 # next failure ends the turn. A success of the tool resets its count. The
