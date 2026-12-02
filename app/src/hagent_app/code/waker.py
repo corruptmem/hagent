@@ -1700,24 +1700,17 @@ class Waker:
     ) -> None:
         last = self._stale.get(agent_id)
         if not stale:
-            if last is None:
-                return
-            del self._stale[agent_id]
-
-            def clear(conn: sqlite3.Connection) -> None:
-                with transaction(conn):
-                    row = wake_store.load(conn, agent_id)
-                    if last in row.wake.failures:
-                        row.wake.drop_fingerprint(last)
-                        wake_store.save(conn, agent_id, row, now.isoformat())
-
-            async with self._state(agent_id).lock:
-                await self.parts.db.run(clear)
+            if last is not None:
+                del self._stale[agent_id]
+                await self._drop_pending(agent_id, last, now)
             return
         fingerprint = stale_fingerprint(stale)
         if fingerprint == last:
             return
         self._stale[agent_id] = fingerprint
+        if last is not None:
+            # A reason of the old set that still waits is out of date.
+            await self._drop_pending(agent_id, last, now)
         await self.failure(
             agent_id,
             Failure(
@@ -1728,6 +1721,22 @@ class Waker:
                 case=stale_text(stale, now),
             ),
         )
+
+    async def _drop_pending(
+        self, agent_id: str, fingerprint: str, now: datetime
+    ) -> None:
+        """Remove the failure ``fingerprint`` from the pending wake, if it
+        still waits there."""
+
+        def drop(conn: sqlite3.Connection) -> None:
+            with transaction(conn):
+                row = wake_store.load(conn, agent_id)
+                if fingerprint in row.wake.failures:
+                    row.wake.drop_fingerprint(fingerprint)
+                    wake_store.save(conn, agent_id, row, now.isoformat())
+
+        async with self._state(agent_id).lock:
+            await self.parts.db.run(drop)
 
     async def close(self) -> None:
         """Cancel each turn and each background step."""

@@ -946,7 +946,9 @@ initial = "eco"
   is the default. The old list of invocation kinds (TASK-108) loads as
   `true`, and the check of the file gives a note. Another value makes the
   file invalid (location `outputs.<key>.required`), and the last valid
-  version stays.
+  version stays. A last valid version from before TASK-126 makes each
+  output required. The next reload reads the file again and stores its
+  rule, also when the file did not change.
 - **Staleness duration.** The most seconds that a required output can go
   without a write. `stale_after_seconds` in `[freshness]` sets it for
   each required output (default 300). `stale_after_seconds` in an output

@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import sqlite3
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -1131,6 +1132,38 @@ async def test_a_required_output_goes_through_the_real_sync(b: Both) -> None:
     outcome = await b.rig.invoke(agent, "a")
     assert outcome.ok and outcome.record.failure is None
     b.rig.write(agent, "agent.toml", REQUIRED.format(required="false"))
+    assert await b.rig.runtime.reload(agent.id, "test") == "reloaded"
+    last = await b.s.sync.last_valid(agent.id)
+    assert last is not None and last.required_outputs == {}
+
+
+async def test_a_stored_form_from_before_task_126_is_stored_again(b: Both) -> None:
+    """A stored row of TASK-108 has no optional outputs, so it makes each
+    output required. A reload of the same file stores the parsed form, so
+    ``required = false`` takes effect without an edit of the file."""
+    agent = await _code_agent(b)
+    b.rig.handler(agent, "def handle(inv):\n    return {}\n")
+    b.rig.write(agent, "agent.toml", REQUIRED.format(required="false"))
+    assert await b.rig.runtime.reload(agent.id, "test", start_if_idle=True) == (
+        "reloaded"
+    )
+
+    def make_old(conn: sqlite3.Connection) -> None:
+        (data,) = conn.execute(
+            "SELECT data FROM code_declarations WHERE agent_id = ?", (agent.id,)
+        ).fetchone()
+        old = json.loads(data)
+        for name in ("optional_outputs", "freshness", "output_stale_after"):
+            del old[name]
+        old["required_outputs"] = {}
+        conn.execute(
+            "UPDATE code_declarations SET data = ? WHERE agent_id = ?",
+            (json.dumps(old), agent.id),
+        )
+
+    await b.rig.db.run(make_old)
+    last = await b.s.sync.last_valid(agent.id)
+    assert last is not None and last.required_outputs == {"flow": 300}
     assert await b.rig.runtime.reload(agent.id, "test") == "reloaded"
     last = await b.s.sync.last_valid(agent.id)
     assert last is not None and last.required_outputs == {}

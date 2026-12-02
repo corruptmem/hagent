@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-02 08:36'
-updated_date: '2026-12-02 09:02'
+updated_date: '2026-12-02 09:08'
 labels: []
 dependencies: []
 priority: high
@@ -43,4 +43,6 @@ Operator decision 2026-12-02, replacing the per-invocation check of TASK-108: ev
 
 <!-- SECTION:NOTES:BEGIN -->
 Built: agent_toml.py makes each output required (required = false opts out; the old kinds list loads as true with a note); [freshness] stale_after_seconds (10..604800, default 300) and a per-output stale_after_seconds; a bad value makes the file invalid. Declarations.required_outputs is now key -> seconds; stored form gets optional_outputs, freshness, output_stale_after; an old stored form loads with all outputs required. outputs/staleness.py holds the one rule (newest write in the agent's mode, confirmations count, else creation time). Overview freshness uses it (required: fresh/stale by duration; optional: age only); API required is bool plus stale_after_seconds. Waker.check_stale_outputs runs on the 60 s schedule timer, live and shadow: one error failure per new set (fingerprint stale_outputs:<keys>, source stale_outputs), no repeat for the same set, clears a pending reason when nothing is stale; in-memory state, so a restart warns once more. Removed the per-invocation missing_output check (runtime, oneoff, contract helpers, CodeCalls.written, the test-run missing_outputs/warning fields); records keep the failure value. output.set code text, client modules and the template uv.lock hash regenerated. Tests: test_code_required_outputs.py rewritten; test_output_history time rule and stale_outputs; declarations and turn tool tests updated. npm run check passes; harness screenshots at 360 and 1440 px have no overflow.
+
+Follow-up: a stored form from before TASK-126 is stored again on a reload of the same file (declarations._same_outputs_rule), so required = false takes effect without a file edit; test added. A changed stale set drops the pending reason of the old set (Waker._drop_pending); test added.
 <!-- SECTION:NOTES:END -->

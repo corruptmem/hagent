@@ -217,6 +217,17 @@ class RunDeclarations:
     invocation: InvocationForm
 
 
+def _same_outputs_rule(last: Declarations, decl: Declarations) -> bool:
+    """True if the stored version has the required outputs of the file.
+    A row from before TASK-126 has no optional outputs and no durations: a
+    reload of the same file stores the parsed form again (TASK-126)."""
+    return (
+        last.optional_outputs == decl.optional_outputs
+        and last.stale_after_seconds == decl.stale_after_seconds
+        and dict(last.output_stale_after) == dict(decl.output_stale_after)
+    )
+
+
 def entry_of(run_tree: RunTree, last: Declarations | None) -> RunDeclarations:
     """The entry function and the invocation form of a one-off run
     (``code/oneoff.py``): the form check of ``agent.toml`` in the run tree,
@@ -572,7 +583,12 @@ class DeclarationSync:
 
         def store(conn: sqlite3.Connection) -> bool:
             last = get_last_valid(conn, agent.id)
-            if last is not None and last.sha256 == decl.sha256 and not lines:
+            if (
+                last is not None
+                and last.sha256 == decl.sha256
+                and not lines
+                and _same_outputs_rule(last, decl)
+            ):
                 return False
             _put_last_valid(conn, agent.id, decl)
             records.insert_event(conn, agent.id, APPLIED, FILE_NAME, applied)

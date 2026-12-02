@@ -267,6 +267,20 @@ async def test_a_changed_set_warns_again_and_a_turn_gets_it(se: StaleEnv) -> Non
     assert list((await env.pending(agent)).failures) == ["stale_outputs:flow,mode"]
 
 
+async def test_a_changed_set_without_a_turn_replaces_the_old_reason(
+    se: StaleEnv,
+) -> None:
+    env = se.env
+    agent = await env.agent()
+    se.stale[agent.id] = [_stale(env, "flow", 6), _stale(env, "mode", 6)]
+    await env.waker.check_stale_outputs()
+    assert list((await env.pending(agent)).failures) == ["stale_outputs:flow,mode"]
+    # mode got a write; flow is still stale. No turn ran in between.
+    se.stale[agent.id] = [_stale(env, "flow", 7)]
+    await env.waker.check_stale_outputs()
+    assert list((await env.pending(agent)).failures) == ["stale_outputs:flow"]
+
+
 async def test_live_and_shadow_agents_are_checked(se: StaleEnv) -> None:
     env = se.env
     live = await env.agent()
