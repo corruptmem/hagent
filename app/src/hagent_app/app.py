@@ -322,6 +322,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         return (await agent_cost(agent_id))[1]
 
     code.budget_left = agent_left
+    code.cache_table = providers.cache_table
 
     link = LinkComponent(
         http.events,

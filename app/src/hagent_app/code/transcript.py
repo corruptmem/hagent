@@ -36,6 +36,12 @@ Terms:
   automatic recovery did: the removed messages, a search with no single
   trigger, or a request that went to the refusal fallback model. The event
   holds no text of a removed message.
+- **Cache expiry note** (TASK-99): each ``cache_compaction`` repository
+  event is a note of the turn that it compacted, with the name
+  ``cache_compaction``. It says that the app compacted the conversation
+  before its prompt cache expired, with the tokens and the cost. The run of
+  the compaction (``code-<agent ID>-<turn ID>-cache``) is not a turn: the
+  module does not read the turn from it.
 - **Redaction**: the module replaces each secret value (an API key, the
   link secret) in each text before it cuts the text, so that a cut never
   keeps the start of a secret. The response then gets a second pass.
@@ -104,6 +110,8 @@ from hagent_app.code.history import (
     history_store,
     refusal_hint,
 )
+from hagent_app.code.precompaction import EVENT as CACHE_EVENT
+from hagent_app.code.precompaction import META_CACHE
 from hagent_app.code.refusal import EVENT as REFUSAL_EVENT
 from hagent_app.code.wake_store import load as load_wake
 from hagent_app.http.errors import ApiError, json_response
@@ -627,22 +635,50 @@ def refusal_text(detail: Mapping[str, Any]) -> str:
     )
 
 
+def cache_text(detail: Mapping[str, Any]) -> str:
+    """The text of the note of one ``cache_compaction`` event."""
+    action = detail.get("action")
+    cost = detail.get("cost_usd") or 0
+    nothing = detail.get("nothing_usd") or 0
+    head = "After this turn, the app compacted the conversation before its prompt"
+    if action == "compacted":
+        return (
+            f"{head} cache expired: {detail.get('context_tokens')} tokens to "
+            f"{detail.get('compacted_tokens', 'fewer')} tokens. The compaction "
+            f"cost {cost:.4f} USD. The cost model gave {nothing:.4f} USD for "
+            "the first request of the next turn without it."
+        )
+    if action == "unchanged":
+        return f"{head} cache expired, but the history did not change."
+    return (
+        "Before the prompt cache of the conversation expired, the app tried to "
+        f"compact it. The compaction failed: {detail.get('error', 'unknown')}"
+    )
+
+
+_NOTE_TEXTS: Mapping[str, Callable[[Mapping[str, Any]], str]] = {
+    REFUSAL_EVENT: refusal_text,
+    CACHE_EVENT: cache_text,
+}
+
+
 def refusal_notes(
     conn: sqlite3.Connection, agent_id: str, turn_id: int
 ) -> list[dict[str, Any]]:
-    """The note parts of the ``refusal_recovery`` events of one turn."""
+    """The note parts of the ``refusal_recovery`` and ``cache_compaction``
+    events of one turn, in their order."""
     rows = conn.execute(
-        "SELECT detail FROM code_repo_events WHERE agent_id = ? AND kind = ? "
-        "AND json_valid(detail) AND json_extract(detail, '$.turn_id') = ? "
-        "ORDER BY id",
-        (agent_id, REFUSAL_EVENT, turn_id),
+        "SELECT kind, detail FROM code_repo_events WHERE agent_id = ? "
+        "AND kind IN (?, ?) AND json_valid(detail) "
+        "AND json_extract(detail, '$.turn_id') = ? ORDER BY id",
+        (agent_id, REFUSAL_EVENT, CACHE_EVENT, turn_id),
     ).fetchall()
     notes: list[dict[str, Any]] = []
-    for row in rows:
-        detail = json.loads(row[0])
+    for kind, raw in rows:
+        detail = json.loads(raw)
         if isinstance(detail, dict):
             notes.append(
-                {"kind": "note", "name": REFUSAL_EVENT, "text": refusal_text(detail)}
+                {"kind": "note", "name": kind, "text": _NOTE_TEXTS[kind](detail)}
             )
     return notes
 
@@ -889,7 +925,7 @@ class TranscriptReader:
                         records = []
             for record in records:
                 turn = _turn_of(record)
-                if turn is not None:
+                if turn is not None and META_CACHE not in record.metadata:
                     found[turn] = record
         self._runs = found
         return found

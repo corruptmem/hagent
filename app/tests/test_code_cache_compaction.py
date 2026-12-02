@@ -1,0 +1,517 @@
+"""Tests of the compaction before the prompt cache expires (TASK-99).
+
+``code/precompaction.py`` holds the cost model and the timing. The wake
+service (``Waker.check_cache_expiry``) starts a compaction only for an idle
+agent, and the conversation runner (``ConversationRunner.cache_plan`` and
+``compact_before_expiry``) runs it with the agent of a turn. The tests use a
+fake clock and fake models: no test sleeps or calls a provider.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import Any
+
+import pytest
+from hagent_app.agents.models import Agent
+from hagent_app.code.conversation import COMPACTION_TARGET_TOKENS, run_id
+from hagent_app.code.precompaction import (
+    EVENT,
+    LATEST,
+    META_CACHE,
+    RUN_SUFFIX,
+    Costs,
+    Plan,
+    costs,
+    decide,
+    due_window,
+    in_window,
+)
+from hagent_app.code.transcript import TranscriptReader, refusal_notes
+from hagent_app.code.waker import TurnOutcome
+from hagent_app.providers.cache import CacheTable
+from hagent_app.providers.chat import MeteredModel
+from hagent_app.providers.config import ConfigKeySource, ProvidersConfig
+from hagent_app.providers.meter import Meter
+from hagent_app.providers.prices import PriceTable
+from hagent_app.repos import brain
+from helpers.code import PLAIN_CAPABILITIES
+from pydantic_ai.messages import (
+    CompactionPart,
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+)
+from pydantic_ai.models import ModelRequestParameters, StreamedResponse
+from pydantic_ai.models import function as function_model
+from pydantic_ai.models.function import FunctionModel
+from pydantic_ai.usage import RequestUsage
+from test_code_conversation import Rig, _text, rig
+from test_code_wakes import START, Env, env
+
+__all__ = ["env", "rig"]
+
+LUNA = ("openai", "gpt-5.6-luna")
+
+
+# ------------------------------------------------------------ cost model
+
+
+def _luna_costs(context: int, writes: int = 100_000) -> Costs:
+    table = CacheTable()
+    entry = table.entry(*LUNA)
+    use = table.resolve(*LUNA, None)
+    assert use is not None
+    return costs(
+        PriceTable(),
+        *LUNA,
+        cache=use,
+        entry=entry,
+        context=context,
+        turn_writes=writes,
+        target=COMPACTION_TARGET_TOKENS,
+    )
+
+
+def test_the_cost_model_compacts_a_large_history_only() -> None:
+    """AC1: on the OpenAI 30 minute default, a compaction pays from about
+    25,000 tokens on. A small history costs more to compact than to write."""
+    small = _luna_costs(10_000)
+    assert small.compact > small.nothing
+    assert not decide(small, reads_cache=True)
+    large = _luna_costs(45_000)
+    assert large.compact < large.nothing
+    assert decide(large, reads_cache=True)
+    # At the target the next turn compacts on a cold cache: more to save.
+    full = _luna_costs(COMPACTION_TARGET_TOKENS)
+    assert full.nothing - full.compact > large.nothing - large.compact
+
+
+def test_the_summary_path_never_compacts_before_the_expiry() -> None:
+    """The summary model never reads the conversation cache, so its timing
+    saves nothing."""
+    assert not decide(_luna_costs(COMPACTION_TARGET_TOKENS), reads_cache=False)
+
+
+def test_the_cost_model_prices_the_longest_lifetime_of_the_form() -> None:
+    """AC1: the 12 hour lifetime doubles each cache write of a turn. With
+    the cache writes of a live turn, it costs more than a compaction."""
+    found = _luna_costs(45_000, writes=290_000)
+    assert found.longer_lifetime == "12h"
+    assert found.longer is not None
+    assert found.longer > found.compact
+    # The numbers go into the event as data.
+    data = found.to_data()
+    assert data["longer_lifetime"] == "12h"
+    assert isinstance(data["compact_usd"], float)
+    # A form with no longer lifetime has no such option.
+    table = CacheTable()
+    pro = table.resolve("openai", "gpt-5.5", "24h")
+    assert pro is not None
+    only = costs(
+        PriceTable(),
+        "openai",
+        "gpt-5.5",
+        cache=pro,
+        entry=table.entry("openai", "gpt-5.5"),
+        context=45_000,
+        turn_writes=1000,
+        target=COMPACTION_TARGET_TOKENS,
+    )
+    assert only.longer is None
+
+
+def test_the_compaction_is_due_shortly_before_the_expiry() -> None:
+    last = START
+    due, expires = due_window(last, timedelta(minutes=30))
+    assert expires == START + timedelta(minutes=30)
+    assert due == START + timedelta(minutes=27)
+    assert not in_window(START + timedelta(minutes=26), due, expires)
+    assert in_window(START + timedelta(minutes=28), due, expires)
+    assert not in_window(expires - LATEST + timedelta(seconds=1), due, expires)
+    # A short window: a third of it.
+    due, expires = due_window(last, timedelta(minutes=5))
+    assert expires - due == timedelta(seconds=100)
+
+
+# ------------------------------------------------------------ wake service
+
+
+def _plan(at: datetime, turn_id: int = 1) -> Plan:
+    return Plan(
+        turn_id=turn_id,
+        due=at,
+        expires=at + timedelta(minutes=3),
+        context=45_000,
+        costs=Costs(Decimal("0.02"), Decimal("0.01")),
+    )
+
+
+@dataclass
+class Compactor:
+    """A fake runner side. ``plans`` gives the plan of each check."""
+
+    plans: list[Plan | None] = field(default_factory=list)
+    runs: list[tuple[str, int]] = field(default_factory=list)
+    gate: asyncio.Event | None = None
+
+    async def cache_plan(self, agent: Agent) -> Plan | None:
+        return self.plans.pop(0) if self.plans else None
+
+    async def compact_before_expiry(self, agent: Agent, plan: Plan) -> str:
+        self.runs.append((agent.id, plan.turn_id))
+        if self.gate is not None:
+            await self.gate.wait()
+        return "compacted"
+
+
+async def _check(env: Env) -> None:
+    await env.waker.check_cache_expiry()
+    await env.waker.idle()
+
+
+async def test_an_idle_agent_gets_one_compaction(env: Env) -> None:
+    """AC2: idle past the due time, one compaction."""
+    agent = await env.agent()
+    compactor = Compactor([_plan(env.clock.now)])
+    env.waker.compactor = compactor
+    await _check(env)
+    assert compactor.runs == [(agent.id, 1)]
+    # The runner gives no plan for a compacted history: no second one.
+    await _check(env)
+    assert compactor.runs == [(agent.id, 1)]
+    assert {e.action for e in env.events} >= {
+        "cache_compaction_started",
+        "cache_compaction_ended",
+    }
+
+
+async def test_a_turn_due_before_the_expiry_gets_no_compaction(env: Env) -> None:
+    """AC2: a pending wake, or a schedule that fires before the expiry,
+    reads the warm cache itself: no compaction."""
+    agent = await env.agent()
+    compactor = Compactor()
+    env.waker.compactor = compactor
+    # A pending reason.
+    await env.waker.chat(agent.id, {"text": "hi", "invocation_id": "i1"})
+    compactor.plans = [_plan(env.clock.now)]
+    await _check(env)
+    assert compactor.runs == []
+    await env.turn()
+    # A schedule that fires in 2 minutes, before the expiry in 3.
+    env.clock.now = datetime(2026, 11, 1, 8, 58, tzinfo=UTC)
+    env.cron[agent.id] = "0 * * * *"
+    compactor.plans = [_plan(env.clock.now)]
+    await _check(env)
+    assert compactor.runs == []
+    # An hourly schedule that fires after the expiry: the compaction runs.
+    env.clock.now = datetime(2026, 11, 1, 9, 20, tzinfo=UTC)
+    compactor.plans = [_plan(env.clock.now)]
+    await _check(env)
+    assert compactor.runs == [(agent.id, 1)]
+
+
+async def test_a_running_turn_gets_no_compaction(env: Env) -> None:
+    """AC2: never during a turn."""
+    agent = await env.agent()
+    env.starter.gate = asyncio.Event()
+    await env.waker.chat(agent.id, {"text": "hi", "invocation_id": "i1"})
+    await env.waker.tick()
+    assert env.waker.running(agent.id)
+    compactor = Compactor([_plan(env.clock.now)])
+    env.waker.compactor = compactor
+    await env.waker.check_cache_expiry()
+    assert compactor.runs == []
+    env.starter.gate.set()
+    await env.waker.idle()
+
+
+async def test_a_spent_budget_gets_no_compaction(env: Env) -> None:
+    """AC4: budget spent, no compaction."""
+    agent = await env.agent()
+
+    async def nothing_left(_agent_id: str) -> Decimal | None:
+        return Decimal(0)
+
+    env.waker.parts.budget_left = nothing_left
+    compactor = Compactor([_plan(env.clock.now)])
+    env.waker.compactor = compactor
+    await _check(env)
+    assert compactor.runs == []
+    assert agent.id
+
+
+async def test_a_message_during_the_compaction_starts_its_turn_after_it(
+    env: Env,
+) -> None:
+    """The compaction holds the turn slot: a chat message waits for it and
+    then starts its turn."""
+    agent = await env.agent()
+    compactor = Compactor([_plan(env.clock.now)], gate=asyncio.Event())
+    env.waker.compactor = compactor
+    await env.waker.check_cache_expiry()
+    assert env.waker.running(agent.id)
+    await env.waker.chat(agent.id, {"text": "hi", "invocation_id": "i1"})
+    await env.waker.tick()
+    assert env.starter.turns == []
+    compactor.gate.set()  # type: ignore[union-attr]
+    await env.waker.idle()
+    [(_, wake, _)] = env.starter.turns
+    assert wake.kinds() == ["chat"]
+    assert isinstance(env.starter.outcome, TurnOutcome)
+
+
+# ------------------------------------------------------------ runner
+
+
+CONTEXT = 45_000
+
+
+def _usage(*_args: Any, **_kwargs: Any) -> RequestUsage:
+    return RequestUsage(input_tokens=CONTEXT, output_tokens=100)
+
+
+@dataclass
+class Compactions:
+    """What each compaction request of the fake provider got."""
+
+    requests: list[tuple[str, list[str], str | None]] = field(default_factory=list)
+
+
+# The tool names of each request that a _Luna model got, before the
+# function model drops the deferred tools, and whether it had output tools.
+_SENT: list[tuple[list[str], bool]] = []
+
+
+class _Luna(FunctionModel):
+    """A function model that compacts on demand, as the OpenAI Responses
+    API does, and reports the context of a large history. It records the
+    tools of each request as the model gets them (``_SENT``)."""
+
+    @asynccontextmanager
+    async def request_stream(
+        self,
+        messages: list[ModelMessage],
+        model_settings: Any,
+        model_request_parameters: ModelRequestParameters,
+        run_context: Any = None,
+    ) -> AsyncIterator[StreamedResponse]:
+        params = model_request_parameters
+        _SENT.append(
+            (sorted(t.name for t in params.function_tools), bool(params.output_tools))
+        )
+        async with super().request_stream(
+            messages, model_settings, model_request_parameters, run_context
+        ) as stream:
+            yield stream
+
+
+def _install(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> Compactions:
+    """Give the rig a metered luna model that compacts on demand."""
+    seen = Compactions()
+    _SENT.clear()
+    script = rig.script
+    config = ProvidersConfig()
+    meter = Meter(rig.h.db, config, PriceTable(), ConfigKeySource(config))
+    table = CacheTable()
+
+    async def compact(
+        self: Any, request_context: Any, *, instructions: str | None = None
+    ) -> ModelResponse:
+        request = next(
+            m for m in reversed(request_context.messages) if isinstance(m, ModelRequest)
+        )
+        tools = sorted(
+            t.name for t in request_context.model_request_parameters.function_tools
+        )
+        seen.requests.append((request.instructions or "", tools, instructions))
+        return ModelResponse(
+            parts=[CompactionPart(content="the turns so far", provider_name="test")],
+            usage=RequestUsage(input_tokens=CONTEXT, output_tokens=500),
+        )
+
+    def model_for(ref: Any, agent_id: str, /, *, cache_lifetime: Any = None) -> Any:
+        script.refs.append((ref.model, agent_id))
+        inner = _Luna(
+            script._answer,
+            stream_function=script._stream,
+            model_name=LUNA[1],
+            profile={"supports_compaction_on_demand": True},
+        )
+        return MeteredModel(
+            inner,
+            meter,
+            provider="openai",
+            agent_id=agent_id,
+            max_output_tokens=200,
+            cache=table.resolve(*LUNA, cache_lifetime),
+        )
+
+    monkeypatch.setattr(_Luna, "compact_messages", compact)
+    monkeypatch.setattr(function_model, "_estimate_usage", _usage)
+    rig.runner.parts.model_for = model_for
+    return seen
+
+
+def _caps(**on: bool) -> dict[str, bool]:
+    return PLAIN_CAPABILITIES | {"native_compaction": True} | on
+
+
+async def _clock_at(rig: Rig, agent: Agent, after: timedelta) -> datetime:
+    """Set the clock of the runner to ``after`` past the newest answer."""
+    from hagent_app.code.refusal import last_answer_at  # noqa: PLC0415
+
+    history = await rig.runner.history(agent.id)
+    last = last_answer_at(history.messages)
+    assert last is not None
+    at = last + after
+    rig.runner.parts.now = lambda: at
+    return at
+
+
+async def test_the_runner_compacts_once_with_the_request_of_the_turn(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC2, AC3: the compaction request has the instructions and the tools
+    of the turn, so it reads its cache. The next turn continues from the
+    compacted history. An event and a chat note show it, and only once."""
+    seen = _install(rig, monkeypatch)
+    agent = await rig.agent(capabilities=_caps(cache_expiry_compaction=True))
+    outcome = await rig.turn(agent)
+    assert outcome.ok, outcome.error
+    turn_messages, _info = rig.script.requests[-1]
+    turn_request = next(
+        m for m in reversed(turn_messages) if isinstance(m, ModelRequest)
+    )
+    turn_tools = _SENT[-1][0]
+
+    # Before the due time (a turn due now would read the warm cache).
+    await _clock_at(rig, agent, timedelta(minutes=20))
+    assert await rig.runner.cache_plan(agent) is None
+    # In the window before the 30 minute default expires.
+    await _clock_at(rig, agent, timedelta(minutes=28))
+    plan = await rig.runner.cache_plan(agent)
+    assert plan is not None
+    assert plan.turn_id == 1
+    assert plan.context >= CONTEXT
+    assert plan.costs.compact < plan.costs.nothing
+
+    action = await rig.runner.compact_before_expiry(agent, plan)
+    assert action == "compacted"
+    [(instructions, tools, focus)] = seen.requests
+    assert instructions == turn_request.instructions
+    assert tools == turn_tools
+    assert focus is None
+
+    # The step store holds the compaction run with the turn and the flag.
+    store = rig.runner.store(agent.id)
+    runs = await store.list_runs()
+    newest = runs[-1]
+    assert newest.run_id == run_id(agent.id, 1) + RUN_SUFFIX
+    assert newest.metadata[META_CACHE] == "1"
+    # The meter recorded the compaction under that run.
+    rows = await rig.h.db.run(
+        lambda c: c.execute(
+            "SELECT purpose FROM provider_calls WHERE invocation_id = ?",
+            (newest.run_id,),
+        ).fetchall()
+    )
+    assert [r[0] for r in rows] == ["code_compaction"]
+
+    # The event and the note of turn 1.
+    events = await rig.h.db.run(
+        lambda c: c.execute(
+            "SELECT detail FROM code_repo_events WHERE kind = ?", (EVENT,)
+        ).fetchall()
+    )
+    [detail] = [json.loads(r[0]) for r in events]
+    assert detail["action"] == "compacted"
+    assert detail["turn_id"] == 1
+    [note] = await rig.h.db.run(lambda c: refusal_notes(c, agent.id, 1))
+    assert note["name"] == EVENT
+    assert "before its prompt cache expired" in note["text"]
+
+    # Once for each turn.
+    assert await rig.runner.cache_plan(agent) is None
+
+    # The transcript reads turn 1 from its own run, not the compaction.
+    reader = TranscriptReader(rig.h.db, brain.history_root(rig.tree(agent)), agent.id)
+    found = await reader.runs()
+    assert found[1].run_id == run_id(agent.id, 1)
+
+    # The next turn continues from the compacted history.
+    outcome = await rig.turn(agent)
+    assert outcome.ok, outcome.error
+    messages, _info = rig.script.requests[-1]
+    assert any(
+        isinstance(p, CompactionPart)
+        for m in messages
+        if isinstance(m, ModelResponse)
+        for p in m.parts
+    )
+
+
+async def test_the_setting_turns_the_compaction_off(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC3: ``capabilities.cache_expiry_compaction`` false: no plan."""
+    _install(rig, monkeypatch)
+    agent = await rig.agent(capabilities=_caps(cache_expiry_compaction=False))
+    assert (await rig.turn(agent)).ok
+    await _clock_at(rig, agent, timedelta(minutes=28))
+    assert await rig.runner.cache_plan(agent) is None
+
+
+async def test_a_model_without_provider_compaction_gets_no_plan(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The summary path does not read the cache: no plan."""
+    _install(rig, monkeypatch)
+    agent = await rig.agent(
+        capabilities=_caps(cache_expiry_compaction=True, native_compaction=False)
+    )
+    assert (await rig.turn(agent)).ok
+    await _clock_at(rig, agent, timedelta(minutes=28))
+    assert await rig.runner.cache_plan(agent) is None
+
+
+async def test_a_plain_model_gets_no_plan(rig: Rig) -> None:
+    """A model with no known cache lifetime: no plan."""
+    rig.script.reply = lambda _m, _i: _text("done")
+    agent = await rig.agent(capabilities=_caps(cache_expiry_compaction=True))
+    assert (await rig.turn(agent)).ok
+    await _clock_at(rig, agent, timedelta(minutes=28))
+    assert await rig.runner.cache_plan(agent) is None
+
+
+async def test_the_compaction_runs_with_each_capability_on(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The default definition (each capability on, as on the live agents):
+    the compaction-only run still compacts, with the instructions and the
+    tools of the turn, deferred tools included."""
+    seen = _install(rig, monkeypatch)
+    agent = await rig.agent(capabilities={})
+    assert all(agent.definition.capabilities.model_dump().values())
+    outcome = await rig.turn(agent)
+    assert outcome.ok, outcome.error
+    turn_messages, _info = next(
+        (m, i) for m, i in reversed(rig.script.requests) if not i.output_tools
+    )
+    turn_request = next(
+        m for m in reversed(turn_messages) if isinstance(m, ModelRequest)
+    )
+    turn_tools = next(tools for tools, output in reversed(_SENT) if not output)
+    await _clock_at(rig, agent, timedelta(minutes=28))
+    plan = await rig.runner.cache_plan(agent)
+    assert plan is not None
+    assert await rig.runner.compact_before_expiry(agent, plan) == "compacted"
+    [(instructions, tools, _focus)] = seen.requests
+    assert instructions == turn_request.instructions
+    assert tools == turn_tools

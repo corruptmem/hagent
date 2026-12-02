@@ -143,7 +143,7 @@ from hagent_app.providers.errors import (
     request_id_of,
 )
 from hagent_app.providers.meter import CallSpec, Meter, MeteredCall
-from hagent_app.providers.prices import TokenUsage
+from hagent_app.providers.prices import PriceTable, TokenUsage
 
 # A conservative estimate of characters per token, for the reservation.
 CHARS_PER_TOKEN = 3
@@ -387,6 +387,16 @@ class MeteredModel(WrapperModel):
         self._agent_id = agent_id
         self._max_output_tokens = max_output_tokens
         self.cache = cache
+
+    @property
+    def price_table(self) -> PriceTable:
+        """The price table of the meter."""
+        return self._meter.prices
+
+    @property
+    def price_provider(self) -> str:
+        """The provider name of the price table for this model."""
+        return self._vendor
 
     def _spec(
         self, messages: Sequence[ModelMessage], model_settings: ModelSettings | None

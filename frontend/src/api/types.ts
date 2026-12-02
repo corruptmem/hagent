@@ -384,6 +384,7 @@ export interface Capabilities {
   tool_search: boolean;
   use_thread_executor: boolean;
   native_compaction: boolean;
+  cache_expiry_compaction: boolean;
   memory: boolean;
   advisor: boolean;
   background_tools: boolean;

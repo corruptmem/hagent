@@ -64,6 +64,7 @@ from hagent_app.code.waker import (
     Waker,
 )
 from hagent_app.outputs.store import new_context_id
+from hagent_app.providers.cache import CacheTable
 from hagent_app.sandbox.service import SandboxUids, effective_limits
 from hagent_app.settings.model import (
     DEFAULT_WORKSPACE_MAX_ENTRIES,
@@ -162,6 +163,9 @@ class CodeComponent:
         # The rest of the daily budget of an agent in USD (TASK-68): no turn
         # starts while it is spent.
         self.budget_left: Callable[[str], Awaitable[Decimal | None]] | None = None
+        # The lifetime table of the providers, for the cost model of the
+        # cache expiry compaction (TASK-99). Without it, the built-in table.
+        self.cache_table: CacheTable | None = None
         self._oneoff_runner: OneOffRunner | None = None
         # The test invocations that run now, per agent (at most
         # MAX_PARALLEL_TESTS each).
@@ -414,11 +418,18 @@ class CodeComponent:
             # The reasons that arrive during a turn join it (TASK-80.3).
             runner.parts.inbox = waker.deliver
         waker.starter = runner
+        # The cache expiry compactions (TASK-99).
+        waker.compactor = runner
         await self._prepare_histories(ctx, waker.starter)
         tick, schedule, dirty = self._wake_seconds
         self._track(self._every(tick, waker.tick, "the wake check"))
         self._track(self._every(schedule, waker.check_schedules, "the wake schedules"))
         self._track(self._every(dirty, waker.check_dirty, "the commit reminders"))
+        self._track(
+            self._every(
+                schedule, waker.check_cache_expiry, "the cache expiry compactions"
+            )
+        )
 
     async def _make_waker(self, ctx: AppContext) -> Waker:
         from hagent_app.code.declarations import get_last_valid  # noqa: PLC0415
@@ -493,6 +504,7 @@ class CodeComponent:
                 files=self._file_tools(ctx),
                 oneoff=lambda: self._oneoff_runner,
                 refusal_fallback=self._refusal_fallback,
+                cache_table=lambda: self.cache_table or CacheTable(),
             )
         )
 
