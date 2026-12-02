@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 if TYPE_CHECKING:
     from hagent_app.tools.base import ShadowEntry, ToolContext
 
-type StateKind = Literal["rule", "schedule", "subscription", "output"]
+type StateKind = Literal["rule", "schedule", "subscription", "output", "device"]
 type WriteMode = Literal["create", "append", "replace"]
 # A check that runs in the same database call as a write, before it. It
 # raises ``StoreError`` with the code ``stale`` when the state that a change

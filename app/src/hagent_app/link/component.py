@@ -102,6 +102,10 @@ class OutputSource(Protocol):
         """The outputs with their values, in the link form."""
         ...
 
+    async def link_devices(self, agent_id: str) -> list[dict[str, Any]]:
+        """The managed devices (TASK-137), in the link form."""
+        ...
+
 
 class InputSource(Protocol):
     """The declared inputs of a code agent (TASK-83): ``InputsComponent``."""
@@ -534,22 +538,27 @@ class LinkComponent:
             self._withheld.discard(agent_id)
             _LOG.info("the link sends the managed outputs of agent %s again", agent_id)
 
-    async def _link_outputs(self, agent: Agent) -> list[dict[str, Any]] | None:
-        """The outputs of the snapshot. ``None`` leaves the field out, so the
-        integration keeps the output entities (review M1)."""
+    async def _link_outputs(
+        self, agent: Agent
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]] | None:
+        """The outputs and the devices (TASK-137) of the snapshot. ``None``
+        leaves both fields out, so the integration keeps the output entities
+        and the devices (review M1)."""
         if agent.definition.mode == "shadow":
             # A code agent in shadow mode has no output entity in HA
             # (design-code-first 16): its outputs exist in hagent only. The
-            # empty list makes the integration remove the entities of a live
-            # agent that changes to shadow.
-            return []
+            # empty lists make the integration remove the entities and the
+            # devices of a live agent that changes to shadow.
+            return [], []
         if self._outputs is None:
             return None
         try:
-            return await self._outputs.link_outputs(agent.id)
+            outputs = await self._outputs.link_outputs(agent.id)
+            devices = await self._outputs.link_devices(agent.id)
         except Exception:
             _LOG.warning("no output data for agent %s", agent.id, exc_info=True)
             return None
+        return outputs, devices
 
     async def _link_inputs(self, agent: Agent) -> list[dict[str, Any]] | None:
         """The declared inputs of the snapshot (TASK-83). An agent that is
@@ -592,7 +601,8 @@ class LinkComponent:
             status = STATUS_ERROR
         else:
             status = STATUS_IDLE
-        outputs = await self._link_outputs(agent)
+        found = await self._link_outputs(agent)
+        outputs, devices = (None, None) if found is None else found
         snapshot = agent_snapshot(
             agent,
             status=status,
@@ -603,6 +613,7 @@ class LinkComponent:
             blocked=blocked,
             inputs=await self._link_inputs(agent),
             budgets=budgets,
+            devices=devices,
         )
         if outputs is not None:
             self._fit_outputs(snapshot, outputs)
@@ -639,7 +650,9 @@ class LinkComponent:
         size = len(_encode_value(outputs).encode())
         withheld = size > MAX_OUTPUTS_BYTES
         if withheld:
+            # The devices go with the outputs: the integration keeps both.
             del snapshot["outputs"]
+            snapshot.pop("devices", None)
             snapshot[OUTPUTS_WITHHELD] = True
         self._note_withheld(str(snapshot["id"]), withheld=withheld, size=size)
 
@@ -843,6 +856,7 @@ def _fit_hello(hello: dict[str, Any]) -> list[tuple[str, int]]:
             break
         agent = agents[index]
         del agent["outputs"]
+        agent.pop("devices", None)
         agent[OUTPUTS_WITHHELD] = True
         withheld.append((str(agent["id"]), size))
         total -= size - _size(agent)

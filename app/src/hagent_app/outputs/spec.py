@@ -42,6 +42,9 @@ MAX_OPTIONS = 100
 # link form of one output small, so the agent snapshot stays small.
 MAX_OPTIONS_BYTES = 4096
 DEFAULT_MAX_OUTPUTS = 100
+# The most managed devices of one agent (TASK-137). A runaway bound, far
+# above normal use: a home has tens of rooms, not hundreds.
+MAX_DEVICES = 50
 # A cheap bound before ``str(int)``: 850 bits are more than 255 digits.
 _MAX_INT_BITS = 850
 
@@ -131,6 +134,9 @@ class OutputSpec(BaseModel):
         Annotated[list[Option], Field(min_length=1, max_length=MAX_OPTIONS)] | None
     ) = None
     icon: Icon | None = None
+    # The key of one managed device of the agent (TASK-137). ``None`` keeps
+    # the output on the agent device.
+    device: Key | None = None
 
     @model_validator(mode="after")
     def _check(self) -> Self:
@@ -202,6 +208,37 @@ class OutputSpec(BaseModel):
         return data
 
 
+AreaRef = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=100),
+    SafeText,
+]
+
+
+class DeviceSpec(BaseModel):
+    """One managed device (TASK-137). Unknown keys fail.
+
+    A **managed device** is an HA device that an agent defines. The
+    integration puts the outputs that name its key on it, below the agent
+    device (``via_device``). ``key`` is fixed after the create: the HA
+    identifier depends on it. ``suggested_area`` is an HA area ID or name.
+    The integration applies it only when it creates the device, so a later
+    change of the area in HA wins. ``model`` is the model text of the HA
+    device.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    key: Key
+    name: OutputName
+    suggested_area: AreaRef | None = None
+    model: OutputName | None = None
+
+    def to_data(self) -> dict[str, Any]:
+        """The JSON form that the store keeps."""
+        return self.model_dump(mode="json", exclude_none=True)
+
+
 class OutputValueError(ValueError):
     """A value does not fit its output."""
 
@@ -265,7 +302,9 @@ def parse_spec(data: Any) -> OutputSpec:
 __all__ = [
     "DEFAULT_MAX_OUTPUTS",
     "KEY_PATTERN",
+    "MAX_DEVICES",
     "MAX_OPTIONS_BYTES",
+    "DeviceSpec",
     "OutputSpec",
     "OutputValueError",
     "ValidationError",

@@ -1,9 +1,9 @@
 {
-  "_comment": "Example messages of the integration link, protocol 1, revision 5 (see docs/link.md). The app tests check that the app sends messages with these keys. The integration tests replay them from a fake app. IDs and values are placeholders.",
+  "_comment": "Example messages of the integration link, protocol 1, revision 6 (see docs/link.md). The app tests check that the app sends messages with these keys. The integration tests replay them from a fake app. IDs and values are placeholders.",
   "hello": {
     "type": "hello",
     "protocol": 1,
-    "revision": 5,
+    "revision": 6,
     "installation_id": "installation-1",
     "agents": [
       {
@@ -34,11 +34,13 @@
             "state_class": null,
             "options": null,
             "icon": "mdi:map-marker",
+            "device": null,
             "value": "Hall",
             "value_at": "2026-01-01T08:04:00+00:00",
             "context_id": "01JABCDEFGHJKMNPQRSTVWXYZ0"
           }
         ],
+        "devices": [],
         "inputs": [],
         "budgets": []
       }
@@ -74,6 +76,7 @@
           "state_class": null,
           "options": null,
           "icon": "mdi:map-marker",
+          "device": null,
           "value": "Lounge",
           "value_at": "2026-01-01T08:04:00+00:00",
           "context_id": "01JABCDEFGHJKMNPQRSTVWXYZ0"
@@ -87,9 +90,18 @@
           "state_class": null,
           "options": null,
           "icon": null,
+          "device": null,
           "value": true,
           "value_at": "2026-01-01T08:05:00+00:00",
           "context_id": "01JABCDEFGHJKMNPQRSTVWXYZ1"
+        }
+      ],
+      "devices": [
+        {
+          "key": "downstairs",
+          "name": "Downstairs",
+          "suggested_area": "Living room",
+          "model": "Room readings"
         }
       ],
       "inputs": [

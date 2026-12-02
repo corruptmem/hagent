@@ -104,7 +104,7 @@ def update_lines(old: Mapping[str, Any], parts: BaseParts, limit: int) -> list[s
     new = parts.state()
     lines: list[str] = []
     old_items: Mapping[str, Mapping[str, str]] = old.get("items") or {}
-    for kind in ("rule", "schedule", "subscription", "output"):
+    for kind in ("rule", "schedule", "subscription", "output", "device"):
         if kind in parts.unread:
             # A failed read is no change: the state stays as it was.
             continue

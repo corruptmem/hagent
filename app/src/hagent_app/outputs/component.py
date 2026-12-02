@@ -1,10 +1,11 @@
 """The managed outputs component (task-64, ADR 2026-11-26).
 
-It holds the kind ``output`` of the ``self`` tools, the values that
-``output.set`` and rule writes store, and the management routes:
+It holds the kinds ``output`` and ``device`` (TASK-137) of the ``self``
+tools, the values that ``output.set`` and rule writes store, and the
+management routes:
 
 - ``GET api/agents/{id}/outputs``: the managed outputs of an agent, with
-  their state (``overview.py``, TASK-111).
+  their state (``overview.py``, TASK-111), and its managed devices.
 - ``GET api/agents/{id}/outputs/{key}/history``: the write history of one
   output, newest first, in pages (``history.py``).
 - ``DELETE api/agents/{id}/outputs/{key}``: the user deletes one output.
@@ -21,6 +22,14 @@ the bound fails with ``rate_limited`` and stores nothing. A confirmation
 does not count. Each changed value is one database transaction, one audit
 row and one HA recorder row, so the bound keeps a rule on a fast sensor
 from filling them.
+
+Managed devices (TASK-137): a device groups outputs in HA. An output names
+its device by key. A create or an update of an output that names a device
+that the agent does not have fails with ``unknown_device``. A delete of a
+device that outputs still name fails with ``device_in_use``: the agent
+moves the outputs first. The app does not move them itself, because a
+move changes the HA names of the entities. A device change publishes the
+change event ``outputs`` too, so the link sends the snapshot again.
 
 Scope: every method takes the agent ID from the caller (the invocation of
 the tool, or the route), never from a spec. A value write names keys only,
@@ -47,11 +56,12 @@ from hagent_app.outputs.overview import LinkState
 from hagent_app.outputs.overview import overview as output_overview
 from hagent_app.outputs.spec import (
     KEY_PATTERN,
+    MAX_DEVICES,
     OutputSpec,
     OutputValueError,
     check_value,
 )
-from hagent_app.outputs.store import OutputRow
+from hagent_app.outputs.store import DeviceRow, OutputRow
 from hagent_app.storage import transaction
 from hagent_app.tools.stores import Guard, StateKind, StoreError
 
@@ -109,6 +119,37 @@ def _check_link_size(conn: sqlite3.Connection, agent_id: str) -> None:
         )
 
 
+def _check_agent(conn: sqlite3.Connection, agent_id: str) -> Any:
+    """The agent, if it can have managed outputs and devices."""
+    agent = find_agent(conn, agent_id)
+    if agent is None:
+        raise StoreError("agent_not_found", "the agent is gone")
+    if agent.parent_agent_id is not None:
+        raise StoreError(
+            "sub_agent",
+            "a sub-agent has no HA entities, so it has no managed outputs",
+        )
+    if agent.definition.concurrency.mode == "parallel":
+        raise StoreError(
+            "parallel_agent",
+            "concurrency 'parallel' is only for agents with no outputs",
+        )
+    return agent
+
+
+def _check_device(
+    conn: sqlite3.Connection, agent_id: str, spec: Mapping[str, Any]
+) -> None:
+    """Refuse an output spec that names a device the agent does not have."""
+    device = spec.get("device")
+    if device is not None and device not in store.device_keys(conn, agent_id):
+        raise StoreError(
+            "unknown_device",
+            f"you have no device {device!r}; create it with self.create "
+            "(kind device) first",
+        )
+
+
 class OutputsComponent:
     """The store of managed outputs. List it before ``tools`` users start."""
 
@@ -161,14 +202,20 @@ class OutputsComponent:
     # --------------------------------------------- the self tools (kind output)
 
     async def owner(self, kind: StateKind, item_id: str) -> str | None:
-        """The agent that owns the output, or ``None``."""
+        """The agent that owns the output or the device, or ``None``."""
+        if kind == "device":
+            device = await self._db().run(lambda c: store.get_device(c, item_id))
+            return None if device is None else device.agent_id
         if kind != "output":
             return None
         row = await self._db().run(lambda c: store.get(c, item_id))
         return None if row is None else row.agent_id
 
     async def list_items(self, agent_id: str, kind: StateKind) -> list[dict[str, Any]]:
-        """The outputs of the agent, with their values."""
+        """The outputs of the agent, with their values, or its devices."""
+        if kind == "device":
+            devices = await self._db().run(lambda c: store.list_devices(c, agent_id))
+            return [d.public() for d in devices]
         rows = await self._db().run(lambda c: store.list_for(c, agent_id))
         return [r.public() for r in rows]
 
@@ -180,32 +227,23 @@ class OutputsComponent:
         *,
         guard: Guard | None = None,
     ) -> dict[str, Any]:
-        """Create an output, within the definition limit."""
+        """Create an output, within the definition limit, or a device."""
+        if kind == "device":
+            return await self._create_device(agent_id, spec, guard=guard)
         now = _now()
 
         def insert(conn: sqlite3.Connection) -> OutputRow:
             with transaction(conn):
                 if guard is not None:
                     guard(conn)
-                agent = find_agent(conn, agent_id)
-                if agent is None:
-                    raise StoreError("agent_not_found", "the agent is gone")
-                if agent.parent_agent_id is not None:
-                    raise StoreError(
-                        "sub_agent",
-                        "a sub-agent has no HA entities, so it has no managed outputs",
-                    )
-                if agent.definition.concurrency.mode == "parallel":
-                    raise StoreError(
-                        "parallel_agent",
-                        "concurrency 'parallel' is only for agents with no outputs",
-                    )
+                agent = _check_agent(conn, agent_id)
                 guardrails = agent.definition.guardrails
                 refused = guardrails.allows_output(
                     str(spec.get("key")), str(spec.get("platform"))
                 )
                 if refused is not None:
                     raise StoreError("not_allowed", refused)
+                _check_device(conn, agent_id, spec)
                 limit = guardrails.max_outputs
                 if store.count(conn, agent_id) >= limit:
                     raise StoreError(
@@ -234,7 +272,10 @@ class OutputsComponent:
         *,
         guard: Guard | None = None,
     ) -> dict[str, Any]:
-        """Replace the spec. ``key`` and ``platform`` stay the same."""
+        """Replace the spec. ``key`` and ``platform`` stay the same. The
+        ``key`` of a device stays the same."""
+        if kind == "device":
+            return await self._update_device(agent_id, item_id, spec, guard=guard)
         now = _now()
 
         def update(conn: sqlite3.Connection) -> tuple[OutputRow, bool]:
@@ -257,6 +298,7 @@ class OutputsComponent:
                             f"the {field} of an output cannot change; delete the "
                             "output and create a new one",
                         )
+                _check_device(conn, agent_id, spec)
                 new = OutputRow(
                     current.id,
                     agent_id,
@@ -336,6 +378,9 @@ class OutputsComponent:
         guard: Guard | None = None,
     ) -> None:
         """Delete an output. The integration then removes its entity."""
+        if kind == "device":
+            await self._delete_device(agent_id, item_id, guard=guard)
+            return
 
         def delete(conn: sqlite3.Connection) -> str:
             with transaction(conn):
@@ -352,6 +397,111 @@ class OutputsComponent:
 
         key = await self._db().run(delete)
         self._publish("deleted", agent_id, key)
+
+    # ------------------------------------------------------------ devices
+
+    async def _create_device(
+        self, agent_id: str, spec: Mapping[str, Any], *, guard: Guard | None
+    ) -> dict[str, Any]:
+        """Create a device, within ``MAX_DEVICES``."""
+        now = _now()
+
+        def insert(conn: sqlite3.Connection) -> DeviceRow:
+            with transaction(conn):
+                if guard is not None:
+                    guard(conn)
+                _check_agent(conn, agent_id)
+                if len(store.device_keys(conn, agent_id)) >= MAX_DEVICES:
+                    raise StoreError(
+                        "limit_reached",
+                        f"the agent can have at most {MAX_DEVICES} managed devices",
+                    )
+                try:
+                    return store.insert_device(conn, agent_id, spec, now)
+                except sqlite3.IntegrityError:
+                    raise StoreError(
+                        "key_in_use", f"you already have a device {spec['key']!r}"
+                    ) from None
+
+        row = await self._db().run(insert)
+        self._publish("device_created", agent_id, row.key)
+        return row.public()
+
+    async def _update_device(
+        self,
+        agent_id: str,
+        item_id: str,
+        spec: Mapping[str, Any],
+        *,
+        guard: Guard | None,
+    ) -> dict[str, Any]:
+        """Replace the spec of a device. The key stays the same."""
+        now = _now()
+
+        def update(conn: sqlite3.Connection) -> tuple[DeviceRow, bool]:
+            with transaction(conn):
+                if guard is not None:
+                    guard(conn)
+                current = store.get_device(conn, item_id)
+                if current is None or current.agent_id != agent_id:
+                    raise StoreError(
+                        "not_owner", "the device does not belong to the agent"
+                    )
+                if dict(spec) == current.spec:
+                    return current, False
+                if spec.get("key") != current.key:
+                    raise StoreError(
+                        "fixed_field",
+                        "the key of a device cannot change; create a new device, "
+                        "move the outputs and delete the old one",
+                    )
+                store.replace_device_spec(conn, item_id, spec, now)
+                got = store.get_device(conn, item_id)
+            assert got is not None  # noqa: S101 - written above
+            return got, True
+
+        row, changed = await self._db().run(update)
+        if changed:
+            self._publish("device_updated", agent_id, row.key)
+        return row.public()
+
+    async def _delete_device(
+        self, agent_id: str, item_id: str, *, guard: Guard | None
+    ) -> None:
+        """Delete a device that no output names. The integration then
+        removes it from HA."""
+
+        def delete(conn: sqlite3.Connection) -> str:
+            with transaction(conn):
+                if guard is not None:
+                    guard(conn)
+                current = store.get_device(conn, item_id)
+                if current is None or current.agent_id != agent_id:
+                    raise StoreError(
+                        "not_owner", "the device does not belong to the agent"
+                    )
+                users = store.outputs_on(conn, agent_id, current.key)
+                if users:
+                    raise StoreError(
+                        "device_in_use",
+                        f"the outputs {', '.join(users)} are on the device "
+                        f"{current.key!r}; move or delete them first",
+                    )
+                store.delete_device(conn, item_id)
+                return current.key
+
+        key = await self._db().run(delete)
+        self._publish("device_deleted", agent_id, key)
+
+    async def device_specs(self, agent_id: str) -> dict[str, DeviceRow]:
+        """The devices of the agent by key."""
+        rows = await self._db().run(lambda c: store.list_devices(c, agent_id))
+        return {r.key: r for r in rows}
+
+    async def link_devices(self, agent_id: str) -> list[dict[str, Any]]:
+        """The devices of the agent for the agent snapshot of the link."""
+        rows = await self._db().run(lambda c: store.list_devices(c, agent_id))
+        return [r.link() for r in rows]
 
     # ------------------------------------------------------------- values
 
@@ -526,9 +676,10 @@ class OutputsComponent:
         try:
             agent_id = await self._agent(request)
             items = await self.overview(agent_id)
+            devices = await self._db().run(lambda c: store.list_devices(c, agent_id))
         except StoreError as err:
             raise ApiError(503, err.code, err.message) from err
-        return json_response({"items": items})
+        return json_response({"items": items, "devices": [d.public() for d in devices]})
 
     async def _history(self, request: web.Request) -> web.Response:
         key = request.match_info["key"]

@@ -1,4 +1,5 @@
-"""The ``managed_outputs`` table (migration 1380, task-64)."""
+"""The ``managed_outputs`` table (migration 1380, task-64) and the
+``managed_devices`` table (TASK-137)."""
 
 from __future__ import annotations
 
@@ -30,6 +31,11 @@ def new_context_id() -> str:
 def unique_id(agent_id: str, key: str) -> str:
     """The HA unique ID of a managed output."""
     return f"{agent_id}_output_{key}"
+
+
+def device_identifier(agent_id: str, key: str) -> str:
+    """The HA device identifier of a managed device (TASK-137)."""
+    return f"{agent_id}_device_{key}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,6 +86,7 @@ class OutputRow:
             "state_class": spec.get("state_class"),
             "options": spec.get("options"),
             "icon": spec.get("icon"),
+            "device": spec.get("device"),
             "value": self.value,
             "value_at": self.value_at,
             "context_id": self.context_id,
@@ -217,3 +224,114 @@ def delete(conn: sqlite3.Connection, item_id: str) -> None:
 def delete_agent(conn: sqlite3.Connection, agent_id: str) -> None:
     """Delete every output of an agent."""
     conn.execute("DELETE FROM managed_outputs WHERE agent_id = ?", (agent_id,))
+
+
+# ------------------------------------------------------------ devices
+
+_DEVICE_COLUMNS = "id, agent_id, key, spec, created_at, updated_at"
+
+
+@dataclass(frozen=True, slots=True)
+class DeviceRow:
+    """One managed device (TASK-137)."""
+
+    id: str
+    agent_id: str
+    key: str
+    spec: dict[str, Any]
+    created_at: str
+    updated_at: str
+
+    def public(self) -> dict[str, Any]:
+        """The JSON form for the tools and the management API."""
+        return {
+            "id": self.id,
+            "agent_id": self.agent_id,
+            "key": self.key,
+            "name": self.spec.get("name"),
+            "spec": dict(self.spec),
+            "identifier": device_identifier(self.agent_id, self.key),
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+        }
+
+    def link(self) -> dict[str, Any]:
+        """The JSON form of the agent snapshot of the link."""
+        return {
+            "key": self.key,
+            "name": self.spec.get("name"),
+            "suggested_area": self.spec.get("suggested_area"),
+            "model": self.spec.get("model"),
+        }
+
+
+def _device_row(row: sqlite3.Row | tuple[Any, ...]) -> DeviceRow:
+    item_id, agent_id, key, spec, created, updated = tuple(row)
+    return DeviceRow(item_id, agent_id, key, json.loads(spec), created, updated)
+
+
+def get_device(conn: sqlite3.Connection, item_id: str) -> DeviceRow | None:
+    """One device by item ID, or ``None``."""
+    row = conn.execute(
+        f"SELECT {_DEVICE_COLUMNS} FROM managed_devices WHERE id = ?",  # noqa: S608
+        (item_id,),
+    ).fetchone()
+    return None if row is None else _device_row(row)
+
+
+def list_devices(conn: sqlite3.Connection, agent_id: str) -> list[DeviceRow]:
+    """The devices of one agent, by key."""
+    return [
+        _device_row(r)
+        for r in conn.execute(
+            f"SELECT {_DEVICE_COLUMNS} FROM managed_devices"  # noqa: S608
+            " WHERE agent_id = ? ORDER BY key",
+            (agent_id,),
+        )
+    ]
+
+
+def device_keys(conn: sqlite3.Connection, agent_id: str) -> set[str]:
+    """The device keys of the agent."""
+    return {
+        str(k)
+        for (k,) in conn.execute(
+            "SELECT key FROM managed_devices WHERE agent_id = ?", (agent_id,)
+        )
+    }
+
+
+def insert_device(
+    conn: sqlite3.Connection, agent_id: str, spec: Mapping[str, Any], now: str
+) -> DeviceRow:
+    """Insert a device. Raise ``sqlite3.IntegrityError`` for a used key."""
+    item_id = uuid.uuid4().hex
+    key = str(spec["key"])
+    conn.execute(
+        f"INSERT INTO managed_devices ({_DEVICE_COLUMNS}) "  # noqa: S608
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (item_id, agent_id, key, _json(spec), now, now),
+    )
+    return DeviceRow(item_id, agent_id, key, dict(spec), now, now)
+
+
+def replace_device_spec(
+    conn: sqlite3.Connection, item_id: str, spec: Mapping[str, Any], now: str
+) -> None:
+    """Replace the spec of a device."""
+    conn.execute(
+        "UPDATE managed_devices SET spec = ?, updated_at = ? WHERE id = ?",
+        (_json(spec), now, item_id),
+    )
+
+
+def delete_device(conn: sqlite3.Connection, item_id: str) -> None:
+    """Delete one device."""
+    conn.execute("DELETE FROM managed_devices WHERE id = ?", (item_id,))
+
+
+def outputs_on(conn: sqlite3.Connection, agent_id: str, device_key: str) -> list[str]:
+    """The keys of the outputs of the agent that name the device."""
+    return [
+        r.key for r in list_for(conn, agent_id) if r.spec.get("device") == device_key
+    ]

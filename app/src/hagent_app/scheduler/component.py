@@ -249,7 +249,7 @@ class SchedulerStateStore:
         """The store of a kind that the scheduler does not hold."""
         if kind == "rule":
             return self._rules()
-        if kind == "output":
+        if kind in {"output", "device"}:
             if self.outputs is None:
                 raise StoreError("not_supported", "outputs are not supported yet")
             return self.outputs
@@ -262,7 +262,7 @@ class SchedulerStateStore:
             if self.rules is None:
                 return None
             return await self.rules.owner(kind, item_id)
-        if kind == "output":
+        if kind in {"output", "device"}:
             if self.outputs is None:
                 return None
             return await self.outputs.owner(kind, item_id)

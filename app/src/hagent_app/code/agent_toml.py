@@ -1,7 +1,8 @@
 """The parser of ``agent.toml`` (design-code-first section 6).
 
 ``agent.toml`` belongs to the agent. It declares the entry function, the
-subscriptions, the schedules, the managed outputs, the own wake schedule,
+subscriptions, the schedules, the managed outputs and devices (TASK-137),
+the own wake schedule,
 the tools hidden from the LLM, the index excludes and the
 declared inputs (TASK-83). This module checks
 the form of the file only. ``declarations.py`` checks it against the core
@@ -14,7 +15,8 @@ Terms:
 - **Spec**: the checked JSON form that the current stores keep. A declared
   subscription becomes a ``StateSubscriptionSpec`` or an
   ``EventSubscriptionSpec``, a schedule a ``CronScheduleSpec`` or an
-  ``IntervalScheduleSpec``, and an output an ``OutputSpec``. These are the
+  ``IntervalScheduleSpec``, an output an ``OutputSpec``, and a device a
+  ``DeviceSpec``. These are the
   spec models of the ``self`` tools, so one check serves both. An input
   becomes an ``InputSpec`` (``inputs/spec.py``).
 
@@ -57,7 +59,7 @@ from pydantic import (
 
 from hagent_app.agents.definition import Cron
 from hagent_app.inputs.spec import parse_spec as parse_input_spec
-from hagent_app.outputs.spec import OutputSpec
+from hagent_app.outputs.spec import MAX_DEVICES, DeviceSpec, OutputSpec
 from hagent_app.repos.render import CORE_KEY, JUDGE_KEY
 from hagent_app.tools.store_tools import (
     CronScheduleSpec,
@@ -351,6 +353,9 @@ class AgentToml(_Strict):
     inputs: Annotated[
         dict[str, dict[str, JsonValue]], Field(max_length=MAX_OUTPUTS)
     ] = Field(default_factory=dict)
+    devices: Annotated[
+        dict[str, dict[str, JsonValue]], Field(max_length=MAX_DEVICES)
+    ] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _check_ids(self) -> Self:
@@ -371,8 +376,8 @@ class Declarations:
     """A valid ``agent.toml`` in its checked form.
 
     ``subscriptions`` and ``schedules`` map each declared ID to its spec,
-    ``outputs`` and ``inputs`` each key to its spec. ``sha256`` is the
-    hash of the bytes.
+    ``outputs``, ``inputs`` and ``devices`` each key to its spec.
+    ``sha256`` is the hash of the bytes.
     """
 
     sha256: str
@@ -392,6 +397,8 @@ class Declarations:
     optional_outputs: tuple[str, ...] = ()
     stale_after_seconds: int = DEFAULT_STALE_AFTER
     output_stale_after: Mapping[str, int] = field(default_factory=dict)
+    # The managed devices (TASK-137). An output names one by key.
+    devices: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     # Notes for the agent about a valid file, for example an ignored table.
     # The stored form leaves them out.
     notes: tuple[str, ...] = field(default=(), compare=False)
@@ -421,6 +428,7 @@ class Declarations:
             "optional_outputs": list(self.optional_outputs),
             "freshness": {STALE_FIELD: self.stale_after_seconds},
             "output_stale_after": dict(self.output_stale_after),
+            "devices": {k: dict(v) for k, v in self.devices.items()},
         }
 
     @classmethod
@@ -448,6 +456,7 @@ class Declarations:
                 str(k): int(v)
                 for k, v in (data.get("output_stale_after") or {}).items()
             },
+            devices=dict(data.get("devices") or {}),
         )
 
 
@@ -633,6 +642,7 @@ def _checked(digest: str, model: AgentToml) -> Declarations | Invalid:
             schedules[schedule.id] = schedule.spec()
         except ValidationError as err:
             found += messages_of(err, ("schedules", index))
+    devices = _devices_of(model, found)
     outputs = _outputs_of(model, found)
     inputs: dict[str, dict[str, Any]] = {}
     for key, fields in model.inputs.items():
@@ -659,8 +669,33 @@ def _checked(digest: str, model: AgentToml) -> Declarations | Invalid:
         optional_outputs=outputs.optional,
         stale_after_seconds=model.freshness.stale_after_seconds,
         output_stale_after=outputs.stale_after,
+        devices=devices,
         notes=outputs.notes,
     )
+
+
+def _devices_of(model: AgentToml, found: list[Message]) -> dict[str, dict[str, Any]]:
+    """The device specs of the file (TASK-137). Each message, also one for
+    an output that names an undeclared device, goes into ``found``."""
+    devices: dict[str, dict[str, Any]] = {}
+    for key, fields in model.devices.items():
+        if "key" in fields:
+            found.append(Message(f"devices.{key}.key", "the table name is the key"))
+            continue
+        try:
+            devices[key] = DeviceSpec.model_validate({"key": key, **fields}).to_data()
+        except ValidationError as err:
+            found += _table_messages("devices", key, err)
+    for key, table in model.outputs.items():
+        device = table.get("device")
+        if isinstance(device, str) and device not in model.devices:
+            found.append(
+                Message(
+                    f"outputs.{key}.device",
+                    f"no [devices.{device}] table declares this device",
+                )
+            )
+    return devices
 
 
 @dataclass(frozen=True, slots=True)
