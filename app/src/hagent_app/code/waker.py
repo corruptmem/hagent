@@ -273,6 +273,8 @@ class _Started:
 class _State:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     task: asyncio.Task[None] | None = None
+    # True while ``task`` is a cache expiry compaction (TASK-99), not a turn.
+    compacting: bool = False
     # The running turn, and whether a reload point came during it.
     turn: _Started | None = None
     reloaded: bool = False
@@ -799,9 +801,18 @@ class Waker:
             if task is None or task.done():
                 return False
             state.stop = cause
+            compacting = state.compacting
             if not state.ending:
                 task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+        if compacting:
+            # ``_compact`` publishes its own end.
+            _LOG.info(
+                "code agent %s: the app stopped the cache compaction (%s)",
+                agent_id,
+                cause,
+            )
+            return True
         _LOG.info(
             "code agent %s: the app stopped the running turn (%s)", agent_id, cause
         )
@@ -844,6 +855,11 @@ class Waker:
                 wait.future.set_result(ChatReply(False, error=error, code=code))
 
     def _held(self, agent_id: str) -> str:
+        if self.running(agent_id) and self._state(agent_id).compacting:
+            return (
+                "a cache compaction of the agent runs; the message starts the "
+                "next turn after it"
+            )
         if self.running(agent_id):
             return (
                 "a turn of the agent runs; the message joins it before its next "
@@ -1516,12 +1532,14 @@ class Waker:
             if not self.enabled() or not await self._idle(agent.id):
                 return
             state.stop = None
+            state.compacting = True
             state.task = asyncio.ensure_future(self._compact(agent, compactor, plan))
         self._publish(agent.id, "cache_compaction_started")
 
     async def _compact(
         self, agent: Agent, compactor: CacheCompactor, plan: Plan
     ) -> None:
+        cancelled = False
         try:
             action = await compactor.compact_before_expiry(agent, plan)
             _LOG.info(
@@ -1530,10 +1548,17 @@ class Waker:
                 plan.turn_id,
                 action,
             )
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
         finally:
+            self._state(agent.id).compacting = False
             self._publish(agent.id, "cache_compaction_ended")
             # A reason that arrived during the compaction starts its turn.
-            self._spawn(self._after(agent.id))
+            # Not after a cancel: an app stop (``close``) or a stop of the
+            # agent must start no turn.
+            if not cancelled:
+                self._spawn(self._after(agent.id))
 
     async def check_dirty(self) -> None:
         """Add the ``commit_reminder`` reason for each tree that stays dirty

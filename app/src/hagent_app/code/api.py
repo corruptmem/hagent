@@ -166,7 +166,11 @@ class CodeApi:
         agent_id = await self._code_agent(request)
         after = await self._wake_service().new_conversation(agent_id)
         if after is None:
-            raise ApiError(409, "turn_running", "a turn runs: wait for its end")
+            raise ApiError(
+                409,
+                "turn_running",
+                "a turn or a cache compaction runs: wait for its end",
+            )
         return json_response({"agent_id": agent_id, "after_turn": after})
 
     def _database(self) -> Database:

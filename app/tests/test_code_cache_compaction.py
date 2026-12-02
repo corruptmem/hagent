@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 from hagent_app.agents.models import Agent
 from hagent_app.code.conversation import COMPACTION_TARGET_TOKENS, run_id
+from hagent_app.code.history import NEW_CONVERSATION
 from hagent_app.code.precompaction import (
     EVENT,
     LATEST,
@@ -546,3 +547,62 @@ async def test_a_compaction_with_no_stored_snapshot_fails(
     [detail] = [json.loads(r[0]) for r in events]
     assert detail["action"] == "failed"
     assert "no complete snapshot" in detail["error"]
+
+
+async def test_an_app_stop_during_a_compaction_starts_no_turn(env: Env) -> None:
+    """Review S1: ``close`` cancels a compaction, and a chat message that
+    waits for it starts no turn after the stop."""
+    agent = await env.agent()
+    compactor = Compactor([_plan(env.clock.now)], gate=asyncio.Event())
+    env.waker.compactor = compactor
+    await env.waker.check_cache_expiry()
+    assert env.waker.running(agent.id)
+    await env.waker.chat(agent.id, {"text": "hi", "invocation_id": "i1"})
+    await env.waker.close()
+    # Wait for each task that the cancel left, as the turn would.
+    await env.waker.idle()
+    assert env.starter.turns == []
+    assert not env.waker.running(agent.id)
+
+
+async def test_a_new_conversation_drops_the_cached_plan(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review S2: a plan read before a new conversation (TASK-88) does not
+    survive it, and a compaction of a plan from before it does nothing."""
+    _install(rig, monkeypatch)
+    agent = await rig.agent(capabilities=_caps(cache_expiry_compaction=True))
+    assert (await rig.turn(agent)).ok
+    # A check before the window caches the newest run.
+    await _clock_at(rig, agent, timedelta(minutes=10))
+    assert await rig.runner.cache_plan(agent) is None
+    await _clock_at(rig, agent, timedelta(minutes=28))
+    plan = await rig.runner.cache_plan(agent)
+    assert plan is not None
+    # The operator starts a new conversation after turn 1. The rig runs its
+    # turns without turn rows, so the test records the event itself.
+    now = rig.runner.parts.now().isoformat()
+    await rig.h.db.run(
+        lambda c: c.execute(
+            "INSERT INTO code_repo_events (agent_id, kind, path, detail, "
+            "created_at) VALUES (?, ?, ?, ?, ?)",
+            (
+                agent.id,
+                NEW_CONVERSATION,
+                ".hagent/history",
+                json.dumps({"after_turn": 1}),
+                now,
+            ),
+        )
+    )
+    assert await rig.runner.cache_plan(agent) is None
+    # A plan taken before the new conversation: no compaction, no event.
+    assert await rig.runner.compact_before_expiry(agent, plan) == "skipped"
+    events = await rig.h.db.run(
+        lambda c: c.execute(
+            "SELECT COUNT(*) FROM code_repo_events WHERE kind = ?", (EVENT,)
+        ).fetchone()[0]
+    )
+    assert events == 0
+    runs = await rig.runner.store(agent.id).list_runs()
+    assert not any(META_CACHE in r.metadata for r in runs)

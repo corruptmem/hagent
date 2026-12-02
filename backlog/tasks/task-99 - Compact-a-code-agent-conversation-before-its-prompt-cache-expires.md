@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-01 23:41'
-updated_date: '2026-12-02 00:07'
+updated_date: '2026-12-02 00:19'
 labels: []
 dependencies: []
 priority: medium
@@ -79,4 +79,11 @@ Review follow-up (2026-12-02).
 - Decision reading of AC #1: the app compacts when (b) < (a). (c) is priced and recorded in the event, not a gate, because the app does not switch the lifetime.
 - Side effect: each compacted turn uses two of the 50 tree runs (MAX_TREE_RUNS), so ConversationSearch covers about half as many turns in the tree; git keeps the rest.
 - The feature runs only on a model with provider compaction (openai direct, Responses) and native_compaction on. Through OpenRouter it never runs.
+
+Review fixes (2026-12-02, reviewer t3: approve with S1, S2).
+- S1: Waker._compact spawns _after only when the compaction was not cancelled, so Waker.close or a stop of the agent starts no turn. Test: gated compaction, pending chat, close(), no turn (fails without the fix).
+- S2: the plan cache key holds the conversation start, and _compact returns 'skipped' (no event, no run, no commit) when history.new or the history is empty. Test: cached plan, new conversation, cache_plan None, compaction skipped (fails without the fix).
+- N1: _State.compacting; the chat hold text, the stop log and the 409 text of a new conversation say that a cache compaction runs. stop_turn does not publish turn_ended for a compaction.
+- Upstream draft (not filed): docs/upstream/detectloops-compact-history.md with docs/upstream/detectloops_compact_history_repro.py. It reproduces only on a streamed run (an event stream handler); a run that does not stream compacts.
+- Touched tests: test_code_cache_compaction (17), test_code_wakes, test_code_chat, test_code_transcript: 134 passed. ruff and mypy (445 files) passed.
 <!-- SECTION:NOTES:END -->

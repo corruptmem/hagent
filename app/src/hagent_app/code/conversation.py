@@ -1422,11 +1422,13 @@ class ConversationRunner:
         if not runs:
             return None
         newest = runs[-1]
+        # A new conversation (TASK-88) adds no run: its start is in the key.
+        start = await self.parts.db.run(lambda c: conversation_start(c, agent_id))
+        key = f"{newest.run_id}@{start}"
         cached = self._expiry.get(agent_id)
-        if cached is not None and cached[0] == newest.run_id:
+        if cached is not None and cached[0] == key:
             return cached[1]
         found: _Expiry | None = None
-        start = await self.parts.db.run(lambda c: conversation_start(c, agent_id))
         if META_CACHE not in newest.metadata and (
             start is None or _turn_of(newest) > start
         ):
@@ -1438,13 +1440,14 @@ class ConversationRunner:
             context = _context_of(messages)
             if last is not None and context is not None:
                 found = _Expiry(_turn_of(newest), last, context)
-        self._expiry[agent_id] = (newest.run_id, found)
+        self._expiry[agent_id] = (key, found)
         return found
 
     async def compact_before_expiry(self, agent: Agent, plan: Plan) -> str:
         """Compact the conversation of ``agent`` before its prompt cache
         expires (``plan``). Return the action of the event: ``compacted``,
-        ``unchanged`` or ``failed``.
+        ``unchanged`` or ``failed``. ``skipped`` (no event): the operator
+        started a new conversation after the plan.
 
         The agent of the compaction is the agent of a turn (``_agent``), so
         the compaction request has the instructions, the tools and the
@@ -1477,6 +1480,8 @@ class ConversationRunner:
         finally:
             current_invocation.reset(invocation)
             current_purpose.reset(purpose)
+        if action == "skipped":
+            return action
         detail["action"] = action
         detail["cost_usd"] = await self._call_cost(rid)
         data = json.dumps(detail)
@@ -1500,6 +1505,9 @@ class ConversationRunner:
             return "failed"
         store = await self.prepare(agent.id)
         history = await self.history(agent.id)
+        if history.new or not history.messages:
+            # A new conversation since the plan: nothing to compact.
+            return "skipped"
         tree = repos.paths(agent.id).tree
         skills = turn_skills()
         await self._agent_files(agent.id, tree, skills)
