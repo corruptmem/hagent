@@ -779,8 +779,10 @@ function is `def` or `async def`.
   checked result, and the failure with its **fingerprint**: a short key
   that names one kind of failure, for example
   `exception:ValueError:agent/__init__.py:handle`, `limit:timeout:event`,
-  `limit:thread_start:event` (a timeout after a failed thread start) or
-  `invalid_result:unknown_output:outputs.flow`.
+  `limit:thread_start:event` (a timeout after a failed thread start),
+  `invalid_result:unknown_output:outputs.flow` or
+  `missing_output:flow,mode:schedule` (a required output that the
+  invocation did not write, see "agent.toml").
 
 ### Input invocations
 
@@ -861,6 +863,7 @@ platform = "sensor"
 name = "Flow target"
 unit = "°C"
 device_class = "temperature"
+required = ["schedule"]         # optional: true, false or invocation kinds
 
 [tools]
 llm_hidden = ["ha.get_history"]
@@ -888,7 +891,8 @@ initial = "eco"
   `kind = "state"` with `entities`. A schedule sets exactly
   one of `cron` (5 fields, local time zone) and `every_seconds` (1 to
   31622400). An output has the fields of the `self.create` output spec
-  without `key`. An input has the fields of its platform (see the table
+  without `key`, and the optional field `required` (see "Required
+  outputs" below). An input has the fields of its platform (see the table
   below) and no `key`. `[tools].llm_hidden` and `[index].exclude` hold at
   most 200 entries each. `[goal].text` has 1 to 4,000 characters, and
   `[goal].done` is true or false. The file has at most 64 KiB, is UTF-8, nests arrays
@@ -937,6 +941,27 @@ initial = "eco"
 - **Interval schedules.** The `interval` schedule type (`every_seconds`)
   exists only for `agent.toml`. `self.create` refuses it with
   `invalid_spec`.
+- **Required outputs.** TASK-108. A **required output** is a managed
+  output that each invocation of the agent must write. `required = true`
+  applies to each invocation kind. A list of kinds (`event`, `schedule`,
+  `call`, `peer`, `input`) is a **source filter**: only an invocation of a
+  listed kind must write the output. `required = false` and no field
+  mean no requirement. Another value, an empty list, an unknown kind or a
+  kind twice makes the file invalid (location
+  `outputs.<key>.required`), and the last valid version stays. The field
+  belongs to the app: the output spec in HA does not have it. A **write**
+  is a key in `outputs` of the result, or a key of an `output.set` call
+  that went through (live, shadow or dry run). The value `null`, which
+  HA shows as `unknown`, counts as a write. To keep the current value,
+  the code sends it again unchanged (a confirmation). After each valid
+  result, the app checks the required outputs of the last valid version.
+  A miss keeps the status `ok` and the response. The record gets the
+  failure `missing_output`, the fingerprint
+  `missing_output:<keys>:<kind>` (the missing keys, sorted and joined
+  with commas) and an error text. The failure enters the pending wake as
+  an `error` reason (see "Wake reasons of a code agent"). If the record
+  already has the failure `outputs`, the record keeps it, and the miss
+  enters the pending wake as its own failure with the invocation ID.
 
 The fields of a declared input. Each input has `platform`, `name` (1 to
 64 characters, no control or format characters) and an optional `icon`
@@ -1179,7 +1204,9 @@ the wake reasons of one agent into one **pending wake**:
 
 - A failure merges by its **fingerprint** (the failure class): a count,
   the first and the last time, the latest case, and the IDs of the 5
-  newest invocations.
+  newest invocations. A missing required output (TASK-108, fingerprint
+  `missing_output:...`) is an `error` reason: it merges, counts and
+  starts a turn by the same rules as an exception.
 - An attention request merges by its text, with a count.
 - A schedule, a commit reminder, a request decision and a chat message
   merge into any turn.
@@ -2379,6 +2406,13 @@ same time: a third one ends with the status `error` and the code
 - A failed run also has `exception` and `traceback`, or `limit`. An
   invalid run has `validation_errors`. A run that did not start has
   `kind`, `error` and `stderr`.
+- A run that ends `ok` without a write of a required output (TASK-108)
+  has `missing_outputs` (the keys, sorted) and `warning` (the text that a
+  live invocation records). The run uses the required outputs of the
+  `agent.toml` in the tree if its form is valid, else of the last valid
+  version, with the source filter of the kind `call`. A test run adds
+  nothing to the pending wake. `code.test_invoke` gives the same two
+  fields, with the filter of its kind.
 - `stdout` and `stderr` hold the last 3000 characters of each.
   `output_cut` is then true.
 

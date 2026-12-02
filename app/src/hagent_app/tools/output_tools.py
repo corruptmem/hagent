@@ -105,7 +105,10 @@ class OutputSet(Tool):
         description.removesuffix(
             "Create outputs with self.create (kind output)."
         ).rstrip()
-        + " Declare outputs in [outputs] of agent.toml."
+        + " Declare outputs in [outputs] of agent.toml. required = true (or a"
+        " list of invocation kinds) in an output table: an invocation that"
+        " ends without a value for that output (null counts) becomes an"
+        " error of the next turn. To keep a value, send it again unchanged."
     )
     args_model = OutputSetArgs
     changes_ha = True

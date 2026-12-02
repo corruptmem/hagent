@@ -138,6 +138,8 @@ _CODE_FIELDS = (
     "validation_errors",
     "notes",
     "result",
+    "missing_outputs",
+    "warning",
 )
 
 

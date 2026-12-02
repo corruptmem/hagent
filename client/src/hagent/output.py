@@ -23,6 +23,9 @@ def set(
     with a unit, state_class or numeric device_class a number, and another sensor a text
     of at most 255 characters. null sets the state unknown. Send an unchanged value to
     confirm it; a confirmation does not count against the limit of 120 changed values in
-    60 s. Declare outputs in [outputs] of agent.toml.
+    60 s. Declare outputs in [outputs] of agent.toml. required = true (or a list of
+    invocation kinds) in an output table: an invocation that ends without a value for
+    that output (null counts) becomes an error of the next turn. To keep a value, send
+    it again unchanged.
     """
     return call("output.set", _models.OutputSet, locals())
