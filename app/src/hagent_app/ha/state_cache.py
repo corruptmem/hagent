@@ -30,6 +30,37 @@ again from ``get_states`` every ``report_refresh_seconds`` instead. The
 refresh moves only ``last_reported`` and writes nothing to the database.
 ``report_event`` applies a ``state_reported`` event from another source.
 ``last_reported`` never moves back.
+
+**HA outage** (TASK-136). An HA outage is a time when the cache is not
+current: from the construction of the cache to its first load, and from a
+disconnect or the start of a load to the end of the next load. With an
+attached registry (``attach_registry``), the outage ends only when the
+registry loaded after the last connect too. HA can still report entities
+as ``unavailable`` for some time after it starts again, so
+``OUTAGE_GRACE`` after the end of an outage counts too. The time before
+the first load has no grace time: the app started, not HA.
+``outage_overlaps`` tells the code runtime and the router if a time
+interval touches an outage or its grace time. ``wait_current`` waits for
+the end of an outage. The cache keeps the last ``MAX_OUTAGES`` outages.
+
+A load that fails while the client is connected starts a retry with a
+backoff (``RETRY_FIRST_SECONDS`` to ``RETRY_MAX_SECONDS``). One lock
+serializes the loads.
+
+**Outage episode.** An episode is a chain of outages: it starts with an
+outage, and it continues while the next outage starts before the grace
+time of the last one ends. An episode with more than one outage (a
+flapping connection) expires after ``OUTAGE_BOUND``. A stuck load (a load of
+the states or the registry failed since the last connect, and the outage is
+still open) expires ``OUTAGE_BOUND`` after its first failure; this also
+covers the outage at app start. The normal load after a connect is not a
+failure. A single long disconnect (an HA update or restore)
+does not expire: every failure in it has the outage as its cause. The cache
+then logs one WARNING, and ``masking`` is False until the episode
+ends: ``outage_overlaps`` returns False, and the router does not wait for
+HA. So a stuck load or a flapping connection cannot hide handler failures
+for longer than ``OUTAGE_BOUND``. After that, the failures count as agent
+errors again and wake the agent by the usual path.
 """
 
 from __future__ import annotations
@@ -38,11 +69,12 @@ import asyncio
 import contextlib
 import logging
 import math
-from collections.abc import Iterator, Mapping
+from collections import deque
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Protocol
 
 from hagent_app.config import ConfigError
 from hagent_app.ha.client import Event, HAClient, Subscription
@@ -95,6 +127,65 @@ def _parse_time(value: Any, default: datetime | None = None) -> datetime:
 MIN_REFRESH_SECONDS = 10.0
 DEFAULT_REFRESH_SECONDS = 300.0
 
+# After the end of an HA outage, HA can still report entities as
+# ``unavailable`` while its integrations start. A failure in this time
+# counts as an outage failure too (TASK-136).
+OUTAGE_GRACE = timedelta(minutes=2)
+# The ended outages that the cache keeps for ``outage_overlaps``.
+MAX_OUTAGES = 32
+# The longest outage episode that hides handler failures. After it, the
+# failures count as agent errors again.
+OUTAGE_BOUND = timedelta(minutes=15)
+# The backoff of a load that failed while the client is connected.
+RETRY_FIRST_SECONDS = 5.0
+RETRY_MAX_SECONDS = 60.0
+# Parts of a failure reason that name an HA outage: the state or registry
+# data was not current, or HA was not connected. Not ``ha_error``: that is
+# also a service call that HA refused while it was up.
+OUTAGE_CAUSES = (
+    "states_unavailable",
+    "registry_unavailable",
+    "ha_unavailable",
+    "HAConnectionError",
+)
+
+
+class RegistryView(Protocol):
+    """The part of the HA registry that the outage view needs."""
+
+    @property
+    def synced(self) -> bool:
+        """True when the registry loaded after the last connect."""
+
+    def add_reload_listener(self, listener: Callable[[Any], Awaitable[None]]) -> None:
+        """Call ``listener(snapshot)`` after each successful reload."""
+
+    @property
+    def load_failed(self) -> bool:
+        """True when a load failed since the last connect and no load
+        worked after it."""
+
+
+class OutageView(Protocol):
+    """The HA outage interface of the state cache (TASK-136)."""
+
+    @property
+    def current(self) -> bool:
+        """True when the cache matches HA: no HA outage now."""
+
+    @property
+    def masking(self) -> bool:
+        """False when the outage episode expired (``OUTAGE_BOUND``)."""
+
+    def last_recovery(self) -> datetime | None:
+        """The end of the grace time of the last HA outage, or ``None``."""
+
+    async def wait_current(self) -> None:
+        """Wait until the HA outage ends."""
+
+    def outage_overlaps(self, start: datetime, end: datetime) -> bool:
+        """True if ``[start, end]`` touches an HA outage or its grace time."""
+
 
 @dataclass(frozen=True, slots=True)
 class StatesConfig:
@@ -126,8 +217,33 @@ class StateCache:
         self,
         client: HAClient,
         report_refresh_seconds: float = DEFAULT_REFRESH_SECONDS,
+        *,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._client = client
+        self._now = now
+        # The start of the outage now, or ``None`` while the cache is
+        # current. The cache is not current before its first load.
+        self._down_since: datetime | None = now()
+        # The ended outages: start, end and grace time.
+        self._outages: deque[tuple[datetime, datetime, timedelta]] = deque(
+            maxlen=MAX_OUTAGES
+        )
+        self._current = asyncio.Event()
+        # True until the first outage end: that end has no grace time.
+        self._starting = True
+        # The start of the open outage episode, and whether it expired.
+        self._episode: datetime | None = None
+        # The count of outages in the open episode.
+        self._episode_outages = 0
+        self._expired = False
+        # The first failed load (states or registry) since the last
+        # connect, while the outage is open: the start of a stuck load.
+        self._failed_since: datetime | None = None
+        self._bound_timer: asyncio.TimerHandle | None = None
+        self._registry: RegistryView | None = None
+        self._lock = asyncio.Lock()
+        self._retry_task: asyncio.Task[None] | None = None
         self._refresh_seconds = report_refresh_seconds
         # Consecutive failed refreshes, for the log rate limit.
         self._refresh_failures = 0
@@ -159,6 +275,156 @@ class StateCache:
         """
         await self._ready.wait()
 
+    @property
+    def current(self) -> bool:
+        """True when the cache is loaded and matches HA, and the attached
+        registry loaded after the last connect: no HA outage."""
+        registry = self._registry
+        return self.ready and not self.stale and (registry is None or registry.synced)
+
+    @property
+    def masking(self) -> bool:
+        """False when the outage episode expired: then no failure counts
+        as an outage failure, and nothing waits for HA."""
+        self._check_bound()
+        return not self._expired
+
+    def last_recovery(self) -> datetime | None:
+        """The end of the grace time of the last HA outage, or ``None``.
+        The outage at app start does not count."""
+        ends = [e + g for _s, e, g in self._outages if g]
+        return max(ends) if ends else None
+
+    def attach_registry(self, registry: RegistryView) -> None:
+        """Let the outage end only when ``registry`` loaded after the last
+        connect too (TASK-136)."""
+        self._registry = registry
+        registry.add_reload_listener(self._registry_loaded)
+        if not registry.synced and self._down_since is None:
+            # The app starts: the registry did not load yet.
+            self._starting = not any(g for _s, _e, g in self._outages)
+            self._outage_starts()
+
+    async def _registry_loaded(self, _snapshot: object) -> None:
+        self._check_end()
+
+    async def wait_current(self) -> None:
+        """Wait until the HA outage ends (``current``).
+
+        Wrap the call in ``asyncio.timeout`` to limit the wait.
+        """
+        while not self.current and self.masking:
+            self._current.clear()
+            await self._current.wait()
+
+    def outage_overlaps(self, start: datetime, end: datetime) -> bool:
+        """True if ``[start, end]`` touches an HA outage or the
+        ``OUTAGE_GRACE`` after its end."""
+        if not self.masking:
+            return False
+        if self._down_since is not None and end >= self._down_since:
+            return True
+        if not self.current:
+            # The client lost the connection, and the listener did not
+            # run yet.
+            return True
+        return any(s <= end and start <= e + g for s, e, g in self._outages)
+
+    def _outage_starts(self) -> None:
+        self._current.clear()
+        if self._down_since is None:
+            # End an old episode first: its grace time can be over.
+            self._check_bound()
+            now = self._now()
+            self._down_since = now
+            if self._episode is None:
+                self._episode = now
+                self._episode_outages = 0
+                self._start_bound_timer()
+            self._episode_outages += 1
+            _LOG.info("HA outage: the state cache is not current")
+
+    def _check_end(self) -> None:
+        """End the outage when the cache and the registry are current."""
+        if self.current:
+            self._outage_ends()
+
+    def _outage_ends(self) -> None:
+        if self._down_since is not None:
+            now = self._now()
+            # The first load ends the start of the app: no grace time.
+            grace = timedelta(0) if self._starting else OUTAGE_GRACE
+            self._outages.append((self._down_since, now, grace))
+            _LOG.info(
+                "HA outage ended after %.0f s",
+                (now - self._down_since).total_seconds(),
+            )
+            self._down_since = None
+        self._starting = False
+        self._current.set()
+
+    def _check_bound(self) -> None:
+        """End the open episode, or let it expire after ``OUTAGE_BOUND``."""
+        now = self._now()
+        if self._down_since is None:
+            last = self._outages[-1] if self._outages else None
+            if last is None or now > last[1] + last[2]:
+                if self._expired:
+                    _LOG.info("HA outage episode ended")
+                self._episode = None
+                self._episode_outages = 0
+                self._expired = False
+                self._failed_since = None
+                return
+        if self._expired:
+            return
+        registry = self._registry
+        if (
+            self._failed_since is None
+            and self._down_since is not None
+            and self._client.connected
+            and registry is not None
+            and registry.load_failed
+        ):
+            self._failed_since = now
+        # Only a stuck load (a load failed since the connect, and the outage
+        # is still open) or a flapping connection (more than one outage)
+        # expires. A single disconnect does not, also not while the first
+        # load after it runs (see "Outage episode").
+        stuck = (
+            self._down_since is not None
+            and self._client.connected
+            and self._failed_since is not None
+            and now - self._failed_since >= OUTAGE_BOUND
+        )
+        flapping = (
+            self._episode is not None
+            and self._episode_outages > 1
+            and now - self._episode >= OUTAGE_BOUND
+        )
+        if stuck or flapping:
+            since = (self._failed_since if stuck else self._episode) or now
+            self._expired = True
+            _LOG.warning(
+                "HA data not current for %.0f min (since %s, %s): handler "
+                "failures count as agent errors again, and invocations do "
+                "not wait for HA",
+                (now - since).total_seconds() / 60,
+                since.isoformat(),
+                "a load keeps failing" if stuck else "repeated outages",
+            )
+            # The waiting invocations run now.
+            self._current.set()
+
+    def _start_bound_timer(self) -> None:
+        with contextlib.suppress(RuntimeError):
+            loop = asyncio.get_running_loop()
+            if self._bound_timer is not None:
+                self._bound_timer.cancel()
+            self._bound_timer = loop.call_later(
+                OUTAGE_BOUND.total_seconds() + 1, self._check_bound
+            )
+
     def get(self, entity_id: str) -> State | None:
         """Return the state of one entity, or ``None``."""
         return self._states.get(entity_id)
@@ -183,7 +449,11 @@ class StateCache:
             await self._reload()
 
     async def stop(self) -> None:
-        """Remove the subscription and stop the refresh."""
+        """Remove the subscription and stop the refresh and the retry."""
+        if self._bound_timer is not None:
+            self._bound_timer.cancel()
+            self._bound_timer = None
+        await self._cancel_retry()
         if self._refresh_task is not None:
             self._refresh_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -195,8 +465,27 @@ class StateCache:
 
     async def _on_disconnect(self) -> None:
         self._synced = False
+        self._outage_starts()
+        await self._cancel_retry()
 
     async def _reload(self) -> None:
+        """Load all states after a connect. On a failure, start the retry
+        and raise again, so that the client logs the failure."""
+        await self._cancel_retry()
+        self._synced = False
+        self._failed_since = None
+        self._outage_starts()
+        try:
+            async with self._lock:
+                await self._load()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            self._load_failed()
+            self._start_retry()
+            raise
+
+    async def _load(self) -> None:
         self._synced = False
         self._held = []
         try:
@@ -213,7 +502,49 @@ class StateCache:
             self._held = None
         self._synced = True
         self._ready.set()
+        if self._client.connected:
+            self._check_end()
         _LOG.info("state cache loaded %d entities", len(self._states))
+
+    def _load_failed(self) -> None:
+        """Note the start of a stuck load (see ``_check_bound``)."""
+        if self._failed_since is None and self._down_since is not None:
+            self._failed_since = self._now()
+        self._check_bound()
+
+    def _start_retry(self) -> None:
+        if self._client.connected and (
+            self._retry_task is None or self._retry_task.done()
+        ):
+            self._retry_task = asyncio.create_task(
+                self._retry_loop(), name="state-cache-retry"
+            )
+
+    async def _cancel_retry(self) -> None:
+        task, self._retry_task = self._retry_task, None
+        if task is not None and task is not asyncio.current_task():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+    async def _retry_loop(self) -> None:
+        """Load the states again while the client is connected and the
+        last load failed (TASK-136)."""
+        delay = RETRY_FIRST_SECONDS
+        while True:
+            await asyncio.sleep(delay)
+            self._check_bound()
+            if not self._client.connected or self._synced:
+                return
+            try:
+                async with self._lock:
+                    await self._load()
+            except asyncio.CancelledError:
+                raise
+            except Exception as err:
+                self._load_failed()
+                _LOG.warning("the state cache load failed again: %s", err)
+                delay = min(delay * 2, RETRY_MAX_SECONDS)
 
     def _on_event(self, event: Event) -> None:
         if self._held is not None:

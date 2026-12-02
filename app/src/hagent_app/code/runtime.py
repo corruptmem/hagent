@@ -96,6 +96,7 @@ if TYPE_CHECKING:
     from hagent_app.agents.models import Agent
     from hagent_app.code.declarations import DeclarationSync, Plan
     from hagent_app.code.waker import Waker
+    from hagent_app.ha.state_cache import OutageView
     from hagent_app.outputs.spec import OutputSpec
     from hagent_app.router.models import InvocationRequest
     from hagent_app.storage import Database
@@ -109,7 +110,8 @@ START_FAILED = "worker_start_failed"
 _ROOM_SECONDS = 0.1
 _ERROR_CHARS = 16_000
 
-type FailureReason = Literal["code_failed", "invalid_result"]
+# ``ha_unavailable``: the handler failed during an HA outage (TASK-136).
+type FailureReason = Literal["code_failed", "invalid_result", "ha_unavailable"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,6 +141,11 @@ class RuntimeParts:
       reports each record, each failed reload point, each invalid
       ``agent.toml`` and each restored protected file. A report never
       starts a turn and never fails an invocation.
+    - ``outages``: the HA outage view of the state cache, or ``None``
+      (TASK-136). A failure or an invalid result of an invocation that
+      touches an HA outage or its grace time gets the failure
+      ``ha_unavailable``: the wake service takes no reason from it, and
+      the router ends it with the fallback reason ``ha_unavailable``.
     """
 
     db: Database
@@ -162,6 +169,7 @@ class RuntimeParts:
     executor: Callable[[], ToolExecutor | None] = lambda: None
     declarations: Callable[[], DeclarationSync | None] = lambda: None
     wakes: Callable[[], Waker | None] = lambda: None
+    outages: Callable[[], OutageView | None] = lambda: None
     time_zone: Callable[[], tzinfo] = lambda: UTC
     interpreter: str = SANDBOX_PYTHON
     clock: Callable[[], float] = time.monotonic
@@ -511,8 +519,7 @@ class CodeRuntime:
                 "fingerprint": limit_fingerprint(limit, kind, out.stderr),
                 "error": f"the worker stopped at the limit {limit}",
             }
-            record = await self._store(fields)
-            return CodeOutcome(False, record, reason="code_failed", error=record.error)
+            return await self._failed(fields, "code_failed", fields["error"])
         if isinstance(frame, ErrorFrame):
             fields |= {
                 "status": "failed",
@@ -523,10 +530,39 @@ class CodeRuntime:
                 "error": frame.traceback[-_ERROR_CHARS:]
                 or f"{frame.exc_type}: {frame.message}",
             }
-            record = await self._store(fields)
             message = f"{frame.exc_type}: {frame.message}"[:2000]
-            return CodeOutcome(False, record, reason="code_failed", error=message)
+            return await self._failed(fields, "code_failed", message)
         return await self._checked(agent, kind, request, frame, fields)
+
+    async def _failed(
+        self, fields: dict[str, Any], reason: FailureReason, error: str
+    ) -> CodeOutcome:
+        """Store the record of a failed or invalid invocation.
+
+        An invocation that touches an HA outage or its grace time (TASK-136)
+        gets the status ``failed`` and the failure ``ha_unavailable``. The
+        record keeps the fingerprint and the error text. The wake service
+        takes no wake reason from it.
+        """
+        if self._in_outage(fields["started_at"], fields["ended_at"]):
+            fields |= {"status": "failed", "failure": "ha_unavailable"}
+            reason = "ha_unavailable"
+            error = f"HA outage: {error}"[:2000]
+        record = await self._store(fields)
+        return CodeOutcome(False, record, reason=reason, error=error)
+
+    def _in_outage(self, started_at: str, ended_at: str) -> bool:
+        outages = self.parts.outages()
+        if outages is None:
+            return False
+        try:
+            start = datetime.fromisoformat(started_at)
+            end = datetime.fromisoformat(ended_at)
+            return outages.outage_overlaps(start, end)
+        except ValueError, TypeError:
+            # A time that the app cannot read or compare: no outage, so
+            # the failure counts as before.
+            return False
 
     async def _checked(
         self,
@@ -562,10 +598,7 @@ class CodeRuntime:
                 "result": raw,
                 "error": "; ".join(e.msg for e in checked.errors)[:2000],
             }
-            record = await self._store(fields)
-            return CodeOutcome(
-                False, record, reason="invalid_result", error=record.error
-            )
+            return await self._failed(fields, "invalid_result", fields["error"])
         result = checked.result
         fields |= {
             "status": "ok",

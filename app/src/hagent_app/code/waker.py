@@ -17,7 +17,13 @@ conversation turn only for them:
   the ``commit_reminder`` reason for a tree that stays dirty for the
   reminder interval. ``check_stale_outputs`` adds one ``error`` reason for
   each new set of stale required outputs (TASK-126, see
-  ``outputs/staleness.py``).
+  ``outputs/staleness.py``). It checks nothing during an HA outage and its
+  grace time (TASK-136): the invocations that write the outputs wait for
+  HA then.
+- **HA outage** (TASK-136). A record with the failure ``ha_unavailable``
+  adds no failure and no warnings: the handler failed because the HA state
+  data was not current. It does not count toward a fix attempt or a repair
+  issue. Its attention request still merges.
 - **Turns.** A turn goes to the bound ``TurnStarter``. One turn runs at a
   time for each agent. Reasons that arrive during a turn join it before
   its next model request (``deliver``, TASK-80.3). A reason that arrives
@@ -118,6 +124,7 @@ if TYPE_CHECKING:
     from hagent_app.agents.models import Agent
     from hagent_app.code.precompaction import Plan
     from hagent_app.code.records import CodeRecord
+    from hagent_app.ha.state_cache import OutageView
     from hagent_app.http.events import ChangeEvents
     from hagent_app.outputs.staleness import StaleOutput
     from hagent_app.repos.service import RepoService
@@ -274,6 +281,8 @@ class WakeParts:
       the budget is spent.
     - ``stale_outputs``: the stale required outputs of an agent in its
       current mode (TASK-126), or ``None`` to check none.
+    - ``outages``: the HA outage view of the state cache, or ``None``
+      (TASK-136).
     - ``now``: the clock (tests set it).
     """
 
@@ -287,6 +296,7 @@ class WakeParts:
     stale_outputs: (
         Callable[[Agent, datetime], Awaitable[Sequence[StaleOutput]]] | None
     ) = None
+    outages: Callable[[], OutageView | None] = lambda: None
     now: Callable[[], datetime] = lambda: datetime.now(UTC)
 
 
@@ -328,6 +338,8 @@ class _State:
 # Old records can hold ``missing_output`` (TASK-108); TASK-126 replaced that
 # check with the stale-outputs warning, so no new record gets it.
 _ERROR_FAILURES = frozenset({"exception", "limit", "start", "outputs"})
+# The record failure of an HA outage (TASK-136): no wake reason.
+OUTAGE_FAILURE = "ha_unavailable"
 
 
 # The source of a stale-outputs warning (TASK-126).
@@ -829,7 +841,7 @@ class Waker:
                 record.started_at,
                 record.invocation_id,
             )
-        if record.warnings:
+        if record.warnings and record.failure != OUTAGE_FAILURE:
             entries = [
                 WarningEntry.of_item(item, record.started_at, record.invocation_id)
                 for item in record.warnings
@@ -1870,6 +1882,10 @@ class Waker:
         if not self.enabled() or source is None:
             return
         now = self.parts.now()
+        outages = self.parts.outages()
+        if outages is not None and outages.outage_overlaps(now, now):
+            # The outputs wait for HA (TASK-136): no warning, and no clear.
+            return
         for agent in await self._code_agents():
             try:
                 stale = await source(agent, now)

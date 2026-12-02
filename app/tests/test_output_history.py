@@ -760,6 +760,52 @@ def _switch(agent_id: str, mode: str, at: str) -> Any:
     return run
 
 
+async def test_the_count_starts_no_earlier_than_the_ha_recovery(env: Env) -> None:
+    """TASK-136 S5: the invocations that write an output cannot run during
+    an HA outage. The count starts no earlier than the recovery (the end of
+    the grace time after the last outage). The review example: a 30 min
+    duration, the last write 32 min ago, HA down for 25 min, back 6 min
+    ago with a 2 min grace time."""
+    agent = await env.agent()
+    await _create(env, agent, ROOM)
+    await _set(env, agent, {"room": "Hall"}, "inv-1")
+    now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+    written = (now - timedelta(minutes=32)).isoformat()
+
+    def age(conn: sqlite3.Connection) -> None:
+        conn.execute(
+            "UPDATE managed_outputs SET created_at = ?, value_at = ?,"
+            " last_confirmed = ? WHERE agent_id = ?",
+            (written, written, written, agent.id),
+        )
+        conn.execute(
+            "UPDATE output_writes SET written_at = ? WHERE agent_id = ?",
+            (written, agent.id),
+        )
+
+    await env.h.db.run(age)
+
+    def stale(floor: datetime | None) -> Any:
+        def run(conn: sqlite3.Connection) -> list[str]:
+            found = stale_outputs(
+                conn,
+                agent.id,
+                {"room": 1800},
+                shadow=False,
+                now=now,
+                floor=None if floor is None else floor.isoformat(),
+            )
+            return [s.key for s in found]
+
+        return run
+
+    assert await env.h.db.run(stale(None)) == ["room"]
+    recovery = now - timedelta(minutes=4)
+    assert await env.h.db.run(stale(recovery)) == []
+    # A floor older than the last write changes nothing.
+    assert await env.h.db.run(stale(now - timedelta(hours=1))) == ["room"]
+
+
 async def test_a_mode_switch_gives_each_output_a_full_duration(env: Env) -> None:
     """S2: the count starts at the later of the creation and the last mode
     change, in both directions, for the check and for the tab."""

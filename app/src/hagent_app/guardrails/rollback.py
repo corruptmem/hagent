@@ -44,12 +44,14 @@ pass the handler stage and whose outcome the pipeline caused:
   chooses its cadence, so it cannot hide a broken handler or its cost;
 - no invocation that did not run (refused, busy, cancelled);
 - no invocation whose fallback reason is a spent budget, an unreachable
-  provider, an unavailable runtime or an app stop or restart.
+  provider, an unavailable runtime, an app stop or restart, or an HA
+  outage (``ha_unavailable``, TASK-136).
 
 A **failure** is a handler step that failed, except when its reason names
-a budget, provider or database error. A rate counts as risen only when the
-lower confidence bound of the rise (one-sided 95 %, two proportions) is
-above the limit, so normal variance in small samples never rolls back.
+a budget, provider or database error, or an HA outage. A rate counts as
+risen only when the lower confidence bound of the rise (one-sided 95 %,
+two proportions) is above the limit, so normal variance in small samples
+never rolls back.
 
 ``evaluate`` runs in one transaction. It reads the current version again,
 so two evaluations never roll back twice. A rollback writes a new version
@@ -73,6 +75,7 @@ from typing import Any
 from hagent_app.agents.models import Agent
 from hagent_app.agents.pipeline import PipelineConfig, allowed_config, config_errors
 from hagent_app.agents.store import find_agent
+from hagent_app.ha.state_cache import OUTAGE_CAUSES
 from hagent_app.pipeline import store as pipeline
 from hagent_app.pipeline.store import PipelineError
 from hagent_app.router.models import NO_RULE_SOURCES
@@ -101,6 +104,8 @@ NOT_PIPELINE = frozenset(
         "runtime_unavailable",
         "app_restart",
         "app_stopped",
+        # An HA outage (TASK-136).
+        "ha_unavailable",
     }
 )
 # Parts of a handler step reason that name a cause outside the pipeline.
@@ -127,6 +132,9 @@ OUTSIDE_CAUSES = (
     "ConnectionError",
     "OperationalError",
     "DatabaseError",
+    # An HA outage (TASK-136): the state or registry data was not current,
+    # or HA was not connected (one list with the router).
+    *OUTAGE_CAUSES,
 )
 
 

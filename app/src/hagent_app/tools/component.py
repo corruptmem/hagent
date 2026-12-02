@@ -105,6 +105,8 @@ class ToolsComponent:
         """Start the registry and the monitor, and build the executor."""
         self.registry = HARegistry(ctx.ha)
         self.registry_handle.registry = self.registry
+        # The HA outage ends only when the registry loaded too (TASK-136).
+        ctx.states.attach_registry(self.registry)
         self.audit = AuditLog(ctx.db)
         self.monitor = ScopeMonitor(
             ctx.db,

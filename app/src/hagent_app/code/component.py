@@ -422,6 +422,7 @@ class CodeComponent:
             uid_for=SandboxUids(ctx.db).uid_for if os.geteuid() == 0 else None,
             time_zone=lambda: self._time_zone,
             before_reload=self._check_guarded,
+            outages=lambda: ctx.states,
         )
 
     async def start(self, ctx: AppContext) -> None:
@@ -477,7 +478,11 @@ class CodeComponent:
 
         async def stale(agent: Agent, now: datetime) -> list[StaleOutput]:
             """The stale required outputs of the last valid ``agent.toml``
-            (TASK-126), in the current mode of the agent."""
+            (TASK-126), in the current mode of the agent. The count starts
+            no earlier than the recovery from the last HA outage
+            (TASK-136)."""
+            recovery = ctx.states.last_recovery() if ctx.states else None
+            floor = None if recovery is None else recovery.isoformat()
 
             def run(conn: sqlite3.Connection) -> list[StaleOutput]:
                 found = get_last_valid(conn, agent.id)
@@ -489,6 +494,7 @@ class CodeComponent:
                     found.required_outputs,
                     shadow=agent.definition.mode == "shadow",
                     now=now,
+                    floor=floor,
                 )
 
             return await ctx.db.run(run)
@@ -503,6 +509,7 @@ class CodeComponent:
                 events=self._events,
                 budget_left=self.budget_left,
                 stale_outputs=stale,
+                outages=lambda: ctx.states,
             )
         )
         await waker.load()

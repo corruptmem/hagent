@@ -35,6 +35,7 @@ import uuid
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from aiohttp import web
@@ -53,6 +54,7 @@ from hagent_app.guardrails.runtime import (
     start_invocation,
     under,
 )
+from hagent_app.ha.state_cache import OUTAGE_CAUSES
 from hagent_app.http.errors import ApiError
 from hagent_app.peers.rules import link_refusal, sender_refusal
 from hagent_app.providers.meter import current_invocation
@@ -112,6 +114,7 @@ if TYPE_CHECKING:
     from hagent_app.app import AppContext
     from hagent_app.config import Config
     from hagent_app.ha import State
+    from hagent_app.ha.state_cache import OutageView
     from hagent_app.http.events import ChangeEvent, ChangeEvents
     from hagent_app.storage import Database
     from hagent_app.tools import StateView, ToolsComponent
@@ -124,6 +127,17 @@ _MAX_CHANGES = coalesce.MAX_CHANGES
 
 # The reserved key of the turn data for the handler chain (task-51.1).
 PIPELINE_KEY = "_pipeline"
+# The sources of code agent invocations that wait for the end of an HA
+# outage before the handler runs (TASK-136). No caller waits for them.
+HA_WAIT_SOURCES = frozenset({"event", "schedule", "input"})
+# The longest wait for HA. HA Core usually starts again in 1 to 3 minutes.
+HA_WAIT_SECONDS = 300.0
+
+
+def _no_wait(states: OutageView) -> bool:
+    """True when a handler need not wait for HA (TASK-136): the cache is
+    current, or the outage episode expired."""
+    return states.current or not states.masking
 
 
 def _router_config(config: Config) -> RouterConfig:
@@ -331,6 +345,9 @@ class _Job:
     cancel_reason: str | None = None
     agent: Agent | None = None
     dry_run: bool = False
+    # The start of the handler stage of a pipeline agent, for the HA
+    # outage check (TASK-136).
+    stage_start: datetime | None = None
     # A test invocation: the snapshot to use, and the sample states.
     agent_override: Agent | None = None
     samples: Mapping[str, State] = field(default_factory=dict)
@@ -1361,6 +1378,15 @@ class RouterComponent:
             return await self._test_code(job, agent, code)
         if job.request.source == CHAT_SOURCE:
             return await self._chat_code(job, agent, code)
+        if not await self._wait_for_ha(job):
+            return await self._fallback(
+                job,
+                "ha_unavailable",
+                error=(
+                    f"HA was not reachable for {HA_WAIT_SECONDS:g} s; the "
+                    "handler did not run"
+                ),
+            )
         try:
             outcome = await code.invoke(agent, job.id, job.request)
         except asyncio.CancelledError:
@@ -1377,6 +1403,112 @@ class RouterComponent:
         return await self._fallback(
             job, outcome.reason or "code_failed", error=outcome.error
         )
+
+    async def _wait_for_ha(self, job: _Job) -> bool:
+        """Wait for the end of an HA outage before a handler that reads HA
+        state runs (TASK-136). Return False if HA is still not current after
+        ``HA_WAIT_SECONDS``.
+
+        Only the sources in ``HA_WAIT_SOURCES`` wait: no caller waits for
+        them. The lane of the agent waits too, so the invocations that
+        arrive in this time merge by the concurrency mode of the agent. An
+        app stop cancels the wait. After the outage episode expired
+        (``OUTAGE_BOUND``), nothing waits: the handler runs, and a failure
+        counts as an agent error.
+        """
+        states = self._outages()
+        if states is None or job.request.source not in HA_WAIT_SOURCES:
+            return True
+        if _no_wait(states):
+            return True
+        _LOG.info("invocation %s waits for HA", job.id)
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(HA_WAIT_SECONDS):
+                await states.wait_current()
+        if not _no_wait(states):
+            _LOG.warning(
+                "invocation %s: HA was not reachable for %g s",
+                job.id,
+                HA_WAIT_SECONDS,
+            )
+            return False
+        return True
+
+    def _outages(self) -> OutageView | None:
+        """The HA outage view of the state cache, or ``None``."""
+        ctx = self._ctx
+        states: OutageView | None = None if ctx is None else ctx.states
+        return states
+
+    async def _handler_end(
+        self, agent_id: str, job: _Job, outcome: RuleOutcome
+    ) -> InvocationResult | None:
+        """The result of the handler stage of a pipeline agent, or ``None``
+        when the fallback turn runs.
+
+        A handler that failed because of an HA outage (TASK-136) ends the
+        invocation with the fallback reason ``ha_unavailable``: the outage
+        is no cause for a paid fallback turn. That is so when a step failed
+        and the handler stage touched an outage (``outage_overlaps``), and
+        either the cache is not current now or a failed step names an
+        outage cause (``OUTAGE_CAUSES``). In the grace time, with HA up, a
+        failure for another cause still gets the fallback turn.
+        """
+        if outcome.answered or outcome.final:
+            return await self._handler_answered(agent_id, job, outcome)
+        states = self._outages()
+        failed = [step for step in outcome.chain if step.outcome == "failed"]
+        if (
+            states is not None
+            and not job.dry_run
+            and failed
+            and states.outage_overlaps(
+                job.stage_start or datetime.now(UTC), datetime.now(UTC)
+            )
+            and (
+                not states.current
+                or any(
+                    part in (step.reason or "")
+                    for step in failed
+                    for part in OUTAGE_CAUSES
+                )
+            )
+        ):
+            return await self._fallback(
+                job, "ha_unavailable", error="a handler failed during an HA outage"
+            )
+        return None
+
+    async def _handler_stage(
+        self, job: _Job, agent: Agent, inputs: dict[str, Any]
+    ) -> RuleOutcome:
+        """Run the handler stage of a pipeline agent."""
+        # The stage start, for the HA outage check (TASK-136).
+        job.stage_start = datetime.now(UTC)
+        try:
+            # The guardrails of the core check each model call of the
+            # handlers (task-51.4). The fallback turn runs without them.
+            with guarded(agent.id, agent.definition):
+                return await self.rules.try_rules(
+                    RuleRequest(job.id, agent, job.request, inputs)
+                )
+        except Exception as err:
+            _LOG.exception("the rule stage failed for invocation %s", job.id)
+            # One failed step, so that the trace, the fallback and the
+            # automatic rollback (task-51.4) see the handler-stage error.
+            return RuleOutcome(
+                answered=False,
+                reason="rule_error",
+                chain=(
+                    HandlerStep(
+                        "handler_stage",
+                        None,
+                        "failed",
+                        f"the handler stage failed ({type(err).__name__})",
+                        type="stage",
+                    ),
+                ),
+            )
 
     async def _test_code(
         self, job: _Job, agent: Agent, code: CodeRunner
@@ -1456,35 +1588,12 @@ class RouterComponent:
 
         outcome: RuleOutcome | None = None
         if request.source not in NO_RULE_SOURCES:
-            try:
-                # The guardrails of the core check each model call of the
-                # handlers (task-51.4). The fallback turn runs without them.
-                with guarded(agent.id, agent.definition):
-                    outcome = await self.rules.try_rules(
-                        RuleRequest(job.id, agent, request, inputs)
-                    )
-            except Exception as err:
-                _LOG.exception("the rule stage failed for invocation %s", job.id)
-                # One failed step, so that the trace, the fallback and the
-                # automatic rollback (task-51.4) see the handler-stage error.
-                outcome = RuleOutcome(
-                    answered=False,
-                    reason="rule_error",
-                    chain=(
-                        HandlerStep(
-                            "handler_stage",
-                            None,
-                            "failed",
-                            f"the handler stage failed ({type(err).__name__})",
-                            type="stage",
-                        ),
-                    ),
-                )
+            outcome = await self._handler_stage(job, agent, inputs)
             job.chain = tuple(step.to_data() for step in outcome.chain)
             # The pipeline version that the stage read with the rules.
             job.pipeline_version = outcome.rules_version
-            if outcome.answered or outcome.final:
-                return await self._handler_answered(agent.id, job, outcome)
+            if (ended := await self._handler_end(agent.id, job, outcome)) is not None:
+                return ended
 
         rule_id = outcome.rule_id if outcome else None
         rule_version = outcome.rule_version if outcome else None

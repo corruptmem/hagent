@@ -726,6 +726,8 @@ class LogsErrors(_TurnTool):
             counts = conn.execute(
                 "SELECT fingerprint, count(*), min(started_at), max(started_at) "
                 "FROM code_invocations WHERE agent_id = ? AND fingerprint IS NOT NULL "
+                # An HA outage record is no agent failure (TASK-136).
+                "AND failure IS NOT 'ha_unavailable' "
                 "AND started_at >= ? GROUP BY fingerprint "
                 "ORDER BY count(*) DESC LIMIT ?",
                 (agent_id, since_text, MAX_ROWS),

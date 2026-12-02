@@ -129,6 +129,9 @@ type FallbackReason = Literal[
     # The entry function of a code agent failed: an exception, a limit, or
     # a worker that did not start (task-66.4).
     "code_failed",
+    # The handlers failed or did not run during an HA outage: the HA state
+    # data was not current (TASK-136).
+    "ha_unavailable",
     "app_restart",
     "app_stopped",
 ]
