@@ -1,11 +1,6 @@
 import type { ApprovalDiff } from "../api/types";
+import { Readable } from "./ShowRaw";
 import { TableWrap } from "./ui";
-
-function show(value: unknown): string {
-  if (value === null || value === undefined) return "(none)";
-  if (typeof value === "string") return value;
-  return JSON.stringify(value, null, 2);
-}
 
 /**
  * The class of one unified diff line. The first two lines are the file
@@ -78,10 +73,14 @@ export function ChangeDiff({
                 ) : (
                   <>
                     <td>
-                      <pre className="old">{show(change.old)}</pre>
+                      <div className="old">
+                        <Readable value={change.old} />
+                      </div>
                     </td>
                     <td>
-                      <pre className="new">{show(change.new)}</pre>
+                      <div className="new">
+                        <Readable value={change.new} />
+                      </div>
                     </td>
                   </>
                 )}

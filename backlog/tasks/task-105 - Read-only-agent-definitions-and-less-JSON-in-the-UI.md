@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder-task105'
 created_date: '2026-12-02 00:56'
-updated_date: '2026-12-02 01:32'
+updated_date: '2026-12-02 01:38'
 labels: []
 dependencies: []
 priority: high
@@ -47,4 +47,6 @@ Removed: DefinitionForm, KnowledgeEditor, SkillsEditor, PeersSection, Picker, pi
 New ShowRaw/Readable (src/components/ShowRaw.tsx): readable by default, raw JSON behind a closed toggle. Json in inspect/common.tsx uses it, so trace, rules, approvals, permissions, changes and schedules follow. TestPanel, Requests, Versions and the rule tables use it too. Chat Entries/Transcript not changed (TASK-104 owns them).
 Help: every INTROS entry is one short sentence, Intro has no More. Field and section help moved into a generic Toggletip (Explain.tsx); a visually hidden copy keeps aria-describedby. Long notes on code, workspace, store, settings, pipeline and requests screens cut to one sentence.
 Checked: npm run check passes (454 tests); test_changelog and test_frontend_fixture pass; harness screenshots at 360 and 1440 px show no sideways overflow.
+
+Follow-up after review: ChangeDiff (approvals) shows values readably. Definition intro is neutral for both kinds. New agent asks for the instructions of a pipeline agent, so a pipeline agent does not keep the placeholder text. The '?' of a plain control or a label-less field sits at the top right of the field (helpTip.css). Conditional warnings and errors (workspace limits, store draft limits, runtime missing) stay as status messages, not help. Not done here: raw JSON in chat/Entries.tsx and chat/Transcript.tsx (TASK-104 owns them), so AC #3 is open for the chat screen.
 <!-- SECTION:NOTES:END -->

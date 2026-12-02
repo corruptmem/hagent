@@ -2,6 +2,7 @@ import { INTROS, type FieldText, type IntroId } from "../help";
 import { Toggletip } from "./Explain";
 import { helpContent, helpId } from "./helpProps";
 import { useScopedAgent } from "../screens/inspect/scope";
+import "./helpTip.css";
 
 /**
  * The help text of a control that is not a `Field`: a "?" toggletip. Give the control
@@ -12,9 +13,11 @@ export function HelpText({ path, text }: { path: string; text: FieldText }) {
   // description of the control.
   return (
     <>
-      <Toggletip name={text.name ?? (text.label || "this field")}>
-        {helpContent(text)}
-      </Toggletip>
+      <span className="help-tip">
+        <Toggletip name={text.name ?? (text.label || "this field")}>
+          {helpContent(text)}
+        </Toggletip>
+      </span>
       <span className="visually-hidden" id={helpId(path)}>
         {helpContent(text)}
       </span>

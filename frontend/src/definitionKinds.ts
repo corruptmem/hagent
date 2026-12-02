@@ -3,9 +3,9 @@
  * design-code-first section 18). The code runtime does not read them:
  * pipeline parts (rollback, pipeline change limit, epochs and tool results,
  * retrieval into the prompt, the minimum wake-up), sub-agents, the private
- * memory, the analysis workspace and the skill library. The editor hides
- * them for a code agent, but keeps their values: a save sends the whole
- * definition. Each entry is a dotted path or the prefix of one.
+ * memory, the analysis workspace and the skill library. The definition
+ * view hides them for a code agent. Each entry is a dotted path or the
+ * prefix of one.
  * `sandbox.runs_per_turn` stays: each test run and each one-off run of a
  * code turn counts toward it.
  */

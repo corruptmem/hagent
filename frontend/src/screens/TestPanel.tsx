@@ -186,7 +186,7 @@ function CodeRun({ run }: { run: CodeTestRun }) {
       <h3>Code run</h3>
       <p className="muted">
         Status {run.status}
-        {time}. The code ran once on a one-off worker; each write was a dry run.
+        {time} · dry run on a one-off worker.
       </p>
       {run.exception ? <p className="error">{run.exception}</p> : null}
       {run.traceback ? (

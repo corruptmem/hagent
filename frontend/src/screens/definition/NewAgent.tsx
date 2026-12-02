@@ -14,9 +14,9 @@ import "./definition.css";
 const KINDS: AgentKind[] = ["code", "pipeline"];
 
 /**
- * The form for a new agent (TASK-105): the name, the kind and the operator
- * instructions. Each other field takes its default. The agent changes its
- * definition later.
+ * The form for a new agent (TASK-105): the name, the kind, and the operator
+ * instructions of a code agent or the instructions of a pipeline agent.
+ * Each other field takes its default.
  */
 export function NewAgent() {
   const defaults = useQuery(defaultsQuery());
@@ -25,6 +25,7 @@ export function NewAgent() {
   const [name, setName] = useState("");
   const [kind, setKind] = useState<AgentKind>("code");
   const [operator, setOperator] = useState("");
+  const [instructions, setInstructions] = useState("");
   const create = useMutation({
     mutationFn: () => {
       if (!defaults.data) throw new Error("The defaults did not load.");
@@ -32,6 +33,7 @@ export function NewAgent() {
         ...defaults.data.definition,
         name: name.trim(),
         kind,
+        ...(kind === "pipeline" && instructions.trim() ? { instructions } : {}),
         operator_instructions:
           kind === "code" && operator.trim() ? operator : null,
       });
@@ -85,6 +87,19 @@ export function NewAgent() {
           ))}
         </select>
       </label>
+      {kind === "pipeline" ? (
+        <label>
+          {DEFINITION_FIELDS.instructions?.label ?? "Instructions"}
+          <textarea
+            data-path="instructions"
+            rows={8}
+            value={instructions}
+            onChange={(e) => {
+              setInstructions(e.target.value);
+            }}
+          />
+        </label>
+      ) : null}
       {kind === "code" ? (
         <label>
           {DEFINITION_FIELDS.operator_instructions?.label ??

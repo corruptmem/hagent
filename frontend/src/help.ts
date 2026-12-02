@@ -39,7 +39,7 @@ export type OptionText = Record<string, string>;
 // ------------------------------------------------------------- definition
 
 /**
- * The fields of the agent definition form, keyed by the definition path
+ * The fields of the agent definition view, keyed by the definition path
  * (design section 7.1, docs/api.md "Agent definition"). The paths are the
  * API field names. They never change for a label.
  */
@@ -607,7 +607,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
 };
 
-/** The section titles of the definition form. */
+/** The section titles of the definition view. */
 export const DEFINITION_SECTIONS = {
   general: "General",
   models: "Models",
@@ -622,7 +622,7 @@ export const DEFINITION_SECTIONS = {
   prompts: "Prompts",
 } as const;
 
-/** The choices of the select fields of the definition form. */
+/** The labels of the choice values of the definition view. */
 export const DEFINITION_OPTIONS = {
   "result.type": {
     none: "none: no result",
@@ -1108,10 +1108,10 @@ export const INTROS = {
     all: "Open an agent to see its chat, activity and definition.",
   },
   newAgent: {
-    all: "The agent sets all other fields of its definition itself.",
+    all: "The other fields of the definition take their defaults.",
   },
   definition: {
-    all: "The agent changes its own definition: you change the operator instructions and the on/off state.",
+    all: "Here you change only the on/off state and the operator instructions.",
   },
   versions: {
     all: "Each change of the definition makes a version.",

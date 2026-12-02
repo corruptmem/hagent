@@ -9,6 +9,7 @@ import { Toggletip } from "./Explain";
 import { useDefault } from "./defaultsContext";
 import { helpId } from "./helpProps";
 import { NOTES } from "../help";
+import "./helpTip.css";
 
 /** "Default: <value>." with one full stop, also when the value ends with one. */
 function defaultSentence(text: string): string {
@@ -76,12 +77,19 @@ export function Field({
   if (state?.modified) classes.push("is-modified");
   return (
     <div className={classes.join(" ")}>
-      {label || help || state?.modified ? (
+      {label || state?.modified ? (
         <div className="field-label">
           {label ? <label htmlFor={path}>{label}</label> : null}
-          {help ? <Toggletip name={fieldName}>{help}</Toggletip> : null}
+          {label && help ? (
+            <Toggletip name={fieldName}>{help}</Toggletip>
+          ) : null}
           <ModifiedMark state={state} name={fieldName} />
         </div>
+      ) : null}
+      {!label && help ? (
+        <span className="help-tip">
+          <Toggletip name={fieldName}>{help}</Toggletip>
+        </span>
       ) : null}
       {children}
       <HelpLine path={path} help={help} state={state} />
