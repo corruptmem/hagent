@@ -314,8 +314,12 @@ MAX_EFFECT_BYTES = 1024
 MAX_UNRESOLVED = 20
 # The most characters of one data block of the prompt.
 MAX_BLOCK_CHARS = 12_000
-# The context size from which TieredCompaction compacts.
-COMPACTION_TARGET_TOKENS = 60_000
+# The context size from which the turn compacts (TieredCompaction or the
+# provider compaction). Operator decision 2026-12-02: about 200k, so that a
+# normal turn finishes without a compaction. Prompt caching makes a long
+# context cheap to re-read, and a compaction costs a full chat request and
+# drops detail. The chat models must have a larger context window.
+COMPACTION_TARGET_TOKENS = 200_000
 # The second DetectLoops ends a turn at a loop that the nudge did not stop:
 # so many repeats within the last LOOP_WINDOW tool calls (TASK-80.2).
 LOOP_WINDOW = 30

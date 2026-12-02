@@ -1,0 +1,1 @@
+- Code agents: a conversation turn compacts its context from 200,000 tokens on, not 60,000 (operator decision). A normal turn now finishes without a compaction; prompt caching keeps the longer context cheap.

@@ -1870,7 +1870,9 @@ holds the runner. The app binds it to the wake service at start.
   off or away, or when `code_agents` goes off. An old definition with a removed field
   still loads: the app ignores the field, and the next save drops it.
   `budget.max_tokens` and `budget.max_tool_calls` do not apply to turns.
-  The context compacts from 60,000 tokens on.
+  The context compacts from 200,000 tokens on (operator decision
+  2026-12-02: with prompt caching a long context is cheap to re-read, and a
+  compaction costs a full chat request and drops detail).
 - The update part of the prompt shows the newest 50 events, with at most
   60,000 characters. A line gives the count of older events that did not
   fit.
