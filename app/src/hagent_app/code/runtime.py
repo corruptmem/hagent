@@ -558,9 +558,11 @@ class CodeRuntime:
         try:
             start = datetime.fromisoformat(started_at)
             end = datetime.fromisoformat(ended_at)
-        except ValueError:
+            return outages.outage_overlaps(start, end)
+        except ValueError, TypeError:
+            # A time that the app cannot read or compare: no outage, so
+            # the failure counts as before.
             return False
-        return outages.outage_overlaps(start, end)
 
     async def _checked(
         self,

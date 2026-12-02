@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-02 21:49'
-updated_date: '2026-12-02 22:05'
+updated_date: '2026-12-02 22:07'
 labels: []
 dependencies: []
 priority: high
@@ -52,4 +52,6 @@ Implemented:
 - Trade-off: a real bug in the window gets ha_unavailable; it fails again after the grace time and then counts.
 - Not done: the optional outage note in the next turn context (the task says may; no criterion needs it).
 - Tests: app/tests/test_ha_outage.py (10 tests, simulated disconnect); touched test files pass (386 passed).
+
+Follow-up: _in_outage also catches TypeError (naive times) and then counts the failure as before. Checked: no enum of fallback reasons in the integration, the link messages or the frontend. Rule stats still record last_error for a rule that fails in an outage: display only, no wake, repair issue or disable.
 <!-- SECTION:NOTES:END -->
