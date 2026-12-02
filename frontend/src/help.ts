@@ -1007,8 +1007,8 @@ export const PIPELINE_FIELDS = {
 export const PIPELINE_TEXT = {
   core: "Core",
   coreNote:
-    "You own the core: the fallback instructions and model, the guardrails and the minimum wake-up. The agent cannot change it. Edit it in the Definition tab.",
-  editCore: "Edit the core",
+    "The agent cannot change the core: the fallback instructions and model, the guardrails and the minimum wake-up.",
+  editCore: "See the definition",
   current: "Current version",
   noVersion:
     "The pipeline has no version yet. The agent makes the first version when it adds a handler.",
@@ -1017,10 +1017,10 @@ export const PIPELINE_TEXT = {
     "The pipeline has no handlers. The fallback answers each invocation.",
   scheduler: "Schedules and subscriptions",
   schedulerNote:
-    "Schedules and subscriptions start invocations. They are live scheduler state, so they have no versions. See the Schedules tab.",
+    "Schedules and subscriptions are live scheduler state, with no versions.",
   outputs: "Managed outputs",
   outputsNote:
-    "The agent defines these HA entities itself, under its device, and sets their values. Only this agent writes them. Delete an output here: HA then removes its entity.",
+    "HA entities that the agent defines and sets: a delete here removes the entity from HA.",
   noOutputs: "The agent has no managed outputs.",
   history: "Version history",
   noHistory: "No versions.",
@@ -1047,8 +1047,7 @@ export const REQUEST_TEXT = {
   change: "Change",
   noApply: "The request does not apply to the current definition:",
   text: "Request text",
-  textHelp:
-    "The text of the request file. Edit it to change what an approval applies. The app checks the edit as it checks the file.",
+  textHelp: "Edit the request text to change what an approval applies.",
   saveEdit: "Save the edit",
   edited: "You edited this request. An approval applies the edited text.",
   note: "Note to the agent",
@@ -1057,10 +1056,10 @@ export const REQUEST_TEXT = {
   approve: "Approve",
   reject: "Reject",
   packagesNote:
-    "A package request needs no approval. The app adds the packages when each version is at least 7 days old, installs from wheels only and pins each wheel by its hash. It builds and checks the new environment, and the agent keeps the old one until the check passes. You get a notice, and you can revoke the request here. You can reject it while it waits.",
+    "A package request needs no approval: the app adds the packages, and you can revoke the request.",
   revoke: "Revoke",
   revokeNote:
-    "The agent added these packages without approval. Revoke restores the earlier requirements, then locks, builds and checks the environment again.",
+    "Revoke restores the earlier requirements and builds the environment again.",
   applying:
     "The app locks, builds and checks the new environment. The lock change shows when the lock is done.",
   lockChange: "Lock change",
@@ -1456,11 +1455,11 @@ export const NOTES = {
     "The diff is larger than 512 KiB. The view shows its start only.",
   codeClean: "The working tree has no uncommitted changes.",
   codeGitWarning: (limit: number | string) =>
-    `The git directory is above the warning limit of ${limit}. The history keeps each old version of each file, and the app never deletes history. When you remove a large file from the brain or the code of the agent, the git directory grows less, but it does not get smaller. To make it smaller, you must change the history yourself, outside the app. Or you can set a higher limit in Settings (Git size warning).`,
+    `The git directory is above the warning limit of ${limit}: only a change of the history outside the app makes it smaller.`,
   codeTooManyFiles: (count: number | string) =>
-    `The working tree has ${count} changed files. Above 200 changed files, the view lists the names only (at most 2000) and shows no diff.`,
+    `The working tree has ${count} changed files: the view lists the names only and shows no diff.`,
   codeRefused:
-    "The app does not read these entries (a symlink, a hard link, a special file, a file above 4 MiB or an embedded repository). A commit refuses them, and the diff leaves them out:",
+    "The app does not read these entries (links, special files, files above 4 MiB, embedded repositories):",
   explorerShown: (shown: string) =>
     `The table shows ${shown} entries. Load more shows the next entries.`,
   explorerNoFile: "Select a file to see a preview.",
@@ -1482,18 +1481,17 @@ export const NOTES = {
   explorerCsvWide: (columns: string) =>
     `The table shows the first ${columns} columns of each row.`,
   workspaceListingCapped: (limit: string) =>
-    `This folder has more entries than the entry limit. The table shows only the first ${limit} entries that the app found, in no fixed order.`,
+    `The table shows only the first ${limit} entries, in no fixed order.`,
   workspaceTotalsPartial:
     "The workspace has more entries than the entry limit, so the folder sizes and entry counts are the least values.",
   workspaceUsagePartial:
     "The workspace has more entries than the entry limit, so the space in use is the least value. Delete files or clear the workspace.",
   workspaceNotAddressable: (name: string) =>
-    `The app cannot open or delete ${name}: the name has characters that a workspace path does not permit, or the path is too deep. Clear the workspace, or let the agent remove it in the sandbox.`,
+    `The app cannot open or delete ${name}: clear the workspace, or let the agent remove it.`,
   storeEmpty: "The store has no items. Upload a document or create a file.",
   storeNewFileFolder: (folder: string) =>
     `The path starts with the open folder ${folder}/. Change it to put the file in another folder.`,
-  storeUpload:
-    "Upload a PDF with a text layer, a Markdown, text or HTML file. It goes into the open folder. Agents can read it, but not change it.",
+  storeUpload: "Upload a PDF, Markdown, text or HTML file to the open folder.",
   storeOpenPath:
     "Open an item by its full path. This also opens the history of a deleted file, so you can restore it.",
   storeMissing:
@@ -1511,15 +1509,14 @@ export const NOTES = {
   storeDraftTooManyBytes: (bytes: string) =>
     `A save of this text sends ${bytes} bytes. The app accepts at most 1,000,000 bytes in one save. Characters outside ASCII use 2 to 4 bytes, and control characters use up to 6. Make the text shorter, or split it into smaller files.`,
   storeLineEnds:
-    "The file has CRLF or CR line ends. The editor shows LF line ends only, so a save writes LF line ends. A change of the line ends alone does not enable Save file.",
+    "A save writes LF line ends in place of the CRLF or CR line ends of this file.",
   storeWholeLoaded: (parts: string) =>
     `The editor shows the whole file, joined from ${parts} parts. A save replaces the whole file.`,
   storeBuiltin:
     "The app writes this store itself, so you can read it but not change it.",
   storeChangedWhileEditing: (version: string) =>
     `Another change saved version ${version} while you edit. A save of your draft fails with a version conflict. Copy your text, then load the current version.`,
-  storeHistory:
-    "Each version of this path, newest first. View shows the text of a file version. Restore writes that text as a new version.",
+  storeHistory: "Each version of this path, newest first.",
   explorerTreeMore:
     "This folder has more sub-folders. Open the folder to see all of them.",
   chatComposer:
@@ -1552,8 +1549,7 @@ export const NOTES = {
     "The next turn starts with no earlier messages. It keeps the instructions, AGENTS.md, the plan, knowledge/ and state/. The old turns stay in git, in this chat and in the conversation search of the agent.",
   transcriptReplyCut: "The chat shows only the start of this reply",
   requestId: "Provider request ID",
-  requestIdHelp:
-    "The provider sent this ID with the failed request. Give it to the support of the provider, so that it can find the request.",
+  requestIdHelp: "Give this ID to the support of the provider.",
   requestIdCopied: "Copied the request ID.",
   requestIdCopyFailed:
     "The browser did not copy the request ID. Select the ID and copy it.",
@@ -1561,18 +1557,14 @@ export const NOTES = {
     "The message waits for a turn. A turn starts when no other turn runs and the budget of the agent allows it.",
   chatActions:
     "A review runs the wake-up note of the agent now. A compaction starts a new history epoch: the summary model replaces the history with a summary, and keeps the latest conversation messages in full. Both count against the budget of the agent.",
-  resetKeep:
-    "The private store always stays attached. The reset never deletes a store or its items.",
-  resetRules:
-    "The reset keeps the rules unless you select this. A version restore does not turn rules on again. Turn them on in Inspect, Rules.",
   settingsUndo:
     "The reset is a settings change. Undo it with the Undo action in the settings history below.",
   embeddingReset:
     "Search then uses keywords only. Choose the model again to undo it.",
   embeddingSends: (provider: string) =>
-    `With this model, the app sends text to ${provider}: the text of documents and files in all stores, the agent history and the names of HA entities. The provider charges for it.`,
+    `This model sends store texts, the agent history and HA entity names to ${provider}, at a cost.`,
   embeddingReindex:
-    "A change of model starts a full re-index in the background. Search uses keywords for texts that wait for a new vector.",
+    "A change of model starts a full re-index in the background.",
   notifyPlaceholder: "Empty: the phones of the person of this user",
   promptOwn: "Own text.",
   promptInherited: (source: string) =>

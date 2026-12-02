@@ -807,9 +807,7 @@ describe("workspace explorer: review fixes", () => {
     });
     renderApp(`/agents/${AGENT_ID}/workspace`);
     await folderTable();
-    expect(screen.getByRole("note")).toHaveTextContent(
-      "more entries than the entry limit",
-    );
+    expect(screen.getByRole("note")).toHaveTextContent("in no fixed order");
     expect(
       screen.getByText(/folder sizes and entry counts are the least values/),
     ).toBeInTheDocument();

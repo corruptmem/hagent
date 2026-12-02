@@ -825,8 +825,7 @@ textarea.json {
 }
 
 .field > label,
-.field-label > label,
-.picker-label {
+.field-label > label {
   font-size: var(--hg-font-size-s);
   font-weight: var(--hg-font-weight-semibold);
 }
@@ -1306,59 +1305,6 @@ fieldset .empty-state,
   background: none;
   box-shadow: none;
   color: var(--hg-color-text);
-}
-
-/* ------------------------------------------------------------ Picker */
-
-.picker {
-  display: flex;
-  flex-direction: column;
-  gap: var(--hg-space-2);
-  min-width: 0;
-}
-
-.matches {
-  max-height: 240px;
-  margin: 0;
-  padding: var(--hg-space-1) 0;
-  overflow-y: auto;
-  border: var(--hg-card-border);
-  border-radius: var(--hg-radius-m);
-  background: var(--hg-color-surface-raised);
-  box-shadow: var(--hg-elevation-menu);
-  list-style: none;
-}
-
-.matches button {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-start;
-  gap: var(--hg-space-2);
-  width: 100%;
-  min-height: 40px;
-  padding: var(--hg-space-1) var(--hg-space-3);
-  border: none;
-  border-radius: 0;
-  color: var(--hg-color-text);
-  font-weight: var(--hg-font-weight-normal);
-  text-align: left;
-  white-space: normal;
-}
-
-.matches button:focus-visible {
-  outline-offset: -2px;
-}
-
-.matches code,
-.matches small {
-  color: var(--hg-color-text-muted);
-}
-
-.model {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--hg-space-2);
 }
 
 .attached {
@@ -2367,22 +2313,6 @@ summary:hover {
 
 .ws .ws-quota-partial {
   color: var(--hg-color-warning-text);
-}
-
-/* The saved review schedule in the definition editor (task-43). */
-dl.review-status {
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 0.25rem 1rem;
-  margin: 0.5rem 0 0;
-}
-
-dl.review-status dt {
-  font-weight: 600;
-}
-
-dl.review-status dd {
-  margin: 0;
 }
 
 /* ------------------------------------------------- Invocation activity log */

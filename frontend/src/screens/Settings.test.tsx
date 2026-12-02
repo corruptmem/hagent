@@ -162,7 +162,7 @@ describe("settings", () => {
       "openai/text-embedding-3-small",
     );
     const note = panel.getByRole("note");
-    expect(note).toHaveTextContent("the app sends text to OpenRouter");
+    expect(note).toHaveTextContent("HA entity names to OpenRouter");
     expect(note).toHaveTextContent("starts a full re-index");
     await userEvent.click(
       panel.getByRole("button", { name: "Save and re-index" }),
