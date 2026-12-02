@@ -193,11 +193,13 @@ from hagent_app.code import turn_rows, wake_store
 from hagent_app.code.capabilities import (
     GOAL_RETRIES,
     PURPOSE_COMPACTION,
+    PURPOSE_SUB_AGENT,
     TOOL_RESULT_CHARS,
     TOOL_RETRIES,
     CapabilityParts,
     CompactionPurposeModel,
     PurposeModel,
+    model_menu,
     native_compaction,
     output_limits,
     supports_native_compaction,
@@ -2335,6 +2337,20 @@ class ConversationRunner:
         def side_model(purpose: str) -> Model:
             return retrying_like(summary, PurposeModel(plain_summary, purpose))
 
+        def sub_model(ref: ModelRef) -> Model:
+            # A sub-agent model (TASK-123): the reasoning effort of the
+            # reference, the sub-agent meter purpose, no retry layer (the
+            # helper agent has the retries of the chat model).
+            built = self.parts.model_for(ref, agent.id, cache_lifetime=lifetime)
+            plain, _ = agent_model(built)
+            return PurposeModel(plain, PURPOSE_SUB_AGENT)
+
+        helpers = flags.sub_agents or flags.dynamic_workflow
+        helper_model = (
+            retrying_like(chat, sub_model(definition.models.chat)) if helpers else None
+        )
+        sub_models = model_menu(definition, sub_model) if flags.sub_agents else {}
+
         goal_on = goal is not None and goal.has_operator
         # A done goal keeps the plain chat rule: no goal work is open.
         goal_open = goal_on and not (
@@ -2359,6 +2375,8 @@ class ConversationRunner:
                     verify=goal.verify if goal_on and goal else None,
                     judge_focus=judge_focus(goal.goal) if goal_on and goal else None,
                     plan=plan,
+                    helper_model=helper_model,
+                    sub_models=sub_models,
                 )
             )
         )

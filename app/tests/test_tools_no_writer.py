@@ -7,7 +7,12 @@ definition without the ``manage`` group. Task-51.5 adds the second:
 ``ToolEnv.sub_agents`` (``SubAgentService``), used only by the sub-agent
 tools in ``tools/sub_agent_tools.py``. It writes only the cores of the
 sub-agents of the invocation agent, and the agents store refuses a core
-that passes the core of an ancestor. The checks below cover the rest.
+that passes the core of an ancestor. TASK-109 adds the third:
+``AcceptedDefinitionWriter`` (``code/definition_writer.py``), which the
+guard of a code agent uses after the judge accepts a change of ``[core]``
+or of the operator section. It takes only an agent id and a change kind,
+reads the bytes itself from the accepted snapshot, and writes one version
+through ``AgentService.update``. The checks below cover the rest.
 
 ``AgentReader`` holds the database, and ``Database.run`` can run any SQL, so
 an object walk alone proves little. These tests prove two things:
@@ -223,11 +228,16 @@ async def test_wired_tools_reach_a_writer_only_through_the_manage_writer(
     """The walk covers the tools component that the app wires (review N1).
 
     Each field of the wired tool env, and the scope monitor, reaches no
-    ``AgentService`` unless the path passes ``ManageWriterComponent`` or
-    ``SubAgentService``: the two allowed paths, which only the manage change
-    tools and the sub-agent tools use.
+    ``AgentService`` unless the path passes ``ManageWriterComponent``,
+    ``SubAgentService`` or ``AcceptedDefinitionWriter``: the three allowed
+    paths, which only the manage change tools, the sub-agent tools and the
+    guard of a code agent use.
     """
     from hagent_app.app import default_components  # noqa: PLC0415
+    from hagent_app.code.component import CodeComponent  # noqa: PLC0415
+    from hagent_app.code.definition_writer import (  # noqa: PLC0415
+        AcceptedDefinitionWriter,
+    )
     from hagent_app.manage import ManageWriterComponent  # noqa: PLC0415
 
     config = Config(
@@ -239,7 +249,7 @@ async def test_wired_tools_reach_a_writer_only_through_the_manage_writer(
     try:
         tools = next(c for c in components if isinstance(c, ToolsComponent))
         env = tools.executor().env
-        allowed = (ManageWriterComponent, SubAgentService)
+        allowed = (ManageWriterComponent, SubAgentService, AcceptedDefinitionWriter)
         for item in dataclasses.fields(env):
             if item.name in {"manage_writer", "sub_agents"}:
                 continue
@@ -256,5 +266,33 @@ async def test_wired_tools_reach_a_writer_only_through_the_manage_writer(
         assert path[-1] == "AgentService"
         assert isinstance(env.sub_agents, SubAgentService)
         assert _path_to(env.sub_agents, AgentService)[-1] == "AgentService"
+        # A control: the third path exists, through the code component.
+        code = next(c for c in components if isinstance(c, CodeComponent))
+        assert isinstance(code.definitions, AcceptedDefinitionWriter)
+        path = _path_to(code.definitions, AgentService)
+        assert path[0] == "AcceptedDefinitionWriter"
+        assert path[-1] == "AgentService"
+        assert _path_to(code, AgentService, allowed) == []
     finally:
         await app.stop()
+
+
+def test_the_accepted_definition_writer_takes_no_definition_data() -> None:
+    """TASK-109: the third path is narrow. Its one public method takes an
+    agent id and a change kind, never definition data."""
+    import inspect  # noqa: PLC0415
+
+    from hagent_app.code.definition_writer import (  # noqa: PLC0415
+        AcceptedDefinitionWriter,
+    )
+
+    public = {
+        name: value
+        for name, value in vars(AcceptedDefinitionWriter).items()
+        if not name.startswith("_") and callable(value)
+    }
+    assert set(public) == {"apply"}
+    params = list(inspect.signature(public["apply"]).parameters)
+    assert params == ["self", "agent_id", "kind"]
+    fields = [f.name for f in dataclasses.fields(AcceptedDefinitionWriter)]
+    assert all(name.startswith("_") for name in fields)

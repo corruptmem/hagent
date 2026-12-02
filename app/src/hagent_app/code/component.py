@@ -83,10 +83,10 @@ from hagent_app.tools.component import ToolsUnavailableError
 if TYPE_CHECKING:
     from hagent_app.agents.definition import ModelRef
     from hagent_app.agents.models import Agent
-    from hagent_app.agents.service import AgentService
     from hagent_app.app import AppContext
     from hagent_app.approvals.service import ApprovalService
     from hagent_app.code.declarations import Scheduler
+    from hagent_app.code.definition_writer import AcceptedDefinitionWriter
     from hagent_app.code.oneoff import OneOffRunner
     from hagent_app.code.test_invocation import CodeTestRun
     from hagent_app.envs.component import EnvsComponent
@@ -163,7 +163,9 @@ class CodeComponent:
         # The definition checks of the app, for an accepted core (TASK-109).
         self.definition_check: DefinitionCheck | None = None
         # The agents service, for an accepted core (TASK-109).
-        self.agents: Callable[[], AgentService | None] = lambda: None
+        # The narrow writer of judge-accepted definition changes (TASK-109):
+        # the one path from the code component to a definition writer.
+        self.definitions: AcceptedDefinitionWriter | None = None
         self._guard: GuardChecker | None = None
         self._wake_seconds = wake_seconds
         self._unsubscribe: Callable[[], None] | None = None
@@ -596,7 +598,7 @@ class CodeComponent:
                 else lambda agent: judge_model(models, ref(), agent),
                 check_definition=self.definition_check,
                 after_accept=GuardApplier(
-                    agents=self.agents,
+                    definitions=lambda: self.definitions,
                     envs=lambda: envs.service if envs is not None else None,
                     repos=lambda: service,
                 ),

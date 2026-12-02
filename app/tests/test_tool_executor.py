@@ -1083,7 +1083,14 @@ SANDBOX_CASES = [
     Case("sandbox.run", {**RUN, "agent_id": "<other agent>"}, "invalid_arguments", SB),
     Case("sandbox.run", {"language": "perl", "code": "1"}, "invalid_arguments", SB),
     Case("sandbox.run", {"language": "bash", "code": "  "}, "invalid_arguments", SB),
-    Case("sandbox.run", RUN, "sandbox_run_limit", SB, setup="sandbox_runs_used"),
+    # The limit is set: the default (1000, TASK-109) is a runaway limit.
+    Case(
+        "sandbox.run",
+        RUN,
+        "sandbox_run_limit",
+        {**SB, "sandbox__runs_per_turn": 10},
+        setup="sandbox_runs_used",
+    ),
     Case("sandbox.run", RUN, "unavailable", SB, setup="sandbox_unavailable"),
     Case("sandbox.run", RUN, "workspace_quota", SB, setup="workspace_full"),
 ]
@@ -2719,7 +2726,7 @@ async def test_check_failure_is_logged_and_audited(
 async def test_sandbox_run_uses_the_invocation_agent_and_is_audited(
     h: Harness,
 ) -> None:
-    agent = await h.agent(**SB)
+    agent = await h.agent(**SB, sandbox__runs_per_turn=10)
     result = await h.call(agent, "sandbox.run", {"language": "python", "code": "1"})
     assert result.ok, result.error
     assert h.sandbox.calls == [("sandbox.run", agent.id, "python", "1")]
