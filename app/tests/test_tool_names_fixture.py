@@ -12,8 +12,8 @@ The set comes from the code, not from a list here:
 
 - two full turns with every capability on, with the file and shell tools
   (the rig of ``test_code_files``): one with code mode and the tool
-  search, one without them (code mode folds the hagent tools into
-  ``run_code``, and the tool search hides some tools);
+  search, one without them (the tool search defers each tool outside the
+  eager set, TASK-124);
 - the native tools of the turn (web search and web fetch);
 - each tool of the app (``ALL_TOOLS``, which holds ``CODE_TOOL_NAMES``),
   also the tools of a pipeline agent and the ones that the scope of the
@@ -33,7 +33,7 @@ from hagent_app.code.conversation import model_tool_name
 from hagent_app.tools.executor import ALL_TOOLS, CODE_TOOL_NAMES
 from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.models.function import AgentInfo
-from test_code_conversation import CONTROL_KITCHEN, _chat, _text
+from test_code_conversation import CONTROL_KITCHEN, _chat, _text, _write_goal
 from test_code_files import Rig, rig
 
 __all__ = ["rig"]
@@ -59,6 +59,8 @@ async def _offered(rig: Rig, flags: dict[str, bool]) -> set[str]:
 
     rig.script.reply = reply
     agent = await rig.agent(tools__ha=CONTROL_KITCHEN, capabilities=flags)
+    # A met goal: the verifier accepts the first answer (TASK-118).
+    _write_goal(rig, agent, status="done")
     rig.turns += 1
     outcome = await rig.runner(agent, _chat("hello"), rig.turns)
     assert outcome.ok, outcome.error

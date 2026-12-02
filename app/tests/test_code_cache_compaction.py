@@ -55,7 +55,7 @@ from pydantic_ai.models import ModelRequestParameters, StreamedResponse
 from pydantic_ai.models import function as function_model
 from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.usage import RequestUsage
-from test_code_conversation import Rig, _text, rig
+from test_code_conversation import Rig, _text, _write_goal, rig
 from test_code_wakes import START, Env, env
 
 __all__ = ["env", "rig"]
@@ -511,6 +511,7 @@ async def test_the_compaction_runs_with_each_capability_on(
     seen = _install(rig, monkeypatch)
     agent = await rig.agent(capabilities={})
     assert all(agent.definition.capabilities.model_dump().values())
+    _write_goal(rig, agent, status="done")
     outcome = await rig.turn(agent)
     assert outcome.ok, outcome.error
     turn_messages, _info = next(

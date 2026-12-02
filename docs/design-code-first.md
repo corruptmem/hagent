@@ -1697,6 +1697,13 @@ the state does not permit.
   for at most 20 criteria, each with up to 10 paths of the working tree
   (at most 500 characters each). It refuses while the goal is missing,
   stale or escalated.
+- `report_blocked(reason)`: record that the agent cannot go on with the
+  goal without the operator (TASK-118), for example a missing permission
+  or instructions that conflict. The reason goes to the goal file
+  (`blocked`) and to `escalate`. In a distil turn with no goal file it
+  writes a placeholder goal file. It refuses while the goal is done, and
+  refuses an empty reason. It writes only the goal
+  file.
 
 The app never writes a goal file over 1 MiB, because the next read refuses
 it. A tool call that would make the file larger is refused. A save of the
@@ -1725,10 +1732,14 @@ At the final answer of a turn it decides in this order:
 
 1. No goal, or a stale goal: reject with the request to distil the goal.
 2. A done goal: accept.
-3. An escalated goal: accept when the agent filed an operator request
+3. An open claim: run the judge (see below). A claim is judged first,
+   also in a turn with a blocker.
+4. A blocker in this turn: accept. The agent reported with
+   `report_blocked` that it cannot go on without the operator.
+5. An escalated goal: accept when the agent filed an operator request
    (`requests/OPERATOR.md`, any status but `invalid`) after the
    escalation; else reject with the request to file one.
-4. An open claim: run the judge. The judge is a Pydantic AI agent on the
+6. The judge of an open claim. The judge is a Pydantic AI agent on the
    summary model with the meter purpose `code_goal_verify`, so the meter
    records it and the daily budget applies. Its prompt holds the operator
    instructions, the goal, the criteria, the claim and the evidence files,
@@ -1741,16 +1752,52 @@ At the final answer of a turn it decides in this order:
    answers for each criterion (`met`, `reason`) and for the goal as a
    whole (`faithful`: the goal serves the operator instructions without
    weakening them). The app records the verdict. All criteria met and
-   faithful: the goal is `done`. Else the reasons go back to the model. A
+   faithful: the goal is `done`. Else the reasons go back to the model
+   once: the claim is judged, so the next answer of the turn ends it.
+   `claim_goal_done` refuses a second claim in the turn of a rejection, so
+   the judge runs at most once after a rejection in each turn. A
    model error of the judge records the event `verify_failed` and accepts
    the answer: the next turn claims again.
-5. No claim: one nudge when the turn made no milestone progress and not
-   every open milestone waits, then accept. With the `planning`
-   capability off there are no milestones: no nudge.
+7. No claim: accept when the turn made milestone progress (or set or
+   accepted the goal), when each open milestone waits, or when the turn
+   judged a claim. Else reject. With the `planning` capability off there
+   are no milestones: accept.
 
-The output retries (3) bound the rejections. At the last one, the
-verifier accepts the answer: the turn ends ok with the answer as its
-progress report, and the goal stays open.
+An **answer turn** is a turn that a reason outside the goal woke: a chat
+message, a request decision, an error or an attention text. The verifier
+accepts its answer with no turn-end state, and it is no idle turn (lead
+decision, TASK-118). A claim of the turn is still judged. A goal
+follow-up and a scheduled turn keep the turn-end rule. A commit reminder
+alone does not make an answer turn.
+
+Each rejection names the ways out: complete a milestone,
+`wait_for_milestone`, `claim_goal_done` or `report_blocked` (TASK-118).
+The verifier reads no retry count, so no count of rejections ends a turn
+ok. The output retries (50) are a runaway limit only. A model that
+varies its answer and never reaches a turn-end state ends there. A model
+that repeats one answer meets the loop stop of `DetectLoops` first (12
+equal answers in a row): in a goal turn only a verifier rejection makes a
+final answer come again, so that stop counts the rejections of one
+answer. The harness `Goal` capability raises each rejection against the
+same output retries and keeps no count of its own. A turn that a runaway
+limit ends while the verifier rejects its answer is not ok. Its goal
+records the event `runaway`.
+
+A distil turn (no goal, or a stale goal) ends after `set_goal` or
+`report_blocked`. When there is no goal file, `report_blocked` writes a
+**placeholder** goal file: an empty `text`, the status `stale`, and the
+blocker. A distil turn with a blocker, or a runaway distil turn, adds one
+idle turn to the goal file (the placeholder, or the stale goal). At
+`turns.goal_stall_turns` the goal escalates; the end of that escalation
+asks for a distil again (`distil_pending`). A successful distil sets the
+idle count back to 0.
+
+`report_blocked` records the reason in the goal file (`blocked`) and
+hands it to `escalate`. In this version, `escalate` records the event
+`escalation` and nothing more: the goal status does not change. TASK-109
+and TASK-86 replace it with a request to the operator. The blocker stays
+until the next milestone progress, a new distil, or the end of an
+escalation. A reworded goal keeps it.
 
 At the end of an ok turn with an `active` goal, the app counts milestone
 progress. With progress, the idle count goes back to 0, and the wake
@@ -1760,7 +1807,9 @@ detector only; the cost budget is the real limit). With no progress,
 no follow-up turn comes. The turn is an **idle turn** only when the goal
 loop ran (the verifier checked a final answer) and the agent had goal work
 that it could do: not every open milestone waits, and the `planning`
-capability is on. An idle turn adds one to
+capability is on. A runaway turn (see above) is also an idle turn, so a
+model that ignores the verifier still escalates. A turn with a blocker
+and no progress is an idle turn too. An idle turn adds one to
 the idle count. A turn while each open milestone waits leaves the count as
 it is. When the idle
 count reaches `turns.goal_stall_turns` (default 6), the goal is
@@ -2939,7 +2988,7 @@ turn from the flags. A pipeline agent ignores the table.
 | Pydantic AI `HandleDeferredToolCalls` | yes | `capabilities.handle_deferred_tool_calls` | Refuses each deferred call (an approval or an external call), so the turn continues. The approval rules stay in the tool executor. |
 | harness `Planning` | yes | `capabilities.planning` | Plan tools for the turn. The plan stays in the tool results, so the prompt cache stays valid. The plan persists across turns in `.hagent/plan.json` (TASK-80.1) and holds the milestones of the goal (TASK-100). |
 | harness `SmartSearch` | yes | `capabilities.smart_search` | Code search by description in the tree. It needs a workspace with commands and `rg`, so it is offered only with `run_command`. Its file listing is a sandbox run of `rg`, which counts toward `sandbox.runs_per_turn`. The summary model judges up to 128 snippets for each search: one model call each (purpose `code_smart_search`). It covers the code search of TASK-66.10, not the search of the invocation records and of the turns. |
-| Pydantic AI `ToolSearch` | yes | `capabilities.tool_search` | Hides the rarely used tools (`logs.*`, `git.show`, `git.restore`) until the model searches for them. Native search where the provider has it. A found tool is the same function, so it goes through the tool executor. |
+| Pydantic AI `ToolSearch` | yes | `capabilities.tool_search` | Each request sends only the eager set (`EAGER_TOOLS` in `code/capabilities.py`, TASK-124) in full. The eager set holds the most used tools of 326 live turns and the tools that the turn contract needs (the goal tools, `load_capability`, the tool search). The tool search defers each other tool, also the direct core tools (`ha.*`, `knowledge.*`, `llm.*`, `output.set`), until the model searches for it. Native search where the provider has it, a local keyword search elsewhere. A found tool is the same function, so it goes through the tool executor. |
 | Pydantic AI `UseThreadExecutor` | yes | `capabilities.use_thread_executor` | Synchronous tool functions run in a pool of 4 threads of the app. The context of the turn (meter purpose, invocation) goes with each call. |
 | Pydantic AI `NativeCompaction` | yes | `capabilities.native_compaction` | On a model that compacts on demand (the OpenAI Responses API), the provider compacts the history when the context is above the effective limit of the turn (`CompactAtLimit`, section 11.3, TASK-121). The context is the reported usage of the last response, or an estimate of the history, the instructions and the tool definitions when that is larger. It then replaces `TieredCompaction`. Each compaction call goes through the meter (purpose `code_compaction`). Other models (OpenRouter) keep `TieredCompaction`. |
 | Cache expiry compaction (TASK-99) | yes | `capabilities.cache_expiry_compaction` | Between turns, when no turn is due before the prompt cache expires, Pydantic AI `Agent.compact_history` (reason `cache_expiry`) compacts the conversation with the provider compaction, shortly before the expiry (section 11.3). Only when the cost model says that it costs less. The call goes through the meter (purpose `code_compaction`). |
@@ -2956,7 +3005,7 @@ turn from the flags. A pipeline agent ignores the table.
 | Pydantic AI `WebFetch` | yes | `capabilities.web_fetch` | As `WebSearch`. OpenAI and OpenRouter do not offer it today, so it has no effect there. |
 | harness `SubAgents` | yes | `capabilities.sub_agents` | `delegate_task` runs a helper agent on the summary model (purpose `code_sub_agent`) with the same tool functions as the turn, so each of its tool calls goes through the tool executor. At most 100 delegations, 1000 requests and 2 hours each, depth 2: runaway detectors only, the cost budget is the real limit. |
 | harness `DynamicWorkflow` | yes | `capabilities.dynamic_workflow` | `run_workflow` runs a Monty script that calls the helper agent. At most 100 helper calls, sharing the 1000 requests of the helper. The same tool rule as `SubAgents`. |
-| harness `CodeMode` | yes | `capabilities.code_mode` | `run_code` runs a Monty script that calls the hagent tools of the core (`ha.*`, `knowledge.*`, `llm.*`). Monty has no files and no network. Each tool call goes through the tool executor. These tools are then not offered as direct tool calls. |
+| harness `CodeMode` | yes | `capabilities.code_mode` | `run_code` runs a Monty script that calls the hagent tools of the core (`ha.*`, `knowledge.*`, `llm.*`, `output.set`). Monty has no files and no network. Each tool call goes through the tool executor. The harness `CodeMode` puts a tool either in `run_code` or on the wire. `DirectCodeMode` wraps its own copy of the core tools, so each core tool is also a direct tool (TASK-124). The tool search does not defer the functions of `run_code`. |
 | harness `TrajectoryJudge` | yes | `capabilities.trajectory_judge` | Every 10 requests, the summary model reviews the recent turn and can steer it (purpose `code_judge`). With an open goal, its review focus is the goal, its criteria and the milestones. |
 | harness `RefineOutput` | yes | `capabilities.refine_output` | One more request before the turn ends: the model reviews its final text and gives it again. |
 

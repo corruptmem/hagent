@@ -331,7 +331,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "turns.goal_stall_turns": {
     label: "Goal stall turns",
-    help: "Code agents only. The agent distils its goal from the operator instructions. A turn makes progress when it completes a milestone of the plan, or when the verifier accepts the goal. A turn with no progress counts only when the agent had goal work it could do: a turn while each open milestone waits for time or outside data does not count. After this count of turns in a row, the goal escalates: the agent must ask the operator with a request in requests/OPERATOR.md instead of going on. Your decision on a request, or a change of the operator instructions, ends the escalation. 1 to 100. The default is 6.",
+    help: "Code agents only. The agent distils its goal from the operator instructions. A turn makes progress when it completes a milestone of the plan, or when the verifier accepts the goal. A scheduled or follow-up turn ends only after progress, a mark that each open milestone waits for time or outside data, a blocker that the agent reports to you, or a judged claim. A turn with no progress counts only when the agent had goal work it could do: a turn while each open milestone waits does not count. A turn that a runaway rule stops while the verifier rejects its answer counts. A turn that answers your message, a request decision, an error or an attention text ends at its answer and does not count. After this count of turns in a row, the goal escalates: the agent must ask the operator with a request in requests/OPERATOR.md instead of going on. Your decision on a request, or a change of the operator instructions, ends the escalation. 1 to 100. The default is 6.",
   },
   "capabilities.thinking": {
     label: "Thinking",
@@ -371,7 +371,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "capabilities.tool_search": {
     label: "Tool search",
-    help: "Code agents only. Rarely used tools stay hidden until the model searches for them. This keeps the tool list of each request short. On by default.",
+    help: "Code agents only. Each request sends only the most used tools in full. The model finds each other tool with a search. This keeps the tool list of each request short. On by default.",
   },
   "capabilities.use_thread_executor": {
     label: "Thread pool for sync tools",
@@ -1553,7 +1553,6 @@ export const NOTES = {
     "The tree keeps the history of the newest 50 turns, and git keeps the older ones. The tree has no history of this turn, so the chat shows only its wake reasons, its status and its reply.",
   transcriptUnreadable:
     "The app cannot read the history of this turn now. The chat shows only its wake reasons, its status and its reply.",
-  transcriptEmpty: "The turn started. The history has no step of it yet.",
   transcriptStartLost:
     "A compaction replaced the start of this turn. The summary holds the earlier steps.",
   transcriptOlder: "Load the older turns of the conversation.",
@@ -1570,6 +1569,7 @@ export const NOTES = {
   goalEscalated:
     "The goal made no progress in too many turns. The agent must ask you with a request. Your decision, or a change of the operator instructions, ends this state.",
   goalDone: "The verifier accepted the goal as met.",
+  goalBlocked: "The agent cannot go on without you",
   goalOff: "The goal capability of this agent is off.",
   turnModel: "The model of this turn",
   stepModel: "This step ran on another model",

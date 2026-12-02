@@ -79,13 +79,20 @@ export function GoalDetails({ view }: { view: GoalView }) {
         <p className="muted">{NOTES.goalNone}</p>
       ) : (
         <>
-          <p>{goal.text}</p>
+          <p>{goal.text || NOTES.goalNone}</p>
           {STATUS_NOTE[goal.status] ? (
             <p className="muted">{STATUS_NOTE[goal.status]}</p>
           ) : null}
           {goal.status === "active" ? (
             <p className="muted">
               Turns with no progress: {goal.idle_turns} of {view.stall_turns}
+            </p>
+          ) : null}
+          {goal.blocked && goal.status !== "done" ? (
+            <p title={`Reported at ${goal.blocked.at}`}>
+              <StatusChip tone="warning">blocked</StatusChip>{" "}
+              {NOTES.goalBlocked} (turn {goal.blocked.turn}):{" "}
+              {goal.blocked.reason}
             </p>
           ) : null}
           <h4>Done criteria</h4>
