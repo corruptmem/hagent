@@ -1,9 +1,10 @@
 ---
 id: TASK-112
 title: Show seconds in UI times
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-02 01:18'
+updated_date: '2026-12-02 01:32'
 labels: []
 dependencies: []
 priority: low
@@ -19,6 +20,12 @@ Operator request 2026-12-02: show seconds wherever the UI shows a clock time. Th
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 dateTime, time and readable styles include seconds; tests updated
-- [ ] #2 A changes/ fragment
+- [x] #1 dateTime, time and readable styles include seconds; tests updated
+- [x] #2 A changes/ fragment
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+dateTime, time and readable styles show seconds; tests updated. Full check after merge passed.
+<!-- SECTION:FINAL_SUMMARY:END -->

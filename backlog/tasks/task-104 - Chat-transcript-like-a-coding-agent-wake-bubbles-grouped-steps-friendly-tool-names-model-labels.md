@@ -3,11 +3,11 @@ id: TASK-104
 title: >-
   Chat transcript like a coding agent: wake bubbles, grouped steps, friendly
   tool names, model labels
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-02 00:56'
-updated_date: '2026-12-02 01:22'
+updated_date: '2026-12-02 01:31'
 labels: []
 dependencies: []
 priority: high
@@ -61,3 +61,9 @@ Follow-up after review:
 - Sub-agent, workflow, advisor, smart search, summary compaction and the cache compaction note take the model of their meter purpose from turn.models. They compare with the code_turn model of the meter (stepModel in steps.ts). A different model shows on the step and on the summary line.
 Validation: npm run check passes (46 files, 491 tests). Touched Python tests pass (40). Full mise run check not run (lead runs it after merge).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Wake reasons as coloured bubbles; steps between model texts collapse into one deterministic UI-only summary line; friendly names for all 140 tools (tested against a generated list); model per step and per turn in the API and chat; new-conversation button and long notes removed. Open: pipeline-agent chat still shows raw tool names. Full check after merge passed.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -1,11 +1,11 @@
 ---
 id: TASK-101
 title: Inspect trace route refuses conversation turn IDs
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-02 00:36'
-updated_date: '2026-12-02 00:58'
+updated_date: '2026-12-02 01:31'
 labels: []
 dependencies: []
 priority: medium
@@ -21,9 +21,9 @@ GET api/inspect/invocations/{id} matches only 32 hex characters (inspection/api.
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The trace route accepts code-<agent ID>-<turn ID> and code-<agent ID>-<turn ID>-cache IDs and returns the provider calls of the turn
-- [ ] #2 A test covers a conversation turn trace
-- [ ] #3 Clicking a conversation row in the Invocations view opens the side panel with the turn details (provider calls, tool calls with their code/arguments and results, cost), like other invocations
+- [x] #1 The trace route accepts code-<agent ID>-<turn ID> and code-<agent ID>-<turn ID>-cache IDs and returns the provider calls of the turn
+- [x] #2 A test covers a conversation turn trace
+- [x] #3 Clicking a conversation row in the Invocations view opens the side panel with the turn details (provider calls, tool calls with their code/arguments and results, cost), like other invocations
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -56,3 +56,9 @@ Follow-up after review:
 - Cache trace: status error also when the event action is failed. 'Answered by' says cache compaction.
 - Tests: test_inspect.py, test_api_doc.py and test_changelog.py pass (50). npm run check passes (487).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Trace route and front-end check accept conversation turn IDs (code-<agent>-<turn>, -cache); conversation rows open the trace panel with provider calls (start, duration, failure details), tool calls with readable code arguments, full arguments on demand, cost. Cache compaction runs get a trace. Follow-up TASK-110 records streamed output of failed calls. Full check after merge: 4127 + 506 frontend passed.
+<!-- SECTION:FINAL_SUMMARY:END -->
