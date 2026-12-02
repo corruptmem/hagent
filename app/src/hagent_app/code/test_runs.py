@@ -8,21 +8,28 @@ worker:
 
 - It is a new process with the launch chain of a one-off run (nice 19 and
   SCHED_IDLE), not the worker. It can start child processes.
-- It runs as an outer UID of its own: the ``sandbox_uids`` key
-  ``<agent ID>/test`` (``uid_key_of_test_runs``). RLIMIT_NPROC counts every task of
-  a UID, so the tasks of a test run never count toward the process limit of
-  the worker.
-- The tree files belong to the outer UID of the worker, with mode 0600. A
-  process on another UID cannot read them. So the run works on a **copy**:
-  a new scratch folder with the tracked and the untracked, not ignored,
-  files of the tree (``git ls-files``, as the reload copy lists them). The
-  copy reads with the rules of design-code-first 5.4 in any mode. The
-  protected files in the copy hold the approved content, not the content
-  of the tree. The copy holds at most the tree quota, and each file at most
-  ``MAX_FILE_BYTES``. The sandbox mounts it at ``/repo``.
-- The writes of the command stay in the copy, and the copy goes away after
-  the run. The result names the changed files. The file tools change the
-  tree.
+- A command of a turn (``run_command``, TASK-87) runs **in place**: the
+  sandbox mounts the working tree read-write at ``/repo``, as the worker
+  sandbox does (``Sandbox.run_in_tree``). So a formatter, a code generator
+  or a script that writes results changes the tree. The brain folder
+  ``.hagent/`` gets a read-only bind over ``/repo/.hagent``: only the app
+  writes it. The diff-then-judge check of the guarded paths (TASK-109,
+  ``code/guard_service.py``) runs after each command, and the app writes
+  the accepted bytes back over a rejected change. The run tree and the live
+  worker change only at the next reload point.
+- The command runs as the outer UID of the worker, which owns the tree
+  (operator decision 2026-12-01). RLIMIT_NPROC counts each task of that UID,
+  also the threads of a live worker, so the process limit of the command is
+  its own limit plus the tasks of the UID at the start. The PID namespace
+  ends each process of the command when the command ends or times out.
+- The result names the changed files. The tree stays untrusted: the app
+  reads it with the rules of design-code-first 5.4.
+- The caches of Python, pytest, ruff and mypy go to the private ``/tmp`` of
+  the run (``CACHE_ENV``), so they use none of the tree quota that the
+  live worker shares.
+- ``code.test_invoke`` (``code/oneoff.py``) still runs on a **copy** of the
+  tree (``copy_tree_for_test``), as the outer UID ``<agent ID>/test``
+  (``uid_key_of_test_runs``): its writes stay in the copy.
 - The run of a command of a turn gets a channel to the app: it inherits
   a control socket (``code/cli_channel.py``, TASK-84). The ``hagent``
   program and the client library call the tools through it, with the rules
@@ -47,6 +54,7 @@ worker:
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import math
 import os
@@ -60,9 +68,9 @@ from pydantic_ai.framing import register_tag, wrap
 from pydantic_ai.workspaces import CommandResult, WorkspaceTimeoutError
 
 from hagent_app.code.cli_channel import CHANNEL_ENV, open_channel
-from hagent_app.code.runtree import MAX_FILES
+from hagent_app.code.runtree import MAX_FILES, allow_group_search, allow_search
 from hagent_app.repos.accepted import AcceptedView, read_accepted
-from hagent_app.repos.brain import is_brain_path
+from hagent_app.repos.brain import BRAIN_DIR, BrainError, is_brain_path
 from hagent_app.repos.render import PROTECTED_PATHS
 from hagent_app.repos.tree import Refusal
 from hagent_app.sandbox.launcher import (
@@ -108,6 +116,19 @@ _FILE_MODE = 0o600
 _NEW = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
+# The cache folders of the tools of a command, in the private /tmp of the
+# run (TASK-87). A command runs in place, so a cache in the tree would use
+# up the tree quota and the entry limit, which the live worker shares, and
+# fill the list of changed files.
+CACHE_DIR = "/tmp/hagent-cache"  # noqa: S108 - a private tmpfs inside the sandbox
+CACHE_ENV: dict[str, str] = {
+    "PYTHONPYCACHEPREFIX": f"{CACHE_DIR}/pycache",
+    "RUFF_CACHE_DIR": f"{CACHE_DIR}/ruff",
+    "MYPY_CACHE_DIR": f"{CACHE_DIR}/mypy",
+    "PYTEST_ADDOPTS": f"-o cache_dir={CACHE_DIR}/pytest",
+}
+
+
 def uid_key_of_test_runs(agent_id: str) -> str:
     """The ``sandbox_uids`` key of the outer UID of the test runs of an
     agent. It is not the key of the worker (the agent ID)."""
@@ -124,6 +145,9 @@ def env_of_test_runs(extra: Mapping[str, str] | None = None) -> dict[str, str]:
     }
     for name, value in (extra or {}).items():
         # The variables of the app win: a caller cannot move the paths.
+        env.setdefault(name, value)
+    for name, value in CACHE_ENV.items():
+        # A default: a command can set its own cache folder.
         env.setdefault(name, value)
     return env
 
@@ -275,30 +299,33 @@ def frame_streams(stdout: str, stderr: str, budget: int) -> tuple[str, str]:
     return out, err
 
 
-def _notes(data: Mapping[str, Any], copy: TreeCopy) -> list[str]:
+def _notes(data: Mapping[str, Any]) -> list[str]:
     notes = [str(n) for n in data.get("notes") or []]
     found = data.get("changed") or {}
     changed = [
-        str(item.get("path"))
+        f"{key} {item.get('path')}"
         for key in ("created", "modified", "deleted")
         for item in found.get(key) or []
-        if isinstance(item, Mapping)
+        if isinstance(item, Mapping) and item.get("kind") != "dir"
     ]
     if changed:
         shown = ", ".join(changed[:MAX_NOTED])
         extra = len(changed) - MAX_NOTED
         more = f" and {extra} more" if extra > 0 else ""
         notes.append(
-            "the command ran on a copy of the working tree, so its file "
-            f"changes stay out of the tree: {shown}{more}. Use the file tools "
-            "to change the tree."
+            "the command ran in the working tree. These files changed during "
+            f"the command: {shown}{more}. The live code changes only at the "
+            "next reload point."
         )
-    if copy.refused:
-        shown = ", ".join(f"{p} ({r})" for p, r in copy.refused[:MAX_NOTED])
-        notes.append(f"the copy of the tree left out these files: {shown}")
     limit = data.get("limit")
     if limit:
         notes.append(f"the run stopped at the limit {limit}")
+    if limit in {"workspace_quota", "workspace_entries"}:
+        notes.append(
+            "the live worker shares the limits of the tree, so it stops at "
+            "its next check of the tree, and no new worker starts until you "
+            "remove files with remove_path"
+        )
     return notes
 
 
@@ -373,9 +400,9 @@ class TestRunner:
         stdin: bytes | None = None,
         channel: CallHandler | None = None,
     ) -> dict[str, Any]:
-        """Run the bash code ``command`` in a new sandbox process on a copy
-        of the tree. Return the sandbox result with the notes of the copy.
-        Raise ``TestRunError``.
+        """Run the bash code ``command`` in a new sandbox process in place on
+        the working tree. Return the sandbox result with the notes. Raise
+        ``TestRunError``.
 
         With ``channel``, the run inherits the control socket of a channel
         whose calls go to ``channel`` (``code/cli_channel.py``)."""
@@ -403,35 +430,21 @@ class TestRunner:
             wall = max(1, min(limits.wall_seconds, math.ceil(timeout)))
             limits = dataclasses.replace(limits, wall_seconds=wall)
         quota, entries = self.parts.quota(definition)
-        names, approved = await self._listing(repos, agent)
-        tree = repos.paths(agent.id).tree
-        copy = TreeCopy()
-
-        def fill(folder: Path) -> None:
-            found = copy_tree_for_test(
-                tree, names, approved, folder, max_bytes=quota, max_files=entries
-            )
-            copy.files = found.files
-            copy.bytes = found.bytes
-            copy.refused = found.refused
-
-        uid_key = uid_key_of_test_runs(agent.id)
+        tree = await self._prepare_tree(repos, agent)
 
         async def launch(
             fds: tuple[int, ...], extra: Mapping[str, str]
         ) -> dict[str, Any]:
-            return await sandbox.run_scratch(
+            return await sandbox.run_in_tree(
                 agent.id,
+                tree,
                 limits,
-                "bash",
                 script_of_test_run(command, self.parts.interpreter),
+                quota_bytes=quota,
+                max_entries=entries,
+                app_folders=(BRAIN_DIR,),
                 stdin=stdin,
                 ro_binds=((build, ENV_MOUNT),),
-                uid_key=uid_key,
-                fill=fill,
-                # The copy and the new files of the command share the quota.
-                quota_bytes=2 * quota,
-                max_entries=2 * entries,
                 workspace_mount=REPO_MOUNT,
                 extra_env=env_of_test_runs(extra),
                 inherit_fds=fds,
@@ -444,25 +457,34 @@ class TestRunner:
                 # The variable of the app wins over a variable of the model.
                 extra = {**(env or {}), CHANNEL_ENV: str(fd)}
                 data = await launch((fd,), extra)
-        data["notes"] = _notes(data, copy)
-        data["copied_files"] = copy.files
+        data["notes"] = _notes(data)
         data["mode"] = TEST_MODE
         return data
 
-    async def _listing(
-        self, repos: RepoService, agent: Agent
-    ) -> tuple[list[bytes], dict[str, bytes]]:
-        """The files of the tree that git does not ignore, and the approved
-        protected files."""
-        approved = await repos.approved_files(agent)
-        names: list[bytes] = []
-        if repos.paths(agent.id).git_dir.exists():
-            async with repos.lock(agent.id):
-                out = await repos.git(agent.id).run(
-                    "ls-files", "-z", "--cached", "--others", "--exclude-standard"
-                )
-            names = [n for n in out.split(b"\0") if n]
-        return names, approved
+    async def _prepare_tree(self, repos: RepoService, agent: Agent) -> Path:
+        """The working tree of ``agent``, ready for a command: the brain
+        folder is a real folder of the app (it gets a read-only bind), and
+        as root the outer UID of the worker can reach the tree, as at a
+        worker start (``code/runtime.py``). Raise ``TestRunError``."""
+        paths = repos.paths(agent.id)
+        tree = paths.tree
+        owner = await repos.owner_of(agent.id)
+        try:
+            if not await asyncio.to_thread(tree.is_dir):
+                msg = "the working tree of the agent does not exist yet"
+                raise TestRunError("repository", msg)
+            await repos.ensure_brain(agent.id)
+            if owner is not None:
+
+                def reach() -> None:
+                    allow_search(repos.root)
+                    allow_group_search(paths.base, owner)
+
+                await asyncio.to_thread(reach)
+        except (OSError, BrainError) as err:
+            msg = f"the working tree is not ready for a command: {err}"
+            raise TestRunError("repository", msg) from err
+        return tree
 
     async def command(  # noqa: PLR0913 - keyword-only options
         self,

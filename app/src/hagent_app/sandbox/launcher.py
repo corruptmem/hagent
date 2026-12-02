@@ -531,6 +531,7 @@ async def run(  # noqa: PLR0912, PLR0913, PLR0915 - one linear launch sequence
     workspace_mount: str = WORKSPACE_MOUNT,
     extra_env: Mapping[str, str] | None = None,
     inherit_fds: tuple[int, ...] = (),
+    file_binds: tuple[tuple[Path, str], ...] = (),
 ) -> RunResult:
     """Run ``code`` in the sandbox and wait for it, at most the wall time.
 
@@ -543,6 +544,10 @@ async def run(  # noqa: PLR0912, PLR0913, PLR0915 - one linear launch sequence
     a folder, and no part of its path can be a symlink. A test run of a code
     agent mounts its copy of the tree at ``REPO_MOUNT`` (design-code-first
     9.5).
+
+    ``file_binds`` are read-only binds over the workspace (``bwrap_argv``).
+    A command of a code agent binds the brain folder read-only over its
+    tree (TASK-87).
 
     ``stdin`` goes to the standard input of the code through a pipe. A
     task writes it while the readers run, so a large input cannot block
@@ -577,6 +582,7 @@ async def run(  # noqa: PLR0912, PLR0913, PLR0915 - one linear launch sequence
             seccomp_fd=seccomp_fd,
             ro_binds=ro_binds,
             workspace_mount=workspace_mount,
+            file_binds=file_binds,
             extra_env=extra_env,
         )
         started = time.monotonic()

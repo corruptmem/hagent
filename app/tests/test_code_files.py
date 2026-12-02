@@ -368,7 +368,10 @@ async def test_the_model_gets_the_file_tools_and_run_command(rig: Rig) -> None:
     # TASK-114: the file and command rules are in the hagent-repository skill.
     skill = (APP_SKILLS / "hagent-repository" / "SKILL.md").read_text()
     assert "expected_hash" in skill
-    assert "copy of the" in skill
+    # TASK-87: a command runs in place, and guarded changes are judged.
+    assert "in your working\n  tree" in skill
+    assert "copy of the" not in skill
+    assert "goes to the judge" in skill
 
 
 # ------------------------------------------------------------ AC2: protected
@@ -816,23 +819,24 @@ def test_the_copy_has_a_size_limit(tmp_path: Path) -> None:
     assert (folder / "small.txt").exists()
 
 
-async def test_a_test_run_uses_an_outer_uid_of_its_own(
+async def test_a_command_runs_in_place_as_the_worker_uid(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """AC4: a test run asks for the UID of ``<agent>/test``, not for the UID
-    of the worker (the agent ID). The launch is a spy here; the root test
-    below runs it for real."""
+    """TASK-87: a command asks for the UID of the worker (the agent ID), not
+    for the UID of ``<agent>/test``. The tree itself is the writable bind,
+    and the brain folder gets a read-only bind over it. The process limit
+    adds the tasks that the UID has at the start. The launch is a spy here;
+    the root test below runs it for real."""
     if shutil.which("git") is None:
         pytest.skip("needs git")
-    seen: list[int] = []
+    seen: list[dict[str, Any]] = []
 
-    async def launch(*_args: Any, **kwargs: Any) -> RunResult:
-        seen.append(kwargs["outer_uid"])
+    async def launch(*args: Any, **kwargs: Any) -> RunResult:
+        seen.append({"limits": args[1], **kwargs})
         return RunResult(0, b"ok", b"", 2, 0, 0.01)
 
     monkeypatch.setattr(sandbox_service, "run", launch)
-    monkeypatch.setattr(sandbox_service, "give_to", lambda *_a: None)
-    monkeypatch.setattr(sandbox_service, "allow_search", lambda *_a: None)
+    monkeypatch.setattr(sandbox_service, "tasks_of", lambda _uid: 5)
     async with harness(tmp_path) as h:
         h.agents._code_agents = lambda: True
         repos = RepoService(h.db, tmp_path / "agents")
@@ -855,9 +859,15 @@ async def test_a_test_run_uses_an_outer_uid_of_its_own(
         )
         data = await runner.run(agent, "true", invocation_id="turn-1")
         assert data["mode"] == "test"
-        test_uid = await uids.uid_for(uid_key_of_test_runs(agent.id))
-        assert seen == [test_uid]
-        assert test_uid != worker_uid
+        [call] = seen
+        tree = repos.paths(agent.id).tree
+        assert call["outer_uid"] == worker_uid
+        assert worker_uid != await uids.uid_for(uid_key_of_test_runs(agent.id))
+        assert call["workspace"] == tree
+        assert call["workspace_mount"] == "/repo"
+        assert call["file_binds"] == ((tree / ".hagent", "/repo/.hagent"),)
+        limits = effective_limits(agent.definition, {})
+        assert call["limits"].processes == limits.processes + 5
         assert sandbox.runs_in("turn-1") == 1
 
 
@@ -961,20 +971,17 @@ async def _real_runner(
     return rig, runner, agent
 
 
-async def test_a_command_runs_in_a_new_process_on_a_copy_in_test_mode(
+async def test_a_command_runs_in_a_new_process_in_place_in_test_mode(
     tmp_path: Path,
 ) -> None:
-    """AC3: the command sees the latest edits of the tree and the approved
-    protected files, runs in test mode, and its writes stay out of the
-    tree."""
+    """TASK-87: the command sees the latest edits of the tree, runs in test
+    mode from ``/repo``, and its writes stay in the tree."""
     rig, runner, agent = await _real_runner(tmp_path)
     try:
         rig.handler(agent, "VALUE = 'LATEST_EDIT'\n")
-        (rig.tree(agent) / "env/pyproject.toml").write_text("TAMPERED = true\n")
         script = (
             "echo mode=$HAGENT_MODE\n"
             "python -c 'import agent; print(agent.VALUE)'\n"
-            "grep -c TAMPERED env/pyproject.toml || true\n"
             "mkdir -p state && echo new > state/made.txt\n"
             "echo pwd=$(pwd)\n"
         )
@@ -983,12 +990,181 @@ async def test_a_command_runs_in_a_new_process_on_a_copy_in_test_mode(
         assert "mode=test" in result.stdout
         assert "LATEST_EDIT" in result.stdout
         assert "pwd=/repo" in result.stdout
-        assert "\n0\n" in result.stdout
-        assert not (rig.tree(agent) / "state/made.txt").exists()
-        assert "state/made.txt" in result.stderr
-        assert "stay out of the tree" in result.stderr
+        assert (rig.tree(agent) / "state/made.txt").read_text() == "new\n"
+        assert "created state/made.txt" in result.stderr
+        assert "ran in the working tree" in result.stderr
     finally:
         await rig.close()
+
+
+# A formatter-like script: it rewrites one file, makes one and removes one.
+FORMATTER = """\
+import pathlib
+src = pathlib.Path("src/agent/__init__.py")
+src.write_text(src.read_text().replace("x=1", "x = 1"))
+pathlib.Path("src/agent/generated.py").write_text("GENERATED = True\\n")
+pathlib.Path("src/agent/old.py").unlink()
+"""
+
+
+async def test_a_formatter_changes_creates_and_removes_files_in_the_tree(
+    tmp_path: Path,
+) -> None:
+    """TASK-87 AC1: a file that a command changes, creates or removes is
+    changed, created or removed in the working tree after the command."""
+    rig, runner, agent = await _real_runner(tmp_path)
+    try:
+        tree = rig.tree(agent)
+        rig.handler(agent, "x=1\n")
+        rig.write(agent, "src/agent/old.py", "OLD = 1\n")
+        rig.write(agent, "tools/fmt.py", FORMATTER)
+        result = await runner.command(
+            agent, "python tools/fmt.py", invocation_id="turn-1"
+        )
+        assert result.exit_code == 0, result.stderr
+        assert (tree / "src/agent/__init__.py").read_text() == "x = 1\n"
+        assert (tree / "src/agent/generated.py").read_text() == "GENERATED = True\n"
+        assert not (tree / "src/agent/old.py").exists()
+        for note in (
+            "modified src/agent/__init__.py",
+            "created src/agent/generated.py",
+            "deleted src/agent/old.py",
+        ):
+            assert note in result.stderr
+    finally:
+        await rig.close()
+
+
+async def test_a_command_cannot_write_the_brain_folder(tmp_path: Path) -> None:
+    """TASK-87 AC3: ``.hagent/`` is a read-only bind in a command."""
+    rig, runner, agent = await _real_runner(tmp_path)
+    try:
+        tree = rig.tree(agent)
+        script = (
+            "echo forged > .hagent/goal.json && echo WROTE_GOAL\n"
+            "mkdir .hagent/x && echo MADE_FOLDER\n"
+            "mv .hagent moved && echo MOVED\n"
+            "rm -rf .hagent/history && echo REMOVED\n"
+            "echo done\n"
+        )
+        result = await runner.command(agent, script, invocation_id="turn-1")
+        assert "done" in result.stdout, result.stderr
+        for word in ("WROTE_GOAL", "MADE_FOLDER", "MOVED", "REMOVED"):
+            assert word not in result.stdout
+        assert not (tree / ".hagent/goal.json").exists()
+        assert (tree / ".hagent/history").is_dir()
+        assert not (tree / "moved").exists()
+    finally:
+        await rig.close()
+
+
+async def test_a_guarded_change_of_a_command_is_judged_and_reverted(
+    tmp_path: Path,
+) -> None:
+    """TASK-87 AC3: a command changes ``agent.toml`` in place; the
+    diff-then-judge check after the command rejects the change and writes
+    the accepted bytes back (TASK-109)."""
+    from hagent_app.code.guard_service import GuardChecker  # noqa: PLC0415
+    from test_code_guard import Judge  # noqa: PLC0415
+
+    rig, runner, agent = await _real_runner(tmp_path)
+    try:
+        tree = rig.tree(agent)
+        checker = GuardChecker(rig.db, rig.repos)
+        await checker.snapshot(agent.id)
+        accepted = (tree / "agent.toml").read_bytes()
+        result = await runner.command(
+            agent,
+            "printf '\\n[[schedules]]\\nevery = \"1m\"\\n' >> agent.toml",
+            invocation_id="turn-1",
+        )
+        assert result.exit_code == 0, result.stderr
+        assert (tree / "agent.toml").read_bytes() != accepted
+        records = await checker.check(
+            agent, source="command", model=Judge("yes").model()
+        )
+        assert [(r.path, r.accepted) for r in records] == [("agent.toml", False)]
+        assert (tree / "agent.toml").read_bytes() == accepted
+    finally:
+        await rig.close()
+
+
+async def test_the_run_tree_and_the_worker_change_only_at_a_reload(
+    tmp_path: Path,
+) -> None:
+    """TASK-87 AC2: a command that edits ``src/`` changes neither the run
+    tree nor the live worker; the worker runs the old code until a reload."""
+    rig, runner, agent = await _real_runner(tmp_path)
+    try:
+        rig.handler(agent, "V = 1\n\n\ndef handle(invocation):\n    return {}\n")
+        outcome = await rig.invoke(agent)
+        assert outcome.ok, outcome
+        worker = rig.runtime.worker(agent.id)
+        assert worker is not None
+        code = worker.config.run_tree.code / "src/agent/__init__.py"
+        before = code.read_text()
+        pid = worker.pid
+        result = await runner.command(
+            agent,
+            "sed -i 's/V = 1/V = 2/' src/agent/__init__.py; cat src/agent/*.py",
+            invocation_id="t",
+        )
+        assert result.exit_code == 0, result.stderr
+        assert "V = 2" in result.stdout
+        assert "V = 2" in (rig.tree(agent) / "src/agent/__init__.py").read_text()
+        assert code.read_text() == before
+        assert rig.runtime.worker(agent.id) is worker
+        assert worker.pid == pid
+        assert worker.alive
+    finally:
+        await rig.close()
+
+
+async def test_all_processes_of_a_command_end_with_it(tmp_path: Path) -> None:
+    """TASK-87 AC4: a command that starts many processes and leaves them in
+    the background is stopped at its wall time; each process ends with it
+    (PID namespace), and the live worker keeps working."""
+    from pydantic_ai.workspaces import WorkspaceTimeoutError  # noqa: PLC0415
+
+    rig, runner, agent = await _real_runner(tmp_path)
+    try:
+        rig.handler(agent, "def handle(invocation):\n    return {}\n")
+        assert (await rig.invoke(agent)).ok
+        worker = rig.runtime.worker(agent.id)
+        assert worker is not None
+        pid = worker.pid
+        marker = "hagent-task87-flood"
+        script = (
+            f"for i in $(seq 40); do (exec -a {marker} sleep 300) & done\nsleep 300\n"
+        )
+        with pytest.raises(WorkspaceTimeoutError):
+            await runner.command(agent, script, invocation_id="t", timeout=2)
+        left: list[str] = []
+        for _ in range(20):
+            left = _processes_with(marker)
+            if not left:
+                break
+            await asyncio.sleep(0.1)
+        assert left == []
+        assert rig.runtime.worker(agent.id) is worker
+        assert worker.pid == pid
+        assert (await rig.invoke(agent, "inv-2")).ok
+    finally:
+        await rig.close()
+
+
+def _processes_with(marker: str) -> list[str]:
+    """The PIDs of the host processes whose command line holds ``marker``."""
+    found: list[str] = []
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdigit():
+            continue
+        try:
+            if marker.encode() in (proc / "cmdline").read_bytes():
+                found.append(proc.name)
+        except OSError:
+            continue
+    return found
 
 
 def _install_pytest(build: Path) -> None:
@@ -1040,6 +1216,144 @@ async def test_pytest_runs_on_the_tree_in_a_command(tmp_path: Path) -> None:
         assert "passed" in result.stdout
     finally:
         await rig.close()
+
+
+async def test_the_tool_caches_of_a_command_stay_out_of_the_tree(
+    tmp_path: Path,
+) -> None:
+    """TASK-87: a command runs in place, so the caches of Python, pytest,
+    ruff and mypy go to the private /tmp of the run, not into the tree."""
+    rig, runner, agent = await _real_runner(tmp_path)
+    try:
+        _install_pytest(rig.builds[agent.id])
+        rig.handler(agent, "def double(x):\n    return 2 * x\n")
+        rig.write(
+            agent,
+            "tests/test_double.py",
+            "from agent import double\n\n\ndef test_double():\n"
+            "    assert double(2) == 4\n",
+        )
+        result = await runner.command(
+            agent,
+            "python -m pytest -q tests/test_double.py\n"
+            "echo ruff=$RUFF_CACHE_DIR mypy=$MYPY_CACHE_DIR\n",
+            invocation_id="t",
+        )
+        assert result.exit_code == 0, result.stdout + result.stderr
+        assert "passed" in result.stdout
+        assert "ruff=/tmp/hagent-cache/ruff mypy=/tmp/hagent-cache/mypy" in (
+            result.stdout
+        )
+        tree = rig.tree(agent)
+        caches = [
+            p.relative_to(tree).as_posix()
+            for p in tree.rglob("*")
+            if p.name in {"__pycache__", ".pytest_cache"}
+        ]
+        assert caches == []
+        assert "changed during" not in result.stderr
+    finally:
+        await rig.close()
+
+
+async def test_a_command_past_the_tree_quota_stops_the_worker_until_a_removal(
+    tmp_path: Path,
+) -> None:
+    """TASK-87 and review S1: the tree quota applies to a command, and the
+    note says that the live worker shares it. A command that overruns the
+    quota stops the live worker. Each new start then fails with
+    ``workspace_quota`` before any invocation runs, also for a short
+    handler. A turn can still remove the new folder with ``remove_path``;
+    the reload at its end starts a worker again, and invocations run."""
+    from hagent_app.code.runtime import quota_of  # noqa: PLC0415
+
+    (tmp_path / "rig").mkdir()
+    (tmp_path / "h").mkdir()
+    async with harness(tmp_path / "h") as h:
+        h.agents._code_agents = lambda: True
+        rig = await make_rig(tmp_path / "rig", db=h.db, executor=lambda: h.executor)
+        try:
+            uids = SandboxUids(h.db) if os.geteuid() == 0 else None
+            sandbox = Sandbox(
+                uids,
+                tmp_path / "rig" / "data",
+                rig.sandbox_runtime,
+                allow_same_uid=True,
+            )
+            status = await sandbox.probe()
+            if not status.available:
+                pytest.skip(f"bwrap cannot run on this host: {status.reason}")
+
+            # The command, the turn and the worker get the same quota, as in
+            # the app.
+            def quota(definition: Any) -> tuple[int, int]:
+                return quota_of(definition, 100, 10_000)
+
+            tests = TestRunner(
+                TestRunParts(
+                    sandbox=lambda: sandbox,
+                    repos=lambda: rig.repos,
+                    build=rig.builds.get,
+                    limits_for=lambda d: effective_limits(d, rig.settings),
+                    quota=quota,
+                    interpreter=INTERPRETER,
+                )
+            )
+            script = Script()
+            conversation = ConversationRunner(
+                ConversationParts(
+                    db=h.db,
+                    model_for=script.model_for,
+                    store=lambda _agent_id, root: history_store(root),
+                    executor=lambda: h.executor,
+                    repos=lambda: rig.repos,
+                    runtime=lambda: rig.runtime,
+                    files=FileToolParts(tests=lambda: tests, quota=quota),
+                )
+            )
+            agent = await rig.add_agent(
+                workspace={"quota_mb": 2},
+                operator_instructions=OPERATOR,
+                capabilities=PLAIN_CAPABILITIES,
+            )
+            # A short handler: it ends before the first walk of the guard.
+            rig.handler(agent, "def handle(invocation):\n    return {}\n")
+            assert (await rig.invoke(agent, "inv-1")).ok
+            worker = rig.runtime.worker(agent.id)
+            assert worker is not None
+            command = (
+                "mkdir -p junk; for i in 1 2 3 4 5 6; do "
+                "head -c 1000000 /dev/zero > junk/big$i.bin; sleep 0.3; done\n"
+            )
+            result = await tests.command(agent, command, invocation_id="t")
+            assert "the limit workspace_quota" in result.stderr, result.stderr
+            assert "the live worker shares the limits of the tree" in result.stderr
+            assert (rig.tree(agent) / "junk").is_dir()
+            # The quota guard of the live worker stops it.
+            await asyncio.wait_for(worker.wait_gone(), 30)
+            assert worker.stop_reason == "workspace_quota"
+            # A new worker does not start: the handler does not run.
+            for invocation in ("inv-2", "inv-3"):
+                outcome = await rig.invoke(agent, invocation)
+                assert not outcome.ok
+                assert outcome.record.failure == "start", outcome.record
+                assert outcome.record.limit_name == "workspace_quota"
+                assert outcome.record.fingerprint == "start:workspace_quota"
+                assert "workspace_quota" in (outcome.record.error or "")
+                assert rig.runtime.worker(agent.id) is None
+            # A turn removes the folder with all its entries in one call. The
+            # reload at the end of the turn starts a new worker.
+            script.reply = _calls(("remove_path", {"path": "junk"}))
+            turn = await conversation(agent, _chat("clean up"), 1)
+            assert turn.ok, turn.error
+            assert not (rig.tree(agent) / "junk").exists()
+            outcome = await rig.invoke(agent, "inv-4")
+            assert outcome.ok, outcome
+            worker = rig.runtime.worker(agent.id)
+            assert worker is not None
+            assert worker.alive
+        finally:
+            await rig.close()
 
 
 async def test_a_client_call_in_a_command_has_no_channel(tmp_path: Path) -> None:
@@ -1098,11 +1412,11 @@ async def test_a_command_past_its_wall_time_times_out(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(os.geteuid() != 0, reason="needs root (the app image)")
-async def test_as_root_a_command_runs_as_the_test_uid(
+async def test_as_root_a_command_runs_as_the_worker_uid(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """AC4 for real: the launch chain drops to the UID of ``<agent>/test``,
-    and the UID of the worker has no task of the command."""
+    """TASK-87 for real: the launch chain drops to the UID of the worker,
+    which owns the tree, so the command can write it in place."""
     from hagent_app.sandbox import launcher  # noqa: PLC0415
 
     seen: list[int] = []
@@ -1119,12 +1433,40 @@ async def test_as_root_a_command_runs_as_the_test_uid(
         worker_uid = await uids.uid_for(agent.id)
         # The probes of the rig launch as UID_BASE; only the command counts.
         seen.clear()
-        script = "sleep 0.5 & wait; echo DONE"
+        script = "sleep 0.5 & wait; echo x > made.txt; echo DONE"
         result = await runner.command(agent, script, invocation_id="t")
         assert "DONE" in result.stdout, result.stderr
-        test_uid = await uids.uid_for(uid_key_of_test_runs(agent.id))
-        assert seen == [test_uid]
-        assert test_uid != worker_uid
+        assert seen == [worker_uid]
+        assert (rig.tree(agent) / "made.txt").stat().st_uid == worker_uid
+    finally:
+        await rig.close()
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="needs root (the app image)")
+async def test_as_root_a_process_flood_stops_at_the_process_limit(
+    tmp_path: Path,
+) -> None:
+    """TASK-87 AC4 for real: RLIMIT_NPROC stops a fork flood of a command;
+    the live worker keeps working without a restart."""
+    rig, runner, agent = await _real_runner(tmp_path)
+    try:
+        rig.handler(agent, "def handle(invocation):\n    return {}\n")
+        assert (await rig.invoke(agent)).ok
+        worker = rig.runtime.worker(agent.id)
+        assert worker is not None
+        script = (
+            "python - <<'EOF'\n"
+            "import os, time\n"
+            "for _ in range(200):\n"
+            "    if os.fork() == 0:\n"
+            "        time.sleep(2)\n"
+            "        os._exit(0)\n"
+            "EOF\n"
+        )
+        result = await runner.command(agent, script, invocation_id="t")
+        assert "BlockingIOError" in result.stderr
+        assert rig.runtime.worker(agent.id) is worker
+        assert (await rig.invoke(agent, "inv-2")).ok
     finally:
         await rig.close()
 

@@ -628,9 +628,10 @@ protection uses the write layers of the protected files only:
   `.hagent-moved-<hex>`. The app never writes through it.
 - **Sandbox.** The resident worker binds `tree/.hagent` read-only over
   `/repo/.hagent` (`WorkerConfig.app_folders`). It is a mount point at
-  the top of `/repo`, so code cannot rename it away. A test run and a
-  one-off worker run on a copy of the tree. The copy leaves out the brain
-  folder, so a write there stays in the copy.
+  the top of `/repo`, so code cannot rename it away. A command of a turn
+  runs in place on the tree with the same read-only bind (section 9.5,
+  TASK-87). A one-off worker runs on a copy of the tree. The copy leaves
+  out the brain folder, so a write there stays in the copy.
 - **File tools.** The read-only patterns of `FileSystem` hold `.hagent`
   and `.hagent/**`. The tool executor refuses a write, a new folder and a
   removal of a brain path with `protected_file`, and the backend refuses
@@ -1031,8 +1032,10 @@ first on `sys.path`. The app then records the event `library_shadowed`.
 
 As root, the worker runs as the outer UID of the agent, which owns the
 working tree (section 5.1). The import check of a new build (section 8.3)
-and the test runs (section 9.5) use other outer UIDs, so they do not use
-the thread limit of the worker. One invocation runs at a time. The concurrency mode of the core
+and the one-off worker of `code.test_invoke` (section 9.5) use other outer
+UIDs, so they do not use the thread limit of the worker. A command of a
+turn uses the outer UID of the worker, because it runs in place on the
+tree (section 9.5, TASK-87). One invocation runs at a time. The concurrency mode of the core
 applies before the worker, in the router queue, as today. Mode
 `parallel` is not available for code-first agents in the first version.
 
@@ -1206,34 +1209,81 @@ Test runs use the same limits, with the mode `test`: each write is a dry
 run (section 16). A test run is a one-off sandbox run: it keeps the
 current launch chain and can start child processes.
 
-RLIMIT_NPROC counts every task of the outer UID. A test run therefore
-uses an outer UID of its own, not the outer UID of the worker. Otherwise
-the tasks of the test run count toward the process limit of the worker.
-
 **As built (TASK-66.8.3).** `app/src/hagent_app/code/test_runs.py` holds
 the test runner. `run_command` uses it. `code.test_invoke` (`hagent
 invoke`) uses a one-off worker (TASK-66.8.4, section 11.4): it needs the
 channel of a worker. The one-off worker
-has the outer UID, the copy of the tree, the limits and the priority of a
-test run. It differs in two points: it has a channel to the app, and it
-keeps the seccomp rule of a worker, so it cannot start a child process.
+has the outer UID `<agent ID>/test`, a copy of the tree, the limits and
+the priority of a test run. It differs in two points: it has a channel to
+the app, and it keeps the seccomp rule of a worker, so it cannot start a
+child process.
 
-- The outer UID of the test runs of an agent has the `sandbox_uids` key
-  `<agent ID>/test`. The worker uses the key `<agent ID>`.
-- The tree files belong to the outer UID of the worker, with mode 0600.
-  A process on another UID cannot read them. So a test run works on a
-  **copy** of the tree in a new scratch folder. The sandbox mounts the copy
-  at `/repo`.
-- The copy holds the tracked files and the untracked files that git does
-  not ignore (`git ls-files`, as for the reload copy). Ignored files (for
-  example the high-churn files of `state/` and the large files of
-  `workspace/`) are not in the copy. The copy reads with the rules of
-  section 5.4 in any mode. It holds at most the tree quota, and at most
-  4 MiB for each file. The protected files in the copy hold the approved
-  content.
-- The file changes of a command stay in the copy. The copy goes away after
-  the run. The result names the changed files. The file tools change the
-  tree.
+**Commands in place (TASK-87).** Until TASK-87, a command ran on a copy of
+the tree, so its file changes were lost: `ruff format`, `ruff --fix`, code
+generators and scripts that write results changed nothing. Operator
+decision 2026-12-01: a command runs in place.
+
+- The sandbox mounts the working tree read-write at `/repo`, as the
+  worker sandbox does (`Sandbox.run_in_tree`). A file that a command
+  changes, creates or removes is changed, created or removed in the tree.
+  The result names the changed files.
+- The brain folder `.hagent/` gets a read-only bind over `/repo/.hagent`.
+  It is a mount point, so a command cannot write it, remove it or rename
+  it away. The app checks that it is a real folder of root before the
+  command.
+- No file of the tree has a read-only bind. A **guarded path** (section
+  7, TASK-109: `agent.toml`, `AGENTS.md`, `env/`, `.agents/skills/` and
+  the paths of the `[judge]` table) goes through the diff-then-judge check
+  before and after each command. The check before makes sure that a
+  command starts on the accepted bytes. The check after sends each change
+  of a command to the judge. The app writes the accepted bytes back over
+  a rejected change and records it. A failed check blocks the command.
+- The run tree and the live worker change only at the next reload point
+  (section 9.3). A command never touches them.
+- The tree stays untrusted. The app reads it with the rules of section
+  5.4. The app does not change the owner or the mode of a tree file after
+  a command, because the live worker can write the tree at the same time.
+- The tree quota and the entry limit of the worker apply before and
+  during the command, without the brain folder. Nothing is evicted.
+- One command at a time runs in the tree of an agent.
+- The live worker shares the tree quota and the entry limit. A command
+  that passes them stops, and its files stay. The worker then stops at
+  its next check of the tree, and each new worker stops too, until the
+  agent removes files. The note of the command says so.
+- The caches of the tools of a command go to the private `/tmp` of the
+  run: `PYTHONPYCACHEPREFIX`, `RUFF_CACHE_DIR`, `MYPY_CACHE_DIR` and the
+  pytest `cache_dir` (`CACHE_ENV`). A command can set other values.
+
+**Outer UID of a command.** A command runs as the outer UID of the
+worker, which owns the tree files (mode 0600). The operator decision of
+2026-12-01 asks for the worker UID and no shared-group machinery. A
+separate UID with a shared group (files 0660 with the group of the agent)
+was the alternative. It does not work in place, for these reasons:
+
+- A shared group needs each file and folder of the tree to be group
+  writable. The code of the agent can set any mode on its files at any
+  time (`chmod`, atomic renames of new files). A file or a folder with a
+  mode of 0600 or 0700 then shuts out each command.
+- Only a mode walk could repair the modes. The live worker writes the same
+  tree at the same time, and the app walks a workspace only when no
+  sandbox code runs in it.
+- A shared group also changes the mode rule of section 5.4 (files 0600)
+  and the mode restore of the sync.
+- The worker sandbox already mounts the tree read-write at `/repo` as
+  this UID. A command adds no new access.
+
+RLIMIT_NPROC counts every task of a real UID, also the threads of a live
+worker. A command therefore gets the process limit of the definition plus
+the count of tasks of the UID at its start (`tasks_of`, from `/proc`).
+The command always has its own processes, and the total of the UID stays
+bounded. While a command uses its processes, a busy worker can fail to
+start a new thread. The worker recovers when the command ends. The PID
+namespace of the command ends each of its processes when the command ends
+or passes its wall time. The operator accepts this: a fork flood in a
+command is unlikely, so the app builds no cgroup for it.
+
+**Environment of a command.**
+
 - `HAGENT_MODE` is `test`. Since TASK-84, a command of a turn has a
   channel to the app (section 10.4). The `hagent` program and the
   client library call the tools through it, with the rules of a call from
@@ -1521,8 +1571,9 @@ the filter allows:
   no program: the script says so, and the operator approves the new lock
   (TASK-66.9).
 - **Nested runs.** `hagent invoke` starts a one-off worker (section 11.4)
-  while the command runs. Both use the outer UID `<agent ID>/test`, so they
-  share its process limit. Each counts toward `runs_per_turn`.
+  while the command runs. The command uses the outer UID of the worker,
+  and the one-off worker the outer UID `<agent ID>/test` (TASK-87). Each
+  counts toward `runs_per_turn`.
 
 ## 11. Conversation
 
@@ -2448,8 +2499,8 @@ hagent tools of the core (section 19.1).
   of the client library goes through the tool executor. It runs as the
   outer UID `<agent ID>/test`, with nice 19 and SCHED_IDLE. It keeps the
   seccomp rule of a worker (no child process), so the process CPU clock
-  counts all its CPU time. `/repo` is a copy of the tree (as for
-  `run_command`), and `/code` is a new run tree of the tree. Both are in a
+  counts all its CPU time. `/repo` is a copy of the tree (a command of
+  `run_command` runs in place since TASK-87), and `/code` is a new run tree of the tree. Both are in a
   scratch folder that goes away after the run. The run counts toward
   `runs_per_turn`. It stores no invocation record, adds no wake reason and
   fails no fix attempt. It reads `agent.toml` of the copy for the entry

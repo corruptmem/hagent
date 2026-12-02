@@ -5,8 +5,8 @@ description: Reference of the hagent command-line program and the client library
 
 # The hagent command-line program
 
-`run_command` runs a command in a new sandbox process on a copy of your
-working tree. Each command has a **channel** to the app that lives for
+`run_command` runs a command in a new sandbox process in your working
+tree. Each command has a **channel** to the app that lives for
 that command only. The `hagent` program and the client library `hagent`
 use the channel to call your tools. The sandbox still has no network.
 

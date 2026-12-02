@@ -62,6 +62,7 @@ from hagent_app.sandbox.launcher import (
     RunResult,
     Runtime,
     SandboxStartError,
+    check_workspace,
     run,
 )
 from hagent_app.sandbox.seccomp import SeccompUnavailableError
@@ -265,16 +266,24 @@ def _walk(root: Path) -> Iterator[tuple[str, int, str, os.stat_result]]:
             os.close(fd)
 
 
-def snapshot(root: Path, limit: int) -> tuple[dict[str, _Entry], bool]:
+def snapshot(
+    root: Path, limit: int, skip: tuple[str, ...] = ()
+) -> tuple[dict[str, _Entry], bool]:
     """The entries of the workspace with type, size and time, at most ``limit``.
 
     The second value is False if the walk stopped at the limit. Sandbox
     code can make many empty files, so no walk is unbounded.
+
+    ``skip`` names top-level folders that the walk leaves out with each
+    entry below them (the brain folder of a code agent, TASK-87).
     """
     entries: dict[str, _Entry] = {}
+    skipped = tuple(f"{name}/" for name in skip)
     # Every entry counts, also a name with the prefix of the app temporary
     # files: sandbox code can choose that name too.
     for path, _, _, info in _walk(root):
+        if skip and (path in skip or path.startswith(skipped)):
+            continue
         if len(entries) >= limit:
             return entries, False
         kind = _kind(info.st_mode)
@@ -320,6 +329,37 @@ def usage(root: Path, limit: int, skip: tuple[str, ...] = ()) -> tuple[int, int]
         if count > limit:
             break
     return size, count
+
+
+def tasks_of(uid: int) -> int:
+    """The count of tasks (processes and threads) of the real UID ``uid``.
+
+    RLIMIT_NPROC counts these tasks. It reads ``/proc``; a process that
+    ends during the walk does not count. Without ``/proc`` it returns 0.
+    """
+    count = 0
+    try:
+        names = [p.name for p in Path("/proc").iterdir()]
+    except OSError:
+        return 0
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            with Path(f"/proc/{name}/status").open("rb") as handle:
+                text = handle.read(4096)
+        except OSError:
+            continue
+        real: int | None = None
+        threads = 0
+        for line in text.splitlines():
+            if line.startswith(b"Uid:"):
+                real = int(line.split()[1])
+            elif line.startswith(b"Threads:"):
+                threads = int(line.split()[1])
+        if real == uid:
+            count += max(threads, 1)
+    return count
 
 
 def root_size(root: Path) -> int:
@@ -569,6 +609,7 @@ class Sandbox:
         )
         self._runs: OrderedDict[str, int] = OrderedDict()
         self._scratch_locks: dict[str, asyncio.Lock] = {}
+        self._tree_locks: dict[str, asyncio.Lock] = {}
 
     def _mode(self) -> str:
         return "isolated_uid" if self.runtime.as_root else "same_uid"
@@ -1035,6 +1076,213 @@ class Sandbox:
             finally:
                 # Shielded: a cancelled run still removes its folder.
                 await asyncio.shield(self._remove_scratch(folder))
+
+    def _tree_lock(self, agent_id: str) -> asyncio.Lock:
+        """One command at a time in the working tree of each agent."""
+        lock = self._tree_locks.get(agent_id)
+        if lock is None:
+            lock = self._tree_locks[agent_id] = asyncio.Lock()
+        return lock
+
+    async def run_in_tree(  # noqa: PLR0913 - one argument for each launch part
+        self,
+        agent_id: str,
+        tree: Path,
+        limits: EffectiveLimits,
+        code: str,
+        *,
+        quota_bytes: int,
+        max_entries: int,
+        app_folders: tuple[str, ...] = (),
+        stdin: bytes | None = None,
+        ro_binds: tuple[tuple[Path, str], ...] = (),
+        workspace_mount: str = WORKSPACE_MOUNT,
+        extra_env: Mapping[str, str] | None = None,
+        inherit_fds: tuple[int, ...] = (),
+    ) -> dict[str, Any]:
+        """Run bash ``code`` in place on the working tree of a code agent
+        (design-code-first 9.5, TASK-87). Return the run result.
+
+        - The tree is the writable bind at ``workspace_mount``. Each folder
+          of ``app_folders`` (the brain folder) gets a read-only bind over
+          it. The caller makes sure that each one is a real folder of the
+          app. A missing one is left out.
+        - The run has the outer UID of the worker of the agent, as the
+          worker has the same tree. RLIMIT_NPROC counts each task of that
+          UID, also the threads of a live worker. So the process limit of
+          the run is its own limit plus the tasks that the UID has at the
+          start: the command always gets its own processes, and the total
+          of the UID stays bounded.
+        - The app never changes the owner or the mode of a tree file here:
+          the live worker can write the tree at the same time.
+        - The tree quota (``quota_bytes``, ``max_entries``, the brain folder
+          left out, as for the worker) and the free disk space apply before
+          and during the run. Nothing is evicted.
+        - One run at a time for each agent. The run does not count as a run
+          of the invocation: the caller counts it.
+
+        The result has ``changed``: the entries that the run created,
+        modified and deleted, from a bounded walk without the brain folder.
+        """
+        self.require_available()
+        async with self._tree_lock(agent_id):
+            uid = UID_BASE
+            if self.runtime.as_root:
+                if self._uids is None:
+                    msg = "the sandbox user IDs are not available"
+                    raise SandboxUnavailableError(msg)
+                uid = await self._uids.uid_for(agent_id)
+            binds: list[tuple[Path, str]] = []
+            for name in app_folders:
+                folder = tree / name
+                if await asyncio.to_thread(folder.is_dir):
+                    check_workspace(folder)
+                    binds.append((folder, f"{workspace_mount}/{name}"))
+            free = await self._tree_room(tree, quota_bytes, max_entries, app_folders)
+            min_free = self.min_free_disk_bytes()
+            shared = 0
+            if self.runtime.as_root:
+                shared = await asyncio.to_thread(tasks_of, uid)
+            launch = Limits(
+                cpu_seconds=limits.cpu_seconds,
+                wall_seconds=float(limits.wall_seconds),
+                memory_bytes=limits.memory_mb * MIB,
+                processes=limits.processes + shared,
+                file_bytes=min(free, _FILE_LIMIT),
+                output_bytes=limits.output_kb * 1024,
+            )
+            walk = 2 * max_entries + 1
+            before, _ = await asyncio.to_thread(snapshot, tree, walk, app_folders)
+            ticks = 0
+
+            async def watch() -> LimitName | None:
+                nonlocal ticks
+                ticks += 1
+                if free_disk(tree) < min_free:
+                    return "disk_space"
+                if ticks % WALK_EVERY:
+                    return None
+                total, found = await asyncio.to_thread(
+                    usage, tree, max_entries, app_folders
+                )
+                if found > max_entries:
+                    return "workspace_entries"
+                return "workspace_quota" if total > quota_bytes else None
+
+            result = await run(
+                self.runtime,
+                launch,
+                workspace=tree,
+                outer_uid=uid,
+                language="bash",
+                code=code,
+                watch=watch,
+                watch_seconds=WATCH_SECONDS,
+                stdin=stdin,
+                ro_binds=ro_binds,
+                workspace_mount=workspace_mount,
+                extra_env=extra_env,
+                inherit_fds=inherit_fds,
+                file_binds=tuple(binds),
+            )
+            after, complete = await asyncio.to_thread(snapshot, tree, walk, app_folders)
+            used, count = await asyncio.to_thread(usage, tree, max_entries, app_folders)
+        return self._tree_result(
+            result,
+            changes(before, after, complete=complete),
+            used=used,
+            count=count,
+            quota_bytes=quota_bytes,
+            max_entries=max_entries,
+        )
+
+    async def _tree_room(
+        self,
+        tree: Path,
+        quota_bytes: int,
+        max_entries: int,
+        app_folders: tuple[str, ...],
+    ) -> int:
+        """The free quota of the working tree before a command. Raise
+        ``WorkspaceError`` when the tree or the disk has no room."""
+        used, count = await asyncio.to_thread(usage, tree, max_entries, app_folders)
+        if count > max_entries:
+            raise WorkspaceError(
+                "workspace_entries",
+                f"the working tree holds more than {max_entries} files and "
+                "folders, so the command cannot start. Remove files first.",
+            )
+        free = quota_bytes - used
+        if free <= 0:
+            raise WorkspaceError(
+                "workspace_quota",
+                f"the working tree uses {used} of {quota_bytes} bytes, so "
+                "the command cannot start. Remove files first.",
+            )
+        min_free = self.min_free_disk_bytes()
+        disk = await asyncio.to_thread(free_disk, tree)
+        if disk < min_free:
+            raise WorkspaceError(
+                "disk_space",
+                f"the data folder has {disk // MIB} MiB free; the sandbox "
+                f"needs at least {min_free // MIB} MiB free to start",
+            )
+        return free
+
+    @staticmethod
+    def _tree_result(  # noqa: PLR0913 - one argument for each part of the result
+        result: RunResult,
+        changed: dict[str, Any],
+        *,
+        used: int,
+        count: int,
+        quota_bytes: int,
+        max_entries: int,
+    ) -> dict[str, Any]:
+        """The result of a command in the working tree (``run_in_tree``)."""
+        notes = list(result.notes)
+        limit = result.limit
+        if limit is None and count > max_entries:
+            limit = "workspace_entries"
+        if limit is None and used > quota_bytes:
+            limit = "workspace_quota"
+        if count > max_entries:
+            notes.append(
+                f"the working tree holds more than {max_entries} files and "
+                "folders. Commands and file writes fail until you remove files."
+            )
+        if used > quota_bytes:
+            notes.append(
+                f"the working tree uses {used} of {quota_bytes} bytes. Commands "
+                "and file writes fail until you remove files."
+            )
+        if limit == "disk_space":
+            notes.append(
+                "the data folder ran low on free space, so the command stopped."
+            )
+        if result.stdout_bytes > len(result.stdout) or result.stderr_bytes > len(
+            result.stderr
+        ):
+            notes.append(
+                "the output passed the output limit, so the command stopped; "
+                "write large output to a file"
+            )
+        return {
+            "exit_code": result.exit_code,
+            "stdout": _text(result.stdout),
+            "stderr": _text(result.stderr),
+            "stdout_bytes": result.stdout_bytes,
+            "stderr_bytes": result.stderr_bytes,
+            "stdout_truncated": result.stdout_bytes > len(result.stdout),
+            "stderr_truncated": result.stderr_bytes > len(result.stderr),
+            "seconds": round(result.seconds, 3),
+            "limit": limit,
+            "limit_hint": result.limit_hint,
+            "changed": changed,
+            "used_bytes": used,
+            "quota_bytes": quota_bytes,
+            "notes": notes,
+        }
 
     async def uid_of(self, key: str) -> int:
         """The outer UID of the ``sandbox_uids`` key ``key`` (as root), else

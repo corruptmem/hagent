@@ -24,9 +24,10 @@ module puts the tool executor in front of each of their calls:
   gate, with three layers as the harness tools: the read-only patterns
   here, the executor tool ``tree.remove_path`` and ``RepoFiles.remove``.
 - ``Shell`` offers ``run_command`` only. Each command is a new sandbox
-  process on a copy of the tree (``code/test_runs.py``), so background
-  commands have no meaning here. Its output stays under the same limit, so
-  the limit never cuts the tail that ``Shell`` keeps.
+  process in place on the tree (``code/test_runs.py``, TASK-87). Each of
+  its processes ends with it, so background commands have no meaning
+  here. Its output stays under the same limit, so the limit never cuts the
+  tail that ``Shell`` keeps.
 
 A call that the executor refuses returns the refusal as text to the model.
 A ``ModelRetry`` of the harness tool goes back to the model as a retry.

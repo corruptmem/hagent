@@ -422,8 +422,8 @@ class RunCommand(_HarnessTool):
     group = SHELL_GROUP
     harness_name = "run_command"
     description = (
-        "Run a command in a new sandbox process on a copy of the working "
-        "tree, in test mode (harness run_command)."
+        "Run a command in a new sandbox process in the working tree, in "
+        "test mode (harness run_command)."
     )
     args_model = CommandArgs
     writes = True

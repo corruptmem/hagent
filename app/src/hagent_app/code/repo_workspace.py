@@ -37,8 +37,8 @@ Two backends:
   walks the tree for ``search_files``, ``find_files`` and ``file_info``,
   so a file tool never starts a sandbox process.
 - ``RepoCommands``: files and commands. ``run`` gives each command to the
-  test runner (``code/test_runs.py``): a new sandbox process on a copy of
-  the tree. ``Shell`` uses it.
+  test runner (``code/test_runs.py``): a new sandbox process in place on
+  the tree (TASK-87). ``Shell`` uses it.
 """
 
 from __future__ import annotations
@@ -281,7 +281,7 @@ class RepoFiles(TreeBackend):
 
 class RepoCommands(RepoFiles):
     """The working tree with commands. Each command runs in a new sandbox
-    process on a copy of the tree (``code/test_runs.py``)."""
+    process in place on the tree (``code/test_runs.py``)."""
 
     def __init__(  # noqa: PLR0913 - keyword-only options
         self,
