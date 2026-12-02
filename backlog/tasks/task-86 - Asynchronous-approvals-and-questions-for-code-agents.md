@@ -4,6 +4,7 @@ title: Asynchronous approvals and questions for code agents
 status: To Do
 assignee: []
 created_date: '2026-12-01 01:09'
+updated_date: '2026-12-02 02:11'
 labels:
   - code-first
   - approvals
@@ -28,3 +29,9 @@ Operator request 2026-12-01: approvals and questions must not block a code agent
 - [ ] #5 The handler code can file an asynchronous approval request and gets the decision as a later invocation
 - [ ] #6 Approval rules, scope checks, shadow mode and the audit log apply unchanged; a test proves a denied call never reaches HA
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Operator 2026-12-02: requests to the operator (OPERATOR.md and core requests, goal escalation) become asynchronous approvals and ask-the-operator questions; TASK-109 leaves one escalate() helper for this task to swap. Plan ApprovalReviewer (harness) for routine approvals and ToolCallJudge as decided in TASK-109. Next after TASK-109.
+<!-- SECTION:NOTES:END -->

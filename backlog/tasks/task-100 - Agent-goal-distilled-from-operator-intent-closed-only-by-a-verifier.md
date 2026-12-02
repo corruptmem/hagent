@@ -1,11 +1,11 @@
 ---
 id: TASK-100
 title: 'Agent goal distilled from operator intent, closed only by a verifier'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-02 00:32'
-updated_date: '2026-12-02 01:59'
+updated_date: '2026-12-02 02:07'
 labels: []
 dependencies: []
 priority: high
@@ -21,14 +21,14 @@ Operator decision (2026-12-02): a goal is an agent planning artefact distilled f
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The goal (text, done criteria, each criterion citing the part of the operator instructions it serves, status, history) lives in .hagent/goal.json; the file tools and shell refuse writes to it, like other app-owned files; the agent sets or revises it only through a goal tool
-- [ ] #2 A change of the operator instructions marks the goal stale; the next turn must distil it again before other goal work
-- [ ] #3 Only the verifier marks the goal done: the agent claims done with evidence through a tool; a judge model (side purpose, metered, budget-checked) checks each criterion against the operator instructions and the repository evidence and records a verdict with reasons; a rejection goes back to the agent; the agent has no way to set done
-- [ ] #4 The plan holds the goal milestones and persists across turns; the turn check uses progress on the goal (milestones) instead of an empty plan; after N turns with no milestone progress the agent must raise an attention request to the operator instead of continuing
-- [ ] #5 turns.goal and the [goal] table of agent.toml are removed, with a migration that keeps old definitions and files valid (ignored with a note); the live agents re-distil their goals from their operator instructions at the next turn
-- [ ] #6 The UI shows the goal, its criteria, verdicts and milestone progress
-- [ ] #7 An ADR in docs/decisions records the decision and that it supersedes the goal source and check of TASK-80; design-code-first, api.md, help text and a changes/ fragment are updated
-- [ ] #8 Tests with fake models cover: goal set via tool, direct write refused, stale after instruction change, done claim accepted and rejected by the verifier, no-progress escalation, migration of the old fields
+- [x] #1 The goal (text, done criteria, each criterion citing the part of the operator instructions it serves, status, history) lives in .hagent/goal.json; the file tools and shell refuse writes to it, like other app-owned files; the agent sets or revises it only through a goal tool
+- [x] #2 A change of the operator instructions marks the goal stale; the next turn must distil it again before other goal work
+- [x] #3 Only the verifier marks the goal done: the agent claims done with evidence through a tool; a judge model (side purpose, metered, budget-checked) checks each criterion against the operator instructions and the repository evidence and records a verdict with reasons; a rejection goes back to the agent; the agent has no way to set done
+- [x] #4 The plan holds the goal milestones and persists across turns; the turn check uses progress on the goal (milestones) instead of an empty plan; after N turns with no milestone progress the agent must raise an attention request to the operator instead of continuing
+- [x] #5 turns.goal and the [goal] table of agent.toml are removed, with a migration that keeps old definitions and files valid (ignored with a note); the live agents re-distil their goals from their operator instructions at the next turn
+- [x] #6 The UI shows the goal, its criteria, verdicts and milestone progress
+- [x] #7 An ADR in docs/decisions records the decision and that it supersedes the goal source and check of TASK-80; design-code-first, api.md, help text and a changes/ fragment are updated
+- [x] #8 Tests with fake models cover: goal set via tool, direct write refused, stale after instruction change, done claim accepted and rejected by the verifier, no-progress escalation, migration of the old fields
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -88,3 +88,9 @@ Open for the lead: set_goal does not carry waits or an open claim across a revis
 
 Lead decision on revision (commit 00ed169): set_goal keeps the wait marks of still-open milestones on a revision and drops an open claim, with a note in the revised event. Merged impl2 (04531e8): agent_toml keeps TASK-108 required_outputs and the [goal] notes; the chat, transcript.ts and help.ts keep TASK-104 (no new conversation button) plus the goal panel and route; DefinitionForm stays deleted (TASK-105) and the definition view rows drop turns.goal. Touched tests after the merge: 513 passed; npm run check 517 passed.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The agent distils its goal from the operator instructions with set_goal into .hagent/goal.json (criteria quote OPERATOR.md; agent writes refused by every path); stale after an instruction change; only a judge verifier on the summary model marks done (claim_goal_done with evidence; metered, budget-checked; sees earlier criteria and rejected verdicts; same-turn weakening refused); milestones persist across turns; stall counting with wait marks (time shown), escalation after 6 stalled turns via requests/OPERATOR.md; turns.goal and [goal] removed with compatibility; goal panel in the chat. Pydantic AI Goal capability keeps the loop. ADR added. Review: approve; S1-S4, N2, N3 fixed. Full check 4167 + 517 passed. Released in 0.5.18.
+<!-- SECTION:FINAL_SUMMARY:END -->
