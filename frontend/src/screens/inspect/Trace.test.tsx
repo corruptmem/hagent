@@ -294,7 +294,9 @@ describe("invocation trace", () => {
     const code = await screen.findByLabelText("Argument code");
     expect(code.textContent).toBe("a = 1\nprint(a)");
     const [rest, cut] = screen.getAllByLabelText("Arguments");
-    expect(rest?.textContent).toContain('"timeout": 5');
+    // The other arguments show as named values (TASK-105 ShowRaw).
+    expect(rest?.textContent).toContain("Timeout");
+    expect(rest?.textContent).toContain("5");
     expect(rest?.textContent).not.toContain("print");
     // A cut argument text shows as it is.
     expect(cut?.textContent).toBe('{"code": "x = ');
