@@ -133,6 +133,9 @@ class OutputsComponent:
         # Why HA cannot show the outputs of an agent now (the link
         # component sets it), for the freshness of the Outputs tab.
         self.link_state: Callable[[str], LinkState] | None = None
+        # The HA entity ID of an output unique ID (the app sets it from the
+        # HA entity registry), or ``None`` when HA has no such entity.
+        self.entity_id: Callable[[str], str | None] | None = None
 
     def bind(self, database: Database | None) -> None:
         """Use ``database``, or none."""
@@ -271,11 +274,13 @@ class OutputsComponent:
                     current.value_at,
                     current.context_id,
                 )
+                cleared = False
                 try:
                     check_value(new.parsed(), current.value)
                 except OutputValueError:
                     # The new spec refuses the old value: HA shows unknown.
                     value, value_at, context_id = None, now, store.new_context_id()
+                    cleared = True
                 store.replace_spec(
                     conn,
                     item_id,
@@ -285,6 +290,17 @@ class OutputsComponent:
                     context_id=context_id,
                     now=now,
                 )
+                if cleared:
+                    # The new spec cleared the value: HA shows unknown, and
+                    # the write history says so (TASK-111).
+                    history.record(
+                        conn,
+                        agent_id=agent_id,
+                        writes=[(current.key, None, True)],
+                        invocation_id=None,
+                        written_at=now,
+                        shadow=False,
+                    )
                 _check_link_size(conn, agent_id)
                 got = store.get(conn, item_id)
             assert got is not None  # noqa: S101 - written above
@@ -469,6 +485,7 @@ class OutputsComponent:
         from hagent_app.code.declarations import get_last_valid  # noqa: PLC0415
 
         link = self.link_state(agent_id) if self.link_state is not None else None
+        find_entity = self.entity_id
 
         def read(conn: sqlite3.Connection) -> list[dict[str, Any]]:
             agent = find_agent(conn, agent_id)
@@ -489,7 +506,12 @@ class OutputsComponent:
                 link=link,
             )
 
-        return await self._db().run(read)
+        items = await self._db().run(read)
+        for item in items:
+            item["entity_id"] = (
+                None if find_entity is None else find_entity(item["unique_id"])
+            )
+        return items
 
     async def _agent(self, request: web.Request) -> str:
         agent_id = request.match_info["agent_id"]

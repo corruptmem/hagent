@@ -34,6 +34,7 @@ from hagent_app.outputs.store import list_for
 from hagent_app.tools import ToolContext, ToolResult
 from hagent_app.tools.executor import HA_CHANGE_TOOLS
 from hagent_app.tools.output_tools import output_entries
+from hagent_app.tools.registry import parse_snapshot
 from hagent_app.tools.shadow import insert as shadow_insert
 from test_backtest import Env, _start
 
@@ -379,3 +380,61 @@ async def test_the_actions_view_leaves_out_output_writes(env: Env) -> None:
     assert "output.set" in await env.h.db.run(tools(HA_CHANGE_TOOLS))
     assert await env.h.db.run(tools(HA_ACTION_TOOLS)) == []
     assert "ha.call_service" in HA_ACTION_TOOLS
+
+
+# ------------------------------------------------- spec change and entity ID
+
+
+async def test_a_spec_change_that_clears_the_value_has_a_history_row(
+    env: Env, api: TestClient[Any, Any]
+) -> None:
+    agent = await env.agent()
+    await _create(env, agent, ROOM)
+    await _set(env, agent, {"room": "Hall"}, "inv-1")
+    rows = await env.outputs.specs(agent.id)
+    # The new spec permits only these options, so "Hall" goes.
+    spec = {**rows["room"].spec, "options": ["a", "b"]}
+    await env.outputs.update(agent.id, "output", rows["room"].id, spec)
+    resp = await api.get(f"/api/agents/{agent.id}/outputs")
+    [item] = (await resp.json())["items"]
+    assert item["last_live"]["value"] is None
+    assert item["last_live"]["invocation_id"] is None
+    assert item["freshness"] == "unavailable"
+
+
+async def test_the_list_gives_the_ha_entity_of_each_output(
+    env: Env, api: TestClient[Any, Any]
+) -> None:
+    agent = await env.agent()
+    await _create(env, agent, ROOM)
+    await _create(env, agent, FLOW)
+    snapshot = parse_snapshot(
+        entities=[
+            {
+                "entity_id": "sensor.probe_room",
+                "platform": "hagent",
+                "unique_id": f"{agent.id}_output_room",
+            },
+            {
+                "entity_id": "sensor.other_room",
+                "platform": "other",
+                "unique_id": f"{agent.id}_output_flow",
+            },
+        ],
+        devices=[],
+        areas=[],
+        floors=[],
+        labels=[],
+        services={},
+    )
+
+    def find(unique_id: str) -> str | None:
+        for entry in snapshot.entities.values():
+            if entry.platform == "hagent" and entry.unique_id == unique_id:
+                return entry.entity_id
+        return None
+
+    env.outputs.entity_id = find
+    resp = await api.get(f"/api/agents/{agent.id}/outputs")
+    found = {i["key"]: i["entity_id"] for i in (await resp.json())["items"]}
+    assert found == {"room": "sensor.probe_room", "flow": None}

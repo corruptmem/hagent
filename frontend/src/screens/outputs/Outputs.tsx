@@ -50,7 +50,10 @@ export function Outputs({
   const code = definition?.kind === "code";
   const shadowMode = definition?.mode === "shadow";
   const items = outputs.data?.items ?? [];
-  const anyShadow = shadowMode || items.some((o) => o.last_shadow !== null);
+  // live or shadow: each code agent shows it. A pipeline agent is always
+  // live.
+  const anyShadow =
+    code || shadowMode || items.some((o) => o.last_shadow !== null);
   const open = items.find((o) => o.key === selected) ?? null;
 
   return (
@@ -116,7 +119,9 @@ export function Outputs({
                       >
                         {o.name || o.key}
                       </button>
-                      <div className="muted output-key">{o.key}</div>
+                      <div className="muted output-key">
+                        {o.entity_id ?? o.key}
+                      </div>
                     </td>
                     <td>{typeText(o)}</td>
                     {code ? <td>{requiredText(o.required)}</td> : null}
@@ -206,10 +211,13 @@ function OutputCard({
         </StatusChip>
         <Explain term="output.freshness" />
       </div>
+      <div className="muted output-key">{output.entity_id ?? output.key}</div>
       <div className="output-card-value">
         {last ? valueText(last.value, output) : "–"}
-        {anyShadow && last?.shadow ? (
-          <StatusChip tone="info">shadow</StatusChip>
+        {anyShadow && last ? (
+          <StatusChip tone={last.shadow ? "info" : "neutral"}>
+            {last.shadow ? "shadow" : "live"}
+          </StatusChip>
         ) : null}
       </div>
       <dl className="output-card-facts">

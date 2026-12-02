@@ -588,6 +588,7 @@ export function outputsOf(id: string): OutputState[] {
   if (id !== HEATING && id !== LIGHTING) return [];
   const base = {
     agent_id: id,
+    entity_id: null,
     created_at: ago(20 * DAY),
     last_shadow: null,
   };

@@ -3181,6 +3181,10 @@ Outputs tab of the UI shows this list. Each item also has these fields:
   that went to HA: a change or a confirmation. A value from before the
   write history has `id` 0 and no invocation ID.
 - `last_shadow`: the newest would-be write of shadow mode, or `null`.
+- `entity_id`: the HA entity ID of the output, from the HA entity
+  registry (platform `hagent` and the unique ID), or `null` when the
+  registry has no such entity, for example for a code agent in shadow
+  mode.
 - `freshness`: `fresh`, `stale`, `missing` or `unavailable`. It uses the
   writes of the current mode of the agent (`live`, or `shadow` for a code
   agent in shadow mode), in this order of check:
@@ -3201,7 +3205,9 @@ A write has this form:
 
 `changed` is `false` for a confirmation: a live write of the current
 value. A shadow write always has `changed` `true`. `invocation_id` is
-`null` when the writer had no invocation.
+`null` when the writer had no invocation. A spec change that refuses the
+current value clears it: the history gets a live write of `null` with no
+invocation.
 
 `GET api/agents/{id}/outputs/{key}/history?before=&limit=&mode=` returns
 the writes of one output, newest first:

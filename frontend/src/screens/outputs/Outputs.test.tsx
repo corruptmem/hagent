@@ -41,6 +41,7 @@ function output(change: Partial<OutputState> = {}): OutputState {
     last_live: write(),
     last_shadow: null,
     freshness: "fresh",
+    entity_id: "sensor.test_agent_flow_target",
     ...change,
   };
 }
@@ -113,6 +114,9 @@ describe("Outputs tab", () => {
     expect(flow).toHaveTextContent("event, schedule");
     expect(flow).toHaveTextContent("21.5 °C");
     expect(flow).toHaveTextContent("fresh");
+    expect(flow).toHaveTextContent("sensor.test_agent_flow_target");
+    // A code agent shows live or shadow for each output.
+    expect(flow).toHaveTextContent("live");
     expect(within(flow).getByRole("link", { name: /2026/ })).toHaveAttribute(
       "href",
       `/agents/${AGENT_ID}/invocations/${INV_ID}`,

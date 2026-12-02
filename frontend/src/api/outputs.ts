@@ -30,6 +30,8 @@ export interface OutputState extends ManagedOutput {
   last_live: OutputWrite | null;
   last_shadow: OutputWrite | null;
   freshness: Freshness;
+  /** The HA entity ID, or null when the HA entity registry has none. */
+  entity_id: string | null;
 }
 
 export interface OutputHistoryPage {
