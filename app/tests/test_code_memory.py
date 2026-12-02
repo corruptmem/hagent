@@ -118,7 +118,8 @@ async def test_a_turn_with_the_file_tools_and_every_capability_runs(
     """The production shape: the file tools and the shell, with each
     capability on (the default definition)."""
     rig = files_rig
-    agent = await rig.agent(capabilities={})
+    # Each capability on: refine_output is off by default (TASK-114).
+    agent = await rig.agent(capabilities={"refine_output": True})
     assert all(agent.definition.capabilities.model_dump().values())
     # A goal that the verifier accepted: the goal tests cover the rest.
     _done_goal(rig.tree(agent), agent.definition.operator_instructions)

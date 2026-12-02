@@ -509,7 +509,8 @@ async def test_the_compaction_runs_with_each_capability_on(
     the compaction-only run still compacts, with the instructions and the
     tools of the turn, deferred tools included."""
     seen = _install(rig, monkeypatch)
-    agent = await rig.agent(capabilities={})
+    # Each capability on: refine_output is off by default (TASK-114).
+    agent = await rig.agent(capabilities={"refine_output": True})
     assert all(agent.definition.capabilities.model_dump().values())
     _write_goal(rig, agent, status="done")
     outcome = await rig.turn(agent)
