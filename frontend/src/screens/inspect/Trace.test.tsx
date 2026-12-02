@@ -264,6 +264,63 @@ describe("invocation trace", () => {
     );
   });
 
+  it("shows what a failed provider call streamed (TASK-110)", async () => {
+    const failed = {
+      status: "error",
+      error: "ModelRequestTimeout: ",
+      started_at: "2026-12-01T10:00:00+00:00",
+      finished_at: "2026-12-01T10:15:00+00:00",
+      output_tokens: 0,
+    };
+    const trace = makeTrace({
+      provider_calls: [
+        makeProviderCall({
+          ...failed,
+          stream: {
+            streamed: true,
+            events: 9000,
+            first_event_s: 3,
+            last_event_s: 898,
+            silent_s: 2,
+            parts: { thinking: 1, text: 2 },
+            bytes: 160_000,
+            estimated_output_tokens: 40_000,
+          },
+        }),
+        makeProviderCall({
+          ...failed,
+          id: 2,
+          stream: {
+            streamed: true,
+            events: 0,
+            first_event_s: null,
+            last_event_s: null,
+            silent_s: 900,
+            parts: {},
+            bytes: 0,
+            estimated_output_tokens: 0,
+          },
+        }),
+        makeProviderCall({ ...failed, id: 3, stream: { streamed: false } }),
+      ],
+    });
+    fakeApi((call) =>
+      call.path === `/api/inspect/invocations/${INV_ID}`
+        ? { status: 200, body: trace }
+        : undefined,
+    );
+    renderApp(`/inspect/invocations/${INV_ID}`);
+    const table = await screen.findByRole("table", { name: "Provider calls" });
+    const [hung, silent, compaction] = within(table)
+      .getAllByRole("row")
+      .slice(1);
+    expect(hung).toHaveTextContent(
+      "(after 15 min 0 s; last output 2.0 s before the end; about 40k tokens streamed in 3 parts; 0 output tokens recorded)",
+    );
+    expect(silent).toHaveTextContent("(after 15 min 0 s; no output received;");
+    expect(compaction).toHaveTextContent("(after 15 min 0 s; not streamed;");
+  });
+
   it("shows a code argument as plain text (TASK-101)", async () => {
     const base = makeTrace();
     const [turn] = base.turns;

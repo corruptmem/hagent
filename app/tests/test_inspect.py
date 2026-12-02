@@ -628,6 +628,19 @@ async def test_a_trace_shows_tool_calls_with_their_scope_decision(
     assert (status, body["error"]["code"]) == (404, "invocation_not_found")
 
 
+# The stream statistics of a failed streamed call (TASK-110).
+STREAM_STATS = {
+    "streamed": True,
+    "events": 120,
+    "first_event_s": 2.5,
+    "last_event_s": 298.0,
+    "silent_s": 2.0,
+    "parts": {"thinking": 1, "text": 1},
+    "bytes": 4000,
+    "estimated_output_tokens": 1000,
+}
+
+
 async def test_the_trace_route_takes_a_conversation_turn_id(
     env: Env, api: TestClient[Any, Any]
 ) -> None:
@@ -644,12 +657,14 @@ async def test_the_trace_route_takes_a_conversation_turn_id(
         "INSERT INTO provider_calls (started_at, finished_at, budget_day,"
         " agent_id, provider, call_type, model, status, error, input_tokens,"
         " cache_read_tokens, output_tokens, cost_pusd, cost_source,"
-        " invocation_id, purpose) VALUES ('2026-12-01T10:00:00+00:00',"
+        " invocation_id, purpose, stream_stats) VALUES"
+        " ('2026-12-01T10:00:00+00:00',"
         " '2026-12-01T10:05:00+00:00', ?, ?, 'openai', 'chat', 'm', 'error',"
-        " 'TimeoutError: ', 0, 0, 0, 0, 'none', ?, 'code_turn')",
+        " 'TimeoutError: ', 0, 0, 0, 0, 'none', ?, 'code_turn', ?)",
         local_now().date().isoformat(),
         agent.id,
         ident,
+        json.dumps(STREAM_STATS),
     )
     await env.sql(
         "INSERT INTO code_turn_tool_calls (invocation_id, seq, created_at,"
@@ -682,6 +697,9 @@ async def test_the_trace_route_takes_a_conversation_turn_id(
         "2026-12-01T10:00:00+00:00",
         "2026-12-01T10:05:00+00:00",
     )
+    # TASK-110: the stream statistics of each call; null on an old row.
+    assert failed["stream"] == STREAM_STATS
+    assert ok["stream"] is None
     assert body["cost"]["total_usd"] == pytest.approx(0.02)
 
 

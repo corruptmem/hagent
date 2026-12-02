@@ -5862,6 +5862,10 @@ conversation turn of a code agent has the differences in the list below.
  "provider_calls": [{"id": 1, "started_at": "...", "finished_at": "...",
    "call_type": "chat", "purpose": "turn", "provider": "openai",
    "model": "...", "status": "ok", "error": null, "request_id": null,
+   "stream": {"streamed": true, "events": 52, "first_event_s": 1.2,
+              "last_event_s": 4.8, "silent_s": 0.1,
+              "parts": {"thinking": 1, "text": 1}, "bytes": 610,
+              "estimated_output_tokens": 153},
    "input_tokens": 900,
    "uncached_input_tokens": 300, "cache_read_tokens": 600,
    "cache_write_tokens": 0, "output_tokens": 40, "reasoning_tokens": 12,
@@ -6018,6 +6022,22 @@ conversation turn of a code agent has the differences in the list below.
   invocations"). It is `null` for a call that did not fail, for a
   response without the header, and for calls from before this field. A
   call that failed inside an open stream has the ID of the stream.
+- `stream` is the stream statistics of the call (TASK-110). It is `null`
+  for calls outside the chat model and for calls from before this field.
+  `{"streamed": false}` marks an unstreamed call, for example a native
+  compaction. For a streamed call, also a failed one:
+  - `events` is the count of stream events (Pydantic AI events, not SSE
+    chunks) that the call received. 0 means that the stream never gave
+    output.
+  - `first_event_s` and `last_event_s` are the seconds from the call start
+    to the first and the last event, or `null`.
+  - `silent_s` is the seconds from the last event (or from the call start)
+    to the end of the call.
+  - `parts` counts the parts of the response by part kind.
+  - `bytes` is the UTF-8 size of the text, the thinking text and the tool
+    call arguments. It excludes signatures and encrypted reasoning.
+  - `estimated_output_tokens` is `bytes / 4`. It is a lower limit: hidden
+    reasoning sends no text.
 - `reasoning_effort` is the requested reasoning effort: the effort of the
   model reference of the call (see "Agent definition"). It is not the
   level that went out: Pydantic AI can send the nearest level that the

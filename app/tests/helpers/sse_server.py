@@ -12,6 +12,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import socket
+import struct
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Self
@@ -121,5 +123,22 @@ def stall(first: str = "") -> Script:
         await writer.drain()
         await reader.read()
         raise ConnectionResetError
+
+    return script
+
+
+def reset(first: str = "") -> Script:
+    """Send ``first``, then reset the connection (a stream that breaks)."""
+
+    async def script(
+        _reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        writer.write(first.encode())
+        await writer.drain()
+        await asyncio.sleep(0.2)
+        sock = writer.get_extra_info("socket")
+        # SO_LINGER 0: close() sends a TCP reset, not a normal end.
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        writer.transport.abort()
 
     return script

@@ -1116,6 +1116,20 @@ export type ByTokenType = Record<TokenType, number>;
 /** Where the cost of a provider call comes from. */
 export type CostSource = "provider" | "price_table" | "reserved" | "none";
 
+/** What a call streamed (TASK-110). docs/api.md gives the fields. */
+export type StreamStats =
+  | { streamed: false }
+  | {
+      streamed: true;
+      events: number;
+      first_event_s: number | null;
+      last_event_s: number | null;
+      silent_s: number;
+      parts: Record<string, number>;
+      bytes: number;
+      estimated_output_tokens: number;
+    };
+
 export interface ProviderCall extends BilledTokens {
   id: number;
   started_at: string;
@@ -1129,6 +1143,8 @@ export interface ProviderCall extends BilledTokens {
   error: string | null;
   /** The provider request ID of a failed call (TASK-91). */
   request_id?: string | null;
+  /** The stream statistics of the call (TASK-110); null on old rows. */
+  stream?: StreamStats | null;
   /** Cache-read tokens as a share of input tokens; null without input. */
   cache_hit_ratio: number | null;
   /** The cache lifetime of the call; null when not known (TASK-29). */

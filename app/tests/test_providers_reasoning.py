@@ -211,7 +211,8 @@ def test_the_app_factory_sends_the_effort_of_the_reference() -> None:
 # Reasoning summaries (TASK-81).
 
 # Columns that differ between two calls with the same usage.
-_VOLATILE = {"id", "started_at", "finished_at"}
+# stream_stats counts the summary text (TASK-110).
+_VOLATILE = {"id", "started_at", "finished_at", "stream_stats"}
 # The refusal of OpenAI for an organization that is not verified.
 _REFUSAL = {
     "error": {

@@ -23,7 +23,7 @@ from hagent_app.providers import BudgetExceededError
 from hagent_app.providers.retry import RetryingModel, RetryPolicy, model_retries
 from helpers.fake_providers import Reply, fixture, route, sse_from_json
 from helpers.providers_env import ProvidersEnv
-from helpers.sse_server import SSEServer, keep_alive, stall
+from helpers.sse_server import SSEServer, keep_alive, reset, stall
 from pydantic_ai import Agent
 from pydantic_ai.exceptions import ModelAPIError, ModelRequestTimeout
 from pydantic_ai.messages import ModelRequest, ModelResponse, ThinkingPart
@@ -34,7 +34,13 @@ StartEnv = Callable[..., Awaitable[ProvidersEnv]]
 OPENAI = ("openai", "gpt-4o-mini", "/responses")
 OPENROUTER = ("openrouter", "openai/gpt-4o-mini", "/chat/completions")
 # Columns that differ between two calls with the same usage.
-VOLATILE = {"id", "started_at", "finished_at"}
+VOLATILE = {"id", "started_at", "finished_at", "stream_stats"}
+
+
+def _stream(row: dict[str, Any]) -> dict[str, Any]:
+    """The stream statistics of a call record (TASK-110)."""
+    stats: dict[str, Any] = json.loads(row["stream_stats"])
+    return stats
 
 
 async def _no_sleep(_delay: float) -> None:
@@ -200,6 +206,8 @@ async def test_compaction_runs_under_the_request_deadline(
         await metered.compact_messages(_compaction_context(metered))
     [row] = await env.calls()
     assert row["status"] == "error"
+    # The trace shows that the hung call did not stream (TASK-110).
+    assert _stream(row) == {"streamed": False}
     assert await env.reservations() == 0
 
 
@@ -225,6 +233,21 @@ async def test_streamed_call_meters_like_an_unstreamed_call(
     assert env.fake.seen[1].body["stream"] is True
     unstreamed_row, streamed_row = await env.calls()
     assert _stable(streamed_row) == _stable(unstreamed_row)
+    assert _stream(unstreamed_row) == {"streamed": False}
+    # The wrapper of the event iterator saw the events (TASK-110).
+    stats = _stream(streamed_row)
+    assert stats["streamed"] is True
+    assert stats["events"] > 0
+    assert 0 <= stats["first_event_s"] <= stats["last_event_s"]
+    assert stats["silent_s"] >= 0
+    assert stats["parts"]["text"] == 1
+    text_bytes = len(second.text.encode()) if second.text else 0
+    thinking_bytes = sum(
+        len(p.content.encode()) for p in second.parts if isinstance(p, ThinkingPart)
+    )
+    # The signature (encrypted reasoning) does not count.
+    assert stats["bytes"] == text_bytes + thinking_bytes
+    assert stats["estimated_output_tokens"] == -(-stats["bytes"] // 4)
     assert streamed_row["status"] == "ok"
     assert streamed_row["output_tokens"] == 40
     assert streamed_row["reasoning_tokens"] == 37
@@ -337,6 +360,53 @@ async def test_stalled_stream_fails_with_a_timeout(
         else:
             assert (row["cost_source"], row["cost_pusd"]) == ("none", 0)
         assert await env.reservations() == 0
+        # The trace tells a stream that never gave output from one that
+        # stopped after its output (TASK-110).
+        stats = _stream(row)
+        assert stats["streamed"] is True
+        if opened:
+            assert stats["events"] > 0
+            assert stats["parts"].get("text") == 1
+            assert stats["bytes"] > 0
+            assert stats["estimated_output_tokens"] > 0
+            # The read timeout (1 s) ran after the last event.
+            assert stats["silent_s"] >= 0.5
+        else:
+            assert stats["events"] == 0
+            assert stats["first_event_s"] is None
+            assert stats["last_event_s"] is None
+            assert (stats["parts"], stats["bytes"]) == ({}, 0)
+            assert stats["silent_s"] >= 0.5
+
+
+@pytest.mark.parametrize("case", [OPENAI, OPENROUTER])
+async def test_stream_that_breaks_records_its_output(
+    providers_env: StartEnv, case: tuple[str, str, str]
+) -> None:
+    """The connection breaks after the first output (TASK-110). The record
+    keeps what the stream received before the error."""
+    provider, model, _path = case
+    async with (
+        SSEServer([reset(_first_chunk(provider))]) as server,
+        httpx2.AsyncClient() as client,
+    ):
+        env = await providers_env(
+            http_client=client,
+            base_urls={provider: server.base_url},
+            chat_read_timeout_seconds=5.0,
+        )
+        metered = env.component.chat_model(provider, model, agent_id="a1")  # type: ignore[arg-type]
+        with pytest.raises(ModelAPIError):
+            await Agent(metered).run("Colour?")
+        [row] = await env.calls()
+        assert row["status"] == "error"
+        stats = _stream(row)
+        assert stats["streamed"] is True
+        assert stats["events"] > 0
+        assert stats["parts"] == {"text": 1}
+        assert stats["bytes"] > 0
+        assert stats["estimated_output_tokens"] > 0
+        assert row["cost_source"] == "reserved"
 
 
 @pytest.mark.parametrize("form", RETRY_FORMS)
@@ -367,6 +437,11 @@ async def test_request_timeout_ends_a_stream_that_never_answers(
         assert len(server.requests) == 1
         [row] = await env.calls()
         assert row["status"] == "error"
+        # A hang after the first output: the keep-alives give no events,
+        # so the call was silent for most of the request limit (TASK-110).
+        stats = _stream(row)
+        assert stats["events"] > 0
+        assert stats["last_event_s"] < stats["silent_s"]
         assert row["cost_source"] == "reserved"
         assert row["cost_pusd"] == row["reserved_pusd"] > 0
         assert await env.reservations() == 0
