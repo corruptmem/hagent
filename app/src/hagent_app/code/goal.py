@@ -41,6 +41,12 @@ Terms:
 - **Runaway**: a turn that the runaway rules end while the verifier
   rejects its answer: the output retries (``GOAL_RETRIES``) run out, or
   ``DetectLoops`` stops a repeated answer. The turn is not ok.
+- **Answer turn**: a turn that a reason outside the goal woke: a chat
+  message, a request decision, an error or an attention text
+  (``ANSWER_REASONS``). The verifier accepts its answer with no turn-end
+  state (lead decision, TASK-118), and it is no idle turn. A claim of the
+  turn is still judged. A goal follow-up or a scheduled turn keeps the
+  turn-end rule.
 - **Idle turn**: an ok turn in which the goal loop ran (the verifier
   checked a final answer), the agent had goal work it could do (not every
   open milestone waits), and no milestone progressed. A runaway also
@@ -84,6 +90,12 @@ if TYPE_CHECKING:
 
 _LOG = logging.getLogger(__name__)
 
+# The wake reasons outside the goal: a turn with one of them is an answer
+# turn. A schedule, a goal follow-up (``resume``) and a commit reminder are
+# not.
+ANSWER_REASONS = frozenset(
+    {"chat", "request_decision", "error", "invalid_result", "attention"}
+)
 # The meter purpose of the judge model of the verifier.
 PURPOSE_GOAL_VERIFY = "code_goal_verify"
 GoalStatus = Literal["active", "stale", "done", "escalated"]
@@ -562,6 +574,8 @@ class GoalState:
     exhausted: bool = False
     # The escalation state of a goal file that is not readable.
     carry: _Carry | None = None
+    # A reason outside the goal woke the turn: an answer turn.
+    answer: bool = False
 
     @property
     def sha(self) -> str:
@@ -587,10 +601,12 @@ class GoalState:
         plan: PlanStore | None = None,
         requests: RequestCount | None = None,
         side_model: Callable[[str], Model] | None = None,
+        answer: bool = False,
     ) -> GoalState:
         """Load the goal file at the start of a turn. A change of the
         operator instructions marks the goal stale. ``decided``: the turn
-        has a request decision, which ends an escalation."""
+        has a request decision, which ends an escalation. ``answer``: the
+        turn is an answer turn."""
         data = await asyncio.to_thread(brain.read_goal, tree)
         goal = load(data)
         state = cls(
@@ -603,6 +619,7 @@ class GoalState:
             plan=plan,
             requests=requests,
             side_model=side_model,
+            answer=answer,
         )
         if plan is not None:
             state.plan_before = [i.model_copy() for i in await plan.get_items()]
@@ -977,7 +994,7 @@ class GoalState:
         if not self.has_operator:
             return None
         if goal is None or self.distil:
-            return f"{DISTIL_GAP} {DISTIL_WAYS_OUT}"
+            return None if self.answer else f"{DISTIL_GAP} {DISTIL_WAYS_OUT}"
         if goal.status == "done":
             return None
         if goal.claim is not None:
@@ -986,7 +1003,7 @@ class GoalState:
             if gap is None or self.blocked_now:
                 return None
             return f"{gap}\n{CLAIM_JUDGED}"
-        if self.blocked_now:
+        if self.blocked_now or self.answer:
             return None
         if goal.status == "escalated":
             if await self._asked():
@@ -1171,7 +1188,12 @@ class GoalState:
         if progress:
             goal.idle_turns = 0
             goal.blocked = None
-        elif self.ran and self.plan is not None and not await self.all_waiting():
+        elif (
+            self.ran
+            and not self.answer
+            and self.plan is not None
+            and not await self.all_waiting()
+        ):
             # An idle turn: the goal loop ran, and the agent had goal work
             # that it could do.
             goal.idle_turns += 1

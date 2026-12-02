@@ -87,7 +87,8 @@ mechanism. The new verifier replaces the plan verifier as its `verify`.
    answer and names these ways out. No count of rejections ends a turn
    ok: the output retries (50) and the loop stop of `DetectLoops` are
    runaway limits, and a runaway turn is not ok but counts as an idle
-   turn. After `turns.goal_stall_turns` idle turns in a row
+   turn. A turn that a chat message or another reason outside the goal
+   woke ends at its answer and is no idle turn. After `turns.goal_stall_turns` idle turns in a row
    (default 6), the goal escalates. The app then starts no goal follow-up turn. The
    verifier rejects the final answer until the agent has filed a request
    in `requests/OPERATOR.md`. A decision of the operator on such a

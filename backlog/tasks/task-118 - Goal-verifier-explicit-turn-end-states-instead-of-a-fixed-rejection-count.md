@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder-118'
 created_date: '2026-12-02 07:48'
-updated_date: '2026-12-02 08:13'
+updated_date: '2026-12-02 08:16'
 labels: []
 dependencies: []
 priority: high
@@ -55,4 +55,6 @@ Builder notes (TASK-118):
 Follow-up (builder): added a route test (test_code_transcript::test_the_goal_route_shows_a_reported_blocker): a report_blocked turn reaches GET conversation/goal as goal.blocked; the route dumps the whole goal file. Updated the goal_stall_turns docstring in agents/definition.py.
 Waker finding (no change made): a runaway turn ends 'failed'. _requeue puts its chat messages and request decisions back, and the next tick (30 s) retries, up to MAX_REQUEUES=20 failed turns in a row; a failed turn gets no goal follow-up. A turn with only schedule/event reasons is not requeued. Worst case per stalled chat message: about 20 x 51 requests. Each runaway also adds an idle turn, so the goal escalates after goal_stall_turns (6) runaways, and from then on the verifier asks only for the operator request or a blocker.
 Chat consequence for the lead: with an open goal and no progress available, the cheapest way to end a chat turn is report_blocked. Each such turn with no progress counts as an idle turn, so chat traffic alone can escalate a goal after goal_stall_turns messages. Lead decision whether that is acceptable.
+
+Lead decision applied: answer turns. A turn woken by chat, request_decision, error, invalid_result or attention (ANSWER_REASONS in goal.py) ends ok at its answer with no turn-end state and adds no idle turn; a claim made in it is still judged. Schedule, resume (goal follow-up) and commit_reminder alone keep the turn-end rule; commit_reminder is excluded because it attaches to any turn. The test rig's default wake is a chat message, so the goal tests now use rig.goal_turn (a scheduled wake). New test: test_a_chat_question_with_an_open_goal_ends_at_its_answer. Merged impl2; the long-turn test now passes.
 <!-- SECTION:NOTES:END -->

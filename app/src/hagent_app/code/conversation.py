@@ -194,7 +194,7 @@ from hagent_app.code.compaction_steps import (
     StepsSummarizingCompaction,
 )
 from hagent_app.code.declarations import APPLIED, APPLY_FAILED, get_last_valid
-from hagent_app.code.goal import GoalState, judge_focus
+from hagent_app.code.goal import ANSWER_REASONS, GoalState, judge_focus
 from hagent_app.code.history import (
     REFUSAL_PREFIX,
     conversation_id,
@@ -1575,6 +1575,9 @@ class ConversationRunner:
             plan,
             turn_id,
             decided=any(d.get("kind") == "operator" for d in wake.request_decisions),
+            # A turn that answers the operator or another reason outside
+            # the goal ends with its answer (TASK-118, lead decision).
+            answer=bool(ANSWER_REASONS & set(wake.kinds())),
         )
         tools = ConversationTools(
             executor,
@@ -1763,7 +1766,7 @@ class ConversationRunner:
         await plan.set_items(items)
         return plan
 
-    async def _goal(
+    async def _goal(  # noqa: PLR0913 - one argument for each part of the turn
         self,
         agent: Agent,
         tree: Path,
@@ -1771,6 +1774,7 @@ class ConversationRunner:
         turn_id: int,
         *,
         decided: bool = False,
+        answer: bool = False,
     ) -> GoalState | None:
         """The goal of the turn (TASK-100), or ``None`` with the ``goal``
         capability off. It loads ``.hagent/goal.json``: a change of the
@@ -1800,6 +1804,7 @@ class ConversationRunner:
             stall_turns=definition.turns.goal_stall_turns,
             decided=decided,
             plan=plan,
+            answer=answer,
             requests=requests,
         )
 

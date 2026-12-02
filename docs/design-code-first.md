@@ -1760,6 +1760,13 @@ At the final answer of a turn it decides in this order:
    judged a claim. Else reject. With the `planning` capability off there
    are no milestones: accept.
 
+An **answer turn** is a turn that a reason outside the goal woke: a chat
+message, a request decision, an error or an attention text. The verifier
+accepts its answer with no turn-end state, and it is no idle turn (lead
+decision, TASK-118). A claim of the turn is still judged. A goal
+follow-up and a scheduled turn keep the turn-end rule. A commit reminder
+alone does not make an answer turn.
+
 Each rejection names the ways out: complete a milestone,
 `wait_for_milestone`, `claim_goal_done` or `report_blocked` (TASK-118).
 The verifier reads no retry count, so no count of rejections ends a turn
