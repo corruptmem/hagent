@@ -102,12 +102,18 @@ replaces the helper later.
    A rejected change from the diff check goes back to the accepted
    bytes. The app records the verdict, and the agent gets the reason.
 
-5. **The brain folder stays with the app.** The app writes
-   `.hagent/` as root. A root write through a symlink of the agent would
-   cross the sandbox boundary. So `.hagent/` stays a folder of the app,
-   and the goal tools stay the only path to `.hagent/goal.json`. This is
-   a deviation from item 3 of the operator decision. The operator must
-   confirm it.
+5. **The brain folder stays a folder of the app.** The app writes the
+   history and the chat transcript to `.hagent/` as root during a turn.
+   Code in the sandbox must not rename the folder or put a symlink in
+   it, else a root write of the app could go outside the tree. So the
+   folder of root and its read-only bind in the worker stay. The
+   deterministic refusal of `.hagent/goal.json` goes: a file tool write
+   to `.hagent/goal.json` goes to the judge, and on an accept the app
+   writes the file with its own safe writer (`repos/brain.py`). The
+   default goal question covers each field that the app writes: the
+   hash of the operator instructions, the escalation state and the
+   verdicts. A shell command cannot write the folder, so the diff check
+   does not need it.
 
 6. **The environment.** `env/` becomes writable. A change that the judge
    accepts becomes the new environment files. The builder already runs
@@ -161,16 +167,21 @@ Tradeoffs:
 
 ## Open questions for the operator
 
-These questions block the migration of the live agents (phase 2):
+These questions block the migration of the live agents (phase 2). Fold
+the answers into the decision before the merge.
 
-- **Fields that widen reach.** `mode` (`live` or `shadow`),
-  `tools.manage` (the manage tools, which change other agents),
-  `peers`, and the knowledge store attachments. With the merge, the
-  agent could switch itself from shadow to live, or give itself the
-  manage tools. Proposal: these fields stay operator-only in the
-  database and are not in `[core]`.
-- **The brain folder** (decision 5): confirm that `.hagent/` stays a
-  folder of the app.
+- **Fields that widen reach.** The operator decision moves "everything
+  that was in core.toml" into `agent.toml`. No backstop covers `mode`
+  (`live` or `shadow`), `tools.manage` (the manage tools, which change
+  other agents), `peers` and the knowledge store attachments. With the
+  merge, the judge alone stops an agent that switches itself from shadow
+  to live, or gives itself the manage tools. Choices: (a) move them as
+  written, guarded by the judge only; (b) keep these fields with the
+  operator, in the database and out of `[core]`. The default, with no
+  answer: (a), as written.
+- **The brain folder** (decision 5): confirm the split. The folder and
+  its read-only bind stay. The judge, not a fixed refusal, decides a file
+  tool write to `.hagent/goal.json`, and the app executes it.
 
 ## Alternatives Considered
 

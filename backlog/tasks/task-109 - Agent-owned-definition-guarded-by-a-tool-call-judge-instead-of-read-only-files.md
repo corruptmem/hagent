@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder-109'
 created_date: '2026-12-02 01:13'
-updated_date: '2026-12-02 02:17'
+updated_date: '2026-12-02 02:21'
 labels: []
 dependencies:
   - TASK-100
@@ -52,4 +52,6 @@ Operator addition 2026-12-02: the installation allowed-models list supports wild
 Lead note 2026-12-02: hagent never lowers workspace authority, so skills in an agent's own .agents/skills/ are listed in the catalogue with operator authority (verified with a probe). Under TASK-109, guard .agents/skills/ with the judge too, or wrap the repo in an AuthorityWorkspace with .agents/skills/ below operator so the harness offers those skills through list_skills instead of the instructions.
 
 Phase 1 done (commit on task-109): ADR docs/decisions/2026-12-02-guard-the-agent-definition-with-a-tool-call-judge.md; installation setting allowed_models (providers/allowed_models.py; fnmatch on provider/model, unset = each model) checked by DefinitionChecker at each save and by ProvidersComponent.check_allowed at each chat and decision model call charged to an agent; OPERATOR_ONLY_SETTINGS (installation_daily_budget_usd, approvals, sandbox_limits, allowed_models) refused for agent actors in SettingsService and manage.change_settings (operator_only_setting); Settings UI field. Pre-existing failure not from this branch: test_tool_names_fixture (TASK-100 goal tools missing from frontend tool-names.json). Phase 2 blocked on operator questions in the ADR: reach fields (mode, tools.manage, peers, knowledge) in [core], and .hagent/ staying app-owned.
+
+Phase 1 fix: ModelNotAllowedError derives from ProviderError (turn, rule and decision paths catch it). An installation refusal_fallback_model out of allowed_models counts as off (SettingsComponent.refusal_fallback_model), so a narrowed list does not stop each code turn; the definition models (chat, summary, own fallback, guardrails.models) are checked at save. ADR decision 5 reworded: .hagent/ stays root-owned with its read-only bind; the goal.json refusal becomes a judged, app-executed write. Open questions rephrased as confirmations with defaults.
 <!-- SECTION:NOTES:END -->

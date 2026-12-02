@@ -31,6 +31,8 @@ from typing import TYPE_CHECKING, Annotated, Any
 
 from pydantic import Field
 
+from hagent_app.providers.errors import ProviderError
+
 if TYPE_CHECKING:
     from hagent_app.agents.definition import AgentDefinition
 
@@ -55,7 +57,7 @@ def model_allowed(patterns: Iterable[str], provider: str, model: str) -> bool:
     return any(p == "*" or fnmatchcase(key, p) for p in patterns)
 
 
-class ModelNotAllowedError(Exception):
+class ModelNotAllowedError(ProviderError):
     """The installation list of allowed models does not allow a model."""
 
     def __init__(self, provider: str, model: str) -> None:

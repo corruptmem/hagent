@@ -29,7 +29,7 @@ from aiohttp import web
 from hagent_app.agents.definition import ModelRef
 from hagent_app.agents.prompts import PromptName
 from hagent_app.approvals.config import ApprovalsConfig
-from hagent_app.providers.allowed_models import DEFAULT_ALLOWED_MODELS
+from hagent_app.providers.allowed_models import DEFAULT_ALLOWED_MODELS, model_allowed
 from hagent_app.providers.config import ProvidersConfig
 from hagent_app.settings.api import SettingsApi
 from hagent_app.settings.keys import SettingsKeySource
@@ -240,7 +240,8 @@ class SettingsComponent:
     def refusal_fallback_model(self) -> ModelRef | None:
         """The ``refusal_fallback_model`` setting of code agents (TASK-90):
         the stored model, else the default (also before start). ``None``
-        when the setting is ``off``."""
+        when the setting is ``off``, or when the installation list of allowed
+        models does not allow the model."""
         value = (
             None
             if self._service is None
@@ -249,6 +250,10 @@ class SettingsComponent:
         if value == "off":
             return None
         data = value if isinstance(value, dict) else DEFAULT_REFUSAL_FALLBACK_MODEL
+        if not model_allowed(self.allowed_models(), data["provider"], data["model"]):
+            # TASK-109: a fallback model out of the allowed models is off, so
+            # a narrowed list does not stop each turn.
+            return None
         return ModelRef.model_validate(
             {"provider": data["provider"], "model": data["model"]}
         )

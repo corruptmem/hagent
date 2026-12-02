@@ -21,7 +21,9 @@ from hagent_app.providers.decisions import (
     DecisionRequest,
     YesNoQuestion,
 )
+from hagent_app.providers.errors import ProviderError
 from hagent_app.providers.service import ProvidersComponent
+from hagent_app.settings import SettingsComponent
 from hagent_app.settings.model import parse_patch
 from helpers.code import CODE_DEFINITION
 from pydantic import ValidationError
@@ -136,3 +138,37 @@ async def test_a_decision_call_out_of_the_list_never_reaches_the_provider() -> N
     )
     with pytest.raises(ModelNotAllowedError):
         await adapter.decide(request, agent_id="agent-1")
+
+
+class _StoredSettings:
+    def __init__(self, values: dict[str, Any]) -> None:
+        self.values = values
+
+    def stored(self, name: str) -> Any:
+        return self.values.get(name)
+
+
+def test_a_narrowed_list_turns_the_default_fallback_off() -> None:
+    """The default refusal fallback model is an OpenRouter model. A list
+    with only OpenAI models turns it off, so that each turn still starts."""
+    component = SettingsComponent.__new__(SettingsComponent)
+    component._service = _StoredSettings({})  # type: ignore[assignment]
+    assert component.allowed_models() == DEFAULT_ALLOWED_MODELS
+    assert component.refusal_fallback_model() is not None
+    component._service = _StoredSettings({"allowed_models": ["openai/*"]})  # type: ignore[assignment]
+    assert component.allowed_models() == ("openai/*",)
+    assert component.refusal_fallback_model() is None
+    component._service = _StoredSettings(  # type: ignore[assignment]
+        {
+            "allowed_models": ["openai/*"],
+            "refusal_fallback_model": {"provider": "openai", "model": "gpt-6"},
+        }
+    )
+    fallback = component.refusal_fallback_model()
+    assert fallback is not None
+    assert fallback.model == "gpt-6"
+
+
+def test_the_error_is_a_provider_error() -> None:
+    """The turn, rule and decision paths catch ``ProviderError``."""
+    assert issubclass(ModelNotAllowedError, ProviderError)
