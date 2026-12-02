@@ -755,7 +755,9 @@ function is `def` or `async def`.
   `ha_unavailable` and the record failure `ha_unavailable`. An `event`,
   `schedule` or `input` invocation waits for the end of an HA outage, at
   most 5 minutes. After that it ends with the fallback reason
-  `ha_unavailable`, and the handler does not run.
+  `ha_unavailable`, and the handler does not run. After an outage episode
+  of 15 minutes (design section 9.7) no invocation waits, and a failure
+  gets `code_failed` again.
 - The worker runs at nice 10, without SCHED_IDLE. It cannot start a child
   process: `fork`, `vfork` and `clone` without `CLONE_THREAD` fail. It
   sees the run tree at `/code` (read-only), the working tree at `/repo`

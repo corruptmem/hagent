@@ -31,6 +31,11 @@ from hagent_app.ha.client import Event, HAClient, HAError, Subscription
 
 _LOG = logging.getLogger(__name__)
 
+# The backoff of a load that failed while the client is connected
+# (TASK-136).
+RETRY_FIRST_SECONDS = 5.0
+RETRY_MAX_SECONDS = 60.0
+
 # The events that change the data in a snapshot.
 REGISTRY_EVENTS = (
     "entity_registry_updated",
@@ -434,6 +439,8 @@ class HARegistry:
         self._ha = ha
         self._snapshot: RegistrySnapshot | None = None
         self._stale = True
+        # True when a reload ended after the last connect (TASK-136).
+        self._synced = False
         self._dirty = False
         self._task: asyncio.Task[None] | None = None
         self._subs: list[Subscription] = []
@@ -445,6 +452,13 @@ class HARegistry:
     def stale(self) -> bool:
         """True while the snapshot may not match HA."""
         return self._stale or self._snapshot is None
+
+    @property
+    def synced(self) -> bool:
+        """True when a reload ended after the last connect. A registry
+        event while HA is up does not change it: the HA outage view of the
+        state cache uses it (TASK-136)."""
+        return self._synced
 
     def current(self) -> RegistrySnapshot:
         """The current snapshot. Raise if it is stale."""
@@ -495,10 +509,12 @@ class HARegistry:
 
     async def _on_connect(self) -> None:
         self._stale = True
+        self._synced = False
         self._schedule()
 
     async def _on_disconnect(self) -> None:
         self._stale = True
+        self._synced = False
 
     def _schedule(self) -> None:
         self._dirty = True
@@ -506,18 +522,29 @@ class HARegistry:
             self._task = asyncio.create_task(self._reload_loop(), name="ha-registry")
 
     async def _reload_loop(self) -> None:
+        delay = RETRY_FIRST_SECONDS
         while self._dirty:
             self._dirty = False
             try:
                 snapshot = await self._load()
             except (HAError, TimeoutError) as err:
                 _LOG.warning("cannot load the HA registries: %s", err)
-                return
+                if not self._ha.connected:
+                    # The next connect loads again.
+                    return
+                # Retry with a backoff while the client is connected
+                # (TASK-136).
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, RETRY_MAX_SECONDS)
+                # A disconnect during the sleep ends the loop.
+                self._dirty = self._ha.connected
+                continue
             if self._dirty:
                 # Another change arrived during the load. Load again.
                 continue
             self._snapshot = snapshot
             self._stale = False
+            self._synced = True
             self.reload_count += 1
             self._loaded.set()
             for listener in list(self._listeners):

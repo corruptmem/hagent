@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-02 21:49'
-updated_date: '2026-12-02 22:07'
+updated_date: '2026-12-02 22:28'
 labels: []
 dependencies: []
 priority: high
@@ -37,6 +37,8 @@ Live 2026-12-02 21:35-21:37: during an HA restart the app lost its HA connection
 6. Router: event, schedule and input invocations of code agents wait for a current cache (bounded); still down: fallback ha_unavailable, no handler run. Pipeline agents: a handler-stage failure inside the window ends with fallback ha_unavailable, no paid turn.
 7. Tests with a fake disconnected client; regression: a bug with HA up still gives code_failed and a wake.
 8. Docs (design 9.7, 13.2, 18; api.md), changes/TASK-136.md.
+
+9. Review fixes S1-S6: retry failed state and registry loads while connected; the outage ends only when both are current; an outage episode longer than 15 min logs one WARNING and ends the masking and the wait; pipeline skip only when not current or an outage cause; staleness floor at the last recovery; outage records out of the turn state counts and logs.errors.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -54,4 +56,13 @@ Implemented:
 - Tests: app/tests/test_ha_outage.py (10 tests, simulated disconnect); touched test files pass (386 passed).
 
 Follow-up: _in_outage also catches TypeError (naive times) and then counts the failure as before. Checked: no enum of fallback reasons in the integration, the link messages or the frontend. Rule stats still record last_error for a rule that fails in an outage: display only, no wake, repair issue or disable.
+
+Review fixes (S1-S6):
+- S1/S3: StateCache retries a failed load while connected (5 s, doubled to 60 s; one lock serializes loads). Outage episode: outages that start in the grace time of the last one. An episode longer than OUTAGE_BOUND (15 min) expires: one WARNING, masking False (outage_overlaps False, wait_current returns, router does not wait) until the episode ends. Surface choice: the WARNING plus the end of the masking, so failures wake the agent through the usual code_failed path (and the usual blocked repair issue on repeats). No own repair issue: the link has no installation issue for this, a new revision would need integration work on two HA Core versions, and the link is often down during the outage it reports. No extra wake reason: it would spend a paid turn on the HA state.
+- S4: HARegistry.synced (a reload ended after the last connect; registry events while HA is up do not reset it). StateCache.attach_registry (tools component): the outage ends only when the states and the registry are current. A failed registry load retries with backoff while connected.
+- S2: the pipeline skip uses the handler stage start and needs a failed step plus (not current, or a failed step naming an OUTAGE_CAUSES entry). OUTAGE_CAUSES lives in ha/state_cache.py; rollback.OUTSIDE_CAUSES imports it.
+- S5: staleness floor: stale_outputs(floor=...) counts from the last recovery (end + grace of the last HA outage; the app-start load does not count). Stale checks resume during an expired, still open episode (masking ended).
+- S6: invocation_counts() and logs.errors leave out failure 'ha_unavailable' (IS NOT, so NULL failures stay).
+- TASK-135 interaction: router.stop() cancels a job that waits for HA at once (app_stopped); test added. If TASK-135 drains running invocations, it must cancel an HA wait at once and not drain it for up to 300 s; consider requeuing a job whose handler did not start.
+- Tests: test_ha_outage.py (18), test_output_history.py (floor), test_code_turn_tools.py (S6). Touched and dependent test files pass (498 + 716).
 <!-- SECTION:NOTES:END -->

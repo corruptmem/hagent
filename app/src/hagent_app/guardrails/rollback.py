@@ -75,6 +75,7 @@ from typing import Any
 from hagent_app.agents.models import Agent
 from hagent_app.agents.pipeline import PipelineConfig, allowed_config, config_errors
 from hagent_app.agents.store import find_agent
+from hagent_app.ha.state_cache import OUTAGE_CAUSES
 from hagent_app.pipeline import store as pipeline
 from hagent_app.pipeline.store import PipelineError
 from hagent_app.router.models import NO_RULE_SOURCES
@@ -132,12 +133,8 @@ OUTSIDE_CAUSES = (
     "OperationalError",
     "DatabaseError",
     # An HA outage (TASK-136): the state or registry data was not current,
-    # or HA was not connected. Not ``ha_error``: that is also a service
-    # call that HA refused while it was up.
-    "states_unavailable",
-    "registry_unavailable",
-    "ha_unavailable",
-    "HAConnectionError",
+    # or HA was not connected (one list with the router).
+    *OUTAGE_CAUSES,
 )
 
 

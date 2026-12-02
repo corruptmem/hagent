@@ -10,7 +10,9 @@ of events, schedules and inputs wait for HA (bounded).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -22,12 +24,15 @@ from hagent_app.code.records import CodeRecord
 from hagent_app.code.waker import failure_of
 from hagent_app.config import Config
 from hagent_app.guardrails import rollback
-from hagent_app.ha.state_cache import OUTAGE_GRACE, StateCache
+from hagent_app.ha import state_cache
+from hagent_app.ha.state_cache import OUTAGE_BOUND, OUTAGE_GRACE, StateCache
 from hagent_app.outputs.staleness import StaleOutput
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.router import component as router_component
 from hagent_app.router.rules import HandlerStep, RuleOutcome, RuleRequest
 from hagent_app.storage import Database
+from hagent_app.tools import registry as registry_module
+from hagent_app.tools.registry import HARegistry
 from helpers.code import Rig, make_rig
 from helpers.tools import harness
 from test_code_wakes import Env, _make_env
@@ -41,6 +46,11 @@ Listener = Callable[[], Awaitable[None]]
 # ------------------------------------------------------------ the fakes
 
 
+class _Sub:
+    async def unsubscribe(self) -> None:
+        return None
+
+
 class FakeClient:
     """An HA client with a connection flag and the listeners."""
 
@@ -48,6 +58,9 @@ class FakeClient:
         self.connected = False
         self.connects: list[Listener] = []
         self.disconnects: list[Listener] = []
+        # The next loads that fail, and the loads so far.
+        self.fail = 0
+        self.loads = 0
 
     def add_connect_listener(self, listener: Listener) -> None:
         self.connects.append(listener)
@@ -55,16 +68,25 @@ class FakeClient:
     def add_disconnect_listener(self, listener: Listener) -> None:
         self.disconnects.append(listener)
 
-    async def subscribe_events(self, handler: Any, event_type: str) -> None:
-        return None
+    async def subscribe_events(self, handler: Any, event_type: str) -> Any:
+        return _Sub()
 
     async def get_states(self) -> list[dict[str, Any]]:
+        self.loads += 1
+        if self.fail:
+            self.fail -= 1
+            raise TimeoutError
         return []
+
+    async def command(self, _message: dict[str, Any]) -> Any:
+        return await self.get_states()
 
     async def connect(self) -> None:
         self.connected = True
         for listener in self.connects:
-            await listener()
+            # The real client logs a listener failure and goes on.
+            with contextlib.suppress(Exception):
+                await listener()
 
     async def disconnect(self) -> None:
         self.connected = False
@@ -90,11 +112,15 @@ class FakeOutage:
     def __init__(self, *, down: bool = False, window: bool = False) -> None:
         self.down = down
         self.window = window
+        self.masking = True
         self._up = asyncio.Event()
 
     @property
     def current(self) -> bool:
         return not self.down
+
+    def last_recovery(self) -> datetime | None:
+        return None
 
     async def wait_current(self) -> None:
         while self.down:
@@ -102,7 +128,7 @@ class FakeOutage:
             await self._up.wait()
 
     def outage_overlaps(self, start: datetime, end: datetime) -> bool:
-        return self.down or self.window
+        return self.masking and (self.down or self.window)
 
     def end(self) -> None:
         self.down = False
@@ -415,6 +441,256 @@ async def test_a_pipeline_failure_during_an_outage_starts_no_turn(
             await h.states._reload()
             grace = await router.invoke(request)
             assert grace.fallback_reason == "ha_unavailable"
+            assert len(turns.calls) == 1
+        finally:
+            await router.stop()
+
+
+# ------------------------------------------- retry, bound and registry
+
+
+@pytest.fixture
+def fast_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(state_cache, "RETRY_FIRST_SECONDS", 0.01)
+    monkeypatch.setattr(state_cache, "RETRY_MAX_SECONDS", 0.02)
+    monkeypatch.setattr(registry_module, "RETRY_FIRST_SECONDS", 0.01)
+    monkeypatch.setattr(registry_module, "RETRY_MAX_SECONDS", 0.02)
+
+
+def _masking(cache: StateCache) -> bool:
+    return cache.masking
+
+
+@pytest.mark.usefixtures("fast_retry")
+async def test_a_failed_load_while_connected_retries_and_ends_the_outage() -> None:
+    """S1: HA is busy after its start and the load times out. The cache
+    loads again while the client is connected, and the outage ends."""
+    cache, client, _ = await _cache()
+    try:
+        client.fail = 2
+        await client.connect()
+        assert not _current(cache)
+        await asyncio.wait_for(cache.wait_current(), 1)
+        assert _current(cache)
+        assert client.loads == 3
+    finally:
+        await cache.stop()
+
+
+@pytest.mark.usefixtures("fast_retry")
+async def test_a_stuck_load_expires_the_episode_once(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """S1: a load that keeps failing hides failures for at most
+    OUTAGE_BOUND. Then one WARNING, no masking and no wait."""
+    cache, client, clock = await _cache()
+    try:
+        await client.connect()
+        clock.advance(minutes=10)
+        client.fail = 1_000_000
+        await client.disconnect()
+        await client.connect()
+        assert not _current(cache)
+        clock.advance(minutes=14)
+        assert _masking(cache)
+        assert cache.outage_overlaps(clock.now, clock.now)
+        waiter = asyncio.create_task(cache.wait_current())
+        await asyncio.sleep(0.05)
+        assert not waiter.done()
+
+        clock.advance(minutes=2)
+        with caplog.at_level(logging.WARNING, logger=state_cache.__name__):
+            assert not _masking(cache)
+            assert not cache.outage_overlaps(clock.now, clock.now)
+            assert not cache.masking
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert len([r for r in warnings if "not current for" in r.message]) == 1
+        # The waiting invocations run now.
+        await asyncio.wait_for(waiter, 1)
+        await asyncio.wait_for(cache.wait_current(), 1)
+
+        # HA loads again. After the grace time the episode ends, and the
+        # next outage hides failures again.
+        client.fail = 0
+        await client.disconnect()
+        await client.connect()
+        assert _current(cache)
+        clock.advance(minutes=3)
+        assert _masking(cache)
+        await client.disconnect()
+        assert cache.outage_overlaps(clock.now, clock.now)
+    finally:
+        await cache.stop()
+
+
+async def test_a_flapping_connection_expires_the_episode() -> None:
+    """S3: outages that start in the grace time of the last one form one
+    episode. It expires after OUTAGE_BOUND."""
+    cache, client, clock = await _cache()
+    await client.connect()
+    clock.advance(minutes=10)
+    for _ in range(12):
+        await client.disconnect()
+        clock.advance(seconds=30)
+        await client.connect()
+        clock.advance(seconds=60)
+    assert clock.now - START > OUTAGE_BOUND
+    assert not _masking(cache)
+    assert not cache.outage_overlaps(clock.now, clock.now)
+    # HA is stable again: after the grace time the episode ends.
+    clock.advance(minutes=3)
+    assert _masking(cache)
+
+
+class FakeRegistry:
+    """The registry part of the outage view."""
+
+    def __init__(self) -> None:
+        self.synced = False
+        self.listeners: list[Callable[[Any], Awaitable[None]]] = []
+
+    def add_reload_listener(self, listener: Callable[[Any], Awaitable[None]]) -> None:
+        self.listeners.append(listener)
+
+    async def loaded(self) -> None:
+        self.synced = True
+        for listener in self.listeners:
+            await listener(object())
+
+
+async def test_the_outage_ends_only_when_the_registry_loaded_too() -> None:
+    """S4: after a connect, the outage lasts until the state cache and the
+    registry are both current, in either order."""
+    cache, client, clock = await _cache()
+    registry = FakeRegistry()
+    cache.attach_registry(registry)
+    await client.connect()
+    assert not _current(cache)
+    await registry.loaded()
+    assert _current(cache)
+    # The start of the app has no grace time.
+    later = clock.advance(seconds=1)
+    assert not cache.outage_overlaps(later, later)
+
+    # HA restarts.
+    clock.advance(minutes=10)
+    # The registry loads first, then the states.
+    await client.disconnect()
+    registry.synced = False
+    await registry.loaded()
+    assert not _current(cache)
+    await client.connect()
+    assert _current(cache)
+    # The states load first, and the registry is late.
+    clock.advance(minutes=10)
+    await client.disconnect()
+    registry.synced = False
+    await client.connect()
+    assert not _current(cache)
+    late = clock.advance(minutes=3)
+    assert cache.outage_overlaps(late, late)
+    await registry.loaded()
+    assert _current(cache)
+    assert cache.last_recovery() == late + OUTAGE_GRACE
+
+
+@pytest.mark.usefixtures("fast_retry")
+async def test_a_failed_registry_load_retries_while_connected() -> None:
+    """S4: the registry loads again after a failed load."""
+    client = FakeClient()
+    client.connected = True
+    client.fail = 2
+    registry = HARegistry(client)  # type: ignore[arg-type]
+    await registry.start()
+    try:
+        await asyncio.wait_for(registry.wait_loaded(), 1)
+        assert registry.synced
+        # A registry event while HA is up keeps ``synced``.
+        registry._on_event({})
+        assert registry.synced
+        await asyncio.wait_for(registry.wait_loaded(), 1)
+        await client.disconnect()
+        assert not registry.synced
+    finally:
+        await registry.stop()
+
+
+async def test_an_expired_episode_runs_the_handler_at_once(
+    outage_rig: tuple[Rig, FakeOutage],
+) -> None:
+    """S1: after the bound the router does not wait. The failure counts as
+    an agent error again."""
+    rig, outage = outage_rig
+    agent = await rig.add_agent()
+    rig.handler(agent, FAILING)
+    outage.down = True
+    outage.masking = False
+    router = RouterComponent(turns=None)  # type: ignore[arg-type]
+    router.code = rig.runtime  # type: ignore[assignment]
+    await router.start(_router_ctx(rig, outage))
+    try:
+        result = await asyncio.wait_for(
+            router.invoke(InvocationRequest(agent.id, "event", data={"fail": True})),
+            5,
+        )
+        assert result.fallback_reason == "code_failed"
+        assert await _count(rig) == 1
+    finally:
+        await router.stop()
+
+
+async def test_an_app_stop_cancels_a_waiting_invocation_at_once(
+    outage_rig: tuple[Rig, FakeOutage],
+) -> None:
+    """TASK-135 interaction: a job that waits for HA ends at once on an
+    app stop. It does not wait for HA_WAIT_SECONDS."""
+    rig, outage = outage_rig
+    agent = await rig.add_agent()
+    rig.handler(agent, FAILING)
+    outage.down = True
+    router = RouterComponent(turns=None)  # type: ignore[arg-type]
+    router.code = rig.runtime  # type: ignore[assignment]
+    await router.start(_router_ctx(rig, outage))
+    handle = await router.submit(InvocationRequest(agent.id, "event"))
+    await asyncio.sleep(0.05)
+    await asyncio.wait_for(router.stop(), 2)
+    result = await asyncio.wait_for(handle.result(), 1)
+    assert result.fallback_reason == "app_stopped"
+    assert await _count(rig) == 0
+
+
+class _FailsFor:
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+
+    async def try_rules(self, request: RuleRequest) -> RuleOutcome:
+        return RuleOutcome(
+            answered=False,
+            reason="rule_error",
+            chain=(HandlerStep("r1", 1, "failed", self.reason),),
+        )
+
+
+async def test_a_pipeline_bug_in_the_grace_time_gets_the_fallback_turn(
+    tmp_path: Path,
+) -> None:
+    """S2: in the grace time HA is up. A failure that names no outage cause
+    still gets the fallback turn."""
+    async with harness(tmp_path) as h:
+        turns = FakeTurns()
+        router = RouterComponent(turns, rules=_FailsFor("ValueError: bad"))
+        await router.start(context(h, tmp_path))
+        try:
+            agent = await h.agent()
+            request = InvocationRequest(agent.id, "event")
+            await h.states._on_disconnect()
+            # Not current: no paid turn, whatever the cause.
+            down = await router.invoke(request)
+            assert down.fallback_reason == "ha_unavailable"
+            await h.states._reload()
+            assert h.states.current
+            grace = await router.invoke(request)
+            assert grace.path == "agent_turn"
             assert len(turns.calls) == 1
         finally:
             await router.stop()

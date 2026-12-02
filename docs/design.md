@@ -1250,16 +1250,20 @@ does not change. This happens when:
   below).
 
 An **HA outage** is a time when the HA state cache is not current: the app
-has no connection to HA, or the cache did not finish its load after a
-connect. HA Core can report entities as `unavailable` for some time after
-it starts again, so a grace time of 2 minutes after the end of an outage
-counts too. The time before the first load at app start has no grace time.
-A handler failure in an outage or in its grace time is not an error of the
-agent:
+has no connection to HA, or the cache or the HA registry did not finish
+its load after a connect. A load that fails while the app is connected
+runs again with a backoff (5 seconds, doubled up to 60 seconds). HA Core
+can report entities as `unavailable` for some time after it starts again,
+so a grace time of 2 minutes after the end of an outage counts too. The
+time before the first load at app start has no grace time. A handler
+failure in an outage or in its grace time is not an error of the agent:
 
 - A pipeline agent whose handler failed in this time starts no fallback
-  turn. The router returns the on-failure result with the reason
-  `ha_unavailable`.
+  turn when the cache is not current, or when a failed handler names an
+  HA outage cause (`states_unavailable`, `registry_unavailable`,
+  `ha_unavailable` or `HAConnectionError`). The router returns the
+  on-failure result with the reason `ha_unavailable`. A failure for
+  another cause in the grace time gets the fallback turn: HA is up then.
 - A code agent gets the failure `ha_unavailable` in its invocation record
   (design-code-first section 11.1). The failure adds no wake reason.
 - The rollback guardrail (section 7.5) does not count these invocations.
@@ -1272,6 +1276,21 @@ agent:
 
 A real bug in the grace time also gets `ha_unavailable`. It fails again
 after the grace time and then counts as an error.
+
+An **outage episode** is a chain of outages: an outage that starts in the
+grace time of the last one continues the episode. An episode longer than
+15 minutes expires: a load that keeps failing or a connection that keeps
+dropping must not hide agent errors. The app then logs one WARNING, and
+the outage handling stops until the episode ends (no outage for the grace
+time). A handler failure then counts as an agent error again and wakes the
+agent by the usual path (and, when it repeats, raises the usual repair
+issue of a blocked failure). Invocations do not wait for HA. A repair
+issue of its own for a long outage would need a new link revision, and
+the link to HA is often down during the outage that it reports.
+
+The stale-outputs check of code agents counts the age of a required output
+from the end of the grace time after the last HA outage at the earliest:
+the invocations that write the output could not run during the outage.
 
 The definition sets the on-failure result (`on_failure.mode`):
 

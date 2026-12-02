@@ -1606,9 +1606,13 @@ result during an HA outage or in its grace time (design section 9.7) gets
 the failure `ha_unavailable` in its invocation record. The record keeps
 the fingerprint and the error. The failure and the warnings of the
 invocation add no wake reason, and the failure does not count toward a fix
-attempt or a repair issue. The stale-outputs check does not run during an
-outage and its grace time. An invocation that starts a worker and fails
-before the handler runs keeps the failure `start`.
+attempt or a repair issue. The turn state ("failed" in the last 24 h) and
+`logs.errors` do not count it either. The stale-outputs check does not run
+during an outage and its grace time, and after an outage it counts the age
+of an output from the end of the grace time at the earliest. An invocation
+that starts a worker and fails before the handler runs keeps the failure
+`start`. After an outage episode of 15 minutes (design section 9.7) this
+handling stops, and failures count as agent errors again.
 
 **Resume (TASK-80.4).** Only a stop from outside the agent continues a
 turn in a later turn: an app stop or crash (an interrupted turn) and a

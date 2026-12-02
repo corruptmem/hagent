@@ -42,6 +42,7 @@ from hagent_app.code.conversation import (
     ConversationParts,
     ConversationRunner,
     ConversationTools,
+    invocation_counts,
 )
 from hagent_app.code.history import history_store
 from hagent_app.code.oneoff import OneOffParts, OneOffRunner
@@ -739,6 +740,38 @@ async def test_logs_show_only_the_agent_of_the_turn(turn: Turn) -> None:
     errors = unframe((await turn.call(agent, "logs.errors", {})).data)
     assert [f["fingerprint"] for f in errors["failures"]] == ["exception:ValueError"]
     assert "SecretOfOther" not in json.dumps(errors)
+
+
+async def test_outage_records_are_no_agent_failures(turn: Turn) -> None:
+    """TASK-136 S6: logs.errors and the turn state counts leave out the
+    records of an HA outage."""
+    agent = await turn.agent()
+    at = "2099-01-01T00:00:00+00:00"
+    await _record(turn, agent, "inv-ok", started_at=at)
+    await _record(
+        turn,
+        agent,
+        "inv-bug",
+        status="failed",
+        failure="exception",
+        fingerprint="exception:ValueError",
+        started_at=at,
+    )
+    await _record(
+        turn,
+        agent,
+        "inv-outage",
+        status="failed",
+        failure="ha_unavailable",
+        fingerprint="exception:KeyError",
+        started_at=at,
+    )
+    errors = unframe((await turn.call(agent, "logs.errors", {})).data)
+    assert [f["fingerprint"] for f in errors["failures"]] == ["exception:ValueError"]
+    counts = await turn.h.db.run(
+        lambda c: invocation_counts(c, agent.id, "2098-01-01T00:00:00+00:00")
+    )
+    assert counts == (3, 1)
 
 
 async def test_logs_read_lists_the_tool_calls_of_the_invocation(turn: Turn) -> None:

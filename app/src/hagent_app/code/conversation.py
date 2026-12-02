@@ -659,6 +659,21 @@ class Update:
     error: str | None = None
 
 
+def invocation_counts(
+    conn: sqlite3.Connection, agent_id: str, since: str
+) -> tuple[int, int]:
+    """The invocations of the agent since ``since``, and the failed ones
+    among them. An HA outage record (failure ``ha_unavailable``,
+    TASK-136) is no agent failure: it counts as an invocation only."""
+    row = conn.execute(
+        "SELECT count(*), coalesce(sum(status != 'ok' AND "
+        "failure IS NOT 'ha_unavailable'), 0) "
+        "FROM code_invocations WHERE agent_id = ? AND started_at >= ?",
+        (agent_id, since),
+    ).fetchone()
+    return int(row[0]), int(row[1])
+
+
 @dataclass(frozen=True, slots=True)
 class TurnState:
     """The current state of the agent for the prompt (design 11.2 part 5)."""
@@ -3085,15 +3100,9 @@ class ConversationRunner:
                 _LOG.warning("cannot read the git state of code agent %s", agent.id)
         since = (self.parts.now() - timedelta(hours=24)).isoformat()
 
-        def counts(conn: sqlite3.Connection) -> tuple[int, int]:
-            row = conn.execute(
-                "SELECT count(*), coalesce(sum(status != 'ok'), 0) "
-                "FROM code_invocations WHERE agent_id = ? AND started_at >= ?",
-                (agent.id, since),
-            ).fetchone()
-            return int(row[0]), int(row[1])
-
-        invocations, failures = await self.parts.db.run(counts)
+        invocations, failures = await self.parts.db.run(
+            lambda conn: invocation_counts(conn, agent.id, since)
+        )
         spent = None if self.parts.cost is None else await self.parts.cost(agent.id)
         return TurnState(
             mode=agent.definition.mode,

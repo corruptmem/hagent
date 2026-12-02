@@ -16,6 +16,10 @@ Terms:
   staleness duration starts at the latest of the last write, the creation
   of the output and the mode change. So a switch between live and shadow
   mode gives each output a full duration in the new mode.
+- **Recovery**: the end of the grace time after the last HA outage
+  (TASK-136). The periodic check of the wake service passes it as
+  ``floor``: the invocations that write the outputs could not run during
+  the outage, so the count starts no earlier than the recovery.
 - **Stale**: the count is longer than the staleness duration.
 
 The Outputs tab (``overview``) and the periodic check of the wake service
@@ -88,17 +92,19 @@ def is_stale(at: str, seconds: int, now: datetime) -> bool:
     return (now - _parse(at)).total_seconds() > seconds
 
 
-def stale_outputs(
+def stale_outputs(  # noqa: PLR0913 - the parts of one check
     conn: sqlite3.Connection,
     agent_id: str,
     required: Mapping[str, int],
     *,
     shadow: bool,
     now: datetime,
+    floor: str | None = None,
 ) -> list[StaleOutput]:
     """The required outputs of the agent that are stale, by key. ``since``
-    is the start of the count. An output that ``agent.toml`` declares and
-    the app did not create yet does not count."""
+    is the start of the count, no earlier than ``floor`` (the HA recovery,
+    TASK-136). An output that ``agent.toml`` declares and the app did not
+    create yet does not count."""
     found: list[StaleOutput] = []
     if not required:
         return found
@@ -108,7 +114,10 @@ def stale_outputs(
         if seconds is None:
             continue
         since = latest(
-            last_write_at(conn, row, shadow=shadow), row.created_at, switched
+            last_write_at(conn, row, shadow=shadow),
+            row.created_at,
+            switched,
+            floor,
         )
         if since is not None and is_stale(since, seconds, now):
             found.append(StaleOutput(row.key, since, seconds))
