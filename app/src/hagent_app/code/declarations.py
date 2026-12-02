@@ -211,26 +211,25 @@ def _last_event(
 @dataclass(frozen=True, slots=True)
 class RunDeclarations:
     """The parts of ``agent.toml`` that a one-off run uses: the entry
-    function, the invocation form and the required outputs (TASK-108)."""
+    function and the invocation form."""
 
     entry: str
     invocation: InvocationForm
-    required_outputs: Mapping[str, tuple[str, ...]]
 
 
 def entry_of(run_tree: RunTree, last: Declarations | None) -> RunDeclarations:
-    """The entry function, the invocation form and the required outputs of
-    a one-off run (``code/oneoff.py``): the form check of ``agent.toml`` in
-    the run tree, else the last valid version, else the defaults. It records
+    """The entry function and the invocation form of a one-off run
+    (``code/oneoff.py``): the form check of ``agent.toml`` in the run tree,
+    else the last valid version, else the defaults. It records
     nothing and applies nothing, so a test run never changes the
     declarations."""
     data = _read(run_tree)
     parsed = data if isinstance(data, Invalid) else parse(data)
     if not isinstance(parsed, Invalid):
-        return RunDeclarations(parsed.entry, parsed.invocation, parsed.required_outputs)
+        return RunDeclarations(parsed.entry, parsed.invocation)
     if last is not None:
-        return RunDeclarations(last.entry, last.invocation, last.required_outputs)
-    return RunDeclarations(DEFAULT_ENTRY, "dict", {})
+        return RunDeclarations(last.entry, last.invocation)
+    return RunDeclarations(DEFAULT_ENTRY, "dict")
 
 
 def _read(run_tree: RunTree) -> bytes | Invalid:

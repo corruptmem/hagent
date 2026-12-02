@@ -19,7 +19,8 @@ from hagent_app import json_text
 type Status = Literal["ok", "invalid", "failed"]
 # ``outputs`` goes with the status ``ok``: the result was valid, but the app
 # could not set its outputs. ``missing_output`` goes with the status ``ok``
-# too: the invocation did not write a required output (TASK-108).
+# too: the invocation did not write a required output (TASK-108). TASK-126
+# removed that check; old records keep the value.
 type Failure = Literal[
     "exception",
     "limit",

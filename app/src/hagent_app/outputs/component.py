@@ -478,8 +478,9 @@ class OutputsComponent:
         ]
 
     async def overview(self, agent_id: str) -> list[dict[str, Any]]:
-        """The outputs of the agent with their state (TASK-111): the
-        required kinds, the latest live and shadow write and the freshness."""
+        """The outputs of the agent with their state (TASK-111): whether
+        each is required and its staleness duration (TASK-126), the latest
+        live and shadow write and the freshness."""
         # Imported here: the declarations import the tools, and the tools
         # import this package (import cycle).
         from hagent_app.code.declarations import get_last_valid  # noqa: PLC0415
@@ -492,7 +493,7 @@ class OutputsComponent:
             if agent is None:
                 raise StoreError("agent_not_found", "the agent is gone")
             rows = store.list_for(conn, agent_id)
-            required: Mapping[str, tuple[str, ...]] = {}
+            required: Mapping[str, int] = {}
             if agent.definition.kind == "code":
                 last = get_last_valid(conn, agent_id)
                 if last is not None:
@@ -504,6 +505,7 @@ class OutputsComponent:
                 required=required,
                 shadow=agent.definition.mode == "shadow",
                 link=link,
+                now=datetime.now(UTC),
             )
 
         items = await self._db().run(read)

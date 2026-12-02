@@ -1341,11 +1341,11 @@ export const TERMS = {
   },
   "output.freshness": {
     name: "State",
-    text: "fresh: the required output is current. stale: the output is required, and a later invocation of a required kind did not write or confirm it. missing: the agent did not write the output yet. unavailable: HA shows no value, because the value is empty or the link to HA is down. An output that is not required shows only the age of its value. A shadow agent uses its shadow writes.",
+    text: "fresh: the required output got a write or a confirmation within its staleness duration. stale: it did not. missing: the agent did not write the output yet. unavailable: HA shows no value, because the value is empty or the link to HA is down. An optional output shows only the age of its value. A shadow agent uses its shadow writes.",
   },
   "output.required": {
     name: "Required",
-    text: "The invocations that must write this output (agent.toml). each: every invocation kind. no: the output is not required. An invocation that does not write a required output gets the error missing output.",
+    text: "Each output of a code agent is required, unless agent.toml sets required = false. The agent must write or confirm a required output within its staleness duration (stale_after_seconds, default 5 min). Else its next turn gets a stale outputs error. no: the output is optional.",
   },
   "output.mode": {
     name: "Mode",

@@ -40,10 +40,11 @@ export function valueText(
   return unit ? `${String(value)} ${unit}` : String(value);
 }
 
-/** The required kinds as short text: "each", a list, or "no". */
-export function requiredText(required: string[] | null): string {
-  if (required === null) return "no";
-  return required.length ? required.join(", ") : "each";
+/** Whether an output is required, with its staleness duration: "within
+ * 5 min" or "no". */
+export function requiredText(output: OutputState): string {
+  if (!output.required || output.stale_after_seconds === null) return "no";
+  return `within ${durationText(output.stale_after_seconds * 1000)}`;
 }
 
 export const FRESHNESS_TONE: Record<NonNullable<Freshness>, Tone> = {

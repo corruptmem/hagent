@@ -5,9 +5,9 @@ Terms:
 - **Mode**: ``live`` or ``shadow`` (design-code-first 16). An agent that is
   not a code agent is always live. The state of an output looks at the
   writes of the current mode of the agent only.
-- **Required kinds**: the invocation kinds that must write the output
-  (TASK-108), from the last valid ``agent.toml``. An empty list means each
-  kind. ``None`` means that the output is not required.
+- **Required output** and **staleness duration**: see ``staleness``
+  (TASK-126). ``required`` maps each required key to its duration in
+  seconds. An agent that is not a code agent has no required outputs.
 - **Current write**: the newest write of the output in the mode of the
   agent: the newest live write for a live agent, the newest shadow write
   for a shadow agent. A shadow agent never shows a live write, and a live
@@ -21,25 +21,24 @@ Terms:
      empty, the integration link is down, or the link leaves out the
      outputs of the agent for their size. The link checks apply to a live
      agent only.
-  3. ``None`` (no state): the output is not required. Many writers write
+  3. ``None`` (no state): the output is optional. Many writers write
      only on a change, so the age of the value tells nothing about the
      agent. The tab shows the age instead (``changed_at``).
-  4. ``stale``: the output is required, and a code invocation of a
-     required kind started after the last write. That invocation did not
-     write or confirm the output, so the value is older than the agent
-     expects.
+  4. ``stale``: the output is required, and its current write is older
+     than its staleness duration. A live confirmation counts as a write.
   5. ``fresh``: none of the above.
 
-The state uses no time limit: it comes from the records only.
 """
 
 from __future__ import annotations
 
 import sqlite3
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from typing import Any, Literal
 
 from hagent_app.outputs import history
+from hagent_app.outputs.staleness import is_stale
 from hagent_app.outputs.store import OutputRow
 
 type Freshness = Literal["fresh", "stale", "missing", "unavailable"] | None
@@ -47,27 +46,24 @@ type Freshness = Literal["fresh", "stale", "missing", "unavailable"] | None
 # link leaves out the outputs of the agent (``outputs_withheld``).
 type LinkState = Literal["link_down", "withheld"] | None
 
-# Each invocation kind that ``required = true`` names (TASK-108).
-ALL_REQUIRED_KINDS = ("event", "schedule", "call", "peer", "input")
-
 
 def freshness(
     last: history.Write | None,
     *,
-    required: Sequence[str] | None,
-    later_run: bool,
+    stale_after: int | None,
+    now: datetime,
     link: LinkState,
     shadow: bool,
 ) -> Freshness:
-    """The freshness of one output. ``later_run`` is true when a code
-    invocation of a required kind started after ``last``."""
+    """The freshness of one output. ``stale_after`` is the staleness
+    duration of a required output, or ``None`` for an optional output."""
     if last is None:
         return "missing"
     if is_empty(last.value) or (not shadow and link is not None):
         return "unavailable"
-    if required is None:
+    if stale_after is None:
         return None
-    return "stale" if later_run else "fresh"
+    return "stale" if is_stale(last.written_at, stale_after, now) else "fresh"
 
 
 def is_empty(value: Any) -> bool:
@@ -75,31 +71,19 @@ def is_empty(value: Any) -> bool:
     return value is None or value == ""
 
 
-def _later_run(
-    conn: sqlite3.Connection, agent_id: str, after: str, kinds: Sequence[str]
-) -> bool:
-    use = tuple(kinds) or ALL_REQUIRED_KINDS
-    marks = ", ".join("?" for _ in use)
-    row = conn.execute(
-        "SELECT 1 FROM code_invocations WHERE agent_id = ? AND started_at > ?"  # noqa: S608
-        f" AND kind IN ({marks}) LIMIT 1",
-        (agent_id, after, *use),
-    ).fetchone()
-    return row is not None
-
-
 def overview(  # noqa: PLR0913 - the parts of one state
     conn: sqlite3.Connection,
     agent_id: str,
     rows: Sequence[OutputRow],
     *,
-    required: Mapping[str, Sequence[str]],
+    required: Mapping[str, int],
     shadow: bool,
     link: LinkState,
+    now: datetime,
 ) -> list[dict[str, Any]]:
     """The state of each output: the latest live and shadow write, the
     current write, the time of its value and the freshness. Each output
-    costs at most four indexed reads, so the cost does not grow past the
+    costs at most three indexed reads, so the cost does not grow past the
     bound of the history."""
     items: list[dict[str, Any]] = []
     for row in rows:
@@ -118,13 +102,8 @@ def overview(  # noqa: PLR0913 - the parts of one state
                 changed=True,
             )
         would = history.latest(conn, agent_id, row.key, shadow=True)
-        kinds = required.get(row.key)
+        stale_after = required.get(row.key)
         last = would if shadow else live
-        later = (
-            kinds is not None
-            and last is not None
-            and _later_run(conn, agent_id, last.written_at, kinds)
-        )
         changed_at = (
             None
             if last is None
@@ -135,7 +114,8 @@ def overview(  # noqa: PLR0913 - the parts of one state
         items.append(
             {
                 **row.public(),
-                "required": None if kinds is None else list(kinds),
+                "required": stale_after is not None,
+                "stale_after_seconds": stale_after,
                 "last_live": None if live is None else live.public(),
                 "last_shadow": None if would is None else would.public(),
                 "mode": "shadow" if shadow else "live",
@@ -143,8 +123,8 @@ def overview(  # noqa: PLR0913 - the parts of one state
                 "changed_at": changed_at,
                 "freshness": freshness(
                     last,
-                    required=kinds,
-                    later_run=later,
+                    stale_after=stale_after,
+                    now=now,
                     link=link,
                     shadow=shadow,
                 ),

@@ -2473,24 +2473,34 @@ starts a sandbox process.
   invocation kind, not `timeout` (see below);
 - an invalid result: the first validation error code and its path;
 - an `agent.toml` error or an import error: the kind and the file;
-- a missing required output (TASK-108): the missing keys and the
-  invocation kind.
+- stale required outputs (TASK-126): the stale keys.
 
-**Required outputs (TASK-108).** An output table in `agent.toml` can take
-`required`: `true` for each invocation kind, or a list of kinds (the
-source filter). The agent owns this declaration, as it owns the outputs.
-After each valid result, the app checks that the invocation wrote each
-required output of its kind. A write is a value in `outputs` of the
-result (`None`, which HA shows as unknown, counts; to keep a value, send it again unchanged) or an `output.set` call
-that went through. A miss does not change the status or the response of
-the invocation. It is a failure with the fingerprint
-`missing_output:<keys>:<kind>`, and it enters the pending wake as an
-`error` reason. So it merges, counts, wakes the agent and blocks after
-the fix attempts like an exception. The wake has no reason kind of its
-own for it: the existing error path carries it to the model. Live
-invocations and shadow invocations get the same check. A test run
-(section 9.5) reports the missing outputs in its result and adds nothing
-to the pending wake.
+**Required outputs (TASK-126).** Each output in `agent.toml` is
+required. `required = false` makes an output optional. The agent owns
+this declaration, as it owns the outputs. A required output must get a
+write or a confirmation (the same value sent again) within its staleness
+duration: `stale_after_seconds` of the output, else of `[freshness]`
+(default 300). A write is a value in `outputs` of a result or an
+`output.set` call. An invalid value keeps the last valid version.
+
+The wake service checks the required outputs every 60 seconds, in live
+and in shadow mode. A required output is stale when its newest write in
+the mode of the agent is older than its duration. An output with no write
+counts from its creation. For each new set of stale outputs, the service
+adds one failure with the fingerprint `stale_outputs:<keys>`. It enters
+the pending wake as an `error` reason. So it merges, wakes the agent and
+blocks after the fix attempts like an exception. Its text says that the
+agent must keep each required output up to date, or mark it optional. The
+same set adds no second failure. When no output is stale, the warning
+clears, and a pending failure of the set goes. The Outputs tab uses the
+same rule: a required output is fresh within its duration and stale after
+it. An optional output shows only the age of its value.
+
+TASK-126 replaced the check of TASK-108. That check required a write from
+each invocation of the listed kinds. An agent that writes only on a
+change failed it, and a slow writer passed it. The list form of
+`required` now loads as `true`, with a note. Old records keep the failure
+`missing_output`.
 
 **Merge.** The app reuses the coalescing of task-57. The merge key of a
 pending error wake is the agent. Each failure adds to the count of its

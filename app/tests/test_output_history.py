@@ -9,8 +9,10 @@
 - The ``actions`` view of the audit log leaves out ``output.set``.
 - TASK-125: the current write follows the mode of the agent only; an
   output that is not required has no freshness, only the time of its
-  value; the ``actions`` view lists only HA writes (live, shadow or
-  refused), not reads, ``git`` calls or ``output.set``.
+  value; TASK-126: a required output is fresh within its staleness
+  duration and stale after it, and a live confirmation counts; the
+  ``actions`` view lists only HA writes (live, shadow or refused), not
+  reads, ``git`` calls or ``output.set``.
 - Scope: the history route of one agent never shows the writes of another
   agent.
 """
@@ -19,6 +21,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -26,14 +29,13 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent
 from hagent_app.agents.store import delete_agent
-from hagent_app.code import records
-from hagent_app.code.records import CodeRecord
 from hagent_app.http import HttpServer
 from hagent_app.inspection import queries
 from hagent_app.inspection.api import HA_ACTION_TOOLS, HA_ACTIONS
 from hagent_app.outputs import history
 from hagent_app.outputs.overview import freshness
 from hagent_app.outputs.overview import overview as output_overview
+from hagent_app.outputs.staleness import stale_outputs
 from hagent_app.outputs.store import list_for
 from hagent_app.tools import ToolContext, ToolResult
 from hagent_app.tools.audit import AuditCall, AuditLog
@@ -87,33 +89,37 @@ def _write(value: Any, at: str = "2026-12-02T10:00:00+00:00") -> history.Write:
 # ------------------------------------------------------------ freshness
 
 
+NOW = datetime(2026, 12, 2, 10, 10, tzinfo=UTC)
+
+
 def test_the_freshness_states() -> None:
     def state(last: history.Write | None, **kw: Any) -> str | None:
         parts: dict[str, Any] = {
-            "required": None,
-            "later_run": False,
+            "stale_after": None,
+            "now": NOW,
             "link": None,
             "shadow": False,
         }
         return freshness(last, **(parts | kw))
 
+    # _write is at 10:00:00, ten minutes before NOW.
     assert state(None) == "missing"
     assert state(None, link="link_down") == "missing"
     assert state(_write(None)) == "unavailable"
     assert state(_write("")) == "unavailable"
-    assert state(_write(""), required=[]) == "unavailable"
+    assert state(_write(""), stale_after=300) == "unavailable"
     assert state(_write(1), link="link_down") == "unavailable"
     assert state(_write(1), link="withheld") == "unavailable"
     # A shadow agent has no entity in HA: the link does not count.
-    assert state(_write(1), required=[], link="link_down", shadow=True) == "fresh"
-    assert state(_write(1), required=[], later_run=True) == "stale"
-    assert state(_write(1), required=["event"], later_run=True) == "stale"
-    assert state(_write(1), required=[], later_run=False) == "fresh"
+    assert state(_write(1), stale_after=900, link="link_down", shadow=True) == "fresh"
+    # Required: fresh within the duration, stale after it.
+    assert state(_write(1), stale_after=600) == "fresh"
+    assert state(_write(1), stale_after=599) == "stale"
+    assert state(_write(1), stale_after=300) == "stale"
     # 0 and false are values.
-    assert state(_write(0), required=[]) == "fresh"
-    assert state(_write(False), required=[]) == "fresh"
-    # Not required: no freshness, whatever the age and the later runs.
-    assert state(_write(1), required=None, later_run=True) is None
+    assert state(_write(0), stale_after=900) == "fresh"
+    assert state(_write(False), stale_after=900) == "fresh"
+    # Optional: no freshness, whatever the age.
     assert state(_write(1, at="2000-01-01T00:00:00+00:00")) is None
     assert state(_write(1), link="link_down", shadow=True) is None
 
@@ -147,7 +153,8 @@ async def test_each_live_write_has_a_row_with_its_invocation(
     assert item["last_live"]["invocation_id"] == "inv-3"
     assert item["last_live"]["value"] == "Lounge"
     assert item["last_shadow"] is None
-    assert item["required"] is None
+    assert item["required"] is False
+    assert item["stale_after_seconds"] is None
     assert item["mode"] == "live"
     assert item["last"] == item["last_live"]
     # Not required: no freshness. The test sets no link state.
@@ -218,52 +225,101 @@ async def test_a_link_problem_makes_a_live_output_unavailable(
 # ------------------------------------------------------- required and stale
 
 
-def _run(conn: sqlite3.Connection, agent_id: str, kind: str, at: str) -> None:
-    records.insert(
-        conn,
-        CodeRecord(
-            invocation_id=f"run-{kind}-{at}",
-            agent_id=agent_id,
-            kind=kind,
-            mode="live",
-            started_at=at,
-            ended_at=at,
-            wall_ms=1.0,
-            status="ok",
-        ),
+def _at(conn: sqlite3.Connection, agent_id: str, at: str) -> None:
+    """Move each write of the agent to the time ``at``."""
+    conn.execute(
+        "UPDATE output_writes SET written_at = ? WHERE agent_id = ?", (at, agent_id)
     )
 
 
-async def test_a_required_output_is_stale_after_a_run_without_a_write(
-    env: Env,
-) -> None:
+async def test_a_required_output_is_fresh_within_its_duration(env: Env) -> None:
     agent = await env.agent()
     await _create(env, agent, ROOM)
     await _create(env, agent, FLOW)
     await _set(env, agent, {"room": "Hall", "flow": 20.0}, "inv-1")
+    await env.h.db.run(lambda c: _at(c, agent.id, "2026-01-02T10:00:00+00:00"))
 
-    def state(conn: sqlite3.Connection) -> dict[str, str]:
-        rows = list_for(conn, agent.id)
-        items = output_overview(
-            conn,
-            agent.id,
-            rows,
-            required={"room": ("event",), "flow": ()},
-            shadow=False,
-            link=None,
+    def state(now: datetime) -> Any:
+        def run(conn: sqlite3.Connection) -> dict[str, Any]:
+            items = output_overview(
+                conn,
+                agent.id,
+                list_for(conn, agent.id),
+                required={"room": 300, "flow": 900},
+                shadow=False,
+                link=None,
+                now=now,
+            )
+            return {
+                i["key"]: (i["freshness"], i["required"], i["stale_after_seconds"])
+                for i in items
+            }
+
+        return run
+
+    at = datetime(2026, 1, 2, 10, 0, tzinfo=UTC)
+    assert await env.h.db.run(state(at + timedelta(minutes=4))) == {
+        "room": ("fresh", True, 300),
+        "flow": ("fresh", True, 900),
+    }
+    assert await env.h.db.run(state(at + timedelta(minutes=6))) == {
+        "room": ("stale", True, 300),
+        "flow": ("fresh", True, 900),
+    }
+    # A confirmation (the same value sent again) counts as a write.
+    await _set(env, agent, {"room": "Hall"}, "inv-2")
+    now = datetime.now(UTC)
+    states = await env.h.db.run(state(now + timedelta(minutes=1)))
+    assert states["room"][0] == "fresh"
+    assert states["flow"][0] == "stale"
+
+
+async def test_the_stale_rule_of_the_periodic_check(env: Env) -> None:
+    """``stale_outputs``: the same rule for the wake service, live and
+    shadow, with the creation time when an output has no write."""
+    agent = await env.agent()
+    await _create(env, agent, ROOM)
+    await _create(env, agent, FLOW)
+
+    def stale(now: datetime, *, shadow: bool = False, **req: int) -> Any:
+        def run(conn: sqlite3.Connection) -> list[tuple[str, int]]:
+            found = stale_outputs(
+                conn,
+                agent.id,
+                req or {"room": 300, "flow": 300},
+                shadow=shadow,
+                now=now,
+            )
+            return [(s.key, s.seconds) for s in found]
+
+        return run
+
+    now = datetime.now(UTC)
+    # New outputs with no write get the full duration from their creation.
+    assert await env.h.db.run(stale(now)) == []
+    assert await env.h.db.run(stale(now + timedelta(minutes=6))) == [
+        ("flow", 300),
+        ("room", 300),
+    ]
+    # An optional output (not in the map) never counts.
+    assert await env.h.db.run(stale(now + timedelta(minutes=6), room=300)) == [
+        ("room", 300)
+    ]
+    await _set(env, agent, {"room": "Hall"}, "inv-1")
+    later = datetime.now(UTC) + timedelta(minutes=2)
+    assert await env.h.db.run(stale(later, room=60, flow=600)) == [("room", 60)]
+    # Shadow mode looks only at shadow writes: the live write does not
+    # count, so an old output with no shadow write is stale.
+    await env.h.db.run(
+        lambda c: c.execute(
+            "UPDATE managed_outputs SET created_at = '2026-01-01T00:00:00+00:00'"
+            " WHERE agent_id = ?",
+            (agent.id,),
         )
-        return {i["key"]: i["freshness"] for i in items}
-
-    assert await env.h.db.run(state) == {"room": "fresh", "flow": "fresh"}
-    # A schedule run after the write: only flow (each kind) is stale.
-    await env.h.db.run(lambda c: _run(c, agent.id, "schedule", "2999-01-01T00:00:00"))
-    assert await env.h.db.run(state) == {"room": "fresh", "flow": "stale"}
-    await env.h.db.run(lambda c: _run(c, agent.id, "event", "2999-01-01T00:00:01"))
-    assert await env.h.db.run(state) == {"room": "stale", "flow": "stale"}
-    # A test run never makes an output stale.
-    await env.h.db.run(lambda c: c.execute("DELETE FROM code_invocations"))
-    await env.h.db.run(lambda c: _run(c, agent.id, "test", "2999-01-01T00:00:02"))
-    assert await env.h.db.run(state) == {"room": "fresh", "flow": "fresh"}
+    )
+    assert await env.h.db.run(stale(later, shadow=True, room=600)) == [("room", 600)]
+    await env.h.db.run(lambda c: _shadow_output(c, agent.id, "x", "inv-s"))
+    assert await env.h.db.run(stale(later, shadow=True, room=600)) == []
 
 
 async def test_no_write_is_missing_and_an_old_value_counts(env: Env) -> None:
@@ -278,6 +334,7 @@ async def test_no_write_is_missing_and_an_old_value_counts(env: Env) -> None:
             required={},
             shadow=False,
             link=None,
+            now=datetime.now(UTC),
         )
         return item
 
@@ -316,9 +373,10 @@ async def test_a_shadow_write_has_a_row_and_sets_the_shadow_state(env: Env) -> N
             conn,
             agent.id,
             list_for(conn, agent.id),
-            required={"flow": ()},
+            required={"flow": 300},
             shadow=True,
             link="link_down",
+            now=datetime.now(UTC),
         )
         return item
 
@@ -490,6 +548,7 @@ def _items(agent_id: str, *, shadow: bool, required: Any = None) -> Any:
             required={} if required is None else {"room": required},
             shadow=shadow,
             link=None,
+            now=datetime(2026, 12, 2, 8, 30, tzinfo=UTC),
         )
         return item
 
@@ -556,16 +615,16 @@ async def test_an_old_output_that_is_not_required_shows_only_its_age(
     await env.h.db.run(write("idle", "inv-2", "2026-12-02T00:28:22+00:00"))
     await env.h.db.run(write("idle", "inv-3", "2026-12-02T04:00:00+00:00"))
     await env.h.db.run(write("idle", "inv-4", "2026-12-02T08:00:00+00:00"))
-    # Later runs that did not write the output.
-    await env.h.db.run(lambda c: _run(c, agent.id, "schedule", "2999-01-01T00:00:00"))
     item = await env.h.db.run(_items(agent.id, shadow=True))
     assert item["freshness"] is None
     assert item["last"]["written_at"] == "2026-12-02T08:00:00+00:00"
     # The value "idle" is unchanged since its first write.
     assert item["changed_at"] == "2026-12-02T00:28:22+00:00"
-    # Required, the same output is stale.
-    required = await env.h.db.run(_items(agent.id, shadow=True, required=()))
+    # Required, the same output is stale 30 min after its last write.
+    required = await env.h.db.run(_items(agent.id, shadow=True, required=300))
     assert required["freshness"] == "stale"
+    required = await env.h.db.run(_items(agent.id, shadow=True, required=3600))
+    assert required["freshness"] == "fresh"
     # An empty value is unavailable, required or not.
     await env.h.db.run(write("", "inv-5", "2026-12-02T09:00:00+00:00"))
     item = await env.h.db.run(_items(agent.id, shadow=True))

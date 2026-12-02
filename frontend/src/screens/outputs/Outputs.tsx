@@ -125,7 +125,7 @@ export function Outputs({
                       </div>
                     </td>
                     <td>{typeText(o)}</td>
-                    {code ? <td>{requiredText(o.required)}</td> : null}
+                    {code ? <td>{requiredText(o)}</td> : null}
                     <td>{last ? valueText(last.value, o) : "–"}</td>
                     <td>
                       <WrittenAt output={o} />
@@ -245,7 +245,7 @@ function OutputCard({
         {code ? (
           <div>
             <dt>Required</dt>
-            <dd>{requiredText(output.required)}</dd>
+            <dd>{requiredText(output)}</dd>
           </div>
         ) : null}
       </dl>

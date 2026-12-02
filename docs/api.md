@@ -780,9 +780,9 @@ function is `def` or `async def`.
   that names one kind of failure, for example
   `exception:ValueError:agent/__init__.py:handle`, `limit:timeout:event`,
   `limit:thread_start:event` (a timeout after a failed thread start),
-  `invalid_result:unknown_output:outputs.flow` or
-  `missing_output:flow,mode:schedule` (a required output that the
-  invocation did not write, see "agent.toml").
+  `invalid_result:unknown_output:outputs.flow`. A record from before
+  TASK-126 can hold the failure `missing_output` (the old check of
+  required outputs). No new record gets it.
 
 ### Input invocations
 
@@ -859,7 +859,11 @@ platform = "sensor"
 name = "Flow target"
 unit = "°C"
 device_class = "temperature"
-required = ["schedule"]         # optional: true, false or invocation kinds
+required = false                # optional: true (the default) or false
+stale_after_seconds = 900       # optional: this output only
+
+[freshness]
+stale_after_seconds = 300       # optional: each required output (default)
 
 [tools]
 llm_hidden = ["ha.get_history"]
@@ -936,27 +940,37 @@ initial = "eco"
 - **Interval schedules.** The `interval` schedule type (`every_seconds`)
   exists only for `agent.toml`. `self.create` refuses it with
   `invalid_spec`.
-- **Required outputs.** TASK-108. A **required output** is a managed
-  output that each invocation of the agent must write. `required = true`
-  applies to each invocation kind. A list of kinds (`event`, `schedule`,
-  `call`, `peer`, `input`) is a **source filter**: only an invocation of a
-  listed kind must write the output. `required = false` and no field
-  mean no requirement. Another value, an empty list, an unknown kind or a
-  kind twice makes the file invalid (location
-  `outputs.<key>.required`), and the last valid version stays. The field
-  belongs to the app: the output spec in HA does not have it. A **write**
-  is a key in `outputs` of the result, or a key of an `output.set` call
-  that went through (live, shadow or dry run). The value `null`, which
-  HA shows as `unknown`, counts as a write. To keep the current value,
-  the code sends it again unchanged (a confirmation). After each valid
-  result, the app checks the required outputs of the last valid version.
-  A miss keeps the status `ok` and the response. The record gets the
-  failure `missing_output`, the fingerprint
-  `missing_output:<keys>:<kind>` (the missing keys, sorted and joined
-  with commas) and an error text. The failure enters the pending wake as
-  an `error` reason (see "Wake reasons of a code agent"). If the record
-  already has the failure `outputs`, the record keeps it, and the miss
-  enters the pending wake as its own failure with the invocation ID.
+- **Required outputs.** TASK-126. A **required output** is a managed
+  output that the agent must keep up to date. Each output in `[outputs]`
+  is required. `required = false` makes it **optional**. `required = true`
+  is the default. The old list of invocation kinds (TASK-108) loads as
+  `true`, and the check of the file gives a note. Another value makes the
+  file invalid (location `outputs.<key>.required`), and the last valid
+  version stays.
+- **Staleness duration.** The most seconds that a required output can go
+  without a write. `stale_after_seconds` in `[freshness]` sets it for
+  each required output (default 300). `stale_after_seconds` in an output
+  table sets it for that output. The value is a whole number from 10 to
+  604800 (7 days). Another value makes the file invalid (location
+  `freshness.stale_after_seconds` or
+  `outputs.<key>.stale_after_seconds`), and the last valid version stays.
+  Both fields belong to the app: the output spec in HA does not have them.
+- **Stale output.** A required output is **stale** when its newest write
+  in the mode of the agent (live or shadow) is older than its staleness
+  duration. A write is a value in `outputs` of a result or an `output.set`
+  call. A confirmation (the same value sent again) counts. An output with
+  no write counts from its creation. Every 60 seconds, the app checks the
+  stale outputs of each code agent that is on, in live and in shadow
+  mode. For each new set of stale outputs, it adds one `error` reason to
+  the pending wake (see "Wake reasons of a code agent"). The fingerprint
+  is `stale_outputs:<keys>` (the keys, sorted and joined with commas),
+  and the source is `stale_outputs`. The text names each key, the time
+  since its last write and its duration. It also tells the agent to write
+  or confirm each required output within its duration, or to set
+  `required = false`. The same set adds no second reason. When no output
+  is stale, the warning clears: a reason that still waits goes, and the
+  next stale set adds a new reason. After an app restart, a set that is
+  still stale adds one new reason.
 
 The fields of a declared input. Each input has `platform`, `name` (1 to
 64 characters, no control or format characters) and an optional `icon`
@@ -1199,9 +1213,9 @@ the wake reasons of one agent into one **pending wake**:
 
 - A failure merges by its **fingerprint** (the failure class): a count,
   the first and the last time, the latest case, and the IDs of the 5
-  newest invocations. A missing required output (TASK-108, fingerprint
-  `missing_output:...`) is an `error` reason: it merges, counts and
-  starts a turn by the same rules as an exception.
+  newest invocations. A stale-outputs warning (TASK-126, fingerprint
+  `stale_outputs:...`, see "agent.toml") is an `error` reason: it merges,
+  counts and starts a turn by the same rules as an exception.
 - An attention request merges by its text, with a count.
 - A schedule, a commit reminder, a request decision and a chat message
   merge into any turn.
@@ -2478,13 +2492,6 @@ same time: a third one ends with the status `error` and the code
 - A failed run also has `exception` and `traceback`, or `limit`. An
   invalid run has `validation_errors`. A run that did not start has
   `kind`, `error` and `stderr`.
-- A run that ends `ok` without a write of a required output (TASK-108)
-  has `missing_outputs` (the keys, sorted) and `warning` (the text that a
-  live invocation records). The run uses the required outputs of the
-  `agent.toml` in the tree if its form is valid, else of the last valid
-  version, with the source filter of the kind `call`. A test run adds
-  nothing to the pending wake. `code.test_invoke` gives the same two
-  fields, with the filter of its kind.
 - `stdout` and `stderr` hold the last 3000 characters of each.
   `output_cut` is then true.
 
@@ -3191,10 +3198,11 @@ A rule write can name a managed output instead of a service:
 the agent, as `self.list` returns them, with their state (TASK-111). The
 Outputs tab of the UI shows this list. Each item also has these fields:
 
-- `required`: the invocation kinds that must write the output (TASK-108,
-  the last valid `agent.toml`). `[]` means each kind. `null` means that
-  the output is not required, and is the value for each agent that is not
-  a code agent.
+- `required`: `true` for a required output (TASK-126, the last valid
+  `agent.toml`). `false` for an optional output, and for each output of
+  an agent that is not a code agent.
+- `stale_after_seconds`: the staleness duration of a required output, or
+  `null`.
 - `last_live`: the newest live write, or `null`. A live write is a write
   that went to HA: a change or a confirmation. A value from before the
   write history has `id` 0 and no invocation ID.
@@ -3222,8 +3230,9 @@ Outputs tab of the UI shows this list. Each item also has these fields:
   3. `null`: the output is not required. A value that does not change can
      stay for a long time, so the app does not judge its age. The tab
      shows the age from `changed_at` and `last` instead.
-  4. `stale`: the output is required, and a code invocation of a required
-     kind started after the last write.
+  4. `stale`: the output is required, and the current write is older
+     than its staleness duration (TASK-126, see "agent.toml"). A
+     confirmation counts as a write.
   5. `fresh`: none of the above.
 
 A write has this form:

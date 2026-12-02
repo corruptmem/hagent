@@ -61,7 +61,6 @@ MODEL_TOOLS = frozenset({"llm.ask", "llm.decide"})
 TOOL_CALL_LIMIT = "tool_call_limit"
 MODEL_CALL_LIMIT = "model_call_limit"
 UNAVAILABLE = "unavailable"
-OUTPUT_SET = "output.set"
 
 
 @dataclass(slots=True)
@@ -93,9 +92,6 @@ class CodeCalls:
     model_calls: int = 0
     # The limits that have their audit row in this invocation.
     audited_limits: set[str] = field(default_factory=set)
-    # The output keys of each ``output.set`` call that went through: live,
-    # shadow or dry run (TASK-108, required outputs).
-    written: set[str] = field(default_factory=set)
 
     @property
     def context(self) -> ToolContext:
@@ -149,12 +145,7 @@ class CodeCalls:
                     executor, tool, args, MODEL_CALL_LIMIT, message
                 )
             self.model_calls += 1
-        result = await executor.execute(ctx, tool, args)
-        if tool == OUTPUT_SET and result.ok:
-            values = args.get("values")
-            if isinstance(values, dict):
-                self.written.update(str(k) for k in values)
-        return result
+        return await executor.execute(ctx, tool, args)
 
     @staticmethod
     async def _shadow_now(check: Callable[[], Awaitable[bool]]) -> bool:

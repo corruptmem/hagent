@@ -40,8 +40,6 @@ from hagent_app.code.channel import ErrorFrame
 from hagent_app.code.contract import (
     ReturnedValue,
     check_result_async,
-    missing_outputs,
-    missing_text,
 )
 from hagent_app.code.declarations import entry_of, get_last_valid
 from hagent_app.code.runtree import RunTree, copy_tree
@@ -221,7 +219,6 @@ class OneOffRunner:
                 kind,
                 result_schema,
                 folders,
-                run_decl.required_outputs,
             )
         finally:
             await asyncio.shield(self._remove(sandbox, folders))
@@ -237,7 +234,6 @@ class OneOffRunner:
         kind: InvocationKind,
         result_schema: Mapping[str, Any] | None,
         folders: _Folders,
-        required: Mapping[str, tuple[str, ...]],
     ) -> dict[str, Any]:
         worker = Worker(sandbox.runtime, config)
         notes: list[str] = []
@@ -298,14 +294,7 @@ class OneOffRunner:
                 "validation_errors": [e.to_data() for e in checked.errors][:20],
             }
         result = checked.result
-        data |= {"status": "ok", "result": result.model_dump(mode="json")}
-        # Required outputs (TASK-108): the run reports a miss. A test run
-        # adds nothing to the pending wake.
-        missing = missing_outputs(required, kind, [*result.outputs, *calls.written])
-        if missing:
-            data["missing_outputs"] = missing
-            data["warning"] = missing_text(missing, kind)
-        return data
+        return data | {"status": "ok", "result": result.model_dump(mode="json")}
 
     async def _folders(
         self, sandbox: Sandbox, repos: RepoService, agent: Agent, group: int | None

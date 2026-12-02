@@ -38,7 +38,8 @@ function output(change: Partial<OutputState> = {}): OutputState {
     unique_id: `${AGENT_ID}_output_flow`,
     created_at: "2026-12-01T10:00:00+00:00",
     updated_at: "2026-12-01T10:00:00+00:00",
-    required: ["event", "schedule"],
+    required: true,
+    stale_after_seconds: 300,
     last_live: write(),
     last_shadow: null,
     mode: "live",
@@ -55,7 +56,8 @@ const ROOM = output({
   name: "Room",
   spec: { key: "room", name: "Room", platform: "sensor" },
   value: "Hall",
-  required: null,
+  required: false,
+  stale_after_seconds: null,
   last_live: null,
   last: null,
   changed_at: null,
@@ -137,7 +139,7 @@ describe("Outputs tab", () => {
     if (!flow) throw new Error("no row");
     expect(flow).toHaveTextContent("Flow target");
     expect(flow).toHaveTextContent("sensor · °C");
-    expect(flow).toHaveTextContent("event, schedule");
+    expect(flow).toHaveTextContent("within 5 min");
     expect(flow).toHaveTextContent("21.5 °C");
     expect(flow).toHaveTextContent("fresh");
     expect(flow).toHaveTextContent("sensor.test_agent_flow_target");
@@ -229,7 +231,8 @@ describe("Outputs tab", () => {
     fakeApi(
       reply([
         output({
-          required: null,
+          required: false,
+          stale_after_seconds: null,
           freshness: null,
           last_live: last,
           last,
@@ -314,7 +317,8 @@ describe("Outputs tab", () => {
         output({
           key: "room",
           name: "Room",
-          required: null,
+          required: false,
+          stale_after_seconds: null,
           freshness: null,
           changed_at: new Date(Date.now() - 3 * 3600 * 1000).toISOString(),
         }),

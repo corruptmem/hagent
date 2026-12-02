@@ -41,8 +41,9 @@ import asyncio
 import contextlib
 import logging
 import os
+import sqlite3
 from collections.abc import Awaitable, Callable, Mapping
-from datetime import UTC, tzinfo
+from datetime import UTC, datetime, tzinfo
 from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -431,6 +432,9 @@ class CodeComponent:
         self._track(self._every(schedule, waker.check_schedules, "the wake schedules"))
         self._track(self._every(dirty, waker.check_dirty, "the commit reminders"))
         self._track(
+            self._every(schedule, waker.check_stale_outputs, "the stale output check")
+        )
+        self._track(
             self._every(
                 schedule, waker.check_cache_expiry, "the cache expiry compactions"
             )
@@ -438,10 +442,32 @@ class CodeComponent:
 
     async def _make_waker(self, ctx: AppContext) -> Waker:
         from hagent_app.code.declarations import get_last_valid  # noqa: PLC0415
+        from hagent_app.outputs.staleness import (  # noqa: PLC0415
+            StaleOutput,
+            stale_outputs,
+        )
 
         async def wake_cron(agent_id: str) -> str | None:
             found = await ctx.db.run(lambda c: get_last_valid(c, agent_id))
             return None if found is None else found.wake_cron
+
+        async def stale(agent: Agent, now: datetime) -> list[StaleOutput]:
+            """The stale required outputs of the last valid ``agent.toml``
+            (TASK-126), in the current mode of the agent."""
+
+            def run(conn: sqlite3.Connection) -> list[StaleOutput]:
+                found = get_last_valid(conn, agent.id)
+                if found is None or not found.required_outputs:
+                    return []
+                return stale_outputs(
+                    conn,
+                    agent.id,
+                    found.required_outputs,
+                    shadow=agent.definition.mode == "shadow",
+                    now=now,
+                )
+
+            return await ctx.db.run(run)
 
         waker = Waker(
             WakeParts(
@@ -452,6 +478,7 @@ class CodeComponent:
                 time_zone=lambda: self._time_zone,
                 events=self._events,
                 budget_left=self.budget_left,
+                stale_outputs=stale,
             )
         )
         await waker.load()

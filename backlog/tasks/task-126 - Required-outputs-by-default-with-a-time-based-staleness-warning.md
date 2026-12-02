@@ -1,9 +1,11 @@
 ---
 id: TASK-126
 title: 'Required outputs by default, with a time-based staleness warning'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder'
 created_date: '2026-12-02 08:36'
+updated_date: '2026-12-02 09:02'
 labels: []
 dependencies: []
 priority: high
@@ -25,3 +27,20 @@ Operator decision 2026-12-02, replacing the per-invocation check of TASK-108: ev
 - [ ] #4 The per-invocation missing_output check is removed; tests updated; the Outputs tab freshness matches this rule
 - [ ] #5 Docs (api.md agent.toml and wake reasons, design-code-first), help text and a changes/ fragment
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. agent.toml: each output is required by default; required = false opts out; the old list form loads as required with a note. [freshness] stale_after_seconds (default 300) and a per-output stale_after_seconds; a bad value makes the file invalid, so the last valid version stays. Stored form: optional_outputs, stale_after_seconds, output_stale_after (an old stored form loads with all outputs required).
+2. outputs/staleness.py: one rule. A required output is stale when its newest write or confirmation in the current mode (else its creation) is older than its duration.
+3. Overview (TASK-125 tab): required outputs fresh within the duration, stale after; optional outputs age only. API: required (bool), stale_after_seconds.
+4. Waker check_stale_outputs on the schedule timer: one failure per agent and set of stale keys (fingerprint stale_outputs:<keys>, source stale_outputs), text says to write or confirm within the duration or set required = false; no repeat while the set stays the same; clears when none is stale. Live and shadow.
+5. Remove the per-invocation missing_output check (runtime, oneoff, contract) and its source filter; records keep the failure value readable.
+6. Docs (api.md agent.toml and wake reasons, design-code-first), help text, changes/TASK-126.md, tests.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Built: agent_toml.py makes each output required (required = false opts out; the old kinds list loads as true with a note); [freshness] stale_after_seconds (10..604800, default 300) and a per-output stale_after_seconds; a bad value makes the file invalid. Declarations.required_outputs is now key -> seconds; stored form gets optional_outputs, freshness, output_stale_after; an old stored form loads with all outputs required. outputs/staleness.py holds the one rule (newest write in the agent's mode, confirmations count, else creation time). Overview freshness uses it (required: fresh/stale by duration; optional: age only); API required is bool plus stale_after_seconds. Waker.check_stale_outputs runs on the 60 s schedule timer, live and shadow: one error failure per new set (fingerprint stale_outputs:<keys>, source stale_outputs), no repeat for the same set, clears a pending reason when nothing is stale; in-memory state, so a restart warns once more. Removed the per-invocation missing_output check (runtime, oneoff, contract helpers, CodeCalls.written, the test-run missing_outputs/warning fields); records keep the failure value. output.set code text, client modules and the template uv.lock hash regenerated. Tests: test_code_required_outputs.py rewritten; test_output_history time rule and stale_outputs; declarations and turn tool tests updated. npm run check passes; harness screenshots at 360 and 1440 px have no overflow.
+<!-- SECTION:NOTES:END -->
