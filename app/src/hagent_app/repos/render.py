@@ -45,6 +45,8 @@ OLD_OPERATOR = "OPERATOR.md"
 OLD_PATHS = (OLD_CORE, OLD_OPERATOR)
 # The table of agent.toml that holds the core.
 CORE_KEY = "core"
+# The [judge] table of agent.toml (TASK-109): the configuration of the judge.
+JUDGE_KEY = "judge"
 
 # Definition fields that hold free JSON. TOML has no null, so the core
 # holds each of them as JSON text.

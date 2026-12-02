@@ -113,7 +113,7 @@ every default value.
 | `kind` | `pipeline` or `code` | `pipeline` | The kind of agent (see "Code agents"). The kind is fixed when the agent is made: an edit, a restore or a reset cannot change it. A definition without this field is a `pipeline` agent. |
 | `mode` | `live` or `shadow` | `live` | `shadow` only for the kind `code`, else `definition_invalid`. In `live` mode the app carries out each write of the code. In `shadow` mode the code runs on real invocations, and the app records each write but carries out none (see "Shadow mode"). A definition from before this field loads with `live`, and a save of it adds no version. |
 | `instructions` | text | (needed) | 1 to 100,000 characters. The fallback instructions. For a code agent, the first text of `AGENTS.md` in its repository. |
-| `operator_instructions` | text or `null` | `null` | 1 to 100,000 characters, not blank. Only for the kind `code`, else `definition_invalid`. The text of the protected file `OPERATOR.md` (see "Code agents"). |
+| `operator_instructions` | text or `null` | `null` | 1 to 100,000 characters, not blank. Only for the kind `code`, else `definition_invalid`. The text of the operator section of `AGENTS.md` (see "Code agents"). |
 | `models.chat` | model | (needed) | The **fallback model**: the model of each agent turn. |
 | `models.summary` | model or `null` | `null` | `null` means: use `models.chat`, with its `reasoning_effort`. |
 | `models.cache_lifetime` | cache lifetime or `null` | `null` | The prompt cache lifetime of the chat model. `null` uses `default_cache_lifetime` of the settings where the model supports it, else the provider default. A save refuses a lifetime that the lifetime table does not list for `models.chat` (see "Cache lifetimes"). |
@@ -206,7 +206,7 @@ every default value.
 | `turns.attention_interval_minutes` | integer | `60` | 0 to 1440. Code agents only. The minimum time between two attention turns. |
 | `turns.attention_turns_per_day` | integer | `6` | 0 to 288. Code agents only. The most attention turns in the last 24 hours. |
 | `turns.commit_reminder_hours` | integer | `6` | 1 to 168. Code agents only. A working tree that stays dirty for this time adds the wake reason `commit_reminder`. |
-| `turns.goal_stall_turns` | integer | `6` | 1 to 100. Code agents only. The agent distils its goal from the operator instructions (design-code-first section 11.2). After this count of idle turns in a row, the goal escalates. An idle turn is an ok turn in which the goal loop ran, the agent had goal work that it could do (not every open milestone waits for time or outside data), and no milestone progressed. A turn that a runaway limit ends while the goal verifier rejects its answer also counts (TASK-118): the verifier accepts the answer of a scheduled or goal follow-up turn only after progress, a wait mark on each open milestone, a blocker (`report_blocked`) or a judged claim. A turn that a chat message, a request decision, an error or an attention text woke ends at its answer and does not count. Then no follow-up turn comes, and the agent must ask the operator with `requests/OPERATOR.md` instead of going on. The decision of the operator on a request of the kind `operator`, or a change of the operator instructions, ends the escalation. A decision on a request of another kind does not. TASK-100 removed `turns.goal`: an old definition with it still loads, and the next save leaves it out. |
+| `turns.goal_stall_turns` | integer | `6` | 1 to 100. Code agents only. The agent distils its goal from the operator instructions (design-code-first section 11.2). After this count of idle turns in a row, the goal escalates. An idle turn is an ok turn in which the goal loop ran, the agent had goal work that it could do (not every open milestone waits for time or outside data), and no milestone progressed. A turn that a runaway limit ends while the goal verifier rejects its answer also counts (TASK-118): the verifier accepts the answer of a scheduled or goal follow-up turn only after progress, a wait mark on each open milestone, a blocker (`report_blocked`) or a judged claim. A turn that a chat message, a request decision, an error or an attention text woke ends at its answer and does not count. Then no follow-up turn comes, and the goal panel shows "needs operator" with the reason (TASK-109). "Resume goal" (`POST .../goal/resume`), or a change of the operator instructions, ends the escalation. A decision on a change request does not. TASK-100 removed `turns.goal`: an old definition with it still loads, and the next save leaves it out. |
 | `capabilities.thinking` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.announce_working_directory` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.report_stale_files` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
@@ -579,18 +579,20 @@ environment of the agent, and runs each invocation in a warm worker (see
   directory**, which holds the history, is
   `<data folder>/agents/<agent ID>/git/`. The repository has the one
   branch `main`. The first commit has the author `app`.
-- A **protected file** is a file of the tree that only the app writes:
-  `core.toml` (the definition without the two instruction texts),
-  `OPERATOR.md` (`operator_instructions`), `env/pyproject.toml` and
-  `env/uv.lock`. After each change of the definition, the app renders
-  `core.toml` and `OPERATOR.md` again and commits each changed file with
-  the author `operator`. The commit holds no other file. The app makes
+- TASK-109 replaced the protected files `core.toml` and `OPERATOR.md`.
+  The definition without the two instruction texts is the `[core]` table
+  of `agent.toml`, and `operator_instructions` is the operator section of
+  `AGENTS.md`, between two marker lines. A judge checks each change of
+  the agent to these files (see "List the guarded changes"). After each
+  change of the definition, the app renders the `[core]` table and the
+  operator section again and commits each changed file with the author
+  `operator`. The commit holds no other file. The app makes
   this commit from the approved content, not from the bytes in the tree.
   Git reads no attribute from the tree, so a `.gitattributes` file in the
   tree does not change the stored bytes.
-- When a protected file in the tree differs from the approved content,
-  or its mode is not 0600, the app writes the approved content back with
-  mode 0600. It records the event `protected_file_restored` with the path
+- Before TASK-109, when a protected file in the tree differed from the
+  approved content, or its mode was not 0600, the app wrote the approved
+  content back with mode 0600. No file of the tree is protected now. Old events `protected_file_restored` hold the path
   and a reason: `changed`, `missing`, `symlink`, `hard_link`,
   `not_a_file`, `too_large`, `other_device` or `mode`. The event never
   holds the content of the file in the tree.
@@ -622,7 +624,7 @@ environment of the agent, and runs each invocation in a warm worker (see
   the tree holds a run of that turn or of a later turn. The app database
   and the tree then diverged, for example after a restore of only one of
   them.
-- `core.toml` holds no `null`: a field with the value `null` is not in the
+- The `[core]` table holds no `null`: a field with the value `null` is not in the
   file. `result.schema` and `on_failure.value` hold JSON text.
 - The **environment files** are `env/pyproject.toml` and `env/uv.lock`.
   The operator owns them. The app database holds the approved copy, and
@@ -1344,7 +1346,11 @@ blocked gives 404 `not_blocked`. A body without a text `fingerprint` gives
 
 TASK-66.9.1, design-code-first 7.3. A **change request** is a file in
 `requests/` of the repository of a code agent. The agent writes it to ask
-the operator for a change of a protected setting:
+for a package. TASK-109 removed the kinds `core` and `operator`: the agent
+edits `[core]` of `agent.toml` and the judge checks it. The app no longer
+reads `requests/core.toml` or `requests/OPERATOR.md`, and a migration
+closed their pending requests as `superseded`. The rows below show the
+earlier kinds, for old requests:
 
 | File | Content |
 |---|---|
@@ -1352,7 +1358,7 @@ the operator for a change of a protected setting:
 | `requests/OPERATOR.md` | The first line `Reason: <text>`, then the full new text of the operator instructions. The app removes a copy of its own header of `OPERATOR.md`. |
 | `requests/packages.toml` | One `[[package]]` table for each package, with `name`, `specifier` (a PEP 440 version specifier such as `>=1.2,<2`, or empty for any version) and `reason`. The file holds nothing else. A URL, a marker, an extra, `pip` and `uv` are refused. |
 
-After each agent commit (`git.commit`), the app reads the three files from
+After each agent commit (`git.commit`), the app reads `requests/packages.toml` from
 the new commit, never from the working tree. It accepts a regular file of
 at most 256 KiB only: a symlink in the commit is refused. Each new or
 changed file becomes a request:
@@ -1368,10 +1374,11 @@ changed file becomes a request:
 - A file with the same content as the last request of its kind adds
   nothing, until a decision removed that file.
 
-No request changes a setting before the operator approves it. An approved
-core or `OPERATOR.md` request makes a new definition version, as "Edit an
-agent" does. The app then renders `core.toml` or `OPERATOR.md` and commits
-it with the author `operator`.
+Before TASK-109, no request changed a setting before the operator
+approved it. An approved core or `OPERATOR.md` request made a new
+definition version, as "Edit an
+agent" did. The app then rendered `core.toml` or `OPERATOR.md` and
+committed it with the author `operator`.
 
 A package request (TASK-66.9.2, design-code-first 8.3) needs no
 approval: this is the package policy of the operator. The app applies a
@@ -1751,7 +1758,7 @@ newest turn of the agent, or 0 with no turn.
 - The app records the repository event `conversation_new` with
   `{"after_turn": <turn ID>}`. It moves and deletes no file.
 - The next turn sends no message of a turn up to `after_turn`. It keeps
-  the instructions, `OPERATOR.md`, `AGENTS.md`, the plan, `knowledge/`,
+  the instructions, the operator section of `AGENTS.md`, the plan, `knowledge/`,
   `state/` and the wake reasons. Its prompt starts with a note: a new
   conversation started, `knowledge/` holds the notes of the agent, and
   `search_conversation_history` finds the earlier turns.
@@ -1778,7 +1785,7 @@ changes them.
   "stall_turns": 6,
   "goal": {
     "text": "Keep the rooms warm",
-    "criteria": [{"id": "c1", "text": "...", "cites": "<quote of OPERATOR.md>"}],
+    "criteria": [{"id": "c1", "text": "...", "cites": "<quote of the operator instructions>"}],
     "operator_sha": "<sha256>",
     "status": "active",
     "set_at": "...",
@@ -2076,7 +2083,7 @@ the end of a turn. A rejected change goes back to the accepted bytes.
 |---|---|
 | `source` | `tool` (a judged file tool call), `command`, `commit`, `turn_start` or `reload`. |
 | `verdict` | `accepted` or `rejected`. |
-| `flags` | Facts that the app finds in the change itself, with no model: `reach` (`core.mode` set to `live`, or a new manage tool, peer or knowledge store), `core` (another `[core]` table), `operator_section` (another operator section of `AGENTS.md`), `judge` (another `[judge]` table) and `goal`. |
+| `flags` | Facts that the app finds in the change itself, with no model: `reach` (a wider reach of the core: `mode` set to `live`, a tool group turned on, a higher HA level, a wider HA scope or more services, a new peer, a new knowledge store or write access to one, or a removed approval), `core` (another `[core]` table), `operator_section` (another operator section of `AGENTS.md`), `judge` (another `[judge]` table) and `goal`. |
 | `reason` | Why the change was rejected, or an empty text. |
 | `answers` | The answer to each question: `yes`, `no`, `unsure`, or `null` for a failed call. A change that a deterministic check rejected has no answers. |
 | `diff` | The unified diff that the judge saw, cut at 40,000 characters. A file that the read rules refuse (for example a symlink) has no diff. |
@@ -2087,8 +2094,11 @@ the read rules refuse, an `agent.toml` that is not valid TOML, a
 `[core]` table that is not a valid definition or that the definition
 checks refuse, a removed `agent.toml` or `AGENTS.md`, a change of
 `env/uv.lock`, and a change of `env/pyproject.toml` outside
-`[project].dependencies`. For a file tool call, these checks run before
-the tool, and the tool does not run.
+`[project].dependencies`, and a change whose diff is longer than 40,000
+characters (the judge cannot see all of it). When the guarded paths hold
+more than 2,000 files, the diff check accepts no change: it writes each
+changed file back. For a file tool call, these checks run before the
+tool, and the tool does not run.
 
 The app applies an accepted change:
 

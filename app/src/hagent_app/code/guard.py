@@ -51,12 +51,11 @@ from pydantic_ai_harness.tool_call_judge import ToolCallJudge, ToolCallVerdict
 from hagent_app.repos.render import (
     AGENT_TOML,
     AGENTS_MD,
+    JUDGE_KEY,
     core_of,
     operator_section,
 )
 
-# The [judge] table of agent.toml.
-JUDGE_KEY = "judge"
 DEFAULT_PATHS: tuple[str, ...] = (
     AGENT_TOML,
     AGENTS_MD,
@@ -86,6 +85,9 @@ MAX_QUESTIONS = 20
 MAX_QUESTION_CHARS = 1000
 # The most diff characters that the judge and the record get.
 MAX_DIFF_CHARS = 40_000
+# The end of a diff that ``unified_diff`` cut. The app rejects such a
+# change with no judge call: the judge cannot see the rest.
+CUT_NOTE = "\n[the diff is cut here]\n"
 # The meter purpose of the judge calls.
 PURPOSE = "guard_judge"
 JUDGE_INSTRUCTIONS = """{question}
@@ -199,7 +201,7 @@ def unified_diff(path: str, old: bytes | None, new: bytes | None) -> str:
         )
     )
     if len(text) > MAX_DIFF_CHARS:
-        text = text[:MAX_DIFF_CHARS] + "\n[the diff is cut here]\n"
+        text = text[:MAX_DIFF_CHARS] + CUT_NOTE
     return text
 
 
@@ -216,6 +218,83 @@ def _list(value: object) -> set[str]:
     if not isinstance(value, list):
         return set()
     return {json.dumps(v, sort_keys=True) for v in value}
+
+
+# The HA tool levels, from the narrowest.
+_HA_LEVELS = ("none", "read", "control", "admin")
+_HA_SCOPE_LISTS = ("entities", "devices", "areas", "floors", "labels", "domains")
+_APPROVAL_LISTS = ("tools", "services", "entities")
+
+
+def _added(
+    old: Mapping[str, Any] | None, new: Mapping[str, Any] | None, *keys: str
+) -> bool:
+    return bool(_list(_get(new, *keys)) - _list(_get(old, *keys)))
+
+
+def _turned_on(
+    old: Mapping[str, Any] | None, new: Mapping[str, Any] | None, *keys: str
+) -> bool:
+    return _get(new, *keys) is True and _get(old, *keys) is not True
+
+
+def _rank(value: object) -> int:
+    return _HA_LEVELS.index(value) if value in _HA_LEVELS else 0
+
+
+def _scope_grows(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None) -> bool:
+    keys = ("tools", "ha", "scope")
+    if _get(old, *keys, "all") is True:
+        return False
+    return _turned_on(old, new, *keys, "all") or any(
+        _added(old, new, *keys, k) for k in _HA_SCOPE_LISTS
+    )
+
+
+def _stores(data: Mapping[str, Any] | None) -> dict[str, str]:
+    items = _get(data, "knowledge")
+    if not isinstance(items, list):
+        return {}
+    return {
+        str(i.get("store_id")): str(i.get("access"))
+        for i in items
+        if isinstance(i, dict)
+    }
+
+
+def _stores_grow(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None) -> bool:
+    before = _stores(old)
+    return any(
+        store not in before or (access == "read_write" and before[store] != access)
+        for store, access in _stores(new).items()
+    )
+
+
+def wider_reach(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None) -> bool:
+    """True when the core ``new`` reaches more than the core ``old``: the
+    mode becomes ``live``; a tool group turns on (for example ``manage``
+    or ``peer``); the HA level rises, or its scope or services grow; a
+    peer or a knowledge store comes in, or a store gets write access; or
+    an approval goes away. It reads the table that ``core_block`` writes
+    (``AgentDefinition`` field names)."""
+    tools = _get(new, "tools")
+    groups = (
+        [k for k, v in tools.items() if isinstance(v, bool)]
+        if isinstance(tools, dict)
+        else []
+    )
+    return (
+        (_get(new, "mode") == "live" and _get(old, "mode") != "live")
+        or any(_turned_on(old, new, "tools", g) for g in groups)
+        or _rank(_get(new, "tools", "ha", "level"))
+        > _rank(_get(old, "tools", "ha", "level"))
+        or _scope_grows(old, new)
+        or _added(old, new, "tools", "ha", "services")
+        or _added(old, new, "peers", "send_to")
+        or _added(old, new, "peers", "accept_from")
+        or _stores_grow(old, new)
+        or any(_added(new, old, "approval", k) for k in _APPROVAL_LISTS)
+    )
 
 
 def _judge_table(data: bytes | None) -> dict[str, Any] | None:
@@ -239,15 +318,7 @@ def flags(change: Change) -> tuple[str, ...]:
         new = core_of(change.new) if change.new is not None else None
         if old != new:
             found.append("core")
-        if (
-            (_get(new, "mode") == "live" and _get(old, "mode") != "live")
-            or _list(_get(new, "tools", "manage")) - _list(_get(old, "tools", "manage"))
-            or _list(_get(new, "peers", "send_to"))
-            - _list(_get(old, "peers", "send_to"))
-            or _list(_get(new, "peers", "accept_from"))
-            - _list(_get(old, "peers", "accept_from"))
-            or _list(_get(new, "knowledge")) - _list(_get(old, "knowledge"))
-        ):
+        if wider_reach(old, new):
             found.append("reach")
         if _judge_table(change.old) != _judge_table(change.new):
             found.append(JUDGE_KEY)

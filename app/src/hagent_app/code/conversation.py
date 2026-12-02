@@ -1602,8 +1602,10 @@ class ConversationRunner:
         files = await self._agent_files(agent.id, tree, skills)
         hidden = await self._hidden(agent.id)
         plan = await self._load_plan(agent, tree)
-        operator = await repos.operator_instructions(agent)
         guard = await self._guard_start(agent, turn_id)
+        # An accepted core of the check is a new definition version.
+        agent = agent if guard is None else guard.agent
+        operator = await repos.operator_instructions(agent)
         goal = await self._goal(
             agent,
             tree,
@@ -2176,7 +2178,11 @@ class ConversationRunner:
         if checker is None:
             return None
         model = self._judge_model(agent)
-        await checker.check(agent, source="turn_start", turn_id=turn_id, model=model)
+        records = await checker.check(
+            agent, source="turn_start", turn_id=turn_id, model=model
+        )
+        if any(r.accepted and r.applied for r in records):
+            agent = await checker.current(agent)
         snap, config = await checker.snapshot(agent.id)
         operator = await checker.operator(agent, snap)
         return GuardHooks(checker, agent, turn_id, config, model, operator)

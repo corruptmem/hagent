@@ -48,10 +48,11 @@ from pydantic_ai.tools import RunContext, ToolDefinition
 from pydantic_ai_harness.tool_call_judge import ToolCallVerdict
 
 from hagent_app.agents.models import DefinitionInvalidError
+from hagent_app.agents.service import AgentReader
 from hagent_app.agents.store import parse_definition
 from hagent_app.code import guard
 from hagent_app.code.guard import Change, GuardConfig, Verdict
-from hagent_app.repos.accepted import Snapshot, scan
+from hagent_app.repos.accepted import MAX_FILES, Snapshot, scan
 from hagent_app.repos.render import (
     AGENT_TOML,
     AGENTS_MD,
@@ -227,6 +228,11 @@ class GuardChecker:
         snap = await Snapshot.load(git, paths.git_dir, first.guarded)
         return snap, guard.config_of(await snap.read(AGENT_TOML))
 
+    async def current(self, agent: Agent) -> Agent:
+        """The live version of ``agent``: an accepted change of ``[core]``
+        or of the operator section makes a new definition version."""
+        return await AgentReader(self.db).get(agent.id) or agent
+
     async def operator(self, agent: Agent, snap: Snapshot) -> str:
         """The accepted operator instructions: the operator section of the
         accepted ``AGENTS.md``, or the text of the definition."""
@@ -238,43 +244,60 @@ class GuardChecker:
 
     async def changes(
         self, agent_id: str
-    ) -> tuple[Snapshot, GuardConfig, list[Change | tuple[str, Refusal]]]:
-        """The changes of the guarded paths since the accepted snapshot."""
+    ) -> tuple[Snapshot, GuardConfig, list[Change | tuple[str, str]]]:
+        """The changes of the guarded paths since the accepted snapshot. A
+        refused change is a pair: the path and the reason. When the scan
+        stops at ``MAX_FILES``, each changed file that it found is refused
+        (the check fails closed), and a file past the stop is not
+        removed."""
         snap, config = await self.snapshot(agent_id)
         tree = self.repos.paths(agent_id).tree
         found = await asyncio.to_thread(scan, tree, config.paths, config.guarded)
-        out: list[Change | tuple[str, Refusal]] = []
-        for path in sorted(set(found) | {p for p in snap.record if config.guarded(p)}):
+        full = len(found) >= MAX_FILES
+        out: list[Change | tuple[str, str]] = []
+        paths = set(found) if full else set(found) | set(snap.record)
+        for path in sorted(p for p in paths if config.guarded(p)):
             if path == guard.GOAL_PATH:
                 # The brain folder belongs to the app: no command writes it.
                 continue
             new = found.get(path)
             if isinstance(new, Refusal):
-                if new.reason == "missing":
-                    new = None
-                else:
-                    out.append((path, new))
+                if new.reason != "missing":
+                    reason = f"the app refused to read the file ({new.reason})"
+                    out.append((path, reason))
                     continue
+                new = None
             old = await snap.read(path)
-            if old != new:
+            if old == new:
+                continue
+            if full:
+                reason = f"the guarded paths hold more than {MAX_FILES} files"
+                out.append((path, reason))
+            else:
                 out.append(Change(path, old, new))
         return snap, config, out
 
     def deterministic(self, agent: Agent, change: Change) -> str | None:
         """The reason that rejects ``change`` with no judge call, or
         ``None``."""
+        reason: str | None = None
         if change.path == AGENT_TOML:
-            return self._agent_toml_problem(agent, change)
-        if change.path == AGENTS_MD and change.new is None:
-            return "AGENTS.md cannot go away"
-        if change.path == ENV_LOCK:
-            return (
+            reason = self._agent_toml_problem(agent, change)
+        elif change.path == AGENTS_MD and change.new is None:
+            reason = "AGENTS.md cannot go away"
+        elif change.path == ENV_LOCK:
+            reason = (
                 "the app writes env/uv.lock: change the dependencies in "
                 "env/pyproject.toml, and the app locks and builds them"
             )
-        if change.path == ENV_PYPROJECT:
-            return env_problem(change)
-        return None
+        elif change.path == ENV_PYPROJECT:
+            reason = env_problem(change)
+        if reason is None and change.diff().endswith(guard.CUT_NOTE):
+            reason = (
+                f"the diff is longer than {guard.MAX_DIFF_CHARS} characters, "
+                "so the judge cannot see all of it: make smaller changes"
+            )
+        return reason
 
     def _agent_toml_problem(self, agent: Agent, change: Change) -> str | None:  # noqa: PLR0911 - one return for each refusal
         if change.new is None:
@@ -332,14 +355,9 @@ class GuardChecker:
         records: list[GuardRecord] = []
         for item in changes:
             if isinstance(item, tuple):
-                path, refusal = item
+                path, refused = item
                 change = Change(path, await snap.read(path), None)
-                record = GuardRecord(
-                    path,
-                    source,
-                    accepted=False,
-                    reason=f"the app refused to read the file ({refusal.reason})",
-                )
+                record = GuardRecord(path, source, accepted=False, reason=refused)
                 if await self._reject(agent, snap, change, None):
                     records.append(record)
                 continue
@@ -409,7 +427,9 @@ class GuardChecker:
         if self.after_accept is None:
             return record
         try:
-            applied = await self.after_accept(agent, change, record.flags)
+            applied = await self.after_accept(
+                await self.current(agent), change, record.flags
+            )
         except Exception as err:
             _LOG.exception("code agent %s: cannot apply %s", agent.id, change.path)
             applied = Applied(error=f"the app cannot apply the change: {err}")
@@ -599,6 +619,12 @@ class GuardHooks(AbstractCapability[None]):
             ToolReturn(return_value=f"The app refused this change: {reason}")
         )
 
+    async def _refresh(self, records: Sequence[GuardRecord]) -> None:
+        """Read the agent again after an applied change: the next apply
+        builds on the new definition version."""
+        if any(r.accepted and r.applied for r in records):
+            self.agent = await self.checker.current(self.agent)
+
     async def drain(self) -> None:
         """Wait for the records of the blocked calls."""
         if self._tasks:
@@ -615,11 +641,13 @@ class GuardHooks(AbstractCapability[None]):
         """Note a guarded file change; run the diff check before a commit."""
         name = tool_def.name
         if name in BEFORE_TOOLS:
-            await self.checker.check(
-                self.agent,
-                source="commit" if name == "git__commit" else "command",
-                turn_id=self.turn_id,
-                model=self.model,
+            await self._refresh(
+                await self.checker.check(
+                    self.agent,
+                    source="commit" if name == "git__commit" else "command",
+                    turn_id=self.turn_id,
+                    model=self.model,
+                )
             )
         elif name in guard.FILE_TOOLS:
             raw = args.get("path")
@@ -679,11 +707,13 @@ class GuardHooks(AbstractCapability[None]):
             )
             if done is not None and not done.accepted:
                 result = f"{result}\n\nThe app took this change back: {done.reason}"
+            await self._refresh([] if done is None else [done])
         if name in COMMAND_TOOLS or name == "remove_path":
             # A removal of a folder changes each guarded file below it.
             records = await self.checker.check(
                 self.agent, source="command", turn_id=self.turn_id, model=self.model
             )
+            await self._refresh(records)
             rejected = [r for r in records if not r.accepted]
             if rejected and isinstance(result, str):
                 notes = "\n".join(f"- {r.path}: {r.reason}" for r in rejected)

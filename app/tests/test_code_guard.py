@@ -6,9 +6,11 @@ runs on a real agent repository (git, no worker).
 
 from __future__ import annotations
 
+import json
 import shutil
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -16,19 +18,23 @@ import aiohttp
 import pytest
 from hagent_app.agents import AgentsComponent
 from hagent_app.agents.models import Agent
-from hagent_app.agents.store import find_agent
+from hagent_app.agents.store import find_agent, parse_definition
 from hagent_app.app import App, AppContext
 from hagent_app.change_requests.parse import RequestInvalidError
-from hagent_app.code import guard
+from hagent_app.code import agent_toml, guard, guard_service
 from hagent_app.code.guard import Change, GuardConfig
 from hagent_app.code.guard_apply import GuardApplier, wanted_requirements
+from hagent_app.code.guard_model import judge_model
 from hagent_app.code.guard_service import GuardChecker, GuardHooks
 from hagent_app.config import Config
 from hagent_app.envs.builder import BuildError
 from hagent_app.http import HttpServer
+from hagent_app.providers.meter import current_purpose
+from hagent_app.providers.retry import RetryingModel
 from hagent_app.repos import ReposComponent, RepoService
+from hagent_app.repos import accepted as accepted_mod
 from hagent_app.repos.guarded import guarded_changes
-from hagent_app.repos.render import AGENT_TOML, AGENTS_MD, operator_block
+from hagent_app.repos.render import AGENT_TOML, AGENTS_MD, core_block, operator_block
 from hagent_app.settings import SettingsComponent
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
@@ -142,25 +148,65 @@ def test_the_judge_table_always_guards_agent_toml() -> None:
     assert not config.guarded("AGENTS.md")
 
 
+PEER = "a" * 32
+STORE = "b" * 32
+LIGHTS = {"level": "control", "scope": {"domains": ["light"]}}
+
+
+def _core(**changes: Any) -> bytes:
+    """The ``[core]`` block that the app writes for a code agent with
+    ``changes``: the real field names, not hand-written TOML."""
+    data = definition(kind="code", operator_instructions="x", mode="shadow")
+    data.update(changes)
+    return core_block(parse_definition(json.dumps(data))).encode()
+
+
 @pytest.mark.parametrize(
-    ("old", "new", "flag"),
+    ("old", "new"),
     [
-        ('mode = "shadow"', 'mode = "live"', "reach"),
-        ("", 'tools = { manage = ["ha.restart"] }', "reach"),
-        ("", 'peers = { send_to = ["b"] }', "reach"),
-        ("", 'knowledge = [{ store = "s" }]', "reach"),
+        ({}, {"mode": "live"}),
+        ({}, {"tools": {"manage": True}}),
+        ({}, {"tools": {"peer": True}}),
+        ({}, {"tools": {"ha": LIGHTS}}),
+        (
+            {"tools": {"ha": {"level": "read", "scope": {"domains": ["light"]}}}},
+            {"tools": {"ha": LIGHTS}},
+        ),
+        (
+            {"tools": {"ha": LIGHTS}},
+            {
+                "tools": {
+                    "ha": {"level": "control", "scope": {"domains": ["light", "lock"]}}
+                }
+            },
+        ),
+        (
+            {"tools": {"ha": LIGHTS}},
+            {"tools": {"ha": {"level": "control", "scope": {"all": True}}}},
+        ),
+        ({}, {"peers": {"send_to": [PEER]}}),
+        ({}, {"peers": {"accept_from": [PEER]}}),
+        ({}, {"knowledge": [{"store_id": STORE}]}),
+        (
+            {"knowledge": [{"store_id": STORE}]},
+            {"knowledge": [{"store_id": STORE, "access": "read_write"}]},
+        ),
+        (
+            {"tools": {"ha": LIGHTS}, "approval": {"services": ["light.turn_on"]}},
+            {"tools": {"ha": LIGHTS}},
+        ),
     ],
 )
-def test_a_wider_reach_is_flagged(old: str, new: str, flag: str) -> None:
-    change = Change(AGENT_TOML, _toml(old), _toml(new))
-    flags = guard.flags(change)
-    assert flag in flags
-    assert "core" in flags
+def test_a_wider_reach_is_flagged(old: dict[str, Any], new: dict[str, Any]) -> None:
+    """The reach flag reads the core that the app renders from a real
+    definition (``core_block``)."""
+    change = Change(AGENT_TOML, _core(**old), _core(**new))
+    assert guard.flags(change) == ("core", "reach")
+    back = Change(AGENT_TOML, _core(**new), _core(**old))
+    assert guard.flags(back) == ("core",)
 
 
-def test_a_narrower_reach_and_a_judge_edit_are_flagged_apart() -> None:
-    narrower = Change(AGENT_TOML, _toml('mode = "live"'), _toml('mode = "shadow"'))
-    assert guard.flags(narrower) == ("core",)
+def test_a_judge_edit_is_flagged_apart() -> None:
     judged = Change(AGENT_TOML, _toml(), _toml(judge='[judge]\nquestions = ["q?"]'))
     assert guard.flags(judged) == ("judge",)
 
@@ -725,3 +771,122 @@ def test_wanted_requirements_refuses_a_url_and_the_client_library() -> None:
     assert wanted_requirements(Change("env/pyproject.toml", old, removed)) == {
         "numpy": None
     }
+
+
+# ------------------------------------------------------- advisor review
+
+
+async def test_two_core_changes_with_one_agent_object_are_two_versions(
+    env: Env,
+) -> None:
+    """The hooks keep the agent of the turn start. Each apply reads the
+    live version, so a second accepted core in one turn is no conflict."""
+    agent = await env.agent()
+    tree = env.service.paths(agent.id).tree
+    path = tree / AGENT_TOML
+    checker = env.checker()
+    judge = Judge("no")
+    for value in (5, 4):
+        text = path.read_text()
+        old = next(line for line in text.splitlines() if "error_turns_per_day" in line)
+        path.write_text(text.replace(old, f"error_turns_per_day = {value}"))
+        [record] = await checker.check(agent, source="command", model=judge.model())
+        assert record.accepted, record
+        await env.repos.idle()
+    now = await env.reread(agent)
+    assert now.version == agent.version + 2
+    assert now.definition.turns.error_turns_per_day == 4
+
+
+async def test_the_turn_hooks_read_the_agent_again_after_an_apply(env: Env) -> None:
+    agent = await env.agent()
+    checker = env.checker()
+    _snap, config = await checker.snapshot(agent.id)
+    hooks = GuardHooks(checker, agent, 1, config, Judge("no").model(), "")
+    path = env.service.paths(agent.id).tree / AGENT_TOML
+    path.write_text(
+        path.read_text().replace("error_turns_per_day = 12", "error_turns_per_day = 5")
+    )
+    records = await checker.check(agent, source="command", model=Judge("no").model())
+    await hooks._refresh(records)
+    assert hooks.agent.version == agent.version + 1
+
+
+async def test_a_judge_table_keeps_the_declarations_valid(env: Env) -> None:
+    """The preamble tells the agent to edit ``[judge]``: the declarations
+    parser ignores it, as it ignores ``[core]``."""
+    agent = await env.agent()
+    path = env.service.paths(agent.id).tree / AGENT_TOML
+    data = (
+        path.read_bytes() + b'\n[judge]\nquestions = ["Does it turn the boiler off?"]\n'
+    )
+    assert not isinstance(agent_toml.parse(data), agent_toml.Invalid)
+    assert guard.config_of(data).questions == ("Does it turn the boiler off?",)
+
+
+async def test_a_cut_diff_is_rejected_with_no_judge(env: Env) -> None:
+    """A diff past ``MAX_DIFF_CHARS`` could hide a change from the judge."""
+    agent = await env.agent()
+    path = env.service.paths(agent.id).tree / AGENTS_MD
+    accepted = path.read_bytes()
+    padding = "".join(f"# note {i}\n" for i in range(guard.MAX_DIFF_CHARS // 8))
+    path.write_bytes(accepted + padding.encode())
+    judge = Judge("no")
+    [record] = await env.checker().check(agent, source="command", model=judge.model())
+    assert not record.accepted
+    assert "longer than" in (record.reason or "")
+    assert judge.calls == 0
+    assert path.read_bytes() == accepted
+
+
+async def test_a_full_scan_fails_closed(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Past ``MAX_FILES`` guarded files, no change is accepted: the check
+    takes each changed file back, and keeps the accepted files past the
+    stop."""
+    agent = await env.agent()
+    tree = env.service.paths(agent.id).tree
+    checker = env.checker()
+    snap, _config = await checker.snapshot(agent.id)
+    accepted = len(snap.record)
+    monkeypatch.setattr(guard_service, "MAX_FILES", accepted + 1)
+    monkeypatch.setattr(accepted_mod, "MAX_FILES", accepted + 1)
+    skills = tree / ".agents/skills/s"
+    skills.mkdir(parents=True)
+    for name in ("a", "b", "c"):
+        (skills / f"{name}.md").write_text(name)
+    judge = Judge("no")
+    records = await checker.check(agent, source="command", model=judge.model())
+    assert records
+    assert not any(r.accepted for r in records)
+    assert judge.calls == 0
+    assert "more than" in (records[0].reason or "")
+    snap, _config = await checker.snapshot(agent.id)
+    assert len(snap.record) == accepted
+
+
+async def test_the_production_judge_model_runs_outside_a_turn(env: Env) -> None:
+    """The reload and turn-start checks build the judge with ``judge_model``
+    (no model argument): it runs with the meter purpose ``guard_judge``."""
+    agent = await env.agent()
+    purposes: list[str | None] = []
+    judge = Judge("no")
+    inner = judge.model()
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        purposes.append(current_purpose.get())
+        return inner.function(messages, info)  # type: ignore[misc, return-value]
+
+    def model_for(ref: Any, agent_id: str, **_kw: Any) -> Any:
+        del ref, agent_id
+        return RetryingModel(FunctionModel(respond))
+
+    service = env.service
+    checker = GuardChecker(env.ctx.db, service, model=partial(judge_model, model_for))
+    path = service.paths(agent.id).tree / AGENTS_MD
+    path.write_bytes(path.read_bytes() + b"\n# Notes\n")
+    [record] = await checker.check(agent, source="reload")
+    assert record.accepted, record
+    assert purposes
+    assert set(purposes) == {guard.PURPOSE}

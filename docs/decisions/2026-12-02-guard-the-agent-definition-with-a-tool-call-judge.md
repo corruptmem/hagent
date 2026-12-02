@@ -115,7 +115,9 @@ replaces the helper later.
    before the judge and reject a change with no model call: a file that
    the read rules refuse, `agent.toml` that is not valid TOML, a `[core]`
    that is not a valid definition or that the app checks refuse (for
-   example a model that is not allowed).
+   example a model that is not allowed), and a diff that is longer than
+   the judge can see. When the guarded paths hold more files than one
+   scan reads, the diff check accepts no change. Both rules fail closed.
 
 5. **The brain folder stays a folder of the app.** The app writes the
    history and the chat transcript to `.hagent/` as root during a turn.
@@ -236,7 +238,16 @@ The operator answered two questions on 2026-12-02:
   question. The judge sees `{path, diff}` in place of the raw arguments.
   A call on a path that is not guarded makes no judge call.
 - An accepted `[core]` or operator section is a new definition version.
-  The record of the change names the version.
+  The record of the change names the version. The application reads the
+  live version of the agent first, so two accepted changes in one turn
+  are two versions. The turn reads the agent again after the check at
+  its start.
+- The `reach` flag compares the `[core]` tables that the app renders: the
+  mode, the tool groups, the HA level, scope and services, the peers, the
+  knowledge stores and their access, and the approvals. The app finds it
+  with no model, and the UI shows it first.
+- The declarations parser ignores the `[judge]` table, as it ignores
+  `[core]`.
 - The intake no longer reads `requests/core.toml`. A migration closes the
   pending core and operator requests as superseded.
 
