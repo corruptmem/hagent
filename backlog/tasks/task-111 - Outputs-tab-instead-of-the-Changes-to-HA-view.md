@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder-111'
 created_date: '2026-12-02 01:17'
-updated_date: '2026-12-02 02:04'
+updated_date: '2026-12-02 02:23'
 labels: []
 dependencies:
   - TASK-108
@@ -39,3 +39,17 @@ Operator feedback 2026-12-02: the 'Changes to HA' view works poorly. Replace it 
 4. Frontend: Outputs tab in place of Changes to HA (agent route /changes redirects to /outputs). Output list, history with SVG chart for numbers and a list otherwise, invocation links, shadow marks, Other HA actions list. help.ts texts. 360 px check.
 5. Tests (pytest touched files, vitest), changes/TASK-111.md, commit.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Built on task-111 (commit 9f506f3).
+- Found no write history for outputs: managed_outputs kept only the current value. Added the table output_writes (migration 20261202020431). It records each live write (also a confirmation) and each shadow write with its invocation ID. It keeps at most 2000 rows for each output and mode. The migration copies the existing shadow output rows of code_shadow_writes.
+- set_values takes invocation_id. output.set and the code runtime pass it. shadow.insert records output rows.
+- GET api/agents/{id}/outputs adds required, last_live, last_shadow and freshness. Freshness uses no time limit: missing (no write in the current mode), unavailable (null value, or for a live agent link down or outputs withheld), stale (required, and a code invocation of a required kind started after the last write), fresh. A value from before the history counts as a live write with id 0.
+- New route GET api/agents/{id}/outputs/{key}/history (before cursor, limit up to 500, mode all/live/shadow). Audit view 'actions' = changes without output.set.
+- UI: Outputs tab in Activity; agent /changes redirects to /outputs; global /inspect/changes stays. History: SVG step chart for numeric outputs (from the spec), list of writes with invocation links, shadow marks and 'same value'. Other HA actions: one line each, request behind a closed toggle with ShowRaw. Invocation 'finished' events refresh the outputs of the agent.
+- Checked at 360 px and 1440 px, light and dark, in the harness (no sideways overflow). Chart colours passed the palette validator in both schemes.
+- Tests: app/tests/test_output_history.py (11), touched Python tests (382 passed), npm run check (524 passed).
+- Open point: the app does not know the HA entity ID of an output, so the tab shows the name, the key and the platform, not the entity ID.
+<!-- SECTION:NOTES:END -->
