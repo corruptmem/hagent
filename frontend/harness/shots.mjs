@@ -56,6 +56,7 @@ const SCREENS = [
   ["inspect-approval", `inspect/approvals/${APPROVAL}`],
   ["settings", "settings"],
   ["code-chat", `agents/${HEATING}/chat`],
+  ["code-folder", `agents/${HEATING}/code?path=src%2Fheating`],
   [
     "code-files",
     `agents/${HEATING}/code?path=src%2Fheating&file=src%2Fheating%2Frooms.py`,
