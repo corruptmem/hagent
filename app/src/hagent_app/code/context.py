@@ -7,14 +7,25 @@ the model (its profile, else the ``genai-prices`` registry) with the
 harness function ``resolve_context_window``. When the window does not
 resolve, the app uses ``FALLBACK_CONTEXT_WINDOW``.
 
+The **price tier start** of a model is the input size from which a higher
+price applies to each token of the request (a long-context price). The
+price table of the meter gives it (``PriceTable.tier_start``).
+
+The **context limit** of a model is the lower of two sizes:
+``AUTO_COMPACTION_FRACTION`` of its window, and ``PRICE_TIER_MARGIN``
+below its price tier start. A model with no price tier has only the first.
+The **effective limit** of a turn is the lowest context limit of the models
+that can get its history: the chat model, the summary model and the refusal
+fallback model (``context_limit``).
+
 The model manages its context. The app gives it these harness parts:
 
 - ``CompactOnRequest``: the tool ``compact_context(focus)``. The model
   calls it at the end of a phase of work. The strategy is
   ``TieredCompaction`` with the target ``ON_REQUEST_COMPACTION_FRACTION``
-  of the window: first the cheap tiers, then a summary only when the
-  history is still above the target. The focus of the model goes to the
-  summary.
+  of the effective limit: first the cheap tiers, then a summary only when
+  the history is still above the target. The focus of the model goes to
+  the summary. The tool accepts each request above the target.
 - ``PruneToolResults``: the tool ``prune_tool_result(tool_call_id,
   summary)``. The model replaces a tool result that it just read with its
   own summary.
@@ -27,9 +38,9 @@ The model manages its context. The app gives it these harness parts:
   request. ``ContextGauge`` writes the newest reading to the row of the
   turn, for the context gauge of the chat.
 
-The automatic compaction is the guardrail. It starts at
-``AUTO_COMPACTION_FRACTION`` of the window: ``TieredCompaction``, or the
-provider compaction (``CompactAtFraction`` and ``NativeCompaction``).
+The automatic compaction is the guardrail. It starts at the effective
+limit: ``TieredCompaction``, or the provider compaction (``CompactAtLimit``
+and ``NativeCompaction``).
 
 Each edit of the history busts the prompt cache from the edit on, and the
 next request pays a cache write. A clamp is accepted, because the other
@@ -51,6 +62,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai_harness.compaction import (
     DEFAULT_CONTEXT_WINDOW,
     ClampOversizedMessages,
@@ -59,8 +71,10 @@ from pydantic_ai_harness.compaction import (
     resolve_context_window,
 )
 
+from hagent_app.providers.chat import MeteredModel
+
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Iterable
 
     from pydantic_ai import RunContext
     from pydantic_ai.messages import AgentStreamEvent, ToolCallPart
@@ -68,16 +82,23 @@ if TYPE_CHECKING:
 
 _LOG = logging.getLogger(__name__)
 
-# The automatic compaction starts at this share of the context window.
-# Operator decision 2026-12-02: it is only the guardrail. The model is meant
-# to compact on request (compact_context) before this point, at a break in
-# its work, where a size trigger cannot see the task.
+# The context limit of a model is at most this share of its window.
+# Operator decision 2026-12-02: the automatic compaction is only the
+# guardrail. The model is meant to compact on request (compact_context)
+# before this point, at a break in its work, where a size trigger cannot
+# see the task.
 AUTO_COMPACTION_FRACTION = 0.8
-# The target of a compaction that the model asks for (compact_context).
-# Operator decision 2026-12-02: the cheap tiers run first, and a summary
-# only when the history is still above this share of the window. The model
-# asks at a break in its work, so the history can shrink far below the
-# guardrail, and the next phase starts with room.
+# The context limit stays this many tokens below the price tier start of
+# the model. Operator decision 2026-12-02: a request above the tier start
+# pays the higher price for each of its tokens (for example from 272,000
+# input tokens on gpt-6.1-terra and gpt-6-luna). The margin covers the
+# messages that a step adds after the check.
+PRICE_TIER_MARGIN = 12_000
+# The target of a compaction that the model asks for (compact_context), as
+# a share of the effective limit. Operator decision 2026-12-02: the cheap
+# tiers run first, and a summary only when the history is still above the
+# target. The model asks at a break in its work, so the history can shrink
+# far below the guardrail, and the next phase starts with room.
 ON_REQUEST_COMPACTION_FRACTION = 0.4
 # The window when the model and the registry state none: the harness
 # default (200,000 tokens). An early compaction costs one summary; a window
@@ -103,14 +124,36 @@ def context_window(model: Model) -> tuple[int, bool]:
     return window, True
 
 
-def auto_target(model: Model) -> int:
-    """The context size in tokens from which the turn compacts by itself."""
-    return int(context_window(model)[0] * AUTO_COMPACTION_FRACTION)
+def price_tier_start(model: Model) -> int | None:
+    """The price tier start of ``model``, or ``None``: a model with one
+    price for each input size, with no price, or with no meter."""
+    inner: Model = model
+    while not isinstance(inner, MeteredModel):
+        if not isinstance(inner, WrapperModel):
+            return None
+        inner = inner.wrapped
+    return inner.price_table.tier_start(inner.price_provider, inner.wrapped.model_name)
 
 
-def on_request_target(model: Model) -> int:
-    """The target in tokens of a compaction that the model asks for."""
-    return int(context_window(model)[0] * ON_REQUEST_COMPACTION_FRACTION)
+def model_limit(model: Model) -> int:
+    """The context limit of ``model`` in tokens."""
+    limit = int(context_window(model)[0] * AUTO_COMPACTION_FRACTION)
+    tier = price_tier_start(model)
+    if tier is not None:
+        limit = min(limit, tier - PRICE_TIER_MARGIN)
+    return max(limit, 1)
+
+
+def context_limit(models: Iterable[Model]) -> int:
+    """The effective limit of a turn: the lowest context limit of the
+    models that can get its history."""
+    return min(model_limit(m) for m in models)
+
+
+def on_request_target(limit: int) -> int:
+    """The target in tokens of a compaction that the model asks for, for
+    the effective limit ``limit``."""
+    return max(int(limit * ON_REQUEST_COMPACTION_FRACTION), 1)
 
 
 def file_key(call: ToolCallPart) -> str | None:
@@ -146,22 +189,21 @@ def deduplicate() -> DeduplicateFileReads[None]:
 
 
 @dataclass
-class CompactAtFraction(AbstractCapability[None]):
+class CompactAtLimit(AbstractCapability[None]):
     """Ask for a provider compaction when the context of the request is
-    above ``fraction`` of the window of the model that gets the request.
-    ``NativeCompaction`` then compacts at the provider. It replaces
-    ``TieredCompaction`` for a model that compacts on demand.
+    above ``limit`` tokens (the effective limit). ``NativeCompaction`` then
+    compacts at the provider. It replaces ``TieredCompaction`` for a model
+    that compacts on demand.
 
     ``tokens`` measures the context (``capabilities._context_tokens``)."""
 
     tokens: Callable[[ModelRequestContext], int]
-    fraction: float = AUTO_COMPACTION_FRACTION
+    limit: int
 
     async def before_model_request(
         self, ctx: RunContext[None], request_context: ModelRequestContext
     ) -> ModelRequestContext:
-        window, _ = context_window(request_context.model)
-        if self.tokens(request_context) > int(window * self.fraction):
+        if self.tokens(request_context) > self.limit:
             ctx.request_compaction(reason="threshold")
         return request_context
 
@@ -215,14 +257,17 @@ __all__ = [
     "FALLBACK_CONTEXT_WINDOW",
     "MAX_REQUESTED_COMPACTIONS",
     "ON_REQUEST_COMPACTION_FRACTION",
-    "CompactAtFraction",
+    "PRICE_TIER_MARGIN",
+    "CompactAtLimit",
     "ContextGauge",
     "Reading",
-    "auto_target",
     "clamp",
+    "context_limit",
     "context_window",
     "deduplicate",
     "file_key",
     "gauge_json",
+    "model_limit",
     "on_request_target",
+    "price_tier_start",
 ]

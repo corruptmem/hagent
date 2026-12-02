@@ -171,21 +171,21 @@ def test_native_compaction_replaces_the_tiers_for_a_model_that_supports_it(
 ) -> None:
     runner = rig.runner
     plain = _model()
-    tiers = runner._compaction(plain, plain, native=True)
+    tiers = runner._compaction(plain, plain, limit=1000, native=True)
     assert _kinds(tiers) == LOCAL
     native = FunctionModel(
         lambda _m, _i: _text("ok"),
         profile={"supports_compaction_on_demand": True},
     )
-    found = runner._compaction(native, plain, native=True)
+    found = runner._compaction(native, plain, limit=1000, native=True)
     assert _kinds(found) == [
         "ClampOversizedMessages",
-        "CompactAtFraction",
+        "CompactAtLimit",
         "NativeCompaction",
         "CompactOnRequest",
         "PruneToolResults",
     ]
-    off = runner._compaction(native, plain, native=False)
+    off = runner._compaction(native, plain, limit=1000, native=False)
     assert _kinds(off) == LOCAL
 
 

@@ -15,20 +15,24 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
+from hagent_app.code import context
 from hagent_app.code.compaction_steps import STEPS_FILE, CompactionSteps
 from hagent_app.code.context import (
     AUTO_COMPACTION_FRACTION,
     FALLBACK_CONTEXT_WINDOW,
     ON_REQUEST_COMPACTION_FRACTION,
-    CompactAtFraction,
+    PRICE_TIER_MARGIN,
+    CompactAtLimit,
     ContextGauge,
     Reading,
-    auto_target,
+    context_limit,
     context_window,
     file_key,
     gauge_json,
+    model_limit,
     on_request_target,
 )
+from hagent_app.providers.prices import PriceTable
 from pydantic_ai import Agent, Tool
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import (
@@ -39,6 +43,7 @@ from pydantic_ai.messages import (
     TextPart,
     ToolCallPart,
     ToolReturnPart,
+    UserPromptPart,
 )
 from pydantic_ai.models import function as function_model
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
@@ -174,6 +179,8 @@ def _agent(  # noqa: PLR0913 - one argument for each part
     native: bool = False,
     window: int | None = WINDOW,
     extra: list[AbstractCapability[None]] | None = None,
+    tiered: bool = False,
+    mp: pytest.MonkeyPatch | None = None,
 ) -> tuple[Agent[None, str], CompactionSteps]:
     profile: dict[str, Any] = {}
     if window is not None:
@@ -182,8 +189,15 @@ def _agent(  # noqa: PLR0913 - one argument for each part
         profile["supports_compaction_on_demand"] = True
     model = _model(script.main, _Compacting if native else FunctionModel, **profile)
     summary = _model(script.summary, **profile)
+    if tiered:
+        assert mp is not None
+        # The chat model has the price tier; the summary model does not.
+        _tiered_price(mp, model)
     steps = CompactionSteps(run_dir=tmp_path)
-    parts = rig.runner._compaction(model, summary, native=native, steps=steps)
+    limit = context_limit([model, summary])
+    parts = rig.runner._compaction(
+        model, summary, limit=limit, native=native, steps=steps
+    )
     agent: Agent[None, str] = Agent(
         model,
         tools=[Tool(read_source), Tool(read_file)],
@@ -229,14 +243,14 @@ def test_the_targets_are_shares_of_the_resolved_window() -> None:
         lambda _m, _i: ModelResponse(parts=[]), profile={"context_window": WINDOW}
     )
     assert context_window(model) == (WINDOW, True)
-    assert auto_target(model) == int(WINDOW * AUTO_COMPACTION_FRACTION) == 48_000
-    assert on_request_target(model) == int(WINDOW * ON_REQUEST_COMPACTION_FRACTION)
+    assert model_limit(model) == int(WINDOW * AUTO_COMPACTION_FRACTION) == 48_000
+    assert on_request_target(48_000) == int(48_000 * ON_REQUEST_COMPACTION_FRACTION)
 
 
 def test_a_model_with_no_window_uses_the_fallback() -> None:
     model = FunctionModel(lambda _m, _i: ModelResponse(parts=[]))
     assert context_window(model) == (FALLBACK_CONTEXT_WINDOW, False)
-    assert auto_target(model) == int(FALLBACK_CONTEXT_WINDOW * AUTO_COMPACTION_FRACTION)
+    assert model_limit(model) == int(FALLBACK_CONTEXT_WINDOW * AUTO_COMPACTION_FRACTION)
 
 
 async def test_the_window_resolves_through_the_model_chain_of_the_app(
@@ -251,6 +265,147 @@ async def test_the_window_resolves_through_the_model_chain_of_the_app(
     assert window == resolve_context_window(f"openai:{MODEL}")
     retrying = _factory(env)(type("Ref", (), {"model": MODEL})(), "a1")
     assert context_window(retrying) == (window, True)
+    # The price table of the meter gives the long-context tier of the model.
+    assert model_limit(metered) == model_limit(retrying) == TIER_LIMIT
+
+
+# ------------------------------------------------------------ the price tier
+
+# A model as gpt-6.1-terra: a window of 1,050,000 tokens, and a higher price
+# from 272,000 input tokens on.
+LARGE_WINDOW = 1_050_000
+TIER_START = 272_000
+# The effective limit of that model: just under the price tier.
+TIER_LIMIT = TIER_START - PRICE_TIER_MARGIN
+# Characters of one long step of an earlier turn: 60,000 characters of
+# prose, about 15,000 tokens.
+PROSE = "the boiler log shows a clean start at six. " * 1400
+
+
+def test_the_price_table_gives_the_tier_start() -> None:
+    table = PriceTable(
+        openrouter={
+            "vendor/tiered": {
+                "prompt": "0.000001",
+                "completion": "0.000002",
+                "overrides": [{"min_prompt_tokens": 200_000, "prompt": "0.000002"}],
+            },
+            "vendor/flat": {"prompt": "0.000001", "completion": "0.000002"},
+        }
+    )
+    assert table.tier_start("openai", "gpt-6.1-terra") == TIER_START
+    assert table.tier_start("openai", "gpt-6-luna") == TIER_START
+    assert table.tier_start("openrouter", "openai/gpt-6-luna") == TIER_START
+    assert table.tier_start("openrouter", "vendor/tiered") == 200_000
+    assert table.tier_start("openrouter", "vendor/flat") is None
+    assert table.tier_start("anthropic", "claude-opus-5.5") is None
+    assert table.tier_start("nobody", "no-model") is None
+
+
+def _tiered_price(monkeypatch: pytest.MonkeyPatch, *tiered: Any) -> None:
+    """Give the models ``tiered`` the price tier start ``TIER_START``."""
+    monkeypatch.setattr(
+        context,
+        "price_tier_start",
+        lambda m: TIER_START if any(m is t for t in tiered) else None,
+    )
+
+
+def test_the_limit_stays_below_the_price_tier(monkeypatch: pytest.MonkeyPatch) -> None:
+    tiered = _model(lambda _m, _i: ModelResponse(parts=[]), context_window=LARGE_WINDOW)
+    flat = _model(lambda _m, _i: ModelResponse(parts=[]), context_window=LARGE_WINDOW)
+    _tiered_price(monkeypatch, tiered)
+    assert model_limit(tiered) == TIER_LIMIT == 260_000
+    assert on_request_target(TIER_LIMIT) == 104_000
+    # A model with no price tier: 0.8 of the window.
+    assert model_limit(flat) == 840_000
+
+
+def test_the_effective_limit_is_the_lowest_of_the_models() -> None:
+    """The summary model and the refusal fallback get the same history: a
+    smaller window of one of them lowers the limit of the turn."""
+    chat = _model(lambda _m, _i: ModelResponse(parts=[]), context_window=LARGE_WINDOW)
+    summary = _model(lambda _m, _i: ModelResponse(parts=[]), context_window=100_000)
+    fallback = _model(lambda _m, _i: ModelResponse(parts=[]), context_window=500_000)
+    assert context_limit([chat]) == 840_000
+    assert context_limit([chat, fallback]) == 400_000
+    assert context_limit([chat, summary, fallback]) == 80_000
+
+
+async def test_the_runner_limit_covers_the_summary_and_fallback_models(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    windows = {"chat-model": LARGE_WINDOW, "small-summary": 100_000}
+
+    def model_for(ref: Any, _agent_id: str, /, *, cache_lifetime: Any = None) -> Any:
+        window = windows.get(ref.model, LARGE_WINDOW)
+        return _model(lambda _m, _i: ModelResponse(parts=[]), context_window=window)
+
+    rig.runner.parts.model_for = model_for
+    agent = await rig.agent(
+        models__summary={"provider": "openai", "model": "small-summary"}
+    )
+    chat = model_for(agent.definition.models.chat, agent.id)
+    assert rig.runner._limit(agent, chat) == 80_000
+
+
+def _history(steps: int) -> list[ModelMessage]:
+    """An earlier turn of about ``steps`` x 15,000 tokens."""
+    messages: list[ModelMessage] = [ModelRequest(parts=[UserPromptPart("Start")])]
+    for n in range(steps):
+        messages.append(ModelResponse(parts=[TextPart(f"step {n}: {PROSE}")]))
+        messages.append(ModelRequest(parts=[UserPromptPart(f"go on {n}")]))
+    messages.append(ModelResponse(parts=[TextPart("done")]))
+    return messages
+
+
+async def test_a_history_above_the_price_tier_compacts_at_the_start(
+    rig: Rig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A 1.05M window with a price tier from 272,000 tokens, and a history of
+    about 300,000 tokens: the automatic compaction runs before the first
+    request, and the request is below the tier. 0.8 of the window alone
+    (840,000 tokens) would send the whole history at the higher price."""
+    script = _Script([])
+    agent, _steps = _agent(
+        rig, script, tmp_path=tmp_path, window=LARGE_WINDOW, tiered=True, mp=monkeypatch
+    )
+    history = _history(20)
+    assert _chars(history) // 4 > 290_000
+    await agent.run("next", message_history=history)
+    assert len(script.summaries) == 1
+    [(first, _info)] = script.requests
+    assert _chars(first) // 4 < TIER_LIMIT
+
+
+async def test_a_model_with_no_price_tier_keeps_the_history(
+    rig: Rig, tmp_path: Path
+) -> None:
+    script = _Script([])
+    agent, _steps = _agent(rig, script, tmp_path=tmp_path, window=LARGE_WINDOW)
+    await agent.run("next", message_history=_history(20))
+    assert not script.summaries
+    [(first, _info)] = script.requests
+    assert _chars(first) // 4 > 290_000
+
+
+async def test_a_requested_compaction_above_the_target_runs(
+    rig: Rig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A history of about 150,000 tokens, below the limit (260,000) and
+    above the target (104,000): the model asks, and the tool accepts."""
+    ask = ToolCallPart("compact_context", {"focus": FOCUS}, tool_call_id="c1")
+    script = _Script([ask])
+    agent, _steps = _agent(
+        rig, script, tmp_path=tmp_path, window=LARGE_WINDOW, tiered=True, mp=monkeypatch
+    )
+    history = _history(10)
+    assert 104_000 < _chars(history) // 4 < TIER_LIMIT
+    await agent.run("next", message_history=history)
+    assert "scheduled" in _return_of(script.requests[-1][0], "c1").lower()
+    assert len(script.summaries) == 1
+    assert FOCUS in str(script.summaries[0])
+    assert _chars(script.requests[-1][0]) // 4 < 104_000
 
 
 def test_only_a_full_read_of_a_file_has_a_key() -> None:
@@ -388,23 +543,20 @@ async def test_the_provider_compaction_starts_at_the_guardrail(
     assert all(_keeps_goal(info) for _m, info in after)
 
 
-async def test_the_native_trigger_follows_the_model_of_the_request() -> None:
+async def test_the_native_trigger_fires_above_the_limit() -> None:
     requested: list[str] = []
-    trigger = CompactAtFraction(tokens=lambda _r: 900, fraction=0.8)
 
     class Ctx:
         def request_compaction(self, *, reason: str) -> None:
             requested.append(reason)
 
-    small = FunctionModel(
-        lambda _m, _i: ModelResponse(parts=[]), profile={"context_window": 1_000}
-    )
-    large = FunctionModel(
-        lambda _m, _i: ModelResponse(parts=[]), profile={"context_window": 2_000}
-    )
-    for model in (large, small):
-        request = type("R", (), {"model": model})()
-        await trigger.before_model_request(Ctx(), request)  # type: ignore[arg-type]
+    for tokens in (1_000, 1_001):
+
+        def measure(_request: Any, n: int = tokens) -> int:
+            return n
+
+        trigger = CompactAtLimit(tokens=measure, limit=1_000)
+        await trigger.before_model_request(Ctx(), object())  # type: ignore[arg-type]
     assert requested == ["threshold"]
 
 
@@ -422,7 +574,7 @@ async def test_the_gauge_gets_a_reading_before_each_request(
     script = _Script([_read(0), _read(1)])
     model = _model(script.main, context_window=WINDOW)
     parts = rig.runner._compaction(
-        model, model, native=False, gauge=ContextGauge(save=save)
+        model, model, limit=48_000, native=False, gauge=ContextGauge(save=save)
     )
     agent: Agent[None, str] = Agent(
         model, tools=[Tool(read_source)], capabilities=parts
@@ -440,7 +592,7 @@ async def test_a_failed_save_does_not_fail_the_turn(rig: Rig, tmp_path: Path) ->
     script = _Script([])
     model = _model(script.main, context_window=WINDOW)
     parts = rig.runner._compaction(
-        model, model, native=False, gauge=ContextGauge(save=save)
+        model, model, limit=48_000, native=False, gauge=ContextGauge(save=save)
     )
     agent: Agent[None, str] = Agent(model, capabilities=parts)
     assert (await agent.run("hello")).output == "done"

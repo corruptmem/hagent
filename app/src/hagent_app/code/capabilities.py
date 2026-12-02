@@ -85,7 +85,7 @@ from pydantic_ai_harness.tool_output_limits import (
 )
 from pydantic_ai_harness.trajectory_judge import TrajectoryJudge
 
-from hagent_app.code.context import AUTO_COMPACTION_FRACTION, CompactAtFraction
+from hagent_app.code.context import CompactAtLimit
 from hagent_app.providers.meter import current_purpose
 from hagent_app.providers.retry import agent_model
 
@@ -504,12 +504,10 @@ def _model_capabilities(parts: CapabilityParts) -> list[AbstractCapability[None]
     return out
 
 
-def native_compaction(
-    fraction: float = AUTO_COMPACTION_FRACTION,
-) -> list[AbstractCapability[None]]:
-    """The provider compaction of a turn: the trigger at ``fraction`` of the
-    context window (``code/context.py``), and ``NativeCompaction``."""
+def native_compaction(limit: int) -> list[AbstractCapability[None]]:
+    """The provider compaction of a turn: the trigger at the effective limit
+    ``limit`` (``code/context.py``), and ``NativeCompaction``."""
     return [
-        CompactAtFraction(tokens=_context_tokens, fraction=fraction),
+        CompactAtLimit(tokens=_context_tokens, limit=limit),
         NativeCompaction(),
     ]

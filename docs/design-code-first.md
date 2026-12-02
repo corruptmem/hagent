@@ -1881,22 +1881,39 @@ holds the runner. The app binds it to the wake service at start.
   `resolve_context_window`. When the window does not resolve, the app uses
   a fallback window of 200,000 tokens (`FALLBACK_CONTEXT_WINDOW`). An
   early compaction costs one summary; a window that is too large costs a
-  failed request. `app/src/hagent_app/code/context.py` holds the parts:
+  failed request. `app/src/hagent_app/code/context.py` holds the parts.
+  - The **price tier start** of a model is the input size from which a
+    higher price applies to each token of the request (a long-context
+    price). The price table of the meter gives it: the override layer, the
+    OpenRouter layer (`min_prompt_tokens`) or `genai-prices`. For example,
+    gpt-6.1-terra and gpt-6-luna cost twice as much from 272,000 input
+    tokens on.
+  - The **context limit** of a model is the lower of 0.8 of its window
+    (`AUTO_COMPACTION_FRACTION`) and 12,000 tokens below its price tier
+    start (`PRICE_TIER_MARGIN`). A model with no price tier has only the
+    first. Operator decision 2026-12-02. For gpt-6.1-terra (window
+    1,050,000 tokens) the limit is 260,000 tokens, not 840,000.
+  - The **effective limit** of a turn is the lowest context limit of the
+    models that can get its history: the chat model, the summary model
+    and the refusal fallback model. A summary model with a smaller window
+    gets the old part of the history, and a fallback model can count the
+    same history with more tokens.
   - `compact_context(focus)` (harness `CompactOnRequest`): the model asks
     for a compaction at a break in its work. The strategy is
-    `TieredCompaction` with the target 0.4 of the window
-    (`ON_REQUEST_COMPACTION_FRACTION`): the cheap tiers first, then a
-    summary only when the history is still above the target. The focus of
-    the model goes to the summary. The tool refuses a request below the
-    target, because the strategy would change nothing, and more than 20
-    requests in one turn (a runaway).
+    `TieredCompaction` with the target 0.4 of the effective limit
+    (`ON_REQUEST_COMPACTION_FRACTION`, about 104,000 tokens for
+    gpt-6.1-terra): the cheap tiers first, then a summary only when the
+    history is still above the target. The focus of the model goes to the
+    summary. The tool accepts each request above the target. It refuses a
+    request below the target, because the strategy would change nothing,
+    and more than 20 requests in one turn (a runaway).
   - `prune_tool_result(tool_call_id, summary)` (harness
     `PruneToolResults`): the model replaces a tool result that it just
     read with its own summary.
-  - The automatic compaction starts at 0.8 of the window
-    (`AUTO_COMPACTION_FRACTION`): `TieredCompaction`, or the provider
-    compaction (`CompactAtFraction` and `NativeCompaction`). The model is
-    meant to compact on request before this point.
+  - The automatic compaction starts at the effective limit:
+    `TieredCompaction`, or the provider compaction (`CompactAtLimit` and
+    `NativeCompaction`). The model is meant to compact on request before
+    this point.
   - The tiers of each `TieredCompaction`: `ClampOversizedMessages`,
     `DeduplicateFileReads`, `ClearToolResults`, then
     `StepsSummarizingCompaction` (TASK-116). `DeduplicateFileReads` blanks
@@ -2084,8 +2101,8 @@ holds the runner. The app binds it to the wake service at start.
   timing.
   - **Cost model.** For the newest complete turn, the app prices three
     options of the next turn with the price table of the meter: nothing
-    (a cache write of the whole context; at 0.8 of the resolved context
-    window of the chat model, a compaction on a cold cache), a compaction now (a cached read of the
+    (a cache write of the whole context; at the effective limit of the
+    turns, a compaction on a cold cache), a compaction now (a cached read of the
     context, the compaction item, and a cache write of an estimated
     compacted context of 20,000 tokens), and the longest cache lifetime of
     the request form (a cached read, but a dearer write for each cache
@@ -2924,9 +2941,9 @@ turn from the flags. A pipeline agent ignores the table.
 | harness `SmartSearch` | yes | `capabilities.smart_search` | Code search by description in the tree. It needs a workspace with commands and `rg`, so it is offered only with `run_command`. Its file listing is a sandbox run of `rg`, which counts toward `sandbox.runs_per_turn`. The summary model judges up to 128 snippets for each search: one model call each (purpose `code_smart_search`). It covers the code search of TASK-66.10, not the search of the invocation records and of the turns. |
 | Pydantic AI `ToolSearch` | yes | `capabilities.tool_search` | Hides the rarely used tools (`logs.*`, `git.show`, `git.restore`) until the model searches for them. Native search where the provider has it. A found tool is the same function, so it goes through the tool executor. |
 | Pydantic AI `UseThreadExecutor` | yes | `capabilities.use_thread_executor` | Synchronous tool functions run in a pool of 4 threads of the app. The context of the turn (meter purpose, invocation) goes with each call. |
-| Pydantic AI `NativeCompaction` | yes | `capabilities.native_compaction` | On a model that compacts on demand (the OpenAI Responses API), the provider compacts the history when the context is above 0.8 of the context window of the model of the request (`CompactAtFraction`, TASK-121). The context is the reported usage of the last response, or an estimate of the history, the instructions and the tool definitions when that is larger. It then replaces `TieredCompaction`. Each compaction call goes through the meter (purpose `code_compaction`). Other models (OpenRouter) keep `TieredCompaction`. |
+| Pydantic AI `NativeCompaction` | yes | `capabilities.native_compaction` | On a model that compacts on demand (the OpenAI Responses API), the provider compacts the history when the context is above the effective limit of the turn (`CompactAtLimit`, section 11.3, TASK-121). The context is the reported usage of the last response, or an estimate of the history, the instructions and the tool definitions when that is larger. It then replaces `TieredCompaction`. Each compaction call goes through the meter (purpose `code_compaction`). Other models (OpenRouter) keep `TieredCompaction`. |
 | Cache expiry compaction (TASK-99) | yes | `capabilities.cache_expiry_compaction` | Between turns, when no turn is due before the prompt cache expires, Pydantic AI `Agent.compact_history` (reason `cache_expiry`) compacts the conversation with the provider compaction, shortly before the expiry (section 11.3). Only when the cost model says that it costs less. The call goes through the meter (purpose `code_compaction`). |
-| harness `CompactOnRequest` | always | none | The tool `compact_context(focus)`: a `TieredCompaction` to 0.4 of the context window (section 11.3, "Context management", TASK-121). |
+| harness `CompactOnRequest` | always | none | The tool `compact_context(focus)`: a `TieredCompaction` to 0.4 of the effective limit (section 11.3, "Context management", TASK-121). |
 | harness `PruneToolResults` | always | none | The tool `prune_tool_result(tool_call_id, summary)`. |
 | harness `DeduplicateFileReads` | always | none | A tier of each `TieredCompaction`, not a standing part, so that it does not bust the prompt cache. |
 | harness `ClampOversizedMessages` | always | none | A standing guard and the first tier of each `TieredCompaction`. A part above 50,000 tokens keeps 2,000 characters at each end. It busts the prompt cache; a failed request is the other outcome. |

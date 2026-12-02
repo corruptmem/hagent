@@ -39,7 +39,7 @@ from hagent_app.code.capabilities import (
     PURPOSE_COMPACTION,
     CompactionPurposeModel,
 )
-from hagent_app.code.context import CompactAtFraction
+from hagent_app.code.context import CompactAtLimit
 from hagent_app.code.history import history_store
 from hagent_app.providers.chat import MeteredModel
 from hagent_app.providers.retry import RetryingModel, RetryPolicy, model_retries
@@ -266,7 +266,7 @@ async def test_native_compaction_on_the_model_chain_continues(
     second = await agent.run(
         "And another?",
         message_history=first.all_messages(),
-        capabilities=[CompactAtFraction(tokens=lambda _r: 2, fraction=1e-9)],
+        capabilities=[CompactAtLimit(tokens=lambda _r: 2, limit=1)],
     )
     assert second.output
     [body] = _compactions(env)

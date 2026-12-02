@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder-121'
 created_date: '2026-12-02 08:13'
-updated_date: '2026-12-02 08:36'
+updated_date: '2026-12-02 09:06'
 labels: []
 dependencies: []
 priority: high
@@ -53,4 +53,9 @@ Goal pin: the goal and criteria stay in the harness Goal instructions, which eve
 Gauge: migration 20261202082024_code_turn_context adds code_turns.context_tokens/context_window/context_resolved; each turn of the conversation API has a context field; Chat shows 'Context 37%' (with '~' for the fallback window) above the composer.
 Gap for the lead: a cache-expiry compaction on the native path compacts regardless of size; the cost model now prices the cold-cache case only at 0.8 of a possibly 1M window, so it rarely applies on large-window models.
 Tests: new test_code_context.py (15 tests); touched tests pass (359 + frontend 529). Full check not run.
+
+Review round 1 (lead, operator decision 2026-12-02): price-aware limit.
+Added PriceTable.tier_start (override, OpenRouter min_prompt_tokens, genai-prices tiers). context.py: model limit = min(0.8 x window, tier start - PRICE_TIER_MARGIN 12,000); effective limit = lowest model limit of chat, summary and refusal fallback models (ConversationRunner._limit, finding 2). Automatic compaction (tiered target_tokens, CompactAtLimit for the provider path) fires at the effective limit; compact_context compacts to 0.4 x the effective limit and accepts each request above it (min_tokens = target). gpt-6.1-terra / gpt-6-luna: limit 260,000, on-request target 104,000. TASK-99 costs() uses the same effective limit.
+Tests: 1.05M window with a 272k tier and a ~300k history compacts before the first request; the same without a tier keeps it; a requested compaction at ~150k runs with the focus; limit covers a smaller summary window; real metered gpt-6-luna gives 260,000.
+The gauge still shows the share of the chat model window, so it reads about 25% when the limit is reached on these models. The help text says so.
 <!-- SECTION:NOTES:END -->

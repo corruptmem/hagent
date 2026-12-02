@@ -86,8 +86,8 @@ merged wake reasons. The runner runs one Pydantic AI agent run:
   budget of the agent applies. The guard of the turn covers the model tools
   (``llm.ask``, ``llm.decide``). A turn has no wall time, token or tool
   call limit of its own (TASK-80.2): the budgets and ``DetectLoops`` stop
-  it. The context compacts by itself from ``AUTO_COMPACTION_FRACTION`` of
-  the context window on.
+  it. The context compacts by itself from the effective limit on
+  (``code/context.py``).
 - **End.** A turn that ended ok, or that made a tool call, ends with a
   reload point (``CodeRuntime.reload`` with the reason ``turn_end``). A turn
   that failed before any tool call (for example a provider outage) makes no
@@ -205,13 +205,11 @@ from hagent_app.code.compaction_steps import (
     StepsSummarizingCompaction,
 )
 from hagent_app.code.context import (
-    AUTO_COMPACTION_FRACTION,
     MAX_REQUESTED_COMPACTIONS,
-    ON_REQUEST_COMPACTION_FRACTION,
     ContextGauge,
     Reading,
-    auto_target,
     clamp,
+    context_limit,
     context_window,
     deduplicate,
     on_request_target,
@@ -347,7 +345,7 @@ SUMMARY_KEEP_MESSAGES = 20
 # The summary tier keeps a recent tail of at most this share of the target
 # of its compaction (``keep_tokens``), not a count of messages: a few large
 # tool calls (file writes) in a count of messages can be larger than the
-# target. The targets are shares of the context window (code/context.py).
+# target. The targets come from the effective limit (code/context.py).
 SUMMARY_KEEP_SHARE = 4
 # Model requests before the first commit reminder, and between two.
 REMINDER_INTERVAL = 8
@@ -1375,7 +1373,7 @@ class ConversationRunner:
         due, expires = due_window(found.last_answer, lifetime_window(metered.cache))
         if not in_window(self.parts.now(), due, expires):
             return None
-        priced = await self._priced(agent.id, metered, found)
+        priced = await self._priced(agent.id, metered, found, self._limit(agent, model))
         native = agent.definition.capabilities.native_compaction
         reads_cache = native and supports_native_compaction(model)
         if priced is None or not decide(priced, reads_cache=reads_cache):
@@ -1383,10 +1381,11 @@ class ConversationRunner:
         return Plan(found.turn_id, due, expires, found.context, priced)
 
     async def _priced(
-        self, agent_id: str, metered: MeteredModel, found: _Expiry
+        self, agent_id: str, metered: MeteredModel, found: _Expiry, limit: int
     ) -> Costs | None:
         """The cost model of ``found`` with the prices of the chat model, or
-        ``None`` for a model with no price or no cache lifetime."""
+        ``None`` for a model with no price or no cache lifetime. ``limit``
+        is the effective limit of the turns (``_limit``)."""
         cache = metered.cache
         if cache is None:
             return None
@@ -1409,7 +1408,7 @@ class ConversationRunner:
                 entry=self.parts.cache_table().entry(provider, name),
                 context=found.context,
                 turn_writes=int(writes),
-                target=auto_target(metered),
+                target=limit,
             )
         except PriceUnknownError:
             return None
@@ -2040,6 +2039,7 @@ class ConversationRunner:
             *self._compaction(
                 model,
                 summary,
+                limit=self._limit(agent, chat, summary),
                 native=native,
                 steps=steps,
                 gauge=None if cache_compaction else self._gauge(agent.id, turn_id),
@@ -2297,24 +2297,44 @@ class ConversationRunner:
             metered.reasoning_effort_sent = effort_applies(metered.wrapped)
         return model
 
-    def _compaction(
+    def _limit(self, agent: Agent, chat: Model, summary: Model | None = None) -> int:
+        """The effective limit of the turns of ``agent`` (``code/context.py``):
+        the lowest context limit of the models that can get the history.
+        These are the chat model ``chat``, the summary model (``summary``,
+        else built here) and the refusal fallback model, if any."""
+        definition = agent.definition
+        if summary is None:
+            summary = self.parts.model_for(
+                definition.models.summary_model,
+                agent.id,
+                cache_lifetime=definition.models.cache_lifetime,
+            )
+        models = [chat, summary]
+        ref = self._refusal_ref(agent)
+        if ref is not None:
+            models.append(self.parts.model_for(ref, agent.id, cache_lifetime=None))
+        return context_limit(models)
+
+    def _compaction(  # noqa: PLR0913 - one argument for each part
         self,
         model: Model,
         summary: Model,
         *,
+        limit: int,
         native: bool,
         steps: CompactionSteps | None = None,
         gauge: ContextGauge | None = None,
     ) -> list[AbstractCapability[None]]:
-        """The context management of a turn (``code/context.py``).
+        """The context management of a turn (``code/context.py``), for the
+        effective limit ``limit`` (``_limit``).
 
         - ``ClampOversizedMessages``: the standing guard against one
           runaway part.
-        - The automatic compaction at ``AUTO_COMPACTION_FRACTION`` of the
-          window: at the provider for a model that compacts on demand
-          (``native_compaction``), else ``TieredCompaction``.
+        - The automatic compaction at ``limit``: at the provider for a model
+          that compacts on demand (``native_compaction``), else
+          ``TieredCompaction``.
         - ``CompactOnRequest`` (a ``TieredCompaction`` to
-          ``ON_REQUEST_COMPACTION_FRACTION`` of the window) and
+          ``ON_REQUEST_COMPACTION_FRACTION`` of ``limit``) and
           ``PruneToolResults``. The cache expiry compaction has them too:
           its request must offer the tools of the turn to read its cache.
         - ``ReportContextUsage`` and ``gauge``, after the compactions, so
@@ -2322,56 +2342,36 @@ class ConversationRunner:
 
         Each summary tier gives the steps that it summarizes to ``steps``
         (TASK-116)."""
-        window, _ = context_window(model)
         out: list[AbstractCapability[None]] = [clamp()]
         if native and supports_native_compaction(model):
-            out.extend(native_compaction(AUTO_COMPACTION_FRACTION))
+            out.extend(native_compaction(limit))
         else:
-            out.append(
-                self._tiered(
-                    summary,
-                    AUTO_COMPACTION_FRACTION,
-                    keep_tokens=auto_target(model) // SUMMARY_KEEP_SHARE,
-                    window=window,
-                    steps=steps,
-                )
-            )
-        target = on_request_target(model)
+            out.append(self._tiered(summary, limit, steps=steps))
+        target = on_request_target(limit)
         out.append(
             CompactOnRequest(
-                self._tiered(
-                    summary,
-                    ON_REQUEST_COMPACTION_FRACTION,
-                    keep_tokens=target // SUMMARY_KEEP_SHARE,
-                    window=window,
-                    steps=steps,
-                ),
+                self._tiered(summary, target, steps=steps),
                 # Below the target the strategy changes nothing: the model
-                # gets a refusal, not an empty acknowledgement.
+                # gets a refusal, not an empty acknowledgement. Above it,
+                # each request runs.
                 min_tokens=target,
                 max_per_run=MAX_REQUESTED_COMPACTIONS,
             )
         )
         out.append(PruneToolResults())
         if gauge is not None:
+            window, _ = context_window(model)
             out.append(ReportContextUsage(fallback_context_window=window))
             out.append(gauge)
         return out
 
     def _tiered(
-        self,
-        summary: Model,
-        fraction: float,
-        *,
-        keep_tokens: int,
-        window: int,
-        steps: CompactionSteps | None,
+        self, summary: Model, target: int, *, steps: CompactionSteps | None
     ) -> TieredCompaction[None]:
-        """A ``TieredCompaction`` to ``fraction`` of the context window:
-        the clamp, the superseded file reads, the old tool results (also the
-        arguments of the old tool calls, for example the content of a file
-        write), then a summary. ``window`` is the fallback when the model of
-        a request has no window of its own."""
+        """A ``TieredCompaction`` to ``target`` tokens: the clamp, the
+        superseded file reads, the old tool results (also the arguments of
+        the old tool calls, for example the content of a file write), then
+        a summary that keeps a tail of a quarter of the target."""
         return TieredCompaction(
             tiers=[
                 clamp(),
@@ -2387,11 +2387,10 @@ class ConversationRunner:
                     model=PurposeModel(summary, PURPOSE_COMPACTION),
                     max_messages=1,
                     keep_messages=SUMMARY_KEEP_MESSAGES,
-                    keep_tokens=keep_tokens,
+                    keep_tokens=target // SUMMARY_KEEP_SHARE,
                 ),
             ],
-            target_fraction=fraction,
-            fallback_context_window=window,
+            target_tokens=target,
         )
 
     def _gauge(self, agent_id: str, turn_id: int) -> ContextGauge:
