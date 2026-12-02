@@ -273,3 +273,21 @@ async def test_the_criteria_cannot_change_in_the_turn_of_a_rejection(
     assert event.event == "revised"
     assert "Old criteria: c1: Warm rooms" in event.detail
     assert state.goal.first_criteria[0].text == "Warm rooms"
+
+
+async def test_a_revision_keeps_the_waits_and_drops_the_claim(tmp_path: Path) -> None:
+    """Lead decision: the wait marks of open milestones belong to the plan,
+    so a revision keeps them. An open claim was made for the old criteria,
+    so a revision drops it and says so in the event."""
+    state = await _state(tmp_path)
+    await state.set_goal("Warm", [CRITERION], "first")
+    await state.wait_for_milestone("Fit the model", "a week of data")
+    await state.claim_goal_done(
+        "done", [EvidenceInput(criterion="c1", evidence="the note")]
+    )
+    await state.set_goal("Warm rooms", [CRITERION], "reworded")
+    goal = state.goal
+    assert goal is not None
+    assert [w.milestone for w in goal.waits] == ["Fit the model"]
+    assert goal.claim is None
+    assert "open claim was dropped" in goal.history[-1].detail

@@ -744,6 +744,12 @@ class GoalState:
             verdicts=[] if old is None else old.verdicts,
             history=[] if old is None else old.history,
         )
+        revision = old is not None and old.status != "stale" and not fresh
+        if revision and old is not None:
+            # The wait marks belong to the plan, not to the goal text: a
+            # revision keeps them. The prune below drops those of closed
+            # milestones.
+            goal.waits = [w.model_copy() for w in old.waits]
         event = (
             "set"
             if old is None
@@ -754,6 +760,9 @@ class GoalState:
             detail += " Old criteria: " + "; ".join(
                 f"{c.id}: {c.text}" for c in old.criteria
             )
+        if revision and old is not None and old.claim is not None:
+            # The claim was made against the old criteria.
+            detail += " The open claim was dropped: it was made for the old goal."
         if carry is not None:
             detail += " The old goal file was not readable."
         goal.event(at, self.turn, event, detail.strip())
@@ -765,6 +774,7 @@ class GoalState:
         self.goal = goal
         self.carry = None
         self.distil = False
+        await self._prune_waits()
         self.changed = self.changed or fresh
         await self.save()
         listed = criteria_text(goal.criteria)

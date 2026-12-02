@@ -1684,7 +1684,10 @@ the state does not permit.
   turn of a rejection it refuses a change of the criteria. A revision
   records the old criteria in the event `revised`. It also keeps the
   criteria of the last distil (`first_criteria`) and the last rejected
-  claim (`rejected`) for the judge.
+  claim (`rejected`) for the judge. A revision keeps the wait marks of
+  the milestones that are still open, because they belong to the plan. It
+  drops an open claim, because the claim was made for the old criteria,
+  and the event `revised` says so.
 - `wait_for_milestone(milestone, reason)`: mark an open milestone (the
   exact content of the plan step) as waiting for time or outside data,
   with the reason. An empty reason ends the mark. A new reason keeps the

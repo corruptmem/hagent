@@ -1763,7 +1763,8 @@ changes them.
   both, so that a criterion that was weakened after a rejection is not
   faithful.
 - The detail of a `revised` event that changed the criteria holds the old
-  criteria.
+  criteria. A revision keeps the `waits` of open milestones and drops
+  an open `claim`. The detail of the `revised` event then says so.
 - `progress` counts the milestones of each status.
 
 ### Repository of a code agent
