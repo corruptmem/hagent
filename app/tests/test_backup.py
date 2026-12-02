@@ -141,6 +141,7 @@ def test_a_snapshot_holds_only_committed_data_during_a_write(tmp_path: Path) -> 
     finally:
         conn.close()
     assert target == tmp_path / "backup" / "hagent.db.snapshot"
+    assert target.stat().st_mode & 0o777 == 0o600
     copy = sqlite3.connect(target)
     try:
         assert copy.execute("SELECT v FROM t").fetchall() == [("committed",)]
@@ -171,6 +172,25 @@ def test_a_database_with_wal_data_gets_no_link(tmp_path: Path) -> None:
     Path(f"{database}-wal").write_bytes(b"pending")
     assert link_snapshots([database]) == 0
     assert not snapshot_path(database).exists()
+
+
+def test_a_clean_stop_removes_an_older_snapshot_that_it_cannot_link(
+    tmp_path: Path,
+) -> None:
+    """A backup without ``backup_post``, then a clean stop that leaves WAL
+    data: the next start keeps the newer database."""
+    database = tmp_path / "hagent.db"
+    conn = _wal_db(database)
+    make_snapshot(database)
+    conn.execute("INSERT INTO t VALUES ('newer')")
+    Path(f"{database}-journal").write_bytes(b"pending")
+    assert link_snapshots([database]) == 0
+    assert not snapshot_path(database).exists()
+    Path(f"{database}-journal").unlink()
+    assert restore_or_clear([database]) == []
+    rows = conn.execute("SELECT v FROM t").fetchall()
+    conn.close()
+    assert rows == [("committed",), ("newer",)]
 
 
 def test_the_start_restores_a_snapshot_without_a_database(tmp_path: Path) -> None:

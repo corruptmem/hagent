@@ -98,6 +98,9 @@ def make_snapshot(database: Path) -> Path | None:
         if check != "ok":
             msg = f"the snapshot of {database.name} fails quick_check: {check}"
             raise SnapshotError(msg)
+        # A snapshot can become the database file of a restore: it is
+        # private to the app user, as each file of the app (review-36 M2).
+        temp.chmod(0o600)
         _fsync(temp)
         temp.replace(target)
         _fsync(target.parent)
@@ -123,15 +126,19 @@ def remove_snapshots(databases: list[Path]) -> int:
 def link_snapshots(databases: list[Path]) -> int:
     """Link each closed database file as its snapshot (a clean app stop).
 
-    The app calls it after it closed each database. A database file with a
-    side file that is not empty (a WAL or journal that SQLite still needs)
-    gets no link. Return the count of links.
+    The app calls it after it closed each database. It first removes each
+    older snapshot. A database file with a side file that is not empty (a
+    WAL or journal that SQLite still needs) gets no link. Return the count
+    of links.
     """
     linked = 0
     for database in databases:
+        target = snapshot_path(database)
+        # An older snapshot (a backup without ``backup_post``) must not stay:
+        # the next start would put it in the place of the newer database.
+        target.unlink(missing_ok=True)
         if not database.exists() or _has_side_data(database):
             continue
-        target = snapshot_path(database)
         target.parent.mkdir(mode=0o700, exist_ok=True)
         temp = target.with_name(target.name + ".tmp")
         try:

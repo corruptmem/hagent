@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import signal
 import subprocess
@@ -18,6 +19,8 @@ from pathlib import Path
 from typing import Any
 
 import aiohttp
+import pytest
+from hagent_app import app as app_module
 from hagent_app.app import App, default_components
 from hagent_app.config import Config
 from hagent_app.http import HttpServer
@@ -148,3 +151,36 @@ def test_the_watchdog_ends_a_process_that_does_not_exit(tmp_path: Path) -> None:
     )
     assert done.returncode == 0
     assert time.monotonic() - started < 10
+
+
+class _Hangs:
+    """A component whose stop does not end by itself."""
+
+    name = "hangs"
+
+    async def start(self, ctx: Any) -> None:
+        del ctx
+
+    async def stop(self) -> None:
+        await asyncio.Event().wait()
+
+
+async def test_a_component_that_does_not_stop_is_left_behind(
+    fake_ha: FakeHA, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: Any
+) -> None:
+    monkeypatch.setattr(app_module, "COMPONENT_STOP_SECONDS", 0.2)
+    config = _config(fake_ha, tmp_path / "data")
+    app = App(config, [_Hangs()])
+    await app.start()
+    started = time.monotonic()
+    with caplog.at_level(logging.INFO, logger="hagent_app.app"):
+        await app.stop()
+    assert time.monotonic() - started < 2
+    assert app.ctx is None
+    assert "component hangs did not stop in 0.2 s" in caplog.text
+    assert "slow: hangs 0.2 s" in caplog.text
+    # The database closed: its WAL went into the file, and the stop linked
+    # the file as its snapshot.
+    assert (config.data_dir / "backup" / "hagent.db.snapshot").samefile(
+        config.database_path
+    )

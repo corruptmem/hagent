@@ -580,15 +580,17 @@ class App:
         """Run one stop step inside its time limit. Log a failure."""
         begin = time.monotonic()
         limit = max(0.1, min(COMPONENT_STOP_SECONDS, deadline - begin))
+        timed_out = False
         try:
             async with asyncio.timeout(limit):
                 await stop
         except TimeoutError:
+            timed_out = True
             _LOG.warning("component %s did not stop in %.1f s", name, limit)
         except Exception:
             _LOG.exception("component %s failed to stop", name)
         took = time.monotonic() - begin
-        if took >= SLOW_STOP_SECONDS:
+        if timed_out or took >= SLOW_STOP_SECONDS:
             slow.append(f"{name} {took:.1f} s")
 
     async def run(self, stop: asyncio.Event) -> None:

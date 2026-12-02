@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-02 21:49'
-updated_date: '2026-12-02 22:10'
+updated_date: '2026-12-02 22:14'
 labels: []
 dependencies: []
 priority: high
@@ -41,4 +41,8 @@ Turn resume: code turns already resume after a stop (waker.load marks running tu
 Hot backup: new package hagent_app.backup (gate, snapshot, control, __main__). Git._exec runs each non-read subcommand inside GIT_WRITES.write(). backup_pre pauses via the Unix socket /run/hagent/control.sock (mode 0600; not an HTTP route), then makes snapshots of hagent.db and scheduler.sqlite with sqlite3 backup API into /data/backup/*.snapshot (quick_check, fsync, replace). backup_post removes them and resumes. Pause auto-ends after 30 min (and removes snapshots) and at app stop; a pause that cannot drain writes in 150 s fails pre (exit 1) and resumes. Clean stop hard-links the closed DB files as snapshots (backup of a stopped app). Start: link snapshot -> removed; other snapshot -> moved into place (restore), also when a live file exists (covers exclude patterns that do not match, and a crash during backup: logged as lost writes).
 Assumptions (from knowledge, no network): Supervisor timeout default 10 s; backup_pre/backup_post run via docker exec in the container with the container env and are only called for a running app on a hot backup; a non-zero exit fails the backup of the app; backup_post runs also after a failed copy; a restore replaces /data; backup_exclude patterns match like the existing '*/workspaces' entries (not confirmed live, design.md says so). Not paused: uv env builds in /data/envs and skill-import clones (temporary work folders); working-tree file writes (not git state).
 Tests: tests/test_app_stop.py, tests/test_backup.py; updated test_app_package.py, test_http_server.py.
+
+Review follow-ups: link_snapshots now removes an older snapshot first (a clean stop inside an unfinished backup pause can no longer roll the DB back at the next start; test). Snapshots get mode 0600. A component stop that times out is named in the 'slow' list; test with a component whose stop hangs: App.stop ends in about 0.2 s and still closes and links the DB. AppArmor: hagent/apparmor.txt keeps the broad 'file,' and 'unix,' rules, so docker exec of /opt/venv/bin/python, the socket under /run/hagent and os.link in /data are allowed (not checked live).
+AC1 evidence, exactly: (a) the SIGTERM test of the real process with an open event stream: exit 0 in about 1 s; (b) the bounded stop with a hanging component; (c) turn resume: existing tests in test_code_wakes (app stop during a turn resumes in the next run; a crash during a turn resumes). The resume needs only the running row, so it does not depend on how the stop ends. Not tested: a SIGTERM with a live code turn and router invocation in the full app (no fake model path through the full default components).
+Known limit: during a backup pause, a stop path that writes git (for example a brain commit) waits on the gate up to the 5 s component limit.
 <!-- SECTION:NOTES:END -->
