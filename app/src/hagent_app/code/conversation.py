@@ -1534,7 +1534,7 @@ class ConversationRunner:
         same size. A run that ``main`` lacks stays in the tree.
 
         A run that ``main`` holds only in part (TASK-134; for example a
-        snapshot above ``brain.MAX_FILE_BYTES``, which the commit skips)
+        snapshot above ``brain.MAX_SNAPSHOT_BYTES``, which the commit skips)
         also stays, up to the newest ``brain.MAX_PARTIAL_RUNS`` of them.
         Such a file can never reach git, so the prune removes the older
         ones all the same, and records the repository event

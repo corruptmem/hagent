@@ -81,8 +81,18 @@ FOLDER_MODE = 0o755
 # The most runs (turns) that the history in the tree keeps. git keeps the
 # older ones. ``TARGET_TOTAL_BYTES`` can keep fewer.
 MAX_TREE_RUNS = 50
-# The largest brain file that the commit reads.
+# The largest brain file that the commit reads (``file_limit``).
 MAX_FILE_BYTES = 16 * 1024 * 1024
+# The largest conversation snapshot file
+# (``.hagent/history/<run>/snapshots/<file>``) that the commit reads
+# (TASK-134). A snapshot holds the full conversation and grows with it.
+# JSON compresses well: git stores a snapshot of 64 MiB in about 10 MiB,
+# and a repack stores the next snapshot of the conversation as a small
+# delta. One run with one snapshot at this limit fits in one batch
+# (``MAX_TOTAL_BYTES``).
+MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024
+# The name of the snapshot folder of a run.
+SNAPSHOTS_DIR = "snapshots"
 # The most files of the brain folder that the commit reads.
 MAX_FILES = 2_000
 # The most bytes of all brain files that the commit reads.
@@ -96,10 +106,10 @@ TARGET_TOTAL_BYTES = MAX_TOTAL_BYTES * 3 // 4
 # bound (TASK-130). The commit made no change: the tree keeps the history.
 BRAIN_FAILED = "brain_commit_failed"
 # The most old runs that the tree keeps while ``main`` lacks some of their
-# files (TASK-134). The commit skips a file above ``MAX_FILE_BYTES``, so
-# such a run can never reach git in full. The prune keeps the newest of
-# these runs and removes the older ones. The bound keeps the folder size
-# bounded.
+# files (TASK-134). The commit skips a file above its limit
+# (``file_limit``), so such a run can never reach git in full. The prune
+# keeps the newest of these runs and removes the older ones. The bound
+# keeps the folder size bounded.
 MAX_PARTIAL_RUNS = 3
 # The repository event of an old run that the prune removed while ``main``
 # lacked some of its files (TASK-134): git lost these files.
@@ -199,6 +209,21 @@ def history_root(tree: Path) -> Path:
     return tree / HISTORY_DIR
 
 
+def file_limit(path: str) -> int:
+    """The largest size of the brain file ``path`` (a tree path) that the
+    commit reads: ``MAX_SNAPSHOT_BYTES`` for a conversation snapshot file
+    (``.hagent/history/<run>/snapshots/<file>``), else ``MAX_FILE_BYTES``
+    (TASK-134)."""
+    parts = path.split("/")
+    history = HISTORY_DIR.split("/")
+    snapshot = (
+        len(parts) == len(history) + 3
+        and parts[: len(history)] == history
+        and parts[len(history) + 1] == SNAPSHOTS_DIR
+    )
+    return MAX_SNAPSHOT_BYTES if snapshot else MAX_FILE_BYTES
+
+
 @dataclass(frozen=True, slots=True)
 class BrainFiles:
     """The result of ``files``: the brain files that the app read, and the
@@ -236,7 +261,7 @@ def files(tree: Path, runs: Collection[str] | None = None) -> BrainFiles:
             if len(found) >= MAX_FILES:
                 msg = f"the brain folder of {tree} holds more than {MAX_FILES} files"
                 raise BrainError(msg)
-            data = read_file(tree, path, MAX_FILE_BYTES, any_mode=True)
+            data = read_file(tree, path, file_limit(path), any_mode=True)
             if isinstance(data, Refusal):
                 _LOG.warning("skipped the brain file %s: %s", path, data.reason)
                 result.skipped.append((path, data.reason))
@@ -649,7 +674,9 @@ __all__ = [
     "BRAIN_TOPS",
     "CHAT_FILE",
     "HISTORY_DIR",
+    "MAX_FILE_BYTES",
     "MAX_PARTIAL_RUNS",
+    "MAX_SNAPSHOT_BYTES",
     "MAX_TOTAL_BYTES",
     "MAX_TREE_RUNS",
     "PLAN_FILE",
@@ -663,6 +690,7 @@ __all__ = [
     "drop_run",
     "drop_runs",
     "ensure",
+    "file_limit",
     "files",
     "history_root",
     "is_brain_parts",
