@@ -3,11 +3,11 @@ id: TASK-124
 title: >-
   Core tools as direct tools, with a usage-based eager set and tool search for
   the rest
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-02 08:26'
-updated_date: '2026-12-02 09:01'
+updated_date: '2026-12-02 09:06'
 labels: []
 dependencies: []
 priority: high
@@ -23,10 +23,10 @@ Operator decision 2026-12-02: every hagent core tool that is now only inside run
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each core tool is a direct tool (deferred unless in the eager set) and still callable inside run_code; every call keeps the scope check, metering, shadow mode and audit
-- [ ] #2 The eager set is one named list with a comment that it comes from measured usage; all other tools are deferred through ToolSearch; a test checks the first request's tool list holds exactly the eager set plus tool_search
-- [ ] #3 tool_search finds each deferred tool by a natural query (test: 'probability yes or no' finds llm__decide; 'current state of an entity' finds ha__get_state)
-- [ ] #4 Friendly names for any new tool names in frontend/src/toolNames.ts and the fixture; docs and a changes/ fragment
+- [x] #1 Each core tool is a direct tool (deferred unless in the eager set) and still callable inside run_code; every call keeps the scope check, metering, shadow mode and audit
+- [x] #2 The eager set is one named list with a comment that it comes from measured usage; all other tools are deferred through ToolSearch; a test checks the first request's tool list holds exactly the eager set plus tool_search
+- [x] #3 tool_search finds each deferred tool by a natural query (test: 'probability yes or no' finds llm__decide; 'current state of an entity' finds ha__get_state)
+- [x] #4 Friendly names for any new tool names in frontend/src/toolNames.ts and the fixture; docs and a changes/ fragment
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -107,3 +107,9 @@ Lead follow-up: ToolSearch gets tool_description=TOOL_SEARCH_DESCRIPTION. It nam
 
 Merged impl2 (debb7eb, clean, includes TASK-118). The client library and the uv.lock wheel hash did not change after regeneration. After the merge: 333 touched tests pass (capabilities, memory, tool-names fixture, pydantic_ai private, compaction, instruction state, library, goal, conversation, transcript, cache compaction, changelog). mypy, ruff and npm run check (525 tests) pass.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Every core tool (ha, knowledge, llm, output) is a direct tool and stays in run_code (DirectCodeMode); EAGER_TOOLS (measured usage: file, plan, git, run_command, run_code, logs, search, goal tools) load eagerly, every other tool through tool search; llm__decide described for yes/no, choice and score judgements; a tool search description names the deferred groups (OpenAI uses its hosted search). Full check 4265 + 525 passed. Released in 0.5.22.
+<!-- SECTION:FINAL_SUMMARY:END -->

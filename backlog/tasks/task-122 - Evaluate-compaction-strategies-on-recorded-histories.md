@@ -1,11 +1,11 @@
 ---
 id: TASK-122
 title: Evaluate compaction strategies on recorded histories
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-02 08:19'
-updated_date: '2026-12-02 08:56'
+updated_date: '2026-12-02 09:06'
 labels: []
 dependencies: []
 priority: medium
@@ -21,10 +21,10 @@ Operator request 2026-12-02: evaluate the harness compaction tiers for code turn
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A script runs every listed strategy on a folder of recorded histories and writes a per-strategy table: tokens before/after, cost, time, recall score
-- [ ] #2 Question generation and scoring are deterministic given model outputs, and the questions come only from the removed part
-- [ ] #3 Model names, the judge and the targets are arguments; no keys or data in the repo; the script reads keys from the environment only
-- [ ] #4 Tests with fake models cover each strategy path and the scoring
+- [x] #1 A script runs every listed strategy on a folder of recorded histories and writes a per-strategy table: tokens before/after, cost, time, recall score
+- [x] #2 Question generation and scoring are deterministic given model outputs, and the questions come only from the removed part
+- [x] #3 Model names, the judge and the targets are arguments; no keys or data in the repo; the script reads keys from the environment only
+- [x] #4 Tests with fake models cover each strategy path and the scoring
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -62,3 +62,9 @@ Fix after the first real run (heating-312: UserError, CapabilityLoadDeltaPart ca
 
 First real run (lead, 2026-12-02 08:5x UTC): 8 end-of-turn snapshots (17k-38k tokens, already compacted by the 60k target, so small), target 50%, 10 questions each, chat gpt-6.1-terra, summary gpt-6-luna, judge openai-decisions gpt-6-luna. Recall of removed facts (full-history recall in brackets): summarize 14% (77%), relevance 2% (81%), relevance-summary 25% (85%), clear 7% (78%), tiered (current) 3% (83%). Mean kept: 69/82/82/59/55%. Relevance strategies rarely reached the 50% target (they keep more). Cost negligible. Weak evidence: small histories, few questions per strategy, unequal kept sizes. Next: rerun on pre-compaction histories (compacted-steps files from TASK-116, after a day of data) at equal size targets.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+scripts/compaction_eval.py compares compaction strategies on recorded histories (tokens, cost, time, recall of removed facts). First real run recorded in the notes: relevance + summary kept the most removed facts (25%), the current tiered chain the fewest (3%); weak evidence, rerun on uncompacted histories at equal targets before changing the chain.
+<!-- SECTION:FINAL_SUMMARY:END -->

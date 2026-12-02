@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.22
+
+- Development tooling: `scripts/compaction_eval.py` compares the compaction strategies on recorded histories. For each strategy, it records the tokens before and after, the cost, the time and a recall score (TASK-122).
+
+- Code agents: each core tool (`ha.*`, `knowledge.*`, `llm.*`, `output.set`) is now also a direct tool. It stays a function of `run_code` for a batch of calls. Each call still goes through the tool executor: the scope check, the meter, shadow mode and the audit log.
+- Code agents: each request sends only the eager set in full: the most used tools of 326 live turns and the tools of the turn contract. The `logs` tools are now in the eager set. The tool search defers each other tool, also the direct core tools, until the model searches for it.
+- `llm.decide` has a new description, so that a tool search finds it for each yes or no question, choice, rating or score.
+
 ## 0.5.21
 
 - UI: a turn with no steps yet shows no "No steps yet" label.

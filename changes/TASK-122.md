@@ -1,1 +1,0 @@
-- Development tooling: `scripts/compaction_eval.py` compares the compaction strategies on recorded histories. For each strategy, it records the tokens before and after, the cost, the time and a recall score (TASK-122).
