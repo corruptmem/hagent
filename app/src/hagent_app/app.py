@@ -137,6 +137,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         prompt_settings=settings.prompt_text,
         code_agents=settings.code_agents,
         allowed_models=settings.allowed_models,
+        library_default=settings.library_skills_default,
     )
     http.add_routes(agents.routes())
     # The agent repositories of code agents (task-66.2). It does nothing

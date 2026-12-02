@@ -123,6 +123,9 @@ export interface AgentDefinition {
   instructions: string;
   /** The text of OPERATOR.md of a code agent (task-66.2). */
   operator_instructions: string | null;
+  /** The library skills of a code agent (TASK-115). null at a create: the
+   * installation default set. */
+  library_skills?: string[] | null;
   models: {
     /** The fallback model. */
     chat: ModelRef;
@@ -756,6 +759,16 @@ export interface SettingValues {
   /** The installation list of allowed models (TASK-109): patterns of
    * `<provider>/<model>`, or null for each model. */
   allowed_models: string[] | null;
+  /** The library skills of a new code agent (TASK-115), or null for the
+   * built-in default set. */
+  library_skills_default: string[] | null;
+}
+
+/** One skill of the read-only skill library of the app (TASK-115). */
+export interface LibrarySkill {
+  name: string;
+  description: string;
+  license: string | null;
 }
 
 /** One entry of an agent workspace (docs/api.md, "Workspaces"). */

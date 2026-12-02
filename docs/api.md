@@ -114,6 +114,7 @@ every default value.
 | `mode` | `live` or `shadow` | `live` | `shadow` only for the kind `code`, else `definition_invalid`. In `live` mode the app carries out each write of the code. In `shadow` mode the code runs on real invocations, and the app records each write but carries out none (see "Shadow mode"). A definition from before this field loads with `live`, and a save of it adds no version. |
 | `instructions` | text | (needed) | 1 to 100,000 characters. The fallback instructions. For a code agent, the first text of `AGENTS.md` in its repository. |
 | `operator_instructions` | text or `null` | `null` | 1 to 100,000 characters, not blank. Only for the kind `code`, else `definition_invalid`. The text of the operator section of `AGENTS.md` (see "Code agents"). |
+| `library_skills` | list of skill names or `null` | `null` | TASK-115. Only for the kind `code`, else `definition_invalid`. The **library skills** of the agent: names of skills in the skill library of the app (see "Library skills"). At most 50, each name once. A save refuses a name that the library does not have, with the error type `unknown_library_skill` at `["library_skills", <index>]`. `null` at a create or a reset: the app sets the installation setting `library_skills_default`. `null` after that, or `[]`: no library skill. A restore of a version from before migration `20261202120832` gives `null`. A save of an older definition without the field adds no version. The field is in `[core]` of `agent.toml`, so the agent can change it, and the judge checks each change. |
 | `models.chat` | model | (needed) | The **fallback model**: the model of each agent turn. |
 | `models.summary` | model or `null` | `null` | `null` means: use `models.chat`, with its `reasoning_effort`. |
 | `models.cache_lifetime` | cache lifetime or `null` | `null` | The prompt cache lifetime of the chat model. `null` uses `default_cache_lifetime` of the settings where the model supports it, else the provider default. A save refuses a lifetime that the lifetime table does not list for `models.chat` (see "Cache lifetimes"). |
@@ -2503,6 +2504,37 @@ with a detail at `["models", "cache_lifetime"]` and the type
 lifetime unsupported fails in the same way. A test invocation with a draft
 definition (`POST api/agents/{id}/test`) refuses it in the same way.
 
+### Library skills
+
+The **skill library** is a set of skills in the Agent Skills format that
+ships with the app (`skills-library/` in the repository, TASK-115). A
+**library skill** is advice on how to build and run an agent. A code agent
+selects library skills with the definition field `library_skills`. Each
+turn loads the selected skills after the private skills and the app
+skills. A private skill of the same name wins. The skills are read-only:
+they are outside the repository of the agent.
+
+`GET api/agents/library-skills` returns each skill of the library, sorted
+by name:
+
+```json
+{
+  "skills": [
+    {"name": "agent-notes",
+     "description": "Keep AGENTS.md short ...",
+     "license": null},
+    {"name": "systematic-debugging",
+     "description": "Find the root cause before you fix anything. ...",
+     "license": "MIT. LICENSE.txt has the full terms."}
+  ]
+}
+```
+
+- `description` is the `description` field of the frontmatter.
+- `license` is the `license` field of the frontmatter, or `null` for a
+  skill of this repository. `skills-library/README.md` gives the source
+  and the attribution of each adapted skill.
+
 ### Test invocation
 
 `POST api/agents/{id}/test`
@@ -4666,7 +4698,8 @@ The app never writes a key to the log.
     "repo_git_warning_mb": null,
     "refusal_fallback_model": null,
     "allowed_models": null,
-    "guard_judge_model": null
+    "guard_judge_model": null,
+    "library_skills_default": null
   },
   "defaults": {
     "installation_daily_budget_usd": 5.0,
@@ -4694,6 +4727,7 @@ The app never writes a key to the log.
                                "model": "anthropic/claude-opus-5.5"},
     "allowed_models": ["*"],
     "guard_judge_model": {"provider": "openai", "model": "gpt-6-luna"},
+    "library_skills_default": ["agent-notes", "choosing-a-model", "..."],
     "sandbox_limits": {"cpu_seconds": 30, "wall_seconds": 60,
                        "memory_mb": 1024, "processes": 8,
                        "run_memory_mb": 4096,
@@ -4741,12 +4775,15 @@ The settings:
 | `refusal_fallback_model` | The refusal fallback model of code agents: `{"provider", "model"}` (`openai` or `openrouter`), or `"off"`. A conversation request that the chat model refuses goes to it after the automatic recovery (see "Refusal recovery"). `models.refusal_fallback` of a definition replaces it for one agent. The default is `{"provider": "openrouter", "model": "anthropic/claude-opus-5.5"}`. It costs more per token than the usual models; the budgets still apply. |
 | `allowed_models` | The models that agents may use (TASK-109): a list of 1 to 200 patterns `"<provider>/<model>"`, for example `"openai/*"` or `"openrouter/anthropic/claude-*"`. `*` matches any text, also `/`; `?` matches one character; the match is case sensitive. The list has no price limits: the installation daily budget limits cost. A save of a definition whose chat, summary or refusal fallback model, or an entry of `guardrails.models`, is not in the list fails with the error type `model_not_allowed`. A model call that the app charges to an agent with a model out of the list fails before it reaches the provider. `null` allows each model (the default `["*"]`). When the list does not allow the model of the setting `refusal_fallback_model`, that setting counts as `"off"`, so a narrowed list does not stop each turn. |
 | `guard_judge_model` | The judge model of the guarded files of code agents (TASK-109): `{"provider", "model"}` (`openai` or `openrouter`). It judges each change of `agent.toml`, `AGENTS.md`, `env/`, `.agents/skills/` and `.hagent/goal.json` (see "List the guarded changes"). An agent cannot choose its own judge, also not through `[core]`. Its cost goes to the meter of the agent with the purpose `guard_judge`. When the app cannot build it (for example `allowed_models` does not allow it), each change of a guarded file is rejected. Only the operator changes it. The default is `{"provider": "openai", "model": "gpt-6-luna"}`, the first built-in decision model. |
+| `library_skills_default` | The library skills of a new code agent (TASK-115): a list of at most 50 skill names of the skill library (see "Library skills"), each once. A create of a code agent with `library_skills` `null` gets this list. A change applies only to new agents. `[]`: no library skill. A name that the library does not have, or a name twice, fails with `settings_invalid`. Only the operator changes it. The default is each skill of the library at TASK-115. |
 
 A change takes effect for the next call. It needs no restart.
 
 Only the operator changes the backstop settings (TASK-109):
 `installation_daily_budget_usd`, `approvals`, `sandbox_limits`,
-`allowed_models` and `guard_judge_model`. The settings service refuses a change by an agent actor,
+`allowed_models` and `guard_judge_model`. Only the operator changes
+`library_skills_default` (TASK-115) too: it is not a backstop, but it
+sets the skills of each new agent. The settings service refuses a change by an agent actor,
 and `manage.change_settings` refuses it with `operator_only_setting`.
 
 ### Change settings

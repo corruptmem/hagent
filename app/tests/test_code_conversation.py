@@ -84,6 +84,7 @@ from hagent_app.providers.meter import current_purpose
 from hagent_app.providers.retry import RetryingModel, RetryPolicy
 from hagent_app.repos.git import APP
 from hagent_app.repos.service import RepoService
+from hagent_app.skills_library import library_skills
 from hagent_app.tools.executor import CODE_TOOL_NAMES, ToolExecutor
 from helpers.code import PLAIN_CAPABILITIES
 from helpers.tools import Harness, harness
@@ -3067,3 +3068,36 @@ async def test_the_instructions_take_the_accepted_agents_md(
     assert "UNJUDGED_MARK" not in whole
     assert (AGENTS_MARK in latest) is not view_fails, latest
     assert ("cannot read the accepted AGENTS.md" in latest) is view_fails
+
+
+# ------------------------------------------------------------ library skills
+
+
+async def test_an_attached_library_skill_is_in_the_catalogue(rig: Rig) -> None:
+    """TASK-115 AC #4: the catalogue of a turn lists each library skill
+    that the definition selects, and no other library skill. A private
+    skill of the same name wins."""
+    described = {s.name: s.description for s in await library_skills()}
+    attached = await rig.agent(library_skills=["agent-notes"])
+    outcome = await rig.turn(attached)
+    assert outcome.ok, outcome.error
+    text = rig.script.instructions
+    assert described["agent-notes"] in text
+    assert described["systematic-debugging"] not in text
+    detached = await rig.agent(name="Detached", library_skills=[])
+    outcome = await rig.turn(detached)
+    assert outcome.ok, outcome.error
+    text = rig.script.instructions
+    assert described["agent-notes"] not in text
+    # The private skill of the same name wins.
+    rig.write(
+        attached,
+        ".agents/skills/agent-notes/SKILL.md",
+        "---\nname: agent-notes\ndescription: PRIVATE_NOTES_MARK\n---\nMine.\n",
+    )
+    outcome = await rig.turn(attached)
+    assert outcome.ok, outcome.error
+    # A changed catalogue reaches the model as a new context element in the
+    # request, not in the instructions.
+    messages, _info = rig.script.requests[-1]
+    assert "PRIVATE_NOTES_MARK" in str(messages[-1])

@@ -112,8 +112,10 @@ merged wake reasons. The runner runs one Pydantic AI agent run:
   command only (``hagent invoke``). It runs on a one-off worker
   (``ConversationParts.oneoff``, ``code/oneoff.py``).
 - **Skills.** The private skills of the tree come first, then the app
-  skills of ``APP_SKILLS`` (``hagent-cli`` and ``model-calls``), read-only
-  (``turn_skills``).
+  skills of ``APP_SKILLS`` (``hagent-cli`` and ``model-calls``), then the
+  library skills that the definition selects (``library_skills``,
+  TASK-115, ``skills_library.py``). The app and library skills are
+  read-only (``turn_skills``).
 - **Refusals (TASK-90).** ``RefusalRecovery`` (``code/refusal.py``) finds and
   removes the message that makes the provider refuse a request, and retries
   once. With a refusal fallback model (the definition, else the
@@ -286,6 +288,7 @@ from hagent_app.providers.meter import current_invocation, current_purpose
 from hagent_app.providers.reasoning import effort_applies
 from hagent_app.providers.retry import agent_model, retrying_like
 from hagent_app.repos import brain
+from hagent_app.skills_library import APP_SKILLS, library_source
 from hagent_app.tools.base import ToolContext, ToolResult
 from hagent_app.tools.conversation_tools import SERVICES, TURN_TOOLS, TurnServices
 from hagent_app.tools.executor import CODE_TOOL_NAMES
@@ -338,7 +341,6 @@ SKILLS_FOLDER = ".agents/skills"
 # The read-only skills that the app gives to each code agent (TASK-84):
 # ``hagent-cli`` and ``model-calls``. They move to the shared skill
 # repository when it exists (TASK-66.12).
-APP_SKILLS = Path(__file__).resolve().parent / "skills"
 # The most dirty files that the state shows.
 MAX_DIRTY_FILES = 50
 # The most bytes of the final text of a turn that the chat shows.
@@ -524,11 +526,14 @@ COMMIT_REMINDER = (
 )
 
 
-def turn_skills(accepted: Path | None = None) -> Skills[None]:
-    """The skills of a turn: the private skills first, then the app skills.
-    The app skills come from the app folder, not from the tree, so the
-    agent cannot change them. A private skill with the name of an app skill
-    wins (``keep_first``).
+def turn_skills(
+    accepted: Path | None = None, library: tuple[str, ...] | None = None
+) -> Skills[None]:
+    """The skills of a turn: the private skills first, then the app skills,
+    then the selected library skills (``library``, TASK-115). The app and
+    library skills come from folders of the app, not from the tree, so the
+    agent cannot change them. A private skill with the name of an app or
+    library skill wins (``keep_first``).
 
     ``accepted``: the folder of the accepted private skills (TASK-109,
     ``GuardChecker.publish_skills``). The private skills then come from it,
@@ -549,7 +554,11 @@ def turn_skills(accepted: Path | None = None) -> Skills[None]:
         missing_directories="skip",
         duplicate_names="keep_first",
     )
-    return cast("Skills[None]", Skills.combine([private, shipped]))
+    sources: list[Skills[None]] = [private, shipped]
+    selected = library_source(library)
+    if selected is not None:
+        sources.append(selected)
+    return cast("Skills[None]", Skills.combine(sources))
 
 
 def run_id(agent_id: str, turn_id: int) -> str:
@@ -1707,7 +1716,7 @@ class ConversationRunner:
             # A new conversation since the plan: nothing to compact.
             return "skipped"
         tree = repos.paths(agent.id).tree
-        skills = turn_skills()
+        skills = turn_skills(library=agent.definition.library_skills)
         await self._agent_files(agent.id, tree, skills)
         plan_store = await self._load_plan(agent, tree)
         operator = await repos.operator_instructions(agent)
@@ -1798,7 +1807,10 @@ class ConversationRunner:
         guard = await self._guard_start(agent, turn_id)
         # An accepted core of the check is a new definition version.
         agent = agent if guard is None else guard.agent
-        skills = turn_skills(await self._accepted_parts(agent.id, guard))
+        skills = turn_skills(
+            await self._accepted_parts(agent.id, guard),
+            library=agent.definition.library_skills,
+        )
         files = await self._agent_files(agent.id, tree, skills)
         hidden = await self._hidden(agent.id)
         plan = await self._load_plan(agent, tree)

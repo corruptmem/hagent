@@ -43,6 +43,7 @@ from hagent_app.settings.model import (
     Approvals,
 )
 from hagent_app.settings.service import Listener, SettingsService
+from hagent_app.skills_library import DEFAULT_LIBRARY_SKILLS
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -280,6 +281,16 @@ class SettingsComponent:
         if isinstance(value, list) and value:
             return tuple(str(v) for v in value)
         return DEFAULT_ALLOWED_MODELS
+
+    def library_skills_default(self) -> tuple[str, ...]:
+        """The ``library_skills_default`` setting (TASK-115): the stored
+        names, else ``DEFAULT_LIBRARY_SKILLS`` (also before start). An empty
+        stored list gives no library skill."""
+        service = self._service
+        value = None if service is None else service.stored("library_skills_default")
+        if isinstance(value, list):
+            return tuple(str(v) for v in value)
+        return DEFAULT_LIBRARY_SKILLS
 
     def code_agents(self) -> bool:
         """The ``code_agents`` setting: False unless the user turned it on.

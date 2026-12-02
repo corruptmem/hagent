@@ -120,17 +120,23 @@ COPY source/client client
 # The built-in reference store is built from these documents on
 # each start (task-31.3). The app finds them in docs/ next to app/.
 COPY source/docs docs
+# The read-only skill library of code agents (TASK-115). The app finds it
+# in skills-library/ next to app/.
+COPY source/skills-library skills-library
 RUN uv sync --frozen --no-dev --package hagent-app --python "${PYTHON_VERSION}"
 
 # The wheel of the client library of code agents (design-code-first 10.3).
 # The base template of the agent environments pins its path and its hash.
 # The app builds it with fixed bytes; the check below stops the image build
-# when the hash in the template lock is not the hash of this wheel.
+# when the hash in the template lock is not the hash of this wheel, and when
+# the skill library lacks a skill of the default set (TASK-115).
 RUN python -m hagent_app.code.wheel /opt/hagent/wheels \
     && python -c 'from hagent_app.code import wheel; \
 from hagent_app.envs import template; \
 assert wheel.wheel_hash().encode() in template().lock, "stale template lock"' \
-    && test -f /opt/hagent/wheels/hagent-0.0.0-py3-none-any.whl
+    && test -f /opt/hagent/wheels/hagent-0.0.0-py3-none-any.whl \
+    && python -c 'from hagent_app.skills_library import check_library; \
+assert check_library(), "the skill library lacks the default set"'
 
 COPY --from=ui /src/frontend/dist frontend/dist
 COPY rootfs /

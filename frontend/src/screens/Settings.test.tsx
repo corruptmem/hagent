@@ -44,6 +44,7 @@ function makeSettings(
     refusal_fallback_model: null,
     guard_judge_model: null,
     allowed_models: null,
+    library_skills_default: null,
   };
   return {
     keys: {
@@ -276,6 +277,7 @@ describe("settings", () => {
           refusal_fallback_model: "off",
           allowed_models: null,
           guard_judge_model: null,
+          library_skills_default: null,
         },
       });
     });

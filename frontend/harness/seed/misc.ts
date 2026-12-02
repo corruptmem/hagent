@@ -793,6 +793,11 @@ const SETTING_DEFAULTS: SettingValues = {
   },
   allowed_models: ["*"],
   guard_judge_model: { provider: "openai", model: "gpt-6-luna" },
+  library_skills_default: [
+    "agent-notes",
+    "systematic-debugging",
+    "writing-plans",
+  ],
 };
 
 export const SETTINGS: SettingsResponse = {

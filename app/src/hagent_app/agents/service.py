@@ -28,6 +28,7 @@ from hagent_app.agents.models import (
     StoreChoice,
 )
 from hagent_app.http.events import ChangeEvents
+from hagent_app.skills_library import known_names
 from hagent_app.storage import Database
 
 TOPIC = "agents"
@@ -156,11 +157,14 @@ class AgentService:
         events: ChangeEvents,
         check: DefinitionCheck | None = None,
         code_agents: CodeAgentsFlag | None = None,
+        *,
+        library_default: Callable[[], tuple[str, ...]] | None = None,
     ) -> None:
         self._db = db
         self._events = events
         self._check = check
         self._code_agents = code_agents
+        self._library_default = library_default
         self.reader = AgentReader(db)
 
     def _require_kind(self, definition: AgentDefinition) -> None:
@@ -224,12 +228,25 @@ class AgentService:
         ``parent_agent_id`` creates a sub-agent of that agent (task-51.5).
         """
         self._require_kind(definition)
+        definition = self._with_library(definition)
         self.check(definition)
         agent = await self._db.run(
             lambda c: store.create_agent(c, definition, parent_agent_id=parent_agent_id)
         )
         self._publish("created", agent)
         return agent
+
+    def _with_library(self, definition: AgentDefinition) -> AgentDefinition:
+        """A new or reset code agent with no ``library_skills`` gets the
+        installation default set (TASK-115), without the names that the
+        library does not have. An empty list stays empty."""
+        if definition.kind != "code" or definition.library_skills is not None:
+            return definition
+        names = self._library_default() if self._library_default else ()
+        # A stored default set can name a skill that a later release
+        # removed: leave it out, so the create does not fail on a field
+        # that the operator did not set.
+        return definition.model_copy(update={"library_skills": known_names(names)})
 
     async def update(
         self,
@@ -333,6 +350,7 @@ class AgentService:
         agent, target = await self._db.run(
             lambda c: store.reset_target(c, agent_id, defaults, keep)
         )
+        target = self._with_library(target)
         return agent, target, store.diff_definitions(agent.definition, target)
 
     async def reset(
@@ -349,6 +367,8 @@ class AgentService:
 
         def run(conn: Any) -> tuple[Agent, bool]:
             _, target = store.reset_target(conn, agent_id, defaults, keep)
+            # A reset code agent gets the default set, as a new one does.
+            target = self._with_library(target)
             self.check(target)
             return store.update_agent(conn, agent_id, target, base_version=base_version)
 

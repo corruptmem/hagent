@@ -181,6 +181,7 @@
       "refine_output": true
     },
     "skills": [],
+    "library_skills": null,
     "peers": {
       "send_to": [],
       "accept_from": [],

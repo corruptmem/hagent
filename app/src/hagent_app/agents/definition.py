@@ -389,6 +389,8 @@ class Tools(_Model):
 
 SkillName = Annotated[str, Field(max_length=64), _match(_SKILL_NAME, "skill name")]
 MAX_SKILL_REFS = 20
+# The most library skills that one code agent selects (TASK-115).
+MAX_LIBRARY_SKILLS = 50
 
 
 class SkillRef(_Model):
@@ -1001,7 +1003,25 @@ class AgentDefinition(_Model):
     turns: TurnLimits = TurnLimits()
     capabilities: Capabilities = Capabilities()
     skills: Annotated[tuple[SkillRef, ...], Field(max_length=MAX_SKILL_REFS)] = ()
+    # The library skills of a code agent (TASK-115): names of skills in the
+    # skill library of the app. Each turn loads them read-only. ``None`` at
+    # a create: the app sets the installation default set. ``None`` after
+    # that: no library skill.
+    library_skills: (
+        Annotated[tuple[SkillName, ...], Field(max_length=MAX_LIBRARY_SKILLS)] | None
+    ) = None
     peers: Peers = Peers()
+
+    @model_validator(mode="after")
+    def _check_library(self) -> Self:
+        names = self.library_skills or ()
+        if names and self.kind != "code":
+            msg = "library_skills is only for agents of the kind 'code'"
+            raise ValueError(msg)
+        if len(set(names)) != len(names):
+            msg = "a library skill is named twice"
+            raise ValueError(msg)
+        return self
 
     @model_validator(mode="after")
     def _check(self) -> Self:

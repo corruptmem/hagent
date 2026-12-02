@@ -30,7 +30,6 @@ from hagent._commands import TOOLS
 from hagent_app.agents.models import Agent
 from hagent_app.code.cli_channel import CliCallFrame, cli_calls
 from hagent_app.code.conversation import (
-    APP_SKILLS,
     PREAMBLE,
     ConversationTools,
     turn_skills,
@@ -38,6 +37,7 @@ from hagent_app.code.conversation import (
 from hagent_app.code.test_runs import TestRunner, TestRunParts
 from hagent_app.code.tree_workspace import TreeBackend
 from hagent_app.sandbox.service import effective_limits
+from hagent_app.skills_library import APP_SKILLS
 from hagent_app.tools.conversation_tools import CLI_TOOLS
 from hagent_app.tools.executor import CODE_TOOL_NAMES
 from helpers.legacy import with_legacy_private_store

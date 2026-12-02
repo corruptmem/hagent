@@ -38,6 +38,10 @@ cp -R "${root}/client/src" "${dest}/source/client/src"
 mkdir -p "${dest}/source/docs"
 cp "${root}/docs/"*.md "${dest}/source/docs/"
 
+# The read-only skill library of code agents (TASK-115), with the licence
+# file of each adapted skill.
+cp -R "${root}/skills-library" "${dest}/source/skills-library"
+
 # The UI sources, without the local install and build output.
 tar -C "${root}/frontend" \
   --exclude=./node_modules --exclude=./dist --exclude='*.tsbuildinfo' \

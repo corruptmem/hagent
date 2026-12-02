@@ -60,6 +60,10 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Operator instructions",
     help: "Only for a code agent. Rules that the agent must follow. The app writes them to the operator section of AGENTS.md in the repository of the agent. The agent can read the section, and a judge rejects a change of it. Empty: no operator instructions.",
   },
+  library_skills: {
+    label: "Library skills",
+    help: "Only for a code agent. The skills of the skill library of the app that the agent loads in each turn. A library skill is advice on how to build an agent. The agent can read the skills but cannot change them. The agent can change this selection in agent.toml, and a judge checks each change. A new code agent gets the default set of the settings.",
+  },
   instructions: {
     label: "Instructions",
     help: "The fallback instructions: what the agent is for and how it must work, in plain text. The agent reads this text in each agent turn. The agent cannot change it. A change starts a new history epoch and queues one review turn. A history epoch is one part of the agent history. When an epoch starts, the summary model writes a summary of the old history, and that call costs money.",
@@ -799,6 +803,10 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     help: "The models that agents may use, one entry on each line, as <provider>/<model>. * matches any text, for example openai/* or openrouter/anthropic/claude-*. An agent can choose its own models only inside this list. A save of an agent definition with another model fails, and the app refuses a model call of an agent with another model. The list has no price limits: the installation daily budget limits cost. Empty: each model. Only a person can change this setting.",
     example: "openai/* or openrouter/anthropic/claude-*",
   },
+  library_skills_default: {
+    label: "Default library skills",
+    help: "The library skills that a new code agent gets. A library skill is advice on how to build an agent, from the read-only skill library of the app. A change applies only to new agents: the selection of each agent stays. Only a person can change this setting. The default is each skill of the library.",
+  },
   genai_prices_auto_update: {
     label: "Update the genai-prices data from GitHub once an hour",
     help: "On: the app downloads the newest price data of the genai-prices project from GitHub each hour. Off: the app uses the genai-prices data that came with it. In both cases, the daily OpenRouter price list and your overrides also apply.",
@@ -1496,6 +1504,8 @@ export type TermId = keyof typeof TERMS;
 export const NOTES = {
   operatorConflict:
     "The agent saved a newer version. Your text stays here. Save again.",
+  librarySkillsConflict:
+    "The agent saved a newer version. Your selection stays here. Save again.",
   shadowMode:
     "Shadow mode: the app records each write of this code agent and carries out none.",
   refresh:

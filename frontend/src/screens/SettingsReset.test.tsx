@@ -37,6 +37,7 @@ const EMPTY: SettingValues = {
   refusal_fallback_model: null,
   guard_judge_model: null,
   allowed_models: null,
+  library_skills_default: null,
 };
 
 const DEFAULTS: SettingValues = {
@@ -75,6 +76,7 @@ const DEFAULTS: SettingValues = {
   },
   guard_judge_model: { provider: "openai", model: "gpt-6-luna" },
   allowed_models: ["*"],
+  library_skills_default: ["agent-notes", "systematic-debugging"],
 };
 
 function makeSettings(

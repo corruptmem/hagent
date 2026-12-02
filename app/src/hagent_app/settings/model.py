@@ -28,10 +28,11 @@ from pydantic import (
     model_validator,
 )
 
-from hagent_app.agents.definition import SandboxLimits
+from hagent_app.agents.definition import MAX_LIBRARY_SKILLS, SandboxLimits, SkillName
 from hagent_app.agents.prompts import MAX_PROMPT_CHARS
 from hagent_app.providers.allowed_models import MAX_ENTRIES, AllowedModelEntry
 from hagent_app.providers.cache import CacheLifetime, RequestForm, entry_from_data
+from hagent_app.skills_library import unknown_names
 
 USER_ID = re.compile(r"[0-9a-f]{32}")
 MOBILE_SERVICE = re.compile(r"mobile_app_[a-z0-9_]+")
@@ -111,6 +112,7 @@ SETTING_NAMES = (
     "refusal_fallback_model",
     "allowed_models",
     "guard_judge_model",
+    "library_skills_default",
 )
 # The settings that only a person changes (design-code-first section 17).
 # An agent cannot change them, also with the manage group and approval.
@@ -125,6 +127,7 @@ OPERATOR_ONLY_SETTINGS = frozenset(
         "sandbox_limits",
         "allowed_models",
         "guard_judge_model",
+        "library_skills_default",
     }
 )
 
@@ -279,6 +282,12 @@ class SettingsPatch(_Strict):
         | None
     ) = None
 
+    # TASK-115: the library skills of a new code agent. ``None``: the
+    # built-in default set (``skills_library.DEFAULT_LIBRARY_SKILLS``).
+    library_skills_default: (
+        Annotated[list[SkillName], Field(max_length=MAX_LIBRARY_SKILLS)] | None
+    ) = None
+
     @model_validator(mode="after")
     def _check(self) -> SettingsPatch:
         for key, entry in (self.cache_lifetime_overrides or {}).items():
@@ -287,6 +296,16 @@ class SettingsPatch(_Strict):
             except ValueError as err:
                 msg = f"cache_lifetime_overrides: {err}"
                 raise ValueError(msg) from None
+        names = self.library_skills_default or []
+        if len(set(names)) != len(names):
+            msg = "library_skills_default: a skill is named twice"
+            raise ValueError(msg)
+        unknown = unknown_names(names)
+        if unknown:
+            msg = (
+                f"library_skills_default: the skill library has no skill {unknown[0]!r}"
+            )
+            raise ValueError(msg)
         for key in self.price_overrides or {}:
             if not PRICE_KEY.fullmatch(key):
                 msg = (

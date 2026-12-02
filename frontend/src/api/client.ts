@@ -2,6 +2,7 @@ import { appUrl } from "../base";
 import type {
   ManagedOutput,
   CacheLifetimeTable,
+  LibrarySkill,
   WorkspaceFilePart,
   WorkspaceFolder,
   WorkspaceListing,
@@ -246,6 +247,11 @@ export const api = {
   defaults: () => request<AgentDefaults>("GET", "api/agents/defaults"),
   cacheLifetimes: () =>
     request<CacheLifetimeTable>("GET", "api/agents/cache-lifetimes"),
+  librarySkills: () =>
+    request<{ skills: LibrarySkill[] }>(
+      "GET",
+      "api/agents/library-skills",
+    ).then((r) => r.skills),
   createAgent: (definition: AgentDefinition) =>
     request<Agent>("POST", "api/agents", { definition }),
   updateAgent: (id: string, definition: AgentDefinition, baseVersion: number) =>

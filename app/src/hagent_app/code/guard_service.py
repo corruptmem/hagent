@@ -70,6 +70,7 @@ from hagent_app.repos.render import (
     operator_section,
 )
 from hagent_app.repos.tree import Refusal, read_file, remove_path, write_file
+from hagent_app.skills_library import shadowed_name
 
 if TYPE_CHECKING:
     from hagent_app.agents.definition import AgentDefinition
@@ -394,6 +395,16 @@ class GuardChecker:
             )
         elif change.path == ENV_PYPROJECT:
             reason = env_problem(change)
+        else:
+            name = shadowed_name(change.path, change.new)
+            if name is not None:
+                # TASK-115: a private skill wins over a library or app skill
+                # of the same name, so it could replace the advice of the
+                # operator. Fail closed: no judge call.
+                reason = (
+                    f"the skill name {name!r} belongs to a library skill or an "
+                    "app skill: give the private skill another name"
+                )
         if reason is None and change.diff().endswith(guard.CUT_NOTE):
             reason = (
                 f"the diff is longer than {guard.MAX_DIFF_CHARS} characters, "

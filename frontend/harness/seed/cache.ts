@@ -1,4 +1,4 @@
-import type { CacheLifetimeTable } from "../../src/api/types";
+import type { CacheLifetimeTable, LibrarySkill } from "../../src/api/types";
 
 /** The lifetime table of the harness (a copy of the test table). */
 export const CACHE_LIFETIMES: CacheLifetimeTable = {
@@ -48,3 +48,23 @@ export const CACHE_LIFETIMES: CacheLifetimeTable = {
   },
   default_cache_lifetime: null,
 };
+
+/** The skill library of GET api/agents/library-skills (TASK-115). */
+export const LIBRARY_SKILLS: LibrarySkill[] = [
+  {
+    name: "agent-notes",
+    description:
+      "Keep AGENTS.md short: findings and caveats go to the knowledge folder.",
+    license: null,
+  },
+  {
+    name: "systematic-debugging",
+    description: "Find the root cause before you fix anything.",
+    license: "MIT. LICENSE.txt has the full terms.",
+  },
+  {
+    name: "writing-plans",
+    description: "Break a goal into milestones that span turns.",
+    license: "MIT. LICENSE.txt has the full terms.",
+  },
+];

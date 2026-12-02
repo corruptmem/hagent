@@ -40,6 +40,7 @@ from hagent_app.settings.model import (
     parse_patch,
     validation_details,
 )
+from hagent_app.skills_library import DEFAULT_LIBRARY_SKILLS
 
 if TYPE_CHECKING:
     from hagent_app.settings.component import SettingsComponent
@@ -136,6 +137,7 @@ def settings_view(component: SettingsComponent) -> dict[str, Any]:
             "refusal_fallback_model": dict(DEFAULT_REFUSAL_FALLBACK_MODEL),
             "allowed_models": list(DEFAULT_ALLOWED_MODELS),
             "guard_judge_model": dict(DEFAULT_GUARD_JUDGE_MODEL),
+            "library_skills_default": list(DEFAULT_LIBRARY_SKILLS),
             "default_cache_lifetime": base.default_cache_lifetime,
             "cache_lifetime_overrides": dict(base.cache_lifetime_overrides),
         },
