@@ -34,7 +34,6 @@ from hagent_app.code.goal import (
     Verdict,
     escalate,
     load,
-    note_blocker,
     operator_sha,
 )
 from hagent_app.repos import brain
@@ -366,7 +365,12 @@ async def test_report_blocked_records_the_blocker(tmp_path: Path) -> None:
         "no permission for the boiler",
         1,
     )
-    assert goal.history[-1].event == "escalation"
+    # TASK-109 lead decision: a blocker escalates the goal at once.
+    assert (goal.status, goal.escalation_reason) == (
+        "escalated",
+        "no permission for the boiler",
+    )
+    assert goal.history[-1].event == "escalated"
     assert "turn 1: no permission" in state.prompt_text()
     # A revision keeps the blocker; a fresh distil of new instructions drops it.
     await state.set_goal("Warm rooms", [CRITERION], "reworded")
@@ -392,17 +396,20 @@ async def test_report_blocked_without_a_goal_writes_a_placeholder(
     assert data is not None
     goal = load(data)
     assert goal is not None
-    assert (goal.text, goal.status, goal.operator_sha) == (
+    # TASK-109: the blocker escalates the placeholder at once; the end of
+    # the escalation asks for a distil again.
+    assert (goal.text, goal.status, goal.operator_sha, goal.distil_pending) == (
         "",
-        "stale",
+        "escalated",
         operator_sha(OPERATOR),
+        True,
     )
     assert goal.blocked is not None
     ctx = SimpleNamespace(retry=0, max_retries=50)
     assert await state.verify(ctx) is None  # type: ignore[arg-type]
     assert await state.end(ok=True) == (None, False)
     assert state.goal is not None
-    assert state.goal.idle_turns == 1
+    assert state.goal.status == "escalated"
     (tmp_path / "x").mkdir()
     done = await _state(tmp_path / "x")
     assert done.goal is not None
@@ -419,15 +426,6 @@ async def test_a_claim_after_a_rejection_is_refused(tmp_path: Path) -> None:
     assert text.startswith("Refused")
     assert state.goal is not None
     assert state.goal.claim is None
-
-
-def test_a_blocker_note_records_an_event_only() -> None:
-    goal = GoalFile(text="Warm", operator_sha=operator_sha(OPERATOR))
-    note_blocker(goal, "stuck", at="t", turn=3)
-    assert goal.status == "active"
-    assert [(e.event, e.detail, e.turn) for e in goal.history] == [
-        ("escalation", "stuck", 3)
-    ]
 
 
 def test_escalate_shows_needs_operator() -> None:

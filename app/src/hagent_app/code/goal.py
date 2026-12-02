@@ -38,7 +38,8 @@ Terms:
   of rejections ends a turn ok.
 - **Blocker**: the reason of the agent why it cannot go on with the goal
   without the operator (``report_blocked``). The goal file keeps it until
-  the next milestone progress or a new distil. It goes to ``escalate``.
+  the operator resumes the goal, the next milestone progress or a new
+  distil. It escalates the goal at once (``escalate``, TASK-109).
 - **Runaway**: a turn that the runaway rules end while the verifier
   rejects its answer: the output retries (``GOAL_RETRIES``) run out, or
   ``DetectLoops`` stops a repeated answer. The turn is not ok.
@@ -346,15 +347,6 @@ def same_criteria(a: Sequence[Criterion], b: Sequence[Criterion]) -> bool:
     return [(_norm(c.text), _norm(c.cites)) for c in a] == [
         (_norm(c.text), _norm(c.cites)) for c in b
     ]
-
-
-def note_blocker(goal: GoalFile, reason: str, *, at: str, turn: int) -> None:
-    """Record a blocker of ``goal`` for the operator (TASK-118): an
-    ``escalation`` event with the reason. The goal status does not change:
-    the idle rule of ``GoalState.end`` escalates a goal that stays blocked
-    (``escalate``). The goal panel shows "needs operator" with the blocker
-    (TASK-109)."""
-    goal.event(at, turn, "escalation", reason)
 
 
 class _Carry(_Model):
@@ -985,7 +977,9 @@ class GoalState:
 
     async def report_blocked(self, reason: str) -> str:
         """Record that the agent cannot go on with the goal without the
-        operator (``note_blocker``)."""
+        operator, and escalate the goal at once with the reason (lead
+        decision, TASK-109). A wait for time or outside data is
+        ``wait_for_milestone``, not a blocker."""
         if not self.has_operator:
             return "Refused: the operator instructions are empty, so there is no goal."
         if self.goal is not None and self.goal.status == "done" and not self.distil:
@@ -998,13 +992,20 @@ class GoalState:
         # placeholder goal file.
         goal = self._placeholder()
         goal.blocked = Blocker(reason=reason, at=at, turn=self.turn)
-        note_blocker(goal, reason, at=at, turn=self.turn)
+        if self.distil:
+            # The current hash keeps the escalation: a stale hash would end
+            # it at the next turn. The end of the escalation asks for a
+            # distil again.
+            goal.operator_sha = self.sha
+            goal.distil_pending = True
+        escalate(goal, reason, at=at, turn=self.turn)
         self.blocked_now = True
         await self.save()
         return (
-            "The blocker is recorded and goes to the operator. End the turn "
-            "with a short report. Until a milestone progresses, the turns "
-            "count toward an escalation."
+            "The blocker is recorded, and the goal is escalated to the "
+            "operator: no follow-up turn comes until the operator resumes "
+            "the goal or changes the instructions. End the turn with a short "
+            "report of what blocks the goal and what you need."
         )
 
     def tools(self) -> list[ModelTool[None]]:
@@ -1046,7 +1047,8 @@ class GoalState:
             """Report that you cannot go on with your goal without the
             operator: for example a missing permission, a missing device or
             instructions that conflict. `reason` says what blocks the goal
-            and what you need. The operator sees it. Use
+            and what you need. The goal escalates to the operator at once,
+            and no follow-up turn comes until the operator resumes it. Use
             `wait_for_milestone` instead when a milestone only waits for
             time or outside data."""
             return await self.report_blocked(reason)
@@ -1294,9 +1296,9 @@ class GoalState:
         return "open", progress
 
     async def _end_distil(self, *, ran_away: bool) -> None:
-        """Count a distil turn that did not distil (TASK-118): a runaway, or
-        a blocker in a goal turn, adds one idle turn, so that a goal that
-        cannot be distilled still escalates. An answer turn adds none."""
+        """Count a distil turn that did not distil (TASK-118): a runaway
+        adds one idle turn, so that a goal that cannot be distilled still
+        escalates. A blocker already escalated the goal (TASK-109)."""
         if not (ran_away or (self.blocked_now and not self.answer)):
             return
         goal = self._placeholder()

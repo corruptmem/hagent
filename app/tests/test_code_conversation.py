@@ -1914,8 +1914,10 @@ async def test_a_completed_milestone_is_progress(rig: Rig) -> None:
         ("write_plan", {"items": added}), ("report_blocked", {"reason": "no data"})
     )
     outcome = await rig.goal_turn(agent)
-    assert (outcome.goal, outcome.progress) == ("open", False)
-    assert _goal_file(rig, agent)["idle_turns"] == 1
+    # The blocker escalates the goal (TASK-109): no follow-up, no progress.
+    assert (outcome.goal, outcome.progress) == (None, False)
+    assert _goal_file(rig, agent)["status"] == "escalated"
+    await _resume(rig, agent)
     done = [{"content": "Fit the model", "status": "completed"}]
     rig.script.reply = _steps(("write_plan", {"items": done}))
     outcome = await rig.goal_turn(agent)
@@ -2131,24 +2133,30 @@ async def test_a_distil_turn_that_cannot_distil_counts_and_escalates(
 
 
 async def test_report_blocked_works_in_a_distil_turn(rig: Rig) -> None:
-    """TASK-118 review: with no goal file, a blocker ends a distil turn ok.
-    It is recorded in a placeholder goal file and counts as an idle turn.
-    A later distil replaces the placeholder and drops the blocker."""
+    """TASK-118 review and TASK-109: with no goal file, a blocker ends a
+    distil turn ok. It is recorded in a placeholder goal file and escalates
+    it at once. The resume of the operator asks for a distil again, and the
+    distil replaces the placeholder and drops the blocker."""
     agent = await rig.agent(capabilities=GOAL_CAPABILITIES)
     rig.script.reply = _steps(("report_blocked", {"reason": "BLOCKER: unclear"}))
     outcome = await rig.goal_turn(agent)
     assert outcome.ok, outcome.error
     assert _retries(rig.script.requests[-1][0]) == []
     goal = _goal_file(rig, agent)
-    assert (goal["text"], goal["status"], goal["idle_turns"]) == ("", "stale", 1)
+    assert (goal["text"], goal["status"], goal["distil_pending"]) == (
+        "",
+        "escalated",
+        True,
+    )
     assert goal["blocked"]["reason"] == "BLOCKER: unclear"
-    assert goal["history"][-1]["event"] == "escalation"
+    assert goal["escalation_reason"] == "BLOCKER: unclear"
+    assert goal["history"][-1]["event"] == "escalated"
+    await _resume(rig, agent)
     args = {"text": "Keep the house warm", "criteria": CRITERIA, "reason": "r"}
     rig.script.reply = _steps(("set_goal", args))
     outcome = await rig.goal_turn(agent)
     assert outcome.ok, outcome.error
     assert "No goal yet" in _turn_prompt(rig)
-    assert "BLOCKER: unclear" in _turn_prompt(rig)
     goal = _goal_file(rig, agent)
     assert (goal["text"], goal["status"]) == ("Keep the house warm", "active")
     assert (goal["blocked"], goal["idle_turns"]) == (None, 0)
@@ -2157,9 +2165,10 @@ async def test_report_blocked_works_in_a_distil_turn(rig: Rig) -> None:
 async def test_report_blocked_ends_the_turn_and_shows_the_blocker(
     rig: Rig,
 ) -> None:
-    """TASK-118 AC2: the blocker is recorded with its reason, goes to the
-    escalation helper, ends the turn ok, and shows in the next prompt. The
-    goal does not escalate at once: the idle rule still counts the turn."""
+    """TASK-118 AC2 and the TASK-109 lead decision: the blocker is recorded
+    with its reason, ends the turn ok, and escalates the goal at once: no
+    follow-up turn, and the escalation reason is the blocker. The resume
+    of the operator ends the escalation; the blocker shows until progress."""
     agent = await rig.agent(capabilities=GOAL_CAPABILITIES)
     _with_pending_milestone(rig, agent)
     rig.script.reply = _steps(
@@ -2171,19 +2180,26 @@ async def test_report_blocked_ends_the_turn_and_shows_the_blocker(
     goal = _goal_file(rig, agent)
     assert goal["blocked"]["reason"] == "BLOCKER: no permission for the boiler"
     assert goal["blocked"]["turn"] == goal["history"][-1]["turn"]
-    assert goal["history"][-1]["event"] == "escalation"
+    assert goal["history"][-1]["event"] == "escalated"
     assert "BLOCKER" in goal["history"][-1]["detail"]
-    assert (goal["status"], goal["idle_turns"]) == ("active", 1)
+    assert goal["status"] == "escalated"
+    assert goal["escalation_reason"] == "BLOCKER: no permission for the boiler"
+    assert outcome.goal is None
+    # The next turn (a chat message) shows the blocker and the escalation.
+    rig.script.reply = _steps()
+    await rig.turn(agent)
+    assert "You reported a blocker" in _turn_prompt(rig)
+    assert "BLOCKER: no permission" in _turn_prompt(rig)
+    assert "needs operator" in _turn_prompt(rig)
+    # The resume of the operator ends the escalation and the blocker.
+    await _resume(rig, agent)
     rig.script.reply = _steps(
         ("write_plan", {"items": [{"content": "Fit the model", "status": "completed"}]})
     )
-    await rig.goal_turn(agent)
-    assert "You reported a blocker" in _turn_prompt(rig)
-    assert "BLOCKER: no permission" in _turn_prompt(rig)
-    # Milestone progress ends the blocker.
+    outcome = await rig.goal_turn(agent)
+    assert outcome.goal == "open"
     goal = _goal_file(rig, agent)
-    assert goal["blocked"] is None
-    assert goal["idle_turns"] == 0
+    assert (goal["status"], goal["blocked"], goal["idle_turns"]) == ("active", None, 0)
 
 
 async def test_a_stalled_goal_escalates_to_the_operator(rig: Rig) -> None:
@@ -2193,12 +2209,13 @@ async def test_a_stalled_goal_escalates_to_the_operator(rig: Rig) -> None:
     No request file. The "Resume goal" of the operator ends it."""
     agent = await rig.agent(capabilities=GOAL_CAPABILITIES, turns__goal_stall_turns=2)
     _write_goal(rig, agent)
-    # A blocker ends a turn ok, but it is no progress (TASK-118).
-    blocked = ("report_blocked", {"reason": "the boiler does not answer"})
-    rig.script.reply = _steps(blocked)
+    # A turn that the loop stop ends while the verifier rejects its answer
+    # is an idle turn (TASK-118).
+    rig.script.reply = _steps()
     first = await rig.goal_turn(agent)
     second = await rig.goal_turn(agent)
-    assert (first.goal, second.goal) == ("open", None)
+    assert not first.ok
+    assert not second.ok
     goal = _goal_file(rig, agent)
     assert goal["status"] == "escalated"
     assert goal["escalation_reason"] == "no milestone progress in 2 turns"
@@ -2232,10 +2249,10 @@ async def test_a_stalled_goal_escalates_to_the_operator(rig: Rig) -> None:
             (agent.id, later),
         )
     )
-    rig.script.reply = _steps(blocked)
+    rig.script.reply = _steps()
     await rig.turn(agent)
     goal = _goal_file(rig, agent)
-    assert [e["event"] for e in goal["history"][-2:]] == ["resumed", "escalation"]
+    assert goal["history"][-1]["event"] == "resumed"
     assert goal["status"] == "active"
     assert goal["escalation_reason"] == ""
 
@@ -2298,14 +2315,15 @@ async def test_the_goal_tools_never_reach_ha_or_a_store(rig: Rig) -> None:
         _steps(
             ("set_goal", {"text": "Keep it warm", "criteria": CRITERIA, "reason": "r"}),
             ("wait_for_milestone", {"milestone": "light.kitchen", "reason": "x"}),
-            ("report_blocked", {"reason": "turn on light.kitchen for me"}),
             CLAIM,
+            ("report_blocked", {"reason": "turn on light.kitchen for me"}),
         ),
         met=True,
     )
     outcome = await rig.goal_turn(agent)
     assert outcome.ok, outcome.error
-    assert _goal_file(rig, agent)["status"] == "done"
+    # The blocker escalated the goal (TASK-109).
+    assert _goal_file(rig, agent)["status"] == "escalated"
     assert rig.h.ha.ha_commands() == []
     assert rig.h.store_calls() == []
 
@@ -2780,3 +2798,16 @@ async def test_another_provider_error_is_no_refusal(rig: Rig) -> None:
     outcome = await rig.turn(agent)
     assert not outcome.ok
     assert not (outcome.error or "").startswith(REFUSAL_PREFIX)
+
+
+async def _resume(rig: Rig, agent: Agent) -> None:
+    """The "Resume goal" of the operator: a goal_resumed event after the
+    escalation ends it at the next turn."""
+    later = "9999-01-01T00:00:00+00:00"
+    await rig.h.db.run(
+        lambda c: c.execute(
+            "INSERT INTO code_repo_events (agent_id, kind, path, detail, "
+            "created_at) VALUES (?, 'goal_resumed', '.hagent/goal.json', '{}', ?)",
+            (agent.id, later),
+        )
+    )

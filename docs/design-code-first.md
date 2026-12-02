@@ -1706,7 +1706,8 @@ the state does not permit.
 - `report_blocked(reason)`: record that the agent cannot go on with the
   goal without the operator (TASK-118), for example a missing permission
   or instructions that conflict. The reason goes to the goal file
-  (`blocked`) and to `escalate`. In a distil turn with no goal file it
+  (`blocked`) and to `escalate`: the goal escalates at once (TASK-109,
+  lead decision). In a distil turn with no goal file it
   writes a placeholder goal file. It refuses while the goal is done, and
   refuses an empty reason. It writes only the goal
   file.
@@ -1792,18 +1793,22 @@ records the event `runaway`.
 A distil turn (no goal, or a stale goal) ends after `set_goal` or
 `report_blocked`. When there is no goal file, `report_blocked` writes a
 **placeholder** goal file: an empty `text`, the status `stale`, and the
-blocker. A distil turn with a blocker, or a runaway distil turn, adds one
-idle turn to the goal file (the placeholder, or the stale goal). At
+blocker. A blocker escalates the placeholder at once (TASK-109), and the
+end of that escalation asks for a distil again. A runaway distil turn adds
+one idle turn to the goal file (the placeholder, or the stale goal). At
 `turns.goal_stall_turns` the goal escalates; the end of that escalation
 asks for a distil again (`distil_pending`). A successful distil sets the
 idle count back to 0.
 
 `report_blocked` records the reason in the goal file (`blocked`) and
-hands it to `escalate`. In this version, `escalate` records the event
-`escalation` and nothing more: the goal status does not change. TASK-109
-and TASK-86 replace it with a request to the operator. The blocker stays
-until the next milestone progress, a new distil, or the end of an
-escalation. A reworded goal keeps it.
+hands it to `escalate` (TASK-109): the goal status becomes `escalated`
+with the blocker as the reason, and the event is `escalated`. No
+follow-up turn comes until the operator resumes the goal or changes the
+operator instructions. A wait for time or outside data is
+`wait_for_milestone`, not a blocker. TASK-86 replaces `escalate` with a
+question to the operator. The blocker stays until the next milestone
+progress, a new distil, or the end of an escalation. A reworded goal
+keeps it.
 
 At the end of an ok turn with an `active` goal, the app counts milestone
 progress. With progress, the idle count goes back to 0, and the wake
@@ -1814,8 +1819,7 @@ no follow-up turn comes. The turn is an **idle turn** only when the goal
 loop ran (the verifier checked a final answer) and the agent had goal work
 that it could do: not every open milestone waits, and the `planning`
 capability is on. A runaway turn (see above) is also an idle turn, so a
-model that ignores the verifier still escalates. A turn with a blocker
-and no progress is an idle turn too. An idle turn adds one to
+model that ignores the verifier still escalates. An idle turn adds one to
 the idle count. A turn while each open milestone waits leaves the count as
 it is. When the idle
 count reaches `turns.goal_stall_turns` (default 6), the goal is
