@@ -4,6 +4,7 @@ import { ApiError, api } from "../../api/client";
 import { agentQuery, keys } from "../../api/queries";
 import type { Agent, AgentDefinition } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
+import { Intro } from "../../components/helpText";
 import { Readable, ShowRaw } from "../../components/ShowRaw";
 import { Loading } from "../../components/ui";
 import { getPath, issuePath } from "../../definition";
@@ -24,6 +25,7 @@ export function DefinitionView({ agentId }: { agentId: string }) {
   const a = agent.data;
   return (
     <section className="definition-view">
+      <Intro id="definition" />
       <div className="definition-status">
         <OnOff agent={a} />
         <span className="muted">

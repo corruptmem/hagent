@@ -656,8 +656,8 @@ core of the sender lists the receiver in `send_to` and the core of the
 receiver lists the sender in `accept_from`. The agents store refuses an ID
 that names no agent (`peer_not_found`), the agent itself (`peer_self`) or
 a sub-agent (`peer_sub_agent`). It accepts the ID of a deleted agent, so
-that a restore of an old version works. The definition editor flags such
-an ID.
+that a restore of an old version works. The definition view shows such an
+ID in place of an agent name.
 
 **Checks.** The peer service (`peers/service.py`) checks each message in
 this order, with the current cores of both agents. Each refusal has a

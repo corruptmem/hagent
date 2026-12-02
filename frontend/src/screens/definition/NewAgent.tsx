@@ -5,6 +5,7 @@ import { ApiError, api } from "../../api/client";
 import { defaultsQuery, keys } from "../../api/queries";
 import type { AgentKind } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
+import { Intro } from "../../components/helpText";
 import { Loading } from "../../components/ui";
 import { issuePath } from "../../definition";
 import { DEFINITION_FIELDS, DEFINITION_OPTIONS } from "../../help";
@@ -56,6 +57,7 @@ export function NewAgent() {
         create.mutate();
       }}
     >
+      <Intro id="newAgent" />
       <label>
         {DEFINITION_FIELDS.name?.label ?? "Name"}
         <input
