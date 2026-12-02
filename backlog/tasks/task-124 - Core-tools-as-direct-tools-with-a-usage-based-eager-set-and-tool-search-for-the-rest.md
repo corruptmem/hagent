@@ -3,10 +3,11 @@ id: TASK-124
 title: >-
   Core tools as direct tools, with a usage-based eager set and tool search for
   the rest
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder'
 created_date: '2026-12-02 08:26'
-updated_date: '2026-12-02 08:26'
+updated_date: '2026-12-02 08:45'
 labels: []
 dependencies: []
 priority: high
@@ -27,6 +28,17 @@ Operator decision 2026-12-02: every hagent core tool that is now only inside run
 - [ ] #3 tool_search finds each deferred tool by a natural query (test: 'probability yes or no' finds llm__decide; 'current state of an entity' finds ha__get_state)
 - [ ] #4 Friendly names for any new tool names in frontend/src/toolNames.ts and the fixture; docs and a changes/ fragment
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Read the harness CodeMode and the Pydantic AI ToolSearch sources. Result: CodeMode puts each tool either in run_code or on the wire, never both. ToolSearch defers the tools that its selector picks.
+2. Add EAGER_TOOLS in code/capabilities.py: one named constant from the measured usage, plus the tools of the turn contract. Change the deferral predicate to 'not in EAGER_TOOLS'. Remove DEFERRED_PREFIXES.
+3. Add DirectCodeMode, a CodeMode subclass. Its get_wrapper_toolset wraps a CodeModeToolset over its own FunctionToolset of the core tools, and combines it with the turn toolset. The direct core tools and the run_code functions are the same ModelTool objects, so each call goes through ToolExecutor.execute. The copies are outside the ToolSearch corpus, so run_code has them from the first request.
+4. Give llm.decide its own description with the words of a judgement. Regenerate the client library.
+5. Tests: the first request holds exactly the eager set; each core tool is direct and in run_code; run_code works before any search; the local keyword search finds llm__decide and ha__get_state; a searched direct call outside the scope never reaches HA or the store. Fix the tests that called deferred tools directly.
+6. Docs (design-code-first 19.1), the changes fragment.
+<!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
@@ -78,4 +90,13 @@ calls inside run_code:
     5 ha__find_entities
     4 knowledge__read
     3 output__set
+
+Builder notes (2026-12-02):
+- Harness CodeMode cannot keep a tool both in run_code and direct: CodeModeToolset places each tool native, sandboxed or hidden. DirectCodeMode (code/capabilities.py) overrides get_wrapper_toolset: a CodeModeToolset over its own FunctionToolset of the core tools, combined with the turn toolset. The names stay the same in both places (ha__get_state), because the copy toolset only exposes run_code. The direct tool and the run_code function are the same ModelTool, so both go through ConversationTools.run -> ToolExecutor.execute.
+- EAGER_TOOLS is one frozenset with the measured-usage comment. _deferred = name not in EAGER_TOOLS. DEFERRED_PREFIXES is gone. report_blocked is in the set for TASK-118; a turn without it is no error. tool_search is a native tool on the test model; the local fallback is search_tools, which ToolSearch never defers.
+- Newly deferred: advisor, delegate_task, run_workflow, the memory tools, add_task, remove_task, find_files, file_info, create_directory, remove_path, git__log, code__reload, and the direct core tools. logs__* are now eager.
+- llm.decide has its own description (LlmDecide.description). Regenerated client/src/hagent (llm.py, _commands.py) and the template uv.lock hash (python -m hagent_app.code.wheel --lock).
+- AC3 test uses the Pydantic AI local keyword search (keywords_search, max_results 10) over the deferred definitions of a real turn. A native provider search (OpenAI, Anthropic) runs its own algorithm on the same text; no offline test covers that.
+- Tests changed because tools became deferred: test_code_memory (long turn searches first; memory tools no longer in first request), test_code_compaction (stand-in file tools renamed read_file/write_file, eager names), test_code_instruction_state (advisor found by search). No new tool names, so the frontend map and fixture did not change.
+- Ran (touched and related, fake models only): test_code_capabilities, test_code_memory, test_tool_names_fixture, test_pydantic_ai_private, test_code_compaction, test_code_instruction_state, test_code_library, test_code_calls, test_code_cache_compaction, test_code_conversation, test_code_llm, test_code_shadow, test_code_turn_tools, test_inspect, test_tool_executor, test_code_files, test_changelog, test_code_goal, test_code_compaction_steps, test_code_refusal, test_code_transcript, test_code_chat, test_code_turn_cost, test_code_runtime, test_code_cli, test_code_wakes, test_code_required_outputs: all pass. ruff, ruff format, mypy pass. Full check not run.
 <!-- SECTION:NOTES:END -->

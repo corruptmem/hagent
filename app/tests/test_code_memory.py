@@ -12,10 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from hagent_app.code.capabilities import (
-    BACKGROUND_TOOLS,
-    DEFERRED_PREFIXES,
-)
+from hagent_app.code.capabilities import BACKGROUND_TOOLS
 from hagent_app.code.conversation import model_tool_name
 from hagent_app.code.goal import GoalFile, operator_sha
 from hagent_app.code.memory_store import MEMORY_FOLDER, TreeMemoryStore
@@ -133,15 +130,17 @@ async def test_a_turn_with_the_file_tools_and_every_capability_runs(
     assert (rig.tree(agent) / "src" / "note.py").read_text() == "VALUE = 1\n"
     _messages, info = rig.script.requests[0]
     names = {t.name for t in info.function_tools}
-    assert {"write_memory", "smart_search", "run_command", "run_code"} <= names
+    assert {"read_file", "smart_search", "run_command", "run_code"} <= names
+    # The tool search defers the memory tools (TASK-124).
+    assert "write_memory" not in names
 
 
-async def test_the_background_and_deferred_names_are_real_tools(
+async def test_the_background_names_are_real_tools(
     files_rig: Rig,
 ) -> None:
-    """Each name in ``BACKGROUND_TOOLS`` and each prefix in
-    ``DEFERRED_PREFIXES`` names a tool of a code turn, so a rename does not
-    turn the capability off without notice."""
+    """Each name in ``BACKGROUND_TOOLS`` names a tool of a code turn, so a
+    rename does not turn the capability off without notice. The test of
+    ``EAGER_TOOLS`` is in ``test_code_capabilities``."""
     rig = files_rig
     agent = await rig.agent(capabilities={})
     await rig.turn(agent)
@@ -150,10 +149,6 @@ async def test_the_background_and_deferred_names_are_real_tools(
     turn_tools = {model_tool_name(t.name) for t in TURN_TOOLS}
     for name in BACKGROUND_TOOLS:
         assert name in offered | turn_tools, name
-    for prefix in DEFERRED_PREFIXES:
-        assert any(n.startswith(prefix) for n in turn_tools), prefix
-        # The tool search hides them until the model searches.
-        assert not any(n.startswith(prefix) for n in offered), prefix
 
 
 # One step of a long turn with each capability on: the plan, the memory,
@@ -167,6 +162,12 @@ STEP: tuple[tuple[str, dict[str, Any]], ...] = (
     ("write_file", {"path": "src/note.py", "content": "VALUE = 1\n"}),
     ("read_file", {"path": "src/note.py"}),
     ("run_code", {"code": "1 + 1"}),
+)
+# The searches of the long turn: the tool search defers the memory tools,
+# the helper and the advisor (TASK-124), so the turn finds them first.
+SEARCHES: tuple[tuple[str, dict[str, Any]], ...] = (
+    ("search_tools", {"queries": ["search_memory write_memory"]}),
+    ("search_tools", {"queries": ["delegate_task advisor"]}),
 )
 # The step store of a turn costs more for each step (each step reads the
 # earlier ones), so a longer turn here costs seconds: 40 steps took 44 s.
@@ -195,7 +196,7 @@ def _long_turn() -> tuple[Any, list[str]]:
         )
         for n in range(HELPER_USES)
     ]
-    calls = [step for _ in range(STEPS) for step in STEP] + extra
+    calls = [*SEARCHES, *(step for _ in range(STEPS) for step in STEP), *extra]
     made: list[str] = []
 
     def reply(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
@@ -204,12 +205,13 @@ def _long_turn() -> tuple[Any, list[str]]:
             # The trajectory judge: the run is on track.
             good = next(t for t in info.output_tools if "AllGood" in t.name)
             return ModelResponse(parts=[ToolCallPart(good.name, {})])
-        if "delegate_task" not in names and "git__status" in names:
+        # Only the turn has run_code: the helper and the advisor have none.
+        if "run_code" not in names and "git__status" in names:
             # The helper agent: a few tool calls, then a report.
             if len(_tool_returns(messages)) >= HELPER_CALLS:
                 return _text("a short report")
             return ModelResponse(parts=[ToolCallPart("git__status", {})])
-        if "delegate_task" not in names:
+        if "run_code" not in names:
             return _text("advice")
         if len(made) >= len(calls):
             return _text("done")
@@ -233,11 +235,11 @@ async def test_a_long_turn_fits_in_the_default_tool_call_limit(
     rig.script.reply, made = _long_turn()
     outcome = await rig.runner(agent, _chat("work"), 1)
     assert outcome.ok, outcome.error
-    assert len(made) == STEPS * len(STEP) + ADVISOR_USES + HELPER_USES
+    assert len(made) == (len(SEARCHES) + STEPS * len(STEP) + ADVISOR_USES + HELPER_USES)
     helper_calls = [
         p
         for messages, info in rig.script.requests
-        if "delegate_task" not in {t.name for t in info.function_tools}
+        if "run_code" not in {t.name for t in info.function_tools}
         for p in _tool_returns(messages[-1:])
         if p.tool_name == "git__status"
     ]
