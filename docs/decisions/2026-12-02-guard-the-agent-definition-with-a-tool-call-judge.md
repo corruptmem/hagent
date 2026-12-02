@@ -291,7 +291,11 @@ The operator answered two questions on 2026-12-02:
     tools);
   - the HA level, scope and services;
   - the peers, their depth and their rate;
-  - the inputs, the allowed models, the output keys and platforms;
+  - the inputs and the allowed models;
+  - the output keys and platforms. An empty list allows each key or
+    platform. So a new entry in a list with entries is wider, and a list
+    that becomes empty is wider. A first entry in an empty list is
+    narrower;
   - the limits of `budget` and `guardrails` (a larger value or no limit);
   - the knowledge stores and their access;
   - the approvals.

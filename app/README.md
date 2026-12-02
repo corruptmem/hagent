@@ -1569,7 +1569,11 @@ Before you install a release older than this migration:
 
 The revert file puts the old JSON back in each row that did not change
 after the migration. A row that changed keeps the change: only a field
-that still holds the new value gets its old value. The file also removes
+that still holds the new value gets its old value. Then, in each row
+(also a row written after the upgrade, for example an operator save or a
+new agent), each of these limits above the bound of the older release
+gets the old default: `worker.tool_calls`, `worker.model_calls`,
+`budget.max_tool_calls`, `turns.fix_attempts` and `sandbox.runs_per_turn`. The file also removes
 the row of the migration from `schema_migrations`, so a later upgrade runs
 the migration again.
 

@@ -250,10 +250,19 @@ def test_a_wider_reach_is_flagged(old: dict[str, Any], new: dict[str, Any]) -> N
         ({"capabilities": {"sub_agents": False}}, {}),
         ({"capabilities": {"code_mode": False}}, {}),
         ({"guardrails": {"max_outputs": 5}}, {"guardrails": {"max_outputs": 50}}),
-        ({}, {"guardrails": {"output_keys": ["k"]}}),
+        (
+            {"guardrails": {"output_keys": ["k"]}},
+            {"guardrails": {"output_keys": ["k", "j"]}},
+        ),
         (
             {"guardrails": {"output_platforms": ["sensor"]}},
             {"guardrails": {"output_platforms": ["sensor", "switch"]}},
+        ),
+        # Re-review F2: an empty allowlist allows each key or platform.
+        ({"guardrails": {"output_keys": ["k"]}}, {"guardrails": {"output_keys": []}}),
+        (
+            {"guardrails": {"output_platforms": ["sensor"]}},
+            {"guardrails": {"output_platforms": []}},
         ),
         (
             {},

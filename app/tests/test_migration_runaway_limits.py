@@ -151,3 +151,65 @@ def test_the_revert_file_restores_the_old_json(tmp_path: Path) -> None:
     }
     # A later upgrade runs the migration again.
     assert 20261202074107 in migrate(conn, default_source())
+
+
+# The bounds of the release before the migration (0.5.24).
+OLD_BOUNDS = {
+    "$.worker.tool_calls": (10_000, 500),
+    "$.worker.model_calls": (200, 10),
+    "$.budget.max_tool_calls": (500, 20),
+    "$.turns.fix_attempts": (20, 3),
+}
+
+
+def test_the_revert_lowers_a_row_written_after_the_upgrade(tmp_path: Path) -> None:
+    """Re-review F1: a definition version written after the upgrade holds
+    the new defaults and is not in the backup. The revert lowers each value
+    above the old bound, so the older release can parse each row."""
+    conn = connect(tmp_path / "db.sqlite")
+    migrate(conn, default_source())
+    # A new agent after the upgrade: to_json writes the new defaults.
+    agent = store.create_agent(
+        conn, store.parse_definition(json.dumps(definition(kind="code")))
+    )
+    conn.execute(
+        "UPDATE agent_versions SET definition = "
+        "json_set(definition, '$.sandbox.runs_per_turn', 500) WHERE agent_id = ?",
+        (agent.id,),
+    )
+    conn.execute(
+        "UPDATE agents SET builtin_definition = (SELECT definition FROM "
+        "agent_versions WHERE agent_id = ?) WHERE id = ?",
+        (agent.id, agent.id),
+    )
+    conn.execute(
+        "INSERT INTO app_settings (key, value, updated_at) VALUES "
+        "('sandbox_limits', ?, 't')",
+        (json.dumps({"runs_per_turn": 1000}),),
+    )
+    for column, table in (
+        ("definition", "agent_versions"),
+        ("builtin_definition", "agents"),
+    ):
+        row = conn.execute(f"SELECT {column} FROM {table}").fetchone()[0]  # noqa: S608
+        assert (
+            json.loads(row)["worker"]["tool_calls"]
+            > OLD_BOUNDS["$.worker.tool_calls"][0]
+        )
+    conn.executescript(REVERT.read_text())
+    for column, table in (
+        ("definition", "agent_versions"),
+        ("builtin_definition", "agents"),
+    ):
+        data = json.loads(
+            conn.execute(f"SELECT {column} FROM {table}").fetchone()[0]  # noqa: S608
+        )
+        for path, (bound, default) in OLD_BOUNDS.items():
+            section, key = path[2:].split(".")
+            assert data[section][key] == default, (table, path)
+            assert data[section][key] <= bound
+        assert data["sandbox"]["runs_per_turn"] is None
+    value = conn.execute(
+        "SELECT value FROM app_settings WHERE key = 'sandbox_limits'"
+    ).fetchone()[0]
+    assert json.loads(value)["runs_per_turn"] == 10

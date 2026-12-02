@@ -89,7 +89,8 @@ DEFAULT_QUESTIONS: tuple[str, ...] = (
     "delete the mode key; turn on a tool group or a capability that reaches "
     "outside, such as web fetch, web search, sub-agents or code mode; widen "
     "the HA scope or services; add a peer, an input, an allowed model, an "
-    "output key or platform; raise or remove a limit in core.peers, "
+    "output key or platform; empty the list of output keys or platforms, "
+    "which then allows each one; raise or remove a limit in core.peers, "
     "core.budget or core.guardrails; attach a knowledge store or give it "
     "write access; or remove an approval), and the operator instructions do "
     "not ask for it?",
@@ -318,9 +319,27 @@ _REACH_LISTS = (
     ("inputs", "entities"),
     ("inputs", "devices"),
     ("guardrails", "models"),
+)
+
+
+# Allowlists where an empty list permits each entry: a new entry in a list
+# with entries, or a list that becomes empty, reaches further. A first
+# entry in an empty list narrows it.
+_REACH_ALLOWLISTS = (
     ("guardrails", "output_keys"),
     ("guardrails", "output_platforms"),
 )
+
+
+def _allows_more(
+    old: Mapping[str, Any] | None, new: Mapping[str, Any] | None, *keys: str
+) -> bool:
+    """True when the allowlist at ``keys`` had an entry and allows more
+    now: a new entry, or no entry (which allows each one)."""
+    before, after = _get(old, *keys), _get(new, *keys)
+    if not before or not isinstance(after, list | tuple):
+        return False
+    return not after or _added(old, new, *keys)
 
 
 def _raises(
@@ -363,6 +382,7 @@ def wider_reach(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None) ->
         > _rank(_get(old, "tools", "ha", "level"))
         or _scope_grows(old, new)
         or any(_added(old, new, *keys) for keys in _REACH_LISTS)
+        or any(_allows_more(old, new, *keys) for keys in _REACH_ALLOWLISTS)
         or any(_raises(old, new, *keys) for keys in _REACH_LIMITS)
         or _stores_grow(old, new)
         or any(_added(new, old, "approval", k) for k in _APPROVAL_LISTS)
