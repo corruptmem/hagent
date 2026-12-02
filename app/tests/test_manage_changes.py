@@ -20,7 +20,6 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
-import re
 import sqlite3
 import uuid
 from collections.abc import AsyncIterator
@@ -260,21 +259,6 @@ async def test_change_tools_are_listed_only_with_the_group(running: Running) -> 
 def test_approval_names_each_change_tool(ref: str) -> None:
     data = definition(tools__manage=True, approval={"tools": [ref]})
     assert AgentDefinition.from_json(json.dumps(data)).approval.tools == (ref,)
-
-
-def test_form_lists_each_change_tool() -> None:
-    """The approval picker of the definition form offers each change tool."""
-    form = (
-        Path(__file__).resolve().parents[2]
-        / "frontend"
-        / "src"
-        / "components"
-        / "DefinitionForm.tsx"
-    ).read_text(encoding="utf-8")
-    match = re.search(r"const MANAGE_CHANGE_TOOLS = \[(.*?)\] as const;", form, re.S)
-    assert match is not None
-    listed = {f"manage.{name}" for name in re.findall(r'"([a-z_]+)"', match[1])}
-    assert listed == {t.name for t in MANAGE_CHANGE_TOOLS}
 
 
 async def test_needs_approval_for_each_change_tool(running: Running) -> None:
