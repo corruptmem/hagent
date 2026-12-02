@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder-task86'
 created_date: '2026-12-01 01:09'
-updated_date: '2026-12-02 11:47'
+updated_date: '2026-12-02 12:12'
 labels:
   - code-first
   - approvals
@@ -98,4 +98,16 @@ Open points for the lead:
 Correction to the open point on file and CLI tools: the approval rules of the core cannot name the tree and shell tools yet (design-code-first 11.4), so none of them needs approval today. When a later task lets the rules name them, the delivery must run them with the turn executor, because the main executor does not have them.
 
 Review fixes (f8d5da8): the waker merge rolls back when the delivery mark fails (test_code_wakes::test_an_operator_decision_merges_once_with_its_mark runs the real waker path); operator.request_call refuses a command of a turn; new operator instructions withdraw the stall question. Checked: no untrusted entry point accepts the source operator (LINK_SOURCES, the router test route, replays are dry runs). Open for the lead: shadow agents ask the operator for real (operator.ask runs in shadow, and the stall pause files a question in any mode); a Decline of the stall question also resumes the goal, because each operator_question decision ends the escalation.
+
+Review round 1 fixes (069cf51), lead decisions:
+- B1: an accepted call always gets an audit row. A handler request runs again with origin code (approvals/delivery.py replay_context). Test: test_operator_requests::test_an_accepted_handler_knowledge_write_has_its_audit_row.
+- S1: at most 50 open async requests per agent (MAX_OPEN_PER_AGENT). Past it: request_limit, no row, no notification. Test: test_open_requests_have_a_runaway_limit.
+- S2/S3: only an answer or a Decline of goal.escalation_request resumes the goal. Expiry and other questions do not. Tests: test_code_conversation::test_only_a_decision_of_the_stall_question_ends_the_escalation and the TASK-127 tests.
+- S4: a shadow agent files no held call (approval_required, as before). Questions stay real. held_shadow is dropped. Tests: test_code_shadow::test_a_shadow_write_that_needs_approval_is_refused and test_operator_requests::test_a_shadow_call_files_nothing_and_never_reaches_ha.
+- D1: the delivery lock stays while callers wait. set_result keeps the first result. Test: test_three_deliveries_run_the_call_once_with_its_result.
+- D2: the delivery retries undelivered decisions every 5 minutes (retry_loop). Test: test_a_refused_turn_decision_is_delivered_again.
+- The preamble tells the agent to ask once, go on with other work, and never repeat an open question.
+Follow-ups:
+- The harness ApprovalReviewer can review a request before the operator does.
+- N2: notification option buttons for a single-select question with up to 3 options were not built. The operator answers in the Requests tab (two steps).
 <!-- SECTION:NOTES:END -->
