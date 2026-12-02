@@ -149,7 +149,6 @@ from pydantic_ai.usage import UsageLimits
 from pydantic_ai.workspaces import LocalWorkspaceBackend
 from pydantic_ai_harness.compaction import (
     ClearToolResults,
-    SummarizingCompaction,
     TieredCompaction,
 )
 from pydantic_ai_harness.conversation_search import (
@@ -190,6 +189,10 @@ from hagent_app.code.capabilities import (
     turn_capabilities,
 )
 from hagent_app.code.cli_channel import cli_calls
+from hagent_app.code.compaction_steps import (
+    CompactionSteps,
+    StepsSummarizingCompaction,
+)
 from hagent_app.code.declarations import APPLIED, APPLY_FAILED, get_last_valid
 from hagent_app.code.goal import GoalState, judge_focus
 from hagent_app.code.history import (
@@ -311,8 +314,12 @@ MAX_EFFECT_BYTES = 1024
 MAX_UNRESOLVED = 20
 # The most characters of one data block of the prompt.
 MAX_BLOCK_CHARS = 12_000
-# The context size from which TieredCompaction compacts.
-COMPACTION_TARGET_TOKENS = 60_000
+# The context size from which the turn compacts (TieredCompaction or the
+# provider compaction). Operator decision 2026-12-02: about 200k, so that a
+# normal turn finishes without a compaction. Prompt caching makes a long
+# context cheap to re-read, and a compaction costs a full chat request and
+# drops detail. The chat models must have a larger context window.
+COMPACTION_TARGET_TOKENS = 200_000
 # The second DetectLoops ends a turn at a loop that the nudge did not stop:
 # so many repeats within the last LOOP_WINDOW tool calls (TASK-80.2).
 LOOP_WINDOW = 30
@@ -1997,6 +2004,7 @@ class ConversationRunner:
             )
         else:
             workspace = TreeWorkspace(tree=tree, agent_id=agent.id)
+        steps = CompactionSteps(run_dir=brain.history_root(tree) / rid)
         capabilities: list[AbstractCapability[None]] = [
             workspace,
             *edits,
@@ -2014,7 +2022,9 @@ class ConversationRunner:
                 nested_traversal=False,
             ),
             skills,
-            *self._compaction(model, summary, target, native=native),
+            *self._compaction(model, summary, target, native=native, steps=steps),
+            # The steps that a compaction removes (TASK-116).
+            steps,
             *output_limits(TOOL_RESULT_CHARS),
             Caching(),
             WarnOnCacheBusts(),
@@ -2267,11 +2277,18 @@ class ConversationRunner:
         return model
 
     def _compaction(
-        self, model: Model, summary: Model, target: int, *, native: bool
+        self,
+        model: Model,
+        summary: Model,
+        target: int,
+        *,
+        native: bool,
+        steps: CompactionSteps | None = None,
     ) -> list[AbstractCapability[None]]:
         """The compaction of a turn: at the provider for a model that
         compacts on demand (``native_compaction``), else ``TieredCompaction``
-        (first ``ClearToolResults``, then ``SummarizingCompaction``)."""
+        (first ``ClearToolResults``, then ``SummarizingCompaction``). The
+        summary tier gives the steps that it summarizes to ``steps``."""
         if native and supports_native_compaction(model):
             return native_compaction(target)
         return [
@@ -2283,7 +2300,8 @@ class ConversationRunner:
                         min_clear_tokens=COMPACTION_MIN_CLEAR_TOKENS,
                         clear_tool_inputs=True,
                     ),
-                    SummarizingCompaction(
+                    StepsSummarizingCompaction(
+                        steps=steps,
                         model=PurposeModel(summary, PURPOSE_COMPACTION),
                         max_messages=1,
                         keep_messages=SUMMARY_KEEP_MESSAGES,

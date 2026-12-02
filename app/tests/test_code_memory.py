@@ -13,10 +13,8 @@ from typing import Any
 
 import pytest
 from hagent_app.code.capabilities import (
-    ADVISOR_MAX_USES,
     BACKGROUND_TOOLS,
     DEFERRED_PREFIXES,
-    HELPER_MAX_CALLS,
 )
 from hagent_app.code.conversation import model_tool_name
 from hagent_app.code.goal import GoalFile, operator_sha
@@ -178,13 +176,26 @@ STEPS = 6
 HELPER_CALLS = 3
 
 
+# The advisor and helper uses of the long turn (TASK-117: the caps are far higher).
+ADVISOR_USES = 3
+HELPER_USES = 5
+
+
 def _long_turn() -> tuple[Any, list[str]]:
     """A reply for a turn of ``STEPS`` steps, the advisor and the helper up
     to their caps, and a helper that makes ``HELPER_CALLS`` tool calls."""
-    extra = [("advisor", {"prompt": "Is the plan sound?"})] * ADVISOR_MAX_USES
+    # Fixed counts: the caps are runaway detectors only (TASK-117), far above
+    # a real turn. Each call asks something new, as a real model does.
+    extra = [
+        ("advisor", {"prompt": f"Is step {n} of the plan sound?"}) for n in range(3)
+    ]
     extra += [
-        ("delegate_task", {"agent_name": "helper", "task": "Check the tree."})
-    ] * HELPER_MAX_CALLS
+        (
+            "delegate_task",
+            {"agent_name": "helper", "task": f"Check part {n} of the tree."},
+        )
+        for n in range(HELPER_USES)
+    ]
     calls = [step for _ in range(STEPS) for step in STEP] + extra
     made: list[str] = []
 
@@ -224,7 +235,7 @@ async def test_a_long_turn_fits_in_the_default_tool_call_limit(
     rig.script.reply, made = _long_turn()
     outcome = await rig.runner(agent, _chat("work"), 1)
     assert outcome.ok, outcome.error
-    assert len(made) == STEPS * len(STEP) + ADVISOR_MAX_USES + HELPER_MAX_CALLS
+    assert len(made) == STEPS * len(STEP) + ADVISOR_USES + HELPER_USES
     helper_calls = [
         p
         for messages, info in rig.script.requests
@@ -232,4 +243,4 @@ async def test_a_long_turn_fits_in_the_default_tool_call_limit(
         for p in _tool_returns(messages[-1:])
         if p.tool_name == "git__status"
     ]
-    assert len(helper_calls) == HELPER_MAX_CALLS * HELPER_CALLS
+    assert len(helper_calls) == HELPER_USES * HELPER_CALLS

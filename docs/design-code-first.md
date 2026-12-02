@@ -1900,7 +1900,9 @@ holds the runner. The app binds it to the wake service at start.
   off or away, or when `code_agents` goes off. An old definition with a removed field
   still loads: the app ignores the field, and the next save drops it.
   `budget.max_tokens` and `budget.max_tool_calls` do not apply to turns.
-  The context compacts from 60,000 tokens on.
+  The context compacts from 200,000 tokens on (operator decision
+  2026-12-02: with prompt caching a long context is cheap to re-read, and a
+  compaction costs a full chat request and drops detail).
 - The update part of the prompt shows the newest 50 events, with at most
   60,000 characters. A line gives the count of older events that did not
   fit.
@@ -2424,7 +2426,14 @@ the capabilities and the reply as Markdown. The route reads the
 `code_turns` row and the snapshot of the turn in the tree. It keeps only the
 messages of the model run of the turn: the snapshot holds the whole
 history. A compaction rebuilds older messages with no model run ID, so the
-turn starts after the last message of another run. A running turn shows its
+turn starts after the last message of another run. A compaction during a
+turn removes the older steps of the turn from the snapshot. The capability
+`CompactionSteps` appends these messages to the steps file of the run
+(`compacted-steps.jsonl`), and the transcript shows them before the
+compaction marker (TASK-116). The provider compaction gives the messages in
+its compaction event. `TieredCompaction` sends no event, so its summary
+tier (`StepsSummarizingCompaction`) gives them. On that path,
+`ClearToolResults` can clear a tool result or tool arguments first. A running turn shows its
 saved steps, and the tool calls that started and did not end (from the step
 events). The screen polls while a turn runs. The pipeline agents keep their
 timeline.

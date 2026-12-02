@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 from hagent_app.agents.models import Agent
+from hagent_app.code.compaction_steps import STEPS_FILE
 from hagent_app.code.conversation import COMPACTION_TARGET_TOKENS, run_id
 from hagent_app.code.history import NEW_CONVERSATION
 from hagent_app.code.precompaction import (
@@ -442,6 +443,11 @@ async def test_the_runner_compacts_once_with_the_request_of_the_turn(
     assert await rig.runner.cache_plan(agent) is None
     # The brain commit holds the compaction run.
     assert newest.run_id in await rig.repos.brain_runs(agent.id)
+
+    # The compaction run summarizes messages of other runs only, so it
+    # stores no steps file (TASK-116).
+    history = brain.history_root(rig.tree(agent))
+    assert not list(history.glob(f"*/{STEPS_FILE}"))
 
     # The transcript reads turn 1 from its own run, not the compaction.
     reader = TranscriptReader(rig.h.db, brain.history_root(rig.tree(agent)), agent.id)
