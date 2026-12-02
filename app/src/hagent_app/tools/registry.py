@@ -184,6 +184,36 @@ class RegistrySnapshot:
             found |= self.entities_of_devices(devices, via_area=area_id)
         return found
 
+    # Membership. For searches and reports, not for service targets.
+
+    def area_of(self, entity_id: str) -> str | None:
+        """The area of the entity: its own area, else the area of its device.
+
+        This is area membership. It does not apply the target rules, so a
+        hidden entity or an entity with an entity category has an area too.
+        """
+        entry = self.entities.get(entity_id)
+        if entry is None:
+            return None
+        if entry.area_id is not None:
+            return entry.area_id
+        device = self.devices.get(entry.device_id) if entry.device_id else None
+        return device.area_id if device is not None else None
+
+    def entities_in_areas(self, area_ids: Iterable[str]) -> set[str]:
+        """The entities that are members of the areas (``area_of``).
+
+        Unlike ``entities_of_areas``, it includes hidden entities and
+        entities with an entity category. It leaves out disabled entities.
+        Use it for searches only. Service targets use ``entities_of_areas``.
+        """
+        wanted = set(area_ids)
+        return {
+            entry.entity_id
+            for entry in self.entities.values()
+            if not entry.disabled and self.area_of(entry.entity_id) in wanted
+        }
+
     def areas_of_floors(self, floor_ids: Iterable[str]) -> set[str]:
         """The areas on the floors."""
         wanted = set(floor_ids)
