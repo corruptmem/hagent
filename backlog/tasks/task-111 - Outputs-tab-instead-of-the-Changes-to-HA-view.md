@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder-111'
 created_date: '2026-12-02 01:17'
-updated_date: '2026-12-02 02:23'
+updated_date: '2026-12-02 02:29'
 labels: []
 dependencies:
   - TASK-108
@@ -52,4 +52,12 @@ Built on task-111 (commit 9f506f3).
 - Checked at 360 px and 1440 px, light and dark, in the harness (no sideways overflow). Chart colours passed the palette validator in both schemes.
 - Tests: app/tests/test_output_history.py (11), touched Python tests (382 passed), npm run check (524 passed).
 - Open point: the app does not know the HA entity ID of an output, so the tab shows the name, the key and the platform, not the entity ID.
+
+Second commit after review:
+- The outputs list now gives entity_id: the HA entity from the registry snapshot (platform hagent and the unique ID). EntityEntry got the optional fields platform and unique_id; the scope check does not use them. null when HA has no such entity (for example in shadow mode). This replaces the open point of the first note.
+- A spec change that refuses the current value now writes a history row with value null, so the tab shows unknown and unavailable.
+- The Mode column shows for every code agent, not only when a shadow write exists.
+- Checked: code_invocations.started_at and output_writes.written_at use the same datetime.now(UTC).isoformat() form, so the stale comparison holds.
+- Trade-off: an invocation or outputs event invalidates the outputs prefix, so an open history refetches its loaded pages. The history has at most 2000 rows for each output and mode, so the cost has a bound.
+- Tests: test_output_history.py 13 tests; touched Python tests passed; npm run check 524 passed.
 <!-- SECTION:NOTES:END -->
