@@ -1,11 +1,11 @@
 ---
 id: TASK-114
 title: Rewrite the code agent prompt and the app skills (harness-specific guidance)
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-02 02:05'
-updated_date: '2026-12-02 13:46'
+updated_date: '2026-12-02 13:50'
 labels: []
 dependencies:
   - TASK-109
@@ -62,3 +62,9 @@ Lead decision: RefineOutput is off by default for new code agents (Capabilities.
 
 Review fixes (S1-S6): judge_focus(goal, mode) states the mode; SHADOW_FOCUS keeps the delivery push, LIVE_FOCUS (also for an unknown mode) keeps the judge's caution and steers on commits without a test and hagent invoke run and on unneeded real writes; a test for each mode. Preamble: one live-mode sentence (a commit acts on the home: hagent invoke first, --live only for a needed HA write); 3031/3091 chars, bound 3100. hagent-testing: live-mode section; shadow claims softened to 'writes do not reach HA'. hagent-definition lists all six default judge questions (with the library_skills question). hagent-outputs-and-shadow description names the error wake reason from the source stale_outputs. New test renders a default-Capabilities agent with an open goal: goal frame and planning guidance present, about 14.4k chars, bound 17k. Operator-frame rule says 'directly under the next heading' again. Touched tests: 422 + 140 passed.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Core prompt cut from 6,789 to about 3,030 characters (identity, contract, layout, judge, trust frames, safety rules, decisive defaults, one live-mode sentence); harness guidance moved into app skills (hagent-testing, hagent-goals, hagent-repository, hagent-outputs-and-shadow, hagent-definition, revised hagent-cli and model-calls); build advice stays in the library; obsolete OPERATOR.md, core.toml and report_blocked text removed. Caution-bias review: goal headless=False, mode-aware trajectory judge focus (delivery push in shadow only), RefineOutput off by default for new agents with tighter instructions. Full-turn tests bound the instructions. Review: approve with 6 should-fix, all fixed. Full check 4509 + 543 passed. Released in 0.5.28.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.28
+
+- The turn prompt of code agents is shorter (about 2.9k characters instead of 6.8k). It holds the identity, the contract, the layout, the trust frames, the safety rules and decisive work defaults: shadow mode is the test environment, so the agent changes, tests and commits code, and asks the operator once with `operator__ask` only for what only the operator can give. The how-to detail moves into app skills that each release updates: new `hagent-testing`, `hagent-goals`, `hagent-repository`, `hagent-outputs-and-shadow` and `hagent-definition`, and revised `hagent-cli` and `model-calls` without the old `OPERATOR.md` and `core.toml` terms. The prompt tells the agent to load `hagent-testing` before it changes the entry function (TASK-114).
+- Less caution bias in code turns: the review round (`RefineOutput`) is off by default for new code agents, and when an agent turns it on it fixes real errors only and adds no hedges, the goal text no longer says "nobody is available to answer", the trajectory judge steers towards delivery in each turn, and the plan guidance puts the goal milestones in the plan (TASK-114).
+
 ## 0.5.27
 
 - Code agents load library skills: advice on how to build and run an agent, from a read-only skill library that ships with the app (`skills-library/`). The definition field `library_skills` (in `[core]` of `agent.toml`, so the judge checks each change) selects them. A new code agent gets the new operator setting `library_skills_default`, which is each library skill by default. A migration gives this set to each existing code agent. The Definition tab shows the library skills with a checkbox for each, and `GET api/agents/library-skills` lists them (TASK-115). To install an older release, run the revert file `20261202120832_library_skills.sql` first (app/README.md).
