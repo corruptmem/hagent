@@ -1046,3 +1046,56 @@ async def test_an_ok_turn_between_two_refusals_shows_no_hint(api: Api) -> None:
     page = await api.get(_path(agent))
     assert [t["status"] for t in page["turns"]] == ["failed", "ok", "failed"]
     assert page["new_conversation_hint"] is False
+
+
+async def test_each_turn_has_a_number_within_its_agent(api: Api) -> None:
+    """TASK-119: the turn IDs of two agents interleave, but each agent
+    counts its own turns 1, 2, 3. A new conversation does not start the
+    count again. The links keep the turn ID."""
+    rig = api.rig
+    one = await rig.agent(name="One")
+    two = await rig.agent(name="Two")
+    a1 = await api.turn(one, run=False)
+    b1 = await api.turn(two, run=False)
+    a2 = await api.turn(one, run=False)
+    await rig.h.db.run(
+        lambda c: start_conversation(c, one.id, datetime.now(UTC).isoformat())
+    )
+    a3 = await api.turn(one, run=False)
+    page = await api.get(_path(one))
+    assert [(t["id"], t["number"]) for t in page["turns"]] == [
+        (a1, 1),
+        (a2, 2),
+        (a3, 3),
+    ]
+    assert page["turns"][1]["run_id"].endswith(f"-{a2}")
+    page = await api.get(_path(two))
+    assert [(t["id"], t["number"]) for t in page["turns"]] == [(b1, 1)]
+    turn = await api.get(_path(one, f"/turns/{a3}"))
+    assert (turn["id"], turn["number"]) == (a3, 3)
+
+
+async def test_the_goal_route_maps_each_turn_id_to_its_number(api: Api) -> None:
+    """TASK-119: the goal file names turns by their ID. The route gives the
+    number of each turn of the agent, and leaves out a turn of another
+    agent."""
+    rig = api.rig
+    agent = await rig.agent(name="One")
+    other = await rig.agent(name="Two")
+    first = await api.turn(agent, run=False)
+    foreign = await api.turn(other, run=False)
+    second = await api.turn(agent, run=False)
+    verdict = {"at": "t", "turn": second, "accepted": False, "summary": "no"}
+    _write_goal(
+        rig,
+        agent,
+        verdicts=[verdict],
+        history=[
+            {"at": "t", "turn": first, "event": "set"},
+            {"at": "t", "turn": foreign, "event": "revised"},
+        ],
+    )
+    data = await api.get(_path(agent, "/goal"))
+    assert data["turn_numbers"] == {str(first): 1, str(second): 2}
+    data = await api.get(_path(other, "/goal"))
+    assert data["turn_numbers"] == {}
