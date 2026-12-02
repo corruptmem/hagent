@@ -193,6 +193,7 @@ from hagent_app.code.capabilities import (
 from hagent_app.code.cli_channel import cli_calls
 from hagent_app.code.declarations import APPLIED, APPLY_FAILED, get_last_valid
 from hagent_app.code.goal import RESUMED_EVENT, GoalState, judge_focus
+from hagent_app.code.guard_model import judge_model
 from hagent_app.code.guard_service import GuardChecker, GuardHooks
 from hagent_app.code.history import (
     REFUSAL_PREFIX,
@@ -220,7 +221,13 @@ from hagent_app.code.refusal import (
     last_answer_at,
     lifetime_window,
 )
-from hagent_app.code.repo_tools import Gate, file_system, remove_tool, shell
+from hagent_app.code.repo_tools import (
+    Gate,
+    GoalWriter,
+    file_system,
+    remove_tool,
+    shell,
+)
 from hagent_app.code.repo_workspace import RepoWorkspace
 from hagent_app.code.tree_workspace import (
     MAX_READ_BYTES,
@@ -1061,6 +1068,12 @@ class FileToolParts:
     quota: Callable[[AgentDefinition], tuple[int, int]] | None = None
 
 
+async def _guard_drain(guard: GuardHooks | None) -> None:
+    """Wait for the records of the blocked calls of a turn (TASK-109)."""
+    if guard is not None:
+        await guard.drain()
+
+
 async def _guard_check(guard: GuardHooks | None, source: str) -> None:
     """Run the diff check of the guard of a turn, if any (TASK-109)."""
     if guard is not None:
@@ -1663,6 +1676,7 @@ class ConversationRunner:
         reply = cut_utf8(reply, MAX_REPLY_BYTES) if reply else None
         goal_open, progress = (None, False) if goal is None else await goal.end(ok=ok)
         await self._save_tool_calls(rid, captured)
+        await _guard_drain(guard)
         if plan is not None:
             await self._save_plan(agent.id, tree, plan)
         commit = await self._save_brain(
@@ -2000,6 +2014,9 @@ class ConversationRunner:
                 repos=repos,
                 files=self.parts.files,
                 services=self._turn_services(agent, tools=tools, rid=rid, repos=repos),
+                goal=goal.write_file
+                if goal is not None and guard is not None
+                else None,
             )
         else:
             workspace = TreeWorkspace(tree=tree, agent_id=agent.id)
@@ -2118,16 +2135,8 @@ class ConversationRunner:
         )
 
     def _judge_model(self, agent: Agent) -> Model:
-        """The judge model of the guarded paths: the summary model, with
-        the meter purpose ``guard_judge`` (TASK-109)."""
-        definition = agent.definition
-        summary = self.parts.model_for(
-            definition.models.summary_model,
-            agent.id,
-            cache_lifetime=definition.models.cache_lifetime,
-        )
-        plain, _ = agent_model(summary)
-        return retrying_like(summary, PurposeModel(plain, guard_judge.PURPOSE))
+        """The judge model of the guarded paths (TASK-109)."""
+        return judge_model(self.parts.model_for, agent)
 
     async def _guard_start(self, agent: Agent, turn_id: int) -> GuardHooks | None:
         """Run the diff check at the start of a turn and return the guard of
@@ -2225,6 +2234,7 @@ class ConversationRunner:
         repos: RepoService,
         files: FileToolParts,
         services: TurnServices | None = None,
+        goal: GoalWriter | None = None,
     ) -> tuple[
         AbstractCapability[None], list[AbstractCapability[None]], TreeMemoryStore
     ]:
@@ -2275,7 +2285,7 @@ class ConversationRunner:
         )
         gate = Gate(execute, tree, agent.id, runs_left, quota=quota)
         capabilities: list[AbstractCapability[None]] = [
-            file_system(gate, workspace.files_workspace()),
+            file_system(gate, workspace.files_workspace(), goal),
             remove_tool(gate, workspace.files_backend()),
         ]
         if runner is not None:

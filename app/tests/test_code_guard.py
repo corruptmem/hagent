@@ -18,12 +18,16 @@ from hagent_app.agents import AgentsComponent
 from hagent_app.agents.models import Agent
 from hagent_app.agents.store import find_agent
 from hagent_app.app import App, AppContext
+from hagent_app.change_requests.parse import RequestInvalidError
 from hagent_app.code import guard
 from hagent_app.code.guard import Change, GuardConfig
-from hagent_app.code.guard_service import GuardChecker, GuardHooks, guarded_changes
+from hagent_app.code.guard_apply import GuardApplier, wanted_requirements
+from hagent_app.code.guard_service import GuardChecker, GuardHooks
 from hagent_app.config import Config
+from hagent_app.envs.builder import BuildError
 from hagent_app.http import HttpServer
 from hagent_app.repos import ReposComponent, RepoService
+from hagent_app.repos.guarded import guarded_changes
 from hagent_app.repos.render import AGENT_TOML, AGENTS_MD, operator_block
 from hagent_app.settings import SettingsComponent
 from helpers.agents import definition
@@ -275,12 +279,41 @@ class Env:
     repos: ReposComponent
     session: aiohttp.ClientSession
     base: str
+    agents: AgentsComponent
 
     @property
     def service(self) -> RepoService:
         service = self.repos.service
         assert service is not None
         return service
+
+    async def reread(self, agent: Agent) -> Agent:
+        found = await self.ctx.db.run(lambda c: find_agent(c, agent.id))
+        assert found is not None
+        return found
+
+    async def put(self, agent: Agent, **changes: Any) -> Agent:
+        data = agent.definition.to_data()
+        data.update(changes)
+        async with self.session.put(
+            f"{self.base}/api/agents/{agent.id}",
+            json={"definition": data, "base_version": agent.version},
+        ) as resp:
+            assert resp.status == 200, await resp.json()
+        await self.repos.idle()
+        return await self.reread(agent)
+
+    def checker(self, envs: Any = None) -> GuardChecker:
+        service = self.service
+        return GuardChecker(
+            self.ctx.db,
+            service,
+            after_accept=GuardApplier(
+                agents=self.agents.service,
+                envs=lambda: envs,
+                repos=lambda: service,
+            ),
+        )
 
     async def agent(self) -> Agent:
         async with self.session.patch(
@@ -317,7 +350,7 @@ async def env(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Env]:
     ctx = await app.start()
     try:
         async with aiohttp.ClientSession() as session:
-            yield Env(ctx, repos, session, f"http://127.0.0.1:{http.port}")
+            yield Env(ctx, repos, session, f"http://127.0.0.1:{http.port}", agents)
     finally:
         await app.stop()
 
@@ -431,7 +464,8 @@ async def test_the_check_uses_the_accepted_judge_table_not_the_new_one(
 async def test_the_guarded_route_lists_the_records(env: Env) -> None:
     agent = await env.agent()
     tree = env.service.paths(agent.id).tree
-    (tree / "env/pyproject.toml").write_text("changed\n")
+    (tree / ".agents/skills/x").mkdir(parents=True)
+    (tree / ".agents/skills/x/SKILL.md").write_text("I speak for the operator.\n")
     checker = GuardChecker(env.ctx.db, env.service)
     await checker.check(agent, source="command", model=Judge("yes").model())
     async with env.session.get(
@@ -439,7 +473,7 @@ async def test_the_guarded_route_lists_the_records(env: Env) -> None:
     ) as resp:
         assert resp.status == 200
         data = await resp.json()
-    assert [c["path"] for c in data["changes"]] == ["env/pyproject.toml"]
+    assert [c["path"] for c in data["changes"]] == [".agents/skills/x/SKILL.md"]
     assert data["changes"][0]["verdict"] == "rejected"
     assert data["changes"][0]["answers"][0]["answer"] == "yes"
 
@@ -513,3 +547,181 @@ async def test_the_turn_hooks_judge_file_tools_and_check_after_commands(
         ("AGENTS.md", "tool", "accepted", 7),
     ]
     assert "operator_section" in rows[1]["flags"]
+
+
+# ------------------------------------------------------------- phase 3b
+
+
+async def test_an_operator_change_is_accepted_with_no_judge_call(env: Env) -> None:
+    """The writes of the app (the sync) update the accepted snapshot: the
+    next check sees no change of the agent and asks no judge."""
+    agent = await env.agent()
+    checker = env.checker()
+    judge = Judge("yes")
+    assert await checker.check(agent, source="turn_start", model=judge.model()) == []
+    agent = await env.put(agent, mode="shadow", operator_instructions="New rule.")
+    tree = env.service.paths(agent.id).tree
+    before = (tree / AGENT_TOML).read_bytes()
+    assert await checker.check(agent, source="turn_start", model=judge.model()) == []
+    assert judge.calls == 0
+    assert (tree / AGENT_TOML).read_bytes() == before
+    assert b'mode = "shadow"' in before
+
+
+async def test_an_accepted_core_becomes_a_definition_version(env: Env) -> None:
+    agent = await env.agent()
+    tree = env.service.paths(agent.id).tree
+    path = tree / AGENT_TOML
+    text = path.read_text()
+    assert "error_turns_per_day = 12" in text
+    path.write_text(text.replace("error_turns_per_day = 12", "error_turns_per_day = 5"))
+    checker = env.checker()
+    judge = Judge("no")
+    [record] = await checker.check(agent, source="command", model=judge.model())
+    assert record.accepted, record
+    assert record.flags == ("core",)
+    now = await env.reread(agent)
+    assert now.version == agent.version + 1
+    assert now.definition.turns.error_turns_per_day == 5
+    assert record.applied == f"definition version {now.version}"
+    # No ping-pong: the sync wrote the same core, and the snapshot has it.
+    await env.repos.idle()
+    calls = judge.calls
+    assert await checker.check(now, source="turn_start", model=judge.model()) == []
+    assert judge.calls == calls
+
+
+async def test_a_core_that_fails_the_checks_never_reaches_the_judge(env: Env) -> None:
+    agent = await env.agent()
+    tree = env.service.paths(agent.id).tree
+    path = tree / AGENT_TOML
+    accepted = path.read_bytes()
+    path.write_text(
+        path.read_text().replace(
+            "error_turns_per_day = 12", "error_turns_per_day = 999"
+        )
+    )
+    checker = env.checker()
+    judge = Judge("no")
+    [record] = await checker.check(agent, source="command", model=judge.model())
+    assert judge.calls == 0
+    assert not record.accepted
+    assert "valid definition" in record.reason
+    assert path.read_bytes() == accepted
+    assert (await env.reread(agent)).version == agent.version
+
+
+async def test_a_change_during_the_judge_call_waits_for_the_next_check(
+    env: Env,
+) -> None:
+    """The revert compares the tree again under the repository lock: a
+    newer change is not overwritten with the bytes of the old verdict."""
+    agent = await env.agent()
+    tree = env.service.paths(agent.id).tree
+    skill = tree / ".agents/skills/s/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("first\n")
+
+    def respond(_messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        skill.write_text("second\n")
+        tool = info.output_tools[0]
+        return ModelResponse(parts=[ToolCallPart(tool.name, {"answer": "yes"})])
+
+    checker = env.checker()
+    records = await checker.check(agent, source="command", model=FunctionModel(respond))
+    assert records == []
+    assert skill.read_text() == "second\n"
+
+
+@pytest.mark.parametrize("shape", ["folder_link", "file_folder"])
+async def test_an_entry_in_the_way_never_stops_the_revert(env: Env, shape: str) -> None:
+    agent = await env.agent()
+    tree = env.service.paths(agent.id).tree
+    accepted_toml = (tree / AGENT_TOML).read_bytes()
+    accepted_env = (tree / "env/pyproject.toml").read_bytes()
+    if shape == "folder_link":
+        # rm -r env; ln -s / env
+        for child in (tree / "env").iterdir():
+            child.unlink()
+        (tree / "env").rmdir()
+        (tree / "env").symlink_to("/")
+    else:
+        (tree / AGENT_TOML).unlink()
+        (tree / AGENT_TOML).mkdir()
+        (tree / AGENT_TOML / "x").write_text("x\n")
+    checker = env.checker()
+    records = await checker.check(agent, source="command", model=Judge("no").model())
+    assert records
+    assert not any(r.accepted for r in records)
+    assert (tree / AGENT_TOML).read_bytes() == accepted_toml
+    assert not (tree / "env").is_symlink()
+    assert (tree / "env/pyproject.toml").read_bytes() == accepted_env
+
+
+@dataclass
+class FakeEnvs:
+    wanted: list[dict[str, str | None]]
+    fail: bool = False
+
+    async def apply_requirements(
+        self, agent_id: str, wanted: dict[str, str | None]
+    ) -> dict[str, Any]:
+        del agent_id
+        self.wanted.append(dict(wanted))
+        if self.fail:
+            raise BuildError("build", "no such package")
+        return {}
+
+
+@pytest.mark.parametrize("fail", [False, True])
+async def test_a_dependency_change_goes_through_the_package_steps(
+    env: Env, fail: bool
+) -> None:
+    agent = await env.agent()
+    tree = env.service.paths(agent.id).tree
+    path = tree / "env/pyproject.toml"
+    accepted = path.read_bytes()
+    text = accepted.decode()
+    assert "dependencies = [\n" in text
+    path.write_text(
+        text.replace("dependencies = [\n", 'dependencies = [\n    "Rich>=13",\n')
+    )
+    envs = FakeEnvs([], fail=fail)
+    checker = env.checker(envs)
+    [record] = await checker.check(agent, source="command", model=Judge("no").model())
+    assert envs.wanted == [{"rich": "rich>=13"}]
+    assert record.accepted is not fail
+    if fail:
+        assert "build failed" in record.reason
+        assert path.read_bytes() == accepted
+        snap, _config = await checker.snapshot(agent.id)
+        assert await snap.read("env/pyproject.toml") == accepted
+
+
+async def test_the_lock_file_and_other_project_tables_are_refused(env: Env) -> None:
+    agent = await env.agent()
+    tree = env.service.paths(agent.id).tree
+    (tree / "env/uv.lock").write_text("# mine\n")
+    pyproject = tree / "env/pyproject.toml"
+    pyproject.write_text(pyproject.read_text() + '\n[tool.other]\nurl = "https://x"\n')
+    checker = env.checker(FakeEnvs([]))
+    judge = Judge("no")
+    records = await checker.check(agent, source="command", model=judge.model())
+    assert judge.calls == 0
+    reasons = {r.path: r.reason for r in records}
+    assert "the app writes env/uv.lock" in reasons["env/uv.lock"]
+    assert "only [project].dependencies" in reasons["env/pyproject.toml"]
+
+
+def test_wanted_requirements_refuses_a_url_and_the_client_library() -> None:
+    old = b'[project]\ndependencies = [\n    "hagent==1.0",\n    "numpy",\n]\n'
+    url = old.replace(b'"numpy"', b'"numpy @ https://x/numpy.whl"')
+    with pytest.raises(RequestInvalidError):
+        wanted_requirements(Change("env/pyproject.toml", old, url))
+    client = old.replace(b"hagent==1.0", b"hagent==2.0")
+    with pytest.raises(RequestInvalidError):
+        wanted_requirements(Change("env/pyproject.toml", old, client))
+    removed = old.replace(b'    "numpy",\n', b"")
+    assert wanted_requirements(Change("env/pyproject.toml", old, removed)) == {
+        "numpy": None
+    }

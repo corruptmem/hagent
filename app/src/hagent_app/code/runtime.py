@@ -156,6 +156,8 @@ class RuntimeParts:
     set_outputs: Callable[[str, Mapping[str, Any]], Awaitable[Any]] | None = None
     inputs: Callable[[str], Awaitable[Mapping[str, Any]]] | None = None
     uid_for: Callable[[str], Awaitable[int]] | None = None
+    # The diff check of the guarded paths before a reload point (TASK-109).
+    before_reload: Callable[[Agent], Awaitable[None]] | None = None
     unavailable: Callable[[], str | None] = lambda: None
     executor: Callable[[], ToolExecutor | None] = lambda: None
     declarations: Callable[[], DeclarationSync | None] = lambda: None
@@ -990,6 +992,10 @@ class CodeRuntime:
             if slot.live() is None and not start_if_idle:
                 await self._clean(agent_id)
                 return "no_worker"
+            if self.parts.before_reload is not None:
+                await self.parts.before_reload(agent)
+                # An accepted core is a new definition version.
+                agent = await self._reader.get(agent_id) or agent
             await self._reload_point(agent_id, reason)
             try:
                 new = await self._start(agent)

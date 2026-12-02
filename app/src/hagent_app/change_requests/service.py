@@ -99,10 +99,11 @@ if TYPE_CHECKING:
 _LOG = logging.getLogger(__name__)
 
 TOPIC = "code_requests"
-# The kinds that the intake reads. The operator instructions have no
-# request file since TASK-109: they are the operator section of AGENTS.md,
-# and a goal escalation (``code.goal.escalate``) asks the operator.
-INTAKE_KINDS = tuple(k for k in KINDS if k != "operator")
+# The kinds that the intake reads. Since TASK-109 the agent edits the
+# [core] table of agent.toml and the operator section of AGENTS.md itself,
+# and the judge of the guarded paths checks each change. A goal escalation
+# (``code.goal.escalate``) asks the operator.
+INTAKE_KINDS = tuple(k for k in KINDS if k not in {"core", "operator"})
 PENDING = "pending"
 DECIDED = frozenset({"approved", "rejected", "revoked"})
 APPLYING = "applying"

@@ -67,7 +67,7 @@ from typing import TYPE_CHECKING, Any
 from hagent_app.agents.service import AgentReader
 from hagent_app.envs.files import EnvFiles
 from hagent_app.envs.store import EnvStore
-from hagent_app.repos import brain
+from hagent_app.repos import accepted, brain
 from hagent_app.repos.git import APP, BRANCH_REF, OPERATOR, Git, GitError
 from hagent_app.repos.render import (
     AGENT_TOML,
@@ -175,6 +175,25 @@ def _env_of(approved: dict[str, bytes]) -> EnvFiles:
 
 def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def _same(data: bytes, _old: bytes | None) -> bytes:
+    """The accepted bytes after an app write of ``data``."""
+    return data
+
+
+def _rendered(
+    render: Callable[[bytes], bytes], fallback: bytes, old: bytes | None
+) -> bytes:
+    """The accepted bytes with the rendered part: ``render`` of the old
+    accepted bytes, or ``fallback`` (the new committed bytes) when there
+    are none or the part does not fit in them."""
+    if old is None:
+        return fallback
+    try:
+        return render(old)
+    except SpliceError:
+        return fallback
 
 
 def _part_sha(part: object) -> str:
@@ -608,9 +627,16 @@ class RepoService:
                 changed.append(path)
         if restored:
             await self._record(agent.id, restored, approved_files)
+        # The writes of the app are accepted (TASK-109): the judge of the
+        # guarded paths never sees them as a change of the agent.
+        edits: dict[str, Callable[[bytes | None], bytes | None]] = {
+            path: functools.partial(_same, data)
+            for path, data in approved_files.items()
+        }
         parts, removed, part_events = await self._sync_parts(
-            agent, paths, git, owner, written, approved_files
+            agent, paths, git, owner, written, approved_files, edits
         )
+        await accepted.update(git, paths.git_dir, edits)
         if part_events:
             await self._record_parts(agent.id, part_events)
         commit = None
@@ -637,6 +663,7 @@ class RepoService:
         owner: int | None,
         written: dict[str, str],
         approved: dict[str, bytes],
+        edits: dict[str, Callable[[bytes | None], bytes | None]],
     ) -> tuple[dict[str, bytes], list[str], list[tuple[str, str]]]:
         """Sync the rendered parts (TASK-109): the core in ``agent.toml``
         and the operator section in ``AGENTS.md``.
@@ -651,7 +678,9 @@ class RepoService:
 
         It also removes the files of the old layout (``core.toml`` and
         ``OPERATOR.md``) from ``main``. Return the files to commit, the
-        paths to remove from ``main`` and the events (path, reason).
+        paths to remove from ``main`` and the events (path, reason). It
+        adds to ``edits`` the change of the accepted bytes of each file: the
+        same part in the accepted bytes.
         """
         definition = agent.definition
         operator = definition.operator_instructions
@@ -723,6 +752,7 @@ class RepoService:
                 await asyncio.to_thread(write_file, paths.tree, path, tree_new, owner)
             if committed != committed_new:
                 commit[path] = committed_new
+            edits[path] = functools.partial(_rendered, render, committed_new)
         removed = [p for p in OLD_PATHS if await git.blob(p) is not None]
         return commit, removed, events
 

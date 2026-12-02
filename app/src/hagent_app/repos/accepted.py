@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 import os
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -93,6 +93,10 @@ def scan(
         if stat.S_ISDIR(info.st_mode) and not stat.S_ISLNK(info.st_mode):
             if rel == ".git" or rel.startswith(".hagent"):
                 continue
+            if rel in _files(patterns):
+                # A folder at a guarded file path: a refused file.
+                found[rel] = Refusal("not_a_file")
+                continue
             try:
                 names = sorted((p.name for p in full.iterdir()), reverse=True)
             except OSError:
@@ -102,6 +106,34 @@ def scan(
         if rel and guarded(rel):
             found[rel] = read_file(tree, rel, MAX_FILE_BYTES, any_mode=True)
     return found
+
+
+def _files(patterns: tuple[str, ...]) -> set[str]:
+    """The patterns that name one file: no glob part."""
+    return {p.strip("/") for p in patterns if not _GLOB & set(p)}
+
+
+async def update(
+    git: Git,
+    git_dir: Path,
+    edits: Mapping[str, Callable[[bytes | None], bytes | None]],
+) -> None:
+    """Change the accepted bytes of each path of ``edits`` (old bytes to
+    new bytes, ``None``: no file). The app calls it for its own writes,
+    under the repository lock. A repository with no record stays without
+    one: the first load takes ``main``."""
+    record = read_record(git_dir)
+    if record is None:
+        return
+    for path, edit in edits.items():
+        sha = record.get(path)
+        old = None if sha is None else await git.read_blob(sha)
+        new = edit(old)
+        if new is None:
+            record.pop(path, None)
+        else:
+            record[path] = await git.store_blob(new)
+    store_record(git_dir, record)
 
 
 @dataclass
@@ -138,11 +170,19 @@ class Snapshot:
         sha = self.record.get(path)
         return None if sha is None else await self.git.read_blob(sha)
 
+    def sha(self, path: str) -> str | None:
+        """The blob ID of ``path`` in the stored record now, or ``None``."""
+        record = read_record(self.git_dir)
+        return None if record is None else record.get(path)
+
     async def accept(self, path: str, data: bytes | None) -> None:
         """Make ``data`` the accepted bytes of ``path`` (``None``: the path
-        has no accepted file) and store the record."""
+        has no accepted file). It reads the stored record again, so that a
+        write of the app since the load stays."""
+        record = read_record(self.git_dir) or dict(self.record)
         if data is None:
-            self.record.pop(path, None)
+            record.pop(path, None)
         else:
-            self.record[path] = await self.git.store_blob(data)
-        store_record(self.git_dir, self.record)
+            record[path] = await self.git.store_blob(data)
+        store_record(self.git_dir, record)
+        self.record = record

@@ -890,28 +890,18 @@ async def test_an_upper_case_brain_path_is_not_a_dirty_file(rig: Rig) -> None:
     assert paths == {".hagentx"}
 
 
-async def test_a_protected_path_in_another_case_is_not_a_dirty_file(
+async def test_an_environment_file_is_a_dirty_file_in_each_case(
     rig: Rig,
 ) -> None:
-    """A protected top in another case is not a dirty file: the agent commit
-    skips it, as ``is_protected`` ignores case. The exact protected path
-    stays a dirty file, because the sync repairs it."""
+    """TASK-109: ``env/`` is no protected top: the agent commit takes each
+    change of it, in any case. The judge checks it before the commit."""
     agent = await rig.agent()
     await rig.turn(agent)
     git = rig.repos.git(agent.id)
-    variants = ("Env/x.txt", "ENV/uv.lock", "eNv/pyproject.toml")
-    for path in variants:
+    for path in ("Env/x.txt", "env/pyproject.toml"):
         rig.write(agent, path, "x\n")
-        assert agent_git.is_protected(path)
-    rig.write(agent, "core.toml.bak", "kept\n")
-    rig.write(agent, "envs/x.txt", "kept\n")
-    paths = {p for _s, p in await git.changes()}
-    assert paths == {"core.toml.bak", "envs/x.txt"}
-    (rig.tree(agent) / "core.toml.bak").unlink()
-    (rig.tree(agent) / "envs/x.txt").unlink()
-    assert not await git.dirty()
-    rig.write(agent, "env/pyproject.toml", "changed\n")
-    assert {p for _s, p in await git.changes()} == {"env/pyproject.toml"}
+        assert not agent_git.is_protected(path)
+    assert {p for _s, p in await git.changes()} == {"Env/x.txt", "env/pyproject.toml"}
     assert await git.dirty()
 
 

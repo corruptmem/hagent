@@ -27,10 +27,10 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from hagent_app.agents.store import find_agent
-from hagent_app.code.guard_service import MAX_LIST, guarded_changes
 from hagent_app.http.errors import ApiError, json_response
 from hagent_app.repos import viewer
 from hagent_app.repos.git import GitError
+from hagent_app.repos.guarded import MAX_LIST, guarded_changes
 from hagent_app.settings.model import DEFAULT_REPO_GIT_WARNING_MB
 
 if TYPE_CHECKING:

@@ -332,6 +332,21 @@ def _package(index: int, item: object) -> PackageItem:
     )
 
 
+_REQUIREMENT = re.compile(r"([A-Za-z0-9][A-Za-z0-9._-]*)(.*)", re.DOTALL)
+
+
+def parse_requirement(index: int, text: str) -> PackageItem:
+    """One entry of ``[project].dependencies`` (TASK-109): a package name
+    and a version specifier, with the rules of a package request. Raise
+    ``RequestInvalidError``."""
+    match = _REQUIREMENT.fullmatch(text.strip())
+    if match is None:
+        msg = f"dependency {index + 1} must be a package name and a specifier"
+        raise _invalid(msg)
+    item = {"name": match.group(1), "specifier": match.group(2), "reason": "-"}
+    return _package(index, item)
+
+
 def parse_packages(text: str) -> PackagesRequest:
     """Parse ``requests/packages.toml``: one ``[[package]]`` table for each
     package. Raise ``RequestInvalidError``.

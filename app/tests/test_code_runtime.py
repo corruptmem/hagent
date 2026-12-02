@@ -786,52 +786,31 @@ def handle(inv):
     assert "TOPSECRET" not in json.dumps(await events(rig, agent))
 
 
-async def test_protected_files_are_read_only_in_the_worker(rig: Rig) -> None:
+async def test_the_worker_writes_env_but_not_the_brain(rig: Rig) -> None:
+    """TASK-109: the worker binds no environment file read-only; the judge
+    checks each change at the next diff check. The brain folder stays a
+    read-only bind."""
     agent = await rig.add_agent()
     rig.handler(
         agent,
         code("""
-import os
 def handle(inv):
     out = {}
-    for path in ("env/pyproject.toml", "env/uv.lock", "AGENTS.md"):
+    for path in ("env/pyproject.toml", "AGENTS.md", ".hagent/x"):
         try:
             with open(path, "a") as handle:
-                handle.write("x")
+                handle.write("")
             out[path] = "written"
         except OSError as err:
             out[path] = err.errno
-    # Review-66.4 S2: a rename of the folder and a new folder in its place.
-    try:
-        os.rename("env", "env-old")
-        os.mkdir("env")
-        with open("env/uv.lock", "w") as handle:
-            handle.write("HOSTILE")
-        out["rename"] = "renamed"
-    except OSError as err:
-        out["rename"] = err.errno
-    for path in ("env/pyproject.toml",):
-        try:
-            os.rename(path, path + ".old")
-            out["rename " + path] = "renamed"
-        except OSError as err:
-            out["rename " + path] = err.errno
     return {"log": out}
 """),
     )
     outcome = await rig.invoke(agent)
     log = outcome.record.log
     assert log["AGENTS.md"] == "written"
-    # EROFS; as root also EACCES: the copies are 0640 root:<agent group>,
-    # so the file mode refuses the write before the mount does.
-    for path in ("env/pyproject.toml", "env/uv.lock"):
-        assert log[path] in {errno.EROFS, errno.EACCES}, log
-    assert log["rename"] == 16, log  # EBUSY: a mount point
-    # The file is in the read-only bind of env/: EROFS, or EBUSY.
-    assert log["rename env/pyproject.toml"] in {errno.EROFS, errno.EBUSY}, log
-    tree = rig.tree(agent)
-    assert b"HOSTILE" not in (tree / "env/uv.lock").read_bytes()
-    assert not (tree / "env-old").exists()
+    assert log["env/pyproject.toml"] == "written"
+    assert log[".hagent/x"] != "written", log
 
 
 # ------------------------------------------------------------ the process

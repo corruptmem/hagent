@@ -44,6 +44,7 @@ import os
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, tzinfo
 from decimal import Decimal
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -52,6 +53,8 @@ from aiohttp import web
 
 from hagent_app.agents.service import AgentReader
 from hagent_app.code.api import CodeApi
+from hagent_app.code.guard_apply import GuardApplier
+from hagent_app.code.guard_model import judge_model
 from hagent_app.code.guard_service import DefinitionCheck, GuardChecker
 from hagent_app.code.runtime import CodeOutcome, CodeRuntime, RuntimeParts, quota_of
 from hagent_app.code.runtree import remove_others
@@ -76,6 +79,7 @@ from hagent_app.tools.component import ToolsUnavailableError
 if TYPE_CHECKING:
     from hagent_app.agents.definition import ModelRef
     from hagent_app.agents.models import Agent
+    from hagent_app.agents.service import AgentService
     from hagent_app.app import AppContext
     from hagent_app.code.declarations import Scheduler
     from hagent_app.code.oneoff import OneOffRunner
@@ -151,6 +155,8 @@ class CodeComponent:
         self._waker: Waker | None = None
         # The definition checks of the app, for an accepted core (TASK-109).
         self.definition_check: DefinitionCheck | None = None
+        # The agents service, for an accepted core (TASK-109).
+        self.agents: Callable[[], AgentService | None] = lambda: None
         self._guard: GuardChecker | None = None
         self._wake_seconds = wake_seconds
         self._unsubscribe: Callable[[], None] | None = None
@@ -398,6 +404,7 @@ class CodeComponent:
             # owns the working tree (design-code-first 5.1).
             uid_for=SandboxUids(ctx.db).uid_for if os.geteuid() == 0 else None,
             time_zone=lambda: self._time_zone,
+            before_reload=self._check_guarded,
         )
 
     async def start(self, ctx: AppContext) -> None:
@@ -513,6 +520,14 @@ class CodeComponent:
             )
         )
 
+    async def _check_guarded(self, agent: Agent) -> None:
+        """The diff check before each reload point (TASK-109): the worker
+        and the commands write the tree outside of the judged tools."""
+        ctx = self._ctx
+        checker = None if ctx is None else self.guard_checker(ctx)
+        if checker is not None:
+            await checker.check(agent, source="reload")
+
     def guard_checker(self, ctx: AppContext) -> GuardChecker | None:
         """The diff check of the guarded paths (TASK-109), or ``None``
         before the repositories start."""
@@ -520,8 +535,18 @@ class CodeComponent:
         if service is None:
             return None
         if self._guard is None or self._guard.repos is not service:
+            envs = self._envs
+            models = self.models
             self._guard = GuardChecker(
-                ctx.db, service, check_definition=self.definition_check
+                ctx.db,
+                service,
+                model=None if models is None else partial(judge_model, models),
+                check_definition=self.definition_check,
+                after_accept=GuardApplier(
+                    agents=self.agents,
+                    envs=lambda: envs.service if envs is not None else None,
+                    repos=lambda: service,
+                ),
             )
         return self._guard
 

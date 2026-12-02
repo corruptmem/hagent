@@ -51,6 +51,7 @@ from pydantic_ai_harness.file_system import FileSystem
 from pydantic_ai_harness.file_system._access import first_matching_pattern
 from pydantic_ai_harness.shell import Shell
 
+from hagent_app.code.guard import GOAL_PATH, clean_path
 from hagent_app.code.repo_workspace import PROTECTED_TOPS, RepoFiles
 from hagent_app.code.tree_workspace import tree_path
 from hagent_app.repos.brain import APP_OWNED_PATTERNS
@@ -83,6 +84,10 @@ MAX_OUTPUT_CHARS = 7_000
 
 # Runs one executor tool for a turn: the name, the arguments.
 type GateRun = Callable[[str, Mapping[str, Any]], Awaitable[ToolResult]]
+# Writes the goal file for a judged file tool call: the tool name, the
+# arguments. Returns the tool result.
+type GoalWriter = Callable[[str, Mapping[str, Any]], Awaitable[str]]
+GOAL_TOOLS = frozenset({"write_file", "edit_file"})
 
 
 def refusal_text(result: ToolResult) -> str:
@@ -143,6 +148,7 @@ class GatedToolset(WrapperToolset[None]):
     gate: Gate | None = None
     names: Mapping[str, str] = field(default_factory=dict)
     workspace: Workspace | None = None
+    goal: GoalWriter | None = None
 
     def _ctx(self, ctx: RunContext[None]) -> RunContext[None]:
         if self.workspace is None:
@@ -163,6 +169,12 @@ class GatedToolset(WrapperToolset[None]):
         gate = self.gate
         if gate is None:
             return f"Error (unavailable): the tool {name} is not available"
+        if self.goal is not None and name in GOAL_TOOLS:
+            path = tool_args.get("path")
+            if isinstance(path, str) and clean_path(path) == GOAL_PATH:
+                # The judges of the turn let the call run (TASK-109): the
+                # app writes the goal file, never the tool.
+                return await self.goal(name, tool_args)
         inner = self._ctx(ctx)
         executor_name = self.names.get(name, f"tree.{name}")
 
@@ -179,6 +191,7 @@ class GatedFileSystem(FileSystem[None]):
 
     gate: Gate | None = field(default=None, kw_only=True)
     files: Workspace | None = field(default=None, kw_only=True)
+    goal: GoalWriter | None = field(default=None, kw_only=True)
 
     def get_toolset(self) -> AbstractToolset[None]:  # type: ignore[override]
         return GatedToolset(
@@ -186,6 +199,7 @@ class GatedFileSystem(FileSystem[None]):
             gate=self.gate,
             names=FILE_TOOL_NAMES,
             workspace=self.files,
+            goal=self.goal,
         )
 
 
@@ -256,13 +270,17 @@ def remove_tool(gate: Gate, files: RepoFiles) -> RemoveTool:
     return RemoveTool(gate=gate, files=files)
 
 
-def file_system(gate: Gate, files: Workspace) -> GatedFileSystem:
-    """The file tools of a turn."""
+def file_system(
+    gate: Gate, files: Workspace, goal: GoalWriter | None = None
+) -> GatedFileSystem:
+    """The file tools of a turn. ``goal`` writes the goal file for a
+    judged ``write_file`` or ``edit_file`` call on it (TASK-109)."""
     return GatedFileSystem(
         read_only_patterns=READ_ONLY_PATTERNS,
         max_read_chars=MAX_READ_CHARS,
         gate=gate,
         files=files,
+        goal=goal,
     )
 
 

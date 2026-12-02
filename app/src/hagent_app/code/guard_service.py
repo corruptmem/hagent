@@ -31,14 +31,18 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
+import stat
 import tomllib
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from pydantic_ai.capabilities import AbstractCapability
-from pydantic_ai.messages import ToolCallPart
+from pydantic_ai.exceptions import SkipToolExecution
+from pydantic_ai.messages import ToolCallPart, ToolReturn
 from pydantic_ai.models import Model
 from pydantic_ai.tools import RunContext, ToolDefinition
 from pydantic_ai_harness.tool_call_judge import ToolCallVerdict
@@ -67,15 +71,29 @@ _LOG = logging.getLogger(__name__)
 
 # The sources of a record.
 SOURCES = ("tool", "command", "commit", "turn_start", "reload")
-MAX_LIST = 200
 # The largest guarded file that the guard reads.
 MAX_READ = 4 * 1024 * 1024
 
 # The definition checks of the app (``agents.component.DefinitionChecker``).
 type DefinitionCheck = Callable[[AgentDefinition], list[dict[str, Any]]]
-# Called after an accepted change, under the repository lock: the agent,
-# the change and its flags. 3b applies an accepted core here.
-type AfterAccept = Callable[[Agent, Change, tuple[str, ...]], Awaitable[None]]
+ENV_PYPROJECT = "env/pyproject.toml"
+ENV_LOCK = "env/uv.lock"
+
+
+@dataclass(frozen=True, slots=True)
+class Applied:
+    """The result of the application of an accepted change: a note (for
+    example the new definition version), or the error that takes the
+    change back."""
+
+    note: str = ""
+    error: str | None = None
+
+
+# Called after an accepted change, outside the repository lock: the
+# agent, the change and its flags. It applies the change, for example an
+# accepted core as a new definition version.
+type AfterAccept = Callable[[Agent, Change, tuple[str, ...]], Awaitable[Applied]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +107,7 @@ class GuardRecord:
     reason: str = ""
     answers: tuple[dict[str, Any], ...] = ()
     diff: str = ""
+    applied: str = ""
 
     def to_json(self) -> dict[str, Any]:
         """The record as JSON data."""
@@ -100,11 +119,69 @@ class GuardRecord:
             "reason": self.reason,
             "answers": list(self.answers),
             "diff": self.diff,
+            "applied": self.applied,
         }
 
 
 def _now() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def _project(data: bytes) -> dict[str, Any]:
+    return tomllib.loads(data.decode("utf-8"))
+
+
+def env_problem(change: Change) -> str | None:
+    """The reason that rejects a change of ``env/pyproject.toml``, or
+    ``None``. Only the list ``[project].dependencies`` may change: the app
+    takes it, locks it with the minimum package age, and builds it."""
+    if change.new is None or change.old is None:
+        return "env/pyproject.toml cannot go away"
+    try:
+        old = _project(change.old)
+        new = _project(change.new)
+    except UnicodeDecodeError, tomllib.TOMLDecodeError, ValueError, RecursionError:
+        return "env/pyproject.toml is not valid TOML"
+    deps = new.get("project", {}).get("dependencies")
+    if not isinstance(deps, list) or not all(isinstance(d, str) for d in deps):
+        return "[project].dependencies of env/pyproject.toml must be a list of texts"
+    for data in (old, new):
+        project = data.get("project")
+        if isinstance(project, dict):
+            project.pop("dependencies", None)
+    if old != new:
+        return (
+            "only [project].dependencies of env/pyproject.toml can change; the "
+            "app writes the rest"
+        )
+    return None
+
+
+def restore(tree: Path, path: str, data: bytes | None, owner: int | None) -> None:
+    """Write ``data`` to ``path`` of ``tree`` (``None``: remove the path).
+    An entry in the way (a symlink or a file at a folder of the path, a
+    folder at the path) goes first. Nothing follows a symlink."""
+    parts = path.split("/")
+    for index in range(1, len(parts)):
+        prefix = "/".join(parts[:index])
+        try:
+            info = os.lstat(tree / prefix)
+        except FileNotFoundError:
+            break
+        if not stat.S_ISDIR(info.st_mode):
+            remove_path(tree, prefix)
+            break
+    if data is None:
+        remove_path(tree, path)
+        return
+    try:
+        info = os.lstat(tree / path)
+    except FileNotFoundError:
+        pass
+    else:
+        if stat.S_ISDIR(info.st_mode):
+            remove_path(tree, path)
+    write_file(tree, path, data, owner)
 
 
 def _toml_problem(data: bytes) -> str | None:
@@ -183,32 +260,44 @@ class GuardChecker:
                 out.append(Change(path, old, new))
         return snap, config, out
 
-    def deterministic(self, agent: Agent, change: Change) -> str | None:  # noqa: PLR0911 - one return for each refusal
+    def deterministic(self, agent: Agent, change: Change) -> str | None:
         """The reason that rejects ``change`` with no judge call, or
         ``None``."""
         if change.path == AGENT_TOML:
-            if change.new is None:
-                return "agent.toml cannot go away"
-            problem = _toml_problem(change.new)
-            if problem is not None:
-                return problem
-            core = core_of(change.new)
-            if core != (core_of(change.old) if change.old is not None else None):
-                if core is None:
-                    return "agent.toml has no [core] table"
-                try:
-                    definition = parse_definition(
-                        json.dumps(definition_data(agent.definition, core))
-                    )
-                except (DefinitionInvalidError, ValueError) as err:
-                    return f"the core is not a valid definition: {str(err)[:300]}"
-                if self.check_definition is not None:
-                    errors = self.check_definition(definition)
-                    if errors:
-                        loc = ".".join(str(p) for p in errors[0].get("loc") or [])
-                        return f"the core fails a check: {loc}: {errors[0].get('msg')}"
+            return self._agent_toml_problem(agent, change)
         if change.path == AGENTS_MD and change.new is None:
             return "AGENTS.md cannot go away"
+        if change.path == ENV_LOCK:
+            return (
+                "the app writes env/uv.lock: change the dependencies in "
+                "env/pyproject.toml, and the app locks and builds them"
+            )
+        if change.path == ENV_PYPROJECT:
+            return env_problem(change)
+        return None
+
+    def _agent_toml_problem(self, agent: Agent, change: Change) -> str | None:  # noqa: PLR0911 - one return for each refusal
+        if change.new is None:
+            return "agent.toml cannot go away"
+        problem = _toml_problem(change.new)
+        if problem is not None:
+            return problem
+        core = core_of(change.new)
+        if core == (core_of(change.old) if change.old is not None else None):
+            return None
+        if core is None:
+            return "agent.toml has no [core] table"
+        try:
+            definition = parse_definition(
+                json.dumps(definition_data(agent.definition, core))
+            )
+        except (DefinitionInvalidError, ValueError) as err:
+            return f"the core is not a valid definition: {str(err)[:300]}"
+        if self.check_definition is not None:
+            errors = self.check_definition(definition)
+            if errors:
+                loc = ".".join(str(p) for p in errors[0].get("loc") or [])
+                return f"the core fails a check: {loc}: {errors[0].get('msg')}"
         return None
 
     async def check(
@@ -220,13 +309,18 @@ class GuardChecker:
         model: Model | None = None,
     ) -> list[GuardRecord]:
         """Run the diff check of ``agent`` with the judge ``model`` (else
-        ``self.model``). Return the records."""
+        ``self.model``). Return the records. A failure of the check never
+        fails the caller: the app logs it, and the next check tries again."""
         if not self.repos.paths(agent.id).git_dir.exists():
             return []
         if model is None and self.model is not None:
             model = self.model(agent)
         async with self._lock(agent.id):
-            return await self._check(agent, source, turn_id, model)
+            try:
+                return await self._check(agent, source, turn_id, model)
+            except Exception:
+                _LOG.exception("code agent %s: the diff check failed", agent.id)
+                return []
 
     async def _check(
         self, agent: Agent, source: str, turn_id: int | None, model: Model | None
@@ -239,16 +333,15 @@ class GuardChecker:
         for item in changes:
             if isinstance(item, tuple):
                 path, refusal = item
-                old = await snap.read(path)
-                await self._revert(agent, path, old)
-                records.append(
-                    GuardRecord(
-                        path,
-                        source,
-                        accepted=False,
-                        reason=f"the app refused to read the file ({refusal.reason})",
-                    )
+                change = Change(path, await snap.read(path), None)
+                record = GuardRecord(
+                    path,
+                    source,
+                    accepted=False,
+                    reason=f"the app refused to read the file ({refusal.reason})",
                 )
+                if await self._reject(agent, snap, change, None):
+                    records.append(record)
                 continue
             change = item
             marks = guard.flags(change)
@@ -269,57 +362,106 @@ class GuardChecker:
                 tuple(verdict.to_json(config.questions)),
                 change.diff(),
             )
-            await self._apply(agent, snap, change, record)
-            records.append(record)
+            if verdict.accepted:
+                done = await self._accept(agent, snap, change, record)
+            else:
+                done = (
+                    record
+                    if await self._reject(agent, snap, change, change.new)
+                    else None
+                )
+            if done is not None:
+                records.append(done)
         await self.store(agent.id, records, turn_id)
         return records
 
     async def accept_tool_write(
-        self, agent: Agent, path: str, expected: bytes | None
-    ) -> None:
-        """After a judged file tool call that the judges let run: make the
-        bytes of the tree the accepted bytes, when they are the bytes that
-        the judges saw. Else the next diff check judges them."""
+        self, agent: Agent, record: GuardRecord, change: Change, turn_id: int | None
+    ) -> GuardRecord | None:
+        """After a judged file tool call that the judges let run: accept
+        the change when the tree holds the bytes that the judges saw.
+        Return the record, or ``None`` (the next diff check judges the
+        tree)."""
         async with self._lock(agent.id):
             snap, _config = await self.snapshot(agent.id)
-            tree = self.repos.paths(agent.id).tree
-            current = await asyncio.to_thread(
-                read_file, tree, path, MAX_READ, any_mode=True
-            )
-            data = None if isinstance(current, Refusal) else current
-            if data is not None and data == expected:
-                old = await snap.read(path)
-                await snap.accept(path, data)
-                if self.after_accept is not None:
-                    change = Change(path, old, data)
-                    await self.after_accept(agent, change, guard.flags(change))
+            # The judges saw the diff from the tree. Accept only when the
+            # tree held the accepted bytes then.
+            if await snap.read(change.path) != change.old:
+                return None
+            done = await self._accept(agent, snap, change, record)
+            if done is not None:
+                await self.store(agent.id, [done], turn_id)
+            return done
 
-    async def _apply(
+    async def _accept(
         self, agent: Agent, snap: Snapshot, change: Change, record: GuardRecord
-    ) -> None:
-        if record.accepted:
+    ) -> GuardRecord | None:
+        """Accept ``change``: when the tree and the record still hold the
+        bytes of the check, the new bytes become the accepted bytes. Then
+        ``after_accept`` applies the change. A failure there takes the
+        change back. Return the record, or ``None`` for a change that
+        changed again since the check."""
+        sha = snap.record.get(change.path)
+        async with self.repos.lock(agent.id):
+            if not await self._still(agent, snap, change, sha):
+                return None
             await snap.accept(change.path, change.new)
-            if self.after_accept is not None:
-                await self.after_accept(agent, change, record.flags)
-            return
-        await self._revert(agent, change.path, change.old)
+        if self.after_accept is None:
+            return record
+        try:
+            applied = await self.after_accept(agent, change, record.flags)
+        except Exception as err:
+            _LOG.exception("code agent %s: cannot apply %s", agent.id, change.path)
+            applied = Applied(error=f"the app cannot apply the change: {err}")
+        if applied.error is None:
+            return replace(record, applied=applied.note)
+        async with self.repos.lock(agent.id):
+            await self._restore(agent, change.path, change.old)
+            await snap.accept(change.path, change.old)
+        return replace(record, accepted=False, reason=applied.error)
 
-    async def _revert(self, agent: Agent, path: str, old: bytes | None) -> None:
-        """Write the accepted bytes of ``path`` back, or remove the path
-        when it has no accepted file. The writes follow no symlink."""
+    async def _reject(
+        self, agent: Agent, snap: Snapshot, change: Change, seen: bytes | None
+    ) -> bool:
+        """Write the accepted bytes back, when the tree and the record
+        still hold the bytes of the check (``seen``: the tree bytes, or
+        ``None`` for a refused file, which is always written back)."""
+        sha = snap.record.get(change.path)
+        async with self.repos.lock(agent.id):
+            if snap.sha(change.path) != sha:
+                return False
+            if seen is not None and not await self._still(
+                agent, snap, Change(change.path, change.old, seen), sha
+            ):
+                return False
+            await self._restore(agent, change.path, change.old)
+        _LOG.warning(
+            "code agent %s: rejected a change of %s; wrote the accepted bytes back",
+            agent.id,
+            change.path,
+        )
+        return True
+
+    async def _still(
+        self, agent: Agent, snap: Snapshot, change: Change, sha: str | None
+    ) -> bool:
+        """True when the record holds ``sha`` and the tree ``change.new``."""
+        if snap.sha(change.path) != sha:
+            return False
+        tree = self.repos.paths(agent.id).tree
+        current = await asyncio.to_thread(
+            read_file, tree, change.path, MAX_READ, any_mode=True
+        )
+        if isinstance(current, Refusal):
+            return current.reason == "missing" and change.new is None
+        return current == change.new
+
+    async def _restore(self, agent: Agent, path: str, data: bytes | None) -> None:
+        """Write ``data`` to ``path`` (``None``: remove it). The caller
+        holds the repository lock."""
         tree = self.repos.paths(agent.id).tree
         owner = await self.repos.owner_of(agent.id)
-        async with self.repos.lock(agent.id):
-            if old is None:
-                await asyncio.to_thread(remove_path, tree, path)
-            else:
-                await asyncio.to_thread(write_file, tree, path, old, owner)
-        _LOG.warning(
-            "code agent %s: the judge rejected a change of %s; wrote the accepted "
-            "bytes back",
-            agent.id,
-            path,
-        )
+        await asyncio.to_thread(restore, tree, path, data, owner)
 
     async def store(
         self, agent_id: str, records: Sequence[GuardRecord], turn_id: int | None
@@ -338,6 +480,7 @@ class GuardChecker:
                 r.reason,
                 json.dumps(list(r.answers)),
                 r.diff,
+                r.applied,
                 turn_id,
                 now,
             )
@@ -347,45 +490,12 @@ class GuardChecker:
         def insert(conn: Any) -> None:
             conn.executemany(
                 "INSERT INTO code_guarded_changes (agent_id, path, source, verdict, "
-                "flags, reason, answers, diff, turn_id, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "flags, reason, answers, diff, applied, turn_id, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 rows,
             )
 
         await self.db.run(insert)
-
-
-async def guarded_changes(
-    db: Database, agent_id: str, *, limit: int = MAX_LIST
-) -> list[dict[str, Any]]:
-    """The records of ``agent_id``, newest first. A change with a flag
-    (``reach``, ``core``, ``operator_section``, ``judge``, ``goal``) keeps
-    the flags, so the UI shows it first."""
-
-    def select(conn: Any) -> list[dict[str, Any]]:
-        rows = conn.execute(
-            "SELECT id, path, source, verdict, flags, reason, answers, diff, "
-            "turn_id, created_at FROM code_guarded_changes WHERE agent_id = ? "
-            "ORDER BY id DESC LIMIT ?",
-            (agent_id, limit),
-        ).fetchall()
-        return [
-            {
-                "id": r[0],
-                "path": r[1],
-                "source": r[2],
-                "verdict": r[3],
-                "flags": json.loads(r[4]),
-                "reason": r[5],
-                "answers": json.loads(r[6]),
-                "diff": r[7],
-                "turn_id": r[8],
-                "created_at": r[9],
-            }
-            for r in rows
-        ]
-
-    return list(await db.run(select))
 
 
 # The tools after which the diff check runs: they can change the tree with
@@ -393,9 +503,9 @@ async def guarded_changes(
 COMMAND_TOOLS = frozenset(
     {"run_command", "git__restore", "code__reload", "code__test_invoke"}
 )
-# The tool before which the diff check runs: a rejected change must not
-# enter a commit.
-COMMIT_TOOLS = frozenset({"git__commit"})
+# The tools before which the diff check runs: a rejected change must not
+# enter a commit or a one-off run. ``code__reload`` checks in the runtime.
+BEFORE_TOOLS = frozenset({"git__commit", "code__test_invoke"})
 
 
 @dataclass
@@ -463,6 +573,37 @@ class GuardHooks(AbstractCapability[None]):
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
+    def _refuse(self, change: Change) -> None:
+        """Skip a call whose change a deterministic check rejects (for
+        example ``agent.toml`` that is not valid TOML), with no judge call.
+        The record is stored."""
+        if change.path == guard.GOAL_PATH:
+            return
+        reason = self.checker.deterministic(self.agent, change)
+        if reason is None:
+            return
+        record = GuardRecord(
+            change.path,
+            "tool",
+            accepted=False,
+            flags=guard.flags(change),
+            reason=reason,
+            diff=change.diff(),
+        )
+        task = asyncio.get_running_loop().create_task(
+            self.checker.store(self.agent.id, [record], self.turn_id)
+        )
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        raise SkipToolExecution(
+            ToolReturn(return_value=f"The app refused this change: {reason}")
+        )
+
+    async def drain(self) -> None:
+        """Wait for the records of the blocked calls."""
+        if self._tasks:
+            await asyncio.gather(*self._tasks, return_exceptions=True)
+
     async def before_tool_execute(
         self,
         ctx: RunContext[None],
@@ -473,9 +614,12 @@ class GuardHooks(AbstractCapability[None]):
     ) -> dict[str, Any]:
         """Note a guarded file change; run the diff check before a commit."""
         name = tool_def.name
-        if name in COMMIT_TOOLS:
+        if name in BEFORE_TOOLS:
             await self.checker.check(
-                self.agent, source="commit", turn_id=self.turn_id, model=self.model
+                self.agent,
+                source="commit" if name == "git__commit" else "command",
+                turn_id=self.turn_id,
+                model=self.model,
             )
         elif name in guard.FILE_TOOLS:
             raw = args.get("path")
@@ -484,9 +628,10 @@ class GuardHooks(AbstractCapability[None]):
                 if self.config.guarded(path):
                     old = await asyncio.to_thread(self.current, path)
                     new = guard.tool_new_bytes(name, old, args)
-                    self.pending[call.tool_call_id] = _Pending(
-                        path, Change(path, old, new)
-                    )
+                    change = Change(path, old, new)
+                    if old is not None or new is not None:
+                        self._refuse(change)
+                        self.pending[call.tool_call_id] = _Pending(path, change)
         return args
 
     async def after_tool_execute(
@@ -501,24 +646,41 @@ class GuardHooks(AbstractCapability[None]):
         """Accept a judged file change; run the diff check after a command."""
         name = tool_def.name
         item = self.pending.pop(call.tool_call_id, None)
-        if item is not None:
-            await self.checker.accept_tool_write(self.agent, item.path, item.change.new)
-            await self.checker.store(
-                self.agent.id,
-                [
-                    GuardRecord(
-                        item.path,
-                        "tool",
-                        accepted=True,
-                        flags=guard.flags(item.change),
-                        answers=tuple(item.answers),
-                        diff=item.change.diff(),
-                    )
-                ],
-                self.turn_id,
-            )
+        if item is not None and item.path == guard.GOAL_PATH:
+            # The app wrote the goal file (``GoalState.write_file``) or the
+            # call failed; the brain folder has no accepted snapshot.
+            if isinstance(result, str) and result.startswith("The app wrote"):
+                await self.checker.store(
+                    self.agent.id,
+                    [
+                        GuardRecord(
+                            item.path,
+                            "tool",
+                            accepted=True,
+                            flags=guard.flags(item.change),
+                            answers=tuple(item.answers),
+                            diff=item.change.diff(),
+                        )
+                    ],
+                    self.turn_id,
+                )
             return result
-        if name in COMMAND_TOOLS:
+        if item is not None:
+            record = GuardRecord(
+                item.path,
+                "tool",
+                accepted=True,
+                flags=guard.flags(item.change),
+                answers=tuple(item.answers),
+                diff=item.change.diff(),
+            )
+            done = await self.checker.accept_tool_write(
+                self.agent, record, item.change, self.turn_id
+            )
+            if done is not None and not done.accepted:
+                result = f"{result}\n\nThe app took this change back: {done.reason}"
+        if name in COMMAND_TOOLS or name == "remove_path":
+            # A removal of a folder changes each guarded file below it.
             records = await self.checker.check(
                 self.agent, source="command", turn_id=self.turn_id, model=self.model
             )

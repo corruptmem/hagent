@@ -11,7 +11,8 @@
 -- core, operator_section, judge, goal. answers is a JSON array of
 -- {question, answer}. diff is the unified diff that the judge saw, cut at
 -- 40,000 characters. It never holds the bytes of a file that the read
--- rules refused (a link to an app file).
+-- rules refused (a link to an app file). applied says what the app did
+-- with an accepted change, for example the new definition version.
 
 CREATE TABLE code_guarded_changes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -23,6 +24,7 @@ CREATE TABLE code_guarded_changes (
     reason TEXT NOT NULL DEFAULT '',
     answers TEXT NOT NULL DEFAULT '[]',
     diff TEXT NOT NULL DEFAULT '',
+    applied TEXT NOT NULL DEFAULT '',
     turn_id INTEGER,
     created_at TEXT NOT NULL
 ) STRICT;

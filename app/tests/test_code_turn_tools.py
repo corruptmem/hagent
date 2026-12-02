@@ -622,7 +622,7 @@ async def test_git_restore_refuses_protected_and_outside_paths(turn: Turn) -> No
     other = await turn.agent(name="Other")
     before = (turn.tree(other) / "AGENTS.md").read_bytes()
     agent = await turn.agent()
-    for path in ("env/pyproject.toml", "ENV/uv.lock", "env/uv.lock"):
+    for path in (".hagent/goal.json", ".HAGENT/x"):
         result = await turn.call(agent, "git.restore", {"ref": "main", "paths": [path]})
         assert result.error_code == "protected_file", (path, result)
     for path in ("../" + other.id + "/tree/AGENTS.md", str(turn.tree(other))):

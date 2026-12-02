@@ -2062,11 +2062,32 @@ the end of a turn. A rejected change goes back to the accepted bytes.
 | `reason` | Why the change was rejected, or an empty text. |
 | `answers` | The answer to each question: `yes`, `no`, `unsure`, or `null` for a failed call. A change that a deterministic check rejected has no answers. |
 | `diff` | The unified diff that the judge saw, cut at 40,000 characters. A file that the read rules refuse (for example a symlink) has no diff. |
+| `applied` | What the app did with an accepted change, for example `definition version 7`, or an empty text. |
 
 The deterministic checks reject a change with no judge call: a file that
 the read rules refuse, an `agent.toml` that is not valid TOML, a
 `[core]` table that is not a valid definition or that the definition
-checks refuse, and a removed `agent.toml` or `AGENTS.md`.
+checks refuse, a removed `agent.toml` or `AGENTS.md`, a change of
+`env/uv.lock`, and a change of `env/pyproject.toml` outside
+`[project].dependencies`. For a file tool call, these checks run before
+the tool, and the tool does not run.
+
+The app applies an accepted change:
+
+- Another `[core]` table of `agent.toml` is a new definition version.
+- Another operator section of `AGENTS.md` is a new definition version
+  with the new operator instructions.
+- Another `[project].dependencies` list of `env/pyproject.toml` goes
+  through the steps of a package request: the rules of each requirement,
+  `uv lock` with the minimum package age, the lock guard, the build and
+  its import check. The app writes `uv.lock`.
+- A judged `write_file` or `edit_file` call on `.hagent/goal.json` is
+  written by the app, when the content is a valid goal file.
+
+A failure takes the change back, and the record is `rejected` with the
+error. The writes of the app (the sync of the definition and of the
+approved environment files) become the accepted bytes at once, so the
+judge never sees them as a change of the agent.
 
 ## Agent object
 
