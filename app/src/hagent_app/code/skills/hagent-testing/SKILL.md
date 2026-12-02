@@ -46,7 +46,7 @@ hagent invoke --invocation-id <ID>      # run a recorded invocation again
 ## 3. Commit
 
 `git__commit` is a reload point: the app starts a new worker with the
-committed code, and applies the declarations of `agent.toml`. A
+code of the working tree, and applies the declarations of `agent.toml`. A
 declaration that is not valid shows in the next turn prompt.
 
 ## 4. Check the real invocations

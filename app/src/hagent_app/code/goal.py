@@ -449,7 +449,9 @@ GOAL_FRAME = (
     "Keep its milestones in the plan, and complete them. Mark a milestone "
     "that waits for time or outside data with `wait_for_milestone`. When "
     "each criterion is met, call `claim_goal_done` with the evidence: a "
-    "verifier decides. The `hagent-goals` skill gives the rules. The final "
+    "verifier decides. A turn ends only after a milestone completed, each "
+    "open milestone waiting, a claim judged, or an open question to the "
+    "operator. The `hagent-goals` skill gives the rules. The final "
     "text of a turn is a short progress report: what you did, what you "
     "found, what is next. Leave the code running, and commit the work."
 )
@@ -555,7 +557,8 @@ DELIVERY_FOCUS = (
     "limit instead of fixing it, adds hedges, asks the operator for what it "
     "can decide or test itself, or treats shadow mode as unsafe (shadow mode "
     "records each HA and output write and sends nothing to HA). Do not steer "
-    "towards more caution, more notes or more questions."
+    "towards more caution, more notes or more questions, except when a live "
+    "agent commits a change that it has not tested."
 )
 
 

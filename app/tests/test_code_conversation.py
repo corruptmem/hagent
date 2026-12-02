@@ -343,6 +343,8 @@ async def test_the_instructions_hold_operator_md_before_agents_md(rig: Rig) -> N
 # The size bound of the fixed core (TASK-114 AC1): about half of the 5.9k
 # characters before TASK-114. How-to detail goes into the app skills.
 MAX_PREAMBLE_CHARS = 3_100
+# The rig turn renders about 6k characters with the app skills (TASK-114).
+MAX_INSTRUCTIONS_CHARS = 8_000
 
 
 async def test_a_full_turn_renders_the_core_and_lists_each_app_skill(
@@ -368,6 +370,9 @@ async def test_a_full_turn_renders_the_core_and_lists_each_app_skill(
     for name, description in shipped.items():
         assert name in text, name
         assert description.split(".")[0] in text, name
+    # The fixed instructions of a turn (preamble, operator section, skill
+    # catalogue, harness parts) stay bounded, so catalogue bloat fails here.
+    assert len(text) <= MAX_INSTRUCTIONS_CHARS, len(text)
 
 
 def test_the_preamble_says_that_the_operator_section_wins() -> None:
@@ -385,11 +390,9 @@ def test_the_preamble_tells_the_agent_to_ask_the_operator_once() -> None:
         "ask once, and go on with the other work",
     ):
         assert part in PREAMBLE
-    # TASK-114: the detail is in the hagent-definition skill.
-    skill = (APP_SKILLS / "hagent-definition" / "SKILL.md").read_text()
-    assert "do not repeat an open question in your final text" in " ".join(
-        skill.split()
-    )
+    # TASK-114: the "do not repeat" rule is in the open-requests section of
+    # each prompt that has an open request.
+    assert "do not repeat them in the final text" in OPEN_REQUESTS_HEAD
 
 
 async def test_the_preamble_tells_the_agent_to_commit_state_and_ignore_churn(

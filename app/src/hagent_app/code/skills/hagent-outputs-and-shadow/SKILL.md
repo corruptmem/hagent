@@ -31,7 +31,8 @@ Each output is **required** unless its table has `required = false`. A
 required output must get a write or a confirmation (the same value sent
 again) within its **staleness duration**: its own `stale_after_seconds`,
 else the one of the `[freshness]` table (default 300 seconds). A stale
-required output wakes a turn with a `stale_outputs` reason. Then find why
+required output wakes a turn with an `error` reason from the source
+`stale_outputs:<keys>`. Then find why
 the code did not write it, and fix the code. Mark an output
 `required = false` only when the code writes it on events, not on a
 schedule.

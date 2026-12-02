@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-02 02:05'
-updated_date: '2026-12-02 13:30'
+updated_date: '2026-12-02 13:34'
 labels: []
 dependencies:
   - TASK-109
@@ -55,4 +55,6 @@ Caution-bias review (AC 6), decisions:
 Preamble: 2903 chars (2963 with an open goal), from 6789/6966 on impl2. App skills hagent-testing, hagent-goals, hagent-repository, hagent-outputs-and-shadow, hagent-definition (new, hagent- prefix so the shadowed-name rule and keep_first protect them); hagent-cli and model-calls revised (no OPERATOR.md/core.toml; the obsolete 'approve the new environment lock' text replaced by the client_updated path). Operator frame heading '# Operator instructions', source 'AGENTS.md operator section'.
 Not done: no before/after measure on recorded turns; the build has no access to the live system. Compare turn length and output on the live system after the release.
 Tests: test_code_capabilities, test_code_cli, test_code_files, test_skills_library, test_code_conversation, test_code_turn_tools, test_code_goal (417 passed), plus test_code_guard, compaction, requests, operator_requests, package_requests (194 passed). mypy clean on the touched files.
+
+Review round: the judge delivery focus keeps steering a live agent that commits an untested change; GOAL_FRAME names the four turn-end states again; the full-turn test bounds the rendered instructions (about 6k chars in the rig, bound 8k); 'do not repeat an open question' stays in OPEN_REQUESTS_HEAD of each prompt with an open request. Obsolete-term sweep over app/src and client/src: no model-facing OPERATOR.md, core.toml or report_blocked text remains; the docstrings of the legacy migration code (render.py, parse.py, runtree.py, repo_workspace.py, change_requests/service.py) stay. Touched tests plus test_changelog: 427 passed.
 <!-- SECTION:NOTES:END -->
