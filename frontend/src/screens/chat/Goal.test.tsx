@@ -1,0 +1,87 @@
+/** The goal panel of the chat of a code agent (TASK-100). */
+import { render, screen, within } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import type { GoalView } from "../../api/transcript";
+import { NOTES } from "../../help";
+import { GoalDetails } from "./Goal";
+
+function view(change: Partial<GoalView> = {}): GoalView {
+  return {
+    agent_id: "1".repeat(32),
+    enabled: true,
+    stall_turns: 6,
+    goal: {
+      text: "Keep the house warm",
+      criteria: [
+        {
+          id: "c1",
+          text: "The heating stays on",
+          cites: "never switch it off",
+        },
+      ],
+      status: "active",
+      set_at: "2026-12-02T00:00:00Z",
+      idle_turns: 2,
+      verdicts: [
+        {
+          at: "2026-12-02T01:00:00Z",
+          turn: 4,
+          accepted: false,
+          faithful: true,
+          summary: "No evidence yet.",
+          criteria: [{ id: "c1", met: false, reason: "no log of a week" }],
+        },
+      ],
+      history: [],
+    },
+    milestones: [
+      { content: "Fit the model", status: "completed" },
+      { content: "Check a week", status: "pending" },
+    ],
+    progress: { total: 2, completed: 1, pending: 1 },
+    ...change,
+  };
+}
+
+describe("GoalDetails", () => {
+  it("shows the goal, the criteria with verdicts and the milestones", () => {
+    render(<GoalDetails view={view()} />);
+    expect(screen.getByText("Keep the house warm")).toBeInTheDocument();
+    expect(screen.getByText("1 of 2 milestones completed")).toBeInTheDocument();
+    const criteria = screen.getByRole("list", { name: "Done criteria" });
+    expect(
+      within(criteria).getByText(/The heating stays on/),
+    ).toBeInTheDocument();
+    expect(within(criteria).getByText("not met")).toBeInTheDocument();
+    expect(within(criteria).getByText("no log of a week")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Turns with no progress: 2 of 6/),
+    ).toBeInTheDocument();
+    expect(screen.getByText("rejected")).toBeInTheDocument();
+    const milestones = screen.getByRole("list", { name: "Milestones" });
+    expect(within(milestones).getByText("Check a week")).toBeInTheDocument();
+  });
+
+  it("explains a stale and an escalated goal", () => {
+    const goal = view().goal;
+    if (!goal) throw new Error("no goal");
+    const { rerender } = render(
+      <GoalDetails view={view({ goal: { ...goal, status: "stale" } })} />,
+    );
+    expect(screen.getByText(NOTES.goalStale)).toBeInTheDocument();
+    rerender(
+      <GoalDetails view={view({ goal: { ...goal, status: "escalated" } })} />,
+    );
+    expect(screen.getByText(NOTES.goalEscalated)).toBeInTheDocument();
+  });
+
+  it("says when there is no goal yet", () => {
+    render(
+      <GoalDetails
+        view={view({ goal: null, milestones: [], progress: { total: 0 } })}
+      />,
+    );
+    expect(screen.getByText(NOTES.goalNone)).toBeInTheDocument();
+    expect(screen.getByText("no milestones")).toBeInTheDocument();
+  });
+});

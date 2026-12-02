@@ -152,7 +152,7 @@
       "attention_interval_minutes": 60,
       "attention_turns_per_day": 6,
       "commit_reminder_hours": 6,
-      "goal": ""
+      "goal_stall_turns": 6
     },
     "capabilities": {
       "thinking": true,

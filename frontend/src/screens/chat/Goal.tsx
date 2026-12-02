@@ -1,0 +1,127 @@
+import { useQuery } from "@tanstack/react-query";
+import {
+  transcriptGoalQuery,
+  type GoalStatus,
+  type GoalView,
+} from "../../api/transcript";
+import { ErrorMessage } from "../../components/ErrorMessage";
+import { StatusChip } from "../../components/ui";
+import type { Tone } from "../../components/ui/StatusChip";
+import { NOTES } from "../../help";
+
+const STATUS_TONE: Record<GoalStatus, Tone> = {
+  active: "info",
+  stale: "warning",
+  done: "success",
+  escalated: "error",
+};
+
+const STATUS_NOTE: Partial<Record<GoalStatus, string>> = {
+  stale: NOTES.goalStale,
+  escalated: NOTES.goalEscalated,
+  done: NOTES.goalDone,
+};
+
+/**
+ * The goal of a code agent (TASK-100): the goal text, the done criteria
+ * with the latest verdict of each, and the milestone progress of the plan.
+ */
+export function GoalPanel({
+  agentId,
+  version,
+}: {
+  agentId: string;
+  version: string;
+}) {
+  const query = useQuery(transcriptGoalQuery(agentId, version));
+  if (query.error) return <ErrorMessage error={query.error} />;
+  if (!query.data) return null;
+  return <GoalDetails view={query.data} />;
+}
+
+export function GoalDetails({ view }: { view: GoalView }) {
+  const goal = view.goal;
+  const done = view.progress.completed ?? 0;
+  const total = view.progress.total ?? 0;
+  const verdict = goal?.verdicts.at(-1);
+  const met = new Map(verdict?.criteria.map((c) => [c.id, c]) ?? []);
+  return (
+    <details className="transcript-goal" aria-label="Goal">
+      <summary title={NOTES.goalPanel}>
+        Goal{" "}
+        {goal ? (
+          <StatusChip tone={STATUS_TONE[goal.status]}>{goal.status}</StatusChip>
+        ) : null}{" "}
+        <span className="muted">
+          {total > 0
+            ? `${String(done)} of ${String(total)} milestones completed`
+            : "no milestones"}
+        </span>
+      </summary>
+      {!view.enabled ? (
+        <p className="muted">{NOTES.goalOff}</p>
+      ) : !goal ? (
+        <p className="muted">{NOTES.goalNone}</p>
+      ) : (
+        <>
+          <p>{goal.text}</p>
+          {STATUS_NOTE[goal.status] ? (
+            <p className="muted">{STATUS_NOTE[goal.status]}</p>
+          ) : null}
+          {goal.status === "active" ? (
+            <p className="muted">
+              Turns with no progress: {goal.idle_turns} of {view.stall_turns}
+            </p>
+          ) : null}
+          <h4>Done criteria</h4>
+          <ul aria-label="Done criteria">
+            {goal.criteria.map((c) => {
+              const v = met.get(c.id);
+              return (
+                <li key={c.id}>
+                  {c.id}: {c.text}{" "}
+                  <span className="muted">(serves: “{c.cites}”)</span>
+                  {v ? (
+                    <>
+                      {" "}
+                      <StatusChip tone={v.met ? "success" : "warning"}>
+                        {v.met ? "met" : "not met"}
+                      </StatusChip>{" "}
+                      <span className="muted">{v.reason}</span>
+                    </>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+          {verdict ? (
+            <p>
+              Last verdict (turn {verdict.turn}):{" "}
+              <StatusChip tone={verdict.accepted ? "success" : "warning"}>
+                {verdict.accepted ? "accepted" : "rejected"}
+              </StatusChip>{" "}
+              {verdict.summary}
+            </p>
+          ) : null}
+        </>
+      )}
+      {view.milestones.length > 0 ? (
+        <>
+          <h4>Milestones</h4>
+          <ul aria-label="Milestones">
+            {view.milestones.map((m, i) => (
+              <li key={`${String(i)}-${m.content}`}>
+                <StatusChip
+                  tone={m.status === "completed" ? "success" : "neutral"}
+                >
+                  {m.status}
+                </StatusChip>{" "}
+                {m.content}
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+    </details>
+  );
+}

@@ -77,6 +77,7 @@ from test_code_conversation import (
     _client_updated,
     _text,
     _tool_returns,
+    _write_goal,
     rig,
 )
 
@@ -528,9 +529,50 @@ async def test_the_routes_refuse_other_agents_and_the_flag_off(api: Api) -> None
         _path(agent),
         _path(agent, f"/turns/{turn_id}"),
         _path(agent, f"/turns/{turn_id}/parts/0"),
+        _path(agent, "/goal"),
     ):
         data = await api.get(path, 409)
         assert data["error"]["code"] == "code_agents_off"
+
+
+async def test_the_goal_route_shows_the_goal_and_the_milestones(api: Api) -> None:
+    """AC6: the goal, its criteria, the verdicts and the milestone progress."""
+    agent = await api.rig.agent()
+    data = await api.get(_path(agent, "/goal"))
+    assert (data["goal"], data["milestones"]) == (None, [])
+    verdict = {
+        "at": "t",
+        "turn": 3,
+        "accepted": False,
+        "summary": "no evidence",
+        "criteria": [{"id": "c1", "met": False, "reason": "no log"}],
+    }
+    _write_goal(api.rig, agent, verdicts=[verdict], idle_turns=2)
+    api.rig.write(
+        agent,
+        ".hagent/plan.json",
+        json.dumps(
+            [
+                {"content": "Fit the model", "status": "completed"},
+                {"content": "Check a week", "status": "pending"},
+            ]
+        ),
+    )
+    data = await api.get(_path(agent, "/goal"))
+    goal = data["goal"]
+    assert (goal["text"], goal["status"], goal["idle_turns"]) == (
+        "Keep the house warm",
+        "active",
+        2,
+    )
+    assert goal["criteria"][0]["id"] == "c1"
+    assert goal["verdicts"][0]["criteria"][0]["reason"] == "no log"
+    assert data["progress"] == {"total": 2, "completed": 1, "pending": 1}
+    assert data["stall_turns"] == 6
+    # A goal of older operator instructions shows as stale.
+    _write_goal(api.rig, agent, operator="an older text")
+    data = await api.get(_path(agent, "/goal"))
+    assert data["goal"]["status"] == "stale"
 
 
 async def test_an_agent_with_no_history_folder_shows_its_rows(api: Api) -> None:

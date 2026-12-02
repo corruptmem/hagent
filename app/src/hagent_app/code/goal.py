@@ -267,14 +267,6 @@ def milestone_progress(before: Sequence[PlanItem], after: Sequence[PlanItem]) ->
     return bool(open_before & done_after)
 
 
-def milestones(items: Sequence[PlanItem]) -> dict[str, int]:
-    """The milestone counts of a plan: total and each status."""
-    counts = {"total": len(items)}
-    for status in TaskStatus:
-        counts[status.value] = sum(i.status is status for i in items)
-    return counts
-
-
 # ------------------------------------------------------------ the texts
 
 GOAL_FRAME = (

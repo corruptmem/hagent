@@ -119,7 +119,8 @@ type TurnPath =
   | "turns.fix_quiet_hours"
   | "turns.attention_interval_minutes"
   | "turns.attention_turns_per_day"
-  | "turns.commit_reminder_hours";
+  | "turns.commit_reminder_hours"
+  | "turns.goal_stall_turns";
 /** The bounds of each worker limit of a code agent (docs/api.md). */
 const WORKER_LIMITS: readonly { path: WorkerPath; min: number; max: number }[] =
   [
@@ -138,6 +139,7 @@ const WORKER_LIMITS: readonly { path: WorkerPath; min: number; max: number }[] =
     { path: "turns.attention_interval_minutes", min: 0, max: 1440 },
     { path: "turns.attention_turns_per_day", min: 0, max: 288 },
     { path: "turns.commit_reminder_hours", min: 1, max: 168 },
+    { path: "turns.goal_stall_turns", min: 1, max: 100 },
   ];
 /** The bounds of each recursion limit of the guardrails (docs/api.md). */
 const LIMITS: readonly { path: LimitPath; min: number; max: number }[] = [
@@ -532,7 +534,6 @@ export function DefinitionForm({
           "mode",
           "instructions",
           "operator_instructions",
-          "turns.goal",
         ])}
       >
         <Field path="name" {...t("name")} issues={is("name")}>
@@ -582,15 +583,6 @@ export function DefinitionForm({
             onChange={(value) => {
               set("operator_instructions")(value.trim() ? value : null);
             }}
-            disabled={d.kind !== "code"}
-            multiline
-          />
-        </Field>
-        <Field path="turns.goal" {...t("turns.goal")} issues={is("turns.goal")}>
-          <TextInput
-            path="turns.goal"
-            value={d.turns.goal}
-            onChange={set("turns.goal")}
             disabled={d.kind !== "code"}
             multiline
           />

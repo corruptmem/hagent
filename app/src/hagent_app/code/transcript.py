@@ -102,6 +102,7 @@ from pydantic_ai_harness.step_persistence import RunRecord, StepEvent
 import hagent_app.code.capabilities  # noqa: F401
 from hagent_app import json_text
 from hagent_app.agents.store import find_agent
+from hagent_app.code import goal as goal_file
 from hagent_app.code.conversation import META_CURSOR, META_TURN, UPDATE_KINDS, run_id
 from hagent_app.code.declarations import APPLY_FAILED
 from hagent_app.code.history import (
@@ -130,6 +131,7 @@ _TURN = "{turn_id:[0-9]{1,18}}"
 CONVERSATION = f"/api/agents/{_ID}/conversation"
 TURN = f"{CONVERSATION}/turns/{_TURN}"
 PART = f"{TURN}/parts/{{index:[0-9]{{1,6}}}}"
+GOAL = f"{CONVERSATION}/goal"
 
 # The turns of one page.
 DEFAULT_TURNS = 10
@@ -1090,6 +1092,7 @@ class TranscriptApi:
             web.get(CONVERSATION, self.conversation),
             web.get(TURN, self.turn),
             web.get(PART, self.part),
+            web.get(GOAL, self.goal),
         ]
 
     async def _reader(self, request: web.Request) -> tuple[TranscriptReader, str]:
@@ -1119,6 +1122,49 @@ class TranscriptApi:
             cache=self._cache,
         )
         return reader, agent_id
+
+    async def goal(self, request: web.Request) -> web.Response:
+        """The goal of a code agent (TASK-100): the goal file, its done
+        criteria, the verdicts of the verifier and the milestones of the
+        plan. A goal of older operator instructions shows as ``stale``
+        before the next turn marks it."""
+        reader, agent_id = await self._reader(request)
+        del reader
+        db = self._db()
+        repos = self._repos()
+        assert db is not None  # noqa: S101 - checked in _reader
+        assert repos is not None  # noqa: S101 - checked in _reader
+        found = await db.run(lambda c: find_agent(c, agent_id))
+        assert found is not None  # noqa: S101 - checked in _reader
+        tree = repos.paths(agent_id).tree
+        data, steps = await asyncio.to_thread(
+            lambda: (brain.read_goal(tree), brain.read_plan(tree))
+        )
+        definition = found.definition
+        goal = goal_file.load(data)
+        body: dict[str, Any] | None = None
+        if goal is not None:
+            body = goal.model_dump(mode="json")
+            current = goal_file.operator_sha(definition.operator_instructions)
+            if goal.operator_sha != current:
+                body["status"] = "stale"
+        milestones = [
+            {"content": str(s.get("content", "")), "status": str(s.get("status", ""))}
+            for s in steps
+        ]
+        counts = {"total": len(milestones)}
+        for step in milestones:
+            counts[step["status"]] = counts.get(step["status"], 0) + 1
+        return await self._json(
+            {
+                "agent_id": agent_id,
+                "enabled": definition.capabilities.goal,
+                "stall_turns": definition.turns.goal_stall_turns,
+                "goal": body,
+                "milestones": milestones,
+                "progress": counts,
+            }
+        )
 
     async def _json(self, data: Any) -> web.Response:
         """A JSON response with each secret value replaced: a second pass

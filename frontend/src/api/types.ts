@@ -367,7 +367,7 @@ export interface TurnLimits {
   attention_interval_minutes: number;
   attention_turns_per_day: number;
   commit_reminder_hours: number;
-  goal: string;
+  goal_stall_turns: number;
 }
 
 /** The capabilities of the conversation turns of a code agent. */

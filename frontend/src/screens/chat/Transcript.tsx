@@ -49,6 +49,7 @@ import { useFillHeight } from "../../components/ui/useFillHeight";
 import { NOTES } from "../../help";
 import { InvocationLink } from "../inspect/common";
 import { clockTime, formatUsd, when } from "../inspect/format";
+import { GoalPanel } from "./Goal";
 import { Composer } from "./Thread";
 
 /**
@@ -161,6 +162,7 @@ export function Transcript({
     atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 48;
   };
 
+  const newest = turns.at(-1);
   const empty =
     head.data &&
     turns.length === 0 &&
@@ -187,6 +189,12 @@ export function Transcript({
           agentId={agentId}
           disabled={head.data.running}
           hint={head.data.new_conversation_hint}
+        />
+      ) : null}
+      {head.data ? (
+        <GoalPanel
+          agentId={agentId}
+          version={newest ? `${String(newest.id)}-${newest.status}` : "none"}
         />
       ) : null}
       <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
