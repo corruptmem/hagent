@@ -41,6 +41,7 @@ from hagent_app.code.conversation import (
     AGENTS_MAX_BYTES,
     CHAT_ANSWER_GOAL,
     COMMIT_REMINDER,
+    INBOX_HEAD,
     LOOP_STOP_REPEATS,
     MAX_UPDATE_CHARS,
     PREAMBLE,
@@ -2237,6 +2238,71 @@ async def test_a_stalled_goal_escalates_to_the_operator(rig: Rig) -> None:
     goal = _goal_file(rig, agent)
     assert [e["event"] for e in goal["history"][-2:]] == ["resumed", "escalation"]
     assert goal["status"] == "active"
+
+
+async def test_a_decision_and_a_chat_in_one_wake_end_the_escalation(
+    rig: Rig,
+) -> None:
+    """TASK-127: a turn with a decision of the operator and a chat message
+    resumes the escalated goal before the prompt is built."""
+    agent = await rig.agent(capabilities=GOAL_CAPABILITIES)
+    _write_goal(rig, agent, status="escalated", requests_at_escalation=0)
+    wake = _chat("I rejected it, go on")
+    wake.add_request_decision(_decision("r1", "operator"))
+    rig.script.reply = _steps()
+    outcome = await rig.turn(agent, wake)
+    assert outcome.ok, outcome.error
+    goal = _goal_file(rig, agent)
+    assert goal["status"] == "active"
+    assert "resumed" in [e["event"] for e in goal["history"]]
+    first, _info = rig.script.requests[0]
+    assert "Status: escalated" not in _prompt_text(first)
+
+
+async def test_a_decision_that_joins_a_chat_turn_ends_the_escalation(
+    rig: Rig,
+) -> None:
+    """TASK-127: the chat message starts the turn, and the decision of the
+    operator joins the running turn (TASK-80.3). The goal resumes once, and
+    the next request shows it active."""
+    agent = await rig.agent(capabilities=GOAL_CAPABILITIES)
+    _write_goal(rig, agent, status="escalated", requests_at_escalation=0)
+    rig.runner.parts.inbox = _late_decision("operator")
+    rig.script.reply = _steps(("read_plan", {}))
+    outcome = await rig.turn(agent, _chat("I rejected it, go on"))
+    assert outcome.ok, outcome.error
+    goal = _goal_file(rig, agent)
+    assert goal["status"] == "active"
+    assert [e["event"] for e in goal["history"]].count("resumed") == 1
+    first, _info = rig.script.requests[0]
+    second, _info = rig.script.requests[1]
+    assert "Status: escalated" in _prompt_text(first)
+    assert "Status: active" in _prompt_text(second).split(INBOX_HEAD, 1)[1]
+
+
+async def test_a_package_decision_that_joins_a_turn_keeps_the_escalation(
+    rig: Rig,
+) -> None:
+    agent = await rig.agent(capabilities=GOAL_CAPABILITIES)
+    _write_goal(rig, agent, status="escalated", requests_at_escalation=0)
+    rig.runner.parts.inbox = _late_decision("packages")
+    rig.script.reply = _steps(("read_plan", {}))
+    outcome = await rig.turn(agent, _chat("hello"))
+    assert outcome.ok, outcome.error
+    assert _goal_file(rig, agent)["status"] == "escalated"
+
+
+def _late_decision(kind: str) -> Callable[[str, int], Awaitable[Wake | None]]:
+    """An inbox that delivers one decision before the first request."""
+    late = Wake()
+    late.add_request_decision(_decision("r1", kind))
+    calls: list[int] = []
+
+    async def inbox(agent_id: str, turn_id: int) -> Wake | None:
+        calls.append(turn_id)
+        return late if len(calls) == 1 else None
+
+    return inbox
 
 
 def _decision(request_id: str, kind: str) -> dict[str, Any]:
