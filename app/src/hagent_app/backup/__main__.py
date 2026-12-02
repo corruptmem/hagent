@@ -46,7 +46,9 @@ _LOG = logging.getLogger("hagent_app.backup")
 STOPPED_SECONDS = 10.0
 # The start of this process: the renewal budget counts from here, so the
 # imports of a slow machine are inside it (TASK-135 re-review R2).
-_PROCESS_START = time.monotonic()
+# Only when this module runs as ``python -m hagent_app.backup``; an import
+# (tests) counts from the call.
+_PROCESS_START = time.monotonic() if __name__ == "__main__" else None
 
 
 async def pre() -> int:
@@ -98,7 +100,8 @@ async def post() -> int:
 async def stopped() -> int:
     """Renew the snapshots after an app exit with an error."""
     config = load_config(_env())
-    deadline = _PROCESS_START + STOPPED_SECONDS
+    start = _PROCESS_START if _PROCESS_START is not None else time.monotonic()
+    deadline = start + STOPPED_SECONDS
     made = await asyncio.to_thread(
         refresh_snapshots, config.data_dir, database_files(config), deadline
     )
