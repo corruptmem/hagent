@@ -4,7 +4,7 @@ title: Agent-owned definition guarded by a tool call judge instead of read-only 
 status: To Do
 assignee: []
 created_date: '2026-12-02 01:13'
-updated_date: '2026-12-02 01:14'
+updated_date: '2026-12-02 02:00'
 labels: []
 dependencies:
   - TASK-100
@@ -36,4 +36,6 @@ Operator decision 2026-12-02. (1) Merge core.toml into agent.toml: one agent-own
 Operator correction 2026-12-02: the installation-level allowed-models list has no price limits (the installation daily budget covers cost). It is a plain list of provider/model entries; an agent's own model list can only narrow it.
 
 Operator addition 2026-12-02: the installation allowed-models list supports wildcards.
+
+Lead note 2026-12-02: hagent never lowers workspace authority, so skills in an agent's own .agents/skills/ are listed in the catalogue with operator authority (verified with a probe). Under TASK-109, guard .agents/skills/ with the judge too, or wrap the repo in an AuthorityWorkspace with .agents/skills/ below operator so the harness offers those skills through list_skills instead of the instructions.
 <!-- SECTION:NOTES:END -->
