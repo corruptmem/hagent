@@ -4263,17 +4263,21 @@ a.agent-name:hover {
     min-height: 44px;
   }
 
-  /* The visible controls are above the invisible tap boxes. */
-  button:not(.explain-button, .link),
-  .button,
-  select,
-  textarea,
-  input:not([type="checkbox"], [type="radio"]),
-  summary,
-  button.show-raw-toggle,
-  a.waiting-marker,
-  label:has(> input[type="checkbox"]),
-  label:has(> input[type="radio"]) {
+  /* The visible controls are above the invisible tap boxes. :where() keeps
+     the specificity at 0, so a class rule that positions a control (for
+     example .chat-jump or .visually-hidden) still wins. */
+  :where(
+    button:not(.explain-button, .link),
+    .button,
+    select,
+    textarea,
+    input:not([type="checkbox"], [type="radio"]),
+    summary,
+    button.show-raw-toggle,
+    a.waiting-marker,
+    label:has(> input[type="checkbox"]),
+    label:has(> input[type="radio"])
+  ) {
     position: relative;
     z-index: 1;
   }
