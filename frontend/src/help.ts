@@ -1553,7 +1553,6 @@ export const NOTES = {
     "The tree keeps the history of the newest 50 turns, and git keeps the older ones. The tree has no history of this turn, so the chat shows only its wake reasons, its status and its reply.",
   transcriptUnreadable:
     "The app cannot read the history of this turn now. The chat shows only its wake reasons, its status and its reply.",
-  transcriptEmpty: "The turn started. The history has no step of it yet.",
   transcriptStartLost:
     "A compaction replaced the start of this turn. The summary holds the earlier steps.",
   transcriptOlder: "Load the older turns of the conversation.",
