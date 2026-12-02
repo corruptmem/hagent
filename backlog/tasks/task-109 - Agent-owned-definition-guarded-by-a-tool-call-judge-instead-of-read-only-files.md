@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder-109'
 created_date: '2026-12-02 01:13'
-updated_date: '2026-12-02 10:39'
+updated_date: '2026-12-02 10:51'
 labels: []
 dependencies:
   - TASK-100
@@ -72,4 +72,6 @@ Review fixes (aad1359..b45a396): B1 tool paths normalised as the tree workspace 
 Lead decisions (eb22ceb, f89d377): the operator-section marker follows only an accepted operator_section flag; the default guarded paths and questions are a floor that [judge] adds to; one diff check makes at most MAX_JUDGE_CALLS_PER_CHECK (2000) judge calls, then rejects the rest; the ADR states that an applied version has change edit and no actor, and the guarded-change record names it. Merged impl2 (3e2ff62): no conflicts; client modules and wheel hash unchanged.
 
 Re-review fixes (28abf1c): F1 the revert file lowers each limit above the old bound in every row; F2 output_keys/output_platforms are allowlists (a new entry in a non-empty list or an emptied list is wider reach). Merged impl2 TASK-127 (3122749): resumed_at and decided both end an escalation via GoalState.resume(why).
+
+Full check fixes (535b1cd, d2be782): the sandbox limit tests set runs_per_turn; option A: AcceptedDefinitionWriter (agent id + change kind, bytes from the accepted record) replaces CodeComponent.agents and is the third allowed path in test_tools_no_writer.
 <!-- SECTION:NOTES:END -->
