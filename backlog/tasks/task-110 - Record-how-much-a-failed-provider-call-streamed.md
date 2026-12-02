@@ -1,11 +1,11 @@
 ---
 id: TASK-110
 title: Record how much a failed provider call streamed
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-02 01:16'
-updated_date: '2026-12-02 14:15'
+updated_date: '2026-12-02 15:42'
 labels: []
 dependencies: []
 priority: medium
@@ -21,10 +21,10 @@ TASK-101 shows a failed or timed-out provider call with its duration and recorde
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A failed streamed call stores received bytes, part counts by kind, the time of the last chunk and an estimated output token count
-- [ ] #2 The trace panel shows them for a failed call (for example: ran 15 min, last chunk 2 s before the end, about 40k tokens streamed)
-- [ ] #3 A non-streamed call (native compaction) is marked as such, so a hang there is visible
-- [ ] #4 Tests with a fake stream that fails mid-way and one that hangs
+- [x] #1 A failed streamed call stores received bytes, part counts by kind, the time of the last chunk and an estimated output token count
+- [x] #2 The trace panel shows them for a failed call (for example: ran 15 min, last chunk 2 s before the end, about 40k tokens streamed)
+- [x] #3 A non-streamed call (native compaction) is marked as such, so a hang there is visible
+- [x] #4 Tests with a fake stream that fails mid-way and one that hangs
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -46,3 +46,9 @@ Implemented in MeteredModel (providers/chat.py): StreamWatch wraps the private S
 
 Review fixes: label says '1 part' for a single part; added test_request_timeout_before_the_first_chunk_records_no_output (request limit with only keep-alives records 0 events, the likely shape of the live 900 s timeouts). Decision and embedding calls keep stream_stats NULL; all chat and compaction calls go through MeteredModel.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Each provider call records what it streamed (bytes, parts by kind, last-chunk time, estimated output tokens) in provider_calls.stream_stats; the trace panel shows it for failed calls; non-streamed calls are marked. Tests cover mid-stream failure and a hang. Released in 0.5.29.
+<!-- SECTION:FINAL_SUMMARY:END -->

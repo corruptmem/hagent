@@ -1,11 +1,11 @@
 ---
 id: TASK-106
 title: Make the management UI work on a phone
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-02 00:57'
-updated_date: '2026-12-02 15:30'
+updated_date: '2026-12-02 15:41'
 labels: []
 dependencies: []
 priority: medium
@@ -21,9 +21,9 @@ Operator feedback 2026-12-02: much of the UI does not work well on a phone. Make
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each screen is checked at 360 px and 430 px with screenshots in the task notes; no horizontal page scroll
-- [ ] #2 Side panels open as full-screen sheets on narrow screens with a clear close control
-- [ ] #3 Frontend tests or visual checks cover the narrow layout of the main screens
+- [x] #1 Each screen is checked at 360 px and 430 px with screenshots in the task notes; no horizontal page scroll
+- [x] #2 Side panels open as full-screen sheets on narrow screens with a clear close control
+- [x] #3 Frontend tests or visual checks cover the narrow layout of the main screens
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -63,3 +63,9 @@ Decisions: bottom navigation bar at phone width for one-thumb use. Small control
 Not tested: real phones, on-screen keyboards, and WebKit (Safari) behaviour of ::after on the switch with appearance none.
 Tests: Invocations.test.tsx (phone row of three lines, 84 px; desktop row 60 px), useFillHeight.test.ts (bottom bar inset). npm run check passes.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Phone layout: bottom navigation bar at 720 px or less, 44 px tap areas, three-line invocation rows, trace panel full screen. Harness checks 360/390/430/1440 px for page scroll, tap areas and cut content (screenshots audited per width in the notes, not committed). Review found the phone z-index rule overriding .chat-jump; fixed with :where(). Released in 0.5.29.
+<!-- SECTION:FINAL_SUMMARY:END -->

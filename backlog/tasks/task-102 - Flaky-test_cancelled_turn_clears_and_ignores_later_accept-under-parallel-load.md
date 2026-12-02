@@ -1,9 +1,10 @@
 ---
 id: TASK-102
 title: Flaky test_cancelled_turn_clears_and_ignores_later_accept under parallel load
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-02 00:36'
+updated_date: '2026-12-02 15:32'
 labels: []
 dependencies: []
 priority: low

@@ -1,9 +1,10 @@
 ---
 id: TASK-128
 title: Hourly wake missed after an app restart
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-02 12:02'
+updated_date: '2026-12-02 15:32'
 labels:
   - code
   - wake

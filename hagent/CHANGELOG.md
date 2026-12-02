@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.29
+
+- The management UI works on a phone (TASK-106). At 720 px wide or less, the five sections are a fixed bar at the bottom of the window, in reach of one thumb, and the top row with the status and Refresh scrolls away. Each control is a touch target of at least 44 by 44 px: buttons, fields, selects, tabs and collapsible lines grow, and small controls (About buttons, switches, text links) get a larger invisible tap area. The invocation log shows each row on three lines, so that the agent name and the numbers are not cut. The screenshot harness taps each control at phone width and reports each tap area under 44 px and content cut at the right edge.
+
+- Each provider call records its stream statistics: the count of stream events, the times of the first and the last event, the silent seconds at the end, the parts by kind, the received bytes and an estimate of the output tokens, also when the call fails. An unstreamed call (a native compaction) is marked as not streamed. The error line of a failed call in the trace shows them, for example "after 15 min 0 s; last output 2.0 s before the end; about 40k tokens streamed in 3 parts", "no output received" or "not streamed". A new nullable column `provider_calls.stream_stats` holds them; an older release ignores it, so it needs no revert file (TASK-110).
+
 ## 0.5.28
 
 - The turn prompt of code agents is shorter (about 2.9k characters instead of 6.8k). It holds the identity, the contract, the layout, the trust frames, the safety rules and decisive work defaults: shadow mode is the test environment, so the agent changes, tests and commits code, and asks the operator once with `operator__ask` only for what only the operator can give. The how-to detail moves into app skills that each release updates: new `hagent-testing`, `hagent-goals`, `hagent-repository`, `hagent-outputs-and-shadow` and `hagent-definition`, and revised `hagent-cli` and `model-calls` without the old `OPERATOR.md` and `core.toml` terms. The prompt tells the agent to load `hagent-testing` before it changes the entry function (TASK-114).
