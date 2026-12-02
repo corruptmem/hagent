@@ -1064,6 +1064,8 @@ export const OPERATOR_TEXT = {
   accept: "Accept",
   reject: "Reject",
   notApprover: "Only an approver can answer.",
+  shadow:
+    "The agent is in shadow mode. After an accept, the app records the call and does not change HA.",
   waiting: (count: number) =>
     count === 1
       ? "1 request waits for you"

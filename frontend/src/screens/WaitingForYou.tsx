@@ -188,7 +188,18 @@ function CallCard({
     <Card
       className="operator-request"
       label={OPERATOR_TEXT.call}
-      title={OPERATOR_TEXT.call}
+      title={
+        item.shadow ? (
+          <>
+            {OPERATOR_TEXT.call}{" "}
+            <StatusChip tone="warning" title={OPERATOR_TEXT.shadow}>
+              Shadow
+            </StatusChip>
+          </>
+        ) : (
+          OPERATOR_TEXT.call
+        )
+      }
     >
       <CodeBlock>{item.summary}</CodeBlock>
       <p className="muted">{OPERATOR_TEXT.asked(when(item.created_at))}</p>

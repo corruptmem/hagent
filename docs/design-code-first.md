@@ -2588,6 +2588,14 @@ agent:
 3. A request of the handler code starts an invocation with the source
    and the kind `operator`, and `data.operator`.
 
+Shadow mode applies unchanged. A shadow agent files a held call as a live
+agent does, and asks questions for real: a question is an interaction
+with the operator, not a change of HA. After an accept, the held call of
+a shadow agent takes the shadow step: the app records it and does not
+change HA. The request keeps this mark (`shadow`), so the run stays in
+shadow also when the agent is live by then. A shadow call that would wait
+for an answer still fails with `approval_required`.
+
 A request survives the turn end and an app restart. At start, the app
 delivers each decided request that no agent got yet. A request expires
 after 30 days. The goal uses operator requests too (section 11.2): an

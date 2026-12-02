@@ -454,13 +454,23 @@ class ToolExecutor:
         from_code = ctx.origin == CODE_ORIGIN
 
         approval_needed = needs_approval(ctx.definition, tool, prepared)
+        # A held call of a shadow agent (TASK-86): the gate files it, and
+        # after an accept the call takes the shadow step. It never changes
+        # HA.
+        held_shadow = (
+            approval_needed
+            and ctx.shadow
+            and (ctx.deferred or ctx.approved_request is not None)
+        )
 
         # Code cannot wait for a person: no approval request, no queue entry.
         # This check comes before the dry run and the shadow step, so that a
         # shadow call gets the same refusal as a live call (task-66.7). A
-        # call from code with ``deferred`` (``operator.request_call``,
+        # call with ``deferred`` (a code turn, or ``operator.request_call``,
         # TASK-86) waits for no person: the gate files it.
-        if approval_needed and ((from_code and not ctx.deferred) or ctx.shadow):
+        if approval_needed and (
+            (from_code and not ctx.deferred) or (ctx.shadow and not held_shadow)
+        ):
             return await self._deny(
                 call,
                 APPROVAL_REQUIRED,
@@ -473,6 +483,20 @@ class ToolExecutor:
         # reach approvers.
         if ctx.dry_run and (call_writes(tool, prepared) or approval_needed):
             return await self._dry_run(call, tool, prepared, approval_needed)
+
+        if held_shadow:
+            # The approval comes before the shadow step: a shadow agent
+            # files its held call as a live agent does.
+            gate_ctx = replace(ctx, arguments=dict(arguments)) if ctx.deferred else ctx
+            outcome = await self._approve(gate_ctx, call, name, prepared)
+            if isinstance(outcome, ToolResult):
+                return outcome
+            prepared = replace(
+                prepared,
+                approval_id=outcome.request_id,
+                approved_by=outcome.approver,
+            )
+            approval_needed = False
 
         # A shadow call of a write tool records the call, or fails, or runs
         # for real when it stays in the agent's own data or only reads

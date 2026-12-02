@@ -306,12 +306,35 @@ WRITE_CASES = RECORD_CASES + STORE_CASES
 # The model tools are writes for a dry run (they cost money), and run for
 # real in shadow mode: ``test_model_calls_run_for_real``.
 MODEL_TOOLS = {"llm.ask", "llm.decide"}
+# The operator tools (TASK-86) run for real in shadow mode: a question is an
+# interaction with the operator, not a change of HA (lead decision). The
+# inner call of operator.request_call takes its own shadow step:
+# ``test_operator_tools_run_for_real``.
+OPERATOR_TOOLS = {"operator.ask", "operator.request_call"}
 
 
 def test_each_write_code_tool_has_a_case() -> None:
     """A new write tool of the code set needs a shadow case here (AC2)."""
     writes = {t.name for t in ALL_TOOLS if t.name in CODE_TOOL_NAMES and t.writes}
-    assert writes == {c.tool for c in WRITE_CASES} | MODEL_TOOLS
+    assert writes == {c.tool for c in WRITE_CASES} | MODEL_TOOLS | OPERATOR_TOOLS
+
+
+async def test_operator_tools_run_for_real(h: Harness) -> None:
+    agent, args = await _call_service(h)
+    h.reset()
+    calls = _calls(h, agent)
+    asked = await calls.run("operator.ask", {"question": "Which room first?"})
+    assert asked.ok, asked.error
+    assert h.operator.calls == [("operator_ask", agent.id, "Which room first?")]
+    assert await _rows(h, agent) == []
+    # The inner write takes the shadow step: recorded, no HA call.
+    inner = await calls.run(
+        "operator.request_call", {"tool": "ha.call_service", "arguments": args}
+    )
+    assert inner.ok, inner.error
+    assert inner.data["result"]["shadow"] is True
+    assert h.ha.ha_commands() == []
+    assert [r["tool"] for r in await _rows(h, agent)] == ["ha.call_service"]
 
 
 # The tools of the code set without ``writes``. Each runs for real in

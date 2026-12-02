@@ -343,6 +343,17 @@ def test_the_preamble_says_that_the_operator_section_wins() -> None:
     assert "OPERATOR.md" not in PREAMBLE
 
 
+def test_the_preamble_tells_the_agent_to_ask_the_operator_once() -> None:
+    """TASK-86 lead decision: ask once, go on with other work, and never
+    repeat an open question in the final text."""
+    for part in (
+        "ask with `operator__ask`. Ask once",
+        "Do not wait for the answer: go on with the work that does not need it.",
+        "Never repeat an open question in the final text of a turn",
+    ):
+        assert part in PREAMBLE
+
+
 async def test_the_preamble_tells_the_agent_to_commit_state_and_ignore_churn(
     rig: Rig,
 ) -> None:

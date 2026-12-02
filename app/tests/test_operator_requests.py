@@ -108,6 +108,7 @@ def bind(env: Env, handler: Handler | None = None) -> tuple[RequestDelivery, Tur
             invocation_id=record.invocation_id,
             source="operator",
             approved_request=record.id,
+            force_shadow=record.shadow,
         )
         result = await env.h.executor.execute(
             ctx, record.tool, dict(record.arguments or {})
@@ -293,23 +294,51 @@ async def test_a_plain_code_call_keeps_its_refusal(tmp_path: Path) -> None:
         assert light_calls(env.ha) == []
 
 
-async def test_a_shadow_call_files_nothing_and_never_reaches_ha(
-    tmp_path: Path,
-) -> None:
-    """AC #6: shadow mode applies unchanged. A deferred call of a shadow
-    agent keeps its refusal: no request, no HA call, and a denied audit
-    row."""
+async def test_a_held_call_of_a_shadow_agent_runs_in_shadow(tmp_path: Path) -> None:
+    """AC #6 and the lead decision: a shadow agent files its held call as a
+    live agent does. After an accept the call takes the shadow step: it is
+    recorded and never reaches HA. The request keeps the shadow mark, so
+    the run stays in shadow also when the agent is live by then. A shadow
+    call that waits for an answer keeps its refusal."""
     async with approval_env(tmp_path) as env:
+        _, turns = bind(env)
         agent = await env.agent()
-        ctx = ToolContext(
-            agent, invocation_id="inv-1", deferred=True, force_shadow=True
-        )
-        result = await env.h.executor.execute(ctx, "ha.call_service", CALL)
-        assert result.error_code == "approval_required"
+        waiting = ToolContext(agent, invocation_id="inv-1", force_shadow=True)
+        refused = await env.h.executor.execute(waiting, "ha.call_service", CALL)
+        assert refused.error_code == "approval_required"
         assert await env.approvals.service().list_requests() == []
+
+        held = ToolContext(
+            agent,
+            invocation_id="inv-1",
+            deferred=True,
+            tool_call_id="call-1",
+            force_shadow=True,
+        )
+        filed = await env.h.executor.execute(held, "ha.call_service", CALL)
+        assert filed.error_code == "approval_pending"
+        record = await env.record()
+        assert record.shadow is True
+        assert record.to_json()["shadow"] is True
+        accept, _ = actions(await env.sent())
+        # The agent itself is live (no force_shadow in the delivery): the
+        # mark of the request keeps the run in shadow.
+        assert agent.definition.mode != "shadow"
+        await env.tap(accept, APPROVER)
+        await wait_until(lambda: len(turns.decisions) == 1)
+        decision = turns.decisions[0][1]
+        assert decision["status"] == "accepted"
+        assert decision["result"]["ok"] is True, decision["result"]
         assert light_calls(env.ha) == []
-        [entry] = await env.h.audit.entries(agent.id)
-        assert (entry.decision, entry.reason_code) == ("denied", "approval_required")
+        entries = await env.h.audit.entries(agent.id, limit=100)
+        # The run is a shadow record (audit status dry_run), after the
+        # filed call and the refused call.
+        assert decision["result"]["data"]["shadow"] is True
+        assert [(e.decision, e.status, e.reason_code) for e in entries] == [
+            ("allowed", "dry_run", None),
+            ("denied", "denied", "approval_pending"),
+            ("denied", "denied", "approval_required"),
+        ]
 
 
 # ------------------------------------------------------------- handler code

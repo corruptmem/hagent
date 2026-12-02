@@ -275,6 +275,8 @@ class DeliveryComponent:
                 invocation_id=record.invocation_id,
                 source=OPERATOR_SOURCE,
                 approved_request=record.id,
+                # A call of a shadow agent runs in shadow (fail closed).
+                force_shadow=record.shadow,
             )
             result = await tools.executor().execute(
                 context, record.tool, dict(record.arguments or {})

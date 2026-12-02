@@ -7,7 +7,9 @@
   and gets the decision as an invocation of the new kind `operator`.
   Requests survive the turn end and an app restart, and the same open
   request is never filed twice. After an accept, the app runs the stored
-  call one time through the normal checks.
+  call one time through the normal checks. A held call of a shadow agent
+  runs in shadow after the accept: the app records it and does not change
+  HA.
 - The goal tool `report_blocked` is gone. An open request to the operator
   ends a goal turn, so the agent does not ask again in each turn. The
   stall pause also asks the operator one question; its answer resumes

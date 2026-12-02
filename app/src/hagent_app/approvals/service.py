@@ -107,7 +107,7 @@ _COLUMNS = (
     "summary, request, approvers, targets, problems, status, finished_at, "
     "answered_by, answered_via, reason, diff, "
     "mode, kind, origin, tool_call_id, arguments, question, answer, result, "
-    "run_at, delivered_at, dedupe_key, "
+    "run_at, delivered_at, dedupe_key, shadow, "
     # The channel follows from the source of the invocation: a request of a
     # chat turn goes to the chat. The invocation row never changes source.
     "CASE WHEN EXISTS (SELECT 1 FROM invocations i WHERE"
@@ -187,6 +187,7 @@ class ApprovalRecord:
     run_at: str | None = None
     delivered_at: str | None = None
     dedupe_key: str | None = None
+    shadow: bool = False
     channel: str = "notify"
 
     @classmethod
@@ -222,7 +223,8 @@ class ApprovalRecord:
             run_at=row[26],
             delivered_at=row[27],
             dedupe_key=row[28],
-            channel=row[29],
+            shadow=bool(row[29]),
+            channel=row[30],
         )
 
     def to_json(self) -> dict[str, Any]:
@@ -254,6 +256,7 @@ class ApprovalRecord:
             "answer": self.answer,
             "result": self.result,
             "delivered_at": self.delivered_at,
+            "shadow": self.shadow,
         }
 
 
@@ -540,6 +543,7 @@ class ApprovalService:
                 question=None,
                 diff=prepared.diff,
                 key=request_key(ctx.agent.id, "call", tool, request),
+                shadow=ctx.shadow,
             )
         except Exception:
             _LOG.exception("cannot file an approval request")
@@ -641,6 +645,7 @@ class ApprovalService:
         question: Mapping[str, Any] | None,
         diff: Any,
         key: str,
+        shadow: bool = False,
     ) -> Filed:
         await self.expire_async()
         approvers = sorted(self.current_approvers())
@@ -667,6 +672,7 @@ class ApprovalService:
             if arguments is None
             else json_text.dumps(dict(arguments), default=str),
             None if question is None else json_text.dumps(dict(question), default=str),
+            int(shadow),
         )
 
         def run(conn: sqlite3.Connection) -> Filed:
@@ -682,9 +688,9 @@ class ApprovalService:
                     "INSERT INTO approval_requests (id, created_at, expires_at, "
                     "agent_id, agent_version, invocation_id, tool, summary, "
                     "request, approvers, diff, status, mode, kind, origin, "
-                    "tool_call_id, dedupe_key, arguments, question) VALUES "
-                    "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'async', ?, ?, "
-                    "?, ?, ?, ?)",
+                    "tool_call_id, dedupe_key, arguments, question, shadow) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'async', "
+                    "?, ?, ?, ?, ?, ?, ?)",
                     values,
                 )
                 return Filed(request_id, new=True)

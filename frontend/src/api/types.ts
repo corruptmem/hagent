@@ -1480,6 +1480,8 @@ export interface ApprovalRequest {
   answer?: OperatorAnswer | null;
   result?: unknown;
   delivered_at?: string | null;
+  /** A call of a shadow agent: it runs in shadow after an accept. */
+  shadow?: boolean;
   can_answer?: boolean;
   answers?: {
     received_at: string;
