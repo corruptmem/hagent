@@ -30,7 +30,7 @@ from hagent_app.agents.definition import AgentDefinition
 from hagent_app.agents.models import DefinitionInvalidError
 from hagent_app.agents.store import parse_definition
 from hagent_app.envs.files import normalize
-from hagent_app.repos.render import JSON_FIELDS, NOT_IN_CORE, OPERATOR_HEADER
+from hagent_app.repos.render import JSON_FIELDS, NOT_IN_CORE
 
 CORE_PATH = "requests/core.toml"
 OPERATOR_PATH = "requests/OPERATOR.md"
@@ -201,6 +201,17 @@ class OperatorRequest:
 
     reason: str
     text: str
+
+
+# The header of OPERATOR.md before TASK-109. Old request rows hold copies.
+OPERATOR_HEADER = """\
+<!--
+OPERATOR.md: the instructions of the operator. The agent must follow them.
+hagent writes this file from the agent definition. The agent cannot change
+it. To ask for a change, write requests/OPERATOR.md.
+-->
+
+"""
 
 
 def _strip_header(body: str) -> str:

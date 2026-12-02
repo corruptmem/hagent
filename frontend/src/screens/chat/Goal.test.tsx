@@ -81,9 +81,26 @@ describe("GoalDetails", () => {
     );
     expect(screen.getByText(NOTES.goalStale)).toBeInTheDocument();
     rerender(
-      <GoalDetails view={view({ goal: { ...goal, status: "escalated" } })} />,
+      <GoalDetails
+        view={view({
+          goal: {
+            ...goal,
+            status: "escalated",
+            escalation_reason: "no milestone progress in 6 turns",
+          },
+        })}
+        resume={<button type="button">Resume goal</button>}
+      />,
     );
     expect(screen.getByText(NOTES.goalEscalated)).toBeInTheDocument();
+    // TASK-109: the panel shows "needs operator", the reason and the action.
+    expect(screen.getByText("needs operator")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Needs operator: no milestone progress in 6 turns/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Resume goal" }),
+    ).toBeInTheDocument();
   });
 
   it("says when there is no goal yet", () => {

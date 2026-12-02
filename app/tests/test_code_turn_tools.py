@@ -50,7 +50,7 @@ from hagent_app.code.test_runs import uid_key_of_test_runs
 from hagent_app.code.waker import TURN_RELOADS
 from hagent_app.repos import agent_git
 from hagent_app.repos.git import GitError, Identity, refused_option
-from hagent_app.repos.render import PROTECTED_PATHS
+from hagent_app.repos.render import PROTECTED_PATHS, operator_section, with_operator
 from hagent_app.repos.service import WRITTEN_FILE, RepoService
 from hagent_app.repos.tree import write_file
 from hagent_app.router.models import InvocationRequest
@@ -391,8 +391,9 @@ async def test_git_commit_after_an_operator_change_in_the_turn(turn: Turn) -> No
     events = await turn.repos.events(agent.id)
     assert not [e for e in events if e["kind"] == "protected_file_restored"]
     git = turn.repos.git(agent.id)
-    operator = await git.blob("OPERATOR.md")
-    assert operator is not None and b"New rules." in operator
+    agents_md = await git.blob("AGENTS.md")
+    assert agents_md is not None
+    assert operator_section(agents_md) == "New rules."
 
 
 async def test_git_commit_makes_an_agent_commit_and_a_reload_point(
@@ -499,35 +500,37 @@ async def test_git_commit_stores_no_fifo_and_no_gitlink(turn: Turn) -> None:
 async def test_n2_a_crash_and_a_definition_change_record_no_restore(
     turn: Turn,
 ) -> None:
-    """TASK-66.2 review N2: the sync writes v2, the app crashes before the
-    commit, the operator saves v3, the app starts. The sync writes v3 and
-    records no protected_file_restored."""
-    agent = await turn.agent()
-    paths = turn.repos.paths(agent.id)
-    approved_v2 = (await turn.repos.approved_files(agent))["OPERATOR.md"]
-    # v2: the sync recorded and wrote it, then the app stopped.
-    v2 = approved_v2 + b"\nVersion two.\n"
+    """TASK-66.2 review N2, for the operator section (TASK-109): the sync
+    writes v2, the app crashes before the commit, the operator saves v3,
+    the app starts. The sync writes v3 and records no event."""
     import hashlib  # noqa: PLC0415
 
+    agent = await turn.agent()
+    paths = turn.repos.paths(agent.id)
+    current = (paths.tree / "AGENTS.md").read_bytes()
+    # v2: the sync recorded and wrote it, then the app stopped.
+    v2 = with_operator(current, "Version two.")
     written = paths.git_dir / WRITTEN_FILE
     record = json.loads(written.read_text()) if written.exists() else {}
-    record["OPERATOR.md"] = hashlib.sha256(v2).hexdigest()
-    (paths.git_dir / WRITTEN_FILE).write_text(json.dumps(record))
-    write_file(paths.tree, "OPERATOR.md", v2, None)
+    record["AGENTS.md#operator"] = hashlib.sha256(b"Version two.").hexdigest()
+    written.write_text(json.dumps(record))
+    write_file(paths.tree, "AGENTS.md", v2, None)
     # v3: the operator saves a new definition.
     agent = await _set_definition(turn.h, agent, operator_instructions="Version three.")
     report = await turn.repos.sync(agent.id)
     assert report is not None
     assert report.restored == ()
-    approved_v3 = (await turn.repos.approved_files(agent))["OPERATOR.md"]
-    assert (paths.tree / "OPERATOR.md").read_bytes() == approved_v3
+    tree_md = (paths.tree / "AGENTS.md").read_bytes()
+    assert operator_section(tree_md) == "Version three."
     events = await turn.repos.events(agent.id)
-    assert not [e for e in events if e["kind"] == "protected_file_restored"]
-    # An agent change of the same file still counts.
-    write_file(paths.tree, "OPERATOR.md", b"agent text\n", None)
-    report = await turn.repos.sync(agent.id)
-    assert report is not None
-    assert [r.path for r in report.restored] == ["OPERATOR.md"]
+    assert not [e for e in events if e["kind"] == "rendered_part_restored"]
+    # An agent change of the section still counts.
+    write_file(paths.tree, "AGENTS.md", with_operator(tree_md, "agent text"), None)
+    await turn.repos.sync(agent.id)
+    events = await turn.repos.events(agent.id)
+    assert [e["path"] for e in events if e["kind"] == "rendered_part_restored"] == [
+        "AGENTS.md"
+    ]
 
 
 # ------------------------------------------------------------ git: reads
@@ -619,7 +622,7 @@ async def test_git_restore_refuses_protected_and_outside_paths(turn: Turn) -> No
     other = await turn.agent(name="Other")
     before = (turn.tree(other) / "AGENTS.md").read_bytes()
     agent = await turn.agent()
-    for path in ("core.toml", "ENV/uv.lock", "OPERATOR.md"):
+    for path in ("env/pyproject.toml", "ENV/uv.lock", "env/uv.lock"):
         result = await turn.call(agent, "git.restore", {"ref": "main", "paths": [path]})
         assert result.error_code == "protected_file", (path, result)
     for path in ("../" + other.id + "/tree/AGENTS.md", str(turn.tree(other))):

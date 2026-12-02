@@ -218,12 +218,7 @@ async def test_an_unreadable_goal_file_keeps_the_escalation(
     (tmp_path / ".hagent").mkdir()
     (tmp_path / brain.GOAL_FILE).write_text(content)
 
-    async def requests() -> int:
-        return 2
-
-    state = await GoalState.start(
-        tmp_path, OPERATOR, 7, _now, stall_turns=6, requests=requests
-    )
+    state = await GoalState.start(tmp_path, OPERATOR, 7, _now, stall_turns=6)
     # No goal, but the escalation state of the file.
     assert state.distil
     assert state.carry is not None
@@ -235,7 +230,7 @@ async def test_an_unreadable_goal_file_keeps_the_escalation(
     assert (goal.status, goal.idle_turns, goal.requests_at_escalation) == (
         "escalated",
         6,
-        2,
+        None,
     )
     assert not state.changed
 

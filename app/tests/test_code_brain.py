@@ -899,7 +899,7 @@ async def test_a_protected_path_in_another_case_is_not_a_dirty_file(
     agent = await rig.agent()
     await rig.turn(agent)
     git = rig.repos.git(agent.id)
-    variants = ("CORE.TOML", "operator.md", "Env/x.txt", "ENV/uv.lock")
+    variants = ("Env/x.txt", "ENV/uv.lock", "eNv/pyproject.toml")
     for path in variants:
         rig.write(agent, path, "x\n")
         assert agent_git.is_protected(path)
@@ -910,8 +910,8 @@ async def test_a_protected_path_in_another_case_is_not_a_dirty_file(
     (rig.tree(agent) / "core.toml.bak").unlink()
     (rig.tree(agent) / "envs/x.txt").unlink()
     assert not await git.dirty()
-    rig.write(agent, "core.toml", "changed\n")
-    assert {p for _s, p in await git.changes()} == {"core.toml"}
+    rig.write(agent, "env/pyproject.toml", "changed\n")
+    assert {p for _s, p in await git.changes()} == {"env/pyproject.toml"}
     assert await git.dirty()
 
 

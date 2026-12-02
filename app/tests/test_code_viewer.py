@@ -197,7 +197,7 @@ async def test_folder_lists_the_tree_without_git(api: Api, agent: str) -> None:
     assert status == 200, data
     names = [e["name"] for e in data["entries"]]
     assert ".git" not in names
-    assert {"src", "env", "AGENTS.md", "core.toml"} <= set(names)
+    assert {"src", "env", "AGENTS.md", "agent.toml"} <= set(names)
     # Folders first.
     kinds = [e["kind"] for e in data["entries"]]
     assert kinds == sorted(kinds, key=lambda k: k != "dir")

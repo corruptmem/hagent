@@ -120,7 +120,7 @@ every default value.
 | `models.refusal_fallback` | model, `"off"` or `null` | `null` | Only for the kind `code`. The **refusal fallback model**: the model that gets a request of a conversation turn that `models.chat` refuses, after the automatic recovery (see "Refusal recovery"). `null` uses the setting `refusal_fallback_model`. `"off"` turns it off for this agent. It is not the fallback model of the pipeline (`models.chat`). |
 | `guardrails.models` | list of allowed models | `[]` | The **model allowlist**: the models that handlers of the pipeline may use. At most 50. An **allowed model** is `{"provider", "model", "max_input_usd_per_mtok", "max_output_usd_per_mtok"}`. The price limits are USD for one million tokens, 0 to 10,000, or `null` for no limit. Each provider and model at most once. The fallback model and the summary model are always allowed, also as a handler model (for example as the decision model). |
 | `guardrails.max_chain_depth` | integer | 10 | 1 to 50. The most handlers that run in one invocation. A handler whose match is false does not count. The next handler gets the step outcome `skipped`, and the fallback gets the invocation. |
-| `guardrails.max_model_calls` | integer or null | null | 0 to 200, or null. The most model calls of handlers in one invocation. null sets no limit for one invocation: the daily budget and the price limits still apply. Each retry is a call. The fallback turn does not count. Migration 1350 changes a stored value of exactly 10 (the old default) to null. |
+| `guardrails.max_model_calls` | integer or null | null | 0 to 100000, or null. The most model calls of handlers in one invocation. null sets no limit for one invocation: the daily budget and the price limits still apply. Each retry is a call. The fallback turn does not count. Migration 1350 changes a stored value of exactly 10 (the old default) to null. |
 | `guardrails.max_pipeline_changes_per_day` | integer | 50 | 0 to 1000. The most pipeline versions that the agent itself makes in the last 24 hours: author `agent`, and `agent:<its own ID>` for its `manage` item tools on itself. Changes by other agents through the `manage` tools, by the user and by the app do not count. |
 | `guardrails.max_outputs` | integer | 100 | 0 to 500. The most managed outputs that the agent defines with its `self` tools or in `agent.toml` (see "Managed outputs"). The declared inputs of a code agent count too: the outputs and the inputs together have at most this number (see "agent.toml"). 0 refuses each new output and each input. |
 | `guardrails.output_keys` | list of key patterns | `[]` | The **outputs allowlist** of keys: at most 50 patterns of the characters `a-z`, `0-9`, `_`, `*` and `?` (shell patterns). A new output or a declared input needs a key that matches one pattern. `[]` permits each key. The outputs store refuses another key with `not_allowed`, and the check of `agent.toml` refuses another input key. |
@@ -159,7 +159,7 @@ every default value.
 | `approval.entities` | list of entity IDs | `[]` | See "Approval". |
 | `assist.enabled` | true or false | `false` | |
 | `budget.daily_usd` | number or `null` | `null` | 0 to 1000. The daily budget of the agent in USD. `null` uses the default agent budget of the settings (see "Settings"). |
-| `budget.max_tool_calls` | integer | 20 | 1 to 500. Limit for one agent turn of a pipeline agent. It does not apply to the conversation turns of a code agent. |
+| `budget.max_tool_calls` | integer | 10000 | 1 to 1000000. Limit for one agent turn of a pipeline agent. It does not apply to the conversation turns of a code agent. |
 | `budget.max_tokens` | integer | 200,000 | 1000 to 10,000,000. Limit for one agent turn of a pipeline agent. It does not apply to the conversation turns of a code agent. |
 | `concurrency.mode` | `queued`, `single`, `restart` or `parallel` | `queued` | `parallel` only for an agent with no outputs. |
 | `concurrency.queue_size` | integer | 10 | 1 to 100. |
@@ -190,18 +190,18 @@ every default value.
 | `sandbox.processes` | integer or `null` | `null` | 1 to 64. The processes (and threads) of the code at one time. The app adds 2 for bwrap itself. |
 | `sandbox.run_memory_mb` | integer or `null` | `null` | 256 to 32,768. The memory of all processes of one run in MiB. The app lowers the process limit until `memory_mb` times processes fits. |
 | `sandbox.output_kb` | integer or `null` | `null` | 1 to 1024. The output of stdout and of stderr that the app reads, in KiB. |
-| `sandbox.runs_per_turn` | integer or `null` | `null` | 1 to 20. The sandbox runs in one agent turn. For a code agent, each test run and each one-off run of a turn counts too. The `sandbox_limits` setting, or else the built-in default, is a ceiling for each `sandbox` value: a definition value can only lower it. `null` uses the ceiling (see "Code sandbox"). |
+| `sandbox.runs_per_turn` | integer or `null` | `null` | 1 to 10000. The sandbox runs in one agent turn. For a code agent, each test run and each one-off run of a turn counts too. The `sandbox_limits` setting, or else the built-in default, is a ceiling for each `sandbox` value: a definition value can only lower it. `null` uses the ceiling (see "Code sandbox"). |
 | `worker.processes` | integer | `32` | 1 to 64. Code agents only. The most threads of the worker. The app adds 2 for bwrap itself. |
 | `worker.idle_cpu_seconds` | integer | `10` | 1 to 600. Code agents only. The most CPU time of the worker while no invocation runs, for each idle period. |
 | `worker.idle_minutes` | integer | `30` | 1 to 1440. Code agents only. A worker with no invocation for this time stops. |
 | `worker.life_hours` | integer | `24` | 1 to 168. Code agents only. The app replaces the worker after this time, at the next idle moment. |
 | `worker.life_invocations` | integer | `10000` | 1 to 1,000,000. Code agents only. The app replaces the worker after this count of invocations. |
 | `worker.output_kb` | integer | `64` | 1 to 1024. Code agents only. The stdout and the stderr of one invocation that the record keeps, in KiB. The app cuts the rest and records the cut. |
-| `worker.tool_calls` | integer | `500` | 1 to 10,000. Code agents only. The most calls of one invocation through the client library. A call past it fails with `tool_call_limit`. |
-| `worker.model_calls` | integer | `10` | 0 to 200. Code agents only. The most `llm.ask` and `llm.decide` calls of one invocation. A call past it fails with `model_call_limit`. `guardrails.max_model_calls` also applies. |
+| `worker.tool_calls` | integer | `100000` | 1 to 10,000,000. Code agents only. The most calls of one invocation through the client library. A call past it fails with `tool_call_limit`. |
+| `worker.model_calls` | integer | `1000` | 0 to 100000. Code agents only. The most `llm.ask` and `llm.decide` calls of one invocation. A call past it fails with `model_call_limit`. `guardrails.max_model_calls` also applies. |
 | `turns.error_interval_minutes` | integer | `15` | 0 to 1440. Code agents only. The minimum time between two error turns. An error turn is a conversation turn that handles `error` or `invalid_result` wake reasons (see "Wake reasons of a code agent"). |
 | `turns.error_turns_per_day` | integer | `12` | 0 to 288. Code agents only. The most error turns in the last 24 hours. |
-| `turns.fix_attempts` | integer | `3` | 1 to 20. Code agents only. The most failed fix attempts for one fingerprint. After the last one, the app starts no more error turns for the fingerprint. |
+| `turns.fix_attempts` | integer | `50` | 1 to 1000. Code agents only. The most failed fix attempts for one fingerprint. After the last one, the app starts no more error turns for the fingerprint. |
 | `turns.fix_quiet_hours` | integer | `24` | 1 to 720. Code agents only. A fix attempt with no failure of its fingerprint for this time after the new worker took over ends as a success. The count of failed attempts goes back to 0. A fingerprint with no open attempt and no failure for this time also starts again at 0. |
 | `turns.attention_interval_minutes` | integer | `60` | 0 to 1440. Code agents only. The minimum time between two attention turns. |
 | `turns.attention_turns_per_day` | integer | `6` | 0 to 288. Code agents only. The most attention turns in the last 24 hours. |
@@ -1535,6 +1535,7 @@ ID that Pydantic AI writes on each message of one run.
 | `GET api/agents/{id}/conversation/turns/{turn_id}` | One turn, in the form of `turns` below. |
 | `GET api/agents/{id}/conversation/turns/{turn_id}/parts/{index}` | One part with each text up to 1,000,000 characters: `{"turn_id", "part"}`. |
 | `GET api/agents/{id}/conversation/goal` | The goal of the agent and the milestones of its plan (TASK-100). See "The goal" below. |
+| `POST api/agents/{id}/conversation/goal/resume` | End the escalation of the goal (TASK-109): the operator answers "needs operator". The app records the repository event `goal_resumed` and wakes the agent. The next turn makes the goal active again. Response `{"agent_id", "resumed_at"}`. Error 409 `goal_not_escalated` when the goal is not escalated. |
 
 The page:
 
@@ -1777,6 +1778,8 @@ changes them.
     "set_at": "...",
     "idle_turns": 2,
     "requests_at_escalation": null,
+    "escalation_reason": "",
+    "needs_operator": false,
     "claim": null,
     "first_criteria": [{"id": "c1", "text": "...", "cites": "..."}],
     "rejected": null,
@@ -1797,6 +1800,15 @@ changes them.
 - `status` is `active`, `stale`, `done` or `escalated`. The route shows
   `stale` for a goal of older operator instructions before the next turn
   marks it.
+- An `escalated` goal waits for the operator (TASK-109). The app
+  escalates a goal with no milestone progress in `turns.goal_stall_turns`
+  turns. `escalation_reason` says why, and `needs_operator` is `true`.
+  "Resume goal" (`POST .../goal/resume`) or a change of the operator
+  instructions ends it. `requests_at_escalation` is not used since
+  TASK-109.
+- The operator instructions are the operator section of `AGENTS.md`
+  (TASK-109). The route compares the goal with the section that the app
+  wrote last.
 - `history[].event` is `set`, `distilled`, `revised`, `stale`, `claimed`,
   `done`, `rejected`, `verify_failed`, `waiting`, `wait_ended`,
   `escalated` or `resumed`.
@@ -3719,7 +3731,7 @@ limits:
   "rootfs": "/opt/sandbox-root",
   "limits": {"cpu_seconds": 30, "wall_seconds": 60, "memory_mb": 1024,
              "processes": 8, "run_memory_mb": 4096, "output_kb": 32,
-             "runs_per_turn": 10},
+             "runs_per_turn": 1000},
   "min_free_disk_mb": 1024
 }
 ```
@@ -4465,7 +4477,7 @@ The app never writes a key to the log.
     "sandbox_limits": {"cpu_seconds": 30, "wall_seconds": 60,
                        "memory_mb": 1024, "processes": 8,
                        "run_memory_mb": 4096,
-                       "output_kb": 32, "runs_per_turn": 10}
+                       "output_kb": 32, "runs_per_turn": 1000}
   },
   "built_in_decision_models": [
     {"provider": "openai", "model": "gpt-6-luna"}

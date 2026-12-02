@@ -38,6 +38,7 @@ from hagent_app.agents.models import Agent
 from hagent_app.app import App, AppContext
 from hagent_app.change_requests.component import RequestsComponent
 from hagent_app.change_requests.parse import (
+    OPERATOR_HEADER,
     RequestInvalidError,
     parse_core,
     parse_operator,
@@ -52,7 +53,6 @@ from hagent_app.http import ChangeEvent, HttpServer
 from hagent_app.repos import ReposComponent, RepoService, agent_git
 from hagent_app.repos.agent_git import AgentGitError
 from hagent_app.repos.git import BRANCH_REF, Git
-from hagent_app.repos.render import OPERATOR_HEADER
 from hagent_app.settings import SettingsComponent
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
@@ -335,7 +335,7 @@ async def test_an_approved_core_request_makes_a_version_and_an_operator_commit( 
 ) -> None:
     await rig.flag(True)
     agent = await rig.create()
-    core_before = await rig.main_file(agent, "core.toml")
+    core_before = await rig.main_file(agent, "agent.toml")
     rig.write(agent, "requests/core.toml", CORE_REQUEST)
     result = await rig.commit(agent)
     [entry] = result.requests
@@ -346,7 +346,7 @@ async def test_an_approved_core_request_makes_a_version_and_an_operator_commit( 
     now = await rig.agent(agent.id)
     assert now.version == 1
     assert now.definition.turns.error_turns_per_day == 12
-    assert await rig.main_file(agent, "core.toml") == core_before
+    assert await rig.main_file(agent, "agent.toml") == core_before
     await rig.service.idle()  # the notice runs in the background
     [(tag, _title, message)] = rig.notices
     assert tag == request_id
@@ -374,7 +374,8 @@ async def test_an_approved_core_request_makes_a_version_and_an_operator_commit( 
     now = await rig.agent(agent.id)
     assert now.version == 2
     assert now.definition.turns.error_turns_per_day == 100
-    core = tomllib.loads((await rig.main_file(agent, "core.toml") or b"").decode())
+    main = (await rig.main_file(agent, "agent.toml") or b"").decode()
+    core = tomllib.loads(main)["core"]
     assert core["turns"]["error_turns_per_day"] == 100
     log = await _log(rig.git(agent))
     assert log[0] == ("operator", f"Decide the change request {request_id} (approved)")
@@ -475,32 +476,15 @@ async def test_a_rejection_writes_the_decision_and_changes_no_setting(
 # ------------------------------------------------------- OPERATOR.md flow
 
 
-async def test_an_operator_md_request_updates_the_instructions(rig: Rig) -> None:
+async def test_an_operator_md_request_is_not_taken(rig: Rig) -> None:
+    """TASK-109: the operator instructions have no request file. A goal
+    escalation asks the operator instead."""
     await rig.flag(True)
     agent = await rig.create(operator_instructions="Old rule.")
-    # The agent copies the rendered file, with its header.
-    rendered = (await rig.main_file(agent, "OPERATOR.md") or b"").decode()
-    rig.write(
-        agent,
-        "requests/OPERATOR.md",
-        "Reason: a second rule\n" + rendered + "New rule.\n",
-    )
-    [entry] = (await rig.commit(agent)).requests
-    assert entry["status"] == "pending", entry
-    status, data = await rig.call("GET", rig.url(agent, f"/{entry['id']}"))
-    assert data["reason"] == "a second rule"
-    assert data["preview"]["old_text"] == "Old rule."
-    assert data["preview"]["new_text"] == "Old rule.\nNew rule."
-    assert data["preview"]["diff"][2:] == ["@@ -1 +1,2 @@", " Old rule.", "+New rule."]
-    status, data = await rig.call(
-        "POST", rig.url(agent, f"/{entry['id']}/approve"), {"base_version": 1}
-    )
-    assert status == 200, data
+    rig.write(agent, "requests/OPERATOR.md", "Reason: a second rule\nNew rule.\n")
+    assert (await rig.commit(agent)).requests == ()
     now = await rig.agent(agent.id)
-    assert now.definition.operator_instructions == "Old rule.\nNew rule."
-    text = (await rig.main_file(agent, "OPERATOR.md") or b"").decode()
-    assert text.count("OPERATOR.md: the instructions of the operator") == 1
-    assert text.endswith("Old rule.\nNew rule.\n")
+    assert now.definition.operator_instructions == "Old rule."
 
 
 # ------------------------------------------------- invalid and replaced

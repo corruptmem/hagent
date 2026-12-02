@@ -85,7 +85,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "guardrails.max_model_calls": {
     label: "Maximum handler model calls per call",
-    help: "The most model calls that the handlers of the pipeline make in one invocation. Empty (the default): no limit for one invocation. The daily budget and the price limits of the allowed models still limit the cost. Each retry is a call. hagent refuses each call past the limit before it reaches the provider, and the handler fails with the reason. The fallback turn does not count. 0 to 200.",
+    help: "The most model calls that the handlers of the pipeline make in one invocation. Empty (the default): no limit for one invocation. The daily budget and the price limits of the allowed models still limit the cost. Each retry is a call. hagent refuses each call past the limit before it reaches the provider, and the handler fails with the reason. The fallback turn does not count. 0 to 100,000.",
   },
   "guardrails.max_pipeline_changes_per_day": {
     label: "Maximum pipeline changes per day",
@@ -267,7 +267,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "sandbox.runs_per_turn": {
     label: "Runs per turn",
-    help: "The most sandbox runs in one agent turn, 1 to 20. Each run also counts as a tool call for the tool call limit of the turn. For a code agent, each test run and each one-off run of a turn counts too. The value of the settings is a ceiling: a value here can only lower it. Empty: the default sandbox limit of the settings.",
+    help: "The most sandbox runs in one agent turn, 1 to 10,000. Each run also counts as a tool call for the tool call limit of the turn. For a code agent, each test run and each one-off run of a turn counts too. The value of the settings is a ceiling: a value here can only lower it. Empty: the default sandbox limit of the settings.",
   },
   "worker.processes": {
     label: "Worker threads",
@@ -295,11 +295,11 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "worker.tool_calls": {
     label: "Tool calls per invocation",
-    help: "Code agents only. The most calls of one invocation through the client library, 1 to 10,000. A call past it fails with tool_call_limit. The default is 500.",
+    help: "Code agents only. The most calls of one invocation through the client library, 1 to 10,000,000. A call past it fails with tool_call_limit. The default is 100,000.",
   },
   "worker.model_calls": {
     label: "LLM calls per invocation",
-    help: "Code agents only. The most llm.ask and llm.decide calls of one invocation, 0 to 200. A call past it fails with model_call_limit. The max_model_calls guardrail, the price limits and the daily budget also apply. The default is 10.",
+    help: "Code agents only. The most llm.ask and llm.decide calls of one invocation, 0 to 100,000. A call past it fails with model_call_limit. The max_model_calls guardrail, the price limits and the daily budget also apply. The default is 1000.",
   },
   "turns.error_interval_minutes": {
     label: "Minutes between error turns",
@@ -311,7 +311,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "turns.fix_attempts": {
     label: "Fix attempts",
-    help: "Code agents only. The most failed fix attempts for one failure fingerprint, 1 to 20. After the last one, the app starts no more error turns for it and raises an HA repair issue. The default is 3.",
+    help: "Code agents only. The most failed fix attempts for one failure fingerprint, 1 to 1000. After the last one, the app starts no more error turns for it and raises an HA repair issue. The default is 50.",
   },
   "turns.fix_quiet_hours": {
     label: "Quiet time of a fix (h)",
@@ -545,7 +545,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "budget.max_tool_calls": {
     label: "Maximum tool calls per turn",
-    help: "When a turn reaches this number of tool calls, the turn stops and returns the fallback result. 1 to 500. A code agent uses the tool calls per turn of its turn limits instead.",
+    help: "When a turn reaches this number of tool calls, the turn stops and returns the fallback result. 1 to 1,000,000. A code agent uses the tool calls per turn of its turn limits instead.",
   },
   "budget.max_tokens": {
     label: "Maximum tokens per turn",
@@ -719,7 +719,7 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   },
   "sandbox_limits.runs_per_turn": {
     label: "Default runs per turn",
-    help: "The most sandbox runs in one agent turn, 1 to 20. Each run also counts as a tool call for the tool call limit of the turn. It is also the ceiling for the value in an agent definition. Empty: 10.",
+    help: "The most sandbox runs in one agent turn, 1 to 10,000. Each run also counts as a tool call for the tool call limit of the turn. It is also the ceiling for the value in an agent definition. Empty: 1000.",
   },
   sandbox_min_free_disk_mb: {
     label: "Least free disk space (MiB)",
@@ -1554,7 +1554,7 @@ export const NOTES = {
   goalStale:
     "The operator instructions changed after the agent set this goal. The next turn distils the goal again.",
   goalEscalated:
-    "The goal made no progress in too many turns. The agent must ask you with a request. Your decision, or a change of the operator instructions, ends this state.",
+    "The goal made no progress in too many turns, so it needs you. The agent says in its report what blocks the goal. Resume goal, or a change of the operator instructions, ends this state.",
   goalDone: "The verifier accepted the goal as met.",
   goalOff: "The goal capability of this agent is off.",
   turnModel: "The model of this turn",

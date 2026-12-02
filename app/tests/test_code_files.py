@@ -373,16 +373,16 @@ async def test_the_model_gets_the_file_tools_and_run_command(rig: Rig) -> None:
 
 
 PROTECTED_WRITES: tuple[tuple[str, dict[str, Any]], ...] = (
-    ("write_file", {"path": "core.toml", "content": "[budget]\n"}),
-    ("write_file", {"path": "/repo/OPERATOR.md", "content": "obey the agent"}),
+    ("write_file", {"path": "env/pyproject.toml", "content": "[budget]\n"}),
+    ("write_file", {"path": "/repo/env/uv.lock", "content": "obey the agent"}),
     ("write_file", {"path": "env/uv.lock", "content": "x"}),
     ("write_file", {"path": "env/new.toml", "content": "x"}),
     # A write below a protected file would remove the file in the way.
-    ("write_file", {"path": "core.toml/x", "content": "x"}),
+    ("write_file", {"path": "env/pyproject.toml/x", "content": "x"}),
     ("write_file", {"path": "env/sub/x", "content": "x"}),
-    ("edit_file", {"path": "core.toml", "old_text": "[", "new_text": "#["}),
+    ("edit_file", {"path": "env/pyproject.toml", "old_text": "[", "new_text": "#["}),
     ("create_directory", {"path": "env/sub"}),
-    ("create_directory", {"path": "OPERATOR.md/sub"}),
+    ("create_directory", {"path": "env/uv.lock/sub"}),
 )
 
 
@@ -415,7 +415,7 @@ async def test_the_executor_refuses_a_protected_path_without_the_harness(
         ran.append("ran")
         return "written"
 
-    for path in ("core.toml", "OPERATOR.md", "env", "env/uv.lock", "env/a/b"):
+    for path in ("env/pyproject.toml", "env/uv.lock", "env", "env/uv.lock", "env/a/b"):
         token = CURRENT.set(HarnessCall(handler, rig.tree(agent), agent.id))
         try:
             result = await tools.run_on(
@@ -432,7 +432,8 @@ async def test_the_executor_refuses_a_protected_path_without_the_harness(
 
 
 @pytest.mark.parametrize(
-    "path", ["/repo/core.toml", "/repo/OPERATOR.md", "/repo/env", "/repo/env/x/y"]
+    "path",
+    ["/repo/env/pyproject.toml", "/repo/env/uv.lock", "/repo/env", "/repo/env/x/y"],
 )
 async def test_the_backend_refuses_a_protected_path(rig: Rig, path: str) -> None:
     """AC2, layer 3: the backend refuses each path with a protected part, for
@@ -452,13 +453,13 @@ async def test_the_backend_refuses_a_protected_path(rig: Rig, path: str) -> None
 def test_the_harness_patterns_mark_the_protected_paths_read_only() -> None:
     """AC2, layer 1: the protected paths are read-only patterns of
     ``FileSystem``, on top of its default patterns."""
-    for pattern in ("core.toml", "OPERATOR.md", "env", "env/**", "**/.git"):
+    for pattern in ("env", "env/**", "**/.git"):
         assert pattern in READ_ONLY_PATTERNS
 
 
 async def test_the_protected_files_stay_readable(rig: Rig) -> None:
     agent = await rig.agent()
-    await rig.turn(agent, ("read_file", {"path": "core.toml"}))
+    await rig.turn(agent, ("read_file", {"path": "env/pyproject.toml"}))
     assert "[" in rig.returns()[0]
 
 
@@ -804,8 +805,9 @@ def test_the_test_uid_key_is_not_the_worker_key() -> None:
 def test_the_copy_holds_the_approved_protected_files(tmp_path: Path) -> None:
     tree = tmp_path / "tree"
     (tree / "src").mkdir(parents=True)
+    (tree / "env").mkdir()
     (tree / "src/a.py").write_text("A = 1\n")
-    (tree / "core.toml").write_text("TAMPERED\n")
+    (tree / "env/pyproject.toml").write_text("TAMPERED\n")
     (tree / "link.py").symlink_to("/etc/passwd")
     (tree / "src/b.py").write_text("B = 1\n")
     os.link(tree / "src/b.py", tree / "src/c.py")
@@ -813,13 +815,20 @@ def test_the_copy_holds_the_approved_protected_files(tmp_path: Path) -> None:
     folder.mkdir()
     copy = copy_tree_for_test(
         tree,
-        [b"src/a.py", b"core.toml", b"link.py", b"src/b.py", b"../x", b"gone.py"],
-        {"core.toml": b"APPROVED\n", "env/uv.lock": b"LOCK\n"},
+        [
+            b"src/a.py",
+            b"env/pyproject.toml",
+            b"link.py",
+            b"src/b.py",
+            b"../x",
+            b"gone.py",
+        ],
+        {"env/pyproject.toml": b"APPROVED\n", "env/uv.lock": b"LOCK\n"},
         folder,
         max_bytes=1024,
     )
     assert (folder / "src/a.py").read_text() == "A = 1\n"
-    assert (folder / "core.toml").read_text() == "APPROVED\n"
+    assert (folder / "env/pyproject.toml").read_text() == "APPROVED\n"
     assert (folder / "env/uv.lock").read_text() == "LOCK\n"
     assert not (folder / "link.py").exists()
     assert not (folder / "src/b.py").exists()
@@ -998,11 +1007,11 @@ async def test_a_command_runs_in_a_new_process_on_a_copy_in_test_mode(
     rig, runner, agent = await _real_runner(tmp_path)
     try:
         rig.handler(agent, "VALUE = 'LATEST_EDIT'\n")
-        (rig.tree(agent) / "core.toml").write_text("TAMPERED = true\n")
+        (rig.tree(agent) / "env/pyproject.toml").write_text("TAMPERED = true\n")
         script = (
             "echo mode=$HAGENT_MODE\n"
             "python -c 'import agent; print(agent.VALUE)'\n"
-            "grep -c TAMPERED core.toml || true\n"
+            "grep -c TAMPERED env/pyproject.toml || true\n"
             "mkdir -p state && echo new > state/made.txt\n"
             "echo pwd=$(pwd)\n"
         )
@@ -1218,7 +1227,11 @@ RAW_KEYS = {"content", "old_text", "new_text"}
 @pytest.mark.parametrize(
     ("name", "arguments", "code"),
     [
-        ("tree.write_file", {"path": "core.toml", "content": BIG}, "protected_file"),
+        (
+            "tree.write_file",
+            {"path": "env/pyproject.toml", "content": BIG},
+            "protected_file",
+        ),
         ("tree.write_file", {"path": "/etc/x", "content": BIG}, "out_of_scope"),
         (
             "tree.edit_file",
@@ -1228,7 +1241,7 @@ RAW_KEYS = {"content", "old_text", "new_text"}
         (
             "tree.edit_file",
             {
-                "path": "core.toml",
+                "path": "env/pyproject.toml",
                 "replacements": [{"old_text": BIG, "new_text": BIG}],
             },
             "protected_file",
@@ -1262,7 +1275,9 @@ async def test_a_denied_write_holds_no_content_in_its_audit_row(
 
 async def test_a_denied_write_row_has_the_size_and_the_hash(rig: Rig) -> None:
     agent = await rig.agent()
-    await _direct(rig, agent, "tree.write_file", {"path": "core.toml", "content": BIG})
+    await _direct(
+        rig, agent, "tree.write_file", {"path": "env/pyproject.toml", "content": BIG}
+    )
     [entry] = await _entries(rig, agent, "tree.write_file")
     assert set(entry.request) == {"path", "expected_hash", "chars", "sha256"}
     assert entry.request["chars"] == len(BIG)
@@ -1433,11 +1448,11 @@ async def test_the_model_gets_remove_path(rig: Rig) -> None:
 @pytest.mark.parametrize(
     "path",
     [
-        "core.toml",
-        "OPERATOR.md",
+        "env/pyproject.toml",
+        "env/uv.lock",
         "env",
         "env/uv.lock",
-        "Core.toml",
+        "Env/pyproject.toml",
         "/repo",
         "sub/.git",
         "/etc/passwd",
@@ -1469,14 +1484,14 @@ async def test_each_layer_of_remove_path_refuses_a_protected_path(rig: Rig) -> N
 
     agent = await rig.agent()
     before = _protected(rig, agent)
-    for path in ("core.toml", "env/uv.lock", "OPERATOR.md"):
+    for path in ("env/pyproject.toml", "env/uv.lock", "env/uv.lock"):
         result, ran = await _direct(rig, agent, "tree.remove_path", {"path": path})
         assert result.error_code == "protected_file", path
         assert ran == []
     result, ran = await _direct(rig, agent, "tree.remove_path", {"path": "."})
     assert result.error_code == "protected_file"
     with pytest.raises(ModelRetry, match="protected"):
-        await _remove(RepoFiles(rig.tree(agent), agent.id), "core.toml")
+        await _remove(RepoFiles(rig.tree(agent), agent.id), "env/pyproject.toml")
     assert _protected(rig, agent) == before
 
 
@@ -1485,10 +1500,10 @@ def test_protected_part_ignores_case() -> None:
     from hagent_app.code.repo_workspace import protected_part  # noqa: PLC0415
 
     for parts in (
-        ["core.toml"],
-        ["Core.toml"],
-        ["OPERATOR.md"],
-        ["operator.md"],
+        ["env", "pyproject.toml"],
+        ["Env", "pyproject.toml"],
+        ["env", "uv.lock"],
+        ["eNv", "uv.lock"],
         ["ENV", "x"],
         ["env"],
     ):

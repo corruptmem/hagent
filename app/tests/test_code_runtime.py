@@ -794,7 +794,7 @@ async def test_protected_files_are_read_only_in_the_worker(rig: Rig) -> None:
 import os
 def handle(inv):
     out = {}
-    for path in ("core.toml", "OPERATOR.md", "env/uv.lock", "AGENTS.md"):
+    for path in ("env/pyproject.toml", "env/uv.lock", "AGENTS.md"):
         try:
             with open(path, "a") as handle:
                 handle.write("x")
@@ -810,7 +810,7 @@ def handle(inv):
         out["rename"] = "renamed"
     except OSError as err:
         out["rename"] = err.errno
-    for path in ("core.toml", "OPERATOR.md"):
+    for path in ("env/pyproject.toml",):
         try:
             os.rename(path, path + ".old")
             out["rename " + path] = "renamed"
@@ -824,10 +824,11 @@ def handle(inv):
     assert log["AGENTS.md"] == "written"
     # EROFS; as root also EACCES: the copies are 0640 root:<agent group>,
     # so the file mode refuses the write before the mount does.
-    for path in ("core.toml", "OPERATOR.md", "env/uv.lock"):
+    for path in ("env/pyproject.toml", "env/uv.lock"):
         assert log[path] in {errno.EROFS, errno.EACCES}, log
-    for key in ("rename", "rename core.toml", "rename OPERATOR.md"):
-        assert log[key] == 16, log  # EBUSY: a mount point
+    assert log["rename"] == 16, log  # EBUSY: a mount point
+    # The file is in the read-only bind of env/: EROFS, or EBUSY.
+    assert log["rename env/pyproject.toml"] in {errno.EROFS, errno.EBUSY}, log
     tree = rig.tree(agent)
     assert b"HOSTILE" not in (tree / "env/uv.lock").read_bytes()
     assert not (tree / "env-old").exists()

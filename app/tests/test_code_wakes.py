@@ -854,12 +854,12 @@ async def test_a_failed_reload_and_a_restored_file_add_error_reasons(
     rig.handler(agent, "def handle(inv):\n    return {}\n")
     assert (await rig.invoke(agent, "a")).ok
     rig.handler(agent, "import not_a_module\n")
-    (rig.tree(agent) / "core.toml").write_text("changed = true\n")
+    (rig.tree(agent) / "env/pyproject.toml").write_text("changed = true\n")
     assert await rig.runtime.reload(agent.id, "test") == "failed"
     wake = await env.pending(agent)
     kinds = {e.source for e in wake.failures.values()}
     assert kinds == {"protected_file", "reload"}
-    assert "protected_file:core.toml" in wake.failures
+    assert "protected_file:env/pyproject.toml" in wake.failures
 
 
 async def test_an_invalid_agent_toml_adds_an_error_reason(

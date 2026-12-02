@@ -99,6 +99,10 @@ if TYPE_CHECKING:
 _LOG = logging.getLogger(__name__)
 
 TOPIC = "code_requests"
+# The kinds that the intake reads. The operator instructions have no
+# request file since TASK-109: they are the operator section of AGENTS.md,
+# and a goal escalation (``code.goal.escalate``) asks the operator.
+INTAKE_KINDS = tuple(k for k in KINDS if k != "operator")
 PENDING = "pending"
 DECIDED = frozenset({"approved", "rejected", "revoked"})
 APPLYING = "applying"
@@ -368,7 +372,7 @@ class ChangeRequestService:
         await self._retry_decisions(agent_id)
         entries = await _request_entries(git, commit)
         out: list[dict[str, Any]] = []
-        for kind in KINDS:
+        for kind in INTAKE_KINDS:
             last = await self._db.run(
                 functools.partial(_last, agent_id=agent_id, kind=kind)
             )

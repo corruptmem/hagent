@@ -1926,9 +1926,10 @@ async def test_a_turn_with_no_progress_gets_one_nudge(rig: Rig) -> None:
 
 
 async def test_a_stalled_goal_escalates_to_the_operator(rig: Rig) -> None:
-    """AC4: after ``goal_stall_turns`` turns with no milestone progress the
-    goal escalates: no follow-up, and the agent must file an operator
-    request instead of going on. A decision of the operator ends it."""
+    """AC4 and TASK-109: after ``goal_stall_turns`` turns with no milestone
+    progress the app escalates the goal with ``escalate``: no follow-up,
+    the goal file holds the reason, and the agent reports what blocks it.
+    No request file. The "Resume goal" of the operator ends it."""
     agent = await rig.agent(capabilities=GOAL_CAPABILITIES, turns__goal_stall_turns=2)
     _write_goal(rig, agent)
     first = await rig.turn(agent)
@@ -1936,43 +1937,42 @@ async def test_a_stalled_goal_escalates_to_the_operator(rig: Rig) -> None:
     assert (first.goal, second.goal) == ("open", None)
     goal = _goal_file(rig, agent)
     assert goal["status"] == "escalated"
+    assert goal["escalation_reason"] == "no milestone progress in 2 turns"
     assert goal["history"][-1]["event"] == "escalated"
-    # The next turn must ask the operator: the claim tool refuses, and the
-    # verifier rejects the final text while no request is filed.
+    # The next turn reports what blocks the goal: the claim tool refuses,
+    # and the verifier accepts the final text with no retry.
     rig.script.reply = _steps(CLAIM)
+    start = len(rig.script.requests)
     third = await rig.turn(agent)
     assert third.goal is None
-    assert "Status: escalated" in _turn_prompt(rig)
-    assert "requests/OPERATOR.md" in str(_retries(rig.script.requests[-1][0])[-1])
-    assert "escalated" in str(_tool_returns(rig.script.requests[-1][0])[-1].content)
-    # A filed operator request satisfies the verifier.
-    now = "2026-12-02T00:00:00+00:00"
-    await rig.h.db.run(
-        lambda c: c.execute(
-            "INSERT INTO code_requests (id, agent_id, kind, status, commit_sha, "
-            "blob, text, reason, created_at, updated_at) "
-            "VALUES ('r1', ?, 'operator', 'pending', 'c', 'b', 't', 'stuck', ?, ?)",
-            (agent.id, now, now),
-        )
-    )
-    rig.script.reply = _steps()
-    start = len(rig.script.requests)
-    await rig.turn(agent)
+    prompt = _turn_prompt(rig)
+    assert "Status: escalated" in prompt
+    assert "needs operator" in prompt
+    assert "requests/OPERATOR.md" not in prompt
     before = len(_retries(rig.script.requests[start][0]))
     assert len(_retries(rig.script.requests[-1][0])) == before
-    # A decision of another kind (a package request needs no approval)
-    # does not end the escalation.
+    assert "escalated" in str(_tool_returns(rig.script.requests[-1][0])[-1].content)
+    # A decision of a change request does not end the escalation.
     wake = Wake()
     wake.add_request_decision(_decision("r0", "packages"))
+    rig.script.reply = _steps()
     await rig.turn(agent, wake)
     assert _goal_file(rig, agent)["status"] == "escalated"
-    # The decision of the operator on an operator request ends it.
-    wake = Wake()
-    wake.add_request_decision(_decision("r1", "operator"))
-    await rig.turn(agent, wake)
+    # The operator resumes the goal: a goal_resumed event after the
+    # escalation ends it at the next turn.
+    later = "9999-01-01T00:00:00+00:00"
+    await rig.h.db.run(
+        lambda c: c.execute(
+            "INSERT INTO code_repo_events (agent_id, kind, path, detail, "
+            "created_at) VALUES (?, 'goal_resumed', '.hagent/goal.json', '{}', ?)",
+            (agent.id, later),
+        )
+    )
+    await rig.turn(agent)
     goal = _goal_file(rig, agent)
     assert goal["history"][-1]["event"] == "resumed"
     assert goal["status"] == "active"
+    assert goal["escalation_reason"] == ""
 
 
 def _decision(request_id: str, kind: str) -> dict[str, Any]:

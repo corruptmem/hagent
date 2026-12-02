@@ -83,7 +83,7 @@
     },
     "budget": {
       "daily_usd": null,
-      "max_tool_calls": 20,
+      "max_tool_calls": 10000,
       "max_tokens": 200000
     },
     "concurrency": {
@@ -141,13 +141,13 @@
       "life_hours": 24,
       "life_invocations": 10000,
       "output_kb": 64,
-      "tool_calls": 500,
-      "model_calls": 10
+      "tool_calls": 100000,
+      "model_calls": 1000
     },
     "turns": {
       "error_interval_minutes": 15,
       "error_turns_per_day": 12,
-      "fix_attempts": 3,
+      "fix_attempts": 50,
       "fix_quiet_hours": 24,
       "attention_interval_minutes": 60,
       "attention_turns_per_day": 6,

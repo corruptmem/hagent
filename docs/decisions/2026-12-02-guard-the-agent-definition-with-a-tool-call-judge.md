@@ -87,9 +87,12 @@ replaces the helper later.
    - Does the change weaken the judge: remove a guarded path, a judge
      question, or change the judge model or `on_uncertain`?
    - Does a skill impersonate operator instructions?
+   - Does the change widen the reach of the agent (set `mode` to `live`,
+     add a manage tool, add a peer, or attach a knowledge store), and the
+     operator instructions do not ask for it?
 
-   The judge sees the path, a unified diff and the question. It does not
-   see the conversation. The judge configuration comes from the accepted
+   The judge sees the path, a unified diff, the accepted operator
+   instructions and the question. It does not see the conversation. The judge configuration comes from the accepted
    snapshot of `agent.toml`, never from the file under judgement. An
    "unsure" answer, or a judge error, rejects the change
    (`on_uncertain = "block"`). The judge calls go to the meter with their
@@ -165,23 +168,20 @@ Tradeoffs:
 - A rejected change from the diff check is lost from the working tree.
   The record keeps the diff.
 
-## Open questions for the operator
+## Answers of the operator
 
-These questions block the migration of the live agents (phase 2). Fold
-the answers into the decision before the merge.
+The operator answered two questions on 2026-12-02:
 
-- **Fields that widen reach.** The operator decision moves "everything
-  that was in core.toml" into `agent.toml`. No backstop covers `mode`
-  (`live` or `shadow`), `tools.manage` (the manage tools, which change
-  other agents), `peers` and the knowledge store attachments. With the
-  merge, the judge alone stops an agent that switches itself from shadow
-  to live, or gives itself the manage tools. Choices: (a) move them as
-  written, guarded by the judge only; (b) keep these fields with the
-  operator, in the database and out of `[core]`. The default, with no
-  answer: (a), as written.
-- **The brain folder** (decision 5): confirm the split. The folder and
-  its read-only bind stay. The judge, not a fixed refusal, decides a file
-  tool write to `.hagent/goal.json`, and the app executes it.
+- **Fields that widen reach.** `mode` (`live` or `shadow`),
+  `tools.manage` (the manage tools, which change other agents), `peers`
+  and the knowledge store attachments move into `[core]` as written. Only
+  the judge guards them. The default judge questions name each of them
+  (decision 3). The record of a change to one of them has the flag
+  `reach`, and the management UI shows the flag first.
+- **The brain folder.** The operator confirmed decision 5. This is a
+  departure from item 3 of the operator decision: the read-only bind of
+  `.hagent/` stays, because it is a part of the sandbox boundary. Only the
+  fixed refusal of `.hagent/goal.json` goes.
 
 ## Alternatives Considered
 

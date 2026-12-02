@@ -58,6 +58,7 @@ from pydantic import (
 from hagent_app.agents.definition import Cron
 from hagent_app.inputs.spec import parse_spec as parse_input_spec
 from hagent_app.outputs.spec import OutputSpec
+from hagent_app.repos.render import CORE_KEY
 from hagent_app.tools.store_tools import (
     CronScheduleSpec,
     Debounce,
@@ -68,7 +69,8 @@ from hagent_app.tools.store_tools import (
 )
 
 FILE_NAME = "agent.toml"
-MAX_FILE_BYTES = 64 * 1024
+# The file holds the core too (TASK-109).
+MAX_FILE_BYTES = 256 * 1024
 # The most messages that one check keeps, and the most characters of each.
 MAX_MESSAGES = 20
 MAX_MESSAGE_CHARS = 300
@@ -547,6 +549,9 @@ def parse(data: bytes) -> Declarations | Invalid:  # noqa: PLR0911 - one return 
         if "goal" in raw:
             raw = {k: v for k, v in raw.items() if k != "goal"}
             notes = (GOAL_NOTE,)
+        # The [core] table is the core of the definition (TASK-109). The
+        # app reads it with the definition rules, not as a declaration.
+        raw = {k: v for k, v in raw.items() if k != CORE_KEY}
         try:
             model = AgentToml.model_validate(raw)
         except ValidationError as err:

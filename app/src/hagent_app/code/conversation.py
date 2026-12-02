@@ -191,7 +191,7 @@ from hagent_app.code.capabilities import (
 )
 from hagent_app.code.cli_channel import cli_calls
 from hagent_app.code.declarations import APPLIED, APPLY_FAILED, get_last_valid
-from hagent_app.code.goal import GoalState, judge_focus
+from hagent_app.code.goal import RESUMED_EVENT, GoalState, judge_focus
 from hagent_app.code.history import (
     REFUSAL_PREFIX,
     conversation_id,
@@ -501,10 +501,9 @@ def _turn_of(record: RunRecord) -> int:
     return 0
 
 
-def operator_text(agent: Agent) -> str:
-    """The operator instructions of the definition, as the second part of
-    the instructions, in the ``hagent_operator`` frame."""
-    text = agent.definition.operator_instructions
+def operator_text(text: str | None) -> str:
+    """The operator instructions (the operator section of ``AGENTS.md``), as
+    the second part of the instructions, in the ``hagent_operator`` frame."""
     body = text.strip() if text else "(none)"
     return "# OPERATOR.md\n\n" + wrap(OPERATOR, body, source="OPERATOR.md")
 
@@ -1485,7 +1484,10 @@ class ConversationRunner:
         skills = turn_skills()
         await self._agent_files(agent.id, tree, skills)
         plan_store = await self._load_plan(agent, tree)
-        goal = await self._goal(agent, tree, plan_store, plan.turn_id)
+        operator = await repos.operator_instructions(agent)
+        goal = await self._goal(
+            agent, tree, plan_store, plan.turn_id, operator=operator
+        )
         tools = ConversationTools(
             executor,
             agent,
@@ -1507,6 +1509,7 @@ class ConversationRunner:
             goal=goal,
             plan=plan_store,
             cache_compaction=True,
+            operator=operator,
         )
         result = await model_agent.compact_history(
             history.messages,
@@ -1562,13 +1565,8 @@ class ConversationRunner:
         files = await self._agent_files(agent.id, tree, skills)
         hidden = await self._hidden(agent.id)
         plan = await self._load_plan(agent, tree)
-        goal = await self._goal(
-            agent,
-            tree,
-            plan,
-            turn_id,
-            decided=any(d.get("kind") == "operator" for d in wake.request_decisions),
-        )
+        operator = await repos.operator_instructions(agent)
+        goal = await self._goal(agent, tree, plan, turn_id, operator=operator)
         tools = ConversationTools(
             executor,
             agent,
@@ -1589,6 +1587,7 @@ class ConversationRunner:
             repos=repos,
             goal=goal,
             plan=plan,
+            operator=operator,
         )
         error: str | None = None
         request_id: str | None = None
@@ -1758,37 +1757,31 @@ class ConversationRunner:
         plan: InMemoryPlanStore | None,
         turn_id: int,
         *,
-        decided: bool = False,
+        operator: str,
     ) -> GoalState | None:
         """The goal of the turn (TASK-100), or ``None`` with the ``goal``
         capability off. It loads ``.hagent/goal.json``: a change of the
-        operator instructions marks the goal stale, and a request decision
-        (``decided``) ends an escalation."""
+        operator instructions (``operator``, the operator section of
+        ``AGENTS.md``) marks the goal stale."""
         definition = agent.definition
         if not definition.capabilities.goal:
             return None
         agent_id = agent.id
-
-        async def requests() -> int:
-            return int(
-                await self.parts.db.run(
-                    lambda c: c.execute(
-                        "SELECT COUNT(*) FROM code_requests WHERE agent_id = ? "
-                        "AND kind = 'operator' AND status != 'invalid'",
-                        (agent_id,),
-                    ).fetchone()[0]
-                )
-            )
-
+        resumed_at = await self.parts.db.run(
+            lambda c: c.execute(
+                "SELECT MAX(created_at) FROM code_repo_events "
+                "WHERE agent_id = ? AND kind = ?",
+                (agent_id, RESUMED_EVENT),
+            ).fetchone()[0]
+        )
         return await GoalState.start(
             tree,
-            definition.operator_instructions or "",
+            operator,
             turn_id,
             self.parts.now,
             stall_turns=definition.turns.goal_stall_turns,
-            decided=decided,
+            resumed_at=resumed_at,
             plan=plan,
-            requests=requests,
         )
 
     async def _save_plan(
@@ -1958,6 +1951,7 @@ class ConversationRunner:
         goal: GoalState | None = None,
         plan: InMemoryPlanStore | None = None,
         cache_compaction: bool = False,
+        operator: str | None = None,
     ) -> ModelAgent[None, str]:
         definition = agent.definition
         metadata = {META_TURN: str(turn_id), META_CURSOR: str(cursor)}
@@ -2078,7 +2072,12 @@ class ConversationRunner:
         return ModelAgent(
             model,
             name="code",
-            instructions=[preamble(goal=goal_open), operator_text(agent)],
+            instructions=[
+                preamble(goal=goal_open),
+                operator_text(
+                    definition.operator_instructions if operator is None else operator
+                ),
+            ],
             tools=core_tools + turn_tools + (goal.tools() if goal else []),
             output_type=str,
             retries={

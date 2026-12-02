@@ -31,7 +31,7 @@ def test_defaults_match_the_design() -> None:
     assert d.assist.enabled is False
     # None: the default agent budget of the settings (task-20).
     assert d.budget.daily_usd is None
-    assert d.budget.max_tool_calls == 20
+    assert d.budget.max_tool_calls == 10_000
     assert d.concurrency.mode == "queued"
     assert d.concurrency.queue_size == 10
     assert d.on_failure.mode == "last_result"
@@ -375,7 +375,7 @@ INVALID: list[tuple[str, dict[str, Any], str]] = [
     ),
     (
         "too many model calls",
-        definition(guardrails__max_model_calls=201),
+        definition(guardrails__max_model_calls=100_001),
         "guardrails.max_model_calls",
     ),
     (

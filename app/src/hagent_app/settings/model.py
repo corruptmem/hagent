@@ -55,7 +55,7 @@ DEFAULT_SANDBOX_LIMITS: dict[str, int] = {
     "processes": 8,
     "run_memory_mb": 4096,
     "output_kb": 32,
-    "runs_per_turn": 10,
+    "runs_per_turn": 1000,
 }
 # The least free space of the data folder (MiB) that a sandbox run leaves.
 # A run does not start, and a running one stops, below it.

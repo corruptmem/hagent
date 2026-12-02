@@ -491,7 +491,7 @@ class SandboxLimits(_Model):
     processes: int | None = Field(default=None, ge=1, le=64)
     run_memory_mb: int | None = Field(default=None, ge=256, le=32_768)
     output_kb: int | None = Field(default=None, ge=1, le=1024)
-    runs_per_turn: int | None = Field(default=None, ge=1, le=20)
+    runs_per_turn: int | None = Field(default=None, ge=1, le=10_000)
 
 
 class WorkerLimits(_Model):
@@ -525,8 +525,8 @@ class WorkerLimits(_Model):
     life_hours: int = Field(default=24, ge=1, le=168)
     life_invocations: int = Field(default=10_000, ge=1, le=1_000_000)
     output_kb: int = Field(default=64, ge=1, le=1024)
-    tool_calls: int = Field(default=500, ge=1, le=10_000)
-    model_calls: int = Field(default=10, ge=0, le=200)
+    tool_calls: int = Field(default=100_000, ge=1, le=10_000_000)
+    model_calls: int = Field(default=1000, ge=0, le=100_000)
 
 
 # The stop limits of a code turn that TASK-80.2 removed, and the operator
@@ -571,7 +571,7 @@ class TurnLimits(_Model):
 
     error_interval_minutes: int = Field(default=15, ge=0, le=1440)
     error_turns_per_day: int = Field(default=12, ge=0, le=288)
-    fix_attempts: int = Field(default=3, ge=1, le=20)
+    fix_attempts: int = Field(default=50, ge=1, le=1000)
     fix_quiet_hours: int = Field(default=24, ge=1, le=720)
     attention_interval_minutes: int = Field(default=60, ge=0, le=1440)
     attention_turns_per_day: int = Field(default=6, ge=0, le=288)
@@ -636,7 +636,7 @@ class Budget(_Model):
     """
 
     daily_usd: float | None = Field(default=None, ge=0, le=1000)
-    max_tool_calls: int = Field(default=20, ge=1, le=500)
+    max_tool_calls: int = Field(default=10_000, ge=1, le=1_000_000)
     max_tokens: int = Field(default=200_000, ge=1000, le=10_000_000)
 
 
@@ -856,7 +856,7 @@ class Guardrails(_Model):
         tuple[AllowedModel, ...], Field(max_length=50), AfterValidator(_distinct_models)
     ] = ()
     max_chain_depth: int = Field(default=10, ge=1, le=50)
-    max_model_calls: int | None = Field(default=None, ge=0, le=200)
+    max_model_calls: int | None = Field(default=None, ge=0, le=100_000)
     max_pipeline_changes_per_day: int = Field(default=50, ge=0, le=1000)
     sub_agent_depth: int = Field(default=0, ge=0, le=3)
     rollback: RollbackLimits = RollbackLimits()

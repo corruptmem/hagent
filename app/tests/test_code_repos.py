@@ -21,6 +21,7 @@ server, with a real git command. They cover design-code-first sections 5,
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import shutil
@@ -37,21 +38,27 @@ import pytest
 from hagent_app.agents import AgentsComponent
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.app import App, AppContext
+from hagent_app.code.goal import operator_sha
 from hagent_app.config import Config
-from hagent_app.envs import template
 from hagent_app.http import ChangeEvent, HttpServer
 from hagent_app.repos import ReposComponent, RepoService
 from hagent_app.repos.git import APP, BRANCH_REF, BranchRefusedError, Git, GitError
 from hagent_app.repos.render import (
-    CORE,
+    AGENT_TOML,
+    AGENTS_MD,
     LOCK,
-    OPERATOR_FILE,
     PROTECTED_PATHS,
     PYPROJECT,
+    core_block,
     core_data,
-    protected_files,
+    core_of,
+    definition_data,
+    operator_block,
+    operator_section,
     toml_document,
+    with_core,
 )
+from hagent_app.repos.service import read_written, store_written
 from hagent_app.settings import SettingsComponent
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
@@ -63,9 +70,7 @@ LAYOUT = {
     ".agents/skills/.gitkeep",
     ".gitignore",
     "AGENTS.md",
-    "OPERATOR.md",
     "agent.toml",
-    "core.toml",
     "env/pyproject.toml",
     "env/uv.lock",
     "knowledge/.gitkeep",
@@ -253,12 +258,12 @@ async def test_new_code_agent_gets_the_layout_and_one_app_commit(api: Api) -> No
     assert stat.S_IMODE(tree.stat().st_mode) == 0o700
     assert not (paths.git_dir / "hooks").exists()
     assert b"/state/tmp/" in (paths.git_dir / "info" / "exclude").read_bytes()
-    assert (tree / "AGENTS.md").read_text() == "Control the heating.\n"
-    operator = (tree / OPERATOR_FILE).read_text()
-    assert operator.endswith("Never set a flow temperature above 60 °C.\n")
-    core = tomllib.loads((tree / CORE).read_text())
-    assert core["kind"] == "code"
+    agents_md = (tree / AGENTS_MD).read_bytes()
+    assert agents_md.endswith(b"\nControl the heating.\n")
+    assert operator_section(agents_md) == "Never set a flow temperature above 60 °C."
+    core = tomllib.loads((tree / AGENT_TOML).read_text())["core"]
     assert core["name"] == "Heating"
+    assert "kind" not in core
     assert "instructions" not in core
     assert "operator_instructions" not in core
     # The entry function raises NotImplementedError.
@@ -282,25 +287,26 @@ async def test_definition_change_commits_protected_files_as_operator(
     log = await _log(git)
     assert log[0] == ("operator", "operator", "Apply the agent definition version 2")
     assert len(log) == 2
-    assert tomllib.loads((tree / CORE).read_text())["budget"]["daily_usd"] == 2.5
+    core = tomllib.loads((tree / AGENT_TOML).read_text())["core"]
+    assert core["budget"]["daily_usd"] == 2.5
     changed = await git.text("log", "-1", "--name-only", "--format=", BRANCH_REF)
-    assert changed.split() == [CORE]
+    assert changed.split() == [AGENT_TOML]
     # The index of the repository holds the new blob, so the tree is clean.
     assert not await git.dirty()
 
     agent = await api.put(agent, operator_instructions="Ask before you heat.")
     log = await _log(git)
     assert log[0][0] == "operator"
-    assert (tree / OPERATOR_FILE).read_text().endswith("Ask before you heat.\n")
+    assert operator_section((tree / AGENTS_MD).read_bytes()) == "Ask before you heat."
     changed = await git.text("log", "-1", "--name-only", "--format=", BRANCH_REF)
-    assert changed.split() == [OPERATOR_FILE]
+    assert changed.split() == [AGENTS_MD]
 
     # The instructions are the first text of AGENTS.md only: the agent owns
     # AGENTS.md after the first commit. A change makes no commit.
     count = len(log)
     await api.put(agent, instructions="New text.")
     assert len(await _log(git)) == count
-    assert (tree / "AGENTS.md").read_text() == "Keep the rooms warm.\n"
+    assert (tree / AGENTS_MD).read_text().endswith("\nKeep the rooms warm.\n")
     assert await api.service.events(agent["id"]) == []
 
 
@@ -313,7 +319,7 @@ async def test_operator_commit_holds_no_agent_work(api: Api) -> None:
     await api.put(agent, budget={"daily_usd": 1.0})
     git = api.git(agent)
     changed = await git.text("log", "-1", "--name-only", "--format=", BRANCH_REF)
-    assert changed.split() == [CORE]
+    assert changed.split() == [AGENT_TOML]
     assert await git.dirty()
 
 
@@ -324,22 +330,197 @@ async def test_changed_protected_file_is_restored_and_recorded(api: Api) -> None
     await api.flag(True)
     agent = await api.create(kind="code")
     tree = api.tree(agent)
-    approved = (tree / CORE).read_bytes()
-    (tree / CORE).write_text("budget = { daily_usd = 1000 }\n")
+    approved = (tree / PYPROJECT).read_bytes()
+    (tree / PYPROJECT).write_text("budget = { daily_usd = 1000 }\n")
     report = await api.service.sync(agent["id"])
     assert report is not None
-    assert [(r.path, r.reason) for r in report.restored] == [(CORE, "changed")]
+    assert [(r.path, r.reason) for r in report.restored] == [(PYPROJECT, "changed")]
     assert report.commit is None
-    assert (tree / CORE).read_bytes() == approved
+    assert (tree / PYPROJECT).read_bytes() == approved
     events = await api.service.events(agent["id"])
     assert [(e["kind"], e["path"], e["detail"]["reason"]) for e in events] == [
-        ("protected_file_restored", CORE, "changed")
+        ("protected_file_restored", PYPROJECT, "changed")
     ]
     assert len(await _log(api.git(agent))) == 1
     # A second sync finds nothing.
     report = await api.service.sync(agent["id"])
     assert report is not None
     assert report.restored == ()
+
+
+async def test_changed_rendered_parts_are_written_back_and_recorded(
+    api: Api,
+) -> None:
+    """TASK-109 phase 2: the agent owns agent.toml and AGENTS.md, but the
+    core and the operator section come from the definition. The sync
+    writes both parts back and keeps the other changes of the agent."""
+    await api.flag(True)
+    agent = await api.create(kind="code", operator_instructions="Heat to 21.")
+    tree = api.tree(agent)
+    toml = (tree / AGENT_TOML).read_text()
+    toml = toml.replace("\nname = ", '\nname = "Other"\nold_name = ', 1)
+    toml = 'invocation = "dict"\n' + toml.replace('invocation = "typed"\n', "")
+    (tree / AGENT_TOML).write_text(toml)
+    md = (tree / AGENTS_MD).read_text()
+    (tree / AGENTS_MD).write_text(
+        md.replace("Heat to 21.", "Heat to 30.") + "My own note.\n"
+    )
+    report = await api.service.sync(agent["id"])
+    assert report is not None
+    assert report.commit is None
+    events = [
+        (e["kind"], e["path"], e["detail"]["reason"])
+        for e in await api.service.events(agent["id"])
+    ]
+    assert events == [
+        ("rendered_part_restored", AGENT_TOML, "changed"),
+        ("rendered_part_restored", AGENTS_MD, "changed"),
+    ]
+    data = tomllib.loads((tree / AGENT_TOML).read_text())
+    defn = AgentDefinition.from_json(json.dumps(agent["definition"]))
+    assert data["core"] == core_of(core_block(defn).encode())
+    # The change of the agent outside the core stays.
+    assert data["invocation"] == "dict"
+    md_bytes = (tree / AGENTS_MD).read_bytes()
+    assert operator_section(md_bytes) == "Heat to 21."
+    assert md_bytes.endswith(b"My own note.\n")
+    assert await api.service.operator_instructions(_agent(agent)) == "Heat to 21."
+    # A second sync finds nothing.
+    await api.service.sync(agent["id"])
+    assert len(await api.service.events(agent["id"])) == 2
+
+
+def _agent(data: dict[str, Any]) -> Any:
+    """The part of an agent that ``operator_instructions`` reads."""
+    return _AgentStub(data)
+
+
+@dataclass
+class _AgentStub:
+    data: dict[str, Any]
+
+    @property
+    def id(self) -> str:
+        return str(self.data["id"])
+
+    @property
+    def definition(self) -> AgentDefinition:
+        return AgentDefinition.from_json(json.dumps(self.data["definition"]))
+
+
+async def test_a_damaged_operator_section_never_reads_as_empty(api: Api) -> None:
+    await api.flag(True)
+    agent = await api.create(kind="code", operator_instructions="Heat to 21.")
+    git = api.git(agent)
+    # An agent commit that removes the markers: the reader keeps the text.
+    await git.commit_files(APP, "Drop the markers", {AGENTS_MD: b"Nothing.\n"})
+    assert await api.service.operator_instructions(_agent(agent)) == "Heat to 21."
+    # An agent commit with another section text: the reader keeps the text
+    # that the sync wrote.
+    other = operator_block("Heat to 30.").encode()
+    await git.commit_files(APP, "Other text", {AGENTS_MD: other})
+    assert await api.service.operator_instructions(_agent(agent)) == "Heat to 21."
+
+
+def _old_core_toml(defn: AgentDefinition) -> bytes:
+    """core.toml as the renderer before TASK-109 wrote it."""
+    data = defn.to_data()
+    for name in ("instructions", "operator_instructions"):
+        data.pop(name, None)
+    for section, field in (("result", "schema"), ("on_failure", "value")):
+        value = data[section].get(field)
+        if value is not None:
+            data[section][field] = json.dumps(value, sort_keys=True, ensure_ascii=False)
+    header = (
+        "# core.toml: the operator settings of this agent (design-code-first 7).\n"
+        "#\n# hagent writes this file from the approved agent definition.\n\n"
+    )
+    return (header + toml_document(data)).encode()
+
+
+def _old_operator_md(defn: AgentDefinition) -> bytes:
+    text = defn.operator_instructions
+    body = text if text is not None else "The operator gave no instructions."
+    if not body.endswith("\n"):
+        body += "\n"
+    header = (
+        "<!--\nOPERATOR.md: the instructions of the operator. The agent must "
+        "follow them.\n-->\n\n"
+    )
+    return (header + body).encode()
+
+
+@pytest.mark.parametrize(
+    "operator",
+    [
+        "Keep the rooms at 20 °C.\nNever heat above 60 °C.",
+        "  Two paragraphs.\n\nThe second one ends with a newline.\n\n",
+        None,
+    ],
+)
+async def test_the_sync_migrates_the_old_layout(api: Api, operator: str | None) -> None:
+    """TASK-109: an agent of the old layout (core.toml and OPERATOR.md)
+    gets the core in agent.toml and the operator section in AGENTS.md. The
+    definition and the operator text stay byte for byte, so the goal hash
+    does not change."""
+    await api.flag(True)
+    agent = await api.create(
+        kind="code", instructions="Agent notes.", operator_instructions=operator
+    )
+    defn = AgentDefinition.from_json(json.dumps(agent["definition"]))
+    service = api.service
+    paths = service.paths(agent["id"])
+    git = api.git(agent)
+    tree = paths.tree
+    old_toml = b'entry = "agent:handle"\ninvocation = "typed"\n'
+    old = {
+        AGENT_TOML: old_toml,
+        AGENTS_MD: b"Agent notes.\n",
+        "core.toml": _old_core_toml(defn),
+        "OPERATOR.md": _old_operator_md(defn),
+    }
+    await git.commit_files(APP, "The old layout", old)
+    for path, data in old.items():
+        (tree / path).write_bytes(data)
+    written = read_written(paths.git_dir)
+    written["core.toml"] = hashlib.sha256(old["core.toml"]).hexdigest()
+    written["OPERATOR.md"] = hashlib.sha256(old["OPERATOR.md"]).hexdigest()
+    for key in ("agent.toml#core", "AGENTS.md#operator"):
+        written.pop(key, None)
+    store_written(paths.git_dir, written)
+    # An uncommitted change of the agent to agent.toml stays in the tree.
+    (tree / AGENT_TOML).write_bytes(old_toml + b"# my note\n")
+
+    report = await service.sync(agent["id"])
+    assert report is not None
+    assert report.commit is not None
+    assert report.restored == ()
+    assert await service.events(agent["id"]) == []
+    files = await _files(git)
+    assert "core.toml" not in files
+    assert "OPERATOR.md" not in files
+    assert not (tree / "core.toml").exists()
+    assert not (tree / "OPERATOR.md").exists()
+    for blob in (await git.blob(AGENT_TOML), (tree / AGENT_TOML).read_bytes()):
+        assert blob is not None
+        table = core_of(blob)
+        assert table is not None
+        back = AgentDefinition.from_json(json.dumps(definition_data(defn, table)))
+        assert back.to_data() == defn.to_data()
+    assert (tree / AGENT_TOML).read_bytes().startswith(old_toml + b"# my note\n")
+    for blob in (await git.blob(AGENTS_MD), (tree / AGENTS_MD).read_bytes()):
+        assert blob is not None
+        assert operator_section(blob) == (operator or "")
+        assert blob.endswith(b"Agent notes.\n")
+    text = await service.operator_instructions(_agent(agent))
+    assert text == (operator or "")
+    assert operator_sha(text) == operator_sha(defn.operator_instructions)
+    # A second sync is a no-op.
+    report = await service.sync(agent["id"])
+    assert report is not None
+    assert report.commit is None
+    assert report.restored == ()
+    assert await service.events(agent["id"]) == []
 
 
 async def test_links_and_folders_in_place_of_protected_files(api: Api) -> None:
@@ -355,10 +536,10 @@ async def test_links_and_folders_in_place_of_protected_files(api: Api) -> None:
     (outside / "pyproject.toml").write_text("app-secret-value")
     (outside / "uv.lock").write_text("app-secret-value")
 
-    (tree / CORE).unlink()
-    (tree / CORE).symlink_to(secret)
-    (tree / OPERATOR_FILE).unlink()
-    os.link(secret, tree / OPERATOR_FILE)
+    (tree / AGENT_TOML).unlink()
+    (tree / AGENT_TOML).symlink_to(secret)
+    (tree / AGENTS_MD).unlink()
+    os.link(secret, tree / AGENTS_MD)
     shutil.rmtree(tree / "env")
     (tree / "env").symlink_to(outside, target_is_directory=True)
 
@@ -366,12 +547,15 @@ async def test_links_and_folders_in_place_of_protected_files(api: Api) -> None:
     assert report is not None
     reasons = {r.path: r.reason for r in report.restored}
     assert reasons == {
-        CORE: "symlink",
-        OPERATOR_FILE: "hard_link",
         PYPROJECT: "symlink",
         # The restore of env/pyproject.toml made env/ a real folder again.
         LOCK: "missing",
     }
+    # The sync leaves a link in place of an agent file alone: the readers
+    # refuse it, and the sync writes no byte through it.
+    kinds = {e["kind"] for e in await api.service.events(agent["id"])}
+    assert kinds == {"protected_file_restored"}
+    assert (tree / AGENT_TOML).is_symlink()
     for path, data in approved.items():
         assert not (tree / path).is_symlink()
         assert (tree / path).read_bytes() == data
@@ -381,42 +565,41 @@ async def test_links_and_folders_in_place_of_protected_files(api: Api) -> None:
     assert (outside / "uv.lock").read_text() == "app-secret-value"
     events = await api.service.events(agent["id"])
     assert "app-secret-value" not in json.dumps(events)
-    assert not await api.git(agent).dirty()
+    # The links of the agent stay its own dirty changes.
+    assert await api.git(agent).dirty()
 
 
 async def test_folder_and_fifo_in_place_of_protected_files(api: Api) -> None:
     await api.flag(True)
     agent = await api.create(kind="code")
     tree = api.tree(agent)
-    approved = (tree / CORE).read_bytes()
-    (tree / CORE).unlink()
-    (tree / CORE).mkdir()
-    (tree / CORE / "x").write_text("x")
-    (tree / OPERATOR_FILE).unlink()
-    os.mkfifo(tree / OPERATOR_FILE)
+    approved = (tree / PYPROJECT).read_bytes()
+    (tree / PYPROJECT).unlink()
+    (tree / PYPROJECT).mkdir()
+    (tree / PYPROJECT / "x").write_text("x")
     (tree / LOCK).unlink()
+    os.mkfifo(tree / LOCK)
     report = await api.service.sync(agent["id"])
     assert report is not None
     assert {r.path: r.reason for r in report.restored} == {
-        CORE: "not_a_file",
-        OPERATOR_FILE: "not_a_file",
-        LOCK: "missing",
+        PYPROJECT: "not_a_file",
+        LOCK: "not_a_file",
     }
-    assert (tree / CORE).read_bytes() == approved
-    assert (tree / OPERATOR_FILE).is_file()
+    assert (tree / PYPROJECT).read_bytes() == approved
+    assert (tree / LOCK).is_file()
 
 
 async def test_wrong_mode_of_a_protected_file_is_restored(api: Api) -> None:
     await api.flag(True)
     agent = await api.create(kind="code")
     tree = api.tree(agent)
-    approved = (tree / CORE).read_bytes()
-    (tree / CORE).chmod(0o755)
+    approved = (tree / PYPROJECT).read_bytes()
+    (tree / PYPROJECT).chmod(0o755)
     report = await api.service.sync(agent["id"])
     assert report is not None
-    assert [(r.path, r.reason) for r in report.restored] == [(CORE, "mode")]
-    assert stat.S_IMODE((tree / CORE).stat().st_mode) == 0o600
-    assert (tree / CORE).read_bytes() == approved
+    assert [(r.path, r.reason) for r in report.restored] == [(PYPROJECT, "mode")]
+    assert stat.S_IMODE((tree / PYPROJECT).stat().st_mode) == 0o600
+    assert (tree / PYPROJECT).read_bytes() == approved
     assert not await api.git(agent).dirty()
 
 
@@ -428,16 +611,16 @@ async def test_new_bytes_and_a_wrong_mode_give_the_reason_changed(
     await api.flag(True)
     agent = await api.create(kind="code")
     tree = api.tree(agent)
-    approved = (tree / CORE).read_bytes()
-    (tree / CORE).write_text("budget = { daily_usd = 1000 }\n")
-    (tree / CORE).chmod(0o644)
+    approved = (tree / PYPROJECT).read_bytes()
+    (tree / PYPROJECT).write_text("budget = { daily_usd = 1000 }\n")
+    (tree / PYPROJECT).chmod(0o644)
     report = await api.service.sync(agent["id"])
     assert report is not None
     assert [(r.path, r.reason, r.also) for r in report.restored] == [
-        (CORE, "changed", ("mode",))
+        (PYPROJECT, "changed", ("mode",))
     ]
-    assert (tree / CORE).read_bytes() == approved
-    assert stat.S_IMODE((tree / CORE).stat().st_mode) == 0o600
+    assert (tree / PYPROJECT).read_bytes() == approved
+    assert stat.S_IMODE((tree / PYPROJECT).stat().st_mode) == 0o600
     events = await api.service.events(agent["id"])
     assert [e["detail"]["reason"] for e in events] == ["changed"]
     assert events[0]["detail"]["also"] == ["mode"]
@@ -479,7 +662,7 @@ async def test_failed_index_update_keeps_the_commit_and_next_sync_repairs(
 
     ``index.lock`` exists during the index update after ``update-ref``. The
     commit stays and the sync does not fail. The index then holds the old
-    blob of core.toml. The next sync updates the index entry, so a plain
+    blob of agent.toml. The next sync updates the index entry, so a plain
     ``git commit`` cannot store the old content.
     """
     await api.flag(True)
@@ -489,7 +672,7 @@ async def test_failed_index_update_keeps_the_commit_and_next_sync_repairs(
     paths = api.service.paths(agent["id"])
     head = await git.head()
     assert head is not None
-    old_index = await _index_sha(git, CORE)
+    old_index = await _index_sha(git, AGENT_TOML)
     monkeypatch.setattr(
         api.service, "_git", lambda p: _LockedIndexGit(p.git_dir, p.tree, p.home)
     )
@@ -497,10 +680,10 @@ async def test_failed_index_update_keeps_the_commit_and_next_sync_repairs(
     # commit_files on its own: the update of the real index fails, and the
     # method returns the new commit.
     locked = api.service.git(agent["id"])
-    new = await locked.commit_files(APP, "Bytes", {CORE: b"x = 1\n"})
+    new = await locked.commit_files(APP, "Bytes", {AGENT_TOML: b"x = 1\n"})
     assert new is not None
     assert await git.head() == new
-    assert await _index_sha(git, CORE) == old_index
+    assert await _index_sha(git, AGENT_TOML) == old_index
     (paths.git_dir / "index.lock").unlink()
 
     # The sync: it commits the approved content of the new definition, and
@@ -508,14 +691,14 @@ async def test_failed_index_update_keeps_the_commit_and_next_sync_repairs(
     caplog.clear()
     agent = await api.put(agent, budget={"daily_usd": 2.5})
     assert "cannot sync" not in caplog.text
-    approved = protected_files(
-        AgentDefinition.from_json(json.dumps(agent["definition"])), template()
-    )
-    assert await git.blob(CORE) == approved[CORE]
+    defn = AgentDefinition.from_json(json.dumps(agent["definition"]))
+    assert await git.blob(AGENT_TOML) == with_core(b"x = 1\n", defn)
     assert (await _log(git))[0][0] == "operator"
     assert await git.text("rev-parse", f"{BRANCH_REF}~2") == head + "\n"
-    assert await _index_sha(git, CORE) == old_index
-    assert (tree / CORE).read_bytes() == approved[CORE]
+    assert await _index_sha(git, AGENT_TOML) == old_index
+    assert core_of((tree / AGENT_TOML).read_bytes()) == core_of(
+        core_block(defn).encode()
+    )
     assert await git.dirty()
 
     # The lock is gone: the next sync updates the index entry and commits
@@ -526,9 +709,9 @@ async def test_failed_index_update_keeps_the_commit_and_next_sync_repairs(
     assert report is not None
     assert report.commit is None
     assert report.restored == ()
-    assert await _index_sha(git, CORE) == await _main_sha(git, CORE)
-    assert not await git.dirty()
-    # A plain commit now finds nothing to commit for core.toml.
+    assert await _index_sha(git, AGENT_TOML) == await _main_sha(git, AGENT_TOML)
+    # The tree keeps its own agent.toml (without "x = 1"): it stays dirty.
+    # A plain commit now finds nothing staged.
     staged = await git.text("diff", "--cached", "--name-only", BRANCH_REF)
     assert staged == ""
 
@@ -539,15 +722,15 @@ async def test_sync_repairs_an_index_entry_that_the_agent_staged(api: Api) -> No
     agent = await api.create(kind="code")
     git = api.git(agent)
     tree = api.tree(agent)
-    approved = (tree / CORE).read_bytes()
-    (tree / CORE).write_text("budget = { daily_usd = 1000 }\n")
-    await git.run("add", "--", CORE)
-    (tree / CORE).write_bytes(approved)
-    assert await _index_sha(git, CORE) != await _main_sha(git, CORE)
+    approved = (tree / PYPROJECT).read_bytes()
+    (tree / PYPROJECT).write_text("budget = { daily_usd = 1000 }\n")
+    await git.run("add", "--", PYPROJECT)
+    (tree / PYPROJECT).write_bytes(approved)
+    assert await _index_sha(git, PYPROJECT) != await _main_sha(git, PYPROJECT)
     report = await api.service.sync(agent["id"])
     assert report is not None
     assert report.restored == ()
-    assert await _index_sha(git, CORE) == await _main_sha(git, CORE)
+    assert await _index_sha(git, PYPROJECT) == await _main_sha(git, PYPROJECT)
     assert not await git.dirty()
 
 
@@ -580,7 +763,7 @@ async def test_concurrent_commit_keeps_main_and_next_sync_commits(
     await api.flag(True)
     agent = await api.create(kind="code")
     git = api.git(agent)
-    old_core = await git.blob(CORE)
+    old_toml = await git.blob(AGENT_TOML)
     monkeypatch.setattr(_RacingGit, "raced", None)
     monkeypatch.setattr(
         api.service, "_git", lambda p: _RacingGit(p.git_dir, p.tree, p.home)
@@ -590,10 +773,10 @@ async def test_concurrent_commit_keeps_main_and_next_sync_commits(
     raced = _RacingGit.raced
     assert raced is not None
     # update-ref refused to move main: it keeps the concurrent commit and
-    # the old core.toml, and the sync failed.
+    # the old agent.toml, and the sync failed.
     assert "cannot sync" in caplog.text
     assert await git.head() == raced
-    assert await git.blob(CORE) == old_core
+    assert await git.blob(AGENT_TOML) == old_toml
     assert (await _log(git))[0] == ("app", "app", "Race")
 
     # The next sync commits the approved content on top of the race commit.
@@ -601,13 +784,12 @@ async def test_concurrent_commit_keeps_main_and_next_sync_commits(
     report = await api.service.sync(agent["id"])
     assert report is not None
     assert report.commit is not None
-    approved = protected_files(
-        AgentDefinition.from_json(json.dumps(agent["definition"])), template()
-    )
-    assert await git.blob(CORE) == approved[CORE]
+    defn = AgentDefinition.from_json(json.dumps(agent["definition"]))
+    assert old_toml is not None
+    assert await git.blob(AGENT_TOML) == with_core(old_toml, defn)
     parent = await git.text("rev-parse", report.commit + "^")
     assert parent.strip() == raced
-    assert await _index_sha(git, CORE) == await _main_sha(git, CORE)
+    assert await _index_sha(git, AGENT_TOML) == await _main_sha(git, AGENT_TOML)
 
 
 async def test_operator_commit_holds_the_approved_bytes(api: Api) -> None:
@@ -620,19 +802,19 @@ async def test_operator_commit_holds_the_approved_bytes(api: Api) -> None:
     # Staged work of the agent stays staged and out of the commit.
     (tree / "knowledge/notes.md").write_text("A note.\n")
     await git.run("add", "--", "knowledge/notes.md")
-    (tree / CORE).write_text("budget = { daily_usd = 1000 }\n")
-    new = await git.commit_files(APP, "Bytes", {CORE: b"x = 1\n"})
+    (tree / PYPROJECT).write_text("budget = { daily_usd = 1000 }\n")
+    new = await git.commit_files(APP, "Bytes", {PYPROJECT: b"x = 1\n"})
     assert new is not None
     assert await git.head() == new
-    assert await git.blob(CORE) == b"x = 1\n"
+    assert await git.blob(PYPROJECT) == b"x = 1\n"
     parent = await git.text("rev-parse", new + "^")
     assert parent.strip() == head
     changed = await git.text("log", "-1", "--name-only", "--format=", BRANCH_REF)
-    assert changed.split() == [CORE]
+    assert changed.split() == [PYPROJECT]
     staged = await git.text("diff", "--cached", "--name-only", BRANCH_REF)
     assert staged.split() == ["knowledge/notes.md"]
     # The same bytes again make no commit.
-    assert await git.commit_files(APP, "Again", {CORE: b"x = 1\n"}) is None
+    assert await git.commit_files(APP, "Again", {PYPROJECT: b"x = 1\n"}) is None
     assert await git.head() == new
     # No temporary index stays in the git directory.
     paths = api.service.paths(agent["id"])
@@ -711,13 +893,13 @@ async def test_hostile_hook_filter_and_config_never_run(
     monkeypatch.setenv("GIT_EXTERNAL_DIFF", str(evil / "evil.sh"))
 
     # Each git path of the app: a definition change (the internal steps of
-    # the operator commit of core.toml and the index check), a restore, the
+    # the operator commit of agent.toml and the index check), a restore, the
     # dirty check, a diff and a full commit (add and commit).
     agent = await api.put(agent, budget={"daily_usd": 3.0})
-    (tree / OPERATOR_FILE).write_text("changed")
+    (tree / LOCK).write_text("changed")
     report = await api.service.sync(agent["id"])
     assert report is not None
-    assert [r.path for r in report.restored] == [OPERATOR_FILE]
+    assert [r.path for r in report.restored] == [LOCK]
     (tree / "AGENTS.md").write_text("changed")
     git = api.git(agent)
     assert await git.dirty()
@@ -766,21 +948,21 @@ async def test_attributes_in_the_tree_change_no_stored_bytes(api: Api) -> None:
     git = api.git(agent)
     (tree / ".gitattributes").write_text(
         "* ident text=auto eol=lf\n"
-        f"{CORE} working-tree-encoding=UTF-16\n"
-        f"{OPERATOR_FILE} ident text eol=lf\n"
+        f"{AGENT_TOML} working-tree-encoding=UTF-16\n"
+        f"{AGENTS_MD} ident text eol=lf\n"
     )
     agent = await api.put(
         agent,
         budget={"daily_usd": 4.0},
         operator_instructions="Line one.\r\n$Id: keep $\r\nLine three.",
     )
-    approved = protected_files(
-        AgentDefinition.from_json(json.dumps(agent["definition"])), template()
-    )
-    assert b"\r\n" in approved[OPERATOR_FILE]
-    for path in (CORE, OPERATOR_FILE):
-        assert await git.blob(path) == approved[path], path
-        assert (tree / path).read_bytes() == approved[path], path
+    for path in (AGENT_TOML, AGENTS_MD):
+        blob = await git.blob(path)
+        assert blob is not None
+        assert blob == (tree / path).read_bytes(), path
+    blob = await git.blob(AGENTS_MD)
+    assert blob is not None
+    assert operator_section(blob) == "Line one.\r\n$Id: keep $\r\nLine three."
     assert (await _log(git))[0][0] == "operator"
     # A second sync finds nothing to commit and fails nowhere.
     report = await api.service.sync(agent["id"])
@@ -864,7 +1046,7 @@ async def test_commit_refuses_a_repository_with_another_branch(api: Api) -> None
 # ------------------------------------------------------------ rendering
 
 
-def test_core_toml_round_trips_hostile_text() -> None:
+def test_core_round_trips_hostile_text() -> None:
     hostile = 'quote " back \\ triple """ new\nline tab\t nul \x00 del \x7f é 🔥'
     defn = AgentDefinition.from_json(
         json.dumps(
@@ -902,6 +1084,10 @@ def test_core_toml_round_trips_hostile_text() -> None:
     assert parsed["guardrails"]["models"][0]["model"] == hostile
     # The same definition gives the same bytes.
     assert toml_document(core_data(defn)) == toml_document(data)
+    # The core table of agent.toml gives the definition back.
+    table = core_of(with_core(b'entry = "agent:handle"\n', defn))
+    assert table is not None
+    assert AgentDefinition.from_json(json.dumps(definition_data(defn, table))) == defn
 
 
 # --------------------------------------------------------------- as root
@@ -936,10 +1122,10 @@ async def test_tree_of_another_uid_works_with_safe_directory(tmp_path: Path) -> 
         assert paths.git_dir.stat().st_uid == 0
         git = service.git(created.id)
         assert not await git.dirty()
-        (paths.tree / CORE).write_text("x")
+        (paths.tree / PYPROJECT).write_text("x")
         report = await service.sync(created.id)
         assert report is not None
-        assert [r.path for r in report.restored] == [CORE]
-        assert (paths.tree / CORE).stat().st_uid == uid
+        assert [r.path for r in report.restored] == [PYPROJECT]
+        assert (paths.tree / PYPROJECT).stat().st_uid == uid
     finally:
         await db.close()

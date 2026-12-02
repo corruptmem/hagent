@@ -51,6 +51,8 @@ of the git directory (``git_size``).
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import functools
 import hashlib
 import json
 import logging
@@ -68,11 +70,20 @@ from hagent_app.envs.store import EnvStore
 from hagent_app.repos import brain
 from hagent_app.repos.git import APP, BRANCH_REF, OPERATOR, Git, GitError
 from hagent_app.repos.render import (
+    AGENT_TOML,
+    AGENTS_MD,
     GIT_EXCLUDES,
     LOCK,
+    OLD_PATHS,
     PYPROJECT,
+    SpliceError,
+    core_block,
+    core_of,
     layout_files,
+    operator_section,
     protected_files,
+    with_core,
+    with_operator,
 )
 from hagent_app.repos.tree import Refusal, prepare_root, read_file, write_file
 
@@ -90,6 +101,12 @@ GIT_DIR = "git"
 # is refused, and the app writes the approved content back.
 READ_LIMIT = 4 * 1024 * 1024
 RESTORED = "protected_file_restored"
+# The repository event of a rendered part (the core or the operator section)
+# that the sync wrote back (TASK-109).
+PART_RESTORED = "rendered_part_restored"
+# The keys of the written record for the rendered parts.
+CORE_PART = f"{AGENT_TOML}#core"
+OPERATOR_PART = f"{AGENTS_MD}#operator"
 # The repository event of a brain file that the brain commit skipped
 # (TASK-66.18). ``main`` keeps the old bytes of that path.
 BRAIN_SKIPPED = "brain_file_skipped"
@@ -158,6 +175,14 @@ def _env_of(approved: dict[str, bytes]) -> EnvFiles:
 
 def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def _part_sha(part: object) -> str:
+    """The hash of a rendered part: the text of the operator section, or
+    the data of the core."""
+    if isinstance(part, str):
+        return _sha256(part.encode())
+    return _sha256(json.dumps(part, sort_keys=True).encode())
 
 
 def read_written(git_dir: Path) -> dict[str, str]:
@@ -345,7 +370,30 @@ class RepoService:
 
     async def approved_files(self, agent: Agent) -> dict[str, bytes]:
         """The approved content of each protected file of ``agent``."""
-        return protected_files(agent.definition, await self._envs.ensure(agent.id))
+        return protected_files(await self._envs.ensure(agent.id))
+
+    async def operator_instructions(self, agent: Agent) -> str:
+        """The operator instructions of ``agent``: the operator section of
+        ``AGENTS.md`` in ``main`` (TASK-109). The section counts only when
+        it holds the text that the sync wrote last. Else, and for an agent
+        with no repository, the text of the definition. A missing or
+        damaged section never reads as empty."""
+        fallback = agent.definition.operator_instructions or ""
+        paths = self.paths(agent.id)
+        if not paths.git_dir.exists():
+            return fallback
+        git = self._git(paths)
+        try:
+            data = await git.blob(AGENTS_MD)
+        except GitError:
+            return fallback
+        text = None if data is None else operator_section(data)
+        if text is None:
+            return fallback
+        written = await asyncio.to_thread(read_written, paths.git_dir)
+        if written.get(OPERATOR_PART) != _sha256(text.encode()):
+            return fallback
+        return text
 
     def _lock(self, agent_id: str) -> asyncio.Lock:
         lock = self._locks.get(agent_id)
@@ -484,9 +532,7 @@ class RepoService:
             owner = await self._owner(agent_id) if self._owner is not None else None
             created = False
             # The first sync stores a copy of the base template (TASK-66.3).
-            approved = protected_files(
-                agent.definition, await self._envs.ensure(agent_id)
-            )
+            approved = protected_files(await self._envs.ensure(agent_id))
             if not paths.git_dir.exists() or await git.head() is None:
                 await self._create(agent, paths, git, owner, approved)
                 created = True
@@ -562,16 +608,167 @@ class RepoService:
                 changed.append(path)
         if restored:
             await self._record(agent.id, restored, approved_files)
+        parts, removed, part_events = await self._sync_parts(
+            agent, paths, git, owner, written, approved_files
+        )
+        if part_events:
+            await self._record_parts(agent.id, part_events)
         commit = None
-        if changed:
+        files = {path: approved_files[path] for path in changed} | parts
+        if files or removed:
             # The commit holds the approved bytes, not the bytes in the tree.
             commit = await git.commit_files(
                 OPERATOR,
                 f"Apply the agent definition version {agent.version}",
-                {path: approved_files[path] for path in changed},
+                files,
+                removed=removed,
             )
-        await self._repair_index(agent.id, git, tuple(approved_files))
+        await asyncio.to_thread(self._drop_old, paths, written)
+        await self._repair_index(
+            agent.id, git, (*approved_files, AGENT_TOML, AGENTS_MD)
+        )
         return tuple(restored), commit
+
+    async def _sync_parts(  # noqa: PLR0913, PLR0917 - one argument for each part of the sync
+        self,
+        agent: Agent,
+        paths: RepoPaths,
+        git: Git,
+        owner: int | None,
+        written: dict[str, str],
+        approved: dict[str, bytes],
+    ) -> tuple[dict[str, bytes], list[str], list[tuple[str, str]]]:
+        """Sync the rendered parts (TASK-109): the core in ``agent.toml``
+        and the operator section in ``AGENTS.md``.
+
+        For each file, the tree gets its own bytes with the current part,
+        and ``main`` gets its committed bytes with the current part. So an
+        uncommitted change of the agent to the rest of the file stays in
+        the tree, and the operator commit holds only the part. A part in
+        the tree that differs from the part that the sync wrote last is a
+        change of the agent: the sync writes the part back and records the
+        event ``rendered_part_restored``.
+
+        It also removes the files of the old layout (``core.toml`` and
+        ``OPERATOR.md``) from ``main``. Return the files to commit, the
+        paths to remove from ``main`` and the events (path, reason).
+        """
+        definition = agent.definition
+        operator = definition.operator_instructions
+        core_text = core_block(definition)
+        core_want = core_of(core_text.encode())
+        layout = layout_files(definition, _env_of(approved))
+
+        def render_core(data: bytes) -> bytes:
+            return with_core(data, definition)
+
+        def render_operator(data: bytes) -> bytes:
+            return with_operator(data, operator)
+
+        renders: dict[
+            str,
+            tuple[str, Callable[[bytes], bytes], Callable[[bytes], object], object],
+        ] = {
+            AGENT_TOML: (CORE_PART, render_core, core_of, core_want),
+            AGENTS_MD: (
+                OPERATOR_PART,
+                render_operator,
+                operator_section,
+                operator or "",
+            ),
+        }
+        commit: dict[str, bytes] = {}
+        events: list[tuple[str, str]] = []
+        for path, (key, render, part_of, want) in renders.items():
+            want_sha = _part_sha(want)
+            committed = await git.blob(path)
+            # The agent owns the file and its mode.
+            current = await asyncio.to_thread(
+                functools.partial(read_file, any_mode=True),
+                paths.tree,
+                path,
+                READ_LIMIT,
+            )
+            base = committed if committed is not None else layout[path]
+            try:
+                committed_new = render(base)
+            except SpliceError:
+                committed_new = layout[path]
+            reason: str | None = None
+            # The file belongs to the agent. A file that the app cannot read
+            # (a link, a folder) or cannot change (not valid TOML) stays as
+            # it is: the readers refuse it, and the agent repairs it.
+            tree_new: bytes | None = None
+            if not isinstance(current, Refusal):
+                with contextlib.suppress(SpliceError):
+                    tree_new = render(current)
+                if tree_new is not None:
+                    part = part_of(current)
+                    if part != want:
+                        ours = written.get(key)
+                        if ours is None:
+                            # The first rendering (a new file, or the
+                            # migration of the old layout): no event.
+                            pass
+                        elif part is None:
+                            reason = "damaged"
+                        elif _part_sha(part) != ours:
+                            reason = "changed"
+            if reason is not None and committed is not None:
+                events.append((path, reason))
+            if written.get(key) != want_sha:
+                written[key] = want_sha
+                await asyncio.to_thread(store_written, paths.git_dir, written)
+            if tree_new is not None and current != tree_new:
+                await asyncio.to_thread(write_file, paths.tree, path, tree_new, owner)
+            if committed != committed_new:
+                commit[path] = committed_new
+        removed = [p for p in OLD_PATHS if await git.blob(p) is not None]
+        return commit, removed, events
+
+    @staticmethod
+    def _drop_old(paths: RepoPaths, written: dict[str, str]) -> None:
+        """Remove the files of the old layout from the tree, when they hold
+        the bytes that the sync wrote, and forget their record."""
+        changed = False
+        for path in OLD_PATHS:
+            current = read_file(paths.tree, path, READ_LIMIT, any_mode=True)
+            ours = written.get(path)
+            if (
+                isinstance(current, bytes)
+                and ours is not None
+                and _sha256(current) == ours
+            ):
+                with contextlib.suppress(OSError):
+                    (paths.tree / path).unlink()
+            if path in written and not (paths.tree / path).exists():
+                written.pop(path)
+                changed = True
+        if changed:
+            store_written(paths.git_dir, written)
+
+    async def _record_parts(self, agent_id: str, events: list[tuple[str, str]]) -> None:
+        now = _now()
+        rows = [
+            (agent_id, PART_RESTORED, path, json.dumps({"reason": reason}), now)
+            for path, reason in events
+        ]
+        for path, reason in events:
+            _LOG.warning(
+                "code agent %s: wrote back the rendered part of %s (%s)",
+                agent_id,
+                path,
+                reason,
+            )
+
+        def insert(conn: Any) -> None:
+            conn.executemany(
+                "INSERT INTO code_repo_events (agent_id, kind, path, detail, "
+                "created_at) VALUES (?, ?, ?, ?, ?)",
+                rows,
+            )
+
+        await self._db.run(insert)
 
     async def _repair_index(
         self, agent_id: str, git: Git, paths: tuple[str, ...]
