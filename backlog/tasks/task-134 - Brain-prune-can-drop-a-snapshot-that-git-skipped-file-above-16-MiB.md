@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-02 20:51'
-updated_date: '2026-12-02 21:16'
+updated_date: '2026-12-02 21:22'
 labels: []
 dependencies: []
 priority: medium
@@ -22,7 +22,7 @@ TASK-130 review S1 (older than TASK-130): RepoService.brain_runs treats a run as
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 A run with a skipped file is never pruned while git lacks that file
-- [ ] #2 Test with a snapshot above the file limit
+- [x] #2 Test with a snapshot above the file limit
 <!-- AC:END -->
 
 ## Implementation Plan
