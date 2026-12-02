@@ -462,6 +462,7 @@ class GuardChecker:
             return []
         operator = await self.operator(agent, snap)
         records: list[GuardRecord] = []
+        calls = 0
         for item in changes:
             if isinstance(item, tuple):
                 path, refused = item
@@ -478,7 +479,16 @@ class GuardChecker:
                 verdict = Verdict(accepted=False, reason=reason)
             elif model is None:
                 verdict = Verdict(accepted=False, reason=missing or "no judge model")
+            elif calls + len(config.questions) > guard.MAX_JUDGE_CALLS_PER_CHECK:
+                verdict = Verdict(
+                    accepted=False,
+                    reason=(
+                        "the check reached its limit of "
+                        f"{guard.MAX_JUDGE_CALLS_PER_CHECK} judge calls"
+                    ),
+                )
             else:
+                calls += len(config.questions)
                 verdict = await guard.judge_change(model, config, change, operator)
             record = GuardRecord(
                 change.path,

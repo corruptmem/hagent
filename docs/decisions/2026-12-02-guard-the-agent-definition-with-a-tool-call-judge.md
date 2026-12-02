@@ -68,9 +68,11 @@ replaces the helper later.
    (both have `tools`, `inputs` and `outputs`). `kind`, `instructions`
    and `operator_instructions` are not in the file. The app database
    keeps the definition versions. The app applies a valid `[core]` of
-   the accepted snapshot as a new definition version with the actor
-   `agent`. The app check of the definition and the backstops apply to
-   it.
+   the accepted snapshot as a new definition version (change `edit`).
+   A definition version has no actor field. The record of the guarded
+   change names the version (`applied`: "definition version N"), so the
+   record shows that the agent made it. The app check of the definition
+   and the backstops apply to it.
 
 2. **One instructions file.** `AGENTS.md` holds the operator section
    between two marker lines. The text between the markers is the
@@ -95,9 +97,13 @@ replaces the helper later.
    instructions and the question. It does not see the conversation. The
    judge configuration comes from the accepted snapshot of `agent.toml`,
    never from the file under judgement. The `[judge]` table has two
-   keys: `paths` and `questions`. A missing or invalid table gives the
-   defaults, never "no judge". `agent.toml` always stays guarded, so the
-   table guards itself. The judge model comes from the installation
+   keys: `paths` and `questions`. The defaults are a floor (review of
+   TASK-109): the table adds patterns and questions and never removes a
+   default one. So `agent.toml` always stays guarded, and the table
+   guards itself. A missing or invalid table adds nothing, never "no
+   judge". One diff check makes at most 2,000 judge calls
+   (`MAX_JUDGE_CALLS_PER_CHECK`), a runaway limit far above normal use.
+   At the limit, the check rejects each remaining change (fail closed). The judge model comes from the installation
    setting `guard_judge_model`, which only the operator sets (review of
    TASK-109). The first text used the summary model of the agent, but
    the agent can change that model in `[core]`, and so choose a weaker

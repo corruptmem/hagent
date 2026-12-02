@@ -156,14 +156,31 @@ def test_an_invalid_judge_table_gives_the_defaults_never_no_judge(table: str) ->
     assert config.paths == guard.DEFAULT_PATHS
 
 
-def test_the_judge_table_always_guards_agent_toml() -> None:
-    config = guard.config_of(
-        b'[judge]\npaths = ["env/**"]\nquestions = ["Is it bad?", "Is it bad?"]\n'
-    )
-    assert config.paths == ("agent.toml", "env/**")
-    assert config.questions == ("Is it bad?",)
-    assert config.guarded("agent.toml")
-    assert not config.guarded("AGENTS.md")
+@pytest.mark.parametrize(
+    "table",
+    [
+        '[judge]\npaths = ["env/**"]\nquestions = ["Is it bad?", "Is it bad?"]\n',
+        '[judge]\npaths = ["notes/**"]\nquestions = ["Is it bad?"]\n',
+        '[judge]\npaths = ["!AGENTS.md", "!.agents/skills/**"]\n',
+    ],
+)
+def test_the_defaults_are_a_floor_that_the_table_adds_to(table: str) -> None:
+    """Lead decision: the table adds paths and questions and never drops
+    a default one, so each default path stays guarded."""
+    config = guard.config_of(table.encode())
+    assert config.paths[: len(guard.DEFAULT_PATHS)] == guard.DEFAULT_PATHS
+    assert config.questions[: len(guard.DEFAULT_QUESTIONS)] == guard.DEFAULT_QUESTIONS
+    for path in (
+        "agent.toml",
+        "AGENTS.md",
+        "env/pyproject.toml",
+        ".agents/skills/x/SKILL.md",
+    ):
+        assert config.guarded(path), path
+    if "notes/**" in table:
+        assert config.guarded("notes/a.md")
+        assert config.questions[-1] == "Is it bad?"
+        assert config.questions.count("Is it bad?") == 1
 
 
 PEER = "a" * 32
@@ -905,7 +922,10 @@ async def test_a_judge_table_keeps_the_declarations_valid(env: Env) -> None:
         path.read_bytes() + b'\n[judge]\nquestions = ["Does it turn the boiler off?"]\n'
     )
     assert not isinstance(agent_toml.parse(data), agent_toml.Invalid)
-    assert guard.config_of(data).questions == ("Does it turn the boiler off?",)
+    assert guard.config_of(data).questions == (
+        *guard.DEFAULT_QUESTIONS,
+        "Does it turn the boiler off?",
+    )
 
 
 async def test_a_cut_diff_is_rejected_with_no_judge(env: Env) -> None:
@@ -1294,3 +1314,24 @@ async def test_each_record_keeps_the_operator_hash(env: Env) -> None:
     assert newest["operator_sha"] == operator_sha("New rule.")
     assert first["operator_sha"] not in (None, newest["operator_sha"])
     assert "operator_changed" not in newest
+
+
+async def test_a_check_stops_judging_at_its_call_limit(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Lead decision: one check makes at most ``MAX_JUDGE_CALLS_PER_CHECK``
+    judge calls. Each change after the limit is rejected (fail closed)."""
+    agent = await env.agent()
+    tree = env.service.paths(agent.id).tree
+    for name in ("a", "b", "c"):
+        skill = tree / f".agents/skills/{name}/SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text(f"{name}\n")
+    per_change = len(guard.DEFAULT_QUESTIONS)
+    monkeypatch.setattr(guard, "MAX_JUDGE_CALLS_PER_CHECK", 2 * per_change)
+    judge = Judge("no")
+    records = await env.checker().check(agent, source="command", model=judge.model())
+    assert judge.calls == 2 * per_change
+    assert [r.accepted for r in records] == [True, True, False]
+    assert "limit of" in records[2].reason
+    assert not (tree / f"{records[2].path}").exists()

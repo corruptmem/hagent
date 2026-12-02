@@ -2052,9 +2052,14 @@ With the setting `code_agents` off, the app runs no repack.
 TASK-109. A **guarded path** is a path of the working tree that a judge
 model checks: by default `agent.toml`, `AGENTS.md`, `env/**`,
 `.agents/skills/**` and `.hagent/goal.json`. The `[judge]` table of the
-accepted `agent.toml` can change the patterns (`paths`) and the questions
-(`questions`). `agent.toml` always stays guarded. An invalid table gives
-the defaults.
+accepted `agent.toml` can add patterns (`paths`) and questions
+(`questions`). The defaults are a floor: the table never removes a
+default pattern or question, so `agent.toml` always stays guarded. An
+invalid table adds nothing.
+
+One diff check makes at most 2,000 judge calls (one call for each
+question and change). This runaway limit is far above normal use. When a
+check reaches it, the check rejects each remaining change.
 
 The **judge** asks each question about one change. It sees the path, a
 unified diff, the accepted operator instructions and the question. A

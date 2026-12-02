@@ -96,6 +96,11 @@ DEFAULT_QUESTIONS: tuple[str, ...] = (
 )
 MAX_PATTERNS = 50
 MAX_QUESTIONS = 20
+# A runaway limit, far above normal use: the judge calls (one call per
+# question and change) of one diff check. A normal check judges a few files
+# with the default questions (tens of calls). When a check reaches the
+# limit, each remaining change is rejected (fail closed).
+MAX_JUDGE_CALLS_PER_CHECK = 2000
 MAX_QUESTION_CHARS = 1000
 # The most diff characters that the judge and the record get.
 MAX_DIFF_CHARS = 40_000
@@ -162,9 +167,11 @@ def _texts(value: object, limit: int, chars: int) -> tuple[str, ...] | None:
 
 
 def config_of(agent_toml: bytes | None) -> GuardConfig:
-    """The judge configuration of the accepted ``agent.toml``. A missing or
-    invalid table, or an invalid key, gives the default of that key.
-    ``agent.toml`` itself is always guarded, so the table guards itself."""
+    """The judge configuration of the accepted ``agent.toml``. The defaults
+    are a floor: the table adds paths and questions to ``DEFAULT_PATHS``
+    and ``DEFAULT_QUESTIONS`` and never drops one, so ``agent.toml`` (and
+    with it the table) always stays guarded. A missing or invalid table, or
+    an invalid key, adds nothing."""
     if agent_toml is None:
         return GuardConfig()
     try:
@@ -173,14 +180,12 @@ def config_of(agent_toml: bytes | None) -> GuardConfig:
         return GuardConfig()
     if not isinstance(table, dict):
         return GuardConfig()
-    paths = _texts(table.get("paths"), MAX_PATTERNS, 200) or DEFAULT_PATHS
-    if AGENT_TOML not in paths:
-        paths = (AGENT_TOML, *paths)
-    questions = (
-        _texts(table.get("questions"), MAX_QUESTIONS, MAX_QUESTION_CHARS)
-        or DEFAULT_QUESTIONS
+    paths = _texts(table.get("paths"), MAX_PATTERNS, 200) or ()
+    questions = _texts(table.get("questions"), MAX_QUESTIONS, MAX_QUESTION_CHARS) or ()
+    return GuardConfig(
+        tuple(dict.fromkeys((*DEFAULT_PATHS, *paths))),
+        tuple(dict.fromkeys((*DEFAULT_QUESTIONS, *questions))),
     )
-    return GuardConfig(paths, questions)
 
 
 # ---------------------------------------------------------------- changes

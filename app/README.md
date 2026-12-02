@@ -1550,6 +1550,11 @@ raises four default limits of the definitions and the setting
 values. The migration copies each row that it changes to the table
 `runaway_limits_backup`, with the old JSON and the new JSON.
 
+The live installation had not run this migration when it was written, so
+its backup table holds each changed row. A database that ran an earlier
+test build of the migration has no backup table. There the revert file
+stops with "no such table" and changes nothing.
+
 Before you install a release older than this migration:
 
 1. Stop the app.

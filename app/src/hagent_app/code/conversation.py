@@ -397,10 +397,10 @@ of the tree without `.hagent/`, so they do not see it.
 
 Guarded files: a judge model checks each change of `agent.toml`, \
 `AGENTS.md`, `env/`, `.agents/skills/` and `.hagent/goal.json` against the \
-operator instructions. The `[judge]` table of `agent.toml` lists the \
-guarded paths and the questions. The app writes a rejected change back, \
-and the tool result says why. An accepted change of `[core]` is a new \
-definition version.
+operator instructions. The `[judge]` table of `agent.toml` can add \
+guarded paths and questions; it never removes a default one. The app \
+writes a rejected change back, and the tool result says why. An \
+accepted change of `[core]` is a new definition version.
 - `requests/packages.toml`: one `[[package]]` table for each package, with \
 `name`, `specifier` (for example `>=1.2,<2`) and `reason`. It needs no \
 approval: the app adds the packages when each version is at least 7 days \
