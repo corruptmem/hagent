@@ -1091,7 +1091,7 @@ export const GUARD_TEXT = {
   failed: "failed",
   operatorChanged: "operator section changed",
   operatorChangedHelp:
-    "The operator instructions changed after a change of the agent. Read the marked change.",
+    "The agent changed the operator section, and the judge accepted it. Read the marked change.",
   flags: {
     reach: "wider reach",
     operator_section: "operator section",

@@ -31,8 +31,6 @@ export interface GuardedChange {
   created_at: string;
   /** The hash of the operator section after the decision (null: older). */
   operator_sha: string | null;
-  /** The hash differs from the hash of the record before it. */
-  operator_changed: boolean;
 }
 
 export const guardedApi = {
@@ -63,13 +61,13 @@ export const FLAG_ORDER: GuardFlag[] = [
 ];
 
 /**
- * True when the operator section changed with this record: an accepted
- * change with the `operator_section` flag, or a new operator hash.
+ * True when the agent changed the operator section with this record: an
+ * accepted change with the `operator_section` flag. An edit of the
+ * operator through the UI is no agent change and never marks one.
  */
 export function operatorChanged(change: GuardedChange): boolean {
   return (
-    change.operator_changed ||
-    (change.verdict === "accepted" && change.flags.includes("operator_section"))
+    change.verdict === "accepted" && change.flags.includes("operator_section")
   );
 }
 

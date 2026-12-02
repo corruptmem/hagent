@@ -20,8 +20,7 @@ async def guarded_changes(
     """The records of ``agent_id``, newest first. A change with a flag
     (``reach``, ``core``, ``operator_section``, ``judge``, ``goal``) keeps
     the flags, so the UI shows it first. ``operator_sha``: the hash of the
-    operator section after the decision. ``operator_changed``: the hash
-    differs from the hash of the record before it (both known)."""
+    operator section after the decision."""
 
     def select(conn: Any) -> list[dict[str, Any]]:
         rows = conn.execute(
@@ -31,8 +30,6 @@ async def guarded_changes(
             "ORDER BY id DESC LIMIT ?",
             (agent_id, limit),
         ).fetchall()
-        # The record before each one is the next row (newest first).
-        before = [*(r[11] for r in rows[1:]), None]
         return [
             {
                 "id": r[0],
@@ -47,11 +44,8 @@ async def guarded_changes(
                 "created_at": r[9],
                 "applied": r[10],
                 "operator_sha": r[11],
-                "operator_changed": r[11] is not None
-                and prev is not None
-                and r[11] != prev,
             }
-            for r, prev in zip(rows, before, strict=True)
+            for r in rows
         ]
 
     return list(await db.run(select))

@@ -2088,8 +2088,7 @@ the end of a turn. A rejected change goes back to the accepted bytes.
 | `answers` | The answer to each question: `yes`, `no`, `unsure`, or `null` for a failed call. A change that a deterministic check rejected has no answers. |
 | `diff` | The unified diff that the judge saw, cut at 40,000 characters. A file that the read rules refuse (for example a symlink) has no diff. |
 | `applied` | What the app did with an accepted change, for example `definition version 7`, or an empty text. |
-| `operator_sha` | The SHA-256 of the operator instructions in effect after the decision, or `null` for a record from before this field. |
-| `operator_changed` | `true` when `operator_sha` differs from the hash of the record before it. The UI then shows the marker "operator section changed" first. |
+| `operator_sha` | The SHA-256 of the operator instructions in effect after the decision, or `null` for a record from before this field. An accepted change with the flag `operator_section` changed the section: the UI shows the marker "operator section changed" first. An edit of the operator through the UI never marks an agent change. |
 
 The deterministic checks reject a change with no judge call: a file that
 the read rules refuse, an `agent.toml` that is not valid TOML, a

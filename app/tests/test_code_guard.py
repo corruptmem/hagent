@@ -1283,18 +1283,14 @@ async def test_a_diff_cannot_end_its_block_or_forge_an_instruction(
 
 async def test_each_record_keeps_the_operator_hash(env: Env) -> None:
     """Review S4: each record keeps the hash of the operator section after
-    the decision. A new hash marks the record (``operator_changed``)."""
+    the decision."""
     agent = await env.agent()
     checker = env.checker()
     record = GuardRecord(AGENTS_MD, "command", accepted=False)
     await checker.store(agent.id, [record], None)
     agent = await env.put(agent, operator_instructions="New rule.")
     await checker.store(agent.id, [record], None)
-    await checker.store(agent.id, [record], None)
-    newest, changed, first = await guarded_changes(env.ctx.db, agent.id)
-    assert changed["operator_sha"] == operator_sha("New rule.")
-    assert changed["operator_changed"]
-    assert first["operator_sha"] not in (None, changed["operator_sha"])
-    assert not first["operator_changed"]
-    assert newest["operator_sha"] == changed["operator_sha"]
-    assert not newest["operator_changed"]
+    newest, first = await guarded_changes(env.ctx.db, agent.id)
+    assert newest["operator_sha"] == operator_sha("New rule.")
+    assert first["operator_sha"] not in (None, newest["operator_sha"])
+    assert "operator_changed" not in newest

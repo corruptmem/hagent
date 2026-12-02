@@ -28,7 +28,6 @@ function change(id: number, changes: Partial<GuardedChange>): GuardedChange {
     turn_id: 4,
     created_at: "2026-12-02T08:00:00+00:00",
     operator_sha: "a",
-    operator_changed: false,
     ...changes,
   };
 }
@@ -97,7 +96,12 @@ describe("GuardedChanges", () => {
       change(1, {
         path: "AGENTS.md",
         flags: ["operator_section"],
-        operator_changed: true,
+      }),
+      change(0, {
+        path: "AGENTS.md",
+        verdict: "rejected",
+        flags: ["operator_section"],
+        operator_sha: "b",
       }),
     ]);
     renderApp(`/agents/${AGENT_ID}/requests`);
@@ -109,6 +113,12 @@ describe("GuardedChanges", () => {
     const first = list.querySelector<HTMLElement>("li.card");
     expect(first).toHaveTextContent("AGENTS.md");
     expect(first).toHaveTextContent("operator section changed");
+    // A rejected change and a new hash alone (an edit of the operator)
+    // never get the marker.
+    const marked = within(list)
+      .getAllByText("operator section changed")
+      .filter((el) => el.closest("li.card"));
+    expect(marked).toHaveLength(1);
   });
 
   it("says when the agent changed no guarded file", async () => {
