@@ -1,7 +1,7 @@
 # hagent integration link
 
 This document is the contract between the hagent app and the hagent
-integration. It describes the link protocol, version 1, revision 4.
+integration. It describes the link protocol, version 1, revision 5.
 Design sections 6, 9.2, 9.3, 11 and 15 set the behaviour that the link
 carries.
 
@@ -109,13 +109,15 @@ user deleted while the link was down.
 | `outputs` | Revision 2. The complete list of the managed outputs of the agent, with their values (see "Managed outputs"). An app before revision 2 sends no `outputs`. |
 | `outputs_withheld` | Revision 2. `true` when the app left out `outputs` for their size (see "Size limits"). Else the field is not there. |
 | `inputs` | Revision 4. The complete list of the declared inputs of the agent, with their values (see "Declared inputs"). An empty list for an agent that is not a code agent. The app leaves the field out when it cannot read the inputs. |
+| `budgets` | Revision 5. The spent daily budgets that stop the model calls of the agent (TASK-131): the budget of the agent itself, the budget of each parent agent that pays for its calls (a sub-agent), and the budget of the installation. An empty list when every budget is free. The app leaves the field out when it cannot read the budgets. See "Spent budgets". |
 | `blocked` | Revision 3. Code agents only. The blocked fingerprints of the agent: the failure classes that three issues turns did not fix (TASK-82.4, `docs/api.md`, "Wake reasons of a code agent"). The agent still works on them. An empty list when none is blocked. A pipeline agent has no `blocked`. |
 
 The app sets `status` in this order:
 
 1. `off`: the agent is turned off.
 2. `running`: one or more invocations run.
-3. `budget_spent`: the daily budget of the agent has no money left.
+3. `budget_spent`: the daily budget of the agent has no money left, or
+   `budgets` is not empty.
 4. `error`: the last invocation ended with status `error`, or the code
    agent has a blocked fingerprint.
 5. `idle`: none of the above.
@@ -124,6 +126,28 @@ The app sets `status` in this order:
 `result`, `finished_at`, and `error` (`code`, `message`) for a failed
 invocation. If the JSON text of `result` has more than 16000 characters,
 `result` is `null` and `result_clipped` is true.
+
+## Spent budgets
+
+A **daily budget** is the most money in USD that the model calls of one
+agent, or of all agents (the installation), can cost in one budget day. A
+budget day starts at local midnight. A budget is **spent** while its rest
+is 0 or less. A budget is also spent after it refused a model call that
+did not fit, while its rest stays smaller than that call. A new budget
+day, a higher budget or the end of other calls makes it free again.
+
+Each item of `budgets` has these fields:
+
+| Field | Content |
+|---|---|
+| `scope` | `agent` (the budget of the agent) or `installation`. |
+| `agent_id` | The agent of an `agent` budget. It can be a parent agent that pays for the calls. The integration raises the agent issue only for the item with the ID of the agent itself. An `installation` budget has no `agent_id`. |
+| `budget_usd` | The daily budget in USD. |
+| `spent_usd` | The spend of the budget day in USD. |
+| `resets_at` | The start of the next budget day (ISO 8601 with offset). |
+
+The app sends the snapshot again when a change of an agent or of the
+settings can change a budget, and at the full status refresh.
 
 ## Managed outputs
 
@@ -437,6 +461,17 @@ Error codes of the link:
   `agent_removed` message, a `hello` without the agent and the removal of
   the config entry remove it. A snapshot without the field changes no
   issue.
+- Spent budgets (revision 5, TASK-131). A snapshot with an `agent` item in
+  `budgets` raises one HA repair issue for the agent
+  (`agent_budget_spent`). A snapshot with an `installation` item raises
+  one HA repair issue for the installation
+  (`installation_budget_spent`), also when more agents report it. Both
+  have severity warning: a notification only. The issue shows the budget,
+  the spend and the reset time. A snapshot whose list has no such item
+  removes the agent issue. The installation issue goes when no snapshot
+  reports it. An `agent_removed` message, a `hello` without the agent and
+  the removal of the config entry remove the issues too. A snapshot
+  without the field changes no issue.
 
 ## HA features
 
@@ -526,3 +561,4 @@ knows. A new protocol number therefore stops every older integration.
 | 2 | Managed outputs: `hello.revision`, the snapshot field `outputs`, and the `agent` message after each output change (task-64). |
 | 3 | Blocked fingerprints of code agents: the snapshot field `blocked` (TASK-66.8.1). |
 | 4 | Declared inputs of code agents: the snapshot field `inputs`, the command `input` and the error codes `unknown_input` and `invalid_value` (TASK-83). |
+| 5 | Spent budgets: the snapshot field `budgets` and its repair issues (TASK-131). |

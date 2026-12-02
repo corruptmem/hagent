@@ -813,8 +813,10 @@ class CodeComponent:
         waker = self._waker
         if waker is not None and event.topic in {"settings", "agents"}:
             # A chat message that waits for a turn of an agent that went
-            # off ends now (TASK-68), not at the next tick.
-            self._track(waker.check_chats())
+            # off ends now (TASK-68), not at the next tick. A new budget
+            # can free a held wake (TASK-131): it starts now, not at the
+            # next tick.
+            self._track(waker.tick())
         if event.topic == "settings":
             if not self._code_agents():
                 if waker is not None:

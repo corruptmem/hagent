@@ -21,6 +21,13 @@ INPUTS_REVISION: Final = 4
 # The translation key and the issue ID prefix of the repair issue of a code
 # agent with blocked fingerprints.
 ISSUE_BLOCKED: Final = "code_agent_blocked"
+# The link revision that added the spent budgets of an agent (TASK-131): the
+# snapshot field ``budgets``.
+BUDGETS_REVISION: Final = 5
+# The translation keys and the issue ID prefixes of the repair issues of a
+# spent agent budget and of the spent installation budget (TASK-131).
+ISSUE_AGENT_BUDGET: Final = "agent_budget_spent"
+ISSUE_INSTALLATION_BUDGET: Final = "installation_budget_spent"
 # An agent snapshot field (review R2): the app left out the outputs for their
 # size. The output entities then show unavailable.
 OUTPUTS_WITHHELD: Final = "outputs_withheld"

@@ -91,6 +91,8 @@ SEND_QUEUE_SIZE = 1024
 type CostSource = Callable[[str], Awaitable[tuple[Decimal, Decimal]]]
 # The blocked fingerprints of a code agent (TASK-66.8.1).
 type BlockedSource = Callable[[str], Awaitable[tuple[str, ...]]]
+# The spent daily budgets of an agent as JSON objects (TASK-131).
+type BudgetSource = Callable[[str], Awaitable[list[dict[str, Any]]]]
 
 
 class OutputSource(Protocol):
@@ -164,8 +166,11 @@ class LinkComponent:
         outputs: OutputSource | None = None,
         blocked: BlockedSource | None = None,
         inputs: InputSource | None = None,
+        budgets: BudgetSource | None = None,
     ) -> None:
         self._events = events
+        # The spent daily budgets of an agent (TASK-131).
+        self._budgets = budgets
         # The declared inputs of code agents (TASK-83): ``InputsComponent``.
         self._inputs = inputs
         self._blocked = blocked
@@ -191,6 +196,7 @@ class LinkComponent:
         self._waiting: set[str] = set()
         self._suppressed: set[str] = set()
         self._tasks: list[asyncio.Task[None]] = []
+        self._refreshes: set[asyncio.Task[None]] = set()
         self._unsubscribe: Callable[[], None] | None = None
         # Sub-agents (task-51.5) stay out of HA: no entities, no result
         # events, no invocations and no switch through the link. Their
@@ -575,11 +581,12 @@ class LinkComponent:
             except Exception:
                 _LOG.debug("no cost data for agent %s", agent.id, exc_info=True)
         blocked = await self._blocked_of(agent)
+        budgets = await self._budgets_of(agent)
         if not agent.enabled:
             status = STATUS_OFF
         elif running:
             status = STATUS_RUNNING
-        elif remaining is not None and remaining <= 0:
+        elif budgets or (remaining is not None and remaining <= 0):
             status = STATUS_BUDGET
         elif blocked or (last is not None and last.get("status") == "error"):
             status = STATUS_ERROR
@@ -595,6 +602,7 @@ class LinkComponent:
             outputs=outputs,
             blocked=blocked,
             inputs=await self._link_inputs(agent),
+            budgets=budgets,
         )
         if outputs is not None:
             self._fit_outputs(snapshot, outputs)
@@ -608,6 +616,17 @@ class LinkComponent:
         except Exception:
             _LOG.warning("no block data for agent %s", agent.id, exc_info=True)
             return ()
+
+    async def _budgets_of(self, agent: Agent) -> list[dict[str, Any]] | None:
+        """The spent budgets of the snapshot (TASK-131). ``None`` leaves the
+        field out, so that a read failure clears no repair issue."""
+        if self._budgets is None:
+            return None
+        try:
+            return await self._budgets(agent.id)
+        except Exception:
+            _LOG.warning("no budget data for agent %s", agent.id, exc_info=True)
+            return None
 
     def _fit_outputs(
         self, snapshot: dict[str, Any], outputs: list[dict[str, Any]]
@@ -661,6 +680,10 @@ class LinkComponent:
         # ``inputs`` (TASK-83): a declared input or its value changed.
         if event.topic in {"agents", "outputs", "code_wakes", "inputs"}:
             self._mark(event.id)
+        elif event.topic == "settings":
+            # A new installation or default agent budget (TASK-131) can
+            # free or spend a budget of each agent.
+            self._spawn_refresh_all()
 
     def _on_activity(self, agent_id: str, _running: int) -> None:
         self._mark(agent_id)
@@ -709,15 +732,25 @@ class LinkComponent:
                 except Exception:
                     _LOG.exception("could not send the snapshot of %s", agent_id)
 
+    def _spawn_refresh_all(self) -> None:
+        if not self._connections:
+            return
+        task = asyncio.ensure_future(self._mark_all())
+        self._refreshes.add(task)
+        task.add_done_callback(self._refreshes.discard)
+
+    async def _mark_all(self) -> None:
+        with contextlib.suppress(Exception):
+            for agent in await self._agents().list_agents():
+                self._mark(agent.id)
+
     async def _ticker(self) -> None:
         """Refresh every agent at an interval: cost today and budget state."""
         while True:
             await asyncio.sleep(self._config.refresh_seconds)
             if not self._connections:
                 continue
-            with contextlib.suppress(Exception):
-                for agent in await self._agents().list_agents():
-                    self._mark(agent.id)
+            await self._mark_all()
 
     # ------------------------------------------------------------ discovery
 

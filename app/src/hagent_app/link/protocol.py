@@ -1,4 +1,4 @@
-"""Messages of the integration link, version 1, revision 4. See ``docs/link.md``.
+"""Messages of the integration link, version 1, revision 5. See ``docs/link.md``.
 
 Each message is one JSON object in one WebSocket text frame. ``type`` names
 the message. A command from the integration has an integer ``id``. The app
@@ -23,9 +23,10 @@ from hagent_app.turns.models import Attachment
 # knows. A change that an old integration can ignore therefore raises the
 # revision only (task-64: revision 2 adds the managed outputs; TASK-66.8.1:
 # revision 3 adds the blocked fingerprints of a code agent; TASK-83:
-# revision 4 adds the declared inputs and the command ``input``).
+# revision 4 adds the declared inputs and the command ``input``; TASK-131:
+# revision 5 adds the spent budgets of an agent).
 PROTOCOL_VERSION = 1
-PROTOCOL_REVISION = 4
+PROTOCOL_REVISION = 5
 LINK_PATH = "/api/link/ws"
 # Attachments travel as base64 inside an invoke command. The app accepts
 # 8 MiB of attachments (``ATTACHMENT_MAX_BYTES``), which is 11 MiB as base64.
@@ -217,8 +218,16 @@ def agent_snapshot(  # noqa: PLR0913
     outputs: list[dict[str, Any]] | None = None,
     blocked: tuple[str, ...] = (),
     inputs: list[dict[str, Any]] | None = None,
+    budgets: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """The ``agent`` object of the ``hello`` and ``agent`` messages.
+
+    ``budgets`` lists the spent daily budgets that stop the calls of the
+    agent (revision 5, TASK-131): its own, those of the parent agents that
+    pay for its calls, and the installation budget. An
+    empty list clears their repair issues in HA. ``None`` leaves the field
+    out when the app cannot read the budgets: the integration then changes
+    no budget issue.
 
     ``blocked`` lists the blocked fingerprints of a code agent (revision 3,
     design-code-first 12). The snapshot of a code agent always has the
@@ -254,6 +263,8 @@ def agent_snapshot(  # noqa: PLR0913
         snapshot["blocked"] = list(blocked)
     if inputs is not None:
         snapshot["inputs"] = list(inputs)
+    if budgets is not None:
+        snapshot["budgets"] = [dict(b) for b in budgets]
     return snapshot
 
 

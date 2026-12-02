@@ -42,7 +42,7 @@ from .const import (
 from .entity import HagentConfigEntry
 from .invoke import link_error, result_data
 from .link import LinkClient, LinkError, link_url
-from .runtime import HagentRuntime, issue_id
+from .runtime import HagentRuntime, issue_prefixes
 
 PLATFORMS = [
     "binary_sensor",
@@ -123,9 +123,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: HagentConfigEntry) -> b
 
 async def async_remove_entry(hass: HomeAssistant, entry: HagentConfigEntry) -> None:
     """Remove the repair issues of the removed config entry."""
-    prefix = issue_id(entry.entry_id, "")
+    prefixes = issue_prefixes(entry.entry_id)
     for domain, ident in list(ir.async_get(hass).issues):
-        if domain == DOMAIN and ident.startswith(prefix):
+        if domain == DOMAIN and ident.startswith(prefixes):
             ir.async_delete_issue(hass, DOMAIN, ident)
 
 

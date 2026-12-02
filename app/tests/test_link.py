@@ -145,7 +145,18 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         http.add_middleware(guard.middleware)
         outputs = OutputsComponent(events)
         inputs = InputsComponent(events)
-        link = LinkComponent(events, router, cost=cost, outputs=outputs, inputs=inputs)
+
+        async def budgets(_agent_id: str) -> list[dict[str, Any]]:
+            return []
+
+        link = LinkComponent(
+            events,
+            router,
+            cost=cost,
+            outputs=outputs,
+            inputs=inputs,
+            budgets=budgets,
+        )
         http.add_routes(link.routes())
         components: list[Component] = [guard, outputs, inputs, router, link, http]
         for component in components:
@@ -875,14 +886,14 @@ async def test_assist_is_refused_for_an_agent_without_assist(env: Env) -> None:
 ROOM_SPEC = {"key": "room", "name": "Room", "platform": "sensor"}
 
 
-async def test_hello_keeps_protocol_1_and_adds_revision_4(env: Env) -> None:
+async def test_hello_keeps_protocol_1_and_adds_revision_5(env: Env) -> None:
     """An integration of revision 1 checks ``protocol == 1`` only, and
     ignores the new fields: it still connects."""
     agent = await env.agent(name="Heating")
     await env.outputs.create(agent.id, "output", ROOM_SPEC)
     ws = await env.connect()
     hello = await receive_type(ws, "hello")
-    assert (hello["protocol"], hello["revision"]) == (1, 4)
+    assert (hello["protocol"], hello["revision"]) == (1, 5)
     [snapshot] = hello["agents"]
     [output] = snapshot["outputs"]
     assert (output["key"], output["platform"], output["value"]) == (
@@ -1007,6 +1018,45 @@ async def test_a_blocked_code_agent_has_the_status_error(env: Env) -> None:
         snap = await receive_type(ws, "agent")
     assert snap["agent"]["status"] == "error"
     assert snap["agent"]["blocked"] == ["limit:wall:event"]
+    await ws.close()
+
+
+async def test_a_spent_budget_is_in_the_snapshot(env: Env) -> None:
+    """TASK-131: the snapshot lists the spent budgets of the agent and has
+    the status ``budget_spent``. A change of the settings (a new budget)
+    sends the snapshots again, and an empty list clears them. A read
+    failure leaves the field out."""
+    agent = await env.agent(name="Heating")
+    spent: dict[str, list[dict[str, Any]]] = {}
+    fail = [False]
+
+    async def source(agent_id: str) -> list[dict[str, Any]]:
+        if fail[0]:
+            raise RuntimeError
+        return spent.get(agent_id, [])
+
+    env.link._budgets = source
+    ws = await env.connect()
+    [snap] = (await receive_type(ws, "hello"))["agents"]
+    assert (snap["status"], snap["budgets"]) == ("idle", [])
+    item = {
+        "scope": "installation",
+        "budget_usd": 5.0,
+        "spent_usd": 5.01,
+        "resets_at": "2026-12-03T00:00:00+00:00",
+    }
+    spent[agent.id] = [item]
+    env.events.publish("settings", "updated", "settings")
+    snap = (await receive_type(ws, "agent"))["agent"]
+    assert (snap["status"], snap["budgets"]) == ("budget_spent", [item])
+    spent.clear()
+    env.events.publish("settings", "updated", "settings")
+    snap = (await receive_type(ws, "agent"))["agent"]
+    assert (snap["status"], snap["budgets"]) == ("idle", [])
+    fail[0] = True
+    env.events.publish("agents", "updated", agent.id)
+    snap = (await receive_type(ws, "agent"))["agent"]
+    assert "budgets" not in snap
     await ws.close()
 
 

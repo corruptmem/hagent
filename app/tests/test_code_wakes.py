@@ -56,6 +56,10 @@ from hagent_app.code.wakes import (
 )
 from hagent_app.http.events import ChangeEvent, ChangeEvents
 from hagent_app.link.protocol import agent_snapshot
+from hagent_app.providers import BudgetExceededError, CallSpec, TokenUsage
+from hagent_app.providers.config import ProvidersConfig
+from hagent_app.providers.meter import Meter
+from hagent_app.providers.prices import PriceTable
 from hagent_app.repos.service import RepoService
 from hagent_app.storage import Database
 from helpers.code import CODE_DEFINITION, Rig, make_rig
@@ -1831,6 +1835,102 @@ async def test_a_budget_stop_resumes_when_the_budget_is_free(env: Env) -> None:
     [(_, wake, _)] = await env.turn()
     assert "resume" in wake.kinds()
     assert (await env.pending(agent)).empty()
+
+
+class _NoKeys:
+    def key(self, _provider: Any) -> None:
+        return None
+
+
+# gpt-4o-mini input costs USD 0.15 per million tokens.
+_MILLION = TokenUsage(input_tokens=1_000_000)
+
+
+def _meter_env(env: Env, **config: Any) -> Meter:
+    """Bind a real meter to the waker as the app does (TASK-131): each turn
+    reserves USD 0.15, and ``budget_left`` is 0 while a budget of the agent
+    is spent."""
+    meter = Meter(env.db, ProvidersConfig(**config), PriceTable(), _NoKeys(), env.clock)
+
+    async def budget_left(agent_id: str) -> Decimal | None:
+        if await meter.spent_budgets(agent_id):
+            return Decimal(0)
+        return (await meter.budget_state(agent_id)).remaining_usd
+
+    async def starter(agent: Agent, wake: Wake, turn_id: int) -> TurnOutcome:
+        env.starter.turns.append((agent.id, wake, turn_id))
+        try:
+            async with meter.call(_meter_spec(agent.id), _MILLION) as call:
+                call.complete(_MILLION)
+        except BudgetExceededError as err:
+            return TurnOutcome(ok=False, error=str(err), held=True)
+        return TurnOutcome()
+
+    env.waker.parts.budget_left = budget_left
+    env.waker.starter = starter
+    return meter
+
+
+def _meter_spec(agent_id: str | None) -> CallSpec:
+    return CallSpec(agent_id, "openai", "chat", "gpt-4o-mini", "openai")
+
+
+async def _turn_rows(env: Env, agent: Agent) -> int:
+    return int(
+        await env.db.run(
+            lambda c: c.execute(
+                "SELECT COUNT(*) FROM code_turns WHERE agent_id = ?", (agent.id,)
+            ).fetchone()[0]
+        )
+    )
+
+
+async def test_a_small_budget_rest_starts_no_failed_turns(env: Env) -> None:
+    """TASK-131: the rest of the agent budget is above 0 but below the first
+    reservation of a turn. One turn fails; while the budget stays spent no
+    other turn row starts; a higher budget starts the resume once."""
+    agent = await env.agent()
+    meter = _meter_env(env, agent_daily_budget_usd=0.20)
+    async with meter.call(_meter_spec(agent.id), _MILLION) as call:
+        call.complete(_MILLION)  # USD 0.15 of 0.20
+    await env.waker.request_decision(agent.id, {"request_id": "r1"})
+    assert len(await env.turn()) == 1
+    assert (await env.pending(agent)).resume is not None
+    for _ in range(12):
+        env.clock.advance(minutes=5)
+        assert await env.turn() == []
+    assert await _turn_rows(env, agent) == 1
+    # The operator raises the budget of the agent.
+    meter.set_agent_budgets({agent.id: 1.0})
+    [(_, wake, _)] = await env.turn()
+    assert "resume" in wake.kinds()
+    assert await _turn_rows(env, agent) == 2
+    assert (await env.pending(agent)).empty()
+
+
+async def test_a_spent_installation_budget_starts_no_failed_turns(
+    env: Env,
+) -> None:
+    """TASK-131: the installation budget is spent by another agent. The
+    agent budget has money left, but no turn row starts until the new
+    budget day."""
+    agent = await env.agent()
+    meter = _meter_env(
+        env, agent_daily_budget_usd=1.0, installation_daily_budget_usd=0.20
+    )
+    async with meter.call(_meter_spec("other"), _MILLION) as call:
+        call.complete(_MILLION)
+    await env.waker.request_decision(agent.id, {"request_id": "r1"})
+    assert len(await env.turn()) == 1
+    for _ in range(12):
+        env.clock.advance(minutes=5)
+        assert await env.turn() == []
+    assert await _turn_rows(env, agent) == 1
+    env.clock.advance(days=1)
+    [(_, wake, _)] = await env.turn()
+    assert "resume" in wake.kinds()
+    assert await env.turn() == []
+    assert await _turn_rows(env, agent) == 2
 
 
 async def test_a_turn_that_fails_for_another_reason_does_not_resume(

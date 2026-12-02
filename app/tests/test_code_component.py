@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 from hagent_app.code import CodeComponent
 from hagent_app.envs.builder import CURRENT, EnvBuilder
-from hagent_app.http.events import ChangeEvents
+from hagent_app.http.events import ChangeEvent, ChangeEvents
 from hagent_app.storage import Database
 from helpers.wait import wait_until
 
@@ -268,3 +268,30 @@ async def test_the_wake_timers_start_turns_only_with_the_flag_on(
         await wait_until(lambda: turns == [agent.id])
     finally:
         await code.stop()
+
+
+async def test_a_change_of_an_agent_or_the_settings_checks_the_pending_wakes(
+    tmp_path: Path,
+) -> None:
+    """TASK-131: a budget increase (an agent update or a settings change)
+    starts a held wake at once, not at the next tick."""
+    code, _ = component(tmp_path, [True])
+    ticks: list[str] = []
+
+    class _Waker:
+        async def tick(self) -> None:
+            ticks.append("tick")
+
+        async def stop_turn(self, _agent_id: str, _cause: str) -> bool:
+            return False
+
+    class _Runtime:
+        def enabled(self) -> bool:
+            return False
+
+    code._waker = _Waker()  # type: ignore[assignment]
+    code._runtime = _Runtime()  # type: ignore[assignment]
+    code._on_change(ChangeEvent("agents", "updated", "a1"))
+    code._on_change(ChangeEvent("settings", "updated", "settings"))
+    await asyncio.gather(*code._tasks)
+    assert ticks == ["tick", "tick"]

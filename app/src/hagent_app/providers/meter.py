@@ -39,9 +39,10 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import anyio
 
@@ -139,6 +140,37 @@ class BudgetState:
     @property
     def remaining_usd(self) -> Decimal:
         return self.budget_usd - self.spent_usd - self.reserved_usd
+
+
+@dataclass(frozen=True, slots=True)
+class SpentBudget:
+    """A spent daily budget (TASK-131).
+
+    ``scope`` is ``agent`` (the budget of ``agent_id``) or ``installation``
+    (``agent_id`` is ``None``). ``needed_usd`` is the reservation that the
+    budget refused today, or ``None`` when its rest is 0 or less with no
+    refusal. ``resets_at`` is the start of the next budget day.
+    """
+
+    scope: str
+    agent_id: str | None
+    day: str
+    budget_usd: Decimal
+    spent_usd: Decimal
+    needed_usd: Decimal | None
+    resets_at: datetime
+
+    def to_data(self) -> dict[str, Any]:
+        """The JSON form."""
+        data: dict[str, Any] = {
+            "scope": self.scope,
+            "budget_usd": float(self.budget_usd),
+            "spent_usd": float(self.spent_usd),
+            "resets_at": self.resets_at.isoformat(),
+        }
+        if self.agent_id is not None:
+            data["agent_id"] = self.agent_id
+        return data
 
 
 @dataclass(slots=True)
@@ -271,7 +303,7 @@ class Meter:
         install_budget = to_pusd(self.installation_budget_usd())
         now = self._clock().isoformat()
 
-        def run(conn: sqlite3.Connection) -> Reservation:
+        def run(conn: sqlite3.Connection) -> Reservation | BudgetExceededError:
             with transaction(conn):
                 for payer, budget in budgets:
                     spent, held = _totals(conn, day, payer)
@@ -281,11 +313,11 @@ class Meter:
                             if payer == spec.agent_id
                             else f"daily budget of the parent agent {payer} is spent"
                         )
-                        raise BudgetExceededError(msg, "agent")
+                        return BudgetExceededError(msg, "agent", payer=payer)
                 spent, held = _totals(conn, day, None)
                 if spent + held + amount_pusd > install_budget:
                     msg = "daily budget of the installation is spent"
-                    raise BudgetExceededError(msg, "installation")
+                    return BudgetExceededError(msg, "installation")
                 cur = conn.execute(
                     "INSERT INTO budget_reservations"
                     " (created_at, budget_day, agent_id, amount_pusd)"
@@ -297,12 +329,87 @@ class Meter:
                     cur.lastrowid, day, spec.agent_id, amount_pusd, priced
                 )
 
+        found = await self._db.run(run)
+        if isinstance(found, BudgetExceededError):
+            # After the transaction: a row inside it would roll back with
+            # the refusal (TASK-131).
+            key = _payer_key(found.payer)
+            try:
+                await self._db.run(lambda c: _put_hold(c, key, day, amount_pusd, now))
+            except Exception:
+                # The refusal still reaches the caller.
+                _LOG.warning(
+                    "cannot store the refusal of budget %s", key, exc_info=True
+                )
+            raise found
+        return found
+
+    async def spent_budgets(self, agent_id: str) -> list[SpentBudget]:
+        """The spent daily budgets that stop the calls of ``agent_id``
+        (TASK-131): the budget of the agent, of each ancestor and of the
+        installation. A budget is spent while its rest is 0 or less, or
+        while a refusal of today (``budget_holds``) needed more than the
+        rest. A new budget day, a higher budget or freed reservations make
+        it free again. Empty when every budget is free."""
+        day = self.today()
+        payers = [
+            agent_id,
+            *await self._db.run(lambda c: _ancestors(c, agent_id)),
+        ]
+        budgets: list[tuple[str | None, int]] = [
+            (a, to_pusd(await self.agent_budget_usd(a))) for a in payers
+        ]
+        budgets.append((None, to_pusd(self.installation_budget_usd())))
+        resets_at = self.resets_at()
+
+        def run(conn: sqlite3.Connection) -> list[SpentBudget]:
+            found: list[SpentBudget] = []
+            for payer, budget in budgets:
+                spent, held = _totals(conn, day, payer)
+                rest = budget - spent - held
+                row = conn.execute(
+                    "SELECT needed_pusd FROM budget_holds"
+                    " WHERE payer = ? AND budget_day = ?",
+                    (_payer_key(payer), day),
+                ).fetchone()
+                needed = None if row is None else int(row[0])
+                if rest > 0 and (needed is None or rest >= needed):
+                    continue
+                found.append(
+                    SpentBudget(
+                        scope="agent" if payer is not None else "installation",
+                        agent_id=payer,
+                        day=day,
+                        budget_usd=from_pusd(budget),
+                        spent_usd=from_pusd(spent),
+                        needed_usd=None if needed is None else from_pusd(needed),
+                        resets_at=resets_at,
+                    )
+                )
+            return found
+
         return await self._db.run(run)
+
+    def resets_at(self) -> datetime:
+        """The start of the next budget day: the next local midnight."""
+        now = self._clock()
+        naive = datetime.combine(now.date() + timedelta(days=1), datetime.min.time())
+        if isinstance(now.tzinfo, ZoneInfo):
+            return naive.replace(tzinfo=now.tzinfo)
+        if now.utcoffset() == now.astimezone().utcoffset():
+            # The clock is the system clock with a fixed offset. The system
+            # zone gives midnight its own offset, also across a clock change.
+            return naive.astimezone()
+        return naive.replace(tzinfo=now.tzinfo)
 
     async def clear_reservations(self) -> int:
         """Delete all reservations. Call it on start: no call survives a restart."""
 
+        day = self.today()
+
         def run(conn: sqlite3.Connection) -> int:
+            # The refusals of an older budget day have no effect (TASK-131).
+            conn.execute("DELETE FROM budget_holds WHERE budget_day != ?", (day,))
             return conn.execute("DELETE FROM budget_reservations").rowcount
 
         return await self._db.run(run)
@@ -460,6 +567,28 @@ _INSERT_CALL = (
     " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
     " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
+
+
+def _payer_key(agent_id: str | None) -> str:
+    """The ``budget_holds.payer`` of an agent budget, or of the installation
+    (``None``)."""
+    return "installation" if agent_id is None else f"agent:{agent_id}"
+
+
+def _put_hold(
+    conn: sqlite3.Connection, payer: str, day: str, needed: int, now: str
+) -> None:
+    """Store a refusal of a daily budget (TASK-131). The rows of an older
+    budget day go."""
+    with transaction(conn):
+        conn.execute("DELETE FROM budget_holds WHERE budget_day != ?", (day,))
+        conn.execute(
+            "INSERT INTO budget_holds (payer, budget_day, needed_pusd, held_at)"
+            " VALUES (?, ?, ?, ?) ON CONFLICT (payer) DO UPDATE SET"
+            " budget_day = excluded.budget_day,"
+            " needed_pusd = excluded.needed_pusd, held_at = excluded.held_at",
+            (payer, day, needed, now),
+        )
 
 
 def _ancestors(conn: sqlite3.Connection, agent_id: str) -> list[str]:
