@@ -11,6 +11,7 @@ executor and gives the decision to a fake wake service.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import sqlite3
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -19,7 +20,8 @@ from typing import Any
 import aiohttp
 import pytest
 from hagent_app.agents import Agent
-from hagent_app.approvals.delivery import RequestDelivery
+from hagent_app.approvals import service as approval_service
+from hagent_app.approvals.delivery import RequestDelivery, replay_context, retry_loop
 from hagent_app.approvals.desk import OperatorDesk
 from hagent_app.approvals.questions import (
     AnswerError,
@@ -29,6 +31,7 @@ from hagent_app.approvals.questions import (
 from hagent_app.approvals.service import ApprovalRecord, Filed
 from hagent_app.code.calls import CodeCalls
 from hagent_app.tools import ToolContext, ToolResult
+from helpers.legacy import with_legacy_private_store
 from helpers.wait import wait_until
 from pydantic import ValidationError
 from test_approvals import (
@@ -103,15 +106,8 @@ def bind(env: Env, handler: Handler | None = None) -> tuple[RequestDelivery, Tur
     async def run_call(record: ApprovalRecord) -> Mapping[str, Any]:
         agent = await env.h.agents.get(record.agent_id)
         assert agent is not None
-        ctx = ToolContext(
-            agent,
-            invocation_id=record.invocation_id,
-            source="operator",
-            approved_request=record.id,
-            force_shadow=record.shadow,
-        )
         result = await env.h.executor.execute(
-            ctx, record.tool, dict(record.arguments or {})
+            replay_context(agent, record), record.tool, dict(record.arguments or {})
         )
         return result.to_data()
 
@@ -120,6 +116,14 @@ def bind(env: Env, handler: Handler | None = None) -> tuple[RequestDelivery, Tur
     )
     service.on_decided = delivery.deliver
     return delivery, turns
+
+
+async def deferred_call(
+    env: Env, agent: Agent, arguments: Mapping[str, Any]
+) -> ToolResult:
+    return await env.h.executor.execute(
+        deferred(agent, "call-x"), "ha.call_service", dict(arguments)
+    )
 
 
 async def call_deferred(env: Env, agent: Agent, call_id: str = "call-1") -> ToolResult:
@@ -262,6 +266,62 @@ async def test_call_interrupted_by_a_stop_never_runs_twice(tmp_path: Path) -> No
         assert light_calls(env.ha) == []
 
 
+async def test_three_deliveries_run_the_call_once_with_its_result(
+    tmp_path: Path,
+) -> None:
+    """Review D1: concurrent deliveries of one request share one lock. The
+    call runs once, and its result is never replaced by
+    ``approval_interrupted``."""
+    async with approval_env(tmp_path) as env:
+        agent = await env.agent()
+        await call_deferred(env, agent)
+        accept, _ = actions(await env.sent())
+        await env.tap(accept, APPROVER)
+        record = await env.record()
+        await asyncio.sleep(0.05)
+        delivery, turns = bind(env)
+        results = await asyncio.gather(*(delivery.deliver(record.id) for _ in range(3)))
+        assert results.count(True) == 1
+        assert len(turns.decisions) == 1
+        assert turns.decisions[0][1]["result"]["ok"] is True
+        assert len(light_calls(env.ha)) == 1
+        stored = await env.record(record.id)
+        assert stored.result["ok"] is True
+        assert delivery._locks == {}
+        # A late result does not replace the result of the run.
+        await env.approvals.service().set_result(record.id, {"ok": False})
+        assert (await env.record(record.id)).result["ok"] is True
+
+
+async def test_a_refused_turn_decision_is_delivered_again(tmp_path: Path) -> None:
+    """Review D2: the wake service refuses a decision (no waker yet). The
+    retry loop delivers it later, without an app restart."""
+    async with approval_env(tmp_path) as env:
+        delivery, turns = bind(env)
+        turns.take = False
+        agent = await env.agent()
+        await call_deferred(env, agent)
+        _, reject = actions(await env.sent())
+        await env.tap(reject, APPROVER)
+        record = await env.record()
+        await asyncio.sleep(0.05)
+        assert turns.decisions == []
+        assert (await env.record(record.id)).delivered_at is None
+        loop = asyncio.create_task(
+            retry_loop(delivery, env.approvals.service(), interval=0.01)
+        )
+        try:
+            await asyncio.sleep(0.05)
+            turns.take = True
+            await wait_until(lambda: len(turns.decisions) == 1)
+        finally:
+            loop.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await loop
+        assert turns.decisions[0][1]["status"] == "rejected"
+        assert (await env.record(record.id)).delivered_at is not None
+
+
 async def test_changed_call_after_accept_is_stale(tmp_path: Path) -> None:
     async with approval_env(tmp_path) as env:
         agent = await env.agent()
@@ -294,51 +354,27 @@ async def test_a_plain_code_call_keeps_its_refusal(tmp_path: Path) -> None:
         assert light_calls(env.ha) == []
 
 
-async def test_a_held_call_of_a_shadow_agent_runs_in_shadow(tmp_path: Path) -> None:
-    """AC #6 and the lead decision: a shadow agent files its held call as a
-    live agent does. After an accept the call takes the shadow step: it is
-    recorded and never reaches HA. The request keeps the shadow mark, so
-    the run stays in shadow also when the agent is live by then. A shadow
-    call that waits for an answer keeps its refusal."""
+async def test_a_shadow_call_files_nothing_and_never_reaches_ha(
+    tmp_path: Path,
+) -> None:
+    """AC #6 and the lead decision: a call of a shadow agent that needs
+    approval files no request to the operator, also with a deferred
+    context. It keeps its refusal and its denied audit row."""
     async with approval_env(tmp_path) as env:
-        _, turns = bind(env)
         agent = await env.agent()
-        waiting = ToolContext(agent, invocation_id="inv-1", force_shadow=True)
-        refused = await env.h.executor.execute(waiting, "ha.call_service", CALL)
-        assert refused.error_code == "approval_required"
+        for deferred in (False, True):
+            ctx = ToolContext(
+                agent, invocation_id="inv-1", deferred=deferred, force_shadow=True
+            )
+            result = await env.h.executor.execute(ctx, "ha.call_service", CALL)
+            assert result.error_code == "approval_required"
         assert await env.approvals.service().list_requests() == []
-
-        held = ToolContext(
-            agent,
-            invocation_id="inv-1",
-            deferred=True,
-            tool_call_id="call-1",
-            force_shadow=True,
-        )
-        filed = await env.h.executor.execute(held, "ha.call_service", CALL)
-        assert filed.error_code == "approval_pending"
-        record = await env.record()
-        assert record.shadow is True
-        assert record.to_json()["shadow"] is True
-        accept, _ = actions(await env.sent())
-        # The agent itself is live (no force_shadow in the delivery): the
-        # mark of the request keeps the run in shadow.
-        assert agent.definition.mode != "shadow"
-        await env.tap(accept, APPROVER)
-        await wait_until(lambda: len(turns.decisions) == 1)
-        decision = turns.decisions[0][1]
-        assert decision["status"] == "accepted"
-        assert decision["result"]["ok"] is True, decision["result"]
+        assert notify_calls(env.ha, clear=False) == []
         assert light_calls(env.ha) == []
-        entries = await env.h.audit.entries(agent.id, limit=100)
-        # The run is a shadow record (audit status dry_run), after the
-        # filed call and the refused call.
-        assert decision["result"]["data"]["shadow"] is True
-        assert [(e.decision, e.status, e.reason_code) for e in entries] == [
-            ("allowed", "dry_run", None),
-            ("denied", "denied", "approval_pending"),
-            ("denied", "denied", "approval_required"),
-        ]
+        entries = await env.h.audit.entries(agent.id)
+        assert [(e.decision, e.reason_code) for e in entries] == [
+            ("denied", "approval_required")
+        ] * 2
 
 
 # ------------------------------------------------------------- handler code
@@ -398,6 +434,46 @@ async def test_handler_code_files_a_call_and_gets_the_decision_later(
         assert "allowed" in {e.decision for e in runs}, runs
 
 
+async def test_an_accepted_handler_knowledge_write_has_its_audit_row(
+    tmp_path: Path,
+) -> None:
+    """Review B1: knowledge.write does not change HA and is not audited by
+    itself. Its run after an accept is a call from code, with the audit
+    row and the origin of a call from code."""
+    async with approval_env(tmp_path) as env:
+        handler = Handler()
+        bind(env, handler)
+        env.h.agents._code_agents = lambda: True
+        agent = await env.h.agent(
+            kind="code", tools__self=True, approval__tools=["knowledge.write"]
+        )
+        agent = await with_legacy_private_store(env.h.db, agent)
+        assert agent.private_store is not None
+        env.h.reset()
+        write = {
+            "store_id": agent.private_store.id,
+            "path": "a.md",
+            "mode": "create",
+            "content": "x",
+        }
+        held = {"tool": "knowledge.write", "arguments": write}
+        result = await handler_calls(env, agent).run("operator.request_call", held)
+        assert result.error_code == "approval_pending", result.error
+        accept, _ = actions(await env.sent())
+        await env.tap(accept, APPROVER)
+        await wait_until(lambda: len(handler.invocations) == 1)
+        decision = handler.invocations[0][1]
+        assert decision["result"]["ok"] is True, decision["result"]
+        entries = await env.h.audit.entries(agent.id, limit=100)
+        runs = [
+            e
+            for e in entries
+            if e.tool == "knowledge.write" and e.decision == "allowed"
+        ]
+        assert len(runs) == 1, [(e.tool, e.decision, e.status) for e in entries]
+        assert runs[0].status == "ok"
+
+
 async def test_handler_request_without_a_router_waits_for_recover(
     tmp_path: Path,
 ) -> None:
@@ -447,6 +523,37 @@ async def test_a_question_of_a_turn_returns_at_once(tmp_path: Path) -> None:
             "selected": ["Kitchen"],
             "text": None,
         }
+
+
+async def test_open_requests_have_a_runaway_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review S1: past the limit of open requests, a new question or held
+    call fails with ``request_limit``. The app files no row and sends no
+    notification. A pending request with the same key still merges."""
+    monkeypatch.setattr(approval_service, "MAX_OPEN_PER_AGENT", 2)
+    async with approval_env(tmp_path) as env:
+        bind(env)
+        agent = await code_agent(env)
+        calls = handler_calls(env, agent, source="code_turn")
+        first = await calls.run("operator.ask", {"question": "One?"})
+        assert first.ok, first.error
+        held = await handler_calls(env, agent).run(
+            "operator.request_call", {"tool": "ha.call_service", "arguments": CALL}
+        )
+        assert held.error_code == "approval_pending", held.error
+        await env.sent(2)
+        asked = await calls.run("operator.ask", {"question": "Three?"})
+        assert asked.error_code == "request_limit", asked.error
+        assert "2 open requests" in (asked.error or "")
+        other = await deferred_call(env, agent, {**CALL, "data": {"brightness": 9}})
+        assert other.error_code == "request_limit", other.error
+        again = await calls.run("operator.ask", {"question": "One?"})
+        assert again.data["request_id"] == first.data["request_id"]
+        assert len(await env.approvals.service().list_requests()) == 2
+        await asyncio.sleep(0.05)
+        assert len(notify_calls(env.ha, clear=False)) == 2
+        assert light_calls(env.ha) == []
 
 
 async def test_question_answer_reaches_the_agent(tmp_path: Path) -> None:

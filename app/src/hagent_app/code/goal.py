@@ -644,7 +644,7 @@ class GoalState:
         *,
         stall_turns: int,
         resumed_at: str | None = None,
-        decided: bool = False,
+        decided: frozenset[str] = frozenset(),
         plan: PlanStore | None = None,
         side_model: Callable[[str], Model] | None = None,
         answer: bool = False,
@@ -653,8 +653,9 @@ class GoalState:
         """Load the goal file at the start of a turn. A change of the
         operator instructions marks the goal stale. ``resumed_at``: the time
         of the last "Resume goal" of the operator. A resume after the last
-        escalation ends it. ``decided``: the turn has a decision of an
-        operator request, which ends an escalation too (TASK-127).
+        escalation ends it. ``decided``: the IDs of the questions that the
+        operator answered or declined. A decision of the stall question
+        ends the escalation (TASK-86 review S3).
         ``answer``: the turn is an answer turn. ``operator_link``: the link
         to the operator (``GoalOperator``)."""
         data = await asyncio.to_thread(brain.read_goal, tree)
@@ -697,7 +698,7 @@ class GoalState:
         ):
             await state.resume("the operator resumed the goal")
         elif decided:
-            await state.resume()
+            await state.resume_on(decided)
         if changed:
             await state.save()
         if stall_question:
@@ -733,6 +734,18 @@ class GoalState:
         self.goal = goal
         await self.save()
         return "The app wrote the goal file."
+
+    async def resume_on(self, decided: frozenset[str]) -> bool:
+        """End an escalation when ``decided`` holds its stall question: the
+        operator answered or declined it. A decision of another question
+        does not end it (TASK-86 review S3). Return True if the goal was
+        escalated."""
+        goal = self.goal
+        if goal is None or not goal.escalation_request:
+            return False
+        if goal.escalation_request not in decided:
+            return False
+        return await self.resume("the operator decided the stall question")
 
     async def resume(self, why: str = "the operator decided a request") -> bool:
         """End an escalation: the operator resumed the goal ("Resume goal",

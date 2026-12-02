@@ -89,6 +89,12 @@ MAX_LISTED = 10
 # The days after which an asynchronous request expires: a runaway limit
 # only (TASK-86). A real request gets an answer much sooner.
 ASYNC_DAYS = 30
+# A runaway limit (review S1): the most open asynchronous requests of one
+# agent. Normal use stays far below it. It is no higher than the wake cap
+# of request decisions (``code.wakes.MAX_ITEMS``), so that no decision of
+# a burst drops out of a wake.
+MAX_OPEN_PER_AGENT = 50
+REQUEST_LIMIT = "request_limit"
 APPROVAL_PENDING = "approval_pending"
 # The most characters of a free-text answer of a question.
 MAX_ANSWER_CHARS = 2000
@@ -107,7 +113,7 @@ _COLUMNS = (
     "summary, request, approvers, targets, problems, status, finished_at, "
     "answered_by, answered_via, reason, diff, "
     "mode, kind, origin, tool_call_id, arguments, question, answer, result, "
-    "run_at, delivered_at, dedupe_key, shadow, "
+    "run_at, delivered_at, dedupe_key, "
     # The channel follows from the source of the invocation: a request of a
     # chat turn goes to the chat. The invocation row never changes source.
     "CASE WHEN EXISTS (SELECT 1 FROM invocations i WHERE"
@@ -187,7 +193,6 @@ class ApprovalRecord:
     run_at: str | None = None
     delivered_at: str | None = None
     dedupe_key: str | None = None
-    shadow: bool = False
     channel: str = "notify"
 
     @classmethod
@@ -223,8 +228,7 @@ class ApprovalRecord:
             run_at=row[26],
             delivered_at=row[27],
             dedupe_key=row[28],
-            shadow=bool(row[29]),
-            channel=row[30],
+            channel=row[29],
         )
 
     def to_json(self) -> dict[str, Any]:
@@ -256,7 +260,6 @@ class ApprovalRecord:
             "answer": self.answer,
             "result": self.result,
             "delivered_at": self.delivered_at,
-            "shadow": self.shadow,
         }
 
 
@@ -528,7 +531,7 @@ class ApprovalService:
             return refusal
         request = dict(prepared.request)
         try:
-            filed = await self._file(
+            filed_or_refused = await self._file(
                 agent_id=ctx.agent.id,
                 agent_version=ctx.agent.version,
                 agent_name=ctx.agent.name,
@@ -543,11 +546,13 @@ class ApprovalService:
                 question=None,
                 diff=prepared.diff,
                 key=request_key(ctx.agent.id, "call", tool, request),
-                shadow=ctx.shadow,
             )
         except Exception:
             _LOG.exception("cannot file an approval request")
             return _unavailable("the approval request failed")
+        if isinstance(filed_or_refused, ApprovalOutcome):
+            return filed_or_refused
+        filed = filed_or_refused
         again = "" if filed.new else " The same request was already pending."
         return ApprovalOutcome(
             False,
@@ -645,8 +650,9 @@ class ApprovalService:
         question: Mapping[str, Any] | None,
         diff: Any,
         key: str,
-        shadow: bool = False,
-    ) -> Filed:
+    ) -> Filed | ApprovalOutcome:
+        """File a request, or return the refusal of the runaway limit. A
+        refused request gets no row and no notification."""
         await self.expire_async()
         approvers = sorted(self.current_approvers())
         created = _now()
@@ -672,10 +678,9 @@ class ApprovalService:
             if arguments is None
             else json_text.dumps(dict(arguments), default=str),
             None if question is None else json_text.dumps(dict(question), default=str),
-            int(shadow),
         )
 
-        def run(conn: sqlite3.Connection) -> Filed:
+        def run(conn: sqlite3.Connection) -> Filed | None:
             with transaction(conn):
                 row = conn.execute(
                     "SELECT id FROM approval_requests WHERE agent_id = ? AND "
@@ -684,18 +689,38 @@ class ApprovalService:
                 ).fetchone()
                 if row is not None:
                     return Filed(row[0], new=False)
+                (open_count,) = conn.execute(
+                    "SELECT count(*) FROM approval_requests WHERE agent_id = ? "
+                    "AND mode = 'async' AND status = 'pending'",
+                    (agent_id,),
+                ).fetchone()
+                if open_count >= MAX_OPEN_PER_AGENT:
+                    return None
                 conn.execute(
                     "INSERT INTO approval_requests (id, created_at, expires_at, "
                     "agent_id, agent_version, invocation_id, tool, summary, "
                     "request, approvers, diff, status, mode, kind, origin, "
-                    "tool_call_id, dedupe_key, arguments, question, shadow) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'async', "
-                    "?, ?, ?, ?, ?, ?, ?)",
+                    "tool_call_id, dedupe_key, arguments, question) VALUES "
+                    "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'async', ?, ?, "
+                    "?, ?, ?, ?)",
                     values,
                 )
                 return Filed(request_id, new=True)
 
         filed = await self._db.run(run)
+        if filed is None:
+            _LOG.warning(
+                "agent %s has %d open operator requests: refused a new one",
+                agent_id,
+                MAX_OPEN_PER_AGENT,
+            )
+            return ApprovalOutcome(
+                False,
+                REQUEST_LIMIT,
+                f"the agent has {MAX_OPEN_PER_AGENT} open requests to the "
+                "operator, the most that the app allows. The app filed no new "
+                "request. Wait for the decisions of the open requests.",
+            )
         if not filed.new:
             return filed
         self._publish(request_id, "created", "pending")
@@ -848,12 +873,15 @@ class ApprovalService:
         return await self._db.run(run)
 
     async def set_result(self, request_id: str, result: Mapping[str, Any]) -> None:
-        """Store the tool result of an accepted call."""
+        """Store the tool result of an accepted call. The first result
+        stays: a later ``approval_interrupted`` never replaces the result
+        of a run (review D1)."""
         text = json_text.dumps(dict(result), default=str)
 
         def run(conn: sqlite3.Connection) -> None:
             conn.execute(
-                "UPDATE approval_requests SET result = ? WHERE id = ?",
+                "UPDATE approval_requests SET result = ? WHERE id = ? "
+                "AND result IS NULL",
                 (text, request_id),
             )
 

@@ -68,6 +68,9 @@ APPROVAL_DENIAL_CODES = frozenset(
         # TASK-86: the gate filed an asynchronous request; the call did not
         # run, and the decision reaches the agent later.
         "approval_pending",
+        # TASK-86 review S1: the agent has too many open requests; the gate
+        # filed nothing.
+        "request_limit",
     }
 )
 

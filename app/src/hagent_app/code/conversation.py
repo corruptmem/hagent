@@ -909,14 +909,23 @@ INBOX_HEAD = (
 
 # The decision kinds that end a goal escalation: an answer of the operator
 # to a question (TASK-86), and the old operator requests (TASK-127).
-OPERATOR_DECISIONS = frozenset({"operator", "operator_question"})
+# The statuses of a question that the operator decided. An expiry is no
+# decision of the operator (review S2).
+DECIDED_STATUSES = frozenset({"answered", "rejected"})
 
 
-def operator_decided(wake: Wake) -> bool:
-    """Whether ``wake`` has an answer of the operator to a question of the
-    agent: it ends a goal escalation. A decision of another kind (a package
-    request, an approval of a call) does not."""
-    return any(d.get("kind") in OPERATOR_DECISIONS for d in wake.request_decisions)
+def operator_decided(wake: Wake) -> frozenset[str]:
+    """The IDs of the questions in ``wake`` that the operator answered or
+    declined. The goal resumes only on a decision of its stall question
+    (``GoalFile.escalation_request``, review S3). An expiry, an approval of
+    a call and a package request are no such decision."""
+    return frozenset(
+        str(d["request_id"])
+        for d in wake.request_decisions
+        if d.get("kind") == "operator_question"
+        and d.get("status") in DECIDED_STATUSES
+        and d.get("request_id")
+    )
 
 
 # The most open operator requests that the turn prompt lists.
@@ -997,7 +1006,7 @@ class WakeInbox(AbstractCapability[None]):
         if joined is not None and not joined.empty():
             text = inbox_text(joined)
             goal = self.goal
-            if goal is not None and operator_decided(joined) and await goal.resume():
+            if goal is not None and await goal.resume_on(operator_decided(joined)):
                 goal_text = goal.prompt_text()
                 if goal_text:
                     text += "\n\n" + goal_text
@@ -2006,7 +2015,7 @@ class ConversationRunner:
         turn_id: int,
         *,
         operator: str,
-        decided: bool = False,
+        decided: frozenset[str] = frozenset(),
         answer: bool = False,
         invocation_id: str | None = None,
     ) -> GoalState | None:

@@ -11,7 +11,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
-from hagent_app.approvals.service import request_origin
+from hagent_app.approvals.service import REQUEST_LIMIT, request_origin
 from hagent_app.tools.base import ApprovalOutcome, ToolContext, ToolUnavailableError
 from hagent_app.tools.stores import StoreError
 
@@ -53,6 +53,8 @@ class OperatorDesk:
             question=question,
         )
         if isinstance(filed, ApprovalOutcome):
+            if filed.code == REQUEST_LIMIT:
+                raise StoreError(REQUEST_LIMIT, filed.message)
             raise ToolUnavailableError(filed.message)
         return {
             "request_id": filed.request_id,

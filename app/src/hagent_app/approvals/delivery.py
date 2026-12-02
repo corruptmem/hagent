@@ -20,7 +20,8 @@ When it leaves ``pending``, ``deliver`` gives the decision to the agent:
    job later (for example the agent is off), the invocation record holds
    the refusal, and the request row keeps the decision.
 
-At start, ``recover`` delivers each decided request that no agent got yet.
+At start, and then each ``RETRY_SECONDS``, ``recover`` delivers each
+decided request that no agent got yet.
 An accepted call whose run started before an app stop and has no result
 gets the result ``approval_interrupted``: it does not run a second time.
 """
@@ -39,8 +40,10 @@ from hagent_app.agents.service import AgentReader
 from hagent_app.approvals.service import ApprovalRecord, ApprovalService
 from hagent_app.router.models import InvocationRequest
 from hagent_app.tools.base import ToolContext
+from hagent_app.tools.executor import CODE_ORIGIN
 
 if TYPE_CHECKING:
+    from hagent_app.agents.models import Agent
     from hagent_app.app import AppContext
     from hagent_app.approvals.component import ApprovalsComponent
     from hagent_app.code.component import CodeComponent
@@ -122,7 +125,7 @@ class RequestDelivery:
         self._to_turn = to_turn
         self._to_handler = to_handler
         # One delivery of a request at a time.
-        self._locks: dict[str, asyncio.Lock] = {}
+        self._locks: dict[str, tuple[asyncio.Lock, int]] = {}
 
     async def recover(self) -> int:
         """Deliver each decided request that no agent got yet. Return the
@@ -136,7 +139,10 @@ class RequestDelivery:
     async def deliver(self, request_id: str) -> bool:
         """Deliver one decided request. Return True when the agent got it.
         Never raise."""
-        lock = self._locks.setdefault(request_id, asyncio.Lock())
+        # The lock stays while a caller holds it or waits for it: a third
+        # caller must not get a new lock (review D1).
+        lock, users = self._locks.get(request_id, (asyncio.Lock(), 0))
+        self._locks[request_id] = (lock, users + 1)
         try:
             async with lock:
                 return await self._deliver(request_id)
@@ -144,8 +150,11 @@ class RequestDelivery:
             _LOG.exception("cannot deliver operator request %s", request_id)
             return False
         finally:
-            if not lock.locked():
-                self._locks.pop(request_id, None)
+            _, left = self._locks[request_id]
+            if left <= 1:
+                del self._locks[request_id]
+            else:
+                self._locks[request_id] = (lock, left - 1)
 
     async def _deliver(self, request_id: str) -> bool:
         record = await self._service.get(request_id)
@@ -231,6 +240,44 @@ def _unmark(conn: sqlite3.Connection, request_id: str) -> None:
     )
 
 
+def replay_context(agent: Agent, record: ApprovalRecord) -> ToolContext:
+    """The tool context of the run of an accepted call. A request of the
+    handler code runs as a call from code: the same origin and audit row
+    as the call it replaces (review B1)."""
+    return ToolContext(
+        agent,
+        invocation_id=record.invocation_id,
+        source=OPERATOR_SOURCE,
+        origin=CODE_ORIGIN if record.origin == "code" else None,
+        approved_request=record.id,
+    )
+
+
+# How often the app delivers again each decided request that no agent got
+# yet: a decision that the wake service or the router refused, and an
+# expiry (review D2).
+RETRY_SECONDS = 300.0
+
+
+async def retry_loop(
+    delivery: RequestDelivery,
+    service: ApprovalService,
+    interval: float = RETRY_SECONDS,
+) -> None:
+    """Deliver what waits from before the start, and then again each
+    ``interval`` seconds. Run until cancelled."""
+    while True:
+        try:
+            await service.expire_async()
+            count = await delivery.recover()
+        except Exception:
+            _LOG.exception("cannot deliver the waiting operator requests")
+        else:
+            if count:
+                _LOG.info("delivered %d waiting operator decisions", count)
+        await asyncio.sleep(interval)
+
+
 class DeliveryComponent:
     """Binds the delivery to the approval service, the tool executor, the
     wake service of code agents and the router. It starts after the router,
@@ -270,16 +317,8 @@ class DeliveryComponent:
             agent = await reader.get(record.agent_id)
             if agent is None or not agent.enabled:
                 return failed("approval_stale", "the agent was deleted or turned off")
-            context = ToolContext(
-                agent,
-                invocation_id=record.invocation_id,
-                source=OPERATOR_SOURCE,
-                approved_request=record.id,
-                # A call of a shadow agent runs in shadow (fail closed).
-                force_shadow=record.shadow,
-            )
             result = await tools.executor().execute(
-                context, record.tool, dict(record.arguments or {})
+                replay_context(agent, record), record.tool, dict(record.arguments or {})
             )
             return result.to_data()
 
@@ -305,19 +344,7 @@ class DeliveryComponent:
         )
         self._delivery = delivery
         service.on_decided = delivery.deliver
-        self._task = asyncio.create_task(self._recover(delivery, service))
-
-    async def _recover(
-        self, delivery: RequestDelivery, service: ApprovalService
-    ) -> None:
-        try:
-            await service.expire_async()
-            count = await delivery.recover()
-        except Exception:
-            _LOG.exception("cannot deliver the operator requests from before")
-            return
-        if count:
-            _LOG.info("delivered %d operator decisions from before the start", count)
+        self._task = asyncio.create_task(retry_loop(delivery, service))
 
     async def stop(self) -> None:
         """Unbind the delivery."""

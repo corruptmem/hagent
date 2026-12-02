@@ -61,9 +61,6 @@ CREATE TABLE approval_requests_new (
     result TEXT,
     run_at TEXT,
     delivered_at TEXT,
-    -- A call that a shadow agent filed: its run after an accept is a
-    -- shadow run too, also when the agent is live by then.
-    shadow INTEGER NOT NULL DEFAULT 0 CHECK (shadow IN (0, 1)),
     FOREIGN KEY (agent_id, agent_version)
         REFERENCES agent_versions (agent_id, version)
 ) STRICT;

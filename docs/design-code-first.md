@@ -1724,10 +1724,12 @@ the goal file:
 
 - A goal whose hash is not the hash of the current operator instructions
   becomes `stale`, and its claim goes.
-- An escalated goal becomes `active` again when the wake has the answer
-  of the operator to a question (`operator_question`, TASK-86), or a
-  decision of an old request of the kind `operator`. A "Resume goal" also
-  ends it, and then the app withdraws the open stall question.
+- An escalated goal becomes `active` again when the wake has a decision
+  of the operator on its stall question (`escalation_request`, TASK-86):
+  an answer or a Decline. The decision of another question, of a held
+  call or of a change request does not end it. An expiry is no decision
+  of the operator and does not end it either. A "Resume goal" also ends
+  it, and then the app withdraws the open stall question.
 - A goal file that is present but not readable or not valid does not
   count as no goal. The app keeps its status, idle count and request count
   when it can read them. Else it counts the goal as escalated. The agent
@@ -1823,9 +1825,11 @@ reason and the event `escalated`. The app also asks the operator one
 free-text question about the stall (TASK-86). The goal file keeps its
 request ID (`escalation_request`). An escalated goal gets no follow-up
 turn. The prompt of the next turns tells the agent to stop the goal work
-and not to ask again. The answer to the question, a "Resume goal", or a
-change of the operator instructions ends the escalation. A decision on a
-held call or a change request does not. Without the approvals component
+and not to ask again. An answer to the stall question or a Decline of
+it, a "Resume goal", or a change of the operator instructions ends the
+escalation. A Decline means "go on without an answer". A decision on
+another question, a held call or a change request does not end it, and
+an expiry of the stall question does not end it either. Without the approvals component
 the stall pause asks nothing, and only "Resume goal" or an instruction
 change ends it.
 
@@ -2588,17 +2592,18 @@ agent:
 3. A request of the handler code starts an invocation with the source
    and the kind `operator`, and `data.operator`.
 
-Shadow mode applies unchanged. A shadow agent files a held call as a live
-agent does, and asks questions for real: a question is an interaction
-with the operator, not a change of HA. After an accept, the held call of
-a shadow agent takes the shadow step: the app records it and does not
-change HA. The request keeps this mark (`shadow`), so the run stays in
-shadow also when the agent is live by then. A shadow call that would wait
-for an answer still fails with `approval_required`.
+Shadow mode applies unchanged. A shadow agent asks questions for real: a
+question is an interaction with the operator, not a change of HA. A call
+of a shadow agent that needs approval files no request: it fails with
+`approval_required` and a denied audit row, as before TASK-86. An
+accepted call whose agent is in shadow at the run gets the same refusal.
 
-A request survives the turn end and an app restart. At start, the app
-delivers each decided request that no agent got yet. A request expires
-after 30 days. The goal uses operator requests too (section 11.2): an
+A request survives the turn end and an app restart. At start, and then
+every 5 minutes, the app delivers each decided request that no agent got
+yet. A request expires
+after 30 days. An agent can have at most 50 open requests. This limit
+only stops a runaway: a new request past it fails with `request_limit`,
+and the app files no row and sends no notification. The goal uses operator requests too (section 11.2): an
 open request is a turn-end state, and the stall pause asks the operator
 one question.
 

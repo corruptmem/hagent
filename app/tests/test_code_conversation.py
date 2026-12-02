@@ -2299,12 +2299,13 @@ async def test_a_stalled_goal_escalates_to_the_operator(rig: Rig) -> None:
 async def test_a_decision_and_a_chat_in_one_wake_end_the_escalation(
     rig: Rig,
 ) -> None:
-    """TASK-127: a turn with a decision of the operator and a chat message
-    resumes the escalated goal before the prompt is built."""
+    """TASK-127 and TASK-86 review S3: a turn with the Decline of the stall
+    question and a chat message resumes the escalated goal before the
+    prompt is built."""
     agent = await rig.agent(capabilities=GOAL_CAPABILITIES)
-    _write_goal(rig, agent, status="escalated", requests_at_escalation=0)
+    _write_goal(rig, agent, status="escalated", escalation_request=STALL)
     wake = _chat("I rejected it, go on")
-    wake.add_request_decision(_decision("r1", "operator"))
+    wake.add_request_decision(_question_decision(STALL, "rejected"))
     rig.script.reply = _steps()
     outcome = await rig.turn(agent, wake)
     assert outcome.ok, outcome.error
@@ -2322,8 +2323,8 @@ async def test_a_decision_that_joins_a_chat_turn_ends_the_escalation(
     operator joins the running turn (TASK-80.3). The goal resumes once, and
     the next request shows it active."""
     agent = await rig.agent(capabilities=GOAL_CAPABILITIES)
-    _write_goal(rig, agent, status="escalated", requests_at_escalation=0)
-    rig.runner.parts.inbox = _late_decision("operator")
+    _write_goal(rig, agent, status="escalated", escalation_request=STALL)
+    rig.runner.parts.inbox = _late(_question_decision(STALL, "answered"))
     rig.script.reply = _steps(("read_plan", {}))
     outcome = await rig.turn(agent, _chat("I rejected it, go on"))
     assert outcome.ok, outcome.error
@@ -2340,18 +2341,55 @@ async def test_a_package_decision_that_joins_a_turn_keeps_the_escalation(
     rig: Rig,
 ) -> None:
     agent = await rig.agent(capabilities=GOAL_CAPABILITIES)
-    _write_goal(rig, agent, status="escalated", requests_at_escalation=0)
-    rig.runner.parts.inbox = _late_decision("packages")
+    _write_goal(rig, agent, status="escalated", escalation_request=STALL)
+    rig.runner.parts.inbox = _late(_decision("r1", "packages"))
     rig.script.reply = _steps(("read_plan", {}))
     outcome = await rig.turn(agent, _chat("hello"))
     assert outcome.ok, outcome.error
     assert _goal_file(rig, agent)["status"] == "escalated"
 
 
-def _late_decision(kind: str) -> Callable[[str, int], Awaitable[Wake | None]]:
+STALL = "s" * 32
+
+
+@pytest.mark.parametrize(
+    ("request_id", "status"),
+    [
+        # The answer of another question of the agent (review S3).
+        ("other", "answered"),
+        # An expiry is no decision of the operator (review S2).
+        (STALL, "expired"),
+        (STALL, "cancelled"),
+    ],
+)
+async def test_only_a_decision_of_the_stall_question_ends_the_escalation(
+    rig: Rig, request_id: str, status: str
+) -> None:
+    agent = await rig.agent(capabilities=GOAL_CAPABILITIES)
+    _write_goal(rig, agent, status="escalated", escalation_request=STALL)
+    wake = Wake()
+    wake.add_request_decision(_question_decision(request_id, status))
+    rig.script.reply = _steps()
+    await rig.turn(agent, wake)
+    goal = _goal_file(rig, agent)
+    assert (goal["status"], goal["escalation_request"]) == ("escalated", STALL)
+
+
+def _question_decision(request_id: str, status: str) -> dict[str, Any]:
+    """The ``request_decision`` wake data of a question to the operator."""
+    return {
+        "kind": "operator_question",
+        "request_id": request_id,
+        "status": status,
+        "question": {"question": "What now?", "options": []},
+        "answer": {"selected": [], "text": "go on"} if status == "answered" else None,
+    }
+
+
+def _late(decision: dict[str, Any]) -> Callable[[str, int], Awaitable[Wake | None]]:
     """An inbox that delivers one decision before the first request."""
     late = Wake()
-    late.add_request_decision(_decision("r1", kind))
+    late.add_request_decision(decision)
     calls: list[int] = []
 
     async def inbox(agent_id: str, turn_id: int) -> Wake | None:

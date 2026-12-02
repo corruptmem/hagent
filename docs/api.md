@@ -5045,8 +5045,7 @@ Errors:
   "question": null,
   "answer": null,
   "result": null,
-  "delivered_at": null,
-  "shadow": false
+  "delivered_at": null
 }
 ```
 
@@ -5061,9 +5060,6 @@ Errors:
 - `result` holds the tool result of an accepted call of an operator
   request, after the app ran it.
 - `delivered_at` is the time when the agent got the decision.
-- `shadow` is true for a call that a shadow agent filed. After an accept,
-  the call runs in shadow: the app records it and does not change HA.
-  This holds also when the agent is live by then.
 
 `diff` is `null`, except for a `manage` change tool (design section 8). It
 then holds the change against the current state. The app computes it from

@@ -46,11 +46,20 @@ later.
   delivered, so the agent gets the decision one time.
 - **Same checks.** After an accept, the app runs the stored call one time
   through the tool executor. The scope check, the approval rules, shadow
-  mode and the audit log apply as for each other call.
+  mode and the audit log apply as for each other call. A request of the
+  handler code runs as a call from code, with its audit row.
+- **Shadow mode.** A shadow agent asks questions for real. A question
+  changes nothing in HA. A call of a shadow agent that needs approval
+  files no request. It fails with `approval_required`, as before.
+- **Runaway limit.** An agent can have at most 50 open requests. A new
+  request past the limit fails with `request_limit` and sends no
+  notification.
 - **Goal.** `report_blocked` goes. An open request is a turn-end state of
   the goal verifier, so the agent does not ask again in each turn. The
   stall pause stays. It also files one question of the app to the
-  operator. Its answer resumes the goal.
+  operator. An answer to this question, or a Decline of it, resumes the
+  goal. A decision of another question does not. An expiry is no
+  decision and does not resume the goal.
 - **UI.** The Requests tab of an agent starts with the requests that wait
   for the operator. The operator answers with one tap and an optional
   short text. The agents list marks each agent with waiting requests.
@@ -87,3 +96,5 @@ Tradeoffs:
 - Follow-up: the harness `ApprovalReviewer` reviews only deferred
   approvals in a run, and its review method is private. A later task can
   use it as a first reviewer before the operator.
+- Follow-up: the notification of a question has no option buttons. The
+  operator opens the Requests tab to answer.

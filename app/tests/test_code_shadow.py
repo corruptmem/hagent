@@ -709,6 +709,14 @@ async def test_a_shadow_write_that_needs_approval_is_refused(
     assert await _rows(h, agent) == []
     [entry] = await h.audit.entries(agent.id)
     assert (entry.decision, entry.reason_code) == ("denied", "approval_required")
+    # TASK-86 lead decision: operator.request_call of a shadow agent files
+    # no held request either.
+    held = await _calls(h, agent).run(
+        "operator.request_call", {"tool": "ha.call_service", "arguments": TURN_ON}
+    )
+    assert held.error_code == "approval_required"
+    assert gate.requests == []
+    assert _effects(h) == NO_EFFECTS
 
 
 async def test_a_shadow_output_needs_a_valid_value(h: Harness) -> None:
