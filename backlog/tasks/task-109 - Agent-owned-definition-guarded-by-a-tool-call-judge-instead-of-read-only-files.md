@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder-109'
 created_date: '2026-12-02 01:13'
-updated_date: '2026-12-02 09:07'
+updated_date: '2026-12-02 09:18'
 labels: []
 dependencies:
   - TASK-100
@@ -62,4 +62,6 @@ Phase 3b (abea3c1): PROTECTED_PATHS empty (env/ writable; brain stays read-only)
 Phase 4 (aa6563b): minimal preamble edits (layout lines, Guarded files paragraph, conflict rule, goal rule, git__commit line, set_goal text).
 Phase 5 (b9de0e8): Requests tab lists guarded changes (reach first); ADR, design-code-first note, api.md, changes/TASK-109.md.
 Merge impl2 (2df3343): TASK-118 escalate renamed note_blocker; escalate stays the TASK-109 helper.
+
+Review fixes (ac8575b): the apply re-reads the live agent and the hooks refresh it (two cores in one turn = two versions); the parser ignores [judge]; the reach flag reads the rendered core (tool group booleans, HA level/scope/services, store access, removed approvals); a cut diff and a full scan fail closed; a test runs the production judge_model outside a turn. Open for the lead: report_blocked records a note only (note_blocker), not an escalation; the goal.json write skips gate.call (no executor audit row); the core/operator approval code paths are dead and their tests were removed; the prompt keeps the '# OPERATOR.md' header and source label (TASK-114).
 <!-- SECTION:NOTES:END -->
