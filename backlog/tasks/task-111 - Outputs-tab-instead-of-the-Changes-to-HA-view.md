@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder-111'
 created_date: '2026-12-02 01:17'
-updated_date: '2026-12-02 02:29'
+updated_date: '2026-12-02 07:39'
 labels: []
 dependencies:
   - TASK-108
@@ -60,4 +60,6 @@ Second commit after review:
 - Checked: code_invocations.started_at and output_writes.written_at use the same datetime.now(UTC).isoformat() form, so the stale comparison holds.
 - Trade-off: an invocation or outputs event invalidates the outputs prefix, so an open history refetches its loaded pages. The history has at most 2000 rows for each output and mode, so the cost has a bound.
 - Tests: test_output_history.py 13 tests; touched Python tests passed; npm run check 524 passed.
+
+Review S1 fixed (72114a6): the output_writes backfill copies only the shadow writes of existing outputs of agents that are not deleted, the newest 2000 per output, in id order. New test test_migration_20261202020431.py proves the bound, the filters and the order. The agent delete and the output delete (also the removal from agent.toml through declarations.py) already delete the history rows.
 <!-- SECTION:NOTES:END -->
