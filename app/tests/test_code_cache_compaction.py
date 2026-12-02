@@ -439,6 +439,8 @@ async def test_the_runner_compacts_once_with_the_request_of_the_turn(
 
     # Once for each turn.
     assert await rig.runner.cache_plan(agent) is None
+    # The brain commit holds the compaction run.
+    assert newest.run_id in await rig.repos.brain_runs(agent.id)
 
     # The transcript reads turn 1 from its own run, not the compaction.
     reader = TranscriptReader(rig.h.db, brain.history_root(rig.tree(agent)), agent.id)
@@ -515,3 +517,32 @@ async def test_the_compaction_runs_with_each_capability_on(
     [(instructions, tools, _focus)] = seen.requests
     assert instructions == turn_request.instructions
     assert tools == turn_tools
+
+
+async def test_a_compaction_with_no_stored_snapshot_fails(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When the step store holds no complete snapshot of the compaction,
+    the next turn would continue from the old history: the event says
+    ``failed``, not ``compacted``."""
+    _install(rig, monkeypatch)
+    agent = await rig.agent(capabilities=_caps(cache_expiry_compaction=True))
+    assert (await rig.turn(agent)).ok
+    await _clock_at(rig, agent, timedelta(minutes=28))
+    plan = await rig.runner.cache_plan(agent)
+    assert plan is not None
+    old = await rig.runner._newest_complete(agent.id)
+
+    async def stale(_agent_id: str, *, warn: bool = False) -> Any:
+        return old
+
+    monkeypatch.setattr(rig.runner, "_newest_complete", stale)
+    assert await rig.runner.compact_before_expiry(agent, plan) == "failed"
+    events = await rig.h.db.run(
+        lambda c: c.execute(
+            "SELECT detail FROM code_repo_events WHERE kind = ?", (EVENT,)
+        ).fetchall()
+    )
+    [detail] = [json.loads(r[0]) for r in events]
+    assert detail["action"] == "failed"
+    assert "no complete snapshot" in detail["error"]

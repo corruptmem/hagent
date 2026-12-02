@@ -1538,7 +1538,15 @@ class ConversationRunner:
         await self._commit_brain(
             agent.id, repos, "Compact the conversation before the cache expires"
         )
-        return "compacted" if result.compactions else "unchanged"
+        if not result.compactions:
+            return "unchanged"
+        # The next turn continues from the newest complete snapshot. A
+        # compaction that left none paid for nothing: say so.
+        found = await self._newest_complete(agent.id)
+        if found is None or found[0].run_id != rid:
+            detail["error"] = "the compacted history has no complete snapshot"
+            return "failed"
+        return "compacted"
 
     async def _call_cost(self, invocation_id: str) -> float:
         """The cost in USD of the provider calls of ``invocation_id``."""

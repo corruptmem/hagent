@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-01 23:41'
-updated_date: '2026-12-02 00:02'
+updated_date: '2026-12-02 00:07'
 labels: []
 dependencies: []
 priority: medium
@@ -71,4 +71,12 @@ Built (2026-12-02).
 - Harness issue found: the stream watch of DetectLoops wraps pydantic_ai _Compacted (the end of a compaction-only run) in a BaseExceptionGroup, so compact_history fails with DetectLoops present. The compaction agent leaves both DetectLoops out (_loop_checks); they change no request, so the cache prefix stays the same. A test with each capability on checks that the compaction request has the turn's instructions and tool list (deferred tools included). Worth an upstream issue.
 - Estimates in the model: compacted context 20,000 tokens, compaction item 3,000 output tokens, lead 3 min, latest start 30 s before expiry. OpenAI's real billing of /responses/compact and the real item size are not confirmed; check the first live cache_compaction events (compacted_tokens, cost_usd) against them.
 - Tests: app/tests/test_code_cache_compaction.py (14). Touched suites passed: 354 tests. ruff, mypy (445 files) and npm run check passed. Full mise run check not run (lead runs it after merge).
+
+Review follow-up (2026-12-02).
+- compact_before_expiry now checks that the newest complete snapshot is the -cache run; else the event says failed ('the compacted history has no complete snapshot'). Test added. CurrentTime appends an hour change as a request (on_change='append'): the instructions prefix stays, and a trailing request is still provider-valid, so the snapshot stays complete.
+- Run ID code-<agent>-<turn>-cache: no parser runs int() on the last segment of an invocation ID. transcript._RUN_ID accepts it. The provider-calls list LEFT JOINs invocations, so the compaction call shows with no invocation row. The brain commit holds the run (test asserts brain_runs).
+- Frontend: cache_compaction_ended also refreshes the inspect lists; each code_wakes event already refetches the transcript head.
+- Decision reading of AC #1: the app compacts when (b) < (a). (c) is priced and recorded in the event, not a gate, because the app does not switch the lifetime.
+- Side effect: each compacted turn uses two of the 50 tree runs (MAX_TREE_RUNS), so ConversationSearch covers about half as many turns in the tree; git keeps the rest.
+- The feature runs only on a model with provider compaction (openai direct, Responses) and native_compaction on. Through OpenRouter it never runs.
 <!-- SECTION:NOTES:END -->
