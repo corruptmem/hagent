@@ -699,7 +699,10 @@ COMMAND_TOOLS = frozenset(
 )
 # The tools before which the diff check runs: a rejected change must not
 # enter a commit or a one-off run. ``code__reload`` checks in the runtime.
-BEFORE_TOOLS = frozenset({"git__commit", "code__test_invoke"})
+# The tools that run the diff check before they run. A command runs in place
+# on the tree (TASK-87), so it starts only on the accepted bytes of the
+# guarded paths, as the copies of a commit and a one-off run do.
+BEFORE_TOOLS = frozenset({"git__commit", "code__test_invoke", "run_command"})
 
 
 @dataclass
@@ -839,7 +842,8 @@ class GuardHooks(AbstractCapability[None]):
                     model=self.model,
                 )
             except GuardCheckError as err:
-                # A failed check blocks the commit and the one-off run.
+                # A failed check blocks the commit, the one-off run and the
+                # command.
                 raise SkipToolExecution(
                     ToolReturn(
                         return_value=f"Error (guard): {err}. The app runs the "

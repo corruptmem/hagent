@@ -1,8 +1,8 @@
 """The channel of the commands of a code turn (TASK-84, design-code-first
 9.5 and 10.4).
 
-A command of the ``run_command`` tool runs in a new sandbox process on a
-copy of the tree (``code/test_runs.py``). The ``hagent`` command-line
+A command of the ``run_command`` tool runs in a new sandbox process in
+place on the tree (``code/test_runs.py``). The ``hagent`` command-line
 program and the client library in that process call the app through the
 **channel of the command**:
 

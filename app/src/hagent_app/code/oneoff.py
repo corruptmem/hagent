@@ -11,8 +11,9 @@ call the client library, and each call goes through the tool executor
 - It runs as the outer UID of the test runs: the ``sandbox_uids`` key
   ``<agent ID>/test`` (``uid_key_of_test_runs``). So its threads never count
   toward RLIMIT_NPROC of the live worker.
-- ``/repo`` is a copy of the working tree (``copy_tree_for_test``, as for
-  ``run_command``), and ``/code`` is a new run tree of the working tree.
+- ``/repo`` is a copy of the working tree (``copy_tree_for_test``; a
+  command of ``run_command`` runs in place since TASK-87), and ``/code`` is
+  a new run tree of the working tree.
   The copies are in a new scratch folder, which goes away after the run.
   The file changes of the code stay in the copy.
 - The run counts toward ``runs_per_turn`` of the turn. The count comes

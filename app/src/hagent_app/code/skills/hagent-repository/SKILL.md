@@ -34,9 +34,15 @@ it in `AGENTS.md` or in each reply.
 
 ## Commands
 
-- `run_command` runs a command in a new sandbox process on a copy of the
-  working tree, without `.hagent/`. It has no network. Its file changes
-  stay in the copy: write a result back with the file tools.
+- `run_command` runs a command in a new sandbox process in your working
+  tree. It has no network. Its file changes stay in the tree, so a
+  formatter or a script that writes results changes your files. The
+  result lists the changed files. `.hagent/` is read-only.
+- A command change to a guarded path (for example `agent.toml`,
+  `AGENTS.md`, `env/` or `.agents/skills/`) goes to the judge after the
+  command, as a file tool change does. The app writes a rejected change
+  back.
+- The live code changes only at the next reload point.
 - The `hagent` program and the client library reach the app from a
   command. See `hagent-cli`.
 

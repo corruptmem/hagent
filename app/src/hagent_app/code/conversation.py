@@ -100,8 +100,8 @@ merged wake reasons. The runner runs one Pydantic AI agent run:
   of the turn is the read-write ``RepoWorkspace`` (``code/repo_workspace.py``),
   and the turn has the harness ``FileSystem`` and ``Shell``
   (``run_command``) behind the tool executor (``code/repo_tools.py``). Each
-  command runs in a new sandbox process in test mode on a copy of the tree
-  (``code/test_runs.py``), with a channel to the app for the
+  command runs in a new sandbox process in test mode in place on the tree
+  (``code/test_runs.py``, TASK-87), with a channel to the app for the
   ``hagent`` program and the client library (``code/cli_channel.py``,
   TASK-84). Without it, the workspace stays read-only.
 

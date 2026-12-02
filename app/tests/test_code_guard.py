@@ -1236,8 +1236,9 @@ async def test_the_turn_reads_the_accepted_skills(env: Env) -> None:
 async def test_a_failed_check_blocks_the_commit_and_notes_the_command(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """B2: a check that raises blocks the commit and the test run, and the
-    result of a command names the failure. It never returns as if clean."""
+    """B2: a check that raises blocks the commit, the test run and the
+    command (TASK-87: a command runs in place, so it starts only on accepted
+    bytes). It never returns as if clean."""
     agent = await env.agent()
     checker = GuardChecker(env.ctx.db, env.service)
     _snap, config = await checker.snapshot(agent.id)
@@ -1277,7 +1278,7 @@ async def test_a_failed_check_blocks_the_commit_and_notes_the_command(
 
     @model_agent.tool_plain
     def run_command(command: str) -> str:
-        del command
+        ran.append(command)
         return "ran"
 
     result = await model_agent.run("go")
@@ -1291,7 +1292,6 @@ async def test_a_failed_check_blocks_the_commit_and_notes_the_command(
     }
     assert "Error (guard)" in returns["git__commit"]
     assert "Error (guard)" in returns["code__test_invoke"]
-    assert returns["run_command"].startswith("ran")
     assert "Error (guard)" in returns["run_command"]
 
 
