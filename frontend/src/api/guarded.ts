@@ -29,6 +29,10 @@ export interface GuardedChange {
   applied: string;
   turn_id: number | null;
   created_at: string;
+  /** The hash of the operator section after the decision (null: older). */
+  operator_sha: string | null;
+  /** The hash differs from the hash of the record before it. */
+  operator_changed: boolean;
 }
 
 export const guardedApi = {
@@ -58,8 +62,23 @@ export const FLAG_ORDER: GuardFlag[] = [
   "goal",
 ];
 
-/** The changes with a `reach` flag first, then the others, newest first. */
+/**
+ * True when the operator section changed with this record: an accepted
+ * change with the `operator_section` flag, or a new operator hash.
+ */
+export function operatorChanged(change: GuardedChange): boolean {
+  return (
+    change.operator_changed ||
+    (change.verdict === "accepted" && change.flags.includes("operator_section"))
+  );
+}
+
+/**
+ * The order of the list: a change of the operator section first, then a
+ * change with a `reach` flag, then the others, newest first in each group.
+ */
 export function reachFirst(changes: GuardedChange[]): GuardedChange[] {
-  const reach = changes.filter((c) => c.flags.includes("reach"));
-  return [...reach, ...changes.filter((c) => !c.flags.includes("reach"))];
+  const rank = (c: GuardedChange) =>
+    operatorChanged(c) ? 0 : c.flags.includes("reach") ? 1 : 2;
+  return [0, 1, 2].flatMap((r) => changes.filter((c) => rank(c) === r));
 }

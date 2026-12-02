@@ -2083,11 +2083,13 @@ the end of a turn. A rejected change goes back to the accepted bytes.
 |---|---|
 | `source` | `tool` (a judged file tool call), `command`, `commit`, `turn_start` or `reload`. |
 | `verdict` | `accepted` or `rejected`. |
-| `flags` | Facts that the app finds in the change itself, with no model: `reach` (a wider reach of the core: `mode` set to `live`, a tool group turned on, a higher HA level, a wider HA scope or more services, a new peer, a new knowledge store or write access to one, or a removed approval), `core` (another `[core]` table), `operator_section` (another operator section of `AGENTS.md`), `judge` (another `[judge]` table) and `goal`. |
+| `flags` | Facts that the app finds in the change itself, with no model: `reach` (a wider reach of the parsed core, where a missing key takes its default: `mode` set to `live`, a tool group or an outside capability turned on, a higher HA level, a wider HA scope or more services, a new peer, input, allowed model, output key or platform, a larger or removed limit of `peers`, `budget` or `guardrails`, a new knowledge store or write access to one, or a removed approval), `core` (another `[core]` table), `operator_section` (another operator section of `AGENTS.md`), `judge` (another `[judge]` table) and `goal`. |
 | `reason` | Why the change was rejected, or an empty text. |
 | `answers` | The answer to each question: `yes`, `no`, `unsure`, or `null` for a failed call. A change that a deterministic check rejected has no answers. |
 | `diff` | The unified diff that the judge saw, cut at 40,000 characters. A file that the read rules refuse (for example a symlink) has no diff. |
 | `applied` | What the app did with an accepted change, for example `definition version 7`, or an empty text. |
+| `operator_sha` | The SHA-256 of the operator instructions in effect after the decision, or `null` for a record from before this field. |
+| `operator_changed` | `true` when `operator_sha` differs from the hash of the record before it. The UI then shows the marker "operator section changed" first. |
 
 The deterministic checks reject a change with no judge call: a file that
 the read rules refuse, an `agent.toml` that is not valid TOML, a

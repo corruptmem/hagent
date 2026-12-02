@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
   FLAG_ORDER,
   guardedQuery,
+  operatorChanged,
   reachFirst,
   type GuardedChange,
 } from "../api/guarded";
@@ -48,11 +49,19 @@ export function GuardedChanges({ agentId }: { agentId: string }) {
       ) : query.data.changes.length === 0 ? (
         <EmptyState>{GUARD_TEXT.none}</EmptyState>
       ) : (
-        <ul className="guarded-changes">
-          {reachFirst(query.data.changes).map((change) => (
-            <Change key={change.id} change={change} />
-          ))}
-        </ul>
+        <>
+          {query.data.changes.some(operatorChanged) ? (
+            <p role="alert">
+              <StatusChip tone="error">{GUARD_TEXT.operatorChanged}</StatusChip>{" "}
+              {GUARD_TEXT.operatorChangedHelp}
+            </p>
+          ) : null}
+          <ul className="guarded-changes">
+            {reachFirst(query.data.changes).map((change) => (
+              <Change key={change.id} change={change} />
+            ))}
+          </ul>
+        </>
       )}
     </section>
   );
@@ -64,6 +73,13 @@ function Change({ change }: { change: GuardedChange }) {
     <li className="card">
       <details>
         <summary>
+          {operatorChanged(change) ? (
+            <>
+              <StatusChip tone="error">
+                {GUARD_TEXT.operatorChanged}
+              </StatusChip>{" "}
+            </>
+          ) : null}
           <StatusChip
             tone={change.verdict === "accepted" ? "success" : "error"}
           >

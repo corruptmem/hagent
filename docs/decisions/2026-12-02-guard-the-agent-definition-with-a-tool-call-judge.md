@@ -265,6 +265,11 @@ The operator answered two questions on 2026-12-02:
   question. The judge sees `{path, diff}` in place of the raw arguments.
   A call on a path that is not guarded makes no judge call.
 - An accepted `[core]` or operator section is a new definition version.
+- Only the judge guards the operator section (operator decision). So each
+  record keeps the hash of the operator instructions after the decision
+  (`operator_sha`). When the hash differs from the record before it, the
+  UI shows the marker "operator section changed" first, and the operator
+  can see each change of the section.
   The record of the change names the version. The application reads the
   live version of the agent first, so two accepted changes in one turn
   are two versions. The turn reads the agent again after the check at

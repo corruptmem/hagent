@@ -53,6 +53,7 @@ from hagent_app.agents.models import DefinitionInvalidError
 from hagent_app.agents.service import AgentReader
 from hagent_app.agents.store import parse_definition
 from hagent_app.code import guard
+from hagent_app.code.goal import operator_sha as goal_operator_sha
 from hagent_app.code.guard import Change, GuardConfig, Verdict
 from hagent_app.repos.accepted import (
     MAX_FILES,
@@ -316,6 +317,18 @@ class GuardChecker:
         except Exception as err:
             _LOG.warning("code agent %s: no judge model: %s", agent.id, err)
             return None, f"the app cannot build the judge model: {err}"[:500]
+
+    async def _operator_sha(self, agent_id: str) -> str | None:
+        """The hash of the operator instructions of the live version of
+        ``agent_id``, or ``None`` when the app cannot read them."""
+        try:
+            agent = await AgentReader(self.db).get(agent_id)
+            if agent is None:
+                return None
+            return goal_operator_sha(await self.repos.operator_instructions(agent))
+        except Exception:
+            _LOG.exception("code agent %s: no operator hash", agent_id)
+            return None
 
     async def current(self, agent: Agent) -> Agent:
         """The live version of ``agent``: an accepted change of ``[core]``
@@ -616,10 +629,13 @@ class GuardChecker:
     async def store(
         self, agent_id: str, records: Sequence[GuardRecord], turn_id: int | None
     ) -> None:
-        """Store ``records`` (table ``code_guarded_changes``)."""
+        """Store ``records`` (table ``code_guarded_changes``) with the hash
+        of the operator section in effect after the decision
+        (``operator_sha``): the UI marks a change of the section."""
         if not records:
             return
         now = _now()
+        sha = await self._operator_sha(agent_id)
         rows = [
             (
                 agent_id,
@@ -633,6 +649,7 @@ class GuardChecker:
                 r.applied,
                 turn_id,
                 now,
+                sha,
             )
             for r in records
         ]
@@ -640,8 +657,8 @@ class GuardChecker:
         def insert(conn: Any) -> None:
             conn.executemany(
                 "INSERT INTO code_guarded_changes (agent_id, path, source, verdict, "
-                "flags, reason, answers, diff, applied, turn_id, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "flags, reason, answers, diff, applied, turn_id, created_at, "
+                "operator_sha) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 rows,
             )
 

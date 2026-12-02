@@ -1089,6 +1089,9 @@ export const GUARD_TEXT = {
   answers: "Answers of the judge",
   diff: "Diff",
   failed: "failed",
+  operatorChanged: "operator section changed",
+  operatorChangedHelp:
+    "The operator instructions changed after a change of the agent. Read the marked change.",
   flags: {
     reach: "wider reach",
     operator_section: "operator section",

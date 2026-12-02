@@ -8,3 +8,4 @@
 - The Requests tab of a code agent shows the guarded changes with the verdicts of the judge. A change that widens the reach of the agent shows first. New route: `GET api/agents/{id}/code/guarded`.
 - A blocker that a code agent reports (`report_blocked`) now escalates its goal at once, with the blocker as the reason: no follow-up turn comes until the operator resumes the goal. A wait for time or outside data stays `wait_for_milestone`.
 - A new installation setting `guard_judge_model` names the judge model of the guarded files; only the operator sets it. A judge model that the app cannot build rejects each change of a guarded file.
+- Each guarded change record keeps the hash of the operator instructions after the decision (`operator_sha`). The Requests tab shows the marker "operator section changed" first when the operator section changed.

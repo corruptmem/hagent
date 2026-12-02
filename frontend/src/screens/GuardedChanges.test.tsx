@@ -27,6 +27,8 @@ function change(id: number, changes: Partial<GuardedChange>): GuardedChange {
     applied: "",
     turn_id: 4,
     created_at: "2026-12-02T08:00:00+00:00",
+    operator_sha: "a",
+    operator_changed: false,
     ...changes,
   };
 }
@@ -87,6 +89,26 @@ describe("GuardedChanges", () => {
     );
     await user.click(within(first).getByText("agent.toml"));
     expect(first).toHaveTextContent("Applied: definition version 7");
+  });
+
+  it("marks a change of the operator section first", async () => {
+    withChanges([
+      ...CHANGES,
+      change(1, {
+        path: "AGENTS.md",
+        flags: ["operator_section"],
+        operator_changed: true,
+      }),
+    ]);
+    renderApp(`/agents/${AGENT_ID}/requests`);
+    const list = await screen.findByRole("region", { name: "Guarded changes" });
+    await within(list).findAllByRole("listitem");
+    expect(within(list).getByRole("alert")).toHaveTextContent(
+      "operator section changed",
+    );
+    const first = list.querySelector<HTMLElement>("li.card");
+    expect(first).toHaveTextContent("AGENTS.md");
+    expect(first).toHaveTextContent("operator section changed");
   });
 
   it("says when the agent changed no guarded file", async () => {
