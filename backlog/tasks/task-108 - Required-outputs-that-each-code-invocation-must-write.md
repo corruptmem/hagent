@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-02 01:02'
-updated_date: '2026-12-02 01:21'
+updated_date: '2026-12-02 01:25'
 labels: []
 dependencies: []
 priority: high
@@ -50,4 +50,6 @@ Migration 20261202010819_code_missing_output.sql rebuilds code_invocations (same
 Test runs: entry_of returns RunDeclarations (entry, form, required outputs of the tree file, else the last valid version). The one-off outcome gets missing_outputs and warning; the test API passes them in code; code.test_invoke returns them. No wake entry.
 Help: output.set code description (client library regenerated, template uv.lock hash updated), frontend outputsNote, api.md (agent.toml, fingerprints, pending wake, test invocation), design-code-first 12, changes/TASK-108.md.
 Tests: tests/test_code_required_outputs.py (parser, stored form, check, runtime + wake coalescing, None, source filter, shadow, outputs+miss, invalid declaration with the real sync, output.set, migration) and a code.test_invoke case in test_code_turn_tools.py. Touched test files pass (946 + library/envs); npm run check passes.
+
+Added test_a_required_output_goes_through_the_real_sync (test_code_declarations.py): a real reload stores required, and an edit of only required takes effect (the store compares the file hash). Note: such an edit adds no change line to the agent_toml_applied event (the lines list item changes only).
 <!-- SECTION:NOTES:END -->
