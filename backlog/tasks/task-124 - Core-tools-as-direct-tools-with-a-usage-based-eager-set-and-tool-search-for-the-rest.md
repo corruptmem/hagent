@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-02 08:26'
-updated_date: '2026-12-02 08:45'
+updated_date: '2026-12-02 08:49'
 labels: []
 dependencies: []
 priority: high
@@ -99,4 +99,7 @@ Builder notes (2026-12-02):
 - AC3 test uses the Pydantic AI local keyword search (keywords_search, max_results 10) over the deferred definitions of a real turn. A native provider search (OpenAI, Anthropic) runs its own algorithm on the same text; no offline test covers that.
 - Tests changed because tools became deferred: test_code_memory (long turn searches first; memory tools no longer in first request), test_code_compaction (stand-in file tools renamed read_file/write_file, eager names), test_code_instruction_state (advisor found by search). No new tool names, so the frontend map and fixture did not change.
 - Ran (touched and related, fake models only): test_code_capabilities, test_code_memory, test_tool_names_fixture, test_pydantic_ai_private, test_code_compaction, test_code_instruction_state, test_code_library, test_code_calls, test_code_cache_compaction, test_code_conversation, test_code_llm, test_code_shadow, test_code_turn_tools, test_inspect, test_tool_executor, test_code_files, test_changelog, test_code_goal, test_code_compaction_steps, test_code_refusal, test_code_transcript, test_code_chat, test_code_turn_cost, test_code_runtime, test_code_cli, test_code_wakes, test_code_required_outputs: all pass. ruff, ruff format, mypy pass. Full check not run.
+
+Review follow-up: the eager-set test also fails on a stale name in EAGER_TOOLS (only report_blocked and tool_search may be absent). The long turn asserts tool returns of search_memory, write_memory, advisor and delegate_task, so a call of an unrevealed tool cannot pass as a retry. New AC3 test on the turn path: a search_tools call returns llm__decide / ha__get_state, and the next request offers it. frontend/src/help.ts: new tool_search help text; npm run check passes (524 tests).
+Open for the lead: (1) live behaviour change: advisor, delegate_task, run_workflow, the memory tools, add_task/remove_task, find_files, git__log and the direct core tools now need a search first. (2) Parallel builders (TASK-118, TASK-121, TASK-109): a new tool is deferred unless it is in EAGER_TOOLS. (3) client/src/hagent/* and the uv.lock wheel hash: on a merge conflict, regenerate (python -m hagent_app.code.library, then python -m hagent_app.code.wheel --lock); do not resolve by hand. (4) Not tested offline: the native provider search (OpenAI Responses). The default search_tools description says it cannot find capability-owned tools; a live check should confirm that the model searches for advisor and delegate_task.
 <!-- SECTION:NOTES:END -->

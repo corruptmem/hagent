@@ -222,6 +222,10 @@ def _long_turn() -> tuple[Any, list[str]]:
     return reply, made
 
 
+def _names(info: AgentInfo) -> set[str]:
+    return {t.name for t in info.function_tools}
+
+
 async def test_a_long_turn_fits_in_the_default_tool_call_limit(
     files_rig: Rig,
 ) -> None:
@@ -244,3 +248,8 @@ async def test_a_long_turn_fits_in_the_default_tool_call_limit(
         if p.tool_name == "git__status"
     ]
     assert len(helper_calls) == HELPER_USES * HELPER_CALLS
+    # The searched tools ran: a call of a tool that the search did not
+    # reveal would be a retry, not a tool return.
+    main = [m for m, info in rig.script.requests if "run_code" in _names(info)]
+    returned = {p.tool_name for p in _tool_returns(main[-1])}
+    assert {"search_memory", "write_memory", "advisor", "delegate_task"} <= returned

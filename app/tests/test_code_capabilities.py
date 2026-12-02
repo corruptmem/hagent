@@ -324,6 +324,9 @@ async def test_the_first_request_holds_exactly_the_eager_set(
     every = _tool_names(await _first_request(rig, {**ALL_ON, "tool_search": False}))
     info = await _first_request(rig, ALL_ON)
     assert _tool_names(info) == EAGER_TOOLS & every
+    # Each name of the eager set is a real tool of the turn, so a rename
+    # does not defer a measured tool without notice.
+    assert EAGER_TOOLS - every <= {"report_blocked", "tool_search"}
     native = {t.kind for t in info.model_request_parameters.native_tools}
     assert native == {"tool_search", "web_search", "web_fetch"}
     # The eager set is not empty by mistake: the measured tools are there.
@@ -378,6 +381,41 @@ async def test_the_tool_search_finds_a_deferred_tool(
     assert tool in {t.name for t in corpus}
     found = keywords_search(None, [query], corpus)  # type: ignore[arg-type]
     assert tool in found[: ToolSearch().max_results], found
+
+
+@pytest.mark.parametrize(
+    ("query", "tool"),
+    [
+        ("probability yes or no", "llm__decide"),
+        ("current state of an entity", "ha__get_state"),
+    ],
+)
+async def test_search_tools_of_a_turn_finds_a_deferred_tool(
+    files_rig: FilesRig, query: str, tool: str
+) -> None:
+    """AC3 on the path of a turn: the ``search_tools`` call of a turn with
+    each capability on returns the tool, and the next request offers it."""
+    rig: Any = files_rig
+    seen: list[AgentInfo] = []
+    found: list[str] = []
+
+    def reply(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen.append(info)
+        searched = [p for p in _tool_returns(messages) if p.tool_name == "search_tools"]
+        if searched:
+            found.append(str(searched[-1].content))
+            return _text("done")
+        return ModelResponse(parts=[ToolCallPart("search_tools", {"queries": [query]})])
+
+    rig.script.reply = reply
+    agent = await rig.agent(tools__ha=CONTROL_KITCHEN, capabilities=ALL_ON)
+    _write_goal(rig, agent, status="done")
+    rig.turns += 1
+    outcome = await rig.runner(agent, _chat("hello"), rig.turns)
+    assert outcome.ok, outcome.error
+    assert tool not in _tool_names(seen[0])
+    assert f"'name': '{tool}'" in found[0], found[0]
+    assert tool in _tool_names(seen[1])
 
 
 # ------------------------------------------------------------ AC3: the paths
