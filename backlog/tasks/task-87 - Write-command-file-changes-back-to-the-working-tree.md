@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder-87'
 created_date: '2026-12-01 01:10'
-updated_date: '2026-12-02 17:22'
+updated_date: '2026-12-02 17:46'
 labels:
   - code-first
 dependencies:
@@ -59,6 +59,8 @@ Built (builder-87):
 - Touched tests: test_code_files, test_code_guard, test_sandbox, test_code_turn_tools, test_code_cli, test_code_cli_channel, test_code_brain, test_code_conversation, test_skills, test_skills_library, test_changelog all pass (root-only tests skipped).
 
 Advisor follow-ups: (1) tool caches go to the private /tmp of the command (CACHE_ENV: PYTHONPYCACHEPREFIX, RUFF_CACHE_DIR, MYPY_CACHE_DIR, PYTEST_ADDOPTS cache_dir; a command can override), test without -p no:cacheprovider finds no __pycache__/.pytest_cache in the tree. (2) Open for the lead: the live worker shares the tree quota and entry limit. A command that passes them stops, but its files stay, so the worker stops at its next tree check and each new worker stops too until the agent removes files. With the copy this could not happen. The command note now says so (test). No automatic cleanup: it would delete agent files. (3) run_command in BEFORE_TOOLS: a failed check (for example the judge model down with an unjudged guarded change in the tree) now blocks each command, not only commits. (4) tasks_of loosens the memory x processes bound of effective_limits a little: if the worker ends during a command, the command can use the worker's process slots. (5) repos owner_of = SandboxUids.uid_for (repos/component.py), the same UID that the worker start uses for the group.
+
+Review S1: the quota test now proves recovery. A command overruns the tree quota. The live worker stops with workspace_quota. The next invocation fails with failure limit and limit_name workspace_quota. One remove_path call on the new folder removes it. The next invocation runs, and its worker stays alive past a quota walk. Observed: a new worker walks the tree first after about 0.5 s (WALK_EVERY x WATCH_SECONDS). An invocation shorter than that still succeeds over the quota, and the worker then stops. So the test handler sleeps 1.5 s. A quota check at worker start would close this gap; that is a product change, not made here.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
