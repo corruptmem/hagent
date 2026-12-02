@@ -1,11 +1,11 @@
 ---
 id: TASK-119
 title: Per-agent turn numbers in the chat
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-02 07:54'
-updated_date: '2026-12-02 13:24'
+updated_date: '2026-12-02 13:33'
 labels: []
 dependencies: []
 priority: low
@@ -41,3 +41,9 @@ Operator feedback 2026-12-02: the chat of a code agent shows turn IDs with large
 <!-- SECTION:NOTES:BEGIN -->
 Implemented. Stored column code_turns.number (migration 20261202132101). The insert computes the number in one statement, so no race. A new conversation does not reset the count. NULL number (row from an older release) gives null in the API, and the UI shows the turn ID. No revert file: an older release ignores the nullable column, and the unique index permits more than one NULL. Goal route: turn_numbers maps each turn ID in goal.json to its number; a turn of another agent is left out. Trace screen unchanged (global ID). Tests: test_migration_20261202132101.py, two new tests in test_code_transcript.py, vitest cases in Transcript.test.tsx and Goal.test.tsx. Pre-existing failure, not from this change: test_migration_1450.py::test_an_old_agent_gets_the_default_limits_and_the_tables_work fails also without the new migration (update_agent reports a change, version 2).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Per-agent turn numbers: code_turns.number filled by migration per agent in turn-ID order and given to each new turn in the same insert; API gives number beside id and the goal route gives turn_numbers; chat footer, step label and goal panel show 'Turn N'; traces keep the global ID. Full check passed. Released in 0.5.27.
+<!-- SECTION:FINAL_SUMMARY:END -->
