@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-02 02:05'
-updated_date: '2026-12-02 13:34'
+updated_date: '2026-12-02 13:40'
 labels: []
 dependencies:
   - TASK-109
@@ -57,4 +57,6 @@ Not done: no before/after measure on recorded turns; the build has no access to 
 Tests: test_code_capabilities, test_code_cli, test_code_files, test_skills_library, test_code_conversation, test_code_turn_tools, test_code_goal (417 passed), plus test_code_guard, compaction, requests, operator_requests, package_requests (194 passed). mypy clean on the touched files.
 
 Review round: the judge delivery focus keeps steering a live agent that commits an untested change; GOAL_FRAME names the four turn-end states again; the full-turn test bounds the rendered instructions (about 6k chars in the rig, bound 8k); 'do not repeat an open question' stays in OPEN_REQUESTS_HEAD of each prompt with an open request. Obsolete-term sweep over app/src and client/src: no model-facing OPERATOR.md, core.toml or report_blocked text remains; the docstrings of the legacy migration code (render.py, parse.py, runtree.py, repo_workspace.py, change_requests/service.py) stay. Touched tests plus test_changelog: 427 passed.
+
+Lead decision: RefineOutput is off by default for new code agents (Capabilities.refine_output = False). Stored definitions hold every flag, so existing agents keep their explicit value (test). REFINE_INSTRUCTIONS stays for agents that turn it on. Docs (api.md, design 11.2 and 19.1), help text and the frontend fixture updated. Merged impl2 (0.5.27) with no conflict. The compaction tests now turn every flag on explicitly. Touched tests: 520 + 71 passed after the merge; vitest passed.
 <!-- SECTION:NOTES:END -->

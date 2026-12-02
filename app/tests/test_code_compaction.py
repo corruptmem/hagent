@@ -18,6 +18,7 @@ import logging
 from typing import Any
 
 import pytest
+from hagent_app.agents.definition import Capabilities
 from hagent_app.code.capabilities import PURPOSE_COMPACTION
 from hagent_app.code.context import AUTO_COMPACTION_FRACTION, FALLBACK_CONTEXT_WINDOW
 from hagent_app.providers.meter import current_purpose
@@ -117,7 +118,9 @@ async def _long_turns(
     Return the agent and the compaction target."""
     monkeypatch.setattr(function_model, "_estimate_usage", _usage)
     rig.runner.parts.extras.append(_files)
-    agent = await rig.agent(tools__ha=CONTROL_KITCHEN, capabilities={})
+    # Each capability on, also RefineOutput (off by default since TASK-114).
+    every = dict.fromkeys(Capabilities.model_fields, True)
+    agent = await rig.agent(tools__ha=CONTROL_KITCHEN, capabilities=every)
     # A goal that the verifier accepted: these turns test the compaction,
     # not the goal.
     _write_goal(rig, agent, status="done")
