@@ -4,6 +4,7 @@ title: Rewrite the code agent prompt and the app skills (harness-specific guidan
 status: To Do
 assignee: []
 created_date: '2026-12-02 02:05'
+updated_date: '2026-12-02 02:11'
 labels: []
 dependencies:
   - TASK-109
@@ -25,4 +26,11 @@ Operator decision 2026-12-02. Split agent guidance by one test: would it need to
 - [ ] #3 Terminology matches the harness catalogue; the prompt tells the agent to load the testing skill before it changes the entry function
 - [ ] #4 A test renders a full turn's instructions and checks size bounds and that every app skill is listed
 - [ ] #5 Docs (design-code-first prompt and skills sections) and a changes/ fragment; TASK-82.3 closed as folded in
+- [ ] #6 The prompt and app skills set a decisive default for shadow mode, and RefineOutput, the goal text and the judge focus are reviewed for caution bias with the decision recorded
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Operator 2026-12-02: the code agents are too conservative overall. The rewrite must push towards delivery: shadow mode is the safe test environment, so in shadow be decisive and ship working improvements; prefer a working change plus a test over documenting limitations; state limits once, briefly, in knowledge/, not in AGENTS.md or every reply; no hedging boilerplate in final answers. Review the always-on capabilities that add caution or extra passes: RefineOutput (a second self-review request after every final answer; it mostly restates the same answer with more hedges), the Goal harness text ('Do not ... claim success without evidence'), TrajectoryJudge focus. Measure turn length and output before and after on recorded turns if possible.
+<!-- SECTION:NOTES:END -->
