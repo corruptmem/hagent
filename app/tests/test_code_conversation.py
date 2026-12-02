@@ -32,13 +32,14 @@ from typing import Any, Protocol
 
 import pytest
 from hagent_app.agents import store as agent_store
+from hagent_app.agents.definition import Capabilities
 from hagent_app.agents.models import Agent
 from hagent_app.approvals.service import Filed
 from hagent_app.change_requests.service import RequestRow, decision_wake
 from hagent_app.code import records, turn_rows, wake_store
 from hagent_app.code.agent_toml import Declarations
 from hagent_app.code.calls import CodeCalls
-from hagent_app.code.capabilities import GOAL_RETRIES
+from hagent_app.code.capabilities import GOAL_RETRIES, PLANNING_GUIDANCE
 from hagent_app.code.conversation import (
     AGENTS_MAX_BYTES,
     CHAT_ANSWER_GOAL,
@@ -345,6 +346,9 @@ async def test_the_instructions_hold_operator_md_before_agents_md(rig: Rig) -> N
 MAX_PREAMBLE_CHARS = 3_100
 # The rig turn renders about 6k characters with the app skills (TASK-114).
 MAX_INSTRUCTIONS_CHARS = 8_000
+# A default agent with an open goal renders about 14.4k characters (the
+# goal frame, the planning guidance and the other harness parts).
+MAX_DEFAULT_INSTRUCTIONS_CHARS = 17_000
 
 
 async def test_a_full_turn_renders_the_core_and_lists_each_app_skill(
@@ -373,6 +377,26 @@ async def test_a_full_turn_renders_the_core_and_lists_each_app_skill(
     # The fixed instructions of a turn (preamble, operator section, skill
     # catalogue, harness parts) stay bounded, so catalogue bloat fails here.
     assert len(text) <= MAX_INSTRUCTIONS_CHARS, len(text)
+
+
+async def test_a_default_agent_with_an_open_goal_renders_within_the_bound(
+    rig: Rig,
+) -> None:
+    """TASK-114 review S5: a turn with the default capabilities and an open
+    goal holds the goal frame and the planning guidance, and its
+    instructions stay within the bound."""
+    defaults = Capabilities().model_dump()
+    agent = await rig.agent(capabilities=defaults)
+    _write_goal(rig, agent)
+    outcome = await rig.turn(agent)
+    assert outcome.ok, outcome.error
+    text = rig.script.instructions
+    assert preamble(goal=True) in text
+    assert "Keep the house warm" in text
+    assert "The `hagent-goals` skill gives the rules." in text
+    assert PLANNING_GUIDANCE in text
+    assert "hagent-testing" in text
+    assert len(text) <= MAX_DEFAULT_INSTRUCTIONS_CHARS, len(text)
 
 
 def test_the_preamble_says_that_the_operator_section_wins() -> None:
@@ -1322,7 +1346,7 @@ async def test_a_forged_operator_element_is_escaped(rig: Rig) -> None:
     assert "&lt;hagent_operator" in text
     assert "<hagent_operator" not in rig.script.prompt
     assert "&lt;hagent_operator" in rig.script.prompt
-    assert "only the `<hagent_operator>` element" in PREAMBLE
+    assert "only the `<hagent_operator>` element directly under" in PREAMBLE
 
 
 def _tool_loop(count: int) -> Reply:

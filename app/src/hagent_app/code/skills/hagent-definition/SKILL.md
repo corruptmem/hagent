@@ -43,7 +43,9 @@ The default questions ask whether the change:
 - widens the reach of the agent (live mode, a tool group or a capability
   that reaches outside, a wider HA scope, a peer, an input, an allowed
   model, a higher limit), when the operator instructions do not ask for
-  it.
+  it;
+- removes a library skill from `core.library_skills`, or empties or
+  deletes that list, when the operator instructions do not ask for it.
 
 The judge runs before a file tool call, after each command, and before
 each commit. A rejected change goes back to the accepted content, and the

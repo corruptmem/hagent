@@ -66,11 +66,19 @@ back to step 1.
 
 ## Shadow mode is the test environment
 
-In shadow mode the app records each HA write and each output value, and
-sends nothing to HA. Reads and model calls run for real. So a shadow
-agent can run its new code on real data with no risk to the home. Ship
-the change, then check the real invocations. Do not wait for a separate
-test environment: there is none, and you do not need one.
+In shadow mode the HA writes and the output values of the agent do not
+reach HA: the app records them. Reads and model calls run for real. So a
+shadow agent can run its new code on real data. Ship the change, then
+check the real invocations. Do not wait for a separate test environment:
+there is none, and you do not need one.
+
+## Live mode
+
+In live mode a commit puts the new code in charge of the home at the next
+invocation. Run the unit tests and `hagent invoke` (with a recorded
+invocation when you have one) before each commit. Read the would-be
+writes. A `hagent` write is real only with `--live` (or `HAGENT_LIVE=1`):
+use it only for a write that you need in HA, never as an experiment.
 
 See `hagent-cli` for the options of the `hagent` program, and
 `hagent-outputs-and-shadow` for the outputs and the change to live mode.

@@ -47,7 +47,7 @@ from hagent_app.code.capabilities import (
     turn_capabilities,
 )
 from hagent_app.code.conversation import model_tool_name
-from hagent_app.code.goal import DELIVERY_FOCUS, GoalFile, judge_focus
+from hagent_app.code.goal import LIVE_FOCUS, SHADOW_FOCUS, GoalFile, judge_focus
 from hagent_app.providers.chat import MeteredModel
 from hagent_app.providers.meter import current_purpose
 from hagent_app.providers.reasoning import effort_applies
@@ -1061,12 +1061,27 @@ def test_the_plan_guidance_holds_the_goal_milestones() -> None:
     assert "call it first" not in text
 
 
-def test_the_judge_steers_towards_delivery() -> None:
-    """AC6: each turn's trajectory judge steers against stalls and hedges,
-    with or without a goal."""
-    assert judge_focus(None) == DELIVERY_FOCUS
-    assert "Do not steer towards more caution" in DELIVERY_FOCUS
+def test_the_judge_steers_towards_delivery_in_shadow_mode() -> None:
+    """AC6, review S1: in shadow mode the focus states the mode and steers
+    against stalls and hedges, with or without a goal."""
+    assert judge_focus(None, "shadow") == SHADOW_FOCUS
+    assert "The agent is in shadow mode" in SHADOW_FOCUS
+    assert "Do not steer towards more caution" in SHADOW_FOCUS
     goal = GoalFile(text="Keep the house warm")
-    focus = judge_focus(goal)
+    focus = judge_focus(goal, "shadow")
     assert "Keep the house warm" in focus
-    assert focus.endswith(DELIVERY_FOCUS)
+    assert focus.endswith(SHADOW_FOCUS)
+
+
+@pytest.mark.parametrize("mode", ["live", "unknown"])
+def test_the_judge_keeps_its_caution_in_live_mode(mode: str) -> None:
+    """Review S1: in live mode (and for a mode that the app does not know)
+    the focus states live mode and never tells the judge to avoid
+    caution."""
+    assert judge_focus(None, mode) == LIVE_FOCUS
+    assert "The agent is in live mode" in LIVE_FOCUS
+    assert "hagent invoke" in LIVE_FOCUS
+    assert "caution" not in LIVE_FOCUS
+    focus = judge_focus(GoalFile(text="Keep the house warm"), mode)
+    assert focus.endswith(LIVE_FOCUS)
+    assert "Do not steer towards more caution" not in focus

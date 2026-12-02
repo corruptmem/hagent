@@ -1678,7 +1678,9 @@ turns.
 **Work defaults (TASK-114).** The operator found the code agents too
 cautious. The preamble says: be decisive; shadow mode is the test
 environment (the app records each HA and output write and sends nothing
-to HA); change the code, test it, commit it; prefer a working change and a
+to HA); change the code, test it, commit it; in live mode a commit acts on
+the home, so run `hagent invoke` first and use `--live` only for a needed
+HA write; prefer a working change and a
 test to a note about a limit; ask the operator with `operator__ask` only
 for what only the operator can give, ask once, and go on with other work.
 The skill `hagent-repository` adds: state a limit once, briefly, in
@@ -1699,11 +1701,16 @@ capabilities that add caution changed three parts (section 19.1):
   stored definition keeps its explicit value; the operator had already
   turned it off on each live agent. The new text applies to an agent that
   turns it on.
-- harness `TrajectoryJudge`: each turn gets a review focus
-  (`DELIVERY_FOCUS`). It steers when the agent documents a limit instead
-  of a fix, hedges, asks for what it can decide or test, or treats shadow
-  mode as unsafe. It never steers towards more caution. With an open
-  goal, the focus also holds the goal.
+- harness `TrajectoryJudge`: each turn gets a review focus that states
+  the mode of the agent (`judge_focus(goal, mode)`). The judge sees only
+  a recent slice of the trajectory, so the focus must name the mode. In
+  shadow mode (`SHADOW_FOCUS`) it steers when the agent documents a limit
+  instead of a fix, hedges, asks for what it can decide or test, or
+  treats shadow mode as unsafe, and it never steers towards more caution.
+  In live mode (`LIVE_FOCUS`, also for a mode that the app does not know)
+  it keeps its caution: it steers when the agent commits a change without
+  a test and a `hagent invoke` run, or makes a real write that the task
+  does not need. With an open goal, the focus also holds the goal.
 
 The goal text (`GOAL_FRAME`) is shorter: the rules of the goal tools and
 of the turn end are in the skill `hagent-goals`. The rejection texts of
@@ -3220,7 +3227,7 @@ turn from the flags. A pipeline agent ignores the table.
 | harness `SubAgents` | yes | `capabilities.sub_agents` | `delegate_task` runs a helper agent on the chat model (purpose `code_sub_agent`) with the same tool functions as the turn, so each of its tool calls goes through the tool executor. A model menu lets the model pick another model for one delegation (TASK-123). The menu holds the chat model, the summary model and each model of `guardrails.models`, each with a note. A model is on the menu only if the agent and the installation setting `allowed_models` allow it. An allowlist entry with a price limit stays off the menu, because the helper path does not check price limits. `delegate_task` refuses a key off the menu before any request. The meter records each delegation with its model, so the turn footer and the step show it. A menu with one model is no menu. Definition files of sub-agents stay off. At most 100 delegations, 1000 requests and 2 hours each, depth 2: runaway detectors only, the cost budget is the real limit. |
 | harness `DynamicWorkflow` | yes | `capabilities.dynamic_workflow` | `run_workflow` runs a Monty script that calls the helper agent on the chat model. The harness has no model menu for a workflow. At most 100 helper calls, sharing the 1000 requests of the helper. The same tool rule as `SubAgents`. |
 | harness `CodeMode` | yes | `capabilities.code_mode` | `run_code` runs a Monty script that calls the hagent tools of the core (`ha.*`, `knowledge.*`, `llm.*`, `output.set`). Monty has no files and no network. Each tool call goes through the tool executor. The harness `CodeMode` puts a tool either in `run_code` or on the wire. `DirectCodeMode` wraps its own copy of the core tools, so each core tool is also a direct tool (TASK-124). The tool search does not defer the functions of `run_code`. |
-| harness `TrajectoryJudge` | yes | `capabilities.trajectory_judge` | Every 10 requests, the summary model reviews the recent turn and can steer it (purpose `code_judge`). Its review focus steers towards delivery (`DELIVERY_FOCUS`, TASK-114). With an open goal, the focus also holds the goal, its criteria and the milestones. |
+| harness `TrajectoryJudge` | yes | `capabilities.trajectory_judge` | Every 10 requests, the summary model reviews the recent turn and can steer it (purpose `code_judge`). Its review focus states the mode: in shadow mode it steers towards delivery (`SHADOW_FOCUS`), in live mode it keeps its caution (`LIVE_FOCUS`, TASK-114). With an open goal, the focus also holds the goal, its criteria and the milestones. |
 | harness `RefineOutput` | no (TASK-114) | `capabilities.refine_output` | One more request before the turn ends: the model reviews its final text and gives it again. Own instructions (`REFINE_INSTRUCTIONS`, TASK-114): fix real errors and missing parts only, add no caveats or hedges. |
 
 Rules:

@@ -1,6 +1,6 @@
 ---
 name: hagent-outputs-and-shadow
-description: Managed outputs, required outputs and staleness, shadow mode (what runs, what is recorded) and the change from shadow to live mode in hagent. Load it when you declare or write an output, when a stale_outputs wake reason arrives, or when you plan to go live.
+description: Managed outputs, required outputs and staleness, shadow mode (what runs, what is recorded) and the change from shadow to live mode in hagent. Load it when you declare or write an output, when an error wake reason from the source stale_outputs arrives, or when you plan to go live.
 ---
 
 # Outputs, shadow mode and going live
@@ -51,7 +51,8 @@ schedule.
 
 Shadow mode is your test environment. Run new code there, read the
 would-be writes in the logs (`logs__read`), and improve the code. Be
-decisive: a change in shadow mode cannot harm the home.
+decisive: in shadow mode, the HA writes and the output values of the
+agent do not reach HA.
 
 ## Going live
 

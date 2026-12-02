@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-02 02:05'
-updated_date: '2026-12-02 13:40'
+updated_date: '2026-12-02 13:46'
 labels: []
 dependencies:
   - TASK-109
@@ -59,4 +59,6 @@ Tests: test_code_capabilities, test_code_cli, test_code_files, test_skills_libra
 Review round: the judge delivery focus keeps steering a live agent that commits an untested change; GOAL_FRAME names the four turn-end states again; the full-turn test bounds the rendered instructions (about 6k chars in the rig, bound 8k); 'do not repeat an open question' stays in OPEN_REQUESTS_HEAD of each prompt with an open request. Obsolete-term sweep over app/src and client/src: no model-facing OPERATOR.md, core.toml or report_blocked text remains; the docstrings of the legacy migration code (render.py, parse.py, runtree.py, repo_workspace.py, change_requests/service.py) stay. Touched tests plus test_changelog: 427 passed.
 
 Lead decision: RefineOutput is off by default for new code agents (Capabilities.refine_output = False). Stored definitions hold every flag, so existing agents keep their explicit value (test). REFINE_INSTRUCTIONS stays for agents that turn it on. Docs (api.md, design 11.2 and 19.1), help text and the frontend fixture updated. Merged impl2 (0.5.27) with no conflict. The compaction tests now turn every flag on explicitly. Touched tests: 520 + 71 passed after the merge; vitest passed.
+
+Review fixes (S1-S6): judge_focus(goal, mode) states the mode; SHADOW_FOCUS keeps the delivery push, LIVE_FOCUS (also for an unknown mode) keeps the judge's caution and steers on commits without a test and hagent invoke run and on unneeded real writes; a test for each mode. Preamble: one live-mode sentence (a commit acts on the home: hagent invoke first, --live only for a needed HA write); 3031/3091 chars, bound 3100. hagent-testing: live-mode section; shadow claims softened to 'writes do not reach HA'. hagent-definition lists all six default judge questions (with the library_skills question). hagent-outputs-and-shadow description names the error wake reason from the source stale_outputs. New test renders a default-Capabilities agent with an open goal: goal frame and planning guidance present, about 14.4k chars, bound 17k. Operator-frame rule says 'directly under the next heading' again. Touched tests: 422 + 140 passed.
 <!-- SECTION:NOTES:END -->
