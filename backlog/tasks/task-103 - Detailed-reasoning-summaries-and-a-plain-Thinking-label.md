@@ -1,11 +1,11 @@
 ---
 id: TASK-103
 title: Detailed reasoning summaries and a plain Thinking label
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-02 00:41'
-updated_date: '2026-12-02 00:52'
+updated_date: '2026-12-02 00:55'
 labels: []
 dependencies: []
 priority: medium
@@ -21,10 +21,10 @@ Live OpenAI turns show 'Thinking (hidden by the provider)' for most thinking par
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 OpenAI Responses requests that reason ask for reasoning.summary='detailed' (only when the request reasons, as Pydantic AI's thinking_summary does); a model that refuses 'detailed' falls back to 'auto' before it falls back to no summary (SummaryFallbackModel)
-- [ ] #2 A thinking part without text shows the plain label 'Thinking', in the same font and size as the summary line of an expandable thinking part, but not expandable (no disclosure marker, no click)
-- [ ] #3 Tests: request body for reasoning and non-reasoning requests; the detailed-to-auto fallback; the frontend label
-- [ ] #4 Docs (providers/reasoning.py docstring, design or api where they mention the label) and a changes/ fragment
+- [x] #1 OpenAI Responses requests that reason ask for reasoning.summary='detailed' (only when the request reasons, as Pydantic AI's thinking_summary does); a model that refuses 'detailed' falls back to 'auto' before it falls back to no summary (SummaryFallbackModel)
+- [x] #2 A thinking part without text shows the plain label 'Thinking', in the same font and size as the summary line of an expandable thinking part, but not expandable (no disclosure marker, no click)
+- [x] #3 Tests: request body for reasoning and non-reasoning requests; the detailed-to-auto fallback; the frontend label
+- [x] #4 Docs (providers/reasoning.py docstring, design or api where they mention the label) and a changes/ fragment
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -47,3 +47,9 @@ Follow-up: added a test that a run with the Pydantic AI Thinking capability (the
 
 Lead review fix: removed the private import pydantic_ai.models.openai._reasoning. _request_reasons now decides from public data only: openai_reasoning_effort in the merged settings (the app sets none), then ModelRequestParameters.thinking or the thinking setting (when the profile accepts it), then the profile flags thinking_always_enabled and thinking_enabled_by_default. Ran test_pydantic_ai_private.py, test_providers_reasoning.py, test_providers_chat.py, test_changelog.py: 64 passed.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+OpenAI requests that reason ask for reasoning.summary=detailed (decided from public data only), with a detailed -> auto -> none fallback per model. An empty thinking part shows a plain 'Thinking' label in the summary font, not expandable; expanded thinking renders as sanitised Markdown. Lead review caught a private Pydantic AI import (guard test); fixed. Full check 4114 passed. Released in 0.5.16.
+<!-- SECTION:FINAL_SUMMARY:END -->
