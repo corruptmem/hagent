@@ -28,14 +28,21 @@ import pytest
 from hagent_app.code.conversation import ConversationRunner
 from hagent_app.providers.errors import MissingKeyError
 from hagent_app.providers.prices import PriceTable
+from pydantic_ai.exceptions import UserError
 from pydantic_ai.messages import (
+    CapabilityLoadDeltaPart,
     CompactionPart,
     ModelMessage,
     ModelMessagesTypeAdapter,
     ModelRequest,
     ModelResponse,
+    ModelSettingsDeltaPart,
+    OperatorSource,
+    RetryFeedbackPart,
+    RetryInfo,
     SystemPromptPart,
     TextPart,
+    ToolAvailabilityDeltaPart,
     ToolCallPart,
     ToolReturnPart,
     UserPromptPart,
@@ -44,6 +51,7 @@ from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai_harness.compaction import (
     ClearToolResults,
+    CompactionReceiptPart,
     SummarizingCompaction,
     TieredCompaction,
 )
@@ -173,7 +181,9 @@ class Fakes:
         last = messages[-1]
         assert isinstance(last, ModelRequest)
         prompt = _text_of([last])
-        context = _text_of(messages[:-1])
+        # The earlier messages, and a transcript in the prompt
+        # (--answer-mode transcript).
+        context = _text_of(messages[:-1]) + prompt.split("Answer each question")[0]
         lines = []
         for n, tag in re.findall(
             r"^(\d+)\. Which value has the tag (Q\d+)\?", prompt, re.M
@@ -718,3 +728,81 @@ async def test_main_runs_every_strategy(tmp_path: Path) -> None:
     assert all(r["questions"] for r in payload["rows"])
     report = (out / "report.md").read_text()
     assert all(f"## {name}" in report for name in ce.STRATEGIES)
+
+
+# Harness-only parts (a recorded history holds them)
+
+
+def _harness_history() -> list[ModelMessage]:
+    """The synthetic history with the parts that only the harness reads: a
+    model request fails on each of them unless ``prepare_messages`` drops or
+    renders it first."""
+    history = _history()
+    history.insert(
+        3,
+        ModelRequest(
+            parts=[
+                CapabilityLoadDeltaPart(loaded=["skills"]),
+                ToolAvailabilityDeltaPart(tools_added=["read_file"]),
+                ModelSettingsDeltaPart(settings={"thinking": "low"}),
+                RetryFeedbackPart(
+                    "Reply in plain text.", retry=RetryInfo("model_retry")
+                ),
+            ]
+        ),
+    )
+    history.insert(
+        1,
+        ModelRequest(
+            parts=[
+                CompactionPart(
+                    content="An earlier summary.",
+                    metadata={ce.SUMMARY_METADATA_KEY: True},
+                ),
+                CompactionReceiptPart(
+                    source=OperatorSource(), content="Compacted 4 earlier steps."
+                ),
+            ]
+        ),
+    )
+    return history
+
+
+async def test_direct_requests_prepare_harness_parts() -> None:
+    fakes = Fakes()
+    history = _harness_history()
+    raw = FunctionModel(fakes.chat)
+    fakes.tags["Q0"] = str(_number(2))
+    question = ce.Question(
+        1, str(_number(2)), "number", "s", "Which value has the tag Q0?"
+    )
+    # Without preparation, the fake model refuses the parts, as a provider
+    # adapter does.
+    with pytest.raises(UserError, match="prepare_messages"):
+        await raw.request(
+            ce.answer_messages(history, [question], "native"),
+            None,
+            ModelRequestParameters(),
+        )
+    ledger = ce.Ledger()
+    metered = ce.ModelSpec("openai:chat", raw).metered("answer", ledger, _pricer())
+    for mode in ("native", "transcript"):
+        answers, _ = await ce.answer(metered, history, [question], mode=mode, batch=5)
+        assert answers == [str(_number(2))]
+    grader = FunctionModel(lambda _m, _i: ModelResponse(parts=[TextPart("YES")]))
+    assert await ce.grade(grader, "1000", "one thousand") is True
+    assert len(ledger.calls) == 2
+
+
+@pytest.mark.parametrize("strategy", ce.STRATEGIES)
+async def test_strategies_run_on_harness_parts(strategy: str) -> None:
+    fakes = Fakes()
+    options = ce.Options(strategies=(strategy,), questions=4)
+    [row] = await ce.evaluate_history(
+        ce.History("h", _harness_history()), fakes.models(), _pricer(), options
+    )
+    assert row.error is None
+    assert row.questions
+    assert row.baseline_recall == 1.0
+    # The summary and the receipt of the recorded history are not facts.
+    assert not any(q.fact == "Compacted 4" for q in row.questions)

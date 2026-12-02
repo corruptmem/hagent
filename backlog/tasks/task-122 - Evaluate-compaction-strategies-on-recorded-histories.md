@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-02 08:19'
-updated_date: '2026-12-02 08:39'
+updated_date: '2026-12-02 08:42'
 labels: []
 dependencies: []
 priority: medium
@@ -57,4 +57,6 @@ Built scripts/compaction_eval.py (dev script, not imported by the app) and app/t
 - Output: --out DIR gets report.md (summary plus one table per strategy) and rows.json (every row and question).
 
 Added tests: the tiered summary tier runs when ClearToolResults misses a 5% target (clear reports target_reached false), and main() runs all five strategies on a FileStepStore folder with fake models through a build seam. 37 tests in test_compaction_eval.py pass. The acceptance criteria stay open until the lead runs the script with real models.
+
+Fix after the first real run (heating-312: UserError, CapabilityLoadDeltaPart cannot be rendered): a direct Model.request does not prepare the history as an agent run does. Each direct request (question, answer, baseline, grade) now goes through send(): model.prepare_messages, then the tool-call pairing, then request. The compaction strategies call their models through agents, which prepare. The script has no count_tokens call. New tests: a history with a summary, a receipt, CapabilityLoadDeltaPart, ToolAvailabilityDeltaPart, ModelSettingsDeltaPart and RetryFeedbackPart. The unprepared request fails on the fake model as on a provider; the answer in both modes and every strategy run without errors.
 <!-- SECTION:NOTES:END -->

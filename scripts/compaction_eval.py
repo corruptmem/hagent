@@ -702,12 +702,30 @@ class Question:
     text: str
 
 
+async def send(
+    model: Model,
+    messages: list[ModelMessage],
+    model_settings: ModelSettings | None = None,
+    params: ModelRequestParameters | None = None,
+) -> ModelResponse:
+    """One direct model request. A direct ``Model.request`` does not prepare
+    the history as an agent run does, so ``send`` calls
+    ``prepare_messages`` first: it drops or renders the parts that only the
+    harness reads (capability loads, tool availability and settings deltas,
+    instruction deltas, retry feedback, summaries). Then it keeps each tool
+    call paired with its reply."""
+    params = params or ModelRequestParameters()
+    prepared = pair_tool_calls(model.prepare_messages(list(messages), params))
+    return await model.request(prepared, model_settings, params)
+
+
 async def ask_question(model: Model, fact: Fact) -> str:
     """One request to the question model. Return the question text."""
     prompt = QUESTION_PROMPT.format(
         fact=fact.value, source=fact.source, excerpt=fact.excerpt
     )
-    response = await model.request(
+    response = await send(
+        model,
         [ModelRequest(parts=[UserPromptPart(prompt)])],
         None,
         ModelRequestParameters(),
@@ -848,8 +866,8 @@ async def answer(
     sizes: list[int] = []
     for start in range(0, len(questions), batch):
         chunk = questions[start : start + batch]
-        response = await model.request(
-            answer_messages(history, chunk, mode), None, ModelRequestParameters()
+        response = await send(
+            model, answer_messages(history, chunk, mode), None, ModelRequestParameters()
         )
         answers.extend(parse_answers(response.text or "", len(chunk)))
         sizes.append(response.usage.input_tokens)
@@ -888,7 +906,8 @@ def score(expected: str, given: str) -> str:
 
 async def grade(model: Model, expected: str, given: str) -> bool:
     """The optional model grade: one request, YES or NO."""
-    response = await model.request(
+    response = await send(
+        model,
         [
             ModelRequest(
                 parts=[
