@@ -1,11 +1,11 @@
 ---
 id: TASK-99
 title: Compact a code agent conversation before its prompt cache expires
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-01 23:41'
-updated_date: '2026-12-02 00:19'
+updated_date: '2026-12-02 00:33'
 labels: []
 dependencies: []
 priority: medium
@@ -21,11 +21,11 @@ Operator idea: watch when the provider prompt cache of a code agent's conversati
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A cost model per provider form (cache write price, cached read price, uncached price, lifetime) decides per conversation whether a pre-expiry compaction saves money against the next turn, against a longer cache lifetime, and against doing nothing; the notes give the numbers for the two live wake patterns above
-- [ ] #2 When it saves money, the app compacts the conversation once shortly before the cache expires and no turn is due before that time; it never runs during a turn, it is metered and budget-checked, and it uses the existing compaction path
-- [ ] #3 An agent setting turns it off; the operator can see each pre-expiry compaction (event and chat note)
-- [ ] #4 Tests with a fake clock and fake model cover: due turn before expiry (no compaction), idle past expiry (one compaction), budget spent (none), and the cost-model decision
-- [ ] #5 Docs (design-code-first, api, help) and a changes/ fragment
+- [x] #1 A cost model per provider form (cache write price, cached read price, uncached price, lifetime) decides per conversation whether a pre-expiry compaction saves money against the next turn, against a longer cache lifetime, and against doing nothing; the notes give the numbers for the two live wake patterns above
+- [x] #2 When it saves money, the app compacts the conversation once shortly before the cache expires and no turn is due before that time; it never runs during a turn, it is metered and budget-checked, and it uses the existing compaction path
+- [x] #3 An agent setting turns it off; the operator can see each pre-expiry compaction (event and chat note)
+- [x] #4 Tests with a fake clock and fake model cover: due turn before expiry (no compaction), idle past expiry (one compaction), budget spent (none), and the cost-model decision
+- [x] #5 Docs (design-code-first, api, help) and a changes/ fragment
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -87,3 +87,9 @@ Review fixes (2026-12-02, reviewer t3: approve with S1, S2).
 - Upstream draft (not filed): docs/upstream/detectloops-compact-history.md with docs/upstream/detectloops_compact_history_repro.py. It reproduces only on a streamed run (an event stream handler); a run that does not stream compacts.
 - Touched tests: test_code_cache_compaction (17), test_code_wakes, test_code_chat, test_code_transcript: 134 passed. ruff and mypy (445 files) passed.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Shortly before a code agent's prompt cache expires, with the agent idle and no wake due before the expiry, the app runs the provider compaction (Agent.compact_history on the turn's agent build) so the request reads the warm cache and the next turn starts smaller. A cost model per provider form decides; only OpenAI native compaction benefits (summary compaction never reads the cache). Live: Climate Fusion (hourly, terra) qualifies; 15-minute agents never trigger. Metered (code_compaction), budget-checked, event + chat note, capabilities.cache_expiry_compaction to turn it off. DetectLoops left out of the compaction build (upstream bug draft in docs/upstream). Review: approve; S1/S2 fixed. Full check 4112 passed. Released in 0.5.15.
+<!-- SECTION:FINAL_SUMMARY:END -->

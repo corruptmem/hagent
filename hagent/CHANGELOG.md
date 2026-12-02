@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.5.15
+
+- Development: the app test suite runs in parallel (TASK-95). `mise run
+  test` runs pytest-xdist with 4 workers (`HAGENT_TEST_WORKERS` changes
+  the number; 0 runs in one process). Each worker has its own temporary
+  folder. A passing test keeps no temporary folder, so a run needs about
+  50 MB in place of 2.4 GB. A test database starts as a copy of a
+  migrated template, not with all migrations. Slow tests no longer wait on
+  real time or start hundreds of interpreters. The conversation and
+  shadow scope tests run one case per error code; the full set stays in
+  the executor and code-call tests. A full run takes under 2 minutes, down
+  from about 11.
+
+- Development: CHANGELOG entries and migration versions no longer conflict
+  between parallel branches (TASK-96). Each change adds its own fragment
+  file to `changes/` instead of an `## Unreleased` section. The release
+  step `mise run release X.Y.Z` writes the version section from the
+  fragments, sets the version in `hagent/config.yaml` and deletes the
+  fragments. A new migration uses the UTC time of its creation as its
+  version (14 digits, `YYYYMMDDHHMMSS`). The existing migrations keep their
+  four-digit versions, so the database needs no change.
+
+- Code agents: compaction before the prompt cache expires (TASK-99). When
+  no turn is due before the provider prompt cache of the conversation
+  expires, the app compacts the conversation shortly before that time.
+  The compaction request is the request of the conversation, so the
+  provider reads the history at the cached price, and the next turn
+  starts from a smaller history. A cost model with the prices of the
+  meter decides for each conversation. Only the provider compaction
+  (OpenAI Responses) reads the cache, so only it runs before the expiry.
+  The compaction never runs during a turn or before a due wake, goes
+  through the meter and the daily budget, and shows as the event
+  `cache_compaction` and a chat note. The capability flag
+  `capabilities.cache_expiry_compaction` turns it off.
+
 ## 0.5.14
 
 - Code agents: a turn recovers from a provider refusal automatically
