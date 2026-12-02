@@ -19,12 +19,15 @@ field ``_response.source`` of a streamed response with ``getattr``.
 from __future__ import annotations
 
 import ast
+import dataclasses
 import inspect
 from pathlib import Path
 
 import pytest
 from pydantic_ai.models.openai import OpenAIResponsesModel
 from pydantic_ai.models.openrouter import OpenRouterModel
+from pydantic_ai_harness.repo_context import RepoContext
+from pydantic_ai_harness.repo_context._loader import ContextFile
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "hagent_app"
 
@@ -175,3 +178,16 @@ def test_no_other_private_import() -> None:
     assert not unlisted, f"private Pydantic AI imports with no entry: {unlisted}"
     for module, (_names, user) in PRIVATE_IMPORTS.items():
         assert found.get(module) == [user], (module, found.get(module))
+
+
+def test_the_repo_context_state_that_the_app_replaces() -> None:
+    """TASK-109: ``CappedRepoContext`` replaces the loaded files of a run
+    (``_context_files``, ``_unloaded_file``) below ``_cached_working_dir``,
+    and ``ContextFile`` keeps its fields."""
+    names = {f.name for f in dataclasses.fields(RepoContext)}
+    assert {"_context_files", "_unloaded_file", "_cached_working_dir"} <= names
+    assert [f.name for f in dataclasses.fields(ContextFile)] == [
+        "directory",
+        "path",
+        "content",
+    ]

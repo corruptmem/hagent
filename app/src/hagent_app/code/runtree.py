@@ -39,7 +39,8 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path
 
-from hagent_app.repos.tree import Refusal, read_file
+from hagent_app.repos.accepted import AcceptedView, read_accepted
+from hagent_app.repos.tree import Refusal
 
 RUN_DIR = "run"
 CODE_DIR = "code"
@@ -135,10 +136,13 @@ def copy_tree(  # noqa: PLR0913 - one argument for each part of the copy
     group: int | None,
     commit: str | None,
     dirty: bool,
+    accepted: AcceptedView | None = None,
 ) -> RunTree:
     """Make the run folder ``folder`` from the files ``names`` of ``tree``.
 
-    It runs in a worker thread. The caller holds the repository lock.
+    It runs in a worker thread. The caller holds the repository lock. A
+    guarded path gets its accepted bytes (``accepted``, TASK-109), never
+    the bytes of the tree.
     """
     _mkdir(folder, group)
     code = folder / CODE_DIR
@@ -154,7 +158,7 @@ def copy_tree(  # noqa: PLR0913 - one argument for each part of the copy
         if count >= MAX_FILES:
             refused.append((path, "too_many_files"))
             continue
-        data = read_file(tree, path, MAX_FILE_BYTES, any_mode=True)
+        data = read_accepted(tree, path, MAX_FILE_BYTES, accepted)
         if isinstance(data, Refusal):
             # A tracked file that the tree no longer has is a deletion.
             if data.reason != "missing":

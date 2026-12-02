@@ -160,6 +160,7 @@ from pydantic_ai_harness.detect_loops import DetectLoops, LoopDetectedError
 from pydantic_ai_harness.planning import InMemoryPlanStore, PlanItem
 from pydantic_ai_harness.repair_tool_arguments import RepairToolArguments
 from pydantic_ai_harness.repo_context import RepoContext
+from pydantic_ai_harness.repo_context._loader import ContextFile
 from pydantic_ai_harness.skills import Skills
 from pydantic_ai_harness.step_persistence import (
     RunRecord,
@@ -201,7 +202,8 @@ from hagent_app.code.goal import (
     GoalState,
     judge_focus,
 )
-from hagent_app.code.guard_service import GuardChecker, GuardHooks
+from hagent_app.code.guard import GuardConfig
+from hagent_app.code.guard_service import GuardChecker, GuardCheckError, GuardHooks
 from hagent_app.code.history import (
     REFUSAL_PREFIX,
     conversation_id,
@@ -488,12 +490,25 @@ COMMIT_REMINDER = (
 )
 
 
-def turn_skills() -> Skills[None]:
-    """The skills of a turn: the private skills of the tree first, then the
-    app skills. The app skills come from the app folder, not from the tree,
-    so the agent cannot change them. A private skill with the name of an app
-    skill wins (``keep_first``)."""
-    private: Skills[None] = Skills(SKILLS_FOLDER, missing_directories="skip")
+def turn_skills(accepted: Path | None = None) -> Skills[None]:
+    """The skills of a turn: the private skills first, then the app skills.
+    The app skills come from the app folder, not from the tree, so the
+    agent cannot change them. A private skill with the name of an app skill
+    wins (``keep_first``).
+
+    ``accepted``: the folder of the accepted private skills (TASK-109,
+    ``GuardChecker.publish_skills``). The private skills then come from it,
+    never from the tree, so a skill that the judge has not accepted never
+    loads. ``None``: no guard; the skills of the tree."""
+    private: Skills[None] = (
+        Skills(SKILLS_FOLDER, missing_directories="skip")
+        if accepted is None
+        else Skills(
+            SKILLS_FOLDER,
+            workspace=LocalWorkspaceBackend(accepted),
+            missing_directories="skip",
+        )
+    )
     shipped: Skills[None] = Skills(
         ".",
         workspace=LocalWorkspaceBackend(APP_SKILLS),
@@ -536,18 +551,40 @@ def cut_utf8(text: str, limit: int) -> str:
     return data[:limit].decode("utf-8", errors="ignore")
 
 
+@dataclass
 class CappedRepoContext(RepoContext[None]):
     """``RepoContext`` with a size limit: each instruction file goes into
     the instructions with at most ``AGENTS_MAX_BYTES``. The prompt tells
-    the agent about the cut (``agent_files_text``)."""
+    the agent about the cut (``agent_files_text``).
+
+    ``accepted``: the accepted text of the root ``AGENTS.md`` (TASK-109).
+    It replaces the text of the tree, so a change that the judge has not
+    accepted never reaches the instructions. ``""``: no accepted file.
+    ``None``: no guard; the text of the tree."""
+
+    accepted: str | None = None
 
     async def before_run(self, ctx: RunContext[None]) -> None:
         await super().before_run(ctx)
+        if self.accepted is not None:
+            self._use_accepted(self.accepted)
         files = self._context_files
         if files:
             self._context_files = [
                 replace(f, content=cut_utf8(f.content, AGENTS_MAX_BYTES)) for f in files
             ]
+
+    def _use_accepted(self, text: str) -> None:
+        root = self._cached_working_dir
+        if root is None:
+            return
+        target = root / AGENTS_FILE
+        files = [f for f in self._context_files or [] if f.path != target]
+        if text:
+            files.insert(0, ContextFile(directory=root, path=target, content=text))
+        self._context_files = files
+        if self._unloaded_file is not None and self._unloaded_file.path == target:
+            self._unloaded_file = None
 
 
 def _metered(model: Model) -> MeteredModel | None:
@@ -1087,9 +1124,13 @@ async def _guard_drain(guard: GuardHooks | None) -> None:
 async def _guard_check(guard: GuardHooks | None, source: str) -> None:
     """Run the diff check of the guard of a turn, if any (TASK-109)."""
     if guard is not None:
-        await guard.checker.check(
-            guard.agent, source=source, turn_id=guard.turn_id, model=guard.model
-        )
+        try:
+            await guard.checker.check(
+                guard.agent, source=source, turn_id=guard.turn_id, model=guard.model
+            )
+        except GuardCheckError:
+            # The reload point checks again and refuses (TASK-109).
+            _LOG.warning("code agent %s: the guard check failed", guard.agent.id)
 
 
 class ConversationStore(StepStore, SnapshotStore, Protocol):
@@ -1597,13 +1638,13 @@ class ConversationRunner:
         state = await self._state(agent, repos)
         code_before = await self._code_identity(agent.id, repos)
         tree = repos.paths(agent.id).tree
-        skills = turn_skills()
-        files = await self._agent_files(agent.id, tree, skills)
-        hidden = await self._hidden(agent.id)
-        plan = await self._load_plan(agent, tree)
         guard = await self._guard_start(agent, turn_id)
         # An accepted core of the check is a new definition version.
         agent = agent if guard is None else guard.agent
+        skills = turn_skills(await self._accepted_parts(agent.id, guard))
+        files = await self._agent_files(agent.id, tree, skills)
+        hidden = await self._hidden(agent.id)
+        plan = await self._load_plan(agent, tree)
         operator = await repos.operator_instructions(agent)
         goal = await self._goal(
             agent,
@@ -2064,6 +2105,7 @@ class ConversationRunner:
                 walk_up=None,
                 expose_inventory_tool=False,
                 nested_traversal=False,
+                accepted=None if guard is None else guard.accepted_agents,
             ),
             skills,
             *self._compaction(model, summary, target, native=native, steps=steps),
@@ -2167,6 +2209,29 @@ class ConversationRunner:
             capabilities=capabilities,
         )
 
+    async def _accepted_parts(
+        self, agent_id: str, guard: GuardHooks | None
+    ) -> Path | None:
+        """Set the accepted text of ``AGENTS.md`` on ``guard``, and return
+        the folder of the accepted private skills (TASK-109), or ``None``
+        with no guard. When the app cannot read the snapshot, the turn gets
+        no ``AGENTS.md`` and no private skill (fail closed)."""
+        if guard is None:
+            return None
+        checker = guard.checker
+        try:
+            view = await checker.view(agent_id)
+            root = await checker.publish_skills(agent_id, view)
+        except Exception as err:
+            _LOG.warning("code agent %s: no accepted view: %s", agent_id, err)
+            guard.accepted_agents = ""
+            return checker.repos.paths(agent_id).base / "no-skills"
+        data = view.files.get(AGENTS_FILE)
+        guard.accepted_agents = (
+            "" if data is None else data.decode("utf-8", errors="replace")
+        )
+        return root
+
     async def _guard_start(self, agent: Agent, turn_id: int) -> GuardHooks | None:
         """Run the diff check at the start of a turn and return the guard of
         the turn, or ``None`` without a guard (TASK-109). The check sees the
@@ -2175,13 +2240,28 @@ class ConversationRunner:
         if checker is None:
             return None
         model, missing = checker.judge(agent)
-        records = await checker.check(
-            agent, source="turn_start", turn_id=turn_id, model=model
-        )
-        if any(r.accepted and r.applied for r in records):
-            agent = await checker.current(agent)
-        snap, config = await checker.snapshot(agent.id)
-        operator = await checker.operator(agent, snap)
+        try:
+            records = await checker.check(
+                agent, source="turn_start", turn_id=turn_id, model=model
+            )
+            if any(r.accepted and r.applied for r in records):
+                agent = await checker.current(agent)
+            snap, config = await checker.snapshot(agent.id)
+            operator = await checker.operator(agent, snap)
+        except Exception as err:
+            # The turn goes on: its instructions and skills come from the
+            # accepted view, and each gate checks again. With no snapshot,
+            # the hooks refuse each guarded file tool call (fail closed).
+            _LOG.warning("code agent %s: the guard check failed: %s", agent.id, err)
+            return GuardHooks(
+                checker,
+                agent,
+                turn_id,
+                GuardConfig(),
+                None,
+                agent.definition.operator_instructions or "",
+                missing=f"the guard check failed: {err}"[:500],
+            )
         return GuardHooks(
             checker, agent, turn_id, config, model, operator, missing=missing
         )

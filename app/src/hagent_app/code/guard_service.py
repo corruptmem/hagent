@@ -32,9 +32,11 @@ import asyncio
 import json
 import logging
 import os
+import secrets
+import shutil
 import stat
 import tomllib
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -52,7 +54,13 @@ from hagent_app.agents.service import AgentReader
 from hagent_app.agents.store import parse_definition
 from hagent_app.code import guard
 from hagent_app.code.guard import Change, GuardConfig, Verdict
-from hagent_app.repos.accepted import MAX_FILES, Snapshot, scan
+from hagent_app.repos.accepted import (
+    MAX_FILES,
+    AcceptedView,
+    Snapshot,
+    read_record,
+    scan,
+)
 from hagent_app.repos.render import (
     AGENT_TOML,
     AGENTS_MD,
@@ -195,6 +203,40 @@ def _toml_problem(data: bytes) -> str | None:
     return None
 
 
+# The private skills of the accepted snapshot, outside the tree (TASK-109).
+SKILLS_PREFIX = ".agents/skills/"
+ACCEPTED_SKILLS = "accepted-skills"
+
+
+def _publish(target: Path, files: Mapping[str, bytes]) -> None:
+    """Make ``target`` hold ``files`` and nothing else. It writes a new
+    folder and swaps it in, so a reader sees the old or the new set."""
+    new = target.with_name(f"{target.name}.new-{secrets.token_hex(6)}")
+    new.mkdir(mode=0o700)
+    try:
+        for rel, data in files.items():
+            parts = rel.split("/")
+            if rel.startswith("/") or any(p in ("", ".", "..") for p in parts):
+                continue
+            path = new.joinpath(*parts)
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            path.write_bytes(data)
+        old = target.with_name(f"{target.name}.old-{secrets.token_hex(6)}")
+        if target.exists():
+            target.rename(old)
+        new.rename(target)
+        shutil.rmtree(old, ignore_errors=True)
+    except BaseException:
+        shutil.rmtree(new, ignore_errors=True)
+        raise
+
+
+class GuardCheckError(RuntimeError):
+    """The diff check failed. Each gate after it (a commit, a reload, a test
+    run) refuses until a check passes: a failed check never lets an
+    unjudged change through."""
+
+
 @dataclass
 class GuardChecker:
     """The diff check of the guarded paths of each code agent.
@@ -211,12 +253,46 @@ class GuardChecker:
     check_definition: DefinitionCheck | None = None
     after_accept: AfterAccept | None = None
     _locks: dict[str, asyncio.Lock] = field(default_factory=dict)
+    _publish_locks: dict[str, asyncio.Lock] = field(default_factory=dict)
 
     def _lock(self, agent_id: str) -> asyncio.Lock:
         lock = self._locks.get(agent_id)
         if lock is None:
             lock = self._locks[agent_id] = asyncio.Lock()
         return lock
+
+    async def publish_skills(
+        self, agent_id: str, view: AcceptedView | None = None
+    ) -> Path:
+        """Write the accepted private skills of ``agent_id`` to a folder of
+        the app outside the tree and return it: the private skills of a
+        turn come from it (``turn_skills``)."""
+        if view is None:
+            view = await self.view(agent_id)
+        files = {p: d for p, d in view.files.items() if p.startswith(SKILLS_PREFIX)}
+        target = self.repos.paths(agent_id).base / ACCEPTED_SKILLS
+        async with self._publish_lock(agent_id):
+            await asyncio.to_thread(_publish, target, files)
+        return target
+
+    def _publish_lock(self, agent_id: str) -> asyncio.Lock:
+        lock = self._publish_locks.get(agent_id)
+        if lock is None:
+            lock = self._publish_locks[agent_id] = asyncio.Lock()
+        return lock
+
+    async def view(self, agent_id: str) -> AcceptedView:
+        """The accepted bytes of the guarded paths of ``agent_id``. It takes
+        no lock: a caller may hold the repository lock."""
+        snap, config = await self.snapshot(agent_id)
+        files: dict[str, bytes] = {}
+        for path in snap.record:
+            if not config.guarded(path):
+                continue
+            data = await snap.read(path)
+            if data is not None:
+                files[path] = data
+        return AcceptedView(config.guarded, files)
 
     async def snapshot(self, agent_id: str) -> tuple[Snapshot, GuardConfig]:
         """The accepted snapshot and the judge configuration of its
@@ -345,8 +421,8 @@ class GuardChecker:
         model: Model | None = None,
     ) -> list[GuardRecord]:
         """Run the diff check of ``agent`` with the judge ``model`` (else
-        ``self.model``). Return the records. A failure of the check never
-        fails the caller: the app logs it, and the next check tries again."""
+        ``self.model``). Return the records. Raise ``GuardCheckError`` when
+        the check fails: the caller must block its gate."""
         if not self.repos.paths(agent.id).git_dir.exists():
             return []
         missing = ""
@@ -355,9 +431,10 @@ class GuardChecker:
         async with self._lock(agent.id):
             try:
                 return await self._check(agent, source, turn_id, model, missing)
-            except Exception:
+            except Exception as err:
                 _LOG.exception("code agent %s: the diff check failed", agent.id)
-                return []
+                msg = f"the diff check of the guarded files failed: {err}"[:500]
+                raise GuardCheckError(msg) from err
 
     async def _check(
         self,
@@ -407,25 +484,59 @@ class GuardChecker:
                     if await self._reject(agent, snap, change, change.new)
                     else None
                 )
+            if done is None:
+                done = await self._settle(agent, change.path, source, change.diff())
             if done is not None:
                 records.append(done)
         await self.store(agent.id, records, turn_id)
         return records
 
+    async def _settle(
+        self, agent: Agent, path: str, source: str, diff: str
+    ) -> GuardRecord | None:
+        """The tree or the record of ``path`` changed during the judge call.
+        Write the accepted bytes of the record now back, so that no
+        unjudged bytes stay in the tree. Return the rejection record, or
+        ``None`` when the tree already holds the accepted bytes (for example
+        after a write of the app)."""
+        async with self.repos.lock(agent.id):
+            sha = (read_record(self.repos.paths(agent.id).git_dir) or {}).get(path)
+            git = self.repos.git(agent.id)
+            accepted = None if sha is None else await git.read_blob(sha)
+            tree = self.repos.paths(agent.id).tree
+            current = await asyncio.to_thread(
+                read_file, tree, path, MAX_READ, any_mode=True
+            )
+            missing = isinstance(current, Refusal) and current.reason == "missing"
+            if (accepted is None and missing) or current == accepted:
+                return None
+            await self._restore(agent, path, accepted)
+        return GuardRecord(
+            path,
+            source,
+            accepted=False,
+            reason="the file changed during the judge call; the app wrote the "
+            "accepted bytes back",
+            diff=diff,
+        )
+
     async def accept_tool_write(
         self, agent: Agent, record: GuardRecord, change: Change, turn_id: int | None
     ) -> GuardRecord | None:
         """After a judged file tool call that the judges let run: accept
-        the change when the tree holds the bytes that the judges saw.
-        Return the record, or ``None`` (the next diff check judges the
-        tree)."""
+        the change when the tree holds the bytes that the judges saw. Else
+        the tree or the record changed meanwhile: the accepted bytes go back
+        to the tree and the call gets a rejection record. Return the
+        record, or ``None`` when the tree holds the accepted bytes."""
         async with self._lock(agent.id):
             snap, _config = await self.snapshot(agent.id)
             # The judges saw the diff from the tree. Accept only when the
             # tree held the accepted bytes then.
-            if await snap.read(change.path) != change.old:
-                return None
-            done = await self._accept(agent, snap, change, record)
+            done = None
+            if await snap.read(change.path) == change.old:
+                done = await self._accept(agent, snap, change, record)
+            if done is None:
+                done = await self._settle(agent, change.path, "tool", record.diff)
             if done is not None:
                 await self.store(agent.id, [done], turn_id)
             return done
@@ -583,6 +694,8 @@ class GuardHooks(AbstractCapability[None]):
     # Why there is no judge model (``model`` is ``None``): each guarded
     # file tool call is then refused.
     missing: str = ""
+    # The accepted text of AGENTS.md for the instructions of the turn.
+    accepted_agents: str | None = None
     pending: dict[str, _Pending] = field(default_factory=dict)
     _tasks: set[asyncio.Task[None]] = field(default_factory=set)
 
@@ -652,9 +765,17 @@ class GuardHooks(AbstractCapability[None]):
 
     async def _refresh(self, records: Sequence[GuardRecord]) -> None:
         """Read the agent again after an applied change: the next apply
-        builds on the new definition version."""
+        builds on the new definition version. Publish the accepted skills
+        again after a change of a skill."""
         if any(r.accepted and r.applied for r in records):
             self.agent = await self.checker.current(self.agent)
+        if any(r.path.startswith(SKILLS_PREFIX) for r in records):
+            try:
+                await self.checker.publish_skills(self.agent.id)
+            except Exception:
+                _LOG.exception(
+                    "code agent %s: cannot publish the skills", self.agent.id
+                )
 
     async def drain(self) -> None:
         """Wait for the records of the blocked calls."""
@@ -672,14 +793,22 @@ class GuardHooks(AbstractCapability[None]):
         """Note a guarded file change; run the diff check before a commit."""
         name = tool_def.name
         if name in BEFORE_TOOLS:
-            await self._refresh(
-                await self.checker.check(
+            try:
+                records = await self.checker.check(
                     self.agent,
                     source="commit" if name == "git__commit" else "command",
                     turn_id=self.turn_id,
                     model=self.model,
                 )
-            )
+            except GuardCheckError as err:
+                # A failed check blocks the commit and the one-off run.
+                raise SkipToolExecution(
+                    ToolReturn(
+                        return_value=f"Error (guard): {err}. The app runs the "
+                        "check again at the next command, commit or turn."
+                    )
+                ) from err
+            await self._refresh(records)
         elif name in guard.FILE_TOOLS:
             raw = args.get("path")
             if isinstance(raw, str):
@@ -741,9 +870,19 @@ class GuardHooks(AbstractCapability[None]):
             await self._refresh([] if done is None else [done])
         if name in COMMAND_TOOLS or name == "remove_path":
             # A removal of a folder changes each guarded file below it.
-            records = await self.checker.check(
-                self.agent, source="command", turn_id=self.turn_id, model=self.model
-            )
+            try:
+                records = await self.checker.check(
+                    self.agent,
+                    source="command",
+                    turn_id=self.turn_id,
+                    model=self.model,
+                )
+            except GuardCheckError as err:
+                note = (
+                    f"\n\nError (guard): {err}. Commits, reloads and test "
+                    "runs wait until a check passes."
+                )
+                return f"{result}{note}" if isinstance(result, str) else result
             await self._refresh(records)
             rejected = [r for r in records if not r.accepted]
             if rejected and isinstance(result, str):

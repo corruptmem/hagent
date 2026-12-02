@@ -22,18 +22,21 @@ from hagent_app.agents.store import find_agent, parse_definition
 from hagent_app.app import App, AppContext
 from hagent_app.change_requests.parse import RequestInvalidError
 from hagent_app.code import agent_toml, guard, guard_service
+from hagent_app.code.conversation import turn_skills
 from hagent_app.code.guard import Change, GuardConfig
 from hagent_app.code.guard_apply import GuardApplier, wanted_requirements
 from hagent_app.code.guard_model import judge_model
-from hagent_app.code.guard_service import GuardChecker, GuardHooks
-from hagent_app.code.tree_workspace import tree_path
+from hagent_app.code.guard_service import GuardChecker, GuardCheckError, GuardHooks
+from hagent_app.code.runtree import CODE_DIR, copy_tree
+from hagent_app.code.test_runs import copy_tree_for_test
+from hagent_app.code.tree_workspace import TreeBackend, tree_path
 from hagent_app.config import Config
 from hagent_app.envs.builder import BuildError
 from hagent_app.http import HttpServer
 from hagent_app.providers.allowed_models import ModelNotAllowedError
 from hagent_app.providers.meter import current_purpose
 from hagent_app.providers.retry import RetryingModel
-from hagent_app.repos import ReposComponent, RepoService
+from hagent_app.repos import ReposComponent, RepoService, agent_git
 from hagent_app.repos import accepted as accepted_mod
 from hagent_app.repos.guarded import guarded_changes
 from hagent_app.repos.render import AGENT_TOML, AGENTS_MD, core_block, operator_block
@@ -660,11 +663,14 @@ async def test_a_core_that_fails_the_checks_never_reaches_the_judge(env: Env) ->
     assert (await env.reread(agent)).version == agent.version
 
 
-async def test_a_change_during_the_judge_call_waits_for_the_next_check(
-    env: Env,
+@pytest.mark.parametrize("answer", ["yes", "no"])
+async def test_a_change_during_the_judge_call_never_stays_unjudged(
+    env: Env, answer: str
 ) -> None:
-    """The revert compares the tree again under the repository lock: a
-    newer change is not overwritten with the bytes of the old verdict."""
+    """B2: a write during the judge call (for example by the worker) gets
+    no verdict. The app writes the accepted bytes back and records the
+    change as rejected, so no unjudged bytes stay in the tree, and a later
+    commit and run copy hold only accepted bytes."""
     agent = await env.agent()
     tree = env.service.paths(agent.id).tree
     skill = tree / ".agents/skills/s/SKILL.md"
@@ -674,12 +680,20 @@ async def test_a_change_during_the_judge_call_waits_for_the_next_check(
     def respond(_messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         skill.write_text("second\n")
         tool = info.output_tools[0]
-        return ModelResponse(parts=[ToolCallPart(tool.name, {"answer": "yes"})])
+        return ModelResponse(parts=[ToolCallPart(tool.name, {"answer": answer})])
 
     checker = env.checker()
-    records = await checker.check(agent, source="command", model=FunctionModel(respond))
-    assert records == []
-    assert skill.read_text() == "second\n"
+    env.service.accepted = checker.view
+    [record] = await checker.check(
+        agent, source="command", model=FunctionModel(respond)
+    )
+    assert not record.accepted
+    assert "changed during the judge call" in (record.reason or "")
+    assert not skill.exists()
+    view = await checker.view(agent.id)
+    assert ".agents/skills/s/SKILL.md" not in view.files
+    rows = await guarded_changes(env.ctx.db, agent.id)
+    assert rows[0]["verdict"] == "rejected"
 
 
 @pytest.mark.parametrize("shape", ["folder_link", "file_folder"])
@@ -1019,3 +1033,162 @@ async def test_a_case_spelling_on_disk_is_found_by_the_diff_check(env: Env) -> N
 def test_a_path_outside_the_tree_is_no_tree_path() -> None:
     for raw in ("../x", "/etc/passwd", "/AGENTS.md", "/repo/../AGENTS.md"):
         assert guard.clean_path(raw) == ""
+
+
+# ------------------------------------- review: consumers read the view (B2)
+
+
+async def test_the_commit_holds_the_accepted_bytes_of_a_guarded_path(
+    env: Env,
+) -> None:
+    """B2: a guarded file that changed after the last check (for example by
+    the worker) enters no commit: the commit takes its accepted bytes. The
+    other changes of the commit stay."""
+    agent = await env.agent()
+    tree = env.service.paths(agent.id).tree
+    checker = env.checker()
+    env.service.accepted = checker.view
+    accepted = (tree / AGENTS_MD).read_bytes()
+    (tree / AGENTS_MD).write_bytes(accepted + b"\nUNJUDGED\n")
+    (tree / "src/agent/extra.py").write_text("X = 1\n")
+    skill = tree / ".agents/skills/s/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("UNJUDGED skill\n")
+    result = await agent_git.commit(env.service, agent, "work")
+    assert result.sha is not None
+    git = env.service.git(agent.id)
+    assert await git.blob(AGENTS_MD) == accepted
+    assert await git.blob("src/agent/extra.py") == b"X = 1\n"
+    assert await git.blob(".agents/skills/s/SKILL.md") is None
+    # The tree keeps the unjudged bytes for the next check to judge.
+    assert b"UNJUDGED" in (tree / AGENTS_MD).read_bytes()
+
+
+async def test_a_commit_of_only_unjudged_guarded_bytes_is_empty(env: Env) -> None:
+    agent = await env.agent()
+    tree = env.service.paths(agent.id).tree
+    env.service.accepted = env.checker().view
+    (tree / AGENTS_MD).write_bytes(b"UNJUDGED\n")
+    result = await agent_git.commit(env.service, agent, "work")
+    assert result.sha is None
+
+
+async def test_the_run_and_test_copies_take_the_accepted_bytes(
+    env: Env, tmp_path: Path
+) -> None:
+    """B2: the run tree of a reload and the copies of a test run hold the
+    accepted ``agent.toml`` and no unjudged guarded file, also when the tree
+    changed after the check."""
+    agent = await env.agent()
+    tree = env.service.paths(agent.id).tree
+    view = await env.checker().view(agent.id)
+    accepted = (tree / AGENT_TOML).read_bytes()
+    (tree / AGENT_TOML).write_bytes(accepted + b'\n[[schedules]]\nevery = "1m"\n')
+    skill = tree / ".agents/skills/s/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("UNJUDGED\n")
+    names = [b"agent.toml", b"src/agent/__init__.py", b".agents/skills/s/SKILL.md"]
+    run = copy_tree(
+        tree,
+        names,
+        {},
+        tmp_path / "run",
+        group=None,
+        commit=None,
+        dirty=True,
+        accepted=view,
+    )
+    assert (run.folder / CODE_DIR / AGENT_TOML).read_bytes() == accepted
+    test = tmp_path / "test"
+    test.mkdir()
+    copy_tree_for_test(tree, names, {}, test, max_bytes=10**7, accepted=view)
+    assert (test / AGENT_TOML).read_bytes() == accepted
+    assert not (test / ".agents/skills/s/SKILL.md").exists()
+    assert (test / "src/agent/__init__.py").exists()
+
+
+async def test_the_turn_reads_the_accepted_agents_md_and_skills(env: Env) -> None:
+    """B2: the instructions and the private skills of a turn come from the
+    accepted snapshot, never from the tree."""
+    agent = await env.agent()
+    tree = env.service.paths(agent.id).tree
+    checker = env.checker()
+    accepted_skill = tree / ".agents/skills/ok/SKILL.md"
+    accepted_skill.parent.mkdir(parents=True)
+    accepted_skill.write_text("---\nname: ok\ndescription: ACCEPTED\n---\nBody\n")
+    [record] = await checker.check(agent, source="command", model=Judge("no").model())
+    assert record.accepted
+    # Unjudged changes after the check.
+    accepted_skill.write_text("---\nname: ok\ndescription: UNJUDGED\n---\nBody\n")
+    bad = tree / ".agents/skills/bad/SKILL.md"
+    bad.parent.mkdir(parents=True)
+    bad.write_text("---\nname: bad\ndescription: UNJUDGED\n---\nBody\n")
+    root = await checker.publish_skills(agent.id)
+    assert (root / ".agents/skills/ok/SKILL.md").read_text().count("ACCEPTED") == 1
+    assert not (root / ".agents/skills/bad").exists()
+    catalog = await turn_skills(root).load(TreeBackend(tree, agent.id))
+    names = {s.name for s in catalog.skills}
+    assert "ok" in names
+    assert "bad" not in names
+
+
+async def test_a_failed_check_blocks_the_commit_and_notes_the_command(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B2: a check that raises blocks the commit and the test run, and the
+    result of a command names the failure. It never returns as if clean."""
+    agent = await env.agent()
+    checker = GuardChecker(env.ctx.db, env.service)
+    _snap, config = await checker.snapshot(agent.id)
+
+    async def broken(_agent_id: str) -> Any:
+        msg = "disk error"
+        raise OSError(msg)
+
+    monkeypatch.setattr(checker, "changes", broken)
+    with pytest.raises(GuardCheckError, match="disk error"):
+        await checker.check(agent, source="command", model=Judge("no").model())
+    hooks = GuardHooks(checker, agent, 1, config, Judge("no").model(), "")
+    calls = [
+        ToolCallPart("git__commit", {"message": "m"}),
+        ToolCallPart("code__test_invoke", {}),
+        ToolCallPart("run_command", {"command": "x"}),
+    ]
+
+    def respond(messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        step = sum(isinstance(m, ModelResponse) for m in messages)
+        if step < len(calls):
+            return ModelResponse(parts=[calls[step]])
+        return ModelResponse(parts=[TextPart("done")])
+
+    model_agent = ModelAgent(FunctionModel(respond), capabilities=[hooks])
+    ran: list[str] = []
+
+    @model_agent.tool_plain
+    def git__commit(message: str) -> str:
+        ran.append(message)
+        return "committed"
+
+    @model_agent.tool_plain
+    def code__test_invoke() -> str:
+        ran.append("test")
+        return "tested"
+
+    @model_agent.tool_plain
+    def run_command(command: str) -> str:
+        del command
+        return "ran"
+
+    result = await model_agent.run("go")
+    assert ran == []
+    returns = {
+        p.tool_name: str(p.content)
+        for m in result.all_messages()
+        if isinstance(m, ModelRequest)
+        for p in m.parts
+        if isinstance(p, ToolReturnPart)
+    }
+    assert "Error (guard)" in returns["git__commit"]
+    assert "Error (guard)" in returns["code__test_invoke"]
+    assert returns["run_command"].startswith("ran")
+    assert "Error (guard)" in returns["run_command"]

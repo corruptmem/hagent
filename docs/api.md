@@ -2117,6 +2117,16 @@ error. The writes of the app (the sync of the definition and of the
 approved environment files) become the accepted bytes at once, so the
 judge never sees them as a change of the agent.
 
+The worker can write the tree while a check runs. So each consumer of a
+guarded path reads the accepted bytes, never the tree: a commit
+(`git.commit` puts the accepted bytes in place of each guarded path), the
+run tree of a reload, the copies of `code.test_invoke`, the `AGENTS.md`
+of the instructions and the private skills of a turn. A change during the
+judge call is written back and recorded as `rejected` with the reason
+"the file changed during the judge call". When a check fails, `git.commit`
+and `code.test_invoke` refuse with `Error (guard)`, and a reload keeps
+the old worker (outcome `guard_blocked`).
+
 ## Agent object
 
 The API returns an agent as this object:

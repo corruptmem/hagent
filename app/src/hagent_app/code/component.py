@@ -54,7 +54,11 @@ from hagent_app.agents.service import AgentReader
 from hagent_app.code.api import CodeApi
 from hagent_app.code.guard_apply import GuardApplier
 from hagent_app.code.guard_model import judge_model
-from hagent_app.code.guard_service import DefinitionCheck, GuardChecker
+from hagent_app.code.guard_service import (
+    DefinitionCheck,
+    GuardChecker,
+    GuardCheckError,
+)
 from hagent_app.code.runtime import CodeOutcome, CodeRuntime, RuntimeParts, quota_of
 from hagent_app.code.runtree import remove_others
 from hagent_app.code.waker import (
@@ -420,6 +424,8 @@ class CodeComponent:
         runtime = CodeRuntime(self._parts(ctx))
         self._runtime = runtime
         self._oneoff_runner = self._oneoff(ctx)()
+        # The guard of the guarded paths (TASK-109) before the first start.
+        self.guard_checker(ctx)
         service = self._envs.service if self._envs is not None else None
         if service is not None:
             service.builder.in_use = runtime.builds_in_use
@@ -526,13 +532,19 @@ class CodeComponent:
             )
         )
 
-    async def _check_guarded(self, agent: Agent) -> None:
+    async def _check_guarded(self, agent: Agent) -> bool:
         """The diff check before each reload point (TASK-109): the worker
-        and the commands write the tree outside of the judged tools."""
+        and the commands write the tree outside of the judged tools. False
+        when the check failed: the reload waits."""
         ctx = self._ctx
         checker = None if ctx is None else self.guard_checker(ctx)
-        if checker is not None:
+        if checker is None:
+            return True
+        try:
             await checker.check(agent, source="reload")
+        except GuardCheckError:
+            return False
+        return True
 
     def guard_checker(self, ctx: AppContext) -> GuardChecker | None:
         """The diff check of the guarded paths (TASK-109), or ``None``
@@ -557,6 +569,8 @@ class CodeComponent:
                     repos=lambda: service,
                 ),
             )
+            # Each consumer of a guarded path reads the accepted bytes.
+            service.accepted = self._guard.view
         return self._guard
 
     def _oneoff(self, ctx: AppContext) -> Any:

@@ -1397,3 +1397,29 @@ def handle(inv):
         next(x for x in status.splitlines() if x.startswith("Threads:")).split()[1]
     )
     assert threads <= 32
+
+
+async def test_a_failed_guard_check_blocks_the_reload(tmp_path: Path) -> None:
+    """TASK-109 review B2: when the diff check of the guarded files fails,
+    the reload waits and the old worker stays (``guard_blocked``)."""
+    allow = [True]
+
+    async def before_reload(_agent: Any) -> bool:
+        return allow[0]
+
+    rig = await make_rig(tmp_path, before_reload=before_reload)
+    try:
+        agent = await rig.add_agent()
+        rig.handler(agent, code("def handle(inv):\n    return {'log': 'old'}"))
+        assert (await rig.invoke(agent, "a")).record.log == "old"
+        old = rig.runtime.worker(agent.id)
+        rig.handler(agent, code("def handle(inv):\n    return {'log': 'new'}"))
+        allow[0] = False
+        assert await rig.runtime.reload(agent.id, "test") == "guard_blocked"
+        assert rig.runtime.worker(agent.id) is old
+        allow[0] = True
+        assert await rig.runtime.reload(agent.id, "test") == "reloaded"
+        assert (await rig.invoke(agent, "b")).record.log == "new"
+    finally:
+        await rig.runtime.close()
+        await rig.db.close()

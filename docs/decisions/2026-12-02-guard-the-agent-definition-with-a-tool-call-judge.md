@@ -235,10 +235,32 @@ The operator answered two questions on 2026-12-02:
   operator section and of the approved environment files) updates the
   snapshot under the repository lock. So the judge never sees an
   operator change as a change of the agent.
+- The worker writes the tree while the check runs. So the check is not
+  the only defence: each consumer of a guarded path reads the **accepted
+  view** (the accepted bytes of each guarded path), never the tree (review
+  of TASK-109):
+  - a commit puts the accepted bytes in place of each guarded path;
+  - the run tree of a reload and both copies of a test run take the
+    accepted bytes;
+  - the instructions of a turn take the accepted `AGENTS.md`;
+  - the private skills of a turn load from a folder of the app outside
+    the tree, which the app writes from the accepted snapshot after each
+    accepted skill change.
 - The diff check compares the tree and the record again under the
-  repository lock before it accepts or reverts a change. A newer change
-  waits for the next check. A revert first removes an entry in the way,
-  for example a symlink in place of `env/`.
+  repository lock before it accepts or reverts a change. A change during
+  the judge call gets no verdict: the app writes the accepted bytes back
+  and records the change as rejected ("changed during the judge call").
+  A revert first removes an entry in the way, for example a symlink in
+  place of `env/`.
+- A check that fails blocks each gate after it: the commit and the
+  one-off run refuse, and the reload keeps the old worker
+  (`guard_blocked`). A failed check at the start of a turn does not fail
+  the turn: the turn reads the accepted view, and the hooks refuse each
+  guarded file tool call. When the app cannot read the accepted view, the
+  turn gets no `AGENTS.md` and no private skill.
+- The tool path and the scan normalise each path as the tree workspace
+  does (`./x`, `src/../x`, `//repo/x`), and match case as the harness
+  does.
 - The tool path uses the harness `ToolCallJudge`, one instance for each
   question. The judge sees `{path, diff}` in place of the raw arguments.
   A call on a path that is not guarded makes no judge call.

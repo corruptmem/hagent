@@ -357,6 +357,21 @@ class RepoService:
         # commit SHA (``agent_git.commit``). It returns the entries of the
         # change requests of the commit (TASK-66.9). It must not raise.
         self.after_commit: AfterCommit | None = None
+        # The accepted bytes of the guarded paths of an agent (TASK-109,
+        # ``GuardChecker.view``). ``None``: no guard; the consumers read the
+        # tree. It takes no lock, so a caller may hold the repository lock.
+        self.accepted: Callable[[str], Awaitable[accepted.AcceptedView]] | None = None
+
+    async def accepted_view(self, agent_id: str) -> accepted.AcceptedView | None:
+        """The accepted view of ``agent_id``, or ``None`` with no guard.
+        Raise ``AcceptedUnavailableError`` when the app cannot read it."""
+        if self.accepted is None:
+            return None
+        try:
+            return await self.accepted(agent_id)
+        except Exception as err:
+            msg = f"the accepted snapshot cannot be read: {err}"
+            raise accepted.AcceptedUnavailableError(msg) from err
 
     @property
     def database(self) -> Database:

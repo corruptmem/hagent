@@ -47,6 +47,7 @@ from hagent_app.code.declarations import entry_of, get_last_valid
 from hagent_app.code.runtree import RunTree, copy_tree
 from hagent_app.code.test_runs import copy_tree_for_test, uid_key_of_test_runs
 from hagent_app.code.worker import Worker, WorkerConfig, WorkerStartError
+from hagent_app.repos.accepted import AcceptedUnavailableError
 from hagent_app.repos.render import PROTECTED_PATHS
 from hagent_app.sandbox.launcher import SANDBOX_PYTHON
 from hagent_app.sandbox.service import (
@@ -314,6 +315,13 @@ class OneOffRunner:
         definition = agent.definition
         quota, entries = self.parts.quota(definition)
         approved = await repos.approved_files(agent)
+        # The accepted bytes of the guarded paths (TASK-109): the copy runs
+        # outside the repository lock, so it must not read them from the
+        # tree.
+        try:
+            accepted = await repos.accepted_view(agent.id)
+        except AcceptedUnavailableError as err:
+            raise OneOffError("guard", str(err)) from err
         paths = repos.paths(agent.id)
         names: list[bytes] = []
         head: str | None = None
@@ -327,6 +335,8 @@ class OneOffRunner:
                 head = await git.head()
                 dirty = await git.dirty()
             names = [n for n in out.split(b"\0") if n]
+        if accepted is not None:
+            names += accepted.names(lambda _p: True)
         root = sandbox.scratch_root / f"{agent.id}-o-{secrets.token_hex(8)}"
 
         def make() -> _Folders:
@@ -335,7 +345,13 @@ class OneOffRunner:
             repo = root / "repo"
             repo.mkdir(mode=0o700)
             copy_tree_for_test(
-                paths.tree, names, approved, repo, max_bytes=quota, max_files=entries
+                paths.tree,
+                names,
+                approved,
+                repo,
+                max_bytes=quota,
+                max_files=entries,
+                accepted=accepted,
             )
             run = copy_tree(
                 paths.tree,
@@ -345,6 +361,7 @@ class OneOffRunner:
                 group=group,
                 commit=head,
                 dirty=dirty,
+                accepted=accepted,
             )
             if group is not None:
                 # bwrap runs as the test UID and must reach both folders.

@@ -158,7 +158,9 @@ class RuntimeParts:
     inputs: Callable[[str], Awaitable[Mapping[str, Any]]] | None = None
     uid_for: Callable[[str], Awaitable[int]] | None = None
     # The diff check of the guarded paths before a reload point (TASK-109).
-    before_reload: Callable[[Agent], Awaitable[None]] | None = None
+    # It returns False when the check failed: the reload then waits and the
+    # old worker stays ("guard_blocked").
+    before_reload: Callable[[Agent], Awaitable[bool]] | None = None
     unavailable: Callable[[], str | None] = lambda: None
     executor: Callable[[], ToolExecutor | None] = lambda: None
     declarations: Callable[[], DeclarationSync | None] = lambda: None
@@ -866,6 +868,9 @@ class CodeRuntime:
     ) -> RunTree:
         paths = repos.paths(agent.id)
         approved = await repos.approved_files(agent)
+        # The accepted bytes of the guarded paths (TASK-109). A failure to
+        # read them fails the start closed (an OSError).
+        accepted = await repos.accepted_view(agent.id)
         async with repos.lock(agent.id):
             git = repos.git(agent.id)
             out = await git.run(
@@ -881,6 +886,10 @@ class CodeRuntime:
             head = await git.head()
             dirty = await git.dirty()
             names = [n for n in out.split(b"\0") if n]
+            if accepted is not None:
+                names += accepted.names(
+                    lambda p: p == "agent.toml" or p.startswith("src/")
+                )
 
             def copy() -> RunTree:
                 if group is not None:
@@ -895,6 +904,7 @@ class CodeRuntime:
                     group=group,
                     commit=head,
                     dirty=dirty,
+                    accepted=accepted,
                 )
 
             return await asyncio.to_thread(copy)
@@ -979,7 +989,9 @@ class CodeRuntime:
         """A reload point: a new run tree and a new worker.
 
         Without a live worker, it starts one only with ``start_if_idle``.
-        Return ``reloaded``, ``failed``, ``no_worker`` or ``stopped``.
+        Return ``reloaded``, ``failed``, ``no_worker``, ``stopped`` or
+        ``guard_blocked`` (the diff check of the guarded files failed, so the
+        old worker stays, TASK-109).
         """
         slot = self._slot(agent_id)
         async with slot.reload_lock:
@@ -996,7 +1008,8 @@ class CodeRuntime:
                 await self._clean(agent_id)
                 return "no_worker"
             if self.parts.before_reload is not None:
-                await self.parts.before_reload(agent)
+                if not await self.parts.before_reload(agent):
+                    return "guard_blocked"
                 # An accepted core is a new definition version.
                 agent = await self._reader.get(agent_id) or agent
             await self._reload_point(agent_id, reason)

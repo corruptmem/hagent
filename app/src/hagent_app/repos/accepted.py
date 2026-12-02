@@ -37,6 +37,44 @@ MAX_FILES = 2000
 _GLOB = frozenset("*?[")
 
 
+class AcceptedUnavailableError(OSError):
+    """The app cannot read the accepted snapshot. Each consumer of a
+    guarded path then fails closed."""
+
+
+@dataclass(frozen=True)
+class AcceptedView:
+    """The accepted bytes of the guarded paths of one repository
+    (TASK-109). Each consumer of a guarded path reads them in place of the
+    working tree: the commit, the run tree, the copy of a test run, the
+    instructions and the private skills. So a change that the judge has not
+    accepted never reaches them, also while the worker writes the tree
+    during a check."""
+
+    guarded: Callable[[str], bool]
+    files: Mapping[str, bytes]
+
+    def names(self, keep: Callable[[str], bool]) -> list[bytes]:
+        """The accepted paths that ``keep`` takes, as git names."""
+        return [p.encode() for p in self.files if keep(p)]
+
+
+def read_accepted(
+    tree: Path, path: str, limit: int, view: AcceptedView | None
+) -> bytes | Refusal:
+    """The bytes of ``path`` for a copy: the accepted bytes of a guarded
+    path (a guarded path with no accepted bytes is missing), else the bytes
+    of the tree under the read rules."""
+    if view is not None and view.guarded(path):
+        data = view.files.get(path)
+        if data is None:
+            return Refusal("missing")
+        if len(data) > limit:
+            return Refusal("too_large")
+        return data
+    return read_file(tree, path, limit, any_mode=True)
+
+
 def read_record(git_dir: Path) -> dict[str, str] | None:
     """Path to blob ID, or ``None`` when the repository has no record."""
     try:
