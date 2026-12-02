@@ -65,7 +65,7 @@ CORE_REQUEST = """\
 reason = "Turns run out before the evening."
 
 [turns]
-error_turns_per_day = 100
+commit_reminder_hours = 100
 """
 
 
@@ -216,19 +216,19 @@ async def _rows(rig: Rig) -> list[tuple[Any, ...]]:
 def test_parse_core_reads_the_reason_and_the_json_fields() -> None:
     parsed = parse_core(
         'reason = "why"\n[result]\nschema = \'{"type": "object"}\'\n'
-        "[turns]\nerror_turns_per_day = {}\n"
+        "[turns]\ncommit_reminder_hours = {}\n"
     )
     assert parsed.reason == "why"
     assert parsed.patch == {
         "result": {"schema": {"type": "object"}},
-        "turns": {"error_turns_per_day": {}},
+        "turns": {"commit_reminder_hours": {}},
     }
 
 
 @pytest.mark.parametrize(
     ("text", "problem"),
     [
-        ("[turns]\nerror_turns_per_day = 3\n", "reason"),
+        ("[turns]\ncommit_reminder_hours = 3\n", "reason"),
         ('reason = "x"\n', "changes no field"),
         ('reason = "x"\nkind = "pipeline"\n', "cannot change kind"),
         ('reason = "x"\ninstructions = "y"\n', "cannot change instructions"),

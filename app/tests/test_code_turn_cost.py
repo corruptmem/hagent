@@ -195,6 +195,8 @@ async def test_each_turn_of_any_reason_is_an_invocation_row(wenv: Env) -> None:
     )
     await wenv.turn()
     starter.outcomes = [TurnOutcome(ok=False, error="ProviderError: down")]
+    # Issues turns keep 10 minutes apart (TASK-82.4).
+    wenv.clock.advance(minutes=10)
     await wenv.fail(agent, "fp-1")
     await wenv.turn()
     items = {i["id"]: i for i in await _list(wenv.db, agent.id)}

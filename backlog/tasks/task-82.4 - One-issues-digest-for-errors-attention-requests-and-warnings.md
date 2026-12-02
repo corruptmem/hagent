@@ -1,9 +1,11 @@
 ---
 id: TASK-82.4
 title: 'One issues digest for errors, attention requests and warnings'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder'
 created_date: '2026-12-01 00:31'
+updated_date: '2026-12-02 17:30'
 labels:
   - code-first
   - settings
@@ -27,3 +29,29 @@ Operator decision 2026-12-01: queue errors, invalid results, attention requests 
 - [ ] #5 After three issues turns without a fix of one fingerprint, the app raises one HA repair issue and keeps going
 - [ ] #6 The removed turn settings D16-D21 load from old definitions and are ignored
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Remove D16-D21 from TurnLimits; add them to REMOVED_TURN_FIELDS so old definitions load and drop them. Update readers, docs, frontend types/help.
+2. wakes.py: fixed pacing. Issues turn = a turn that takes failures or attention, or a warnings-only turn. At most one issues turn per 10 min. Per-entry backoff for a seen fingerprint (failure, or attention text keyed attention:<hash>): wait 10 min x 1.5^(n-1) after its last delivery, cap 120 min (n = deliveries). A new entry is due at once. split() takes only due entries. admit() is pure and gets the per-entry delivery state; deliver() uses the same policy.
+3. Delivery state in code_fingerprints (timestamp migration: shown_count, shown_at). Rows now start at the first delivery.
+4. Repair: reuse failed_attempts with a fixed threshold 3 and blocked_at as 'repair raised'. No drop, no stop. Quiet 24 h resets rows, raised rows too, and clears the issue. Remove the one-more-attempt branch and simplify _needs_reload. Update integration strings.
+5. Warnings: bootstrap collects logging (WARNING+) and warnings.showwarning per invocation (filter 'always'), merged, capped; result and error frames carry them; record column (migration); waker merges them as 'warning' reason. They ride along with any turn; a warnings-only turn at most once per 24 h.
+6. Display: wake_text digest sections, wake_sources warning kind, frontend Transcript warning kind. Design 12 as built, api.md, changes/TASK-82.4.md.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Implemented on branch task-82.4.
+- wakes.py: fixed pacing (ISSUE_INTERVAL 10 min, backoff 10 min x 1.5^(n-1) cap 2 h, warnings-only turn once per 24 h). admit() is pure and takes Seen per fingerprint; split() takes only due entries. Attention texts use the key attention:<sha16> for the backoff. WarningEntry and the warning reason kind.
+- wake_store: shown_count/shown_at columns (migration 20261202170953_code_issues_digest, also code_invocations.warnings). mark_shown at turn start and on deliver. close_quiet now also removes rows with a repair issue; adopt no longer skips them.
+- waker: no block/drop. REPAIR_AFTER=3 failed fix attempts set blocked_at (repair issue, link field blocked unchanged, revision unchanged); the failure still merges. QUIET_RESET 24 h clears it. Removed the one-more-attempt-for-new-code branch; _needs_reload simplified.
+- bootstrap: root logging handler (WARNING+) and warnings.showwarning hook per invocation, filter always appended last, merged by source/place, max 20 items and 32 KiB; still written to stderr. Result and error frames carry warnings; records keep them; waker.record merges them.
+- Prompt: one ### issues digest head with counts; ### warning sections. Transcript wake_sources and the chat UI show the warning kind.
+- Integration: repair issue severity warning, new text (notification only).
+- Removed D16-D21 from TurnLimits (REMOVED_TURN_FIELDS); frontend types, help, defaults fixture; api.md, link.md, design-code-first 12.
+- Tests: new test_code_warnings.py (real bootstrap subprocess, frames, record, digest); rewrote pacing/repair tests in test_code_wakes.py with the fake clock.
+Note: bootstrap.py runs in the sandbox; TASK-87 may touch nearby code.
+<!-- SECTION:NOTES:END -->

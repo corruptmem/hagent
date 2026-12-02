@@ -93,8 +93,8 @@
   },
   "issues": {
     "code_agent_blocked": {
-      "title": "hagent code agent {agent} is blocked",
-      "description": "The code agent {agent} could not fix {count} failure classes in its fix attempts. hagent starts no more error turns for them. Open the hagent app and read the blocked fingerprints of the agent. Clear each block when the cause is fixed."
+      "title": "hagent code agent {agent} needs help with {count} failure classes",
+      "description": "The code agent {agent} did not fix {count} failure classes in three issues turns. This is a notification only: the agent keeps working on them. Open the hagent app and read the fingerprints of the agent. The issue clears after 24 hours with no failure of them, or when you clear it in the app."
     }
   }
 }

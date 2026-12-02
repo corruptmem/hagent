@@ -11,7 +11,7 @@ conversation turn only for them:
   reason into the pending wake of the agent (``wakes.Wake``). A turn
   starts at the next ``tick``, so a burst of failures merges into one turn.
   Only a chat message starts a turn at once: a person waits.
-- **Timers.** ``tick`` checks the pending wakes against the rate limits.
+- **Timers.** ``tick`` checks the pending wakes against the pacing.
   ``check_schedules`` adds the ``schedule`` reason for the ``[wake]`` cron
   of ``agent.toml``, or 24 hours after the last turn. ``check_dirty`` adds
   the ``commit_reminder`` reason for a tree that stays dirty for the
@@ -23,6 +23,13 @@ conversation turn only for them:
   its next model request (``deliver``, TASK-80.3). A reason that arrives
   after its last request starts the next turn. With no starter bound, the
   wakes stay pending, and nothing counts against the limits.
+- **Issues turns** (TASK-82.4). Errors, invalid results, attention
+  requests and warnings wait in the pending wake, merged by fingerprint.
+  ``wakes.admit`` paces them with fixed values: at most one issues turn in
+  10 minutes, a backoff for a fingerprint that an issues turn already took
+  (x1.5 for each delivery, from 10 minutes, at most 2 hours), and at most
+  one turn of warnings alone in 24 hours. Warnings join any turn. Each
+  delivery counts in the fingerprint row (``wake_store.mark_shown``).
 - **Fix attempts.** The runtime reports each reload point with its reason
   (``reload_point``), and the time when the new worker takes over
   (``adopted``). Only a reload that the turn makes (``TURN_RELOADS``)
@@ -31,18 +38,13 @@ conversation turn only for them:
   attempt. The same fingerprint from an invocation fails it only when the
   invocation started after the new worker took over: an invocation of the
   old worker does not count. One turn fails at most one attempt of a
-  fingerprint. An attempt with no such failure for ``fix_quiet_hours``
-  after the new worker took over ends as a success, and its row goes.
-  After ``fix_attempts`` failed attempts, the fingerprint is **blocked**:
-  its failures add no reason, the status of the agent in HA is ``error``,
-  and the integration raises an HA repair issue. The operator clears the
-  block (``unblock``). A reload that a turn of another reason makes gives
-  each blocked fingerprint one more attempt, but only when the code
-  changed. The **code identity** (``Git.code_identity``: one git object ID
-  for each of ``src``, ``agent.toml`` and ``env``, with the changes that no
-  commit holds) at the reload point must differ from the code identity of
-  the last failed attempt of the fingerprint. A reload with an unknown
-  code identity (a git error) lifts no block.
+  fingerprint. An attempt with no such failure for ``QUIET_RESET`` (24
+  hours) after the new worker took over ends as a success, and its row
+  goes. After ``REPAIR_AFTER`` (3) failed attempts, the app raises an HA
+  repair issue for the fingerprint (``blocked`` on the link): a
+  notification only. The failures still wake the agent. The issue clears
+  when the row goes after 24 quiet hours, or when the operator clears it
+  (``unblock``).
 - **Lost turns.** A turn that fails or that the app stop interrupts puts
   its request decisions and chat messages back into the pending wake: they
   come only once. The next tick retries them, not the end of the failed
@@ -70,7 +72,8 @@ conversation turn only for them:
   ``budget: ``), and the next turn of the agent waits ``BUDGET_WAIT``.
 
 With the setting ``code_agents`` off, each intake and each timer does
-nothing, and ``blocked`` returns nothing.
+nothing, and ``blocked`` returns nothing. ``blocked`` lists the
+fingerprints with a repair issue.
 """
 
 from __future__ import annotations
@@ -90,7 +93,7 @@ from hagent_app.agents.service import AgentReader
 from hagent_app.code import history, wake_store
 from hagent_app.code.contract import fingerprint_part
 from hagent_app.code.wake_store import FingerprintRow
-from hagent_app.code.wakes import DAY, Failure, Wake, admit
+from hagent_app.code.wakes import DAY, Failure, Wake, WarningEntry, admit
 from hagent_app.providers.errors import provider_request_id
 from hagent_app.scheduler.cron import cron_trigger
 from hagent_app.storage.database import transaction
@@ -147,6 +150,12 @@ MAX_RESUMES = 20
 # goal waits for the next other wake reason. Runaway detectors only
 # (TASK-117): the cost budget is the real guardrail.
 MAX_GOAL_FOLLOW_UPS = 100
+# The issues turns that did not fix a fingerprint before the app raises an
+# HA repair issue for it (TASK-82.4). A notification only.
+REPAIR_AFTER = 3
+# A fingerprint with no failure for this time starts again: its deliveries,
+# its failed fix attempts and its repair issue go.
+QUIET_RESET = timedelta(hours=24)
 
 # Fingerprints of failures on the side of the app, not of the agent code.
 # A conversation turn cannot fix them, so they add no wake reason.
@@ -273,9 +282,10 @@ class WakeParts:
 
 @dataclass(slots=True)
 class _Intake:
-    """The result of one intake: whether the block state changed."""
+    """The result of one intake: whether the repair state changed."""
 
     blocked: bool = False
+    cleared: bool = False
 
 
 @dataclass(slots=True)
@@ -450,7 +460,6 @@ def _recheck(
         fp is None
         or fp.attempt_at is None
         or fp.adopted_at is None
-        or fp.blocked_at is not None
         or row.recheck_attempt == fp.attempt_at
     ):
         return None
@@ -517,9 +526,7 @@ def _quiet_success(fp: FingerprintRow, at: str, quiet: timedelta) -> bool:
     """True if ``fp`` had no failure for ``quiet`` before the failure at
     ``at``: after the new worker of its open fix attempt took over, or, with
     no open attempt, after its last failure. The failure at ``at`` then
-    starts a new incident."""
-    if fp.blocked_at is not None:
-        return False
+    starts a new incident. A row with a repair issue starts again too."""
     if fp.attempt_at is None:
         since = fp.last_at
     elif fp.adopted_at is None:
@@ -655,6 +662,37 @@ def _without(wake: Wake, dropped: frozenset[str]) -> Wake:
     return replace(wake, chat=chat)
 
 
+def _take(
+    conn: sqlite3.Connection,
+    agent_id: str,
+    row: wake_store.WakeRow,
+    now: datetime,
+    *,
+    joining: bool,
+) -> Wake | None:
+    """Take the reasons of a turn out of the pending wake under the pacing
+    (``wakes.admit``), store the rest, and count the deliveries. Return the
+    reasons, or ``None`` when no turn starts. The caller holds a
+    transaction."""
+    turns = wake_store.recent_turns(conn, agent_id, now - DAY)
+    seen = wake_store.seen(conn, agent_id, row.wake)
+    admission = admit(row.wake, seen, turns, now, joining=joining)
+    if not admission.start:
+        return None
+    turn, rest = row.wake.split(
+        failures=admission.failures,
+        attention=admission.attention,
+        warnings=admission.warnings,
+    )
+    if turn.empty():
+        return None
+    at = now.isoformat()
+    row.wake = rest
+    wake_store.save(conn, agent_id, row, at)
+    wake_store.mark_shown(conn, agent_id, turn, at)
+    return turn
+
+
 def _still_on(conn: sqlite3.Connection, agent_id: str) -> bool:
     """Whether the agent is still there and on, read in the transaction
     that starts its turn (review S-R1)."""
@@ -764,34 +802,39 @@ class Waker:
                 record.started_at,
                 record.invocation_id,
             )
+        if record.warnings:
+            entries = [
+                WarningEntry.of_item(item, record.started_at, record.invocation_id)
+                for item in record.warnings
+                if isinstance(item, Mapping)
+            ]
+            await self.warnings(record.agent_id, entries)
 
     async def failure(self, agent_id: str, failure: Failure) -> None:
-        """Merge one failure by its fingerprint, under the fix-attempt rule."""
+        """Merge one failure by its fingerprint, and count a failed fix
+        attempt. After ``REPAIR_AFTER`` failed attempts, raise the repair
+        issue of the fingerprint. The failure always merges."""
         if not self.enabled() or failure.fingerprint in APP_SIDE:
             return
-        found = await self._limits(agent_id)
-        if found is None:
+        if await self._limits(agent_id) is None:
             return
-        _agent, limits = found
         now = self._iso()
-        quiet = timedelta(hours=limits.fix_quiet_hours)
 
         def merge(conn: sqlite3.Connection) -> _Intake:
             with transaction(conn):
                 row = wake_store.load(conn, agent_id)
-                # A row exists only from the first fix attempt on (S3 of the
-                # review): a failure alone writes no row.
+                # A row exists only from the first delivery on: a failure
+                # alone writes no row.
                 fp = wake_store.get_fingerprint(conn, agent_id, failure.fingerprint)
                 intake = _Intake()
-                if fp is not None and _quiet_success(fp, failure.at, quiet):
+                if fp is not None and _quiet_success(fp, failure.at, QUIET_RESET):
+                    intake.cleared = fp.blocked_at is not None
                     wake_store.delete_fingerprint(conn, agent_id, fp.fingerprint)
                     fp = None
                 if fp is not None:
                     fp.last_at = max(fp.last_at, failure.at)
                     if fp.blocked_at is not None:
                         fp.blocked_count += 1
-                        wake_store.put_fingerprint(conn, fp)
-                        return intake
                     if _fails_attempt(fp, failure):
                         fp.failed_code = fp.attempt_code
                         fp.attempt_at = None
@@ -800,14 +843,12 @@ class Waker:
                         if fp.failed_turn != fp.attempt_turn:
                             fp.failed_attempts += 1
                             fp.failed_turn = fp.attempt_turn
-                        if fp.failed_attempts >= limits.fix_attempts:
+                        if fp.failed_attempts >= REPAIR_AFTER and fp.blocked_at is None:
                             fp.blocked_at = now
                             fp.blocked_count = 1
-                            row.wake.drop_fingerprint(failure.fingerprint)
                             intake.blocked = True
                     wake_store.put_fingerprint(conn, fp)
-                if not intake.blocked:
-                    row.wake.add_failure(failure)
+                row.wake.add_failure(failure)
                 wake_store.save(conn, agent_id, row, now)
                 return intake
 
@@ -815,13 +856,26 @@ class Waker:
             intake = await self.parts.db.run(merge)
         if intake.blocked:
             _LOG.warning(
-                "code agent %s: the last fix attempt for %s failed; no more error "
-                "turns for it until the operator clears the block",
+                "code agent %s: %d issues turns did not fix %s; the app raises "
+                "a repair issue, and the agent keeps going",
                 agent_id,
+                REPAIR_AFTER,
                 failure.fingerprint,
             )
+        if intake.blocked or intake.cleared:
             await self._reload_blocked(agent_id)
-            self._publish(agent_id, "blocked")
+            self._publish(agent_id, "blocked" if intake.blocked else "unblocked")
+
+    async def warnings(self, agent_id: str, entries: Sequence[WarningEntry]) -> None:
+        """Merge the warnings of one invocation by their fingerprints."""
+        if not entries:
+            return
+
+        def change(wake: Wake) -> None:
+            for entry in entries:
+                wake.add_warning(entry)
+
+        await self._merge(agent_id, change)
 
     async def attention(
         self, agent_id: str, text: str, at: str, invocation_id: str | None
@@ -1129,7 +1183,7 @@ class Waker:
         found = await self._limits(agent_id)
         if found is None:
             return False
-        agent, limits = found
+        agent, _turns = found
         if not agent.enabled or not await self._budget_ok(agent_id):
             return False
         now = self.parts.now()
@@ -1139,17 +1193,11 @@ class Waker:
                 row = wake_store.load(conn, agent_id)
                 if row.wake.empty() or not _still_on(conn, agent_id):
                     return None
-                turns = wake_store.recent_turns(conn, agent_id, now - DAY)
-                admission = admit(row.wake, limits, turns, now)
-                if not admission.start:
-                    # A chat message passes each rate limit, so it never
-                    # waits here.
+                turn = _take(conn, agent_id, row, now, joining=False)
+                if turn is None:
+                    # A chat message passes the pacing, so it never waits
+                    # here.
                     return None
-                turn, rest = row.wake.split(
-                    errors=admission.errors, attention=admission.attention
-                )
-                row.wake = rest
-                wake_store.save(conn, agent_id, row, now.isoformat())
                 turn_id = wake_store.start_turn(conn, agent_id, now.isoformat(), turn)
                 return _Started(turn_id, turn)
 
@@ -1179,18 +1227,16 @@ class Waker:
         ``turn_id`` (TASK-80.3). The runner calls it before each model
         request. Return the reasons that join the turn, or ``None``.
 
-        The rate policy decides as for a new turn: the failures join only
-        when the error limits pass, and the attention requests only when
-        the attention limits pass. The other reasons always join. The
-        reasons join the wake of the turn: its record, its chat tickets,
-        and the put-back of a failed turn."""
+        The pacing decides as for a new turn (``wakes.admit``): the due
+        failures and attention requests join only when no other issues turn
+        started in the interval, and the warnings always join. The other
+        reasons always join. The reasons join the wake of the turn: its
+        record, its chat tickets, and the put-back of a failed turn."""
         state = self._states.get(agent_id)
         if state is None or state.turn is None or state.turn.turn_id != turn_id:
             return None
-        found = await self._limits(agent_id)
-        if found is None:
+        if await self._limits(agent_id) is None:
             return None
-        _agent, limits = found
         now = self.parts.now()
         started = state.turn
 
@@ -1199,15 +1245,11 @@ class Waker:
                 row = wake_store.load(conn, agent_id)
                 if row.wake.empty():
                     return None
-                turns = wake_store.recent_turns(conn, agent_id, now - DAY)
-                admission = admit(row.wake, limits, turns, now)
-                if not admission.start:
+                # The running turn is in the recent turns: it holds the
+                # interval when it is an issues turn.
+                joined = _take(conn, agent_id, row, now, joining=True)
+                if joined is None:
                     return None
-                joined, rest = row.wake.split(
-                    errors=admission.errors, attention=admission.attention
-                )
-                row.wake = rest
-                wake_store.save(conn, agent_id, row, now.isoformat())
                 merged = Wake.from_data(started.wake.to_data())
                 merged.merge(joined)
                 wake_store.extend_turn(conn, turn_id, merged)
@@ -1429,26 +1471,21 @@ class Waker:
 
         Only a reload that the turn makes (``reason`` in ``TURN_RELOADS``)
         changes something. Then each fingerprint of the turn starts a fix
-        attempt at this time, with the current code identity. During a turn
-        with no failures, each blocked fingerprint gets one more attempt
-        when the code identity differs from the one of its last failed
-        attempt. Outside a turn, nothing changes.
+        attempt at this time, with the current code identity. Outside a
+        turn, nothing changes.
         """
         if not self.enabled() or reason not in TURN_RELOADS:
             return
         state = self._states.get(agent_id)
         if state is None or state.turn is None or not self.running(agent_id):
             return
-        found = await self._limits(agent_id)
-        if found is None:
+        if await self._limits(agent_id) is None:
             return
-        _agent, limits = found
         turn = state.turn
         at = self._iso()
-        code = await self.code_identity(agent_id)
+        code = await self.code_identity(agent_id) if turn.wake.failures else None
 
-        def mark(conn: sqlite3.Connection) -> bool:
-            unblocked = False
+        def mark(conn: sqlite3.Connection) -> None:
             with transaction(conn):
                 for fingerprint, entry in turn.wake.failures.items():
                     fp = wake_store.get_fingerprint(conn, agent_id, fingerprint)
@@ -1456,40 +1493,18 @@ class Waker:
                         fp = FingerprintRow(
                             agent_id, fingerprint, last_at=entry.last_at
                         )
-                    if fp.blocked_at is None:
-                        fp.attempt_at = at
-                        fp.attempt_turn = turn.turn_id
-                        fp.attempt_code = code
-                        fp.adopted_at = None
-                        wake_store.put_fingerprint(conn, fp)
-                if not turn.wake.failures and code is not None:
-                    # A turn of another reason may fix a blocked fingerprint:
-                    # it gets one more attempt, but only for new code.
-                    for fp in wake_store.fingerprints(
-                        conn, agent_id, blocked_only=True
-                    ):
-                        if fp.failed_code == code:
-                            continue
-                        fp.blocked_at = None
-                        fp.blocked_count = 0
-                        fp.failed_attempts = limits.fix_attempts - 1
-                        fp.attempt_at = at
-                        fp.attempt_turn = turn.turn_id
-                        fp.attempt_code = code
-                        fp.adopted_at = None
-                        wake_store.put_fingerprint(conn, fp)
-                        unblocked = True
+                    fp.attempt_at = at
+                    fp.attempt_turn = turn.turn_id
+                    fp.attempt_code = code
+                    fp.adopted_at = None
+                    wake_store.put_fingerprint(conn, fp)
                 wake_store.prune_fingerprints(conn, agent_id)
-            return unblocked
 
         async with state.lock:
             if state.turn is not turn:
                 return
             state.reloaded = True
-            unblocked = await self.parts.db.run(mark)
-        if unblocked:
-            await self._reload_blocked(agent_id)
-            self._publish(agent_id, "unblocked")
+            await self.parts.db.run(mark)
 
     async def code_identity(self, agent_id: str) -> str | None:
         """The code identity of the tree of an agent, or ``None`` when the
@@ -1515,15 +1530,20 @@ class Waker:
             await self.parts.db.run(lambda c: wake_store.adopt(c, agent_id, at))
 
     async def close_quiet_attempts(self, agent: Agent) -> int:
-        """End each fix attempt of an agent with no failure for
-        ``fix_quiet_hours`` after its new worker took over, as a success.
-        Return the count."""
-        hours = agent.definition.turns.fix_quiet_hours
-        before = (self.parts.now() - timedelta(hours=hours)).isoformat()
+        """Remove each fingerprint row of an agent with no failure for
+        ``QUIET_RESET`` (after the new worker of its fix attempt took over).
+        A repair issue of such a row clears. Return the count."""
+        before = (self.parts.now() - QUIET_RESET).isoformat()
         async with self._state(agent.id).lock:
-            return await self.parts.db.run(
+            count = await self.parts.db.run(
                 lambda c: wake_store.close_quiet(c, agent.id, before)
             )
+        if count and agent.id in self._blocked:
+            raised = self._blocked[agent.id]
+            await self._reload_blocked(agent.id)
+            if self._blocked.get(agent.id, ()) != raised:
+                self._publish(agent.id, "unblocked")
+        return count
 
     # ------------------------------------------------------------ blocks
 
@@ -1538,8 +1558,8 @@ class Waker:
             self._blocked.pop(agent_id, None)
 
     async def unblock(self, agent_id: str, fingerprint: str) -> bool:
-        """Clear the block of a fingerprint (the operator). Return True if it
-        was blocked."""
+        """Clear the repair issue of a fingerprint (the operator). Return
+        True if it had one."""
         async with self._state(agent_id).lock:
             done = await self.parts.db.run(
                 lambda c: wake_store.unblock(c, agent_id, fingerprint)
@@ -1547,7 +1567,9 @@ class Waker:
         if done:
             await self._reload_blocked(agent_id)
             self._publish(agent_id, "unblocked")
-            _LOG.info("code agent %s: the block of %s is clear", agent_id, fingerprint)
+            _LOG.info(
+                "code agent %s: the repair issue of %s is clear", agent_id, fingerprint
+            )
         return done
 
     async def new_conversation(self, agent_id: str) -> int | None:

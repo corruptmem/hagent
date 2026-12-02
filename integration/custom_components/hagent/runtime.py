@@ -23,10 +23,12 @@ sends. It keeps HA in step with the app:
   keep their values.
 - Blocked fingerprints (link revision 3, TASK-66.8.1): the snapshot of a
   code agent lists the failures that the agent could not fix in its fix
-  attempts. The runtime raises an HA repair issue for an agent with a
-  non-empty list, and removes it when the list is empty, when the agent
-  goes, and when the config entry is removed. A snapshot without the field
-  (an older app) changes no issue.
+  attempts. Since TASK-82.4 the list holds the failures that three issues
+  turns did not fix, and the issue is a notification only (severity
+  warning): the agent keeps going. The runtime raises an HA repair issue
+  for an agent with a non-empty list, and removes it when the list is
+  empty, when the agent goes, and when the config entry is removed. A
+  snapshot without the field (an older app) changes no issue.
 - Declared inputs (link revision 4, TASK-83): each snapshot of a code agent
   holds the complete list of its declared inputs. The runtime removes the
   entity of each input that left the list, and after a connect each input
@@ -267,7 +269,8 @@ class HagentRuntime:
             )
 
     def _sync_issue(self, agent: Agent) -> None:
-        """Raise or remove the repair issue of a blocked code agent."""
+        """Raise or remove the repair issue of a code agent with failures
+        that it did not fix (a notification only, TASK-82.4)."""
         blocked = agent.get("blocked")
         if not isinstance(blocked, list):
             return  # An older app, or a pipeline agent.
@@ -285,7 +288,7 @@ class HagentRuntime:
             ident,
             is_fixable=False,
             is_persistent=False,
-            severity=ir.IssueSeverity.ERROR,
+            severity=ir.IssueSeverity.WARNING,
             translation_key=ISSUE_BLOCKED,
             translation_placeholders={
                 "agent": str(agent.get("name") or agent_id),

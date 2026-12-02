@@ -15,12 +15,14 @@ from typing import Any
 
 from hagent_app import json_text
 from hagent_app.code import turn_rows
-from hagent_app.code.wakes import PastTurn, Wake
+from hagent_app.code.wakes import PastTurn, Seen, Wake, attention_key
 
-# The most rows of ``code_fingerprints`` for one agent. The blocked rows and
-# the rows with an open fix attempt stay; the oldest other rows go first.
+# The most rows of ``code_fingerprints`` for one agent. The rows with a
+# repair issue (``blocked_at``) and the rows with an open fix attempt stay;
+# the oldest other rows go first.
 MAX_FINGERPRINT_ROWS = 200
-# The most rows that ``fingerprints`` returns besides the blocked rows.
+# The most rows that ``fingerprints`` returns besides the rows with a repair
+# issue.
 MAX_SHOWN_FINGERPRINTS = 100
 
 
@@ -35,7 +37,15 @@ class WakeRow:
 
 @dataclass(slots=True)
 class FingerprintRow:
-    """The row of ``code_fingerprints`` of one fingerprint."""
+    """The row of ``code_fingerprints`` of one fingerprint.
+
+    A row starts at the first delivery of the fingerprint to an issues turn
+    (TASK-82.4). ``shown_count`` and ``shown_at`` are the deliveries for the
+    backoff. ``failed_attempts`` counts the issues turns that did not fix
+    the fingerprint. ``blocked_at`` is set when the app raised the HA repair
+    issue for it (the name stays from the old blocks), and
+    ``blocked_count`` counts the failures since then.
+    """
 
     agent_id: str
     fingerprint: str
@@ -49,6 +59,8 @@ class FingerprintRow:
     last_at: str = ""
     attempt_code: str | None = None
     failed_code: str | None = None
+    shown_count: int = 0
+    shown_at: str | None = None
 
     def to_data(self) -> dict[str, Any]:
         """The JSON form."""
@@ -63,6 +75,8 @@ class FingerprintRow:
             "last_at": self.last_at,
             "attempt_code": self.attempt_code,
             "failed_code": self.failed_code,
+            "shown_count": self.shown_count,
+            "shown_at": self.shown_at,
         }
 
 
@@ -381,7 +395,7 @@ def _turn_data(r: Any) -> dict[str, Any]:
 _FP_COLUMNS = (
     "agent_id, fingerprint, failed_attempts, attempt_at, attempt_turn, "
     "adopted_at, failed_turn, blocked_at, blocked_count, last_at, "
-    "attempt_code, failed_code"
+    "attempt_code, failed_code, shown_count, shown_at"
 )
 
 
@@ -401,7 +415,7 @@ def put_fingerprint(conn: sqlite3.Connection, row: FingerprintRow) -> None:
     """Store the fix-attempt row of a fingerprint."""
     conn.execute(
         f"INSERT OR REPLACE INTO code_fingerprints ({_FP_COLUMNS}) "  # noqa: S608 - fixed names
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             row.agent_id,
             row.fingerprint,
@@ -415,15 +429,49 @@ def put_fingerprint(conn: sqlite3.Connection, row: FingerprintRow) -> None:
             row.last_at,
             row.attempt_code,
             row.failed_code,
+            row.shown_count,
+            row.shown_at,
         ),
     )
+
+
+def seen(conn: sqlite3.Connection, agent_id: str, wake: Wake) -> dict[str, Seen]:
+    """The deliveries of the failures and the attention texts of ``wake``,
+    by fingerprint (``attention_key`` for a text)."""
+    keys = [*wake.failures, *(attention_key(t) for t in wake.attention)]
+    found: dict[str, Seen] = {}
+    for key in keys:
+        row = conn.execute(
+            "SELECT shown_count, shown_at FROM code_fingerprints "
+            "WHERE agent_id = ? AND fingerprint = ? AND shown_at IS NOT NULL",
+            (agent_id, key),
+        ).fetchone()
+        if row is not None:
+            found[key] = Seen(int(row[0]), datetime.fromisoformat(row[1]))
+    return found
+
+
+def mark_shown(conn: sqlite3.Connection, agent_id: str, wake: Wake, at: str) -> None:
+    """Count one delivery of each failure and attention text of the wake of
+    an issues turn that starts (or that they join) at ``at``."""
+    items = [(f, e.last_at) for f, e in wake.failures.items()]
+    items += [(attention_key(t), e.last_at) for t, e in wake.attention.items()]
+    for key, last_at in items:
+        row = get_fingerprint(conn, agent_id, key)
+        if row is None:
+            row = FingerprintRow(agent_id, key, last_at=last_at)
+        row.last_at = max(row.last_at, last_at)
+        row.shown_count += 1
+        row.shown_at = at
+        put_fingerprint(conn, row)
 
 
 def fingerprints(
     conn: sqlite3.Connection, agent_id: str, *, blocked_only: bool = False
 ) -> list[FingerprintRow]:
-    """The fix-attempt rows of an agent: each blocked row, and (without
-    ``blocked_only``) the ``MAX_SHOWN_FINGERPRINTS`` newest other rows."""
+    """The fingerprint rows of an agent: each row with a repair issue, and
+    (without ``blocked_only``) the ``MAX_SHOWN_FINGERPRINTS`` newest other
+    rows."""
     rows = conn.execute(
         f"SELECT {_FP_COLUMNS} FROM code_fingerprints "  # noqa: S608 - fixed names
         "WHERE agent_id = ? AND blocked_at IS NOT NULL ORDER BY fingerprint",
@@ -454,7 +502,7 @@ def adopt(conn: sqlite3.Connection, agent_id: str, at: str) -> int:
     before ``at`` and has none. Return the count."""
     cur = conn.execute(
         "UPDATE code_fingerprints SET adopted_at = ? WHERE agent_id = ? "
-        "AND blocked_at IS NULL AND attempt_at IS NOT NULL AND attempt_at <= ? "
+        "AND attempt_at IS NOT NULL AND attempt_at <= ? "
         "AND adopted_at IS NULL",
         (at, agent_id, at),
     )
@@ -462,15 +510,17 @@ def adopt(conn: sqlite3.Connection, agent_id: str, at: str) -> int:
 
 
 def close_quiet(conn: sqlite3.Connection, agent_id: str, before: str) -> int:
-    """Remove each row of an agent that is not blocked and had no failure
-    since ``before``: an open fix attempt whose new worker took over before
-    ``before`` (the attempt ended as a success), and a row with no open
-    attempt whose last failure came before ``before``. Return the count."""
+    """Remove each row of an agent that had no failure since ``before``: an
+    open fix attempt whose new worker took over before ``before`` (the
+    attempt ended as a success), and a row with no open attempt whose last
+    failure came before ``before``. A row with a repair issue goes too, so
+    the issue clears (TASK-82.4). Return the count."""
     cur = conn.execute(
-        "DELETE FROM code_fingerprints WHERE agent_id = ? AND blocked_at IS NULL "
+        "DELETE FROM code_fingerprints WHERE agent_id = ? "
         "AND ((attempt_at IS NOT NULL AND adopted_at IS NOT NULL "
-        "AND adopted_at <= ?) OR (attempt_at IS NULL AND last_at <= ?))",
-        (agent_id, before, before),
+        "AND adopted_at <= ? AND last_at <= ?) "
+        "OR (attempt_at IS NULL AND last_at <= ?))",
+        (agent_id, before, before, before),
     )
     return cur.rowcount
 
@@ -493,7 +543,7 @@ def prune_fingerprints(
 
 
 def blocked_agents(conn: sqlite3.Connection) -> dict[str, list[str]]:
-    """The blocked fingerprints of each agent that has one."""
+    """The fingerprints with a repair issue of each agent that has one."""
     rows = conn.execute(
         "SELECT agent_id, fingerprint FROM code_fingerprints "
         "WHERE blocked_at IS NOT NULL ORDER BY agent_id, fingerprint"
@@ -505,8 +555,8 @@ def blocked_agents(conn: sqlite3.Connection) -> dict[str, list[str]]:
 
 
 def unblock(conn: sqlite3.Connection, agent_id: str, fingerprint: str) -> bool:
-    """Clear the block and the fix attempts of a fingerprint. Return True if
-    the fingerprint was blocked."""
+    """Clear the repair issue and the fix attempts of a fingerprint (the
+    operator). Return True if the fingerprint had one."""
     cur = conn.execute(
         "UPDATE code_fingerprints SET blocked_at = NULL, blocked_count = 0, "
         "failed_attempts = 0, attempt_at = NULL, attempt_turn = NULL, "

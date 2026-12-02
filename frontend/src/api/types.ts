@@ -353,15 +353,9 @@ export interface WorkerLimits {
   model_calls: number;
 }
 
-/** The rate limits of the conversation turns of a code agent
- * (design-code-first 12 and 13). */
+/** The turn settings of a code agent (design-code-first 13). The pacing
+ * of the issues turns has fixed values (TASK-82.4). */
 export interface TurnLimits {
-  error_interval_minutes: number;
-  error_turns_per_day: number;
-  fix_attempts: number;
-  fix_quiet_hours: number;
-  attention_interval_minutes: number;
-  attention_turns_per_day: number;
   commit_reminder_hours: number;
   goal_stall_turns: number;
 }

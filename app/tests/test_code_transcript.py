@@ -44,7 +44,7 @@ from hagent_app.code.transcript import (
     turn_messages,
     wake_sources,
 )
-from hagent_app.code.wakes import Failure, Wake
+from hagent_app.code.wakes import Failure, Wake, WarningEntry
 from hagent_app.envs.service import CLIENT_LINE
 from hagent_app.http import HttpServer
 from hagent_app.repos import brain
@@ -295,15 +295,42 @@ def test_the_wake_sources_name_each_reason() -> None:
         )
     )
     wake.add_attention("check the boiler", "2026-11-29T06:00:00+00:00", "b" * 32)
+    wake.add_warning(
+        WarningEntry(
+            fingerprint="log:agent:WARNING:a.py:f",
+            kind="log",
+            source="agent",
+            level="WARNING",
+            file="a.py",
+            function="f",
+            text="slow " + "z" * 9000,
+            count=4,
+            first_at="2026-11-29T05:00:00+00:00",
+            last_at="2026-11-29T06:00:00+00:00",
+            invocation_ids=["d" * 32],
+        )
+    )
     wake.add_request_decision({"request_id": "r1", "decision": "approved"})
     wake.add_chat({"text": "hello", "invocation_id": "c" * 32, "at": "x"})
     sources = wake_sources(wake.to_data())
     kinds = [s["kind"] for s in sources]
-    assert kinds == ["schedule", "error", "attention", "request_decision", "chat"]
+    assert kinds == [
+        "schedule",
+        "error",
+        "attention",
+        "warning",
+        "request_decision",
+        "chat",
+    ]
     assert sources[1]["invocation_ids"] == ["a" * 32]
     assert len(sources[1]["case"]) <= 4000
     assert sources[2]["invocation_ids"] == ["b" * 32]
-    assert sources[4]["text"] == "hello"
+    assert (sources[3]["count"], sources[3]["fingerprint"]) == (
+        4,
+        "log:agent:WARNING:a.py:f",
+    )
+    assert len(sources[3]["text"]) <= 4000
+    assert sources[5]["text"] == "hello"
 
 
 # ------------------------------------------------------------ the routes

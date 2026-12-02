@@ -45,7 +45,7 @@ async def test_a_blocked_code_agent_raises_one_issue(
     [issue] = issues(hass)
     assert issue.issue_id == f"{ISSUE_BLOCKED}_{entry.entry_id}_{AGENT}"
     assert issue.translation_key == ISSUE_BLOCKED
-    assert issue.severity == ir.IssueSeverity.ERROR
+    assert issue.severity == ir.IssueSeverity.WARNING
     assert issue.is_fixable is False
     assert issue.translation_placeholders == {"agent": "Heating", "count": "1"}
     # An empty list removes the issue.

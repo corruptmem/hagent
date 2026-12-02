@@ -1473,7 +1473,7 @@ async def _blocked(rig: Rig, agent: Agent, failed_code: str) -> None:
     row = FingerprintRow(
         agent.id,
         "limit:wall:event",
-        failed_attempts=1,
+        failed_attempts=3,
         blocked_at="2026-11-28T08:00:00+00:00",
         blocked_count=1,
         last_at="2026-11-28T08:00:00+00:00",
@@ -1482,23 +1482,12 @@ async def _blocked(rig: Rig, agent: Agent, failed_code: str) -> None:
     await rig.h.db.run(lambda c: wake_store.put_fingerprint(c, row))
 
 
-async def test_an_idle_turn_reloads_for_a_block_of_other_code(rig: Rig) -> None:
-    """S2: an error turn changed the code, and another fingerprint is
-    blocked on the old code. The next turn with no change still reloads, so
-    that the waker gives the blocked fingerprint its one more attempt."""
+async def test_an_idle_turn_makes_no_reload_for_a_repair_issue(rig: Rig) -> None:
+    """TASK-82.4: a repair issue is a notification only. A turn with no
+    failure and no code change makes no reload for it, also when its last
+    failed attempt ran on other code."""
     agent = await rig.agent()
     await _blocked(rig, agent, "src=old")
-    outcome = await rig.turn(agent)
-    assert outcome.reloaded
-    assert rig.runtime.calls == [(agent.id, "turn_end", True)]
-
-
-async def test_an_idle_turn_makes_no_reload_for_a_block_of_the_same_code(
-    rig: Rig,
-) -> None:
-    agent = await rig.agent()
-    code = await rig.repos.git(agent.id).code_identity()
-    await _blocked(rig, agent, code)
     outcome = await rig.turn(agent)
     assert not outcome.reloaded
     assert rig.runtime.calls == []

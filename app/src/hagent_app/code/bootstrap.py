@@ -31,6 +31,17 @@ Each frame is a 4-byte big-endian length, then UTF-8 JSON. The app reads
 the length first and stops the worker when it passes 4 MiB. The bootstrap
 sends a smaller frame in place of a result that is too large.
 
+**Warnings** (TASK-82.4). During each invocation the bootstrap collects
+the warnings of the code: each record of the ``logging`` module at level
+WARNING or higher (a handler on the root logger), and each warning of the
+``warnings`` module (``warnings.showwarning``). Items of the same source
+and place merge, with a count and the newest text; at most
+``MAX_WARNINGS`` items. The ``result`` and ``error`` frames carry them.
+The warnings filter ``always`` comes last, so a warning that the default
+filters show once shows in each invocation; the filters of the code and
+the default ignore rules still come first. The warnings still go to
+stderr, as before.
+
 ``sys.stdout`` and ``sys.stderr`` count the bytes that they write. Each
 ``result`` and ``error`` frame holds the counts, so the app knows how much
 output to read before it closes the record of the invocation. Output that a
@@ -44,13 +55,19 @@ from hagent_app.sandbox.launcher import CODE_MOUNT, ENV_MOUNT
 ENV_SITE = f"{ENV_MOUNT}/lib/python3.14/site-packages"
 CODE_SRC = f"{CODE_MOUNT}/src"
 MAX_FRAME = 4 * 1024 * 1024
+# The most warning items in one result or error frame (TASK-82.4), and the
+# most bytes of their JSON form: the frame keeps 64 KiB for them.
+MAX_WARNINGS = 20
+MAX_WARNING_BYTES = 32768
 FILE_NAME = "worker.py"
 
 BOOTSTRAP_CODE = f"""\
-import asyncio, importlib, inspect, io, json, os, site, struct, sys, threading
-import traceback, types
+import asyncio, importlib, inspect, io, json, logging, os, site, struct, sys
+import threading, traceback, types, warnings
 
 MAX_FRAME = {MAX_FRAME}
+MAX_WARNINGS = {MAX_WARNINGS}
+MAX_WARNING_BYTES = {MAX_WARNING_BYTES}
 
 
 class _Count(io.RawIOBase):
@@ -122,7 +139,81 @@ def _recv():
 
 
 _lock = threading.Lock()
-_state = {{"active": False, "seq": 0}}
+_state = {{"active": False, "seq": 0, "dropped": 0}}
+
+# The warnings of the active invocation, by source and place.
+_warned = {{}}
+
+
+def _note(kind, source, level, path, function, line, text):
+    if not _state["active"]:
+        return
+    key = (kind, source, level, path, function)
+    item = _warned.get(key)
+    if item is None:
+        if len(_warned) >= MAX_WARNINGS:
+            _state["dropped"] += 1
+            return
+        item = _warned[key] = {{
+            "kind": kind, "source": str(source)[:200], "level": str(level)[:20],
+            "file": str(path)[-300:], "function": str(function)[:200],
+            "line": max(0, int(line or 0)), "text": "", "count": 0,
+        }}
+    item["count"] += 1
+    item["text"] = str(text)[-2000:]
+
+
+class _Collect(logging.Handler):
+    def _other_handler(self, name):
+        logger = logging.getLogger(name)
+        while logger is not None:
+            if any(h is not self for h in logger.handlers):
+                return True
+            if not logger.propagate:
+                return False
+            logger = logger.parent
+        return False
+
+    def emit(self, record):
+        try:
+            _note("log", record.name, record.levelname, record.pathname,
+                  record.funcName, record.lineno, record.getMessage())
+            if len(logging.getLogger().handlers) == 1:
+                # No handler of the code: the record goes to stderr, as
+                # logging.lastResort writes it.
+                sys.stderr.write(record.getMessage() + "\\n")
+        except Exception:
+            pass
+
+
+logging.getLogger().addHandler(_Collect(logging.WARNING))
+warnings.simplefilter("always", append=True)
+_showwarning = warnings.showwarning
+
+
+def _show(message, category, filename, lineno, file=None, line=None):
+    try:
+        _note("warning", category.__qualname__, "WARNING", filename, "",
+              lineno, message)
+    except Exception:
+        pass
+    _showwarning(message, category, filename, lineno, file, line)
+
+
+warnings.showwarning = _show
+
+
+def _take_warnings(frame):
+    items = list(_warned.values())
+    dropped = _state["dropped"]
+    while items and len(json.dumps(items, ensure_ascii=False)) > MAX_WARNING_BYTES:
+        items.pop()
+        dropped += 1
+    frame["warnings"] = items
+    frame["warnings_dropped"] = dropped
+    _warned.clear()
+    _state["dropped"] = 0
+    return frame
 
 
 def _fail(code, message):
@@ -209,6 +300,8 @@ def main():
         if message.get("type") != "invoke":
             continue
         ident = message.get("id")
+        _warned.clear()
+        _state["dropped"] = 0
         with _lock:
             _state["active"] = True
         try:
@@ -224,7 +317,7 @@ def main():
             frame = _result(ident, value)
         with _lock:
             _state["active"] = False
-            _send(frame)
+            _send(_take_warnings(frame))
 
 
 sys.exit(main())

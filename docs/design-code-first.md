@@ -1986,9 +1986,7 @@ holds the runner. The app binds it to the wake service at start.
   point `turn_end`. A turn that failed before any tool call (a provider
   outage or a used-up budget) makes no reload point, so it is no fix
   attempt. A turn with no failure in its wake reasons makes the reload
-  point only when the code identity changed during the turn (section 13),
-  or when a blocked fingerprint failed on other code than the current
-  code. The reload then gives that fingerprint its one more attempt.
+  point only when the code identity changed during the turn (section 13).
   A turn with failures always makes it: the reload starts the fix
   attempts, and the same code then fails them.
 - A turn has no stop limit of its own (TASK-80.2). The operator decided
@@ -2718,8 +2716,8 @@ failure of the set goes. A set with no new key warns again only after the
 warning stayed clear for one hour, so a flapping output cannot start a
 turn each time. After a reload opens a fix attempt on the failure, the
 service reports the set once more if it is still stale one duration after
-the new worker took over. That report fails the attempt, so the block
-rule applies. The Outputs tab uses the
+the new worker took over. That report fails the attempt, so the repair
+issue rule applies. The Outputs tab uses the
 same rule: a required output is fresh within its duration and stale after
 it. An optional output shows only the age of its value.
 
@@ -2734,31 +2732,48 @@ pending error wake is the agent. Each failure adds to the count of its
 fingerprint in the pending wake, and keeps the first time, the last time
 and the latest case. One turn handles all fingerprints of the wake.
 
-**Rate limits.** The operator sets them in `core.toml`:
+**Pacing (TASK-82.4).** An **issues turn** is a turn that takes errors,
+invalid results or attention requests, or a turn of warnings alone. Its
+prompt shows all these items as one digest, with their counts. The pacing
+has fixed internal values. The operator does not set them:
 
-| Limit | Default |
+| Rule | Value |
 |---|---|
-| Minimum time between two error turns | 15 min |
-| Error turns per day | 12 |
-| Fix attempts for one fingerprint | 3 |
-| Minimum time between two attention turns | 1 h |
-| Attention turns per day | 6 |
+| Minimum time between two issues turns | 10 min |
+| Wait of a fingerprint after its `n`th delivery | 10 min x 1.5^(n - 1), at most 2 h |
+| Turns of warnings alone | 1 in 24 h |
+| Issues turns without a fix before the HA repair issue | 3 |
+| Quiet time after which a fingerprint starts again | 24 h |
 
-A **fix attempt** is a turn that handled a fingerprint and ended with a
+A **delivery** is an issues turn that takes the entry of a fingerprint. A
+new fingerprint goes into the next issues turn, whatever the wait of the
+other fingerprints. A **fix attempt** is a delivery that ended with a
 reload. When the same fingerprint comes back after a reload, the attempt
-failed. After the last failed attempt, the app starts no more error
-turns for that fingerprint. It sets the status sensor of the agent to
-`error`, raises an HA repair issue, and tells the operator. The operator
-clears the block in the management UI, or the next turn of another
-reason can fix it.
+failed. After the third failed attempt, the app raises one HA repair
+issue for the fingerprint and sets the status sensor of the agent to
+`error`. This is a notification only: the fingerprint still wakes the
+agent. The issue clears after 24 hours with no failure of the
+fingerprint, or when the operator clears it in the management UI.
+
+**Warnings (TASK-82.4).** The bootstrap of the worker collects the
+warnings of the code during each invocation: each record of the `logging`
+module at level WARNING or higher, and each warning of the `warnings`
+module. It merges them by source and place, with a count and the newest
+text, and sends at most 20 items with the result. A warning that the
+default filters show once shows in each invocation. The default ignore
+rules and the filters of the code still apply. The warnings still go to
+stderr. The fingerprint of a warning is the module, the logger name and
+level or the warning category, the file and the function, not the text.
+Warnings join any turn.
 
 Attention requests merge like errors: the fingerprint is the text, so
-the same text from many invocations makes one entry with a count. A
-request decision merges into any pending turn. No limit holds back the
+the same text from many invocations makes one entry with a count. Their
+deliveries have the same wait, with the key `attention:<hash of the
+text>`. A request decision merges into any pending turn. No limit holds back the
 turns of the other reasons (TASK-80.2): the budgets limit their cost.
 
 Each failure still ends with the on-failure result, so an error storm
-costs no model calls beyond these limits.
+costs no model calls beyond this pacing.
 
 **Failed thread starts.** A library that cannot start a thread can hang
 without an exception. The wall time limit then stops the worker. In
@@ -2775,15 +2790,23 @@ and not a plain timeout.
 **As built (TASK-66.8.1).** `app/src/hagent_app/code/waker.py` holds the
 wake service, and `code/wakes.py` holds the merge and the rate policy:
 
-- The definition section `turns` holds the limits of the table above and
-  the reminder interval. A day is the rolling 24 hours before now.
+- The pacing values are constants in `code/wakes.py` and
+  `code/waker.py`. TASK-82.4 removed the six settings of the old rate
+  limits (`turns.error_interval_minutes`, `turns.error_turns_per_day`,
+  `turns.fix_attempts`, `turns.fix_quiet_hours`,
+  `turns.attention_interval_minutes`, `turns.attention_turns_per_day`). An
+  old definition with them loads, and the next save drops them. A day is
+  the rolling 24 hours before now.
 - An intake only merges a reason. A timer (each 30 s) starts the turns, so
   a burst of failures merges into one turn. Only a chat message starts a
   turn at once.
-- A turn takes the failures only when the error limits pass, and the
-  attention requests only when the attention limits pass. The other
-  reasons merge into any turn. No limit counts the turns of all reasons
-  (TASK-80.2).
+- `wakes.admit` is a pure function of the pending wake, the deliveries of
+  each fingerprint, the recent turns and the time. A turn takes only the
+  due failures and attention requests, and only when no issues turn
+  started in the last 10 minutes. The other reasons and the warnings merge
+  into any turn. No limit counts the turns of all reasons (TASK-80.2).
+- The table `code_fingerprints` keeps the deliveries (`shown_count`,
+  `shown_at`). A fingerprint has a row from its first delivery on.
 - The router coalescing of task-57 merges the HA state changes of queued
   invocations. A wake is not an invocation, so the wake service uses the
   same rule (one pending item for each agent) with its own data.
@@ -2800,29 +2823,20 @@ wake service, and `code/wakes.py` holds the merge and the rate policy:
   started after the new worker took over: the old worker runs until then,
   and its failures say nothing about the fix. One turn fails at most one
   attempt of a fingerprint.
-- A reload that a turn of another reason makes gives each blocked
-  fingerprint one more attempt, but only for new code. The **code
-  identity** is one git object ID for each of `src`, `agent.toml` and
-  `env`, with the changes that no commit holds (`Git.code_identity`). The
-  fingerprint row keeps the code identity of the last failed attempt. A
-  reload with the same code identity, or with an unknown one (a git
-  error), lifts no block. So a daily schedule turn that changes no code
-  does not clear the block, and the HA repair issue does not go and come
-  back.
-- An attempt with no such failure for `turns.fix_quiet_hours` (default
-  24 h) after the new worker took over ends as a success. A row with no
-  open attempt and no failure for that time goes too. The count of failed
-  attempts then goes back to 0, so separate incidents months apart do not
-  add up to a block.
-- A fingerprint has a row of fix attempts only from its first attempt on,
-  and each agent keeps at most 200 rows. Each part of a fingerprint has at
+- An attempt with no such failure for 24 hours after the new worker took
+  over ends as a success. A row with no open attempt and no failure for
+  that time goes too, also a row with a repair issue: the issue clears.
+  The counts then go back to 0, so separate incidents months apart do not
+  add up to a repair issue.
+- Each agent keeps at most 200 fingerprint rows. Each part of a fingerprint has at
   most 120 characters: agent code controls the class, file and function
   names. A longer part ends with `~` and a hash of the full text.
 - The link snapshot of a code agent has the field `blocked` (link revision
-  3, `docs/link.md`). The integration raises an HA repair issue for a
+  3, `docs/link.md`): the fingerprints with a repair issue. The
+  integration raises an HA repair issue of severity warning for a
   non-empty list. The issue shows the count of blocked fingerprints, not
   their text: agent code controls that text, and HA shows the issue as
-  Markdown. `POST api/agents/{id}/wakes/unblock` clears a block.
+  Markdown. `POST api/agents/{id}/wakes/unblock` clears a repair issue.
 - A turn that fails, or that an app stop interrupts, puts its request
   decisions and chat messages back into the pending wake: they come only
   once. The next timer check retries them, not the end of the failed

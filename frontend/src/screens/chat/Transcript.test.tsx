@@ -522,6 +522,39 @@ describe("chat of a code agent", () => {
     }
   });
 
+  it("shows a warning of the code with its count and fingerprint", async () => {
+    const at = "2026-11-29T09:59:00+00:00";
+    transcriptApi(
+      codeAgent(),
+      page({
+        turns: [
+          turn({
+            sources: [
+              {
+                kind: "warning",
+                fingerprint: "log:agent:WARNING:a.py:f",
+                text: "slow sensor",
+                count: 3,
+                first_at: at,
+                last_at: at,
+                invocation_ids: [],
+              },
+            ],
+          }),
+        ],
+      }),
+    );
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const turns = await screen.findByRole("list", {
+      name: "Conversation turns",
+    });
+    await within(turns).findByText("Warning logged by the code");
+    expect(within(turns).getByText("log:agent:WARNING:a.py:f")).toBeVisible();
+    expect(turns.querySelector("[data-wake-kind]")?.className).toContain(
+      "wake-attention",
+    );
+  });
+
   it("shows the model of the turn and marks a step on another model", async () => {
     const parts: TranscriptPart[] = [
       {

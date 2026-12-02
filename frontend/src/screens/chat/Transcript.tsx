@@ -669,6 +669,27 @@ function SourceBubble({
           ) : null}
         </WakeBubble>
       );
+    case "warning":
+      return (
+        <WakeBubble
+          label="Warning logged by the code"
+          at={source.last_at}
+          kind="attention"
+        >
+          <p>
+            {source.count ?? 1} {source.count === 1 ? "warning" : "warnings"}:{" "}
+            <code>{source.fingerprint}</code>
+          </p>
+          {source.invocation_ids.length > 1 ? (
+            <Invocations ids={source.invocation_ids} />
+          ) : null}
+          {source.text ? (
+            <LazyDetails className="chat-tool" summary="Details">
+              {() => <CodeBlock>{source.text}</CodeBlock>}
+            </LazyDetails>
+          ) : null}
+        </WakeBubble>
+      );
     case "schedule":
     case "commit_reminder":
     case "request_decision":

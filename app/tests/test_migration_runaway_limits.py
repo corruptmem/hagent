@@ -206,6 +206,10 @@ def test_the_revert_lowers_a_row_written_after_the_upgrade(tmp_path: Path) -> No
         )
         for path, (bound, default) in OLD_BOUNDS.items():
             section, key = path[2:].split(".")
+            if path == "$.turns.fix_attempts":
+                # TASK-82.4 removed the field: a new row has none.
+                assert key not in data[section]
+                continue
             assert data[section][key] == default, (table, path)
             assert data[section][key] <= bound
         assert data["sandbox"]["runs_per_turn"] is None

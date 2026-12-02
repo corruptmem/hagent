@@ -567,6 +567,18 @@ def wake_sources(wake: Mapping[str, Any]) -> list[dict[str, Any]]:
         }
         for entry in wake.get("attention") or []
     )
+    sources.extend(
+        {
+            "kind": "warning",
+            "fingerprint": entry.get("fingerprint"),
+            "text": _cap(entry.get("text")),
+            "count": entry.get("count"),
+            "first_at": entry.get("first_at"),
+            "last_at": entry.get("last_at"),
+            "invocation_ids": list(entry.get("invocation_ids") or []),
+        }
+        for entry in wake.get("warnings") or []
+    )
     if wake.get("commit_reminder") is not None:
         sources.append({"kind": "commit_reminder", "data": wake["commit_reminder"]})
     sources.extend(
