@@ -105,10 +105,11 @@ class OutputSet(Tool):
         description.removesuffix(
             "Create outputs with self.create (kind output)."
         ).rstrip()
-        + " Declare outputs in [outputs] of agent.toml. required = true (or a"
-        " list of invocation kinds) in an output table: an invocation that"
-        " ends without a value for that output (null counts) becomes an"
-        " error of the next turn. To keep a value, send it again unchanged."
+        + " Declare outputs in [outputs] of agent.toml. Each output is"
+        " required: write or confirm it within its staleness duration"
+        " (stale_after_seconds of the output or of [freshness], default 300),"
+        " or the next turn gets a stale-outputs error. To keep a value, send"
+        " it again unchanged. required = false makes an output optional."
     )
     args_model = OutputSetArgs
     changes_ha = True

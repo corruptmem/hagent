@@ -808,12 +808,6 @@ class CallCapture:
             )
         return reply
 
-    @property
-    def written(self) -> set[str]:
-        """The output keys of the ``output.set`` calls that went through
-        (TASK-108, required outputs)."""
-        return getattr(self.inner, "written", set())
-
 
 class MemoryShadow:
     """A shadow recorder that keeps nothing: the would-be writes of a

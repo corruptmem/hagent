@@ -1929,9 +1929,77 @@ holds the runner. The app binds it to the wake service at start.
   off or away, or when `code_agents` goes off. An old definition with a removed field
   still loads: the app ignores the field, and the next save drops it.
   `budget.max_tokens` and `budget.max_tool_calls` do not apply to turns.
-  The context compacts from 200,000 tokens on (operator decision
-  2026-12-02: with prompt caching a long context is cheap to re-read, and a
-  compaction costs a full chat request and drops detail).
+  The model manages its context, and the automatic compaction is only the
+  guardrail (TASK-121, operator decision 2026-12-02). The section "Context
+  management" below gives the parts.
+- **Context management (TASK-121).** The **context** of a turn is the
+  history, the instructions and the tool definitions that one model
+  request sends. The **context window** is the most tokens that the model
+  takes in one request. The app resolves the window from the model (its
+  profile, else the `genai-prices` registry) with the harness function
+  `resolve_context_window`. When the window does not resolve, the app uses
+  a fallback window of 200,000 tokens (`FALLBACK_CONTEXT_WINDOW`). An
+  early compaction costs one summary; a window that is too large costs a
+  failed request. `app/src/hagent_app/code/context.py` holds the parts.
+  - The **price tier start** of a model is the input size from which a
+    higher price applies to each token of the request (a long-context
+    price). The price table of the meter gives it: the override layer, the
+    OpenRouter layer (`min_prompt_tokens`) or `genai-prices`. For example,
+    gpt-6.1-terra and gpt-6-luna cost twice as much from 272,000 input
+    tokens on.
+  - The **context limit** of a model is the lower of 0.8 of its window
+    (`AUTO_COMPACTION_FRACTION`) and 12,000 tokens below its price tier
+    start (`PRICE_TIER_MARGIN`). A model with no price tier has only the
+    first. Operator decision 2026-12-02. For gpt-6.1-terra (window
+    1,050,000 tokens) the limit is 260,000 tokens, not 840,000.
+  - The **effective limit** of a turn is the lowest context limit of the
+    models that can get its history: the chat model, the summary model
+    and the refusal fallback model. A summary model with a smaller window
+    gets the old part of the history, and a fallback model can count the
+    same history with more tokens.
+  - `compact_context(focus)` (harness `CompactOnRequest`): the model asks
+    for a compaction at a break in its work. The strategy is
+    `TieredCompaction` with the target 0.4 of the effective limit
+    (`ON_REQUEST_COMPACTION_FRACTION`, about 104,000 tokens for
+    gpt-6.1-terra): the cheap tiers first, then a summary only when the
+    history is still above the target. The focus of the model goes to the
+    summary. The tool accepts each request above the target. It refuses a
+    request below the target, because the strategy would change nothing,
+    and more than 20 requests in one turn (a runaway).
+  - `prune_tool_result(tool_call_id, summary)` (harness
+    `PruneToolResults`): the model replaces a tool result that it just
+    read with its own summary.
+  - The automatic compaction starts at the effective limit:
+    `TieredCompaction`, or the provider compaction (`CompactAtLimit` and
+    `NativeCompaction`). The model is meant to compact on request before
+    this point.
+  - The tiers of each `TieredCompaction`: `ClampOversizedMessages`,
+    `DeduplicateFileReads`, `ClearToolResults`, then
+    `StepsSummarizingCompaction` (TASK-116). `DeduplicateFileReads` blanks
+    a full read of a file (`read_file` with no line range) when a later
+    full read of the same file exists. It runs only as a tier, not before
+    each request, so that a second read of a file does not bust the prompt
+    cache.
+  - `ClampOversizedMessages` is also a standing guard before each request.
+    A part of a response (text, or the arguments of a tool call) above
+    50,000 tokens is a runaway generation. The clamp keeps its first and
+    last 2,000 characters. It is the only part that reaches one runaway
+    part in the newest message. A clamp busts the prompt cache from the
+    clamped part on. This is accepted, because the other outcome is a
+    failed request.
+  - `ReportContextUsage` measures the context before each request. The
+    app writes the newest reading and the effective limit to the row of
+    the turn. The chat shows the reading as a share of the effective
+    limit, so 100% is where the automatic compaction starts ("Context
+    73%"). The hover text gives the tokens ("190k of 260k before
+    compaction"). A limit from the fallback window shows "~" before the
+    share.
+  - The goal and its done criteria are in the instructions of the harness
+    `Goal` capability. Each request sends the instructions again, outside
+    the history, so no compaction (tiered, on request or at the provider)
+    can remove them. The app adds no pin
+    (`pydantic_ai_harness.compaction.pin`) to the history: a pin stays for
+    ever, and each turn would add one more with an old goal status.
 - The update part of the prompt shows the newest 50 events, with at most
   60,000 characters. A line gives the count of older events that did not
   fit.
@@ -2095,8 +2163,8 @@ holds the runner. The app binds it to the wake service at start.
   timing.
   - **Cost model.** For the newest complete turn, the app prices three
     options of the next turn with the price table of the meter: nothing
-    (a cache write of the whole context; at the compaction target, a
-    compaction on a cold cache), a compaction now (a cached read of the
+    (a cache write of the whole context; at the effective limit of the
+    turns, a compaction on a cold cache), a compaction now (a cached read of the
     context, the compaction item, and a cache write of an estimated
     compacted context of 20,000 tokens), and the longest cache lifetime of
     the request form (a cached read, but a dearer write for each cache
@@ -2483,24 +2551,41 @@ starts a sandbox process.
   invocation kind, not `timeout` (see below);
 - an invalid result: the first validation error code and its path;
 - an `agent.toml` error or an import error: the kind and the file;
-- a missing required output (TASK-108): the missing keys and the
-  invocation kind.
+- stale required outputs (TASK-126): the stale keys.
 
-**Required outputs (TASK-108).** An output table in `agent.toml` can take
-`required`: `true` for each invocation kind, or a list of kinds (the
-source filter). The agent owns this declaration, as it owns the outputs.
-After each valid result, the app checks that the invocation wrote each
-required output of its kind. A write is a value in `outputs` of the
-result (`None`, which HA shows as unknown, counts; to keep a value, send it again unchanged) or an `output.set` call
-that went through. A miss does not change the status or the response of
-the invocation. It is a failure with the fingerprint
-`missing_output:<keys>:<kind>`, and it enters the pending wake as an
-`error` reason. So it merges, counts, wakes the agent and blocks after
-the fix attempts like an exception. The wake has no reason kind of its
-own for it: the existing error path carries it to the model. Live
-invocations and shadow invocations get the same check. A test run
-(section 9.5) reports the missing outputs in its result and adds nothing
-to the pending wake.
+**Required outputs (TASK-126).** Each output in `agent.toml` is
+required. `required = false` makes an output optional. The agent owns
+this declaration, as it owns the outputs. A required output must get a
+write or a confirmation (the same value sent again) within its staleness
+duration: `stale_after_seconds` of the output, else of `[freshness]`
+(default 300). A write is a value in `outputs` of a result or an
+`output.set` call. An invalid value keeps the last valid version.
+
+The wake service checks the required outputs every 60 seconds, in live
+and in shadow mode. A required output is stale when the time since its
+newest write in the mode of the agent is longer than its duration. The
+count starts at the latest of that write, the creation of the output and
+the last mode change. For a set of stale outputs with a new key, the
+service adds one failure with the fingerprint `stale_outputs:<keys>`. It
+enters the pending wake as an `error` reason. So it merges and wakes the
+agent like an exception. Its text says that the agent must keep each
+required output up to date, or mark it optional. The service stores the
+reported set, so the same set adds no second failure, also after a
+restart. When no output is stale, the warning clears, and a pending
+failure of the set goes. A set with no new key warns again only after the
+warning stayed clear for one hour, so a flapping output cannot start a
+turn each time. After a reload opens a fix attempt on the failure, the
+service reports the set once more if it is still stale one duration after
+the new worker took over. That report fails the attempt, so the block
+rule applies. The Outputs tab uses the
+same rule: a required output is fresh within its duration and stale after
+it. An optional output shows only the age of its value.
+
+TASK-126 replaced the check of TASK-108. That check required a write from
+each invocation of the listed kinds. An agent that writes only on a
+change failed it, and a slow writer passed it. The list form of
+`required` now loads as `true`, with a note. Old records keep the failure
+`missing_output`.
 
 **Merge.** The app reuses the coalescing of task-57. The merge key of a
 pending error wake is the agent. Each failure adds to the count of its
@@ -2933,10 +3018,15 @@ turn from the flags. A pipeline agent ignores the table.
 | Pydantic AI `HandleDeferredToolCalls` | yes | `capabilities.handle_deferred_tool_calls` | Refuses each deferred call (an approval or an external call), so the turn continues. The approval rules stay in the tool executor. |
 | harness `Planning` | yes | `capabilities.planning` | Plan tools for the turn. The plan stays in the tool results, so the prompt cache stays valid. The plan persists across turns in `.hagent/plan.json` (TASK-80.1) and holds the milestones of the goal (TASK-100). |
 | harness `SmartSearch` | yes | `capabilities.smart_search` | Code search by description in the tree. It needs a workspace with commands and `rg`, so it is offered only with `run_command`. Its file listing is a sandbox run of `rg`, which counts toward `sandbox.runs_per_turn`. The summary model judges up to 128 snippets for each search: one model call each (purpose `code_smart_search`). It covers the code search of TASK-66.10, not the search of the invocation records and of the turns. |
-| Pydantic AI `ToolSearch` | yes | `capabilities.tool_search` | Hides the rarely used tools (`logs.*`, `git.show`, `git.restore`) until the model searches for them. Native search where the provider has it. A found tool is the same function, so it goes through the tool executor. |
+| Pydantic AI `ToolSearch` | yes | `capabilities.tool_search` | Each request sends only the eager set (`EAGER_TOOLS` in `code/capabilities.py`, TASK-124) in full. The eager set holds the most used tools of 326 live turns and the tools that the turn contract needs (the goal tools, `load_capability`, the tool search). The tool search defers each other tool, also the direct core tools (`ha.*`, `knowledge.*`, `llm.*`, `output.set`), until the model searches for it. Native search where the provider has it, a local keyword search elsewhere. A found tool is the same function, so it goes through the tool executor. |
 | Pydantic AI `UseThreadExecutor` | yes | `capabilities.use_thread_executor` | Synchronous tool functions run in a pool of 4 threads of the app. The context of the turn (meter purpose, invocation) goes with each call. |
-| Pydantic AI `NativeCompaction` | yes | `capabilities.native_compaction` | On a model that compacts on demand (the OpenAI Responses API), the provider compacts the history when the context is above the target. The context is the reported usage of the last response, or an estimate of the history, the instructions and the tool definitions when that is larger. It then replaces `TieredCompaction`. Each compaction call goes through the meter (purpose `code_compaction`). Other models (OpenRouter) keep `TieredCompaction`. |
+| Pydantic AI `NativeCompaction` | yes | `capabilities.native_compaction` | On a model that compacts on demand (the OpenAI Responses API), the provider compacts the history when the context is above the effective limit of the turn (`CompactAtLimit`, section 11.3, TASK-121). The context is the reported usage of the last response, or an estimate of the history, the instructions and the tool definitions when that is larger. It then replaces `TieredCompaction`. Each compaction call goes through the meter (purpose `code_compaction`). Other models (OpenRouter) keep `TieredCompaction`. |
 | Cache expiry compaction (TASK-99) | yes | `capabilities.cache_expiry_compaction` | Between turns, when no turn is due before the prompt cache expires, Pydantic AI `Agent.compact_history` (reason `cache_expiry`) compacts the conversation with the provider compaction, shortly before the expiry (section 11.3). Only when the cost model says that it costs less. The call goes through the meter (purpose `code_compaction`). |
+| harness `CompactOnRequest` | always | none | In the eager set (TASK-124), with `prune_tool_result`: the prompt asks for them. The tool `compact_context(focus)`: a `TieredCompaction` to 0.4 of the effective limit (section 11.3, "Context management", TASK-121). |
+| harness `PruneToolResults` | always | none | The tool `prune_tool_result(tool_call_id, summary)`. |
+| harness `DeduplicateFileReads` | always | none | A tier of each `TieredCompaction`, not a standing part, so that it does not bust the prompt cache. |
+| harness `ClampOversizedMessages` | always | none | A standing guard and the first tier of each `TieredCompaction`. A part above 50,000 tokens keeps 2,000 characters at each end. It busts the prompt cache; a failed request is the other outcome. |
+| harness `ReportContextUsage` | always | none | The context gauge of the chat, as a share of the effective limit. |
 | harness `Memory` | yes | `capabilities.memory` | The notebook in `knowledge/memory/`, behind the tool executor (section 11.3). Only with the file tools. |
 | harness `Advisor` | yes | `capabilities.advisor` | The model asks the summary model for advice, at most 100 times in a turn. Local only, so the call goes through the meter (purpose `code_advisor`). |
 | harness `BackgroundTools` | yes | `capabilities.background_tools` | `run_command` (also with `hagent invoke`) runs in the background. Each call still goes through the tool executor. |
@@ -2945,7 +3035,7 @@ turn from the flags. A pipeline agent ignores the table.
 | Pydantic AI `WebFetch` | yes | `capabilities.web_fetch` | As `WebSearch`. OpenAI and OpenRouter do not offer it today, so it has no effect there. |
 | harness `SubAgents` | yes | `capabilities.sub_agents` | `delegate_task` runs a helper agent on the summary model (purpose `code_sub_agent`) with the same tool functions as the turn, so each of its tool calls goes through the tool executor. At most 100 delegations, 1000 requests and 2 hours each, depth 2: runaway detectors only, the cost budget is the real limit. |
 | harness `DynamicWorkflow` | yes | `capabilities.dynamic_workflow` | `run_workflow` runs a Monty script that calls the helper agent. At most 100 helper calls, sharing the 1000 requests of the helper. The same tool rule as `SubAgents`. |
-| harness `CodeMode` | yes | `capabilities.code_mode` | `run_code` runs a Monty script that calls the hagent tools of the core (`ha.*`, `knowledge.*`, `llm.*`). Monty has no files and no network. Each tool call goes through the tool executor. These tools are then not offered as direct tool calls. |
+| harness `CodeMode` | yes | `capabilities.code_mode` | `run_code` runs a Monty script that calls the hagent tools of the core (`ha.*`, `knowledge.*`, `llm.*`, `output.set`). Monty has no files and no network. Each tool call goes through the tool executor. The harness `CodeMode` puts a tool either in `run_code` or on the wire. `DirectCodeMode` wraps its own copy of the core tools, so each core tool is also a direct tool (TASK-124). The tool search does not defer the functions of `run_code`. |
 | harness `TrajectoryJudge` | yes | `capabilities.trajectory_judge` | Every 10 requests, the summary model reviews the recent turn and can steer it (purpose `code_judge`). With an open goal, its review focus is the goal, its criteria and the milestones. |
 | harness `RefineOutput` | yes | `capabilities.refine_output` | One more request before the turn ends: the model reviews its final text and gives it again. |
 

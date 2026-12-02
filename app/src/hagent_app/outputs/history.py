@@ -120,6 +120,31 @@ def latest(
     return None if row is None else _row(row)
 
 
+def unchanged_since(
+    conn: sqlite3.Connection, agent_id: str, key: str, last: Write
+) -> str | None:
+    """The time of the oldest write of the current value of the output in
+    the mode of ``last``: the first write after the newest write with
+    another value. ``None`` for a write from before the history (ID 0).
+
+    The history keeps a bound of rows, so the time can be later than the
+    true start of the value. The query uses the index of the output and
+    reads at most the rows of the bound."""
+    if last.id == 0:
+        return None
+    mode = (agent_id, key, int(last.shadow))
+    row = conn.execute(
+        "SELECT written_at FROM output_writes"
+        " WHERE agent_id = ? AND key = ? AND shadow = ? AND id <= ? AND id > COALESCE("
+        "(SELECT id FROM output_writes WHERE agent_id = ? AND key = ? AND shadow = ?"
+        " AND id < ? AND value IS NOT (SELECT value FROM output_writes WHERE id = ?)"
+        " ORDER BY id DESC LIMIT 1), 0)"
+        " ORDER BY id LIMIT 1",
+        (*mode, last.id, *mode, last.id, last.id),
+    ).fetchone()
+    return None if row is None else str(row[0])
+
+
 def page(  # noqa: PLR0913 - the filters of one page
     conn: sqlite3.Connection,
     agent_id: str,

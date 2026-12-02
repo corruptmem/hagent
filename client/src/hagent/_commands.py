@@ -541,7 +541,7 @@ _DATA = r"""{
     ]
    }
   ],
-  "description": "Ask a decision model typed questions (yes_no, choice, score) about 'values', in one request. Each answer has probabilities. The model is a decision model of your allowlist; without 'model', the decision model of your pipeline settings applies. The questions use the format of a decision action. The call counts towards your budget.",
+  "description": "Judge with a decision model: a yes or no question, a choice of one option, a rating or a score. Use it for each judgement, decision, classification or estimate. Each answer has a probability. Send typed questions (yes_no, choice, score) about 'values' in one request, in the format of a decision action. The model is a decision model of your allowlist; without 'model', the decision model of your pipeline settings applies. The call counts towards your budget.",
   "writes": true
  },
  "logs.errors": {
@@ -633,7 +633,7 @@ _DATA = r"""{
     ]
    }
   ],
-  "description": "Set the values of your managed outputs: values maps each output key to its value. A binary_sensor takes true or false, an enum sensor one of its options, a sensor with a unit, state_class or numeric device_class a number, and another sensor a text of at most 255 characters. null sets the state unknown. Send an unchanged value to confirm it; a confirmation does not count against the limit of 120 changed values in 60 s. Declare outputs in [outputs] of agent.toml. required = true (or a list of invocation kinds) in an output table: an invocation that ends without a value for that output (null counts) becomes an error of the next turn. To keep a value, send it again unchanged.",
+  "description": "Set the values of your managed outputs: values maps each output key to its value. A binary_sensor takes true or false, an enum sensor one of its options, a sensor with a unit, state_class or numeric device_class a number, and another sensor a text of at most 255 characters. null sets the state unknown. Send an unchanged value to confirm it; a confirmation does not count against the limit of 120 changed values in 60 s. Declare outputs in [outputs] of agent.toml. Each output is required: write or confirm it within its staleness duration (stale_after_seconds of the output or of [freshness], default 300), or the next turn gets a stale-outputs error. To keep a value, send it again unchanged. required = false makes an output optional.",
   "writes": true
  },
  "peer.list": {

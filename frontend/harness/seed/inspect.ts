@@ -732,13 +732,20 @@ export const AUDIT: AuditEntry[] = Array.from({ length: 60 }, (_, n) => {
 export function auditList(params: URLSearchParams) {
   const agent = params.get("agent_id");
   const decision = params.get("decision");
-  return {
-    entries: AUDIT.filter(
-      (a) =>
-        (!agent || a.agent_id === agent) &&
-        (!decision || a.decision === decision),
-    ),
-  };
+  const entries = AUDIT.filter(
+    (a) =>
+      (!agent || a.agent_id === agent) &&
+      (!decision || a.decision === decision),
+  );
+  // view=actions (TASK-125): only HA writes, each with a shadow mark. The
+  // seed has no reads of ha.call_service.
+  if (params.get("view") === "actions")
+    return {
+      entries: entries
+        .filter((a) => ["ha.call_service", "ha.admin_change"].includes(a.tool))
+        .map((a) => ({ ...a, shadow: false })),
+    };
+  return { entries };
 }
 
 export const APPROVAL_PENDING = hexId(0xd001, 1);

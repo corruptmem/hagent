@@ -885,6 +885,56 @@ def invocation_summary(conn: sqlite3.Connection, span: SummaryRange) -> dict[str
 
 
 @dataclass(frozen=True, slots=True)
+class HaActions:
+    """The rule of an **HA action** (TASK-125): a call that changed HA or
+    would change it. The "Other HA actions" list of the Outputs tab shows
+    only these rows (``view=actions``).
+
+    A row is an HA action when both of these are true:
+
+    - Its tool is in ``tools``: a tool that writes to HA, apart from
+      ``output.set`` (the tab shows the output values per output).
+    - It is not a read. A read is a permitted call with the level ``read``,
+      or an ``ha.call_service`` call with ``return_response`` that is on
+      the read path or names a service in ``read_services`` (the data-only
+      services, ``READ_ALLOWLIST``). A denied row keeps the level of the
+      tool, so only the request tells a read attempt from a write attempt.
+
+    The rule takes permitted rows (live, shadow and dry run) and denied
+    rows. The ``decision`` filter splits them.
+    """
+
+    tools: frozenset[str]
+    read_services: frozenset[str]
+
+    def clause(self) -> tuple[str, list[Any]]:
+        """The SQL condition on ``tool_audit`` and its parameters."""
+        tools = sorted(self.tools)
+        services = sorted(self.read_services)
+        tool_marks = ", ".join("?" for _ in tools) or "NULL"
+        service_marks = ", ".join("?" for _ in services) or "NULL"
+        sql = (
+            f"(tool IN ({tool_marks}) AND NOT ("
+            "(decision = 'allowed' AND level = 'read')"
+            " OR (tool = 'ha.call_service'"
+            " AND json_extract(request, '$.return_response') = 1"
+            " AND (level = 'read' OR json_extract(request, '$.domain') || '.'"
+            f" || json_extract(request, '$.service') IN ({service_marks})))))"
+        )
+        return sql, [*tools, *services]
+
+
+# Whether a ``dry_run`` row is a would-be write of shadow mode: the shadow
+# log holds a row with its audit ID. A test invocation also gives
+# ``dry_run``, without such a row.
+_SHADOW_ROW = (
+    "EXISTS (SELECT 1 FROM code_shadow_writes AS w"
+    " WHERE w.invocation_id = tool_audit.invocation_id"
+    " AND w.audit_id = tool_audit.id) AS shadow"
+)
+
+
+@dataclass(frozen=True, slots=True)
 class AuditFilter:
     """The filters of the audit log. ``None`` means no filter."""
 
@@ -898,6 +948,9 @@ class AuditFilter:
     # every row. A permitted read has a row only for a call from code
     # (task-66.5), for example the read path of ``ha.call_service``.
     change_tools: frozenset[str] | None = None
+    # The "Other HA actions" view (``HaActions``). Each row also gets
+    # ``shadow``. It takes the place of ``change_tools``.
+    ha_actions: HaActions | None = None
 
 
 def list_audit(conn: sqlite3.Connection, filters: AuditFilter) -> list[dict[str, Any]]:
@@ -915,7 +968,13 @@ def list_audit(conn: sqlite3.Connection, filters: AuditFilter) -> list[dict[str,
     if filters.before is not None:
         where.append("id < ?")
         args.append(filters.before)
-    if filters.change_tools is not None:
+    columns = "*"
+    if filters.ha_actions is not None:
+        clause, clause_args = filters.ha_actions.clause()
+        where.append(clause)
+        args.extend(clause_args)
+        columns = f"*, {_SHADOW_ROW}"
+    elif filters.change_tools is not None:
         tools = sorted(filters.change_tools)
         marks = ", ".join("?" for _ in tools) or "NULL"
         where.append(
@@ -923,11 +982,17 @@ def list_audit(conn: sqlite3.Connection, filters: AuditFilter) -> list[dict[str,
         )
         args.extend(tools)
     sql = (
-        f"SELECT * FROM tool_audit WHERE {' AND '.join(where)}"  # noqa: S608
+        f"SELECT {columns} FROM tool_audit WHERE {' AND '.join(where)}"  # noqa: S608
         " ORDER BY id DESC LIMIT ?"
     )
     args.append(filters.limit)
-    return [_audit(r) for r in conn.execute(sql, args)]
+    rows = []
+    for r in conn.execute(sql, args):
+        entry = _audit(r)
+        if filters.ha_actions is not None:
+            entry["shadow"] = bool(r["shadow"])
+        rows.append(entry)
+    return rows
 
 
 # ------------------------------------------------- schedules and subscriptions

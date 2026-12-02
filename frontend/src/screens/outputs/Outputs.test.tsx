@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OutputState, OutputWrite } from "../../api/outputs";
 import { AGENT_ID, fakeApi, makeAgent, type Call } from "../../test/fakeApi";
 import { INV_ID, makeAudit } from "../../test/inspectFixtures";
+import type { HaAction } from "../../api/haActions";
 import { renderApp } from "../../test/render";
 import { isNumeric, targetText } from "./format";
 
@@ -37,9 +38,13 @@ function output(change: Partial<OutputState> = {}): OutputState {
     unique_id: `${AGENT_ID}_output_flow`,
     created_at: "2026-12-01T10:00:00+00:00",
     updated_at: "2026-12-01T10:00:00+00:00",
-    required: ["event", "schedule"],
+    required: true,
+    stale_after_seconds: 300,
     last_live: write(),
     last_shadow: null,
+    mode: "live",
+    last: write(),
+    changed_at: "2026-12-02T10:00:05+00:00",
     freshness: "fresh",
     entity_id: "sensor.test_agent_flow_target",
     ...change,
@@ -51,10 +56,31 @@ const ROOM = output({
   name: "Room",
   spec: { key: "room", name: "Room", platform: "sensor" },
   value: "Hall",
-  required: null,
+  required: false,
+  stale_after_seconds: null,
   last_live: null,
+  last: null,
+  changed_at: null,
   freshness: "missing",
 });
+
+function action(change: Partial<HaAction> = {}): HaAction {
+  return { ...makeAudit({ id: 9 }), shadow: false, ...change };
+}
+
+const ACTIONS: HaAction[] = [
+  action({ id: 11, status: "dry_run", shadow: true }),
+  action({ id: 9 }),
+];
+const REFUSED: HaAction[] = [
+  action({
+    id: 12,
+    decision: "denied",
+    status: "denied",
+    reason_code: "out_of_scope",
+    reason: "light.b is not in the control scope",
+  }),
+];
 
 const HISTORY: OutputWrite[] = [
   write({ id: 3, value: 22, written_at: "2026-12-02T10:00:05+00:00" }),
@@ -90,8 +116,10 @@ function reply(items: OutputState[]) {
         ? ok({ items: [write({ id: 0, value: 19 })], next_before: null })
         : ok({ items: HISTORY, next_before: 1 });
     }
-    if (path === "/api/inspect/audit")
-      return ok({ entries: [makeAudit({ id: 9 })] });
+    if (path === "/api/inspect/audit") {
+      const denied = new URLSearchParams(search).get("decision") === "denied";
+      return ok({ entries: denied ? REFUSED : ACTIONS });
+    }
     return undefined;
   };
 }
@@ -111,7 +139,7 @@ describe("Outputs tab", () => {
     if (!flow) throw new Error("no row");
     expect(flow).toHaveTextContent("Flow target");
     expect(flow).toHaveTextContent("sensor · °C");
-    expect(flow).toHaveTextContent("event, schedule");
+    expect(flow).toHaveTextContent("within 5 min");
     expect(flow).toHaveTextContent("21.5 °C");
     expect(flow).toHaveTextContent("fresh");
     expect(flow).toHaveTextContent("sensor.test_agent_flow_target");
@@ -143,9 +171,82 @@ describe("Outputs tab", () => {
     expect(actions).toHaveTextContent("Call service");
     expect(actions).toHaveTextContent("light.turn_on");
     expect(actions).toHaveTextContent("ok");
+    // A would-be write of shadow mode has a mark.
+    expect(within(actions).getAllByRole("listitem")[0]).toHaveTextContent(
+      "shadow",
+    );
     // The request opens on request; it shows no JSON by default.
-    expect(within(actions).getByText("Request")).toBeInTheDocument();
-    expect(within(actions).getByRole("button", { name: "Show raw" }));
+    expect(within(actions).getAllByText("Request")[0]).toBeInTheDocument();
+    expect(within(actions).getAllByRole("button", { name: "Show raw" })[0]);
+    // The refused attempts: their own closed group, with the reason.
+    expect(
+      api.calls.some(
+        (c) =>
+          c.path.includes("view=actions") && c.path.includes("decision=denied"),
+      ),
+    ).toBe(true);
+    const refused = await screen.findByText("Refused (1)");
+    const group = refused.closest("details");
+    if (!group) throw new Error("no group");
+    expect(group).not.toHaveAttribute("open");
+    expect(group).toHaveTextContent("light.b is not in the control scope");
+    expect(actions).not.toHaveTextContent("not in the control scope");
+  });
+
+  it("shows the shadow write of a shadow agent, not the HA value", async () => {
+    const shadowWrite = write({
+      value: "idle",
+      shadow: true,
+      invocation_id: SHADOW_INV,
+      written_at: "2026-12-02T00:28:22+00:00",
+    });
+    fakeApi(
+      reply([
+        output({
+          spec: { key: "flow", platform: "sensor" },
+          mode: "shadow",
+          last_live: write({ value: null }),
+          last_shadow: shadowWrite,
+          last: shadowWrite,
+        }),
+      ]),
+    );
+    renderApp(`/agents/${AGENT_ID}/outputs`);
+    const table = await screen.findByRole("table", { name: "Outputs" });
+    const row = within(table).getAllByRole("row")[1];
+    if (!row) throw new Error("no row");
+    expect(row).toHaveTextContent("idle");
+    expect(row).toHaveTextContent("shadow");
+    expect(row).not.toHaveTextContent("unknown");
+    expect(within(row).getByRole("link", { name: /2026/ })).toHaveAttribute(
+      "href",
+      `/agents/${AGENT_ID}/invocations/${SHADOW_INV}`,
+    );
+  });
+
+  it("shows only the age of an old output that is not required", async () => {
+    const now = Date.now();
+    const written = new Date(now - 2 * 3600 * 1000).toISOString();
+    const last = write({ written_at: written });
+    fakeApi(
+      reply([
+        output({
+          required: false,
+          stale_after_seconds: null,
+          freshness: null,
+          last_live: last,
+          last,
+          changed_at: new Date(now - 8 * 3600 * 1000).toISOString(),
+        }),
+      ]),
+    );
+    renderApp(`/agents/${AGENT_ID}/outputs`);
+    const table = await screen.findByRole("table", { name: "Outputs" });
+    const row = within(table).getAllByRole("row")[1];
+    if (!row) throw new Error("no row");
+    expect(row).toHaveTextContent(/unchanged for 8 h, last written/);
+    expect(row).not.toHaveTextContent("fresh");
+    expect(row).not.toHaveTextContent("stale");
   });
 
   it("opens the history with a chart, invocation links and shadow marks", async () => {
@@ -210,11 +311,26 @@ describe("Outputs tab", () => {
       addEventListener: () => undefined,
       removeEventListener: () => undefined,
     }));
-    fakeApi(reply([output({ freshness: "stale" })]));
+    fakeApi(
+      reply([
+        output({ freshness: "stale" }),
+        output({
+          key: "room",
+          name: "Room",
+          required: false,
+          stale_after_seconds: null,
+          freshness: null,
+          changed_at: new Date(Date.now() - 3 * 3600 * 1000).toISOString(),
+        }),
+      ]),
+    );
     renderApp(`/agents/${AGENT_ID}/outputs`);
     const cards = await screen.findByRole("list", { name: "Outputs" });
     expect(cards).toHaveTextContent("Flow target");
     expect(cards).toHaveTextContent("stale");
+    const room = within(cards).getAllByRole("listitem")[1];
+    expect(room).toHaveTextContent(/unchanged for 3 h/);
+    expect(room).not.toHaveTextContent("fresh");
     expect(screen.queryByRole("table", { name: "Outputs" })).toBeNull();
   });
 

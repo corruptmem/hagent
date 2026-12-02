@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.5.24
+
+- Outputs tab: a shadow agent shows its last shadow write with a shadow mark and its time, never the HA value. An output that is not required shows no fresh or stale state, only the age of its value ("unchanged for 8 h, last written 00:28:22"). An empty value is unavailable. The outputs list gives `mode`, `last` and `changed_at`.
+- Outputs tab: "Other HA actions" lists only calls that changed HA or would change it (shadow writes have a mark). Reads, calls that do not reach HA and `output.set` stay out. Refused attempts show in a closed "Refused" group, each with its reason. The audit view `actions` applies the rule.
+
+- Code agents: each output in `agent.toml` is required unless it sets `required = false`. A required output must get a write or a confirmation within its staleness duration: `stale_after_seconds` of the output, else of the new `[freshness]` table (default 300 s). The old list of invocation kinds loads as required, with a note. Every 60 s, the app checks the required outputs in live and in shadow mode. A set of stale outputs with a new key adds one `error` wake reason (`stale_outputs:<keys>`) that tells the agent to keep its required outputs up to date or mark them optional. The reason clears when the outputs get writes again. A cleared set with no new key warns again only after one hour. A fix attempt on the reason fails when the set is still stale one staleness duration after the reload. A switch between live and shadow mode gives each output a full duration. The per-invocation check of TASK-108 (`missing_output`) is gone.
+- Outputs tab: a required output is fresh within its staleness duration and stale after it. The Required column shows the duration. The outputs list gives `required` (true or false) and `stale_after_seconds`.
+
+## 0.5.23
+
+- Code agents: the model manages its context. It gets the tools `compact_context` (with a focus) and `prune_tool_result`. A requested compaction runs the cheap tiers first and summarizes only above 40% of the context limit. A compaction blanks a full file read when a later full read of the same file exists. The app clamps one runaway part of a response (above 50,000 tokens) to its head and tail.
+- Code agents: the automatic compaction starts at the context limit, not at a fixed 200,000 tokens. The limit is the lower of 80% of the context window and 12,000 tokens below a long-context price tier (260,000 tokens for gpt-6.1-terra and gpt-6-luna). It is the lowest limit of the chat, summary and refusal fallback models. A model with no known window uses a window of 200,000 tokens. The cache expiry compaction prices the next turn with the same limit.
+- Chat: a context gauge shows how full the context is, as a share of the context limit: 100% is where the automatic compaction starts. The hover text gives the tokens, for example "190k of 260k before compaction".
+
+## 0.5.22
+
+- Development tooling: `scripts/compaction_eval.py` compares the compaction strategies on recorded histories. For each strategy, it records the tokens before and after, the cost, the time and a recall score (TASK-122).
+
+- Code agents: each core tool (`ha.*`, `knowledge.*`, `llm.*`, `output.set`) is now also a direct tool. It stays a function of `run_code` for a batch of calls. Each call still goes through the tool executor: the scope check, the meter, shadow mode and the audit log.
+- Code agents: each request sends only the eager set in full: the most used tools of 326 live turns and the tools of the turn contract. The `logs` tools are now in the eager set. The tool search defers each other tool, also the direct core tools, until the model searches for it.
+- `llm.decide` has a new description, so that a tool search finds it for each yes or no question, choice, rating or score.
+
 ## 0.5.21
 
 - UI: a turn with no steps yet shows no "No steps yet" label.

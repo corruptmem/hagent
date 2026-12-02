@@ -294,6 +294,29 @@ class PriceTable:
         )
         return replace(priced, usd=priced.usd + delta, rates=rates)
 
+    def tier_start(self, price_provider: str, model: str) -> int | None:
+        """The input tokens from which a higher price tier of ``model``
+        applies (a long-context price), or ``None``: one price for each
+        input size, or no price. The layers are those of ``cost``."""
+        override = self._overrides.get(f"{price_provider}:{model}")
+        if override is None and price_provider == "openrouter":
+            override = self._openrouter.get(model)
+        if override is not None:
+            starts = [t.min_input_tokens for t in override.tiers[1:]]
+            return min(starts) if starts else None
+        for provider_id, model_ref in _genai_candidates(price_provider, model):
+            try:
+                result = calc_price(
+                    Usage(input_tokens=0), model_ref=model_ref, provider_id=provider_id
+                )
+            except LookupError:
+                continue
+            value = getattr(result.model_price, "input_mtok", None)
+            if isinstance(value, TieredPrices) and value.tiers:
+                return min(int(t.start) for t in value.tiers)
+            return None
+        return None
+
     def _layer_cost(
         self, price_provider: str, model: str, usage: TokenUsage
     ) -> PricedCost:
@@ -315,12 +338,7 @@ class PriceTable:
     def _genai_prices(
         self, price_provider: str, model: str, usage: TokenUsage
     ) -> PricedCost:
-        candidates = [(price_provider, model)]
-        if price_provider == "openrouter" and "/" in model:
-            # OpenRouter IDs are "<vendor>/<model>". genai-prices often knows
-            # the model under the vendor, for example openai embeddings.
-            vendor, _, name = model.partition("/")
-            candidates.append((vendor, name))
+        candidates = _genai_candidates(price_provider, model)
         genai_usage = Usage(
             input_tokens=usage.input_tokens,
             cache_read_tokens=usage.cache_read_tokens,
@@ -347,6 +365,17 @@ class PriceTable:
             )
         msg = f"no price for {price_provider}:{model}"
         raise PriceUnknownError(msg)
+
+
+def _genai_candidates(price_provider: str, model: str) -> list[tuple[str, str]]:
+    """The provider and model pairs to look up in genai-prices."""
+    candidates = [(price_provider, model)]
+    if price_provider == "openrouter" and "/" in model:
+        # OpenRouter IDs are "<vendor>/<model>". genai-prices often knows
+        # the model under the vendor, for example openai embeddings.
+        vendor, _, name = model.partition("/")
+        candidates.append((vendor, name))
+    return candidates
 
 
 def _genai_tier(value: Any, input_tokens: int) -> Decimal | None:

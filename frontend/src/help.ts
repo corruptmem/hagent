@@ -371,7 +371,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "capabilities.tool_search": {
     label: "Tool search",
-    help: "Code agents only. Rarely used tools stay hidden until the model searches for them. This keeps the tool list of each request short. On by default.",
+    help: "Code agents only. Each request sends only the most used tools in full. The model finds each other tool with a search. This keeps the tool list of each request short. On by default.",
   },
   "capabilities.use_thread_executor": {
     label: "Thread pool for sync tools",
@@ -1373,15 +1373,15 @@ export const TERMS = {
   },
   "change.status": {
     name: "Status",
-    text: "pending: the call runs. ok: the change succeeded. error: HA refused the call. denied: the scope check refused the call before it reached HA. dry_run: a test invocation planned the call, and the app did not send it.",
+    text: "pending: the call runs. ok: the change succeeded. error: HA refused the call. denied: the scope check refused the call before it reached HA. dry_run: a test invocation planned the call, and the app did not send it. shadow: a shadow agent planned the call, and the app did not send it.",
   },
   "output.freshness": {
     name: "State",
-    text: "fresh: the last write is current. stale: the output is required, and a later invocation of a required kind did not write it. missing: the agent did not write the output yet. unavailable: HA shows no value, because the last value is empty (unknown) or the link to HA is down. A shadow agent uses its shadow writes.",
+    text: "fresh: the required output got a write or a confirmation within its staleness duration. stale: it did not. missing: the agent did not write the output yet. unavailable: HA shows no value, because the value is empty or the link to HA is down. An optional output shows only the age of its value. A shadow agent uses its shadow writes.",
   },
   "output.required": {
     name: "Required",
-    text: "The invocations that must write this output (agent.toml). each: every invocation kind. no: the output is not required. An invocation that does not write a required output gets the error missing output.",
+    text: "Each output of a code agent is required, unless agent.toml sets required = false. The agent must write or confirm a required output within its staleness duration (stale_after_seconds, default 5 min). Else its next turn gets a stale outputs error. no: the output is optional.",
   },
   "output.mode": {
     name: "Mode",
@@ -1592,6 +1592,10 @@ export const NOTES = {
   transcriptStartLost:
     "A compaction replaced the start of this turn. The summary holds the earlier steps.",
   transcriptOlder: "Load the older turns of the conversation.",
+  contextGauge:
+    "How full the context of the model was at its newest request. 100% is the context limit, where the app compacts it: 80% of the window, or lower when a longer context costs more. The agent can compact it earlier, at a break in its work.",
+  contextGuess:
+    "The app does not know the context window of this model, so it assumes 200,000 tokens.",
   goalPanel:
     "The agent distils its goal from the operator instructions. Each done criterion quotes the part of the operator instructions that it serves. The milestones are the steps of the plan of the agent. Only the verifier marks the goal done: it checks each criterion against the operator instructions and the evidence.",
   goalNone:

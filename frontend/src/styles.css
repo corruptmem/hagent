@@ -1581,6 +1581,19 @@ summary:hover {
   padding-bottom: var(--hg-space-3);
 }
 
+.chat-context {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--hg-space-2);
+  margin: 0;
+  font-size: var(--hg-font-size-s);
+}
+
+.chat-context meter {
+  width: 6rem;
+}
+
 .chat-thread button.link {
   color: var(--hg-color-primary-text);
   text-decoration: underline;

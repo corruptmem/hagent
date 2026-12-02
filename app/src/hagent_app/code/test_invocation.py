@@ -79,11 +79,6 @@ class PlannedCapture:
             self.denied.append(denied)
         return reply
 
-    @property
-    def written(self) -> set[str]:
-        """The output keys of the ``output.set`` calls that went through."""
-        return self.inner.written if isinstance(self.inner, CodeCalls) else set()
-
 
 @dataclass(frozen=True, slots=True)
 class CodeTestRun:

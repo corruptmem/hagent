@@ -1,9 +1,10 @@
 ---
 id: TASK-120
 title: Raise the code turn compaction target to 200k tokens
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-02 08:04'
+updated_date: '2026-12-02 09:24'
 labels: []
 dependencies: []
 priority: medium
@@ -19,6 +20,12 @@ Operator decision 2026-12-02: the 60k compaction target (a default from TASK-66.
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 COMPACTION_TARGET_TOKENS is 200,000; docs updated; touched tests pass
+- [x] #1 COMPACTION_TARGET_TOKENS is 200,000; docs updated; touched tests pass
 - [ ] #2 A day of live cost per turn is compared before and after, and the result recorded
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Superseded by TASK-121's price-aware limit (released 0.5.23); the cost baseline at 60k is in the lead's scratchpad.
+<!-- SECTION:FINAL_SUMMARY:END -->

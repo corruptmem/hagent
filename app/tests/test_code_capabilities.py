@@ -9,6 +9,11 @@ The tests prove the acceptance criteria:
   the tool search and the deferred calls) reaches HA only through the tool
   executor. A shadow agent's HA write from each path is recorded and not
   sent.
+- TASK-124: each core tool is a direct tool and a function of
+  ``run_code``. The first request holds exactly the eager set
+  (``EAGER_TOOLS``); the tool search finds each other tool by a natural
+  query. A searched direct call outside the scope never reaches HA or the
+  store.
 - AC4: the built-in replaces own code: the ``thinking`` capability sends the
   reasoning effort, and the meter still records it.
 - Review fixes: the tool calls of the capabilities fit in the default tool
@@ -32,9 +37,10 @@ from hagent_app.code import capabilities as caps
 from hagent_app.code.capabilities import (
     DEFAULT_EFFORT,
     DEFERRED_REFUSAL,
+    EAGER_TOOLS,
     TOOL_RETRIES,
+    TOOL_SEARCH_DESCRIPTION,
     CapabilityParts,
-    CompactAtTarget,
     PurposeModel,
     output_limits,
     thinking_effort,
@@ -45,16 +51,17 @@ from hagent_app.providers.chat import MeteredModel
 from hagent_app.providers.meter import current_purpose
 from hagent_app.providers.reasoning import effort_applies
 from hagent_app.repos import render
+from hagent_app.tools.executor import CODE_TOOL_NAMES
 from helpers.agents import definition
 from helpers.code import PLAIN_CAPABILITIES
 from helpers.fake_providers import Reply, fixture, route
 from pydantic_ai import Agent, ModelRetry, Tool, UnexpectedModelBehavior
 from pydantic_ai.capabilities import (
     AbstractCapability,
-    NativeCompaction,
     PrepareTools,
     Thinking,
     ToolSearch,
+    keywords_search,
 )
 from pydantic_ai.messages import (
     ModelMessage,
@@ -64,6 +71,7 @@ from pydantic_ai.messages import (
     ToolReturnPart,
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.tools import ToolDefinition
 from pydantic_ai_harness.background_tools import BackgroundTools
 from pydantic_ai_harness.planning import InMemoryPlanStore
 from pydantic_ai_harness.tool_output_limits import (
@@ -78,14 +86,17 @@ from test_code_conversation import (
     CONTROL_KITCHEN,
     Rig,
     _call_then_done,
+    _chat,
     _text,
     _tool_returns,
     _write_goal,
     rig,
 )
+from test_code_files import Rig as FilesRig
+from test_code_files import rig as files_rig
 from test_code_shadow import _rows
 
-__all__ = ["rig"]
+__all__ = ["files_rig", "rig"]
 
 CALL_SERVICE = model_tool_name("ha.call_service")
 ALL_ON: dict[str, bool] = dict.fromkeys(Capabilities.model_fields, True)
@@ -111,7 +122,7 @@ ADDS: dict[str, str] = {
     "web_fetch": "WebFetch",
     "sub_agents": "SubAgents",
     "dynamic_workflow": "DynamicWorkflow",
-    "code_mode": "CodeMode",
+    "code_mode": "DirectCodeMode",
     "trajectory_judge": "TrajectoryJudge",
     "refine_output": "RefineOutput",
 }
@@ -173,16 +184,34 @@ def test_native_compaction_replaces_the_tiers_for_a_model_that_supports_it(
 ) -> None:
     runner = rig.runner
     plain = _model()
-    tiers = runner._compaction(plain, plain, 1000, native=True)
-    assert [type(c).__name__ for c in tiers] == ["TieredCompaction"]
+    tiers = runner._compaction(plain, plain, limit=1000, native=True)
+    assert _kinds(tiers) == LOCAL
     native = FunctionModel(
         lambda _m, _i: _text("ok"),
         profile={"supports_compaction_on_demand": True},
     )
-    found = runner._compaction(native, plain, 1000, native=True)
-    assert [type(c) for c in found] == [CompactAtTarget, NativeCompaction]
-    off = runner._compaction(native, plain, 1000, native=False)
-    assert [type(c).__name__ for c in off] == ["TieredCompaction"]
+    found = runner._compaction(native, plain, limit=1000, native=True)
+    assert _kinds(found) == [
+        "ClampOversizedMessages",
+        "CompactAtLimit",
+        "NativeCompaction",
+        "CompactOnRequest",
+        "PruneToolResults",
+    ]
+    off = runner._compaction(native, plain, limit=1000, native=False)
+    assert _kinds(off) == LOCAL
+
+
+LOCAL = [
+    "ClampOversizedMessages",
+    "TieredCompaction",
+    "CompactOnRequest",
+    "PruneToolResults",
+]
+
+
+def _kinds(found: list[Any]) -> list[str]:
+    return [type(c).__name__ for c in found]
 
 
 def test_each_side_model_has_its_own_meter_purpose() -> None:
@@ -241,15 +270,11 @@ async def test_a_turn_with_every_capability_runs(rig: Rig) -> None:
         "claim_goal_done",
         "wait_for_milestone",
         "run_code",
-        "delegate_task",
-        "run_workflow",
         "write_plan",
-        "advisor",
+        "logs__read",
     } <= first
-    # Code mode folds the hagent tools into run_code.
-    assert CALL_SERVICE not in first
-    # The tool search hides the rarely used tools.
-    assert not any(n.startswith("logs__") for n in first)
+    # The tool search defers each tool outside the eager set (TASK-124).
+    assert not {CALL_SERVICE, "delegate_task", "run_workflow", "advisor"} & first
     native = {t.kind for t in seen[0].model_request_parameters.native_tools}
     assert {"web_search", "web_fetch"} <= native
     instructions = rig.script.instructions
@@ -267,7 +292,12 @@ async def test_a_false_flag_in_the_definition_reaches_the_turn(rig: Rig) -> None
         return _text("done")
 
     rig.script.reply = reply
-    flags = {**ALL_ON, "code_mode": False, "refine_output": False}
+    flags = {
+        **ALL_ON,
+        "code_mode": False,
+        "refine_output": False,
+        "tool_search": False,
+    }
     agent = await rig.agent(tools__ha=CONTROL_KITCHEN, capabilities=flags)
     _write_goal(rig, agent, status="done")
     outcome = await rig.turn(agent)
@@ -276,6 +306,186 @@ async def test_a_false_flag_in_the_definition_reaches_the_turn(rig: Rig) -> None
     assert "run_code" not in names
     assert CALL_SERVICE in names
     assert len(seen) == 1
+
+
+# ------------------------------------------------------------ TASK-124: eager set
+
+CORE_TOOLS = {model_tool_name(n) for n in CODE_TOOL_NAMES}
+
+
+async def _first_request(rig: Any, flags: dict[str, bool]) -> AgentInfo:
+    """The first request of a turn of a live agent with ``flags``. ``rig``:
+    the rig of ``test_code_conversation`` or of ``test_code_files``."""
+    seen: list[AgentInfo] = []
+
+    def reply(_messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen.append(info)
+        return _text("done")
+
+    rig.script.reply = reply
+    agent = await rig.agent(tools__ha=CONTROL_KITCHEN, capabilities=flags)
+    _write_goal(rig, agent, status="done")
+    rig.turns += 1
+    outcome = await rig.runner(agent, _chat("hello"), rig.turns)
+    assert outcome.ok, outcome.error
+    return seen[0]
+
+
+async def test_the_first_request_holds_exactly_the_eager_set(
+    files_rig: FilesRig,
+) -> None:
+    """AC2: the production shape (the file tools, each capability on). The
+    first request sends the tools of ``EAGER_TOOLS`` that the turn has, and
+    the tool search. Web search and web fetch are provider tools: the tool
+    search cannot defer them. ``report_blocked`` is in the set for the goal
+    tools of a later change; a turn without it is no error."""
+    rig = files_rig
+    every = _tool_names(await _first_request(rig, {**ALL_ON, "tool_search": False}))
+    info = await _first_request(rig, ALL_ON)
+    assert _tool_names(info) == EAGER_TOOLS & every
+    # Each name of the eager set is a real tool of the turn, so a rename
+    # does not defer a measured tool without notice.
+    assert EAGER_TOOLS - every <= {"report_blocked", "tool_search"}
+    native = {t.kind for t in info.model_request_parameters.native_tools}
+    assert native == {"tool_search", "web_search", "web_fetch"}
+    # The eager set is not empty by mistake: the measured tools are there.
+    assert {"read_file", "edit_file", "run_command", "run_code"} <= _tool_names(info)
+
+
+async def test_each_core_tool_is_direct_and_in_run_code(rig: Rig) -> None:
+    """AC1: with code mode on, each core tool of the turn is a direct tool
+    and a function of ``run_code``."""
+    flags = {**PLAIN_CAPABILITIES, "code_mode": True}
+    info = await _first_request(rig, flags)
+    names = _tool_names(info)
+    core = CORE_TOOLS & names
+    assert {CALL_SERVICE, "ha__get_state", "llm__decide"} <= core
+    assert "run_code" in names
+    catalog = rig.script.instructions
+    for name in core:
+        assert f"def {name}(" in catalog, name
+
+
+async def test_run_code_has_the_core_tools_before_a_search(rig: Rig) -> None:
+    """AC1: the tool search defers the direct core tools, not the functions
+    of ``run_code``: the first ``run_code`` call reaches the tool executor,
+    and a shadow agent's HA write is recorded and not sent."""
+    agent = await _shadow(rig, {"code_mode": True, "tool_search": True})
+    rig.script.reply = _code_reply
+    await _recorded_not_sent(rig, agent)
+
+
+def _corpus(info: AgentInfo) -> list[ToolDefinition]:
+    return [t for t in info.function_tools if t.name not in EAGER_TOOLS]
+
+
+@pytest.mark.parametrize(
+    ("query", "tool"),
+    [
+        ("probability yes or no", "llm__decide"),
+        ("current state of an entity", "ha__get_state"),
+        ("rate or score a value", "llm__decide"),
+        ("choose one option", "llm__decide"),
+        ("call a service to turn on a light", CALL_SERVICE),
+    ],
+)
+async def test_the_tool_search_finds_a_deferred_tool(
+    files_rig: FilesRig, query: str, tool: str
+) -> None:
+    """AC3: the local search of ``ToolSearch`` (the fallback of a provider
+    with no native search) ranks the tool in its first results. A provider
+    with a native search runs its own algorithm on the same descriptions."""
+    info = await _first_request(files_rig, {**ALL_ON, "tool_search": False})
+    corpus = _corpus(info)
+    assert tool in {t.name for t in corpus}
+    found = keywords_search(None, [query], corpus)  # type: ignore[arg-type]
+    assert tool in found[: ToolSearch().max_results], found
+
+
+@pytest.mark.parametrize(
+    ("query", "tool"),
+    [
+        ("probability yes or no", "llm__decide"),
+        ("current state of an entity", "ha__get_state"),
+    ],
+)
+async def test_search_tools_of_a_turn_finds_a_deferred_tool(
+    files_rig: FilesRig, query: str, tool: str
+) -> None:
+    """AC3 on the path of a turn: the ``search_tools`` call of a turn with
+    each capability on returns the tool, and the next request offers it."""
+    rig: Any = files_rig
+    seen: list[AgentInfo] = []
+    found: list[str] = []
+
+    def reply(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen.append(info)
+        searched = [p for p in _tool_returns(messages) if p.tool_name == "search_tools"]
+        if searched:
+            found.append(str(searched[-1].content))
+            return _text("done")
+        return ModelResponse(parts=[ToolCallPart("search_tools", {"queries": [query]})])
+
+    rig.script.reply = reply
+    agent = await rig.agent(tools__ha=CONTROL_KITCHEN, capabilities=ALL_ON)
+    _write_goal(rig, agent, status="done")
+    rig.turns += 1
+    outcome = await rig.runner(agent, _chat("hello"), rig.turns)
+    assert outcome.ok, outcome.error
+    assert tool not in _tool_names(seen[0])
+    assert f"'name': '{tool}'" in found[0], found[0]
+    assert tool in _tool_names(seen[1])
+
+
+class _NoNativeSearch(FunctionModel):
+    """A model with no native tool search: the search runs in hagent."""
+
+    @classmethod
+    def supported_native_tools(cls) -> frozenset[Any]:
+        return frozenset(
+            t
+            for t in super().supported_native_tools()
+            if t.__name__ != "ToolSearchTool"
+        )
+
+
+async def test_the_search_tool_description_reaches_the_request() -> None:
+    """The ``search_tools`` tool of the turn carries
+    ``TOOL_SEARCH_DESCRIPTION``, which names each group of deferred tools,
+    so the model searches for a tool of a capability too."""
+    seen: list[AgentInfo] = []
+
+    def reply(_messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen.append(info)
+        return _text("done")
+
+    flags = Capabilities(**{**dict.fromkeys(ADDS, False), "tool_search": True})
+    parts = replace(_parts(flags), code_tools=frozenset())
+
+    def get_state(entity_id: str) -> str:
+        """Read the state of an entity."""
+        return entity_id
+
+    agent = Agent(
+        _NoNativeSearch(reply),
+        tools=[Tool(get_state, name="ha__get_state")],
+        capabilities=turn_capabilities(parts),
+    )
+    await agent.run("x")
+    [search] = [t for t in seen[0].function_tools if t.name == "search_tools"]
+    assert search.description == TOOL_SEARCH_DESCRIPTION
+    for name in (
+        "delegate_task",
+        "run_workflow",
+        "advisor",
+        "write_memory",
+        "ha__get_state",
+        "knowledge__search",
+        "llm__decide",
+    ):
+        assert name in TOOL_SEARCH_DESCRIPTION, name
+    assert "yes or no" in TOOL_SEARCH_DESCRIPTION
+    assert "ha__get_state" not in {t.name for t in seen[0].function_tools}
 
 
 # ------------------------------------------------------------ AC3: the paths
@@ -501,10 +711,27 @@ def _bedroom_helper(main: Any) -> Any:
     return _helper_or(main, BEDROOM)
 
 
-PATHS: dict[str, tuple[str, Any]] = {
-    "code_mode": ("code_mode", _bedroom_code),
+def _searched(name: str, arguments: dict[str, Any]) -> Any:
+    """Search for the deferred tool ``name``, then call it directly."""
+
+    def reply(messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        done = [p.tool_name for p in _tool_returns(messages)]
+        if name in done:
+            return _text("done")
+        if "search_tools" in done:
+            return ModelResponse(parts=[ToolCallPart(name, arguments)])
+        query = name.replace("_", " ")
+        return ModelResponse(parts=[ToolCallPart("search_tools", {"queries": [query]})])
+
+    return reply
+
+
+SEARCHED = {"code_mode": True, "tool_search": True}
+PATHS: dict[str, tuple[dict[str, bool], Any]] = {
+    "code_mode": ({"code_mode": True}, _bedroom_code),
+    "tool_search": (SEARCHED, _searched(CALL_SERVICE, BEDROOM)),
     "sub_agents": (
-        "sub_agents",
+        {"sub_agents": True},
         _bedroom_helper(
             _call_then_done(
                 "delegate_task", {"agent_name": "helper", "task": "Turn on."}
@@ -512,7 +739,7 @@ PATHS: dict[str, tuple[str, Any]] = {
         ),
     ),
     "dynamic_workflow": (
-        "dynamic_workflow",
+        {"dynamic_workflow": True},
         _bedroom_helper(
             _call_then_done("run_workflow", {"code": "await helper(task='Turn on.')"})
         ),
@@ -526,10 +753,10 @@ async def test_an_out_of_scope_call_from_each_path_never_reaches_ha(
 ) -> None:
     """A live agent: a call outside the scope of the agent is refused on
     each path, and HA gets no call."""
-    flag, reply = PATHS[path]
+    flags, reply = PATHS[path]
     agent = await rig.agent(
         tools__ha=CONTROL_KITCHEN,
-        capabilities={**PLAIN_CAPABILITIES, flag: True},
+        capabilities={**PLAIN_CAPABILITIES, **flags},
     )
     rig.h.reset()
     rig.script.reply = reply
@@ -541,6 +768,33 @@ async def test_an_out_of_scope_call_from_each_path_never_reaches_ha(
     ]
     assert rows
     assert {(r.decision, r.reason_code) for r in rows} == {("denied", "out_of_scope")}
+
+
+async def test_a_searched_store_call_out_of_scope_never_reaches_the_store(
+    rig: Rig,
+) -> None:
+    """TASK-124: the direct knowledge tool, found with the tool search,
+    refuses a store outside the scope, and the store gets no call."""
+    agent = await rig.agent(
+        tools__ha=CONTROL_KITCHEN,
+        capabilities={**PLAIN_CAPABILITIES, **SEARCHED},
+    )
+    rig.h.reset()
+    arguments = {
+        "store_id": "store-of-another-agent",
+        "path": "a.md",
+        "mode": "create",
+        "content": "x",
+    }
+    rig.script.reply = _searched("knowledge__write", arguments)
+    outcome = await rig.turn(agent)
+    assert outcome.ok, outcome.error
+    assert [c for c in rig.h.knowledge.calls if c[0] in {"write", "delete_file"}] == []
+    rows = [
+        e for e in await rig.h.audit.entries(agent.id) if e.tool == "knowledge.write"
+    ]
+    assert rows
+    assert {r.decision for r in rows} == {"denied"}
 
 
 # ------------------------------------------------------------ review fixes
