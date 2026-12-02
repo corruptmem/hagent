@@ -121,6 +121,19 @@ To test the build with the app, run `npm run build`. The app serves
   large result and the provider call tables open only on request
   (`LazyDetails`). At 720 px wide or less, the panel fills the screen and
   the list hides.
+- The chat of a code agent (TASK-104) shows each wake reason as a bubble
+  on the user side. Each kind has its own colour (`wake-<kind>`). The
+  operator message keeps the operator bubble. The steps between two texts
+  of the model show as one summary line (`screens/chat/steps.ts`). The UI
+  builds the line from the parts and their counts. No model writes it,
+  and the app does not record it. The line keeps the count of failed
+  calls and each model other than the model of the turn.
+- Each tool call shows a friendly name from `src/toolNames.ts`, never the
+  raw tool name. `src/toolNames.test.ts` fails when a tool of
+  `src/test/fixtures/tool-names.json` has no entry. A Python test keeps
+  that fixture equal to the tools of a code turn.
+- The chat of a code agent has no intro, no long notes and no button for a
+  new conversation. A note is a short label with a tooltip.
 - The chat loads the newest timeline page (the **head page**) with a key
   below `inspect`, so the `invocations` change events update it. The
   `approvals` events update it too. While a message is queued, running

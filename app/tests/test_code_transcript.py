@@ -40,6 +40,7 @@ from hagent_app.code.transcript import (
     add_running,
     build_parts,
     listed,
+    main_model,
     turn_messages,
     wake_sources,
 )
@@ -132,6 +133,43 @@ def test_the_parts_keep_the_order_and_pair_each_result_with_its_call() -> None:
     assert parts[4]["category"] == "sub_agent"
     assert parts[4]["status"] == "failed"
     assert parts[5]["final"] is True
+
+
+def test_each_response_part_names_its_model() -> None:
+    """TASK-104: a text, thinking and a tool call carry the model name of
+    their response. The turn model is the model of most parts, so a step on
+    the refusal fallback model shows as another model."""
+    messages: list[ModelMessage] = [
+        _req(UserPromptPart("chat")),
+        ModelResponse(
+            parts=[
+                ThinkingPart("I look."),
+                ToolCallPart("read_file", {"path": "a"}, tool_call_id="c1"),
+            ],
+            model_name="main-model",
+            run_id="r2",
+        ),
+        _req(ToolReturnPart("read_file", "x", tool_call_id="c1")),
+        ModelResponse(
+            parts=[ToolCallPart("git__diff", {}, tool_call_id="c2")],
+            model_name="fallback-model",
+            run_id="r2",
+        ),
+        _req(ToolReturnPart("git__diff", "y", tool_call_id="c2")),
+        ModelResponse(parts=[TextPart("Done.")], model_name="main-model", run_id="r2"),
+    ]
+    parts = build_parts(messages)
+    assert [p.get("model") for p in parts] == [
+        None,
+        "main-model",
+        "main-model",
+        "fallback-model",
+        "main-model",
+    ]
+    assert main_model(parts) == "main-model"
+    assert main_model([{"kind": "prompt"}]) is None
+    # A tie keeps the model of the first part.
+    assert main_model([{"model": "b"}, {"model": "a"}]) == "b"
 
 
 def test_a_background_task_shows_its_start_and_its_result() -> None:
@@ -823,6 +861,64 @@ async def test_each_turn_shows_its_cost(api: Api) -> None:
         "input_tokens": 400,
         "output_tokens": 20,
     }
+
+
+async def test_each_turn_lists_its_models_by_purpose(api: Api) -> None:
+    """TASK-104: ``models`` lists the provider calls of the turn and of its
+    cache expiry compaction by purpose and model; calls of another turn
+    never show."""
+    agent = await api.rig.agent()
+    turn_id = await api.turn(agent, run=False)
+    data = await api.get(_path(agent))
+    assert data["turns"][0]["models"] == []
+    ident = f"code-{agent.id}-{turn_id}"
+    now = datetime.now(UTC).isoformat()
+    rows = (
+        (ident, "code_turn", "chat-m"),
+        (ident, "code_judge", "side-m"),
+        (ident, "code_turn", "chat-m"),
+        (f"{ident}-cache", "code_compaction", "side-m"),
+        (f"code-{agent.id}-{turn_id + 1}", "code_turn", "other-m"),
+    )
+    for invocation, purpose, model in rows:
+
+        def insert(
+            c: sqlite3.Connection,
+            invocation: str = invocation,
+            purpose: str = purpose,
+            model: str = model,
+        ) -> None:
+            c.execute(
+                "INSERT INTO provider_calls (started_at, finished_at, budget_day,"
+                " agent_id, provider, call_type, model, status, input_tokens,"
+                " output_tokens, cost_pusd, cost_source, invocation_id, purpose)"
+                " VALUES (?, ?, ?, ?, 'openai', 'chat', ?, 'ok', 1, 1, ?,"
+                " 'price_table', ?, ?)",
+                (
+                    now,
+                    now,
+                    now[:10],
+                    agent.id,
+                    model,
+                    int(0.25 * 10**12),
+                    invocation,
+                    purpose,
+                ),
+            )
+
+        await api.rig.h.db.run(insert)
+    turn = await api.get(_path(agent, f"/turns/{turn_id}"))
+    assert turn["models"] == [
+        {"purpose": "code_turn", "model": "chat-m", "calls": 2, "cost_usd": 0.5},
+        {"purpose": "code_judge", "model": "side-m", "calls": 1, "cost_usd": 0.25},
+        {
+            "purpose": "code_compaction",
+            "model": "side-m",
+            "calls": 1,
+            "cost_usd": 0.25,
+        },
+    ]
+    assert turn["model"] is None
 
 
 # ------------------------------------------------ a new conversation (TASK-88)

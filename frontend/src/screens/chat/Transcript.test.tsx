@@ -230,18 +230,28 @@ describe("chat of a code agent", () => {
     expect(within(turns).queryByText("agent.toml update")).toBeNull();
   });
 
-  it("shows each step closed, and opens it on a click", async () => {
+  it("shows the steps as one summary line that opens to each step", async () => {
     transcriptApi(codeAgent());
     renderApp(`/agents/${AGENT_ID}/chat`);
     const steps = await screen.findByRole("list", { name: "Steps of turn 7" });
+    // TASK-104: the steps before the reply are one closed line.
+    const line = within(steps).getByText(
+      "Read 1 file, ran 1 sub-agent, got 1 background result, compacted the context",
+    );
+    const group = line.closest("details");
+    expect(group).not.toHaveAttribute("open");
+    await userEvent.click(line);
+    expect(group).toHaveAttribute("open");
     expect(within(steps).getByText("Prompt as sent")).toBeInTheDocument();
     expect(within(steps).getByText("Sub-agent")).toBeInTheDocument();
     expect(within(steps).getByText("background")).toBeInTheDocument();
     expect(within(steps).getByText("finished")).toBeInTheDocument();
     expect(within(steps).getByText("Context compacted")).toBeInTheDocument();
+    // A tool call shows its friendly name, never the raw name.
+    expect(within(steps).queryByText(/read_file|delegate_task/)).toBeNull();
     // A closed tool call shows its name, not its result.
     expect(within(steps).queryByLabelText("Result")).not.toBeInTheDocument();
-    await userEvent.click(within(steps).getByText("read_file"));
+    await userEvent.click(within(steps).getByText("Read file"));
     expect(within(steps).getByLabelText("Arguments")).toHaveTextContent(
       "src/agent.py",
     );
@@ -265,11 +275,13 @@ describe("chat of a code agent", () => {
     transcriptApi(codeAgent(), page({ turns: [turn({ parts })] }));
     renderApp(`/agents/${AGENT_ID}/chat`);
     const steps = await screen.findByRole("list", { name: "Steps of turn 7" });
+    await userEvent.click(within(steps).getByText("Thought"));
     const [summary, plain] = within(steps).getAllByText("Thinking");
     expect(within(steps).getByText("I check the rule.")).toBeInTheDocument();
     // The summary opens; the plain label has no disclosure and no click.
     expect(summary?.closest("summary")).not.toBeNull();
-    expect(plain?.closest("summary, details, button")).toBeNull();
+    expect(plain?.closest("summary, button")).toBeNull();
+    expect(plain?.closest("details")).toHaveClass("transcript-group");
     expect(plain?.className).toBe(summary?.className);
     expect(plain?.parentElement).toHaveClass("transcript-step-plain");
     expect(within(steps).queryByText(/hidden by the provider/)).toBeNull();
@@ -283,6 +295,7 @@ describe("chat of a code agent", () => {
     transcriptApi(codeAgent(), page({ turns: [turn({ parts })] }));
     renderApp(`/agents/${AGENT_ID}/chat`);
     const steps = await screen.findByRole("list", { name: "Steps of turn 7" });
+    await userEvent.click(within(steps).getByText("Thought"));
     await userEvent.click(within(steps).getByText("Thinking"));
     const strong = within(steps).getByText("the rule");
     expect(strong.tagName).toBe("STRONG");
@@ -300,9 +313,11 @@ describe("chat of a code agent", () => {
       page({ turns: [turn({ history: "missing", parts: [] })] }),
     );
     renderApp(`/agents/${AGENT_ID}/chat`);
-    expect(
-      await screen.findByText(/The tree has no history of this turn/),
-    ).toBeInTheDocument();
+    // A short label; the explanation is its tooltip.
+    expect(await screen.findByText("No step history")).toHaveAttribute(
+      "title",
+      expect.stringMatching(/The tree has no history of this turn/),
+    );
     expect(screen.getByText("the rule").tagName).toBe("STRONG");
   });
 
@@ -392,32 +407,174 @@ describe("chat of a code agent", () => {
     ).toBe(true);
   });
 
-  it("starts a new conversation after a confirm, and shows the hint", async () => {
-    const { calls } = transcriptApi(
+  it("has no new conversation button and no long text", async () => {
+    // TASK-104: the API route stays, the button and the hint go.
+    transcriptApi(
       codeAgent(),
       page({ new_conversation_hint: true, conversation_start: 7 }),
-      (call) =>
-        call.method === "POST" && call.path === `${BASE}/conversation/new`
-          ? { status: 200, body: { agent_id: AGENT_ID, after_turn: 7 } }
-          : undefined,
     );
     renderApp(`/agents/${AGENT_ID}/chat`);
-    expect(
-      await screen.findByText(/The provider refused the last two turns/),
-    ).toBeInTheDocument();
-    expect(screen.getByRole("separator")).toHaveTextContent("New conversation");
-    await userEvent.click(
-      screen.getByRole("button", { name: "Start a new conversation" }),
+    expect(await screen.findByRole("separator")).toHaveTextContent(
+      "New conversation",
     );
-    const posted = () =>
-      calls.some(
-        (c) => c.method === "POST" && c.path === `${BASE}/conversation/new`,
-      );
-    expect(posted()).toBe(false);
-    await userEvent.click(screen.getByRole("button", { name: "Start" }));
-    await waitFor(() => {
-      expect(posted()).toBe(true);
+    expect(
+      screen.queryByRole("button", { name: /new conversation/i }),
+    ).toBeNull();
+    expect(screen.queryByText(/The provider refused/)).toBeNull();
+    // No paragraph of the chat screen is long text.
+    const long = [...document.querySelectorAll(".chat p")].filter(
+      (p) => p.textContent.length > 120,
+    );
+    expect(long).toEqual([]);
+  });
+
+  it("shows each wake reason as a bubble with the colour of its kind", async () => {
+    const at = "2026-11-29T09:59:00+00:00";
+    transcriptApi(
+      codeAgent(),
+      page({
+        turns: [
+          turn({
+            sources: [
+              { kind: "schedule", data: { at } },
+              { kind: "request_decision", data: { id: 3 } },
+              {
+                kind: "attention",
+                text: "Look at me",
+                count: 1,
+                last_at: at,
+                invocation_ids: [],
+              },
+              {
+                kind: "agent_toml",
+                events: [
+                  {
+                    id: 1,
+                    kind: "agent_toml_applied",
+                    at,
+                    lines: ["x"],
+                    error: null,
+                  },
+                ],
+              },
+              {
+                kind: "agent_toml",
+                events: [
+                  {
+                    id: 2,
+                    kind: "client_updated",
+                    at,
+                    lines: ["y"],
+                    error: null,
+                  },
+                ],
+              },
+              { kind: "commit_reminder", data: null },
+              ...turn().sources,
+            ],
+          }),
+        ],
+      }),
+    );
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const turns = await screen.findByRole("list", {
+      name: "Conversation turns",
     });
+    await within(turns).findByText("Look at me");
+    const kinds = [...turns.querySelectorAll("[data-wake-kind]")].map((e) => [
+      e.getAttribute("data-wake-kind"),
+      e.className,
+    ]);
+    expect(kinds.map((k) => k[0])).toEqual([
+      "schedule",
+      "request_decision",
+      "attention",
+      "agent_toml",
+      "app_note",
+      "other",
+      "error",
+      "chat",
+    ]);
+    // Each wake reason is a bubble with a class of its kind; the operator
+    // message keeps the plain operator bubble.
+    for (const [kind, cls] of kinds) {
+      expect(cls).toContain("chat-bubble user");
+      if (kind === "chat") expect(cls).not.toContain("wake-");
+      else expect(cls).toContain(`wake-${String(kind)}`);
+    }
+  });
+
+  it("shows the model of the turn and marks a step on another model", async () => {
+    const parts: TranscriptPart[] = [
+      {
+        kind: "tool_call",
+        index: 0,
+        tool_call_id: "c1",
+        tool: "git__diff",
+        category: "tool",
+        arguments: "{}",
+        status: "ok",
+        result: "",
+        model: "main-model",
+      },
+      {
+        kind: "tool_call",
+        index: 1,
+        tool_call_id: "c2",
+        tool: "edit_file",
+        category: "tool",
+        arguments: "{}",
+        status: "denied",
+        result: "",
+        model: "fallback-model",
+      },
+      {
+        kind: "text",
+        index: 2,
+        final: true,
+        text: "Done.",
+        model: "main-model",
+      },
+    ];
+    transcriptApi(
+      codeAgent(),
+      page({
+        turns: [
+          turn({
+            parts,
+            model: "main-model",
+            models: [
+              {
+                purpose: "code_turn",
+                model: "chat-m",
+                calls: 3,
+                cost_usd: 0.1,
+              },
+              {
+                purpose: "code_judge",
+                model: "judge-m",
+                calls: 1,
+                cost_usd: 0.01,
+              },
+            ],
+          }),
+        ],
+      }),
+    );
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const steps = await screen.findByRole("list", { name: "Steps of turn 7" });
+    const turns = screen.getByRole("list", { name: "Conversation turns" });
+    expect(within(turns).getByText("main-model")).toHaveClass("turn-model");
+    expect(within(turns).getByText("Judge: judge-m")).toBeInTheDocument();
+    // The closed line names the other model and the failed call.
+    const line = within(steps).getByText("Ran 1 git command, edited 1 file");
+    const summary = line.closest("summary");
+    expect(summary).toHaveTextContent("1 failed");
+    expect(summary).toHaveTextContent("fallback-model");
+    await userEvent.click(line);
+    expect(within(steps).getByText("Show diff")).toBeInTheDocument();
+    expect(within(steps).queryByText("git__diff")).toBeNull();
+    expect(within(steps).getAllByText("fallback-model")).toHaveLength(2);
   });
 
   it("polls only while a turn runs or a message waits", () => {

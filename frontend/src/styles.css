@@ -3611,6 +3611,7 @@ td.token-cell .formula {
  * a block on the left with a rail: its steps as quiet one-line rows, then
  * the reply in full size, then a footer. */
 .transcript-turns,
+.transcript-items,
 .transcript-parts,
 .transcript-invocations {
   margin: 0;
@@ -3625,10 +3626,6 @@ td.token-cell .formula {
   color: var(--hg-color-text-muted);
   font-size: var(--hg-font-size-s);
   text-align: center;
-}
-
-.transcript-new {
-  margin-bottom: var(--hg-space-3);
 }
 
 .transcript-turns {
@@ -3706,11 +3703,84 @@ td.token-cell .formula {
   font-weight: var(--hg-font-weight-semibold);
 }
 
-code.step-tool {
-  padding: 0;
-  background: none;
+.step-tool {
   color: var(--hg-color-text);
   font-weight: var(--hg-font-weight-medium);
+}
+
+/* The steps between two texts as one summary line (TASK-104). The line
+ * wraps on a narrow screen. */
+.transcript-items {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hg-space-1);
+}
+
+.transcript-group > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hg-space-1) var(--hg-space-2);
+  min-height: 28px;
+  padding: 2px var(--hg-space-2);
+  margin-left: calc(-1 * var(--hg-space-2));
+  border-radius: var(--hg-radius-s);
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+}
+
+.transcript-group > summary:hover {
+  background: var(--hg-color-hover);
+  color: var(--hg-color-text);
+}
+
+.transcript-group > summary .chip {
+  margin-left: 0;
+}
+
+.group-line {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.transcript-group[open] > .transcript-parts {
+  padding-left: var(--hg-space-3);
+  border-left: 1px solid var(--hg-color-divider);
+}
+
+.transcript-parts > li,
+.transcript-items > li {
+  min-width: 0;
+}
+
+/* A model other than the model of the turn: a small outlined tag. */
+.step-model {
+  display: inline-block;
+  max-width: 100%;
+  padding: 0 var(--hg-space-1);
+  overflow: hidden;
+  border: 1px solid var(--hg-color-accent-text);
+  border-radius: var(--hg-radius-s);
+  color: var(--hg-color-accent-text);
+  font-family: var(--hg-font-family-code);
+  font-size: var(--hg-font-size-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.turn-model {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: var(--hg-font-family-code);
+  font-size: var(--hg-font-size-xs);
+}
+
+.turn-model.side {
+  color: var(--hg-color-accent-text);
 }
 
 .step-args {
@@ -3745,38 +3815,74 @@ code.step-tool {
   font-weight: var(--hg-font-weight-semibold);
 }
 
-/* A wake source that is not a message of the operator: an event line. */
-.transcript-event {
-  align-self: stretch;
-  max-width: 820px;
-  padding: var(--hg-space-2) var(--hg-space-3);
-  border: 1px solid var(--hg-color-divider);
-  border-radius: var(--hg-radius-m);
-  background: var(--hg-color-surface-sunken);
+/* A wake source that is not a message of the operator (TASK-104): a
+ * bubble on the user side, with a colour and an icon for each kind. The
+ * operator bubble keeps its own colour. */
+/* The default colour; each kind below sets its own (same specificity,
+ * later rule). */
+.wake {
+  --wake-text: var(--hg-color-text-muted);
+  --wake-tint: var(--hg-color-neutral-tint);
+}
+
+.chat-bubble.user.wake {
+  border-left: 3px solid var(--wake-text);
+  background: var(--wake-tint);
   font-size: var(--hg-font-size-s);
 }
 
-.transcript-event .transcript-wake-label {
-  margin: 0;
+.chat-bubble.user.wake .icon {
+  color: var(--wake-text);
 }
 
-.transcript-event p {
+.wake p {
   margin: var(--hg-space-1) 0 0;
 }
 
-.transcript-event > .chat-tool > summary {
+.wake > .chat-tool > summary {
   min-height: 0;
   padding: var(--hg-space-1) 0 0;
   font-size: var(--hg-font-size-s);
 }
 
-.transcript-event-cross {
-  border-color: color-mix(in srgb, var(--hg-color-error) 30%, transparent);
-  background: var(--hg-color-error-tint);
+.wake-schedule {
+  --wake-text: var(--hg-color-info-text);
+  --wake-tint: var(--hg-color-info-tint);
 }
 
-.transcript-event-cross .icon {
-  color: var(--hg-color-error-text);
+.wake-error {
+  --wake-text: var(--hg-color-error-text);
+  --wake-tint: var(--hg-color-error-tint);
+}
+
+.wake-attention {
+  --wake-text: var(--hg-color-warning-text);
+  --wake-tint: var(--hg-color-warning-tint);
+}
+
+.wake-request_decision {
+  --wake-text: var(--hg-color-success-text);
+  --wake-tint: var(--hg-color-success-tint);
+}
+
+.wake-agent_toml {
+  --wake-text: var(--hg-color-accent-text);
+  --wake-tint: color-mix(in srgb, var(--hg-color-accent-text) 12%, transparent);
+}
+
+.wake-app_note {
+  --wake-text: var(--hg-color-text-muted);
+  --wake-tint: var(--hg-color-neutral-tint);
+}
+
+/* A reminder, a resumed turn or dropped reasons: neutral and dashed. */
+.wake-other {
+  border-left-style: dashed;
+}
+
+.wake pre {
+  max-width: 100%;
+  overflow-x: auto;
 }
 
 .transcript-invocations {

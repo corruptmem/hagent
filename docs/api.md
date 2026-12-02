@@ -1529,6 +1529,9 @@ The page:
       "reply": "...", "reply_size": 120, "reply_cut": false,
       "cost": {"cost_usd": 0.012, "model_calls": 2, "input_tokens": 5100,
                "output_tokens": 240},
+      "model": "provider-model-a",
+      "models": [{"purpose": "code_turn", "model": "chat-model-a",
+                  "calls": 2, "cost_usd": 0.012}],
       "history": "ok", "start_lost": false,
       "sources": [{"kind": "chat", "text": "...", "at": "...",
                    "invocation_id": "<32 hex>"}],
@@ -1538,8 +1541,9 @@ The page:
         {"kind": "tool_call", "index": 1, "tool_call_id": "c1",
          "tool": "read_file", "category": "tool", "arguments": "{...}",
          "status": "ok", "result": "...", "result_cut": true,
-         "result_size": 9000},
-        {"kind": "text", "index": 2, "final": true, "text": "..."}
+         "result_size": 9000, "model": "provider-model-a"},
+        {"kind": "text", "index": 2, "final": true, "text": "...",
+         "model": "provider-model-a"}
       ]
     }
   ]
@@ -1569,6 +1573,16 @@ The page:
   dollars, the count of model calls and the input and output tokens. A
   running turn shows the calls so far. `cost` is null when the turn made
   no provider call.
+- `model` is the model of the turn: the model of most of its parts that
+  have a model (see the part field `model` below). It is null when no part
+  has a model.
+- `models` lists the provider calls of the turn and of its compaction
+  before the cache expires (TASK-99), by purpose and model, in the order
+  of the first call: `purpose` (the meter purpose, for example
+  `code_turn`, `code_sub_agent`, `code_judge` or `code_compaction`),
+  `model` (the model ID that the app sent), `calls` and `cost_usd`. A
+  turn with no provider call has an empty list. The name of `model` comes
+  from the provider. It can differ from the model ID of `models`.
 - `history`: `ok`, `empty` (the run of the turn has no saved step yet),
   `missing` (the tree holds no run of the turn: the turn ended before its
   model run, or the tree removed its run, see "Code agents") or
@@ -1598,6 +1612,11 @@ A **part** has `kind` and `index`, and the fields of its kind:
 | `compaction` | `source` (`summary` or `provider`), `text`: the summary. |
 | `note` | `name`, `text`: a message of a capability, for example a reminder. The name `refusal_recovery` marks a step of the refusal recovery (see "Refusal recovery"). The name `cache_compaction` marks a compaction before the prompt cache expired (see "Compaction before the cache expires"). These notes come after the other parts of the turn. |
 | `other` | `name`: a part of another type. |
+
+The parts `thinking`, `text` and `tool_call` also have `model`: the model
+name of the response that holds the part, as the provider gave it. It is
+null when the response had no model name, and for a tool call that only
+the events of a running turn show.
 
 #### Refusal recovery
 
