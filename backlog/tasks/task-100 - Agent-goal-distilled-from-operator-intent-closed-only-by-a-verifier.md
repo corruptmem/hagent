@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-02 00:32'
-updated_date: '2026-12-02 01:54'
+updated_date: '2026-12-02 01:59'
 labels: []
 dependencies: []
 priority: high
@@ -85,4 +85,6 @@ Review fixes (commit 0f19295):
 - N2: the prompt and the goal panel show since when a milestone waits; a new reason keeps the first time and turn.
 - N3: api.md escalation end (operator-kind decision only) and the fixed limit of 5 goal follow-ups.
 Open for the lead: set_goal does not carry waits or an open claim across a revision (older behaviour, not changed). Tests: touched files only (test_code_goal, _conversation, _brain, _capabilities, _transcript, _memory: 260 passed; changelog test) and npm run check (481 passed). The full check did not run.
+
+Lead decision on revision (commit 00ed169): set_goal keeps the wait marks of still-open milestones on a revision and drops an open claim, with a note in the revised event. Merged impl2 (04531e8): agent_toml keeps TASK-108 required_outputs and the [goal] notes; the chat, transcript.ts and help.ts keep TASK-104 (no new conversation button) plus the goal panel and route; DefinitionForm stays deleted (TASK-105) and the definition view rows drop turns.goal. Touched tests after the merge: 513 passed; npm run check 517 passed.
 <!-- SECTION:NOTES:END -->
