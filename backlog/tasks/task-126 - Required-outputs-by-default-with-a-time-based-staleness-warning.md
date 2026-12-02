@@ -1,9 +1,11 @@
 ---
 id: TASK-126
 title: 'Required outputs by default, with a time-based staleness warning'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder'
 created_date: '2026-12-02 08:36'
+updated_date: '2026-12-02 09:27'
 labels: []
 dependencies: []
 priority: high
@@ -25,3 +27,26 @@ Operator decision 2026-12-02, replacing the per-invocation check of TASK-108: ev
 - [ ] #4 The per-invocation missing_output check is removed; tests updated; the Outputs tab freshness matches this rule
 - [ ] #5 Docs (api.md agent.toml and wake reasons, design-code-first), help text and a changes/ fragment
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. agent.toml: each output is required by default; required = false opts out; the old list form loads as required with a note. [freshness] stale_after_seconds (default 300) and a per-output stale_after_seconds; a bad value makes the file invalid, so the last valid version stays. Stored form: optional_outputs, stale_after_seconds, output_stale_after (an old stored form loads with all outputs required).
+2. outputs/staleness.py: one rule. A required output is stale when its newest write or confirmation in the current mode (else its creation) is older than its duration.
+3. Overview (TASK-125 tab): required outputs fresh within the duration, stale after; optional outputs age only. API: required (bool), stale_after_seconds.
+4. Waker check_stale_outputs on the schedule timer: one failure per agent and set of stale keys (fingerprint stale_outputs:<keys>, source stale_outputs), text says to write or confirm within the duration or set required = false; no repeat while the set stays the same; clears when none is stale. Live and shadow.
+5. Remove the per-invocation missing_output check (runtime, oneoff, contract) and its source filter; records keep the failure value readable.
+6. Docs (api.md agent.toml and wake reasons, design-code-first), help text, changes/TASK-126.md, tests.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Built: agent_toml.py makes each output required (required = false opts out; the old kinds list loads as true with a note); [freshness] stale_after_seconds (10..604800, default 300) and a per-output stale_after_seconds; a bad value makes the file invalid. Declarations.required_outputs is now key -> seconds; stored form gets optional_outputs, freshness, output_stale_after; an old stored form loads with all outputs required. outputs/staleness.py holds the one rule (newest write in the agent's mode, confirmations count, else creation time). Overview freshness uses it (required: fresh/stale by duration; optional: age only); API required is bool plus stale_after_seconds. Waker.check_stale_outputs runs on the 60 s schedule timer, live and shadow: one error failure per new set (fingerprint stale_outputs:<keys>, source stale_outputs), no repeat for the same set, clears a pending reason when nothing is stale; in-memory state, so a restart warns once more. Removed the per-invocation missing_output check (runtime, oneoff, contract helpers, CodeCalls.written, the test-run missing_outputs/warning fields); records keep the failure value. output.set code text, client modules and the template uv.lock hash regenerated. Tests: test_code_required_outputs.py rewritten; test_output_history time rule and stale_outputs; declarations and turn tool tests updated. npm run check passes; harness screenshots at 360 and 1440 px have no overflow.
+
+Follow-up: a stored form from before TASK-126 is stored again on a reload of the same file (declarations._same_outputs_rule), so required = false takes effect without a file edit; test added. A changed stale set drops the pending reason of the old set (Waker._drop_pending); test added.
+
+Lead follow-up: the reported stale set is stored per agent (table code_stale_outputs, migration 20261202091040), so an app restart adds no second reason and never fails a fix attempt; restart test added. Merged impl2: task files and uv.lock taken from task-125, client modules regenerated (no change) and wheel hash updated with wheel --lock; help.ts entries checked.
+
+Review S1-S3: code_stale_outputs keeps keys, cleared_at and recheck_attempt (migration not yet merged, so edited in place). S1: a cleared set with no new key warns again only after STALE_REWARN_HOLD (1 h); a new key warns at once; a smaller set adds nothing. S2: staleness counts from the latest of the last write, the creation and the last mode change (staleness.mode_since from agent_versions); tab and check share it. S3: when a fix attempt is open on the warning and the set is still stale one duration after adopted_at, the set is reported once per attempt, so _fails_attempt counts it. Tests: flap, new key, smaller set, fix attempt, restart with hold, mode switch both directions.
+<!-- SECTION:NOTES:END -->

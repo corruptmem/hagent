@@ -211,26 +211,36 @@ def _last_event(
 @dataclass(frozen=True, slots=True)
 class RunDeclarations:
     """The parts of ``agent.toml`` that a one-off run uses: the entry
-    function, the invocation form and the required outputs (TASK-108)."""
+    function and the invocation form."""
 
     entry: str
     invocation: InvocationForm
-    required_outputs: Mapping[str, tuple[str, ...]]
+
+
+def _same_outputs_rule(last: Declarations, decl: Declarations) -> bool:
+    """True if the stored version has the required outputs of the file.
+    A row from before TASK-126 has no optional outputs and no durations: a
+    reload of the same file stores the parsed form again (TASK-126)."""
+    return (
+        last.optional_outputs == decl.optional_outputs
+        and last.stale_after_seconds == decl.stale_after_seconds
+        and dict(last.output_stale_after) == dict(decl.output_stale_after)
+    )
 
 
 def entry_of(run_tree: RunTree, last: Declarations | None) -> RunDeclarations:
-    """The entry function, the invocation form and the required outputs of
-    a one-off run (``code/oneoff.py``): the form check of ``agent.toml`` in
-    the run tree, else the last valid version, else the defaults. It records
+    """The entry function and the invocation form of a one-off run
+    (``code/oneoff.py``): the form check of ``agent.toml`` in the run tree,
+    else the last valid version, else the defaults. It records
     nothing and applies nothing, so a test run never changes the
     declarations."""
     data = _read(run_tree)
     parsed = data if isinstance(data, Invalid) else parse(data)
     if not isinstance(parsed, Invalid):
-        return RunDeclarations(parsed.entry, parsed.invocation, parsed.required_outputs)
+        return RunDeclarations(parsed.entry, parsed.invocation)
     if last is not None:
-        return RunDeclarations(last.entry, last.invocation, last.required_outputs)
-    return RunDeclarations(DEFAULT_ENTRY, "dict", {})
+        return RunDeclarations(last.entry, last.invocation)
+    return RunDeclarations(DEFAULT_ENTRY, "dict")
 
 
 def _read(run_tree: RunTree) -> bytes | Invalid:
@@ -573,7 +583,12 @@ class DeclarationSync:
 
         def store(conn: sqlite3.Connection) -> bool:
             last = get_last_valid(conn, agent.id)
-            if last is not None and last.sha256 == decl.sha256 and not lines:
+            if (
+                last is not None
+                and last.sha256 == decl.sha256
+                and not lines
+                and _same_outputs_rule(last, decl)
+            ):
                 return False
             _put_last_valid(conn, agent.id, decl)
             records.insert_event(conn, agent.id, APPLIED, FILE_NAME, applied)

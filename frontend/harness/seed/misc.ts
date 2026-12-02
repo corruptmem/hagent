@@ -591,8 +591,11 @@ export function outputsOf(id: string): OutputState[] {
     entity_id: null,
     created_at: ago(20 * DAY),
     last_shadow: null,
+    mode: "live" as const,
   };
   const flow = outputHistoryOf(id, "flow_target");
+  const heating = outputWrite("heating_mode", 3, 12, "eco");
+  const windowOpen = outputWrite("window_open", 1, 180, false);
   return [
     {
       ...base,
@@ -611,9 +614,12 @@ export function outputsOf(id: string): OutputState[] {
       last_confirmed: ago(5 * MINUTE),
       unique_id: `hagent_${id.slice(0, 8)}_flow_target`,
       updated_at: ago(5 * MINUTE),
-      required: ["event", "schedule"],
+      required: true,
+      stale_after_seconds: 300,
       last_live: flow.find((w) => !w.shadow) ?? null,
       last_shadow: flow.find((w) => w.shadow) ?? null,
+      last: flow.find((w) => !w.shadow) ?? null,
+      changed_at: ago(5 * MINUTE),
       freshness: "fresh",
     },
     {
@@ -628,8 +634,11 @@ export function outputsOf(id: string): OutputState[] {
       last_confirmed: ago(12 * MINUTE),
       unique_id: `hagent_${id.slice(0, 8)}_heating_mode`,
       updated_at: ago(12 * MINUTE),
-      required: [],
-      last_live: outputWrite("heating_mode", 3, 12, "eco"),
+      required: true,
+      stale_after_seconds: 600,
+      last_live: heating,
+      last: heating,
+      changed_at: ago(12 * MINUTE),
       freshness: "stale",
     },
     {
@@ -644,9 +653,12 @@ export function outputsOf(id: string): OutputState[] {
       last_confirmed: ago(3 * HOUR),
       unique_id: `hagent_${id.slice(0, 8)}_window_open`,
       updated_at: ago(3 * HOUR),
-      required: null,
-      last_live: outputWrite("window_open", 1, 180, false),
-      freshness: "fresh",
+      required: false,
+      stale_after_seconds: null,
+      last_live: windowOpen,
+      last: windowOpen,
+      changed_at: ago(8 * HOUR),
+      freshness: null,
     },
     {
       ...base,
@@ -660,8 +672,11 @@ export function outputsOf(id: string): OutputState[] {
       last_confirmed: null,
       unique_id: `hagent_${id.slice(0, 8)}_boost_until`,
       updated_at: ago(20 * DAY),
-      required: null,
+      required: false,
+      stale_after_seconds: null,
       last_live: null,
+      last: null,
+      changed_at: null,
       freshness: "missing",
     },
   ];

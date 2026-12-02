@@ -1090,10 +1090,10 @@ def handle(invocation):
 """
 
 
-async def test_test_invoke_reports_missing_required_outputs(real: Real) -> None:
-    """TASK-108: a test invocation checks the required outputs of the
-    agent.toml in the tree, with the filter of its kind. An output.set call
-    (a dry run) counts as a write. A test adds nothing to the wake."""
+async def test_test_invoke_has_no_per_invocation_output_check(real: Real) -> None:
+    """TASK-126: a test invocation no longer checks the required outputs
+    (the periodic stale check replaced the TASK-108 check). An output.set
+    call is a dry run. The old list form of required still loads."""
     agent = await _code_agent(real, tools__self=True)
     assert real.h.outputs is not None
     await real.h.outputs.component.create(agent.id, "output", ROOM_OUTPUT)
@@ -1102,8 +1102,8 @@ async def test_test_invoke_reports_missing_required_outputs(real: Real) -> None:
     result = await real.turn.cli(agent, "code.test_invoke", {"kind": "event"})
     data = result.data
     assert data["status"] == "ok", data
-    assert data["missing_outputs"] == ["room"]
-    assert "room" in data["warning"]
+    assert "missing_outputs" not in data
+    assert "warning" not in data
     result = await real.turn.cli(
         agent, "code.test_invoke", {"kind": "event", "text": "set"}
     )

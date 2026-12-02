@@ -78,30 +78,51 @@ MAX_DEPTH = 32
 DEFAULT_ENTRY = "agent:handle"
 MAX_ITEMS = 1000
 MAX_OUTPUTS = 500
-# The field of an output table that marks the output as required (TASK-108).
+# The field of an output table that opts the output out of the required
+# outputs (TASK-126): each output is required unless ``required = false``.
 REQUIRED_FIELD = "required"
-# The invocation kinds that the source filter of a required output names.
+# The field of an output table, and of the ``[freshness]`` table, that sets
+# the staleness duration in seconds (TASK-126).
+STALE_FIELD = "stale_after_seconds"
+DEFAULT_STALE_AFTER = 300
+MIN_STALE_AFTER = 10
+MAX_STALE_AFTER = 7 * 24 * 3600
+# The invocation kinds of the old list form of ``required`` (TASK-108). The
+# list form loads as ``required = true``, with a note.
 REQUIRED_KINDS = ("event", "schedule", "call", "peer", "input")
-_REQUIRED_MSG = (
-    "required takes true, false or a list of invocation kinds: "
-    + ", ".join(REQUIRED_KINDS)
+_REQUIRED_MSG = "required takes true or false"
+_STALE_MSG = (
+    f"{STALE_FIELD} takes a whole number of seconds from {MIN_STALE_AFTER} "
+    f"to {MAX_STALE_AFTER}"
+)
+_KINDS_NOTE = (
+    "outputs.{key}.required: a list of invocation kinds is no longer "
+    "supported. The output is required: write or confirm it within its "
+    "staleness duration. Write required = true, or required = false to "
+    "make the output optional."
 )
 
 
-def _required(value: Any) -> tuple[str, ...] | str | None:
-    """The kinds of a ``required`` value: ``()`` for each kind, ``None``
-    for not required, or a message."""
-    if value is True:
-        return ()
-    if value is False:
-        return None
-    if not isinstance(value, list) or not value:
-        return _REQUIRED_MSG
-    if any(not isinstance(k, str) or k not in REQUIRED_KINDS for k in value):
-        return _REQUIRED_MSG
-    if len(set(value)) != len(value):
-        return "each invocation kind in required must be unique"
-    return tuple(value)
+def _required(value: Any) -> bool | str:
+    """True for a required output, False for an optional one, or a
+    message. The old list form of invocation kinds counts as True."""
+    if isinstance(value, bool):
+        return value
+    kinds = isinstance(value, list) and bool(value)
+    if kinds and all(isinstance(k, str) and k in REQUIRED_KINDS for k in value):
+        return True
+    return _REQUIRED_MSG
+
+
+def _stale_after(value: Any) -> int | str:
+    """A staleness duration in seconds, or a message."""
+    if (
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and MIN_STALE_AFTER <= value <= MAX_STALE_AFTER
+    ):
+        return value
+    return _STALE_MSG
 
 
 MAX_LIST = 200
@@ -293,6 +314,15 @@ class IndexSection(_Strict):
     )
 
 
+class FreshnessSection(_Strict):
+    """``stale_after_seconds``: the staleness duration of each required
+    output that sets no duration of its own (TASK-126)."""
+
+    stale_after_seconds: Annotated[
+        int, Field(ge=MIN_STALE_AFTER, le=MAX_STALE_AFTER, strict=True)
+    ] = DEFAULT_STALE_AFTER
+
+
 class AgentToml(_Strict):
     """The form of ``agent.toml``.
 
@@ -315,6 +345,7 @@ class AgentToml(_Strict):
     ] = Field(default_factory=dict)
     tools: ToolsSection = ToolsSection()
     index: IndexSection = IndexSection()
+    freshness: FreshnessSection = FreshnessSection()
     inputs: Annotated[
         dict[str, dict[str, JsonValue]], Field(max_length=MAX_OUTPUTS)
     ] = Field(default_factory=dict)
@@ -352,12 +383,26 @@ class Declarations:
     llm_hidden: tuple[str, ...]
     index_exclude: tuple[str, ...]
     inputs: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
-    # The required outputs (TASK-108): each key to the invocation kinds that
-    # must write it. An empty tuple: each kind.
-    required_outputs: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    # TASK-126: each output is required, apart from the keys in
+    # ``optional_outputs`` (``required = false``). A required output must
+    # get a write or a confirmation within its staleness duration: its own
+    # ``stale_after_seconds``, else the one of ``[freshness]``.
+    optional_outputs: tuple[str, ...] = ()
+    stale_after_seconds: int = DEFAULT_STALE_AFTER
+    output_stale_after: Mapping[str, int] = field(default_factory=dict)
     # Notes for the agent about a valid file, for example an ignored table.
     # The stored form leaves them out.
     notes: tuple[str, ...] = field(default=(), compare=False)
+
+    @property
+    def required_outputs(self) -> dict[str, int]:
+        """Each required output key to its staleness duration in seconds."""
+        optional = set(self.optional_outputs)
+        return {
+            key: self.output_stale_after.get(key, self.stale_after_seconds)
+            for key in self.outputs
+            if key not in optional
+        }
 
     def to_data(self) -> dict[str, Any]:
         """The JSON form that the app stores as the last valid version."""
@@ -371,13 +416,19 @@ class Declarations:
             "tools": {"llm_hidden": list(self.llm_hidden)},
             "index": {"exclude": list(self.index_exclude)},
             "inputs": {k: dict(v) for k, v in self.inputs.items()},
-            "required_outputs": {k: list(v) for k, v in self.required_outputs.items()},
+            "optional_outputs": list(self.optional_outputs),
+            "freshness": {STALE_FIELD: self.stale_after_seconds},
+            "output_stale_after": dict(self.output_stale_after),
         }
 
     @classmethod
     def from_data(cls, sha256: str, data: Mapping[str, Any]) -> Declarations:
-        """The stored form back. The app wrote it, so it is trusted."""
+        """The stored form back. The app wrote it, so it is trusted. A form
+        from before TASK-126 has no ``optional_outputs``: each output is
+        required, with the default duration. Its ``required_outputs`` (the
+        invocation kinds of TASK-108) no longer counts."""
         wake = data.get("wake")
+        freshness = data.get("freshness") or {}
         return cls(
             sha256=sha256,
             entry=str(data.get("entry") or DEFAULT_ENTRY),
@@ -389,9 +440,11 @@ class Declarations:
             llm_hidden=tuple((data.get("tools") or {}).get("llm_hidden") or ()),
             index_exclude=tuple((data.get("index") or {}).get("exclude") or ()),
             inputs=dict(data.get("inputs") or {}),
-            required_outputs={
-                str(k): tuple(str(i) for i in v)
-                for k, v in (data.get("required_outputs") or {}).items()
+            optional_outputs=tuple(str(k) for k in data.get("optional_outputs") or ()),
+            stale_after_seconds=int(freshness.get(STALE_FIELD) or DEFAULT_STALE_AFTER),
+            output_stale_after={
+                str(k): int(v)
+                for k, v in (data.get("output_stale_after") or {}).items()
             },
         )
 
@@ -555,7 +608,7 @@ def parse(data: bytes) -> Declarations | Invalid:  # noqa: PLR0911 - one return 
     except RecursionError:
         return Invalid(digest, (Message(FILE_NAME, _DEEP),))
     if notes and isinstance(checked, Declarations):
-        return replace(checked, notes=notes)
+        return replace(checked, notes=(*notes, *checked.notes))
     return checked
 
 
@@ -574,7 +627,7 @@ def _checked(digest: str, model: AgentToml) -> Declarations | Invalid:
             schedules[schedule.id] = schedule.spec()
         except ValidationError as err:
             found += messages_of(err, ("schedules", index))
-    outputs, required = _outputs_of(model, found)
+    outputs = _outputs_of(model, found)
     inputs: dict[str, dict[str, Any]] = {}
     for key, fields in model.inputs.items():
         if "key" in fields:
@@ -593,34 +646,57 @@ def _checked(digest: str, model: AgentToml) -> Declarations | Invalid:
         wake_cron=None if model.wake is None else model.wake.cron,
         subscriptions=subscriptions,
         schedules=schedules,
-        outputs=outputs,
+        outputs=outputs.specs,
         llm_hidden=tuple(dict.fromkeys(model.tools.llm_hidden)),
         index_exclude=tuple(dict.fromkeys(model.index.exclude)),
         inputs=inputs,
-        required_outputs=required,
+        optional_outputs=outputs.optional,
+        stale_after_seconds=model.freshness.stale_after_seconds,
+        output_stale_after=outputs.stale_after,
+        notes=outputs.notes,
     )
 
 
-def _outputs_of(
-    model: AgentToml, found: list[Message]
-) -> tuple[dict[str, dict[str, Any]], dict[str, tuple[str, ...]]]:
-    """The output specs and the required outputs (TASK-108) of the file.
-    Each message goes into ``found``."""
+@dataclass(frozen=True, slots=True)
+class _Outputs:
+    """The output tables of the file: the HA specs and the fields of the
+    app (TASK-126)."""
+
+    specs: dict[str, dict[str, Any]]
+    optional: tuple[str, ...]
+    stale_after: dict[str, int]
+    notes: tuple[str, ...]
+
+
+def _outputs_of(model: AgentToml, found: list[Message]) -> _Outputs:
+    """The output specs, the optional outputs, the staleness durations and
+    the notes of the file. Each message goes into ``found``."""
     outputs: dict[str, dict[str, Any]] = {}
-    required: dict[str, tuple[str, ...]] = {}
+    optional: list[str] = []
+    stale_after: dict[str, int] = {}
+    notes: list[str] = []
     for key, table in model.outputs.items():
         if "key" in table:
             found.append(Message(f"outputs.{key}.key", "the table name is the key"))
             continue
-        # ``required`` belongs to the app, not to the HA output: the spec
-        # never sees it.
+        # ``required`` and ``stale_after_seconds`` belong to the app, not to
+        # the HA output: the spec never sees them.
         fields = dict(table)
         if REQUIRED_FIELD in fields:
-            kinds = _required(fields.pop(REQUIRED_FIELD))
-            if isinstance(kinds, str):
-                found.append(Message(f"outputs.{key}.{REQUIRED_FIELD}", kinds))
-            elif kinds is not None:
-                required[key] = kinds
+            value = fields.pop(REQUIRED_FIELD)
+            required = _required(value)
+            if isinstance(required, str):
+                found.append(Message(f"outputs.{key}.{REQUIRED_FIELD}", required))
+            elif not required:
+                optional.append(key)
+            elif isinstance(value, list):
+                notes.append(_KINDS_NOTE.format(key=key))
+        if STALE_FIELD in fields:
+            seconds = _stale_after(fields.pop(STALE_FIELD))
+            if isinstance(seconds, str):
+                found.append(Message(f"outputs.{key}.{STALE_FIELD}", seconds))
+            else:
+                stale_after[key] = seconds
         try:
             outputs[key] = OutputSpec.model_validate({"key": key, **fields}).to_data()
         except ValidationError as err:
@@ -632,7 +708,7 @@ def _outputs_of(
                 else Message(f"outputs.{key}.{m.loc}", m.msg)
                 for m in messages_of(err)
             ]
-    return outputs, required
+    return _Outputs(outputs, tuple(optional), stale_after, tuple(notes))
 
 
 def _table_messages(section: str, key: str, err: ValidationError) -> list[Message]:

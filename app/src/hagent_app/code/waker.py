@@ -15,7 +15,9 @@ conversation turn only for them:
   ``check_schedules`` adds the ``schedule`` reason for the ``[wake]`` cron
   of ``agent.toml``, or 24 hours after the last turn. ``check_dirty`` adds
   the ``commit_reminder`` reason for a tree that stays dirty for the
-  reminder interval.
+  reminder interval. ``check_stale_outputs`` adds one ``error`` reason for
+  each new set of stale required outputs (TASK-126, see
+  ``outputs/staleness.py``).
 - **Turns.** A turn goes to the bound ``TurnStarter``. One turn runs at a
   time for each agent. Reasons that arrive during a turn join it before
   its next model request (``deliver``, TASK-80.3). A reason that arrives
@@ -76,7 +78,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta, tzinfo
 from typing import TYPE_CHECKING, Any, Protocol
@@ -86,6 +88,7 @@ from hagent_app.agents import store as agent_store
 from hagent_app.agents.models import AgentNotFoundError
 from hagent_app.agents.service import AgentReader
 from hagent_app.code import history, wake_store
+from hagent_app.code.contract import fingerprint_part
 from hagent_app.code.wake_store import FingerprintRow
 from hagent_app.code.wakes import DAY, Failure, Wake, admit
 from hagent_app.providers.errors import provider_request_id
@@ -101,6 +104,7 @@ if TYPE_CHECKING:
     from hagent_app.code.precompaction import Plan
     from hagent_app.code.records import CodeRecord
     from hagent_app.http.events import ChangeEvents
+    from hagent_app.outputs.staleness import StaleOutput
     from hagent_app.repos.service import RepoService
     from hagent_app.storage import Database
 
@@ -244,6 +248,8 @@ class WakeParts:
     - ``budget_left``: the rest of the daily budget of an agent in USD, or
       ``None`` when the app cannot tell. With it, no turn starts while the
       budget is spent.
+    - ``stale_outputs``: the stale required outputs of an agent in its
+      current mode (TASK-126), or ``None`` to check none.
     - ``now``: the clock (tests set it).
     """
 
@@ -254,6 +260,9 @@ class WakeParts:
     time_zone: Callable[[], tzinfo] = lambda: UTC
     events: ChangeEvents | None = None
     budget_left: Callable[[str], Awaitable[Decimal | None]] | None = None
+    stale_outputs: (
+        Callable[[Agent, datetime], Awaitable[Sequence[StaleOutput]]] | None
+    ) = None
     now: Callable[[], datetime] = lambda: datetime.now(UTC)
 
 
@@ -294,11 +303,142 @@ class _State:
 
 
 # The record failures that become a wake failure of the kind ``error``.
-# ``missing_output``: an invocation did not write a required output
-# (TASK-108).
-_ERROR_FAILURES = frozenset(
-    {"exception", "limit", "start", "outputs", "missing_output"}
-)
+# Old records can hold ``missing_output`` (TASK-108); TASK-126 replaced that
+# check with the stale-outputs warning, so no new record gets it.
+_ERROR_FAILURES = frozenset({"exception", "limit", "start", "outputs"})
+
+
+# The source of a stale-outputs warning (TASK-126).
+STALE_SOURCE = "stale_outputs"
+
+
+def stale_fingerprint(stale: Sequence[StaleOutput]) -> str:
+    """``stale_outputs:<keys>``: the sorted keys, joined by commas."""
+    keys = ",".join(sorted(s.key for s in stale))
+    return f"{STALE_SOURCE}:{fingerprint_part(keys)}"
+
+
+# Up to this many minutes, a duration of the warning text shows minutes.
+_SHOW_MINUTES = 120
+
+
+def _minutes(seconds: float) -> str:
+    minutes = int(seconds // 60)
+    if minutes < 1:
+        return f"{int(seconds)} s"
+    if minutes < _SHOW_MINUTES:
+        return f"{minutes} min"
+    return f"{minutes // 60} h"
+
+
+def stale_text(stale: Sequence[StaleOutput], now: datetime) -> str:
+    """The text of a stale-outputs warning: each key, how long it had no
+    write, its duration, and what the agent must do."""
+    parts = []
+    for item in sorted(stale, key=lambda s: s.key):
+        since = datetime.fromisoformat(item.since)
+        if since.tzinfo is None:
+            since = since.replace(tzinfo=UTC)
+        age = _minutes((now - since).total_seconds())
+        parts.append(
+            f"{item.key} (no write for {age}, duration {_minutes(item.seconds)})"
+        )
+    return (
+        "these required outputs are stale: "
+        + ", ".join(parts)
+        + ". Agents must keep each required output up to date: write each "
+        "value, or confirm an unchanged value (send it again), within its "
+        "staleness duration (agent.toml: stale_after_seconds of the output "
+        "or of [freshness]). Set required = false on an output that does not "
+        "need this."
+    )
+
+
+# A cleared stale-outputs warning warns again for a set with no new key only
+# after it stayed clear this long (a runaway guard: an output that goes
+# stale and fresh again and again starts at most one turn per hour).
+STALE_REWARN_HOLD = timedelta(hours=1)
+
+
+def _drop_pending(
+    conn: sqlite3.Connection, agent_id: str, fingerprint: str, at: str
+) -> None:
+    row = wake_store.load(conn, agent_id)
+    if fingerprint in row.wake.failures:
+        row.wake.drop_fingerprint(fingerprint)
+        wake_store.save(conn, agent_id, row, at)
+
+
+def _stale_decision(
+    conn: sqlite3.Connection,
+    agent_id: str,
+    stale: Sequence[StaleOutput],
+    now: datetime,
+) -> str | None:
+    """Update the stored warning of the agent for the stale outputs at
+    ``now``. Return the fingerprint to report, or ``None``. The caller holds
+    a transaction.
+
+    - No stale output: an open warning clears, and its waiting reason goes.
+    - A set with a key that the last reported set does not have: report it
+      at once.
+    - Another set (no new key): no report while the warning is open, or
+      while it was clear for less than ``STALE_REWARN_HOLD`` (it opens
+      again). After the hold, report it.
+    - The same set, still open: report it once more when a fix attempt is
+      open on it and the new worker took over at least one staleness
+      duration ago, so that the attempt fails (``_fails_attempt``).
+    """
+    at = now.isoformat()
+    row = wake_store.get_stale(conn, agent_id)
+    keys = sorted({s.key for s in stale})
+    if not keys:
+        if row is not None and row.cleared_at is None:
+            row.cleared_at = at
+            wake_store.put_stale(conn, row)
+            _drop_pending(conn, agent_id, row.fingerprint, at)
+        return None
+    if row is not None and set(keys) <= set(row.keys):
+        if row.cleared_at is None:
+            return _recheck(conn, row, keys, stale, now)
+        if now - datetime.fromisoformat(row.cleared_at) < STALE_REWARN_HOLD:
+            row.cleared_at = None
+            wake_store.put_stale(conn, row)
+            return None
+    fingerprint = stale_fingerprint(stale)
+    if row is not None and row.fingerprint != fingerprint:
+        # A reason of the old set that still waits is out of date.
+        _drop_pending(conn, agent_id, row.fingerprint, at)
+    wake_store.put_stale(conn, wake_store.StaleRow(agent_id, fingerprint, keys, at))
+    return fingerprint
+
+
+def _recheck(
+    conn: sqlite3.Connection,
+    row: wake_store.StaleRow,
+    keys: list[str],
+    stale: Sequence[StaleOutput],
+    now: datetime,
+) -> str | None:
+    """The fingerprint of an open warning to report once more for its open
+    fix attempt, or ``None``."""
+    if keys != sorted(row.keys):
+        return None
+    fp = wake_store.get_fingerprint(conn, row.agent_id, row.fingerprint)
+    if (
+        fp is None
+        or fp.attempt_at is None
+        or fp.adopted_at is None
+        or fp.blocked_at is not None
+        or row.recheck_attempt == fp.attempt_at
+    ):
+        return None
+    wait = timedelta(seconds=max(s.seconds for s in stale))
+    if now - datetime.fromisoformat(fp.adopted_at) < wait:
+        return None
+    row.recheck_attempt = fp.attempt_at
+    wake_store.put_stale(conn, row)
+    return row.fingerprint
 
 
 def failure_of(record: CodeRecord) -> Failure | None:
@@ -1617,6 +1757,46 @@ class Waker:
 
         async with self._state(agent.id).lock:
             await self.parts.db.run(check)
+
+    async def check_stale_outputs(self) -> None:
+        """Warn each code agent once for each new set of stale required
+        outputs (TASK-126), in live and in shadow mode. When no output is
+        stale any more, the warning clears: a reason that still waits goes,
+        and the next stale set warns again."""
+        source = self.parts.stale_outputs
+        if not self.enabled() or source is None:
+            return
+        now = self.parts.now()
+        for agent in await self._code_agents():
+            try:
+                stale = await source(agent, now)
+                await self._stale_check(agent.id, stale, now)
+            except Exception:
+                _LOG.exception("code agent %s: the stale output check failed", agent.id)
+
+    async def _stale_check(
+        self, agent_id: str, stale: Sequence[StaleOutput], now: datetime
+    ) -> None:
+        at = now.isoformat()
+
+        def decide(conn: sqlite3.Connection) -> str | None:
+            with transaction(conn):
+                return _stale_decision(conn, agent_id, stale, now)
+
+        async with self._state(agent_id).lock:
+            fingerprint = await self.parts.db.run(decide)
+        if fingerprint is None:
+            return
+        await self.failure(
+            agent_id,
+            Failure(
+                fingerprint=fingerprint,
+                kind="error",
+                at=at,
+                source=STALE_SOURCE,
+                case=stale_text(stale, now),
+            ),
+        )
 
     async def close(self) -> None:
         """Cancel each turn and each background step."""

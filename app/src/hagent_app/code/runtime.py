@@ -63,9 +63,6 @@ from hagent_app.code.contract import (
     invocation_data,
     invocation_kind,
     limit_fingerprint,
-    missing_fingerprint,
-    missing_outputs,
-    missing_text,
 )
 from hagent_app.code.records import CodeRecord
 from hagent_app.code.runtree import (
@@ -370,7 +367,7 @@ class CodeRuntime:
                 )
                 raise
             base = self._base(agent, invocation_id, kind, worker)
-            outcome = await self._finish(agent, request, base, out, calls.written)
+            outcome = await self._finish(agent, request, base, out)
         if worker.alive and worker.due(self.parts.clock()):
             self._spawn(self.reload(agent.id, "life", start_if_idle=True))
         return outcome
@@ -483,12 +480,9 @@ class CodeRuntime:
         request: InvocationRequest,
         base: dict[str, Any],
         out: InvokeOutcome,
-        written: set[str] | None = None,
     ) -> CodeOutcome:
         """The record and the outcome of one invocation that reached the
-        worker. ``base`` holds the record fields of ``_base``. ``written``
-        holds the output keys of the ``output.set`` calls that went
-        through."""
+        worker. ``base`` holds the record fields of ``_base``."""
         kind: InvocationKind = base["kind"]
         fields = base | {
             "started_at": out.started_at,
@@ -526,18 +520,15 @@ class CodeRuntime:
             record = await self._store(fields)
             message = f"{frame.exc_type}: {frame.message}"[:2000]
             return CodeOutcome(False, record, reason="code_failed", error=message)
-        return await self._checked(
-            agent, kind, request, frame, fields, written or set()
-        )
+        return await self._checked(agent, kind, request, frame, fields)
 
-    async def _checked(  # noqa: PLR0913, PLR0917 - one argument for each part
+    async def _checked(
         self,
         agent: Agent,
         kind: InvocationKind,
         request: InvocationRequest,
         frame: ResultFrame,
         fields: dict[str, Any],
-        written: set[str],
     ) -> CodeOutcome:
         specs = await self.parts.specs(agent.id) if self.parts.specs else {}
         definition = agent.definition
@@ -577,8 +568,6 @@ class CodeRuntime:
             "attention": result.attention,
             "log": result.log,
         }
-        # Required outputs (TASK-108): live, shadow and each kind alike.
-        missing = await self._missing(agent, kind, [*result.outputs, *written])
         if result.outputs and await self._shadow_result(agent):
             # Shadow mode (design-code-first 16): the record keeps the values,
             # and each value becomes a would-be write. No value reaches HA.
@@ -620,51 +609,10 @@ class CodeRuntime:
                     fields["invocation_id"],
                     str(err)[:500],
                 )
-        miss: Failure | None = None
-        if missing:
-            fingerprint = missing_fingerprint(missing, kind)
-            text = missing_text(missing, kind)
-            if "failure" in fields:
-                # The record keeps the app-side failure of the outputs; the
-                # miss reaches the wake on its own.
-                miss = Failure(
-                    fingerprint=fingerprint,
-                    kind="error",
-                    at=fields["started_at"],
-                    invocation_id=fields["invocation_id"],
-                    commit=fields.get("commit_sha"),
-                    dirty=fields.get("dirty"),
-                    case=text,
-                )
-            else:
-                fields |= {
-                    "failure": "missing_output",
-                    "fingerprint": fingerprint,
-                    "error": text,
-                }
         record = await self._store(fields)
-        if miss is not None:
-            await self._report(agent.id, miss)
         # The status stays ok: the caller gets the response, and the router
         # gives no fallback.
         return CodeOutcome(True, record, response=result.response)
-
-    async def _missing(
-        self, agent: Agent, kind: InvocationKind, written: list[str]
-    ) -> list[str]:
-        """The required outputs of the last valid ``agent.toml`` that the
-        invocation did not write. A read error gives none."""
-        sync = self.parts.declarations()
-        if sync is None:
-            return []
-        try:
-            last = await sync.last_valid(agent.id)
-        except Exception:
-            _LOG.exception("code agent %s: cannot read the declarations", agent.id)
-            return []
-        if last is None:
-            return []
-        return missing_outputs(last.required_outputs, kind, written)
 
     # ------------------------------------------------------------ start
 

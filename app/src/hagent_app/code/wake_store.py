@@ -1,5 +1,6 @@
 """The tables of the wake reasons and the turns of code agents (migration
-1450): ``code_wakes``, ``code_turns`` and ``code_fingerprints``.
+1450): ``code_wakes``, ``code_turns`` and ``code_fingerprints``, and the
+last stale-outputs warning of each agent (``code_stale_outputs``, TASK-126).
 
 Each function takes a connection and runs inside ``Database.run``.
 """
@@ -99,6 +100,51 @@ def save(conn: sqlite3.Connection, agent_id: str, row: WakeRow, now: str) -> Non
             row.dirty_since,
             row.schedule_checked_at,
             now,
+        ),
+    )
+
+
+@dataclass(slots=True)
+class StaleRow:
+    """The row of ``code_stale_outputs``: the last stale-outputs warning of
+    an agent (TASK-126)."""
+
+    agent_id: str
+    fingerprint: str
+    keys: list[str]
+    reported_at: str
+    cleared_at: str | None = None
+    recheck_attempt: str | None = None
+
+
+def get_stale(conn: sqlite3.Connection, agent_id: str) -> StaleRow | None:
+    """The last stale-outputs warning of an agent, or ``None``."""
+    row = conn.execute(
+        "SELECT fingerprint, keys, reported_at, cleared_at, recheck_attempt"
+        " FROM code_stale_outputs WHERE agent_id = ?",
+        (agent_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    return StaleRow(agent_id, row[0], list(json.loads(row[1])), *row[2:])
+
+
+def put_stale(conn: sqlite3.Connection, row: StaleRow) -> None:
+    """Store the last stale-outputs warning of an agent."""
+    conn.execute(
+        "INSERT INTO code_stale_outputs (agent_id, fingerprint, keys,"
+        " reported_at, cleared_at, recheck_attempt) VALUES (?, ?, ?, ?, ?, ?)"
+        " ON CONFLICT (agent_id) DO UPDATE SET fingerprint = excluded.fingerprint,"
+        " keys = excluded.keys, reported_at = excluded.reported_at,"
+        " cleared_at = excluded.cleared_at,"
+        " recheck_attempt = excluded.recheck_attempt",
+        (
+            row.agent_id,
+            row.fingerprint,
+            _dumps(sorted(row.keys)),
+            row.reported_at,
+            row.cleared_at,
+            row.recheck_attempt,
         ),
     )
 
