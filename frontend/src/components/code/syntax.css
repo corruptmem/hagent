@@ -1,0 +1,100 @@
+/*
+ * The token colours of the code browser (TASK-113). The highlighter chunk
+ * loads this file, so the main stylesheet does not grow. Each colour has a
+ * contrast of at least 4.5:1 against `--hg-color-surface-code`. The
+ * colours change no font size and no line height, so the line numbers
+ * stay aligned.
+ */
+.code-source {
+  --hg-syntax-keyword: #c11b2a;
+  --hg-syntax-string: #0a3069;
+  --hg-syntax-comment: #59636e;
+  --hg-syntax-number: #0550ae;
+  --hg-syntax-title: #7340c7;
+  --hg-syntax-type: #8a3300;
+  --hg-syntax-attr: #0550ae;
+  --hg-syntax-meta: #59636e;
+  --hg-syntax-added: #116329;
+  --hg-syntax-removed: #82071e;
+}
+
+:root[data-scheme="dark"] .code-source {
+  --hg-syntax-keyword: #ff7b72;
+  --hg-syntax-string: #a5d6ff;
+  --hg-syntax-comment: #8b949e;
+  --hg-syntax-number: #79c0ff;
+  --hg-syntax-title: #d2a8ff;
+  --hg-syntax-type: #ffa657;
+  --hg-syntax-attr: #79c0ff;
+  --hg-syntax-meta: #8b949e;
+  --hg-syntax-added: #7ee787;
+  --hg-syntax-removed: #ffa198;
+}
+
+.code-source .hljs-keyword,
+.code-source .hljs-selector-tag,
+.code-source .hljs-doctag {
+  color: var(--hg-syntax-keyword);
+}
+
+.code-source .hljs-string,
+.code-source .hljs-regexp,
+.code-source .hljs-code {
+  color: var(--hg-syntax-string);
+}
+
+.code-source .hljs-comment,
+.code-source .hljs-quote {
+  color: var(--hg-syntax-comment);
+  font-style: italic;
+}
+
+.code-source .hljs-number,
+.code-source .hljs-literal,
+.code-source .hljs-symbol,
+.code-source .hljs-bullet,
+.code-source .hljs-variable,
+.code-source .hljs-template-variable {
+  color: var(--hg-syntax-number);
+}
+
+.code-source .hljs-title,
+.code-source .hljs-section,
+.code-source .hljs-selector-id,
+.code-source .hljs-selector-class {
+  color: var(--hg-syntax-title);
+}
+
+.code-source .hljs-type,
+.code-source .hljs-built_in,
+.code-source .hljs-name {
+  color: var(--hg-syntax-type);
+}
+
+.code-source .hljs-attr,
+.code-source .hljs-attribute,
+.code-source .hljs-property,
+.code-source .hljs-params {
+  color: var(--hg-syntax-attr);
+}
+
+.code-source .hljs-meta,
+.code-source .hljs-subst {
+  color: var(--hg-syntax-meta);
+}
+
+.code-source .hljs-addition {
+  color: var(--hg-syntax-added);
+}
+
+.code-source .hljs-deletion {
+  color: var(--hg-syntax-removed);
+}
+
+.code-source .hljs-emphasis {
+  font-style: italic;
+}
+
+.code-source .hljs-strong {
+  font-weight: 600;
+}
