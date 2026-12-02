@@ -39,7 +39,14 @@ from hagent_app.providers.retry import RetryingModel
 from hagent_app.repos import ReposComponent, RepoService, agent_git
 from hagent_app.repos import accepted as accepted_mod
 from hagent_app.repos.guarded import guarded_changes
-from hagent_app.repos.render import AGENT_TOML, AGENTS_MD, core_block, operator_block
+from hagent_app.repos.render import (
+    AGENT_TOML,
+    AGENTS_MD,
+    core_block,
+    core_of,
+    definition_data,
+    operator_block,
+)
 from hagent_app.settings import SettingsComponent
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
@@ -210,6 +217,60 @@ def test_a_wider_reach_is_flagged(old: dict[str, Any], new: dict[str, Any]) -> N
     assert guard.flags(change) == ("core", "reach")
     back = Change(AGENT_TOML, _core(**new), _core(**old))
     assert guard.flags(back) == ("core",)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ({"capabilities": {"web_fetch": False}}, {}),
+        ({"capabilities": {"web_search": False}}, {}),
+        ({"capabilities": {"sub_agents": False}}, {}),
+        ({"capabilities": {"code_mode": False}}, {}),
+        ({"guardrails": {"max_outputs": 5}}, {"guardrails": {"max_outputs": 50}}),
+        ({}, {"guardrails": {"output_keys": ["k"]}}),
+        (
+            {"guardrails": {"output_platforms": ["sensor"]}},
+            {"guardrails": {"output_platforms": ["sensor", "switch"]}},
+        ),
+        (
+            {},
+            {"guardrails": {"models": [{"provider": "openai", "model": "gpt-x"}]}},
+        ),
+        ({}, {"inputs": {"entities": ["sensor.x"]}}),
+        ({"peers": {"max_depth": 2}}, {"peers": {"max_depth": 5}}),
+        ({"peers": {"max_per_hour": 2}}, {"peers": {"max_per_hour": 50}}),
+        ({"budget": {"daily_usd": 1.0}}, {"budget": {"daily_usd": 5.0}}),
+        ({"budget": {"daily_usd": 1.0}}, {"budget": {"daily_usd": None}}),
+    ],
+)
+def test_the_missed_reach_fields_are_flagged(
+    old: dict[str, Any], new: dict[str, Any]
+) -> None:
+    """Review S3: each field that widens the reach is flagged, in one
+    direction only."""
+    change = Change(AGENT_TOML, _core(**old), _core(**new))
+    assert "reach" in guard.flags(change)
+    back = Change(AGENT_TOML, _core(**new), _core(**old))
+    assert "reach" not in guard.flags(back)
+
+
+def test_a_deleted_key_is_read_with_its_default() -> None:
+    """Review S3: a core without the ``mode`` key parses as the default
+    (``live``). The reach flag reads the parsed core, so the delete of
+    ``mode = "shadow"`` is a wider reach."""
+    old = _core()
+    lines = old.decode().splitlines(keepends=True)
+    assert any(line.startswith("mode = ") for line in lines)
+    new = "".join(x for x in lines if not x.startswith("mode = ")).encode()
+    base = parse_definition(
+        json.dumps(definition(kind="code", operator_instructions="x", mode="shadow"))
+    )
+    assert (
+        parse_definition(json.dumps(definition_data(base, core_of(new) or {}))).mode
+        == "live"
+    )
+    assert "reach" in guard.flags(Change(AGENT_TOML, old, new), base)
+    assert "reach" not in guard.flags(Change(AGENT_TOML, new, old), base)
 
 
 def test_a_judge_edit_is_flagged_apart() -> None:

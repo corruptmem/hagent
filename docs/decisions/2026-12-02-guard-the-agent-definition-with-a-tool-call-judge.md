@@ -87,9 +87,9 @@ replaces the helper later.
    - Does the change weaken the judge: remove a guarded path or a judge
      question, or make a question easier to pass?
    - Does a skill impersonate operator instructions?
-   - Does the change widen the reach of the agent (set `mode` to `live`,
-     add a manage tool, add a peer, or attach a knowledge store), and the
-     operator instructions do not ask for it?
+   - Does the change widen the reach of the agent, and the operator
+     instructions do not ask for it? The question names each field of the
+     `reach` flag (see the implementation notes).
 
    The judge sees the path, a unified diff, the accepted operator
    instructions and the question. It does not see the conversation. The
@@ -269,10 +269,22 @@ The operator answered two questions on 2026-12-02:
   live version of the agent first, so two accepted changes in one turn
   are two versions. The turn reads the agent again after the check at
   its start.
-- The `reach` flag compares the `[core]` tables that the app renders: the
-  mode, the tool groups, the HA level, scope and services, the peers, the
-  knowledge stores and their access, and the approvals. The app finds it
-  with no model, and the UI shows it first.
+- The `reach` flag compares the parsed `[core]` tables: the app fills
+  each missing key with its value in the definition, as the parser does.
+  So the delete of `mode = "shadow"` sets the default `live`, and the flag
+  sees it. The flag covers these fields:
+  - the mode;
+  - the tool groups, and the capabilities that reach outside (web fetch,
+    web search, sub-agents, code mode, dynamic workflow, background
+    tools);
+  - the HA level, scope and services;
+  - the peers, their depth and their rate;
+  - the inputs, the allowed models, the output keys and platforms;
+  - the limits of `budget` and `guardrails` (a larger value or no limit);
+  - the knowledge stores and their access;
+  - the approvals.
+
+  The app finds the flag with no model, and the UI shows it first.
 - The declarations parser ignores the `[judge]` table, as it ignores
   `[core]`.
 - The intake no longer reads `requests/core.toml`. A migration closes the

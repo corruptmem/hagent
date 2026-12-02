@@ -458,7 +458,7 @@ class GuardChecker:
                     records.append(record)
                 continue
             change = item
-            marks = guard.flags(change)
+            marks = guard.flags(change, agent.definition)
             reason = self.deterministic(agent, change)
             verdict: Verdict
             if reason is not None:
@@ -723,7 +723,7 @@ class GuardHooks(AbstractCapability[None]):
             item.path,
             "tool",
             accepted=False,
-            flags=guard.flags(item.change),
+            flags=guard.flags(item.change, self.agent.definition),
             reason=reason,
             answers=tuple(item.answers),
             diff=item.change.diff(),
@@ -750,7 +750,7 @@ class GuardHooks(AbstractCapability[None]):
             change.path,
             "tool",
             accepted=False,
-            flags=guard.flags(change),
+            flags=guard.flags(change, self.agent.definition),
             reason=reason,
             diff=change.diff(),
         )
@@ -845,7 +845,7 @@ class GuardHooks(AbstractCapability[None]):
                             item.path,
                             "tool",
                             accepted=True,
-                            flags=guard.flags(item.change),
+                            flags=guard.flags(item.change, self.agent.definition),
                             answers=tuple(item.answers),
                             diff=item.change.diff(),
                         )
@@ -858,7 +858,7 @@ class GuardHooks(AbstractCapability[None]):
                 item.path,
                 "tool",
                 accepted=True,
-                flags=guard.flags(item.change),
+                flags=guard.flags(item.change, self.agent.definition),
                 answers=tuple(item.answers),
                 diff=item.change.diff(),
             )
