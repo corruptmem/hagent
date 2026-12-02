@@ -641,7 +641,6 @@ class GoalState:
                 state.carry.requests_at_escalation = (
                     await requests() if requests is not None else 0
                 )
-        changed = False
         if goal is not None and goal.operator_sha != state.sha:
             if goal.status != "stale":
                 goal.status = "stale"
@@ -649,21 +648,32 @@ class GoalState:
                 goal.event(
                     state._at(), turn, "stale", "the operator instructions changed"
                 )
-                changed = True
-        elif goal is not None and goal.status == "escalated" and decided:
-            pending = goal.distil_pending or not goal.text
-            goal.status = "stale" if pending else "active"
-            goal.distil_pending = False
-            goal.idle_turns = 0
-            goal.requests_at_escalation = None
-            goal.blocked = None
-            goal.event(state._at(), turn, "resumed", "the operator decided a request")
-            changed = True
-        if changed:
-            await state.save()
+                await state.save()
+        elif decided:
+            await state.resume()
         state.distil = state.has_operator and (goal is None or goal.status == "stale")
         state.instructions = goal_instructions(goal, distil=state.distil)
         return state
+
+    async def resume(self) -> bool:
+        """End an escalation: the operator decided an operator request. The
+        turn start calls it, and also the delivery of a decision that joins
+        a running turn (TASK-127). The instructions of a running turn stay
+        as they are; the goal part of the next request shows the new
+        status. Return True if the goal was escalated."""
+        goal = self.goal
+        if goal is None or goal.status != "escalated":
+            return False
+        pending = goal.distil_pending or not goal.text
+        goal.status = "stale" if pending else "active"
+        goal.distil_pending = False
+        goal.idle_turns = 0
+        goal.requests_at_escalation = None
+        goal.blocked = None
+        goal.event(self._at(), self.turn, "resumed", "the operator decided a request")
+        await self.save()
+        self.distil = self.has_operator and goal.status == "stale"
+        return True
 
     async def save(self) -> None:
         """Write the goal file. A file over ``MAX_GOAL_BYTES`` first loses

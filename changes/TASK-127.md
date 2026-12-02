@@ -1,0 +1,1 @@
+- Code agents: a decision of the operator on an operator request ends a goal escalation also when the decision joins a running turn. Before, a chat message sent just after the decision started the turn. The decision then joined that turn, and the goal stayed escalated. Now the goal resumes before the next model request, and that request shows the new goal status.
