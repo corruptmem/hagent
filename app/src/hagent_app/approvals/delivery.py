@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any
 
 from hagent_app.agents.service import AgentReader
 from hagent_app.approvals.service import ApprovalRecord, ApprovalService
+from hagent_app.router.models import InvocationRequest
 from hagent_app.tools.base import ToolContext
 
 if TYPE_CHECKING:
@@ -200,6 +201,17 @@ class RequestDelivery:
         return True
 
 
+def handler_request(agent_id: str, decision: Mapping[str, Any]) -> InvocationRequest:
+    """The invocation of the handler code with a decision: the source and
+    the invocation kind ``operator``, and ``data.operator``."""
+    return InvocationRequest(
+        agent_id,
+        OPERATOR_SOURCE,
+        data={OPERATOR_SOURCE: dict(decision)},
+        caller={"request_id": decision.get("request_id")},
+    )
+
+
 def _mark(conn: sqlite3.Connection, request_id: str) -> bool:
     cur = conn.execute(
         "UPDATE approval_requests SET delivered_at = ? WHERE id = ? AND "
@@ -280,17 +292,7 @@ class DeliveryComponent:
             router = self.router
             if router is None:
                 return False
-            from hagent_app.router.models import (  # noqa: PLC0415 - import cycle
-                InvocationRequest,
-            )
-
-            request = InvocationRequest(
-                agent_id,
-                OPERATOR_SOURCE,
-                data={OPERATOR_SOURCE: dict(decision)},
-                caller={"request_id": decision.get("request_id")},
-            )
-            await router.submit(request)
+            await router.submit(handler_request(agent_id, decision))
             return True
 
         delivery = RequestDelivery(

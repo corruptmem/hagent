@@ -185,6 +185,7 @@ def test_the_types_of_the_entry_function() -> None:
     for kind, model in (
         ("call", hagent.CallInvocation),
         ("peer", hagent.PeerInvocation),
+        ("operator", hagent.OperatorInvocation),
         ("test", hagent.TestInvocation),
     ):
         assert isinstance(hagent.parse_invocation(base | {"kind": kind}), model)
