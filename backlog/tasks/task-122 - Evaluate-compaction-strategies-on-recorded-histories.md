@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-02 08:19'
-updated_date: '2026-12-02 08:36'
+updated_date: '2026-12-02 08:39'
 labels: []
 dependencies: []
 priority: medium
@@ -55,4 +55,6 @@ Built scripts/compaction_eval.py (dev script, not imported by the app) and app/t
 - Score: normalised exact match, or the fact at word boundaries in an answer at most 60 characters longer. --grade-model adds a separate Graded column.
 - Judge: openai-decisions:<model> (OpenAIDecisionsModel) or any chat model. The OpenRouter Jev route of the app is raw HTTP, not a pydantic-ai model, so the script does not support it.
 - Output: --out DIR gets report.md (summary plus one table per strategy) and rows.json (every row and question).
+
+Added tests: the tiered summary tier runs when ClearToolResults misses a 5% target (clear reports target_reached false), and main() runs all five strategies on a FileStepStore folder with fake models through a build seam. 37 tests in test_compaction_eval.py pass. The acceptance criteria stay open until the lead runs the script with real models.
 <!-- SECTION:NOTES:END -->

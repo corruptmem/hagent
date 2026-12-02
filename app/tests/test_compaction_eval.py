@@ -247,6 +247,23 @@ async def test_each_strategy_compacts_and_scores(strategy: str) -> None:
         _assert_paired(request)
 
 
+async def test_tiered_summarizes_when_clearing_misses_the_target() -> None:
+    fakes = Fakes()
+    options = ce.Options(
+        strategies=("clear", "tiered"), questions=3, target_fraction=0.05
+    )
+    clear, tiered = await ce.evaluate_history(
+        ce.History("h", _history()), fakes.models(), _pricer(), options
+    )
+    assert clear.error is None
+    assert clear.target_reached is False
+    assert clear.compaction["requests"] == 0
+    assert tiered.error is None
+    assert set(tiered.compaction["by_role"]) == {"summary"}
+    assert tiered.meter_matches_run_usage is True
+    assert tiered.tokens_after < clear.tokens_after
+
+
 async def test_summary_strategy_recalls_a_fact_of_its_summary() -> None:
     fakes = Fakes()
     options = ce.Options(strategies=("summarize",), questions=200, baseline=False)
@@ -653,3 +670,51 @@ def test_command_line_options() -> None:
 
 def _models() -> list[str]:
     return ["--chat-model", "openai:a", "--summary-model", "openai:b"]
+
+
+async def test_main_runs_every_strategy(tmp_path: Path) -> None:
+    store_dir = tmp_path / "brain" / ".hagent" / "history"
+    store = FileStepStore(store_dir, media_store=None)
+    await store.register_run(
+        RunRecord(run_id="run-1", conversation_id="code:a", agent_name="code")
+    )
+    await store.save_snapshot(
+        ContinuableSnapshot(run_id="run-1", step_index=1, messages=_history())
+    )
+    fakes = Fakes()
+    roles = {
+        "openai:chat": fakes.chat,
+        "openai:summary": fakes.summary,
+        "openai:question": fakes.question,
+        "openai-decisions:judge": fakes.judge,
+    }
+
+    def build(spec: str) -> Any:
+        return FunctionModel(roles[spec])
+
+    out = tmp_path / "out"
+    code = await ce.main(
+        [
+            str(tmp_path / "brain"),
+            "--out",
+            str(out),
+            "--chat-model",
+            "openai:chat",
+            "--summary-model",
+            "openai:summary",
+            "--question-model",
+            "openai:question",
+            "--judge-model",
+            "openai-decisions:judge",
+            "--questions",
+            "2",
+        ],
+        build,
+    )
+    assert code == 0
+    payload = json.loads((out / "rows.json").read_text())
+    assert [r["strategy"] for r in payload["rows"]] == list(ce.STRATEGIES)
+    assert all(r["error"] is None for r in payload["rows"])
+    assert all(r["questions"] for r in payload["rows"])
+    report = (out / "report.md").read_text()
+    assert all(f"## {name}" in report for name in ce.STRATEGIES)

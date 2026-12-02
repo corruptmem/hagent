@@ -1307,8 +1307,11 @@ def options_of(args: argparse.Namespace) -> Options:
 
 
 def models_of(
-    args: argparse.Namespace, build: Callable[[str], Model] = build_model
+    args: argparse.Namespace, build: Callable[[str], Model] | None = None
 ) -> Models:
+    """The models of the arguments. ``build`` replaces ``build_model`` (a
+    test seam)."""
+    build = build or build_model
     summary = ModelSpec(args.summary_model, build(args.summary_model))
     return Models(
         chat=ModelSpec(args.chat_model, build(args.chat_model)),
@@ -1331,7 +1334,9 @@ def models_of(
     )
 
 
-async def main(argv: Sequence[str] | None = None) -> int:
+async def main(
+    argv: Sequence[str] | None = None, build: Callable[[str], Model] | None = None
+) -> int:
     args = parse_args(argv)
     options = options_of(args)
     if (
@@ -1341,7 +1346,7 @@ async def main(argv: Sequence[str] | None = None) -> int:
         msg = "the relevance strategies need --judge-model"
         raise SystemExit(msg)
     histories = await load_histories(args.histories, args.last)
-    rows = await evaluate(histories, models_of(args), _pricer(args), options)
+    rows = await evaluate(histories, models_of(args, build), _pricer(args), options)
     write_output(args.out, rows, options)
     print(f"wrote {args.out / 'report.md'} and {args.out / 'rows.json'}")
     return 0
