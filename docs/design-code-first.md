@@ -289,9 +289,13 @@ file during the commit cannot change what the commit holds.
   folder with the rules of section 5.4 and stores the bytes with
   `hash-object --no-filters`. Each brain path of `main` that the tree no
   longer has (an old run, section 11.3) leaves the commit and the index.
-  A file that the read refuses (for example above 16 MiB) keeps the bytes
-  of `main`, and the app records the repository event
-  `brain_file_skipped` with the path and the reason. A brain folder that
+  The read takes a file of at most 16 MiB, and a conversation snapshot
+  file (`.hagent/history/<run>/snapshots/<file>`) of at most 64 MiB
+  (`brain.file_limit`, TASK-134). A file that the read refuses (for
+  example a larger file) keeps the bytes of `main`, and the app records the repository event
+  `brain_file_skipped` with the path and the reason. The prune then keeps
+  that run in the tree, up to a bound, and records `brain_run_dropped`
+  when it removes the run all the same (section 11.3, TASK-134). A brain folder that
   is not a folder of the app, or that holds more than 2,000 files or more
   than 256 MiB in all, makes no commit. The app then records the
   repository event `brain_commit_failed`.
@@ -2166,15 +2170,23 @@ holds the runner. The app binds it to the wake service at start.
   The run that the next turn continues from always stays, also behind
   many failed turns. The newest run also stays. The folder can then stay
   above the target, and the commit tries it all the same. The prune
-  removes only a run whose `run.json` is in `main`. So each run reaches
-  git before it leaves the tree. When old runs of either rule are not in
+  removes only a run that `main` holds in full: `main` holds each file of
+  the run folder with the same size (`RepoService.brain_held`,
+  `brain.lacking`, TASK-134). So each run reaches git before it leaves the
+  tree. The commit skips a file above its limit (64 MiB for a snapshot,
+  16 MiB for each other file, section 5.3), so a run with such a file
+  never reaches git in full. The tree keeps the newest 3 of these old runs
+  (`MAX_PARTIAL_RUNS`). The prune removes the older ones all the same,
+  so that the folder size stays bounded. For each one it records the
+  repository event `brain_run_dropped` with the paths that git lacks. When old runs of either rule are not in
   `main` (for example after the migration of a large legacy history, or
   after full commits that failed on the byte bound), the app first commits
   them in batches, oldest first (`brain.batches`). So a brain folder above
   the bound comes back below it at the next commit, with no operator
   action. A full commit that still fails on a bound records the repository
   event `brain_commit_failed`. Each batch stays within
-  2,000 files and 256 MiB. The message of a batch is the message of the
+  2,000 files and 256 MiB. A run with one snapshot at the 64 MiB limit
+  fits in one batch. The message of a batch is the message of the
   commit with `(<n>/<count>)`. A run whose batch fails stays in the tree,
   and the next commit tries again. git keeps the removed runs and the
   older snapshots in earlier commits.

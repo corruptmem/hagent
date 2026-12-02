@@ -444,31 +444,50 @@ class RepoService:
     async def brain_runs(self, agent_id: str) -> set[str]:
         """The names of the run folders of the history that ``main`` holds
         (with their ``run.json``)."""
+        return set(await self.brain_held(agent_id))
+
+    async def brain_held(self, agent_id: str) -> dict[str, dict[str, int]]:
+        """For each run folder of the history that ``main`` holds (with its
+        ``run.json``): the path and the blob size of each file of the run
+        in ``main``. ``brain.lacking`` compares it with the tree
+        (TASK-134)."""
         paths = self.paths(agent_id)
         if not paths.git_dir.exists():
-            return set()
+            return {}
         git = self._git(paths)
         async with self._lock(agent_id):
             if await git.head() is None:
-                return set()
+                return {}
             out = await git.run(
                 "ls-tree",
                 "-r",
                 "-z",
-                "--name-only",
+                "-l",
                 "--full-tree",
                 BRANCH_REF,
                 "--",
                 f":(literal){brain.HISTORY_DIR}",
             )
         prefix = f"{brain.HISTORY_DIR}/"
-        found: set[str] = set()
+        held: dict[str, dict[str, int]] = {}
+        named: set[str] = set()
         for item in out.split(b"\0"):
-            name = item.decode("utf-8", "surrogateescape")
+            # <mode> <type> <object> <size, padded>\t<path>
+            meta, sep, raw = item.partition(b"\t")
+            if not sep:
+                continue
+            name = raw.decode("utf-8", "surrogateescape")
             rest = name.removeprefix(prefix)
-            if rest != name and rest.count("/") == 1 and rest.endswith("/run.json"):
-                found.add(rest.split("/", 1)[0])
-        return found
+            if rest == name or "/" not in rest:
+                continue
+            run, sub = rest.split("/", 1)
+            # A tree or a submodule has the size "-": it never matches.
+            size_field = meta.rsplit(b" ", 1)[-1].strip()
+            size = int(size_field) if size_field.isdigit() else -2
+            held.setdefault(run, {})[name] = size
+            if sub == "run.json":
+                named.add(run)
+        return {run: files for run, files in held.items() if run in named}
 
     async def commit_brain(
         self, agent_id: str, message: str, runs: Collection[str] | None = None

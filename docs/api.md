@@ -617,8 +617,15 @@ environment of the agent, and runs each invocation in a warm worker (see
   starts with `history:` until a copy works. A failed commit is only
   logged: the next turn commits again.
 - When the brain commit skips a file of `.hagent/` (for example a file
-  above 16 MiB), the app records the event `brain_file_skipped` with the
+  above 16 MiB, or a conversation snapshot file
+  `.hagent/history/<run>/snapshots/<file>` above 64 MiB), the app records the event `brain_file_skipped` with the
   path and `detail.reason`. `main` keeps the old bytes of that path.
+- The app removes an old turn from the tree only when `main` holds each
+  file of the turn. A turn with a file that the commit skipped stays in
+  the tree, up to the newest 3 such turns. When the app removes an older
+  one, it records the event `brain_run_dropped`. `path` is the run folder.
+  `detail.missing` lists the files that git lacks (at most 100), and
+  `detail.limit_runs` is the bound of such turns.
 - When the brain commit cannot read the brain folder (more than 2,000
   files or more than 256 MiB in all), the app commits nothing and records
   the event `brain_commit_failed`. `detail` holds `commit` (the commit

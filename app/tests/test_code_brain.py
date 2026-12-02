@@ -1093,3 +1093,154 @@ async def test_a_failed_turn_with_a_provider_call_keeps_its_run(rig: Rig) -> Non
     outcome = await rig.runner(agent, _chat("FAILED_TURN"), 2)
     assert not outcome.ok
     assert (rig.tree(agent) / HISTORY / rid / "run.json").is_file()
+
+
+def _pad_snapshots(run: Path, size: int) -> list[str]:
+    """Pad each snapshot of ``run`` to ``size`` bytes with trailing white
+    space: the JSON stays valid. Return the paths, relative to the tree."""
+    found: list[str] = []
+    for snapshot in sorted((run / "snapshots").glob("*.json")):
+        data = snapshot.read_bytes()
+        snapshot.write_bytes(data + b" " * (size - len(data)))
+        found.append(snapshot.relative_to(run.parents[2]).as_posix())
+    assert found
+    return found
+
+
+async def test_the_prune_keeps_a_run_whose_snapshot_git_skipped(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-134: a snapshot above ``MAX_SNAPSHOT_BYTES`` never reaches git,
+    and ``main`` keeps its old bytes. The prune keeps that run, up to the newest
+    ``MAX_PARTIAL_RUNS`` of such runs. It removes an older one with the
+    repository event ``brain_run_dropped``. The full commit still works.
+    When git gets the files, the prune removes the runs as usual."""
+    monkeypatch.setattr(brain, "MAX_TREE_RUNS", 1)
+    monkeypatch.setattr(brain, "MAX_PARTIAL_RUNS", 2)
+    monkeypatch.setattr(brain, "MAX_FILE_BYTES", 100_000)
+    monkeypatch.setattr(brain, "MAX_SNAPSHOT_BYTES", 200_000)
+    agent = await rig.agent()
+    history = rig.tree(agent) / HISTORY
+    skipped: dict[int, list[str]] = {}
+    for turn in range(1, 5):
+        outcome = await rig.runner(agent, _chat(f"TURN_{turn}"), turn)
+        assert outcome.ok, outcome.error
+        # The snapshot grows past the file limit after its first commit.
+        skipped[turn] = _pad_snapshots(history / run_id(agent.id, turn), 300_000)
+    names = sorted(p.name for p in history.iterdir())
+    # Run 1 is the oldest of three partial old runs: it went at turn 4.
+    assert names == [run_id(agent.id, t) for t in (2, 3, 4)]
+    dropped = await rig.repos.events(agent.id)
+    lost = [e for e in dropped if e["kind"] == brain.BRAIN_RUN_DROPPED]
+    assert [e["path"] for e in lost] == [f"{HISTORY}/{run_id(agent.id, 1)}"]
+    assert skipped[1][0] in str(lost[0]["detail"])
+    assert not await _repo_events(rig, agent.id, brain.BRAIN_FAILED)
+    paths = await _main_paths(rig, agent.id)
+    assert f"{HISTORY}/{run_id(agent.id, 4)}/run.json" in paths
+    assert not any(run_id(agent.id, 1) + "/" in p for p in paths)
+    # main holds the old bytes of each skipped snapshot, not the new ones.
+    held = await rig.repos.brain_held(agent.id)
+    local = brain.run_files(rig.tree(agent), [run_id(agent.id, 2)])
+    gap = brain.lacking(local[run_id(agent.id, 2)], held[run_id(agent.id, 2)])
+    assert gap == skipped[2]
+
+    # git gets the files: the next turn removes the old runs, with no loss.
+    monkeypatch.setattr(brain, "MAX_SNAPSHOT_BYTES", 64 * 1024 * 1024)
+    await rig.repos.commit_brain(agent.id, "store the snapshots")
+    outcome = await rig.runner(agent, _chat("TURN_5"), 5)
+    assert outcome.ok, outcome.error
+    assert [p.name for p in history.iterdir()] == [run_id(agent.id, 5)]
+    events = await rig.repos.events(agent.id)
+    assert len([e for e in events if e["kind"] == brain.BRAIN_RUN_DROPPED]) == 1
+    log = await _git(
+        rig, agent.id, "log", "--name-only", "--format=", BRANCH_REF, "--", HISTORY
+    )
+    for turn in (2, 3, 4):
+        assert skipped[turn][0] in log.split()
+
+
+async def test_a_snapshot_above_the_file_limit_reaches_git(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-134 AC1: a snapshot between ``MAX_FILE_BYTES`` and
+    ``MAX_SNAPSHOT_BYTES`` reaches git in each commit. The prune then
+    removes its run as usual, with no ``brain_run_dropped``. Each other
+    brain file keeps the limit ``MAX_FILE_BYTES``. A batch of old runs
+    holds such a snapshot too."""
+    monkeypatch.setattr(brain, "MAX_TREE_RUNS", 1)
+    monkeypatch.setattr(brain, "MAX_FILE_BYTES", 200_000)
+    monkeypatch.setattr(brain, "MAX_SNAPSHOT_BYTES", 1_000_000)
+    agent = await rig.agent()
+    tree = rig.tree(agent)
+    history = tree / HISTORY
+    padded: dict[int, list[str]] = {}
+    for turn in (1, 2, 3):
+        outcome = await rig.runner(agent, _chat(f"TURN_{turn}"), turn)
+        assert outcome.ok, outcome.error
+        padded[turn] = _pad_snapshots(history / run_id(agent.id, turn), 300_000)
+        await rig.repos.commit_brain(agent.id, f"store turn {turn}")
+    assert [p.name for p in history.iterdir()] == [run_id(agent.id, 3)]
+    assert not await _repo_events(rig, agent.id, brain.BRAIN_RUN_DROPPED)
+    assert not await _repo_events(rig, agent.id, BRAIN_SKIPPED)
+    log = await _git(
+        rig, agent.id, "log", "--name-only", "--format=", BRANCH_REF, "--", HISTORY
+    )
+    for turn in (1, 2, 3):
+        assert padded[turn][0] in log.split()
+    held = await rig.repos.brain_held(agent.id)
+    assert held[run_id(agent.id, 3)][padded[3][0]] == 300_000
+
+    # A batch of old runs reads the large snapshot too.
+    read = brain.files(tree, [run_id(agent.id, 3)])
+    assert not read.skipped
+    assert len(read.found[padded[3][0]]) == 300_000
+
+    # Each other brain file keeps the smaller limit.
+    (tree / brain.CHAT_FILE).write_text("x" * 300_000)
+    await rig.repos.commit_brain(agent.id, "big chat")
+    events = await rig.repos.events(agent.id)
+    skipped = [e["path"] for e in events if e["kind"] == BRAIN_SKIPPED]
+    assert skipped == [brain.CHAT_FILE]
+
+
+def test_file_limit_raises_only_the_snapshot_files() -> None:
+    """TASK-134: only ``.hagent/history/<run>/snapshots/<file>`` gets the
+    snapshot limit."""
+    snap = brain.MAX_SNAPSHOT_BYTES
+    other = brain.MAX_FILE_BYTES
+    assert snap > other
+    assert brain.file_limit(f"{HISTORY}/run-1/snapshots/7.json") == snap
+    for path in (
+        brain.CHAT_FILE,
+        f"{HISTORY}/run-1/events.jsonl",
+        f"{HISTORY}/run-1/snapshots",
+        f"{HISTORY}/run-1/snapshots/a/7.json",
+        f"{HISTORY}/snapshots/7.json",
+        f"{brain.BRAIN_DIR}/x/run-1/snapshots/7.json",
+    ):
+        assert brain.file_limit(path) == other, path
+    # One run with one snapshot at the limit fits in one batch.
+    assert snap + 2 * other < brain.MAX_TOTAL_BYTES
+
+
+def test_lacking_compares_the_size_and_never_matches_a_symlink(
+    tmp_path: Path,
+) -> None:
+    """TASK-134: a run file that ``main`` lacks (a snapshot above the file
+    limit at its first commit), holds with another size, or that is a
+    symlink is lacking."""
+    run = tmp_path / HISTORY / "run-1"
+    run.mkdir(parents=True)
+    (run / "run.json").write_text("{}")
+    (run / "big.json").write_text("x" * 10)
+    (run / "new.json").write_text("x" * 20)
+    (run / "link").symlink_to(run / "run.json")
+    local = brain.run_files(tmp_path, ["run-1", "nope", "../x"])
+    assert list(local) == ["run-1"]
+    prefix = f"{HISTORY}/run-1"
+    held = {f"{prefix}/run.json": 2, f"{prefix}/big.json": 5, f"{prefix}/link": 2}
+    assert brain.lacking(local["run-1"], held) == [
+        f"{prefix}/big.json",
+        f"{prefix}/link",
+        f"{prefix}/new.json",
+    ]
