@@ -17,10 +17,12 @@ Safety rules:
   never a tool of its own.
 - **Deferred calls.** ``HandleDeferredToolCalls`` refuses each deferred
   call. The approvals of hagent stay in the tool executor.
-- **Model calls.** Each model call of a capability (advisor, sub-agents,
-  dynamic workflow, judge, smart search, file understanding) goes to the
-  summary model of the definition through the model factory, so the meter
-  counts it against the daily budget of the agent. ``PurposeModel`` gives
+- **Model calls.** Each model call of a capability (advisor, judge, smart
+  search, file understanding) goes to the summary model of the definition
+  through the model factory, so the meter counts it against the daily
+  budget of the agent. The helper agent of the sub-agents and of the
+  dynamic workflow runs on the chat model, or on a model of the menu of
+  ``delegate_task`` (``model_menu``, TASK-123). ``PurposeModel`` gives
   each one its own meter purpose (``code_<capability>``). The refine round
   and the provider compaction are requests of the chat model.
 - **Provider tools.** Web search and web fetch run at the provider. The
@@ -37,10 +39,10 @@ Safety rules:
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, tzinfo
 from typing import TYPE_CHECKING, Any
 
@@ -77,7 +79,7 @@ from pydantic_ai_harness.refine_output import RefineOutput
 from pydantic_ai_harness.report_stale_files import ReportStaleFiles
 from pydantic_ai_harness.report_tool_errors import ReportToolErrors
 from pydantic_ai_harness.smart_search import SmartSearch
-from pydantic_ai_harness.sub_agents import SubAgent, SubAgents
+from pydantic_ai_harness.sub_agents import ModelOption, SubAgent, SubAgents
 from pydantic_ai_harness.tool_output_limits import (
     GREP_TOOL_NAME,
     READ_TOOL_NAME,
@@ -88,7 +90,9 @@ from pydantic_ai_harness.tool_output_limits import (
 )
 from pydantic_ai_harness.trajectory_judge import TrajectoryJudge
 
+from hagent_app.agents.definition import ModelRef
 from hagent_app.code.context import CompactAtLimit
+from hagent_app.providers.allowed_models import ModelNotAllowedError, model_key
 from hagent_app.providers.meter import current_purpose
 from hagent_app.providers.retry import agent_model
 
@@ -105,7 +109,7 @@ if TYPE_CHECKING:
     from pydantic_ai.tools import DeferredToolRequests, ToolDefinition
     from pydantic_ai_harness.memory import MemoryStore
 
-    from hagent_app.agents.definition import Capabilities
+    from hagent_app.agents.definition import AgentDefinition, Capabilities
 
 # The effort of the ``thinking`` capability when the chat model names none.
 # Pydantic AI sends ``Thinking(True)`` as ``medium`` to OpenAI and to
@@ -122,6 +126,17 @@ PURPOSE_FILE_UNDERSTANDING = "code_file_understanding"
 PURPOSE_COMPACTION = "code_compaction"
 # Runaway detectors only (TASK-117): the cost budget is the real guardrail,
 # so each count and time limit sits far above legitimate use.
+# The notes of the model menu of delegate_task (model_menu, TASK-123).
+MENU_NOTE_CHAT = (
+    "your own chat model, the default: tasks that need the same skill as you"
+)
+MENU_NOTE_SUMMARY = (
+    "the low-cost summary model: short, well-defined tasks such as a search "
+    "or a summary"
+)
+MENU_NOTE_ALLOWLIST = (
+    "a model of your allowlist (guardrails.models): pick it for the task that it suits"
+)
 # The most advisor calls of one turn.
 ADVISOR_MAX_USES = 100
 # The judge reviews the turn after each of so many model requests.
@@ -447,6 +462,11 @@ class CapabilityParts:
       review focus of the trajectory judge, or ``None``.
     - ``plan``: the plan store of the turn, or ``None`` (a new plan for each
       run). The runner loads it from the brain folder of the agent.
+    - ``helper_model``: the model of the helper agent: the chat model of the
+      agent with the sub-agent meter purpose (TASK-123). ``None``: the
+      summary model with that purpose.
+    - ``sub_models``: the model menu of ``delegate_task`` (``model_menu``),
+      or empty: no menu, and the tool has no ``model`` argument.
     """
 
     flags: Capabilities
@@ -460,6 +480,10 @@ class CapabilityParts:
     verify: GoalVerifier[None] | None = None
     judge_focus: str | None = None
     plan: PlanStore | None = None
+    helper_model: Model | None = None
+    sub_models: Mapping[str, ModelOption] = field(
+        default_factory=dict[str, ModelOption]
+    )
 
 
 def goal_capability(parts: CapabilityParts) -> Goal[None]:
@@ -472,9 +496,13 @@ def goal_capability(parts: CapabilityParts) -> Goal[None]:
 
 def helper_agent(parts: CapabilityParts) -> ModelAgent[None, str]:
     """The helper agent of the sub-agents and of the dynamic workflow: the
-    summary model, the tools of the turn, no persistence. Its tool results
-    have the same size limit as the results of the turn."""
-    model, retries = agent_model(parts.side_model(PURPOSE_SUB_AGENT))
+    chat model of the agent (``helper_model``), the tools of the turn, no
+    persistence. Its tool results have the same size limit as the results
+    of the turn."""
+    base = parts.helper_model
+    if base is None:
+        base = parts.side_model(PURPOSE_SUB_AGENT)
+    model, retries = agent_model(base)
     return ModelAgent(
         model,
         name="helper",
@@ -488,6 +516,44 @@ def helper_agent(parts: CapabilityParts) -> ModelAgent[None, str]:
         retries={"tools": TOOL_RETRIES},
         capabilities=[*output_limits(), *retries],
     )
+
+
+def model_menu(
+    definition: AgentDefinition, build: Callable[[ModelRef], Model]
+) -> dict[str, ModelOption]:
+    """The model menu of ``delegate_task`` (TASK-123), keyed by model key
+    (``<provider>/<model>``).
+
+    The menu holds the chat model (the default of a sub-agent), the summary
+    model and each model of the agent allowlist (``guardrails.models``),
+    each with a note. A model is on the menu only if the agent allows it
+    (``AgentDefinition.allows_model``) and ``build`` makes it. ``build``
+    gives the model with the sub-agent meter purpose. It raises
+    ``ModelNotAllowedError`` when the installation list of allowed models
+    (TASK-109) does not allow the model. So a model off the menu never gets
+    a request: the harness refuses its key before the delegation starts.
+    A menu with one model is no choice, so the result is then empty.
+    """
+    models = definition.models
+    candidates: list[tuple[ModelRef, str]] = [
+        (models.chat, MENU_NOTE_CHAT),
+        (models.summary_model, MENU_NOTE_SUMMARY),
+    ]
+    candidates += [
+        (ModelRef(provider=e.provider, model=e.model), MENU_NOTE_ALLOWLIST)
+        for e in definition.guardrails.models
+    ]
+    menu: dict[str, ModelOption] = {}
+    for ref, note in candidates:
+        key = model_key(ref.provider, ref.model)
+        if key in menu or not definition.allows_model(ref.provider, ref.model):
+            continue
+        try:
+            model = build(ref)
+        except ModelNotAllowedError:
+            continue
+        menu[key] = ModelOption(model, description=note)
+    return menu if len(menu) > 1 else {}
 
 
 def turn_capabilities(parts: CapabilityParts) -> list[AbstractCapability[None]]:
@@ -563,9 +629,11 @@ def _model_capabilities(parts: CapabilityParts) -> list[AbstractCapability[None]
         if flags.sub_agents:
             # Keep agent_folders unset (no definitions from files): the
             # agent can write its tree, so it could define its own
-            # sub-agents. The models menu stays empty for the same reason.
+            # sub-agents. The model menu comes from the checked definition
+            # (model_menu), not from files.
             out.append(
                 SubAgents(
+                    models=dict(parts.sub_models),
                     agents=[
                         SubAgent(
                             helper,

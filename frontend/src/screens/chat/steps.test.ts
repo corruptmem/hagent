@@ -107,6 +107,35 @@ describe("steps of a turn", () => {
     expect(stepModel(call(2, "read_file"), "x", models)).toBeNull();
   });
 
+  it("shows the model that a sub-agent call picks (TASK-123)", () => {
+    const models = [
+      { purpose: "code_turn", model: "chat-m", calls: 2, cost_usd: 0 },
+      { purpose: "code_sub_agent", model: "chat-m", calls: 1, cost_usd: 0 },
+      {
+        purpose: "code_sub_agent",
+        model: "anthropic/deep-m",
+        calls: 1,
+        cost_usd: 0,
+      },
+    ];
+    const pick = (model: string) =>
+      call(1, "delegate_task", {
+        category: "sub_agent",
+        arguments: JSON.stringify({ task: "t", model }),
+      });
+    expect(
+      stepModel(pick("openrouter/anthropic/deep-m"), "chat-m", models),
+    ).toBe("anthropic/deep-m");
+    // The chat model is the turn model: no mark.
+    expect(stepModel(pick("openai/chat-m"), "chat-m", models)).toBeNull();
+    // No pick: the default, the chat model.
+    const plain = call(2, "delegate_task", {
+      category: "sub_agent",
+      arguments: JSON.stringify({ task: "t" }),
+    });
+    expect(stepModel(plain, "chat-m", models)).toBeNull();
+  });
+
   it("names thinking, compaction and notes", () => {
     expect(
       summarize([{ kind: "thinking", index: 0, hidden: true, text: "" }], null)

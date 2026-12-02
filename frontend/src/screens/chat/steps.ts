@@ -50,6 +50,26 @@ function purposeOf(part: TranscriptPart): string | null {
 }
 
 /**
+ * The model that a `delegate_task` call picks from the model menu
+ * (TASK-123), as the meter names it, or null. A menu key is
+ * `<provider>/<model>`; the meter names the model without the provider.
+ */
+function chosenModel(part: TranscriptPart): string | null {
+  if (part.kind !== "tool_call" || part.tool !== "delegate_task") return null;
+  let args: unknown;
+  try {
+    args = JSON.parse(part.arguments);
+  } catch {
+    return null;
+  }
+  if (typeof args !== "object" || args === null) return null;
+  const key = (args as Record<string, unknown>).model;
+  if (typeof key !== "string") return null;
+  const slash = key.indexOf("/");
+  return slash < 0 ? key : key.slice(slash + 1);
+}
+
+/**
  * The model of a step when it is not the model of the turn, or null.
  *
  * - A response part has the model of its response. It compares with the
@@ -58,6 +78,8 @@ function purposeOf(part: TranscriptPart): string | null {
  *   compaction) takes the model of its purpose in `models`. It compares
  *   with the model of the turn calls in `models`: both names come from
  *   the meter, not from the provider.
+ * - A sub-agent call that picks a model of the menu (TASK-123) takes that
+ *   model, so that each call shows its own model.
  */
 export function stepModel(
   part: TranscriptPart,
@@ -65,9 +87,11 @@ export function stepModel(
   models: TurnModel[] = [],
 ): string | null {
   const purpose = purposeOf(part);
+  const main = models.find((m) => m.purpose === TURN_PURPOSE)?.model;
+  const chosen = chosenModel(part);
+  if (chosen) return chosen !== (main ?? turnModel) ? chosen : null;
   if (purpose) {
     const side = models.find((m) => m.purpose === purpose)?.model;
-    const main = models.find((m) => m.purpose === TURN_PURPOSE)?.model;
     if (side && side !== main) return side;
   }
   const model = "model" in part ? part.model : null;

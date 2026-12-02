@@ -411,11 +411,11 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "capabilities.sub_agents": {
     label: "Sub-agents",
-    help: "Code agents only. The model can give a self-contained task to a helper agent on the summary model, with the same tools. Each tool call of the helper goes through the tool executor. The cost counts against the agent budget. On by default.",
+    help: "Code agents only. The model can give a self-contained task to a helper agent with the same tools. The helper runs on the chat model. The model can pick another allowed model for one task: the summary model or a model of the allowlist. Each tool call of the helper goes through the tool executor. The cost counts against the agent budget. On by default.",
   },
   "capabilities.dynamic_workflow": {
     label: "Dynamic workflow",
-    help: "Code agents only. The model can run a short script that calls helper agents in parallel or in sequence. The script runs in the Monty sandbox. Each tool call of a helper goes through the tool executor. On by default.",
+    help: "Code agents only. The model can run a short script that calls helper agents on the chat model, in parallel or in sequence. The script runs in the Monty sandbox. Each tool call of a helper goes through the tool executor. On by default.",
   },
   "capabilities.code_mode": {
     label: "Code mode",

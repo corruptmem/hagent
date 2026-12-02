@@ -1,10 +1,11 @@
 ---
 id: TASK-123
 title: Let code turns choose a model for sub-agent tasks
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder'
 created_date: '2026-12-02 08:20'
-updated_date: '2026-12-02 08:21'
+updated_date: '2026-12-02 10:50'
 labels: []
 dependencies:
   - TASK-109
@@ -27,8 +28,20 @@ Operator decision 2026-12-02. Sub-agents (delegate_task, run_workflow) always ru
 - [ ] #4 delegate_task (and run_workflow helpers if supported) take an optional model from a menu of allowed models; the default is the agent's own chat model (operator decision), not the summary model
 <!-- AC:END -->
 
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Helper agent (delegate_task, run_workflow) runs on the agent chat model with purpose code_sub_agent (CapabilityParts.helper_model).
+2. model_menu(definition, build): chat, summary and guardrails.models entries, each with a note; only models that AgentDefinition.allows_model allows and that the provider builds (installation allowed_models raises ModelNotAllowedError); one model = no menu.
+3. Pass the menu to harness SubAgents(models=...). DynamicWorkflow has no menu in harness 0.77, so run_workflow helpers use the chat model only.
+4. Transcript: the step of a delegate_task call shows the model it picks (frontend stepModel); the footer already groups calls by purpose and model.
+5. Tests, design doc row, help text, changes/TASK-123.md.
+<!-- SECTION:PLAN:END -->
+
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Operator 2026-12-02: the default model of a sub-agent is the same model as the agent itself (its chat model). The helper's own default changes too, also without a menu choice.
+
+Implemented. Harness SubAgents model menu (keys <provider>/<model>, ModelOption with a note). A key off the menu returns 'Unknown model ...' as the tool result before any request (test_sub_agent_models.py). Menu models are built through the model factory, so the installation check of ProvidersService.check_allowed drops a refused model, and each pick is metered as code_sub_agent with its own model. Price limits of guardrails.models entries do not apply to sub-agent calls (they apply to handler calls); the cost budget still does. The choosing-a-model skill (TASK-115) is not in this branch; the menu notes are generic. Touched tests pass: test_sub_agent_models, test_code_capabilities, test_retry_layers, test_code_compaction_steps, test_code_conversation, test_changelog, frontend steps and help tests; mypy clean.
 <!-- SECTION:NOTES:END -->
