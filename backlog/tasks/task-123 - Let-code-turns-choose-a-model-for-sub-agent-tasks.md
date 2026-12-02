@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-02 08:20'
-updated_date: '2026-12-02 10:50'
+updated_date: '2026-12-02 10:54'
 labels: []
 dependencies:
   - TASK-109
@@ -44,4 +44,6 @@ Operator decision 2026-12-02. Sub-agents (delegate_task, run_workflow) always ru
 Operator 2026-12-02: the default model of a sub-agent is the same model as the agent itself (its chat model). The helper's own default changes too, also without a menu choice.
 
 Implemented. Harness SubAgents model menu (keys <provider>/<model>, ModelOption with a note). A key off the menu returns 'Unknown model ...' as the tool result before any request (test_sub_agent_models.py). Menu models are built through the model factory, so the installation check of ProvidersService.check_allowed drops a refused model, and each pick is metered as code_sub_agent with its own model. Price limits of guardrails.models entries do not apply to sub-agent calls (they apply to handler calls); the cost budget still does. The choosing-a-model skill (TASK-115) is not in this branch; the menu notes are generic. Touched tests pass: test_sub_agent_models, test_code_capabilities, test_retry_layers, test_code_compaction_steps, test_code_conversation, test_changelog, frontend steps and help tests; mypy clean.
+
+Review fixes: model_menu skips an entry on any ProviderError (for example a missing API key), so one bad allowlist entry does not stop the turn. An allowlist entry with a price limit stays off the menu (fail closed: the helper path does not check price limits). The step of a sub-agent call uses the purpose lookup only when the turn has one model for that purpose, so a call with no pick never shows a picked model. Tests added for both; touched tests, frontend steps test and mypy pass.
 <!-- SECTION:NOTES:END -->

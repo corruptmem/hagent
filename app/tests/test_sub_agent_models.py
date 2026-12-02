@@ -26,6 +26,7 @@ from hagent_app.code.capabilities import (
     turn_capabilities,
 )
 from hagent_app.providers.allowed_models import ModelNotAllowedError
+from hagent_app.providers.errors import MissingKeyError
 from hagent_app.providers.meter import current_purpose
 from helpers.agents import definition
 from helpers.code import PLAIN_CAPABILITIES
@@ -93,19 +94,32 @@ def test_a_model_that_the_installation_refuses_is_not_on_the_menu() -> None:
     assert BLOCKED not in model_menu(_definition(), _Calls().build)
 
 
-def test_a_model_that_the_agent_does_not_allow_is_never_built() -> None:
-    built: list[str] = []
+def test_a_model_that_cannot_be_built_is_skipped() -> None:
+    """A provider error (here: no API key) drops the entry, not the turn."""
     calls = _Calls()
 
     def build(ref: ModelRef) -> Model:
-        built.append(f"{ref.provider}/{ref.model}")
+        if ref.provider == "openrouter":
+            msg = "no openrouter key"
+            raise MissingKeyError(msg)
         return calls.build(ref)
 
-    agent = _definition()
-    # Only the agent's own models and its allowlist are candidates.
-    model_menu(agent, build)
-    assert set(built) <= {CHAT, SUMMARY, DEEP, BLOCKED}
-    assert all(agent.allows_model(*key.split("/", 1)) for key in built)
+    assert list(model_menu(_definition(), build)) == [CHAT, SUMMARY]
+
+
+def test_an_allowlist_entry_with_a_price_limit_is_not_on_the_menu() -> None:
+    data = definition(
+        guardrails__models=[
+            {
+                "provider": "openrouter",
+                "model": "anthropic/claude-opus-5.5",
+                "max_output_usd_per_mtok": 10,
+            },
+            {"provider": "openai", "model": "gpt-5-nano"},
+        ],
+    )
+    agent = AgentDefinition.from_json(json.dumps(data))
+    assert list(model_menu(agent, _Calls().build)) == [CHAT, SUMMARY]
 
 
 def test_one_model_is_no_menu() -> None:

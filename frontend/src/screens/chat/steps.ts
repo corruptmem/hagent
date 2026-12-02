@@ -91,8 +91,14 @@ export function stepModel(
   const chosen = chosenModel(part);
   if (chosen) return chosen !== (main ?? turnModel) ? chosen : null;
   if (purpose) {
-    const side = models.find((m) => m.purpose === purpose)?.model;
-    if (side && side !== main) return side;
+    // Only one model of the purpose names the model of this step. With
+    // more (TASK-123: a sub-agent picks a model), the step cannot tell.
+    const sides = new Set(
+      models.filter((m) => m.purpose === purpose).map((m) => m.model),
+    );
+    const [side] = sides;
+    if (sides.size === 1 && side && side !== main) return side;
+    if (sides.size > 1) return null;
   }
   const model = "model" in part ? part.model : null;
   return model && model !== turnModel ? model : null;

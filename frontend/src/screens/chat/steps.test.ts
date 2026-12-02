@@ -134,6 +134,11 @@ describe("steps of a turn", () => {
       arguments: JSON.stringify({ task: "t" }),
     });
     expect(stepModel(plain, "chat-m", models)).toBeNull();
+    // The picked model first: a call with no pick still shows no mark.
+    const reversed = [models[0], models[2], models[1]].filter(
+      (m) => m !== undefined,
+    );
+    expect(stepModel(plain, "chat-m", reversed)).toBeNull();
   });
 
   it("names thinking, compaction and notes", () => {

@@ -92,7 +92,8 @@ from pydantic_ai_harness.trajectory_judge import TrajectoryJudge
 
 from hagent_app.agents.definition import ModelRef
 from hagent_app.code.context import CompactAtLimit
-from hagent_app.providers.allowed_models import ModelNotAllowedError, model_key
+from hagent_app.providers.allowed_models import model_key
+from hagent_app.providers.errors import ProviderError
 from hagent_app.providers.meter import current_purpose
 from hagent_app.providers.retry import agent_model
 
@@ -530,9 +531,13 @@ def model_menu(
     (``AgentDefinition.allows_model``) and ``build`` makes it. ``build``
     gives the model with the sub-agent meter purpose. It raises
     ``ModelNotAllowedError`` when the installation list of allowed models
-    (TASK-109) does not allow the model. So a model off the menu never gets
-    a request: the harness refuses its key before the delegation starts.
-    A menu with one model is no choice, so the result is then empty.
+    (TASK-109) does not allow the model, and another ``ProviderError`` when
+    it cannot make the model (for example, no API key). The menu then skips
+    the model, so one bad entry does not stop the turn. An allowlist entry
+    with a price limit stays off the menu: the helper path does not check
+    price limits (fail closed). So a model off the menu never gets a
+    request: the harness refuses its key before the delegation starts. A
+    menu with one model is no choice, so the result is then empty.
     """
     models = definition.models
     candidates: list[tuple[ModelRef, str]] = [
@@ -542,6 +547,7 @@ def model_menu(
     candidates += [
         (ModelRef(provider=e.provider, model=e.model), MENU_NOTE_ALLOWLIST)
         for e in definition.guardrails.models
+        if e.max_input_usd_per_mtok is None and e.max_output_usd_per_mtok is None
     ]
     menu: dict[str, ModelOption] = {}
     for ref, note in candidates:
@@ -550,7 +556,7 @@ def model_menu(
             continue
         try:
             model = build(ref)
-        except ModelNotAllowedError:
+        except ProviderError:
             continue
         menu[key] = ModelOption(model, description=note)
     return menu if len(menu) > 1 else {}
