@@ -131,7 +131,8 @@ async def test_sigterm_ends_the_process_with_exit_code_0_in_time(
             await proc.wait()
     assert code == 0, "".join(lines)[-3000:]
     assert took < STOP_BOUND_SECONDS, f"the stop took {took:.1f} s"
-    assert (data / "backup" / "hagent.db.snapshot").exists()
+    # No backup ran: the stop makes no snapshot.
+    assert not (data / "backup" / "hagent.db.snapshot").exists()
 
 
 def test_the_watchdog_ends_a_process_that_does_not_exit(tmp_path: Path) -> None:
@@ -179,8 +180,57 @@ async def test_a_component_that_does_not_stop_is_left_behind(
     assert app.ctx is None
     assert "component hangs did not stop in 0.2 s" in caplog.text
     assert "slow: hangs 0.2 s" in caplog.text
-    # The database closed: its WAL went into the file, and the stop linked
-    # the file as its snapshot.
-    assert (config.data_dir / "backup" / "hagent.db.snapshot").samefile(
-        config.database_path
+    # The database closed: its WAL went into the file.
+    wal = Path(f"{config.database_path}-wal")
+    assert await asyncio.to_thread(lambda: not wal.exists() or not wal.stat().st_size)
+
+
+class _StartsSlowly:
+    """A component whose start takes long; the stop signal comes during
+    it."""
+
+    name = "slow"
+
+    def __init__(self, app: list[App], stop: asyncio.Event) -> None:
+        self._app = app
+        self._stop = stop
+
+    async def start(self, ctx: Any) -> None:
+        del ctx
+        # The signal came 14.9 s ago: almost all of the stop budget is gone.
+        self._app[0].stop_requested_at = time.monotonic() - 14.9
+        self._stop.set()
+
+    async def stop(self) -> None:
+        await asyncio.Event().wait()
+
+
+class _Never:
+    name = "never"
+    started = False
+
+    async def start(self, ctx: Any) -> None:
+        del ctx
+        _Never.started = True
+
+    async def stop(self) -> None:
+        return None
+
+
+async def test_a_stop_signal_during_the_start_keeps_to_the_budget(
+    fake_ha: FakeHA, tmp_path: Path
+) -> None:
+    """The start ends after the component that starts at the signal, and
+    the stop budget counts from the signal, not from the stop start."""
+    stop = asyncio.Event()
+    holder: list[App] = []
+    app = App(
+        _config(fake_ha, tmp_path / "data"),
+        [_StartsSlowly(holder, stop), _Never()],
     )
+    holder.append(app)
+    started = time.monotonic()
+    await app.run(stop)
+    assert time.monotonic() - started < 2
+    assert not _Never.started
+    assert app.ctx is None

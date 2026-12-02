@@ -16,19 +16,25 @@ ways:
 
 from __future__ import annotations
 
-import fnmatch
 import json
 import os
 import re
+import subprocess
 from dataclasses import fields
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any
 
 import jsonschema
 import pytest
 import yaml
 from hagent_app.__main__ import EXIT_SECONDS
-from hagent_app.backup.snapshot import SIDE_SUFFIXES, SNAPSHOT_DIR, SNAPSHOT_SUFFIX
+from hagent_app.backup.__main__ import STOPPED_SECONDS
+from hagent_app.backup.snapshot import (
+    MARKER_FILE,
+    SNAPSHOT_DIR,
+    SNAPSHOT_SUFFIX,
+    TOKEN_FILE,
+)
 from hagent_app.config import (
     DATABASE_FILE,
     DEFAULT_PORT,
@@ -44,12 +50,7 @@ from jsonschema import Draft7Validator, ValidationError, validators
 
 ROOT = Path(__file__).resolve().parents[2]
 APP_DIR = ROOT / "hagent"
-# The s6 grace time of the hagent service (the Dockerfile ENV).
-S6_GRACE_MS = int(
-    re.search(
-        r"S6_SERVICES_GRACETIME=(\d+)", (APP_DIR / "Dockerfile").read_text()
-    ).group(1)  # type: ignore[union-attr]
-)
+SERVICE_DIR = APP_DIR / "rootfs" / "etc" / "s6-overlay" / "s6-rc.d" / "hagent"
 LINTER_SCHEMA = Path(__file__).parent / "fixtures" / "app_linter" / "config.schema.json"
 
 # The option sections in config.yaml and the dataclass that reads each one.
@@ -165,24 +166,45 @@ def test_config_has_what_the_app_needs(config: dict[str, Any]) -> None:
     assert config["discovery"] == ["hagent"]
     # s6-overlay of the base image must be PID 1.
     assert config["init"] is False
-    # A hot backup (TASK-135): the backup leaves out each live database
-    # file, and the pre and post commands make and remove its snapshot.
+    # A hot backup (TASK-135): the pre and post commands make and remove
+    # the snapshots.
     assert config.get("backup", "hot") == "hot"
     assert config["backup_pre"].endswith(" -m hagent_app.backup pre")
     assert config["backup_post"].endswith(" -m hagent_app.backup post")
     assert config["backup_pre"].startswith("/opt/venv/bin/python ")
-    excluded = set(config["backup_exclude"])
+    # The Supervisor waits longer than the watchdog plus the finish script.
+    finish_ms = int((SERVICE_DIR / "timeout-finish").read_text().strip())
+    assert finish_ms > STOPPED_SECONDS * 1000
+    assert config["timeout"] * 1000 > EXIT_SECONDS * 1000 + finish_ms
+    # s6-overlay reads S6_SERVICES_GRACETIME only for legacy services.
+    assert "S6_SERVICES_GRACETIME" not in (APP_DIR / "Dockerfile").read_text()
+
+
+def _excluded(patterns: list[str], relative: str) -> bool:
+    """True when a pattern excludes ``/data/<relative>``. The rule of the
+    Supervisor is not confirmed: accept a match under both rules that it
+    used, ``PurePath.match`` on the full path and ``full_match`` on the path
+    in the archive (``data/...``)."""
+    full = PurePath("/data") / relative
+    archive = PurePath("data") / relative
+    by_match = any(full.match(p) for p in patterns)
+    by_full = any(archive.full_match(p) for p in patterns)
+    assert by_match == by_full, f"the rules disagree on {relative}"
+    return by_match
+
+
+def test_the_backup_holds_the_databases_and_not_the_token(
+    config: dict[str, Any],
+) -> None:
+    excluded = list(config["backup_exclude"])
+    assert _excluded(excluded, TOKEN_FILE)
     for name in (DATABASE_FILE, SchedulerConfig().job_store):
-        for suffix in ("", *SIDE_SUFFIXES):
-            assert f"*/{name}{suffix}" in excluded
-    # The snapshots stay in the backup.
-    assert not any(
-        fnmatch.fnmatch(f"data/{SNAPSHOT_DIR}/{DATABASE_FILE}{SNAPSHOT_SUFFIX}", p)
-        for p in excluded
-    )
-    # The Supervisor waits longer than s6, and s6 longer than the watchdog.
-    assert config["timeout"] * 1000 > S6_GRACE_MS + 3000
-    assert S6_GRACE_MS > EXIT_SECONDS * 1000
+        for suffix in ("", "-wal"):
+            assert not _excluded(excluded, f"{name}{suffix}")
+        assert not _excluded(excluded, f"{SNAPSHOT_DIR}/{name}{SNAPSHOT_SUFFIX}")
+    assert not _excluded(excluded, f"{SNAPSHOT_DIR}/{MARKER_FILE}")
+    assert _excluded(excluded, "workspaces")
+    assert _excluded(excluded, "workspaces/agent-1")
 
 
 # ----------------------------------------------------- the Supervisor rules
@@ -349,8 +371,50 @@ def test_translations_cover_the_schema(config: dict[str, Any]) -> None:
         _check_translation(sub, configuration[key], key)
 
 
+def _finish(code: int, tmp_path: Path) -> list[str]:
+    """Run the s6 finish script with stubs for bashio, ``timeout`` and the
+    halt. Return the commands that it ran."""
+    calls = tmp_path / "calls"
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    stub = stubs / "timeout"
+    stub.write_text(f'#!/bin/sh\necho "timeout $*" >> {calls}\n')
+    stub.chmod(0o755)
+    script = (SERVICE_DIR / "finish").read_text(encoding="utf-8")
+    script = script.replace(
+        "/run/s6-linux-init-container-results/exitcode", "/dev/null"
+    )
+    script = script.replace("exec /run/s6/basedir/bin/halt", f"echo halt >> {calls}")
+    prelude = "bashio::log.info() { :; }\nbashio::log.warning() { :; }\n"
+    body = tmp_path / "finish.sh"
+    body.write_text(prelude + script.split("\n", 2)[2], encoding="utf-8")
+    env = {**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}"}
+    subprocess.run(  # noqa: S603 - a fixed test script
+        ["/bin/bash", str(body), str(code), "0"], check=True, env=env
+    )
+    return calls.read_text().splitlines() if calls.exists() else []
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        (0, []),
+        (256, ["timeout 12 /opt/venv/bin/python -m hagent_app.backup stopped"]),
+        (
+            1,
+            ["timeout 12 /opt/venv/bin/python -m hagent_app.backup stopped", "halt"],
+        ),
+    ],
+)
+def test_the_finish_script_renews_the_snapshots_after_an_error(
+    code: int, expected: list[str], tmp_path: Path
+) -> None:
+    """Also after a kill by a signal (256), for example an OOM kill."""
+    assert _finish(code, tmp_path) == expected
+
+
 def test_service_scripts_are_executable() -> None:
-    service = APP_DIR / "rootfs" / "etc" / "s6-overlay" / "s6-rc.d" / "hagent"
+    service = SERVICE_DIR
     assert (service / "type").read_text(encoding="utf-8").strip() == "longrun"
     for name in ("run", "finish"):
         assert os.access(service / name, os.X_OK), f"{name} is not executable"

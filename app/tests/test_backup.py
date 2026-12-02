@@ -4,23 +4,35 @@ restore at start and the backup commands of the Supervisor."""
 from __future__ import annotations
 
 import asyncio
+import shutil
 import sqlite3
 import tempfile
+import time
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
 import pytest
 from hagent_app.app import App, AppContext
+from hagent_app.backup import __main__ as backup_cli
 from hagent_app.backup import control
 from hagent_app.backup import snapshot as snap
 from hagent_app.backup.__main__ import main as backup_main
 from hagent_app.backup.control import BackupComponent, send
 from hagent_app.backup.gate import GIT_WRITES, PauseTimeoutError, WriteGate
 from hagent_app.backup.snapshot import (
-    link_snapshots,
+    SNAPSHOT_KEEP_SECONDS,
+    TOKEN_FILE,
+    SnapshotError,
+    Start,
+    begin_backup,
+    end_backup,
+    ensure_token,
     make_snapshot,
-    restore_or_clear,
+    prepare_start,
+    read_marker,
+    refresh_snapshots,
     snapshot_path,
+    token_path,
 )
 from hagent_app.config import Config
 from hagent_app.repos.git import Git, Identity
@@ -156,75 +168,253 @@ def test_a_snapshot_of_a_missing_database_is_none(tmp_path: Path) -> None:
     assert make_snapshot(tmp_path / "scheduler.sqlite") is None
 
 
-def test_the_start_removes_the_link_of_a_clean_stop(tmp_path: Path) -> None:
-    database = tmp_path / "hagent.db"
-    _wal_db(database).close()
-    assert link_snapshots([database]) == 1
-    assert snapshot_path(database).samefile(database)
-    assert restore_or_clear([database]) == []
-    assert not snapshot_path(database).exists()
-    assert database.exists()
+def _rows(database: Path) -> list[str]:
+    conn = sqlite3.connect(database)
+    try:
+        return [r[0] for r in conn.execute("SELECT v FROM t ORDER BY rowid")]
+    finally:
+        conn.close()
 
 
-def test_a_database_with_wal_data_gets_no_link(tmp_path: Path) -> None:
-    database = tmp_path / "hagent.db"
-    database.write_bytes(b"x")
-    Path(f"{database}-wal").write_bytes(b"pending")
-    assert link_snapshots([database]) == 0
-    assert not snapshot_path(database).exists()
+def _pre(data: Path, databases: list[Path]) -> None:
+    """What ``backup_pre`` does to the files: the marker, then the
+    snapshots."""
+    begin_backup(data, databases)
+    for database in databases:
+        make_snapshot(database)
 
 
-def test_a_clean_stop_removes_an_older_snapshot_that_it_cannot_link(
+def _restore(data: Path, backup: Path) -> None:
+    """A Supervisor restore: remove the data folder, then copy the backup
+    into it (new files, so new inodes). The backup has no instance token."""
+    shutil.rmtree(data)
+    shutil.copytree(backup, data)
+
+
+def _backup(data: Path, backup: Path) -> None:
+    """A Supervisor backup: copy the data folder without the excluded
+    instance token."""
+    shutil.copytree(data, backup, ignore=shutil.ignore_patterns(TOKEN_FILE))
+
+
+def test_a_start_without_a_snapshot_keeps_the_live_file_and_makes_a_token(
     tmp_path: Path,
 ) -> None:
-    """A backup without ``backup_post``, then a clean stop that leaves WAL
-    data: the next start keeps the newer database."""
+    """The first start after the upgrade: no token, no snapshot."""
+    database = tmp_path / "hagent.db"
+    _wal_db(database).close()
+    assert prepare_start(tmp_path, [database]) is Start.NONE
+    assert _rows(database) == ["committed"]
+    assert token_path(tmp_path).exists()
+
+
+def test_a_crash_during_a_backup_keeps_the_newer_live_database(
+    tmp_path: Path,
+) -> None:
+    """``backup_pre``, more writes, then a crash and a start before
+    ``backup_post``: the start keeps the live file and the snapshot."""
+    database = tmp_path / "hagent.db"
+    conn = _wal_db(database)
+    ensure_token(tmp_path)
+    _pre(tmp_path, [database])
+    conn.execute("INSERT INTO t VALUES ('after the snapshot')")
+    conn.close()
+    assert prepare_start(tmp_path, [database]) is Start.BACKUP
+    assert _rows(database) == ["committed", "after the snapshot"]
+    # The copy of the data folder can still run: the snapshot stays.
+    assert _rows(snapshot_path(database)) == ["committed"]
+    assert read_marker(tmp_path) is not None
+
+
+def test_a_crash_during_a_backup_without_a_token_at_pre(tmp_path: Path) -> None:
+    """``backup_pre`` makes the token when it is missing."""
+    database = tmp_path / "hagent.db"
+    _wal_db(database).close()
+    _pre(tmp_path, [database])
+    assert prepare_start(tmp_path, [database]) is Start.BACKUP
+
+
+def test_a_restore_of_a_hot_backup_uses_the_snapshot(tmp_path: Path) -> None:
+    """The backup holds the live file (a torn copy, here newer data that is
+    not in the snapshot) and the snapshot. The restore uses the snapshot."""
+    data, backup = tmp_path / "data", tmp_path / "backup"
+    data.mkdir()
+    database = data / "hagent.db"
+    conn = _wal_db(database)
+    ensure_token(data)
+    _pre(data, [database])
+    conn.execute("INSERT INTO t VALUES ('during the copy')")
+    _backup(data, backup)
+    conn.close()
+    _restore(data, backup)
+    assert prepare_start(data, [database]) is Start.RESTORED
+    assert _rows(database) == ["committed"]
+    assert read_marker(data) is None
+    assert not snapshot_path(database).exists()
+    assert not Path(f"{database}-wal").exists()
+    assert token_path(data).exists()
+    # The next start is a normal start.
+    assert prepare_start(data, [database]) is Start.NONE
+
+
+def test_a_restore_with_the_same_inode_but_no_token_is_a_restore(
+    tmp_path: Path,
+) -> None:
+    """A file system can give a new file the inode of a removed file. The
+    missing token still shows the restore."""
+    database = tmp_path / "hagent.db"
+    conn = _wal_db(database)
+    _pre(tmp_path, [database])
+    conn.execute("INSERT INTO t VALUES ('torn')")
+    conn.close()
+    token_path(tmp_path).unlink()
+    assert prepare_start(tmp_path, [database]) is Start.RESTORED
+    assert _rows(database) == ["committed"]
+
+
+def test_a_restore_with_the_token_but_a_new_inode_is_a_restore(
+    tmp_path: Path,
+) -> None:
+    """If the exclude pattern of the token did not match, the new inode of
+    the restored file still shows the restore."""
+    database = tmp_path / "hagent.db"
+    conn = _wal_db(database)
+    _pre(tmp_path, [database])
+    conn.execute("INSERT INTO t VALUES ('torn')")
+    conn.close()
+    copy = tmp_path / "copy.db"
+    shutil.copyfile(database, copy)
+    copy.replace(database)
+    assert prepare_start(tmp_path, [database]) is Start.RESTORED
+    assert _rows(database) == ["committed"]
+
+
+def test_a_restore_of_a_backup_of_the_stopped_app_uses_the_live_file(
+    tmp_path: Path,
+) -> None:
+    """No ``backup_pre``, no snapshot: the closed live file (with its WAL
+    file after a crash) is the database."""
+    data, backup = tmp_path / "data", tmp_path / "backup"
+    data.mkdir()
+    database = data / "hagent.db"
+    conn = _wal_db(database)
+    ensure_token(data)
+    conn.execute("INSERT INTO t VALUES ('in the wal')")
+    # A crash: the WAL file stays. The copy holds it.
+    _backup(data, backup)
+    conn.close()
+    _restore(data, backup)
+    assert Path(f"{database}-wal").exists()
+    assert prepare_start(data, [database]) is Start.NONE
+    assert _rows(database) == ["committed", "in the wal"]
+
+
+def test_a_stop_after_a_crashed_backup_renews_the_snapshot(tmp_path: Path) -> None:
+    """A crash during a backup, the app stays down, a later backup of the
+    stopped app, then a restore: the renewed snapshot holds each write."""
+    data, backup = tmp_path / "data", tmp_path / "backup"
+    data.mkdir()
+    database = data / "hagent.db"
+    conn = _wal_db(database)
+    ensure_token(data)
+    _pre(data, [database])
+    conn.execute("INSERT INTO t VALUES ('after the snapshot')")
+    conn.close()
+    # The s6 finish script (``python -m hagent_app.backup stopped``).
+    assert refresh_snapshots(data, [database], time.monotonic() + 10) == 1
+    _backup(data, backup)
+    _restore(data, backup)
+    assert prepare_start(data, [database]) is Start.RESTORED
+    assert _rows(database) == ["committed", "after the snapshot"]
+
+
+def test_no_marker_means_no_renewal(tmp_path: Path) -> None:
+    database = tmp_path / "hagent.db"
+    _wal_db(database).close()
+    assert refresh_snapshots(tmp_path, [database]) == 0
+    assert not snapshot_path(database).exists()
+
+
+def test_a_renewal_replaces_the_file_and_an_open_reader_keeps_the_old_one(
+    tmp_path: Path,
+) -> None:
+    """A copy of the folder that reads the snapshot during a renewal reads
+    one consistent file: the old one."""
+    database = tmp_path / "hagent.db"
+    conn = _wal_db(database)
+    _pre(tmp_path, [database])
+    target = snapshot_path(database)
+    before = target.read_bytes()
+    with target.open("rb") as reader:
+        conn.execute("INSERT INTO t VALUES ('newer')")
+        conn.close()
+        assert refresh_snapshots(tmp_path, [database]) == 1
+        assert reader.read() == before
+    assert _rows(target) == ["committed", "newer"]
+
+
+def test_a_snapshot_with_a_deadline_stops_and_keeps_the_old_one(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "hagent.db"
+    conn = _wal_db(database)
+    conn.executemany("INSERT INTO t VALUES (?)", [("x" * 1000,)] * 20_000)
+    conn.close()
+    old = make_snapshot(database)
+    assert old is not None
+    before = old.read_bytes()
+    with pytest.raises(SnapshotError, match="did not end in time"):
+        make_snapshot(database, deadline=time.monotonic() - 1)
+    assert old.read_bytes() == before
+    assert not old.with_name(old.name + ".tmp").exists()
+
+
+def test_a_start_removes_the_snapshots_of_an_old_backup(tmp_path: Path) -> None:
+    database = tmp_path / "hagent.db"
+    _wal_db(database).close()
+    _pre(tmp_path, [database])
+    later = time.time() + SNAPSHOT_KEEP_SECONDS + 1
+    assert prepare_start(tmp_path, [database], now=later) is Start.NONE
+    assert not snapshot_path(database).exists()
+    assert read_marker(tmp_path) is None
+    assert token_path(tmp_path).exists()
+
+
+def test_a_snapshot_without_a_marker_never_replaces_a_live_file(
+    tmp_path: Path,
+) -> None:
     database = tmp_path / "hagent.db"
     conn = _wal_db(database)
     make_snapshot(database)
     conn.execute("INSERT INTO t VALUES ('newer')")
-    Path(f"{database}-journal").write_bytes(b"pending")
-    assert link_snapshots([database]) == 0
-    assert not snapshot_path(database).exists()
-    Path(f"{database}-journal").unlink()
-    assert restore_or_clear([database]) == []
-    rows = conn.execute("SELECT v FROM t").fetchall()
     conn.close()
-    assert rows == [("committed",), ("newer",)]
+    assert prepare_start(tmp_path, [database]) is Start.NONE
+    assert _rows(database) == ["committed", "newer"]
+    assert not snapshot_path(database).exists()
 
 
-def test_the_start_restores_a_snapshot_without_a_database(tmp_path: Path) -> None:
+def test_a_snapshot_without_a_marker_and_without_a_live_file_is_used(
+    tmp_path: Path,
+) -> None:
     database = tmp_path / "hagent.db"
     _wal_db(database).close()
     make_snapshot(database)
     database.unlink()
     Path(f"{database}-shm").write_bytes(b"old")
-    assert restore_or_clear([database]) == ["hagent.db"]
-    assert not snapshot_path(database).exists()
+    assert prepare_start(tmp_path, [database]) is Start.RESTORED
+    assert _rows(database) == ["committed"]
     assert not Path(f"{database}-shm").exists()
-    conn = sqlite3.connect(database)
-    try:
-        assert conn.execute("SELECT v FROM t").fetchall() == [("committed",)]
-    finally:
-        conn.close()
 
 
-def test_the_start_prefers_the_snapshot_to_a_restored_live_copy(
-    tmp_path: Path,
-) -> None:
-    """A backup that holds the live file too (the exclude patterns did not
-    match): the consistent snapshot wins."""
+def test_the_snapshot_removal_keeps_the_token(tmp_path: Path) -> None:
     database = tmp_path / "hagent.db"
-    conn = _wal_db(database)
-    make_snapshot(database)
-    conn.execute("INSERT INTO t VALUES ('after the snapshot')")
-    conn.close()
-    assert restore_or_clear([database]) == ["hagent.db"]
-    conn = sqlite3.connect(database)
-    try:
-        assert conn.execute("SELECT v FROM t").fetchall() == [("committed",)]
-    finally:
-        conn.close()
+    _wal_db(database).close()
+    _pre(tmp_path, [database])
+    token = token_path(tmp_path).read_text()
+    assert end_backup(tmp_path, [database]) is not None
+    assert not snapshot_path(database).exists()
+    assert read_marker(tmp_path) is None
+    assert token_path(tmp_path).read_text() == token
 
 
 # ------------------------------------------------------- app and restore
@@ -234,27 +424,97 @@ def _config(fake_ha: FakeHA, data_dir: Path) -> Config:
     return Config(ha_url=fake_ha.url, ha_token=fake_ha.token, data_dir=data_dir)
 
 
-async def test_a_backup_of_the_stopped_app_restores(
+async def test_a_restore_of_a_hot_backup_of_the_app(
     fake_ha: FakeHA, tmp_path: Path
 ) -> None:
-    """A clean stop links the closed database as its snapshot. A restore of
-    a backup that holds only the snapshot (the live files are excluded)
-    brings the data back."""
-    data = tmp_path / "data"
+    """The full app: a backup with a snapshot, a write after it, and a
+    restore. The app starts with the data of the snapshot, and with no
+    pause of the git writes."""
+    data, backup = tmp_path / "data", tmp_path / "backup"
     config = _config(fake_ha, data)
     app = App(config, [])
     first = (await app.start()).installation_id
+    ctx = app.ctx
+    assert ctx is not None
+    databases = snap.database_files(config)
+    await asyncio.to_thread(_pre, data, databases)
+    await ctx.db.run(
+        lambda c: c.execute("INSERT INTO app_info (key, value) VALUES ('late', '1')")
+    )
+    await asyncio.to_thread(_backup, data, backup)
     await app.stop()
-    assert snapshot_path(config.database_path).samefile(config.database_path)
-    # The restore: only what the backup holds.
-    for name in ("hagent.db", "hagent.db-wal", "hagent.db-shm"):
-        (data / name).unlink(missing_ok=True)
-    app = App(config, [])
+    _restore(data, backup)
+    app = App(config, [BackupComponent(tmp_path / "none" / "c.sock")])
     try:
-        assert (await app.start()).installation_id == first
-        assert not snapshot_path(config.database_path).exists()
+        ctx = await app.start()
+        assert ctx.installation_id == first
+        late = await ctx.db.run(
+            lambda c: c.execute("SELECT 1 FROM app_info WHERE key = 'late'").fetchone()
+        )
+        assert late is None
+        assert not _paused()
+        assert read_marker(data) is None
     finally:
         await app.stop()
+        GIT_WRITES.resume()
+
+
+async def test_a_restart_during_a_backup_keeps_the_pause(
+    fake_ha: FakeHA, tmp_path: Path, sock_dir: Path
+) -> None:
+    """A clean stop and a start during a backup: the app keeps its data,
+    renews the snapshot at the stop, and starts with the git writes
+    paused until ``resume``."""
+    data = tmp_path / "data"
+    config = _config(fake_ha, data)
+    sock = sock_dir / "control.sock"
+    app = App(config, [BackupComponent(sock)])
+    ctx = await app.start()
+    databases = snap.database_files(config)
+    assert await send(sock, "pause") == {"ok": True}
+    await asyncio.to_thread(_pre, data, databases)
+    await ctx.db.run(
+        lambda c: c.execute("INSERT INTO app_info (key, value) VALUES ('late', '1')")
+    )
+    await app.stop()
+    app = App(config, [BackupComponent(sock)])
+    try:
+        ctx = await app.start()
+        assert _paused()
+        late = await ctx.db.run(
+            lambda c: c.execute("SELECT 1 FROM app_info WHERE key = 'late'").fetchone()
+        )
+        assert late is not None
+        copy = sqlite3.connect(snapshot_path(config.database_path))
+        try:
+            row = copy.execute("SELECT 1 FROM app_info WHERE key = 'late'")
+            assert row.fetchone() == (1,)
+        finally:
+            copy.close()
+        assert await send(sock, "resume") == {"ok": True}
+        assert not _paused()
+    finally:
+        await app.stop()
+        GIT_WRITES.resume()
+
+
+async def test_a_start_after_the_pause_time_does_not_pause(
+    fake_ha: FakeHA, tmp_path: Path, sock_dir: Path
+) -> None:
+    data = tmp_path / "data"
+    config = _config(fake_ha, data)
+    app = App(config, [])
+    await app.start()
+    await app.stop()
+    await asyncio.to_thread(_pre, data, snap.database_files(config))
+    app = App(config, [BackupComponent(sock_dir / "c.sock", max_pause=0.0)])
+    try:
+        await app.start()
+        assert not _paused()
+        assert snapshot_path(config.database_path).exists()
+    finally:
+        await app.stop()
+        GIT_WRITES.resume()
 
 
 # --------------------------------------------------- the control socket
@@ -313,6 +573,7 @@ async def test_pre_pauses_and_snapshots_and_post_resumes(
     assert await _cli("post") == 0
     assert not _paused()
     assert not target.exists()
+    assert read_marker(ctx.config.data_dir) is None
 
 
 async def test_pre_without_a_running_app_makes_the_snapshot(
@@ -326,12 +587,57 @@ async def test_pre_without_a_running_app_makes_the_snapshot(
     app = App(config, [])
     await app.start()
     await app.stop()
-    snapshot_path(config.database_path).unlink()
+    assert not snapshot_path(config.database_path).exists()
     assert await _cli("pre") == 0
     assert snapshot_path(config.database_path).exists()
+    assert read_marker(data) is not None
     assert not _paused()
     assert await _cli("post") == 0
     assert not snapshot_path(config.database_path).exists()
+    assert read_marker(data) is None
+
+
+async def test_the_stopped_command_renews_the_snapshots(
+    fake_ha: FakeHA, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The s6 finish script after an exit with an error."""
+    data = tmp_path / "data"
+    monkeypatch.setenv("HAGENT_DATA_DIR", str(data))
+    monkeypatch.setenv("HAGENT_HA_TOKEN", "unused")
+    config = _config(fake_ha, data)
+    app = App(config, [])
+    await app.start()
+    await app.stop()
+    # No backup: nothing to do.
+    assert await _cli("stopped") == 0
+    assert not snapshot_path(config.database_path).exists()
+    await asyncio.to_thread(_pre, data, snap.database_files(config))
+    conn = sqlite3.connect(config.database_path)
+    with conn:
+        conn.execute("INSERT INTO app_info (key, value) VALUES ('late', '1')")
+    conn.close()
+    assert await _cli("stopped") == 0
+    copy = sqlite3.connect(snapshot_path(config.database_path))
+    try:
+        row = copy.execute("SELECT 1 FROM app_info WHERE key = 'late'")
+        assert row.fetchone() == (1,)
+    finally:
+        copy.close()
+
+
+async def test_pre_fails_removes_the_marker_and_resumes(
+    running: tuple[App, BackupComponent, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, _, _ = running
+
+    def broken(database: Path, deadline: float | None = None) -> Path | None:
+        msg = "disk full"
+        raise SnapshotError(msg)
+
+    monkeypatch.setattr(backup_cli, "make_snapshot", broken)
+    assert await _cli("pre") == 1
+    assert not _paused()
+    assert read_marker(app.config.data_dir) is None
 
 
 async def test_pre_fails_and_resumes_when_a_write_does_not_end(
@@ -354,9 +660,11 @@ async def test_pre_fails_and_resumes_when_a_write_does_not_end(
         await task
 
 
-async def test_a_pause_ends_by_itself_and_removes_the_snapshots(
+async def test_a_pause_ends_by_itself_and_keeps_the_snapshots(
     fake_ha: FakeHA, tmp_path: Path, sock_dir: Path
 ) -> None:
+    """The expiry resumes the git writes. A slow copy can still read the
+    snapshots, so they stay."""
     sock = sock_dir / "control.sock"
     data = tmp_path / "data"
     component = BackupComponent(sock, max_pause=0.1)
@@ -365,14 +673,15 @@ async def test_a_pause_ends_by_itself_and_removes_the_snapshots(
     await app.start()
     try:
         assert await send(sock, "pause") == {"ok": True}
-        make_snapshot(config.database_path)
+        _pre(data, snap.database_files(config))
         assert _paused()
         for _ in range(100):
-            if not _paused() and not snapshot_path(config.database_path).exists():
+            if not _paused():
                 break
             await asyncio.sleep(0.02)
         assert not _paused()
-        assert not snapshot_path(config.database_path).exists()
+        assert snapshot_path(config.database_path).exists()
+        assert read_marker(data) is not None
     finally:
         await app.stop()
         GIT_WRITES.resume()

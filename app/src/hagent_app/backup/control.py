@@ -12,10 +12,17 @@ line back: ``{"ok": true}`` or ``{"ok": false, "error": "..."}``.
 
 - ``pause``: pause the git write commands (``hagent_app.backup.gate``) and
   wait until no write command runs. The pause ends with ``resume``, with
-  the app stop, or after ``PAUSE_MAX_SECONDS`` (a backup that never runs
-  ``backup_post`` does not stop the agents for good). At that last end, the
-  app also removes the snapshots, which ``backup_post`` did not remove.
+  the app stop, or ``PAUSE_MAX_SECONDS`` after the start of the backup (a
+  backup that never runs ``backup_post`` does not stop the agents for
+  good). That last end keeps the snapshots: a slow copy can still read
+  them. The next ``backup_pre`` replaces them, and ``backup_post`` or a
+  later start removes them (``hagent_app.backup.snapshot``).
 - ``resume``: end the pause.
+
+An app that starts while the marker of a backup exists (the app stopped or
+crashed during the backup, and the copy of ``/data`` can still run) starts
+with the pause on. The pause ends with ``resume`` or at the same time
+limit, counted from the marker.
 """
 
 from __future__ import annotations
@@ -29,7 +36,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from hagent_app.backup.gate import GIT_WRITES, PauseTimeoutError, WriteGate
-from hagent_app.backup.snapshot import database_files, remove_snapshots
+from hagent_app.backup.snapshot import read_marker
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -74,11 +81,19 @@ class BackupComponent:
         self._server: asyncio.Server | None = None
         self._expiry: asyncio.Task[None] | None = None
         self._bound: Path | None = None
-        self._databases: list[Path] = []
 
     async def start(self, ctx: AppContext) -> None:
         """Listen on the control socket. A failure only disables hot pauses."""
-        self._databases = database_files(ctx.config)
+        marker = read_marker(ctx.config.data_dir)
+        if marker is not None and marker.age() < self._max_pause:
+            # The pause waits for no write command: none runs yet.
+            await self._gate.pause(0.0)
+            self._expire_in(self._max_pause - marker.age())
+            _LOG.warning(
+                "a backup started %.0f s ago and did not end; the git writes "
+                "wait for its end",
+                marker.age(),
+            )
         path = self._path or socket_path()
         try:
             path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -114,9 +129,7 @@ class BackupComponent:
                 await self._gate.pause(PAUSE_WAIT_SECONDS)
             except PauseTimeoutError as err:
                 return {"ok": False, "error": str(err)}
-            if self._expiry is not None:
-                self._expiry.cancel()
-            self._expiry = asyncio.create_task(self._expire())
+            self._expire_in(self._max_pause)
             _LOG.info("a backup paused the git writes")
             return {"ok": True}
         if name == "resume":
@@ -133,14 +146,19 @@ class BackupComponent:
         self._expiry = None
         self._gate.resume()
 
-    async def _expire(self) -> None:
-        await asyncio.sleep(self._max_pause)
+    def _expire_in(self, seconds: float) -> None:
+        if self._expiry is not None:
+            self._expiry.cancel()
+        self._expiry = asyncio.create_task(self._expire(seconds))
+
+    async def _expire(self, seconds: float) -> None:
+        await asyncio.sleep(max(0.0, seconds))
         _LOG.warning(
-            "the backup pause took longer than %.0f s; the git writes run again",
+            "the backup pause took longer than %.0f s; the git writes run "
+            "again, and the snapshots stay for the copy",
             self._max_pause,
         )
         self._resume()
-        await asyncio.to_thread(remove_snapshots, self._databases)
 
     async def _serve(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter

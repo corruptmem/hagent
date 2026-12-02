@@ -14,6 +14,7 @@ import os
 import signal
 import sys
 import threading
+import time
 
 from hagent_app.app import STOP_SECONDS, App
 from hagent_app.config import ConfigError, load_config
@@ -22,8 +23,9 @@ from hagent_app.storage.modes import set_umask
 _LOG = logging.getLogger("hagent_app")
 
 # The watchdog ends the process this many seconds after the stop signal.
-# It leaves the app stop its full budget, and stays inside the s6 grace time
-# (``S6_SERVICES_GRACETIME`` in the Dockerfile).
+# It leaves the app stop its full budget. s6-rc waits for the service with
+# no limit, so the watchdog is the bound of the app, and the Supervisor
+# ``timeout`` of ``config.yaml`` is the bound of the container.
 EXIT_SECONDS = STOP_SECONDS + 5.0
 
 
@@ -32,7 +34,7 @@ class _Watchdog:
 
     A thread that does not end (for example a blocked ``to_thread`` call)
     keeps the interpreter alive after ``asyncio.run`` returns. Without the
-    watchdog, s6 and then the Supervisor kill the app (exit code 137).
+    watchdog, the Supervisor kills the container (exit code 137).
     """
 
     def __init__(self, seconds: float = EXIT_SECONDS) -> None:
@@ -65,14 +67,19 @@ async def _main() -> None:
     logging.getLogger().setLevel(config.log_level)
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
+    app = App(config)
 
     def on_signal() -> None:
         _WATCHDOG.arm()
+        if app.stop_requested_at is None:
+            # The stop budget counts from the signal, also when the signal
+            # comes during the start.
+            app.stop_requested_at = time.monotonic()
         stop.set()
 
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, on_signal)
-    await App(config).run(stop)
+    await app.run(stop)
     _WATCHDOG.stopped = True
 
 

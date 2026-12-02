@@ -30,39 +30,34 @@ discovery:
   - hagent
 # The Supervisor gives the app this many seconds to stop after SIGTERM, then
 # it kills the container (exit code 137). The default is 10. The app stops
-# in its own budget of 15 s (``STOP_SECONDS``), and a watchdog ends the
-# process 20 s after SIGTERM. s6-overlay waits 25 s for the service
-# (``S6_SERVICES_GRACETIME`` in the Dockerfile). This value is longer than
-# all of them (TASK-135).
+# in its own budget of 15 s after the signal (``STOP_SECONDS``), and a
+# watchdog ends the process 20 s after the signal. s6-rc waits for the
+# service with no limit (S6_SERVICES_GRACETIME applies only to the legacy
+# services.d folder). After an exit with an error, the s6 finish script can
+# take 15 s more (timeout-finish). This value is longer than 20 + 15 s
+# (TASK-135).
 timeout: 40
 # The backup is hot: the app runs on during the backup (TASK-135). A copy of a
-# live SQLite file can be inconsistent, so the backup leaves out each
-# database file (below) and holds a consistent snapshot of it instead. The
-# Supervisor runs backup_pre in the container before its copy of /data:
-# it pauses the git writes of the agent repositories and makes the
-# snapshots in /data/backup. backup_post removes the snapshots and resumes
-# the git writes. At the first start after a restore, the app moves each
-# snapshot into the place of its database file. See DOCS.md, "Backup and
-# restore". "backup: hot" is the default, so the key is left out.
+# live SQLite file can be inconsistent, so the backup also holds a
+# consistent snapshot of each database. The Supervisor runs backup_pre in the
+# container before its copy of /data: it pauses the git writes of the agent
+# repositories, writes a marker and makes the snapshots in /data/backup.
+# backup_post removes them and resumes the git writes. At the first start
+# after a restore, the app moves each snapshot into the place of its
+# database file. See DOCS.md, "Backup and restore". "backup: hot" is the
+# default, so the key is left out.
 backup_pre: /opt/venv/bin/python -m hagent_app.backup pre
 backup_post: /opt/venv/bin/python -m hagent_app.backup post
 # The agent workspaces (/data/workspaces) hold derived data files and can be
 # large. The backup leaves them out. An agent saves a file that it must keep
-# to a knowledge store, which is in the database. The live database files
-# (hagent.db, the scheduler job store scheduler.sqlite) and their WAL,
-# shared-memory and journal files are also left out: the snapshots in
-# /data/backup replace them.
+# to a knowledge store, which is in the database. The backup also leaves out
+# the instance token (/data/backup-token): its absence tells the app that a
+# restore happened. The database files and their WAL files stay in the
+# backup: a backup of a stopped app needs them.
 backup_exclude:
   - "*/workspaces"
   - "*/workspaces/*"
-  - "*/hagent.db"
-  - "*/hagent.db-wal"
-  - "*/hagent.db-shm"
-  - "*/hagent.db-journal"
-  - "*/scheduler.sqlite"
-  - "*/scheduler.sqlite-wal"
-  - "*/scheduler.sqlite-shm"
-  - "*/scheduler.sqlite-journal"
+  - "*/backup-token"
 options:
   log_level: info
   providers:

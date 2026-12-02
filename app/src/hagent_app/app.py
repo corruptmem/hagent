@@ -27,8 +27,8 @@ from hagent_app.approvals.desk import OperatorDesk
 from hagent_app.backup import BackupComponent
 from hagent_app.backup.snapshot import (
     database_files,
-    link_snapshots,
-    restore_or_clear,
+    prepare_start,
+    refresh_snapshots,
 )
 from hagent_app.change_requests.component import RequestsComponent
 from hagent_app.code import CodeComponent
@@ -49,9 +49,9 @@ if TYPE_CHECKING:
 
 _LOG = logging.getLogger(__name__)
 
-# The stop budget of the app (TASK-135). After SIGTERM, s6-overlay waits
-# ``S6_SERVICES_GRACETIME`` (the Dockerfile), and the Supervisor waits the
-# ``timeout`` of ``config.yaml``. Each of them is longer than this budget.
+# The stop budget of the app (TASK-135), counted from the stop signal. The
+# watchdog of ``__main__`` ends the process 5 s after it, and the Supervisor
+# waits the ``timeout`` of ``config.yaml``. s6-rc sets no limit of its own.
 STOP_SECONDS = 15.0
 # The most seconds of one component stop. A component that takes longer is
 # left behind, so that the database still closes inside the budget.
@@ -520,16 +520,25 @@ class App:
         self._client = client
         self._started: list[Component] = []
         self.ctx: AppContext | None = None
+        # The ``time.monotonic`` time of the stop signal. The stop budget
+        # counts from it (``__main__`` sets it; else the stop start).
+        self.stop_requested_at: float | None = None
 
-    async def start(self) -> AppContext:
-        """Start the app. The HA connection continues in the background."""
+    async def start(self, stop: asyncio.Event | None = None) -> AppContext:
+        """Start the app. The HA connection continues in the background.
+
+        When ``stop`` is set during the start, the start ends after the
+        component that starts now: the stop then has its full budget.
+        """
         self.config.data_dir.mkdir(parents=True, exist_ok=True)
         # The sandbox users must pass through the data folder, and nothing
         # more (review-36 M2).
         secure_data_folder(self.config.data_dir)
-        # A restore of a hot backup brings the database snapshots, not the
-        # database files (TASK-135). An old snapshot goes before the open.
-        await asyncio.to_thread(restore_or_clear, database_files(self.config))
+        # After a restore of a hot backup, the snapshots replace the live
+        # files (TASK-135). This goes before the first open.
+        await asyncio.to_thread(
+            prepare_start, self.config.data_dir, database_files(self.config)
+        )
         db = await Database.open(self.config.database_path)
         installation_id = await db.run(_installation_id)
         ha = self._client or HAClient(self.config.ha_url, self.config.ha_token)
@@ -540,6 +549,9 @@ class App:
         self.ctx = AppContext(self.config, db, ha, states, installation_id)
         _LOG.info("hagent installation %s started", installation_id)
         for component in self._components:
+            if stop is not None and stop.is_set():
+                _LOG.info("the stop signal came during the start")
+                break
             await component.start(self.ctx)
             self._started.append(component)
         return self.ctx
@@ -547,13 +559,13 @@ class App:
     async def stop(self) -> None:
         """Stop the components in reverse order, then the core services.
 
-        The stop keeps to ``STOP_SECONDS`` (TASK-135). Each component has
-        ``COMPONENT_STOP_SECONDS`` at most. The app logs a component that
-        takes longer and continues with the next one. The database closes
-        last, after a checkpoint of its WAL file.
+        The stop keeps to ``STOP_SECONDS`` after the stop signal (TASK-135).
+        Each component has ``COMPONENT_STOP_SECONDS`` at most. The app logs a
+        component that takes longer and continues with the next one. The
+        database closes last, after a checkpoint of its WAL file.
         """
         started = time.monotonic()
-        deadline = started + STOP_SECONDS
+        deadline = (self.stop_requested_at or started) + STOP_SECONDS
         slow: list[str] = []
         while self._started:
             component = self._started.pop()
@@ -564,9 +576,14 @@ class App:
             await self._stop_one("ha", ctx.ha.stop(), deadline, slow)
             await ctx.db.close()
             self.ctx = None
-            # A backup of the stopped app holds the closed database files
-            # as snapshots (``hagent_app.backup.snapshot``).
-            await asyncio.to_thread(link_snapshots, database_files(self.config))
+            # The stop during or after a backup: the snapshots get each
+            # write up to now (``hagent_app.backup.snapshot``).
+            await asyncio.to_thread(
+                refresh_snapshots,
+                self.config.data_dir,
+                database_files(self.config),
+                max(deadline, time.monotonic() + 1.0),
+            )
             _LOG.info(
                 "hagent stopped in %.1f s%s",
                 time.monotonic() - started,
@@ -596,7 +613,7 @@ class App:
     async def run(self, stop: asyncio.Event) -> None:
         """Start the app, wait for ``stop``, then stop the app."""
         try:
-            await self.start()
+            await self.start(stop)
             await stop.wait()
         finally:
             await self.stop()
