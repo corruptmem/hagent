@@ -1810,6 +1810,10 @@ changes them.
   the reason of a blocker that the agent reported. `runaway`: a runaway
   limit (the output retries or the loop stop) ended a turn while the
   verifier rejected its answer.
+- A goal with an empty `text` is a placeholder (TASK-118): no goal is
+  distilled yet, but a distil turn recorded a blocker or a runaway. Its
+  status is `stale` or `escalated`. `distil_pending` is true when an
+  escalation began in a distil turn: its end asks for a distil again.
 - `blocked` is the last blocker that the agent reported with
   `report_blocked` (TASK-118): the reason, and when. It is `null` (or
   missing in an older file) when there is none. The next milestone

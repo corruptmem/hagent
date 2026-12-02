@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder-118'
 created_date: '2026-12-02 07:48'
-updated_date: '2026-12-02 08:16'
+updated_date: '2026-12-02 08:26'
 labels: []
 dependencies: []
 priority: high
@@ -57,4 +57,8 @@ Waker finding (no change made): a runaway turn ends 'failed'. _requeue puts its 
 Chat consequence for the lead: with an open goal and no progress available, the cheapest way to end a chat turn is report_blocked. Each such turn with no progress counts as an idle turn, so chat traffic alone can escalate a goal after goal_stall_turns messages. Lead decision whether that is acceptable.
 
 Lead decision applied: answer turns. A turn woken by chat, request_decision, error, invalid_result or attention (ANSWER_REASONS in goal.py) ends ok at its answer with no turn-end state and adds no idle turn; a claim made in it is still judged. Schedule, resume (goal follow-up) and commit_reminder alone keep the turn-end rule; commit_reminder is excluded because it attaches to any turn. The test rig's default wake is a chat message, so the goal tests now use rig.goal_turn (a scheduled wake). New test: test_a_chat_question_with_an_open_goal_ends_at_its_answer. Merged impl2; the long-turn test now passes.
+
+Review fixes (findings in review118):
+1. claim_goal_done refuses a claim in the turn of a rejection (rejected_now), like set_goal. CLAIM_JUDGED now says to end the turn and claim again in the next turn. So the judge runs at most once after a rejection in a turn, and the verifier cannot loop an answer turn. Test: test_a_second_claim_in_the_turn_of_a_rejection_is_refused (judge runs once, one refusal, events claimed+rejected). Design doc line fixed.
+2. Distil turns: report_blocked now works with no goal file and writes a placeholder goal file (text '', status stale, current operator hash, blocker; takes the carry of an unreadable file). A distil turn that ends with a blocker (not an answer turn) or by a runaway adds one idle turn to the placeholder or the stale goal, with a runaway event; at goal_stall_turns it escalates with the current hash and distil_pending=True, so the escalation holds and its end asks for a distil again. A successful distil resets the idle count. Prompt, instructions, judge focus and panel treat an empty text as no goal yet. Tests: test_a_distil_turn_that_cannot_distil_counts_and_escalates (all set_goal calls refused), test_report_blocked_works_in_a_distil_turn, unit tests. test_a_criterion_must_quote_the_operator_instructions now expects the placeholder instead of no file. Docs: design 11.2, api.md (placeholder, distil_pending), changes fragment.
 <!-- SECTION:NOTES:END -->

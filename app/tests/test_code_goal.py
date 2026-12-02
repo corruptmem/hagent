@@ -383,16 +383,47 @@ async def test_report_blocked_records_the_blocker(tmp_path: Path) -> None:
     assert state.goal.blocked is None
 
 
-async def test_report_blocked_needs_a_goal(tmp_path: Path) -> None:
+async def test_report_blocked_without_a_goal_writes_a_placeholder(
+    tmp_path: Path,
+) -> None:
+    """TASK-118 review: a distil turn can report a blocker. With no goal
+    file it writes a placeholder; a done goal refuses."""
     (tmp_path / ".hagent").mkdir()
     state = await GoalState.start(tmp_path, OPERATOR, 1, _now, stall_turns=2)
-    assert (await state.report_blocked("stuck")).startswith("Refused")
-    assert not state.blocked_now
+    assert state.distil
+    assert "recorded" in await state.report_blocked("stuck")
+    assert state.blocked_now
+    data = brain.read_goal(tmp_path)
+    assert data is not None
+    goal = load(data)
+    assert goal is not None
+    assert (goal.text, goal.status, goal.operator_sha) == (
+        "",
+        "stale",
+        operator_sha(OPERATOR),
+    )
+    assert goal.blocked is not None
+    ctx = SimpleNamespace(retry=0, max_retries=50)
+    assert await state.verify(ctx) is None  # type: ignore[arg-type]
+    assert await state.end(ok=True) == (None, False)
+    assert state.goal is not None
+    assert state.goal.idle_turns == 1
     (tmp_path / "x").mkdir()
     done = await _state(tmp_path / "x")
     assert done.goal is not None
     done.goal.status = "done"
     assert (await done.report_blocked("stuck")).startswith("Refused")
+
+
+async def test_a_claim_after_a_rejection_is_refused(tmp_path: Path) -> None:
+    state = await _state(tmp_path)
+    state.rejected_now = True
+    text = await state.claim_goal_done(
+        "done", [EvidenceInput(criterion="c1", evidence="the note")]
+    )
+    assert text.startswith("Refused")
+    assert state.goal is not None
+    assert state.goal.claim is None
 
 
 def test_escalate_records_an_event_only() -> None:

@@ -1700,8 +1700,9 @@ the state does not permit.
 - `report_blocked(reason)`: record that the agent cannot go on with the
   goal without the operator (TASK-118), for example a missing permission
   or instructions that conflict. The reason goes to the goal file
-  (`blocked`) and to `escalate`. It refuses while the goal is missing,
-  stale or done, and refuses an empty reason. It writes only the goal
+  (`blocked`) and to `escalate`. In a distil turn with no goal file it
+  writes a placeholder goal file. It refuses while the goal is done, and
+  refuses an empty reason. It writes only the goal
   file.
 
 The app never writes a goal file over 1 MiB, because the next read refuses
@@ -1752,7 +1753,9 @@ At the final answer of a turn it decides in this order:
    whole (`faithful`: the goal serves the operator instructions without
    weakening them). The app records the verdict. All criteria met and
    faithful: the goal is `done`. Else the reasons go back to the model
-   once: the claim is judged, so the next answer of the turn ends it. A
+   once: the claim is judged, so the next answer of the turn ends it.
+   `claim_goal_done` refuses a second claim in the turn of a rejection, so
+   the judge runs at most once after a rejection in each turn. A
    model error of the judge records the event `verify_failed` and accepts
    the answer: the next turn claims again.
 7. No claim: accept when the turn made milestone progress (or set or
@@ -1779,6 +1782,15 @@ answer. The harness `Goal` capability raises each rejection against the
 same output retries and keeps no count of its own. A turn that a runaway
 limit ends while the verifier rejects its answer is not ok. Its goal
 records the event `runaway`.
+
+A distil turn (no goal, or a stale goal) ends after `set_goal` or
+`report_blocked`. When there is no goal file, `report_blocked` writes a
+**placeholder** goal file: an empty `text`, the status `stale`, and the
+blocker. A distil turn with a blocker, or a runaway distil turn, adds one
+idle turn to the goal file (the placeholder, or the stale goal). At
+`turns.goal_stall_turns` the goal escalates; the end of that escalation
+asks for a distil again (`distil_pending`). A successful distil sets the
+idle count back to 0.
 
 `report_blocked` records the reason in the goal file (`blocked`) and
 hands it to `escalate`. In this version, `escalate` records the event

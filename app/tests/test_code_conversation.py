@@ -1570,7 +1570,10 @@ async def test_a_criterion_must_quote_the_operator_instructions(rig: Rig) -> Non
     await rig.goal_turn(agent)
     returns = _tool_returns(rig.script.requests[-1][0])
     assert "not a verbatim quote" in str(returns[0].content)
-    assert not (rig.tree(agent) / ".hagent" / "goal.json").exists()
+    # No goal is set: the runaway of the distil turn leaves only a
+    # placeholder goal file (TASK-118).
+    goal = _goal_file(rig, agent)
+    assert (goal["text"], goal["criteria"], goal["status"]) == ("", [], "stale")
 
 
 async def test_a_direct_write_of_the_goal_file_is_refused(rig: Rig) -> None:
@@ -1668,6 +1671,42 @@ async def test_the_verifier_rejects_a_claim_and_the_agent_goes_on(rig: Rig) -> N
     goal = _goal_file(rig, agent)
     assert goal["status"] == "active"
     assert goal["verdicts"][-1]["accepted"] is False
+    assert goal["claim"] is None
+
+
+async def test_a_second_claim_in_the_turn_of_a_rejection_is_refused(
+    rig: Rig,
+) -> None:
+    """TASK-118 review: after a rejection the agent cannot claim again in
+    the same turn, so the judge runs once and the next answer ends it."""
+    agent = await rig.agent(capabilities=GOAL_CAPABILITIES)
+    _with_pending_milestone(rig, agent)
+
+    def turn(messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        # Claim, answer, and after the rejection claim again; answer when
+        # the claim tool refuses.
+        returns = _tool_returns(messages)
+        last = messages[-1]
+        refused = "Claim again in the next turn" in str(last)
+        if refused or (
+            returns and not _retries(messages) and returns[-1] in last.parts
+        ):
+            return _text("report")
+        return ModelResponse(parts=[ToolCallPart(*CLAIM, tool_call_id="c")])
+
+    rig.script.reply = _judging(turn, met=False)
+    JUDGE_PURPOSES.clear()
+    outcome = await rig.goal_turn(agent)
+    assert outcome.ok, outcome.error
+    assert JUDGE_PURPOSES == [PURPOSE_GOAL_VERIFY]
+    messages = rig.script.requests[-1][0]
+    retries = _retries(messages)
+    assert len(retries) == 1
+    assert "claim again then" in str(retries[0].content)
+    returns = [str(r.content) for r in _tool_returns(messages)]
+    assert sum("Claim again in the next turn" in r for r in returns) == 1
+    goal = _goal_file(rig, agent)
+    assert [e["event"] for e in goal["history"]] == ["claimed", "rejected"]
     assert goal["claim"] is None
 
 
@@ -2052,6 +2091,66 @@ async def test_a_chat_question_with_an_open_goal_ends_at_its_answer(
     scheduled = await rig.goal_turn(agent)
     assert not scheduled.ok
     assert _turn_requests(rig) == LOOP_STOP_REPEATS
+
+
+async def test_a_distil_turn_that_cannot_distil_counts_and_escalates(
+    rig: Rig,
+) -> None:
+    """TASK-118 review: a distil turn whose `set_goal` calls are all refused
+    runs to the loop stop. The runaway is recorded in a placeholder goal
+    file and counts toward the escalation."""
+    agent = await rig.agent(capabilities=GOAL_CAPABILITIES, turns__goal_stall_turns=2)
+    bad = [{"text": "The heating stays on", "cites": "not in the instructions"}]
+    refused = ("set_goal", {"text": "Warm", "criteria": bad, "reason": "r"})
+
+    def reply(messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        returns = _tool_returns(messages)
+        if returns and returns[-1].tool_name == "set_goal":
+            return _text("report")
+        return ModelResponse(parts=[ToolCallPart(*refused, tool_call_id="g")])
+
+    rig.script.reply = reply
+    first = await rig.goal_turn(agent)
+    assert not first.ok
+    assert (first.error or "").startswith("LoopDetectedError"), first.error
+    goal = _goal_file(rig, agent)
+    assert (goal["text"], goal["status"], goal["idle_turns"]) == ("", "stale", 1)
+    assert goal["history"][-1]["event"] == "runaway"
+    await rig.goal_turn(agent)
+    assert "Turns in a row with no goal distilled: 1 of 2" in _turn_prompt(rig)
+    goal = _goal_file(rig, agent)
+    assert (goal["status"], goal["distil_pending"]) == ("escalated", True)
+    assert goal["history"][-1]["event"] == "escalated"
+    # The escalation stays: the hash of the placeholder is current.
+    rig.script.reply = _steps(("report_blocked", {"reason": "no quote fits"}))
+    third = await rig.goal_turn(agent)
+    assert third.ok, third.error
+    assert "Status: escalated" in _turn_prompt(rig)
+    assert _goal_file(rig, agent)["status"] == "escalated"
+
+
+async def test_report_blocked_works_in_a_distil_turn(rig: Rig) -> None:
+    """TASK-118 review: with no goal file, a blocker ends a distil turn ok.
+    It is recorded in a placeholder goal file and counts as an idle turn.
+    A later distil replaces the placeholder and drops the blocker."""
+    agent = await rig.agent(capabilities=GOAL_CAPABILITIES)
+    rig.script.reply = _steps(("report_blocked", {"reason": "BLOCKER: unclear"}))
+    outcome = await rig.goal_turn(agent)
+    assert outcome.ok, outcome.error
+    assert _retries(rig.script.requests[-1][0]) == []
+    goal = _goal_file(rig, agent)
+    assert (goal["text"], goal["status"], goal["idle_turns"]) == ("", "stale", 1)
+    assert goal["blocked"]["reason"] == "BLOCKER: unclear"
+    assert goal["history"][-1]["event"] == "escalation"
+    args = {"text": "Keep the house warm", "criteria": CRITERIA, "reason": "r"}
+    rig.script.reply = _steps(("set_goal", args))
+    outcome = await rig.goal_turn(agent)
+    assert outcome.ok, outcome.error
+    assert "No goal yet" in _turn_prompt(rig)
+    assert "BLOCKER: unclear" in _turn_prompt(rig)
+    goal = _goal_file(rig, agent)
+    assert (goal["text"], goal["status"]) == ("Keep the house warm", "active")
+    assert (goal["blocked"], goal["idle_turns"]) == (None, 0)
 
 
 async def test_report_blocked_ends_the_turn_and_shows_the_blocker(

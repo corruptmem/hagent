@@ -79,7 +79,7 @@ export function GoalDetails({ view }: { view: GoalView }) {
         <p className="muted">{NOTES.goalNone}</p>
       ) : (
         <>
-          <p>{goal.text}</p>
+          <p>{goal.text || NOTES.goalNone}</p>
           {STATUS_NOTE[goal.status] ? (
             <p className="muted">{STATUS_NOTE[goal.status]}</p>
           ) : null}
