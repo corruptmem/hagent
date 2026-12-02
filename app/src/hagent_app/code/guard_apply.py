@@ -21,14 +21,11 @@ which writes the rendered part again and updates the accepted bytes.
 
 from __future__ import annotations
 
-import json
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
-from hagent_app.agents.models import AgentError, DefinitionInvalidError
-from hagent_app.agents.store import parse_definition
 from hagent_app.change_requests.parse import RequestInvalidError, parse_requirement
 from hagent_app.code.guard import Change
 from hagent_app.code.guard_service import ENV_PYPROJECT, Applied
@@ -37,14 +34,14 @@ from hagent_app.envs.files import normalize
 from hagent_app.repos.render import (
     AGENT_TOML,
     AGENTS_MD,
-    core_of,
-    definition_data,
-    operator_section,
 )
 
 if TYPE_CHECKING:
     from hagent_app.agents.models import Agent
-    from hagent_app.agents.service import AgentService
+    from hagent_app.code.definition_writer import (
+        AcceptedDefinitionWriter,
+        ChangeKind,
+    )
     from hagent_app.envs.service import EnvService
     from hagent_app.repos.service import RepoService
 
@@ -88,7 +85,9 @@ def _name(item: str) -> str:
 class GuardApplier:
     """Applies an accepted change (``GuardChecker.after_accept``)."""
 
-    agents: Callable[[], AgentService | None]
+    # The narrow writer of the accepted core and operator section: it
+    # reads the bytes itself from the accepted snapshot.
+    definitions: Callable[[], AcceptedDefinitionWriter | None]
     envs: Callable[[], EnvService | None]
     repos: Callable[[], RepoService | None]
 
@@ -97,18 +96,9 @@ class GuardApplier:
     ) -> Applied:
         """Apply ``change``. Return a note, or the error."""
         if change.path == AGENT_TOML and "core" in flags:
-            core = core_of(change.new) if change.new is not None else None
-            if core is None:
-                return Applied(error="agent.toml has no [core] table")
-            data = definition_data(agent.definition, core)
-            applied = await self._version(agent, data)
+            applied = await self._version(agent, "core")
         elif change.path == AGENTS_MD and "operator_section" in flags:
-            text = operator_section(change.new) if change.new is not None else None
-            if text is None:
-                return Applied(error="AGENTS.md has no valid operator section")
-            data = agent.definition.to_data()
-            data["operator_instructions"] = text
-            applied = await self._version(agent, data)
+            applied = await self._version(agent, "operator_section")
         elif change.path == ENV_PYPROJECT:
             applied = await self._env(agent, change)
         else:
@@ -123,20 +113,11 @@ class GuardApplier:
         if repos is not None:
             await repos.sync(agent.id)
 
-    async def _version(self, agent: Agent, data: dict[str, Any]) -> Applied:
-        service = self.agents()
-        if service is None:
+    async def _version(self, agent: Agent, kind: ChangeKind) -> Applied:
+        writer = self.definitions()
+        if writer is None:
             return Applied(error="the app is starting")
-        try:
-            definition = parse_definition(json.dumps(data))
-            if definition == agent.definition:
-                return Applied()
-            updated = await service.update(
-                agent.id, definition, base_version=agent.version
-            )
-        except (DefinitionInvalidError, AgentError) as err:
-            return Applied(error=f"the definition is not valid: {err}"[:1000])
-        return Applied(note=f"definition version {updated.version}")
+        return await writer.apply(agent.id, kind)
 
     async def _env(self, agent: Agent, change: Change) -> Applied:
         envs = self.envs()

@@ -72,7 +72,14 @@ replaces the helper later.
    A definition version has no actor field. The record of the guarded
    change names the version (`applied`: "definition version N"), so the
    record shows that the agent made it. The app check of the definition
-   and the backstops apply to it.
+   and the backstops apply to it. One narrow writer writes it
+   (`AcceptedDefinitionWriter`, lead decision after the full check). It
+   takes only the agent id and the change kind (`core` or
+   `operator_section`), and reads the bytes itself from the accepted
+   snapshot. So a tool call that reaches it can only apply a change that
+   the judge already accepted. It is the third deliberate path from a
+   tool to a definition writer, after the manage writer and the sub-agent
+   service, and `test_tools_no_writer.py` names it.
 
 2. **One instructions file.** `AGENTS.md` holds the operator section
    between two marker lines. The text between the markers is the

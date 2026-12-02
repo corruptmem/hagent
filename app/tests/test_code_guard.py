@@ -23,11 +23,13 @@ from hagent_app.app import App, AppContext
 from hagent_app.change_requests.parse import RequestInvalidError
 from hagent_app.code import agent_toml, guard, guard_service
 from hagent_app.code.conversation import turn_skills
+from hagent_app.code.definition_writer import AcceptedDefinitionWriter
 from hagent_app.code.goal import operator_sha
 from hagent_app.code.guard import Change, GuardConfig
 from hagent_app.code.guard_apply import GuardApplier, wanted_requirements
 from hagent_app.code.guard_model import judge_model
 from hagent_app.code.guard_service import (
+    Applied,
     GuardChecker,
     GuardCheckError,
     GuardHooks,
@@ -454,7 +456,9 @@ class Env:
             self.ctx.db,
             service,
             after_accept=GuardApplier(
-                agents=self.agents.service,
+                definitions=lambda: AcceptedDefinitionWriter(
+                    self.agents.service, lambda: service
+                ),
                 envs=lambda: envs,
                 repos=lambda: service,
             ),
@@ -1344,3 +1348,36 @@ async def test_a_check_stops_judging_at_its_call_limit(
     assert [r.accepted for r in records] == [True, True, False]
     assert "limit of" in records[2].reason
     assert not (tree / f"{records[2].path}").exists()
+
+
+async def test_the_definition_writer_writes_only_an_accepted_changed_core(
+    env: Env,
+) -> None:
+    """Lead decision (A): the writer reads the core from the accepted
+    snapshot, never from the tree or the caller. With no accepted changed
+    core it writes no version."""
+    agent = await env.agent()
+    writer = AcceptedDefinitionWriter(env.agents.service, lambda: env.service)
+    checker = env.checker()
+    # The accepted snapshot holds the synced core: nothing to write.
+    assert await checker.check(agent, source="command", model=Judge("no").model()) == []
+    applied = await writer.apply(agent.id, "core")
+    assert applied == Applied()
+    applied = await writer.apply(agent.id, "operator_section")
+    assert applied == Applied()
+    # A changed core in the tree that the judge has not accepted.
+    path = env.service.paths(agent.id).tree / AGENT_TOML
+    path.write_text(
+        path.read_text().replace("error_turns_per_day = 12", "error_turns_per_day = 5")
+    )
+    assert await writer.apply(agent.id, "core") == Applied()
+    assert (await env.reread(agent)).version == agent.version
+    # The judge accepts it: the guard writes one version through the writer.
+    [record] = await checker.check(agent, source="command", model=Judge("no").model())
+    assert record.accepted, record
+    now = await env.reread(agent)
+    assert now.version == agent.version + 1
+    assert now.definition.turns.error_turns_per_day == 5
+    # Nothing more to write.
+    assert await writer.apply(agent.id, "core") == Applied()
+    assert (await env.reread(agent)).version == now.version
