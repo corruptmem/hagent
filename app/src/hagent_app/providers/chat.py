@@ -76,7 +76,8 @@ carry it. The meter records both for each request.
 
 ``ProvidersComponent.chat_model`` puts a ``SummaryFallbackModel``
 (``reasoning.py``) between ``MeteredModel`` and the provider model. It asks
-for a reasoning summary and sends a refused request again without it, in
+for a reasoning summary (``detailed`` when an OpenAI request reasons). When
+the provider refuses it, it sends the request again with a lower level, in
 the same metered call.
 
 ``MeteredModel.compact_messages`` projects the instruction state of the

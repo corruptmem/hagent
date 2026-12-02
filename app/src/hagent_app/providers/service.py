@@ -256,8 +256,8 @@ class ProvidersComponent:
         (``reasoning.py``). ``None`` sends nothing. The meter records the
         effort and whether the request carries it.
 
-        Each request asks for a reasoning summary, and falls back without
-        it when the provider refuses it (``reasoning.py``,
+        Each request asks for a reasoning summary, and falls back to a
+        lower level when the provider refuses it (``reasoning.py``,
         ``SummaryFallbackModel``).
         """
         if self._config is None or self._keys is None or self._client is None:

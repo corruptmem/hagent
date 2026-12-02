@@ -737,10 +737,12 @@ function PartView({
         </LazyDetails>
       );
     case "thinking":
-      return part.hidden ? (
-        <p className="muted transcript-step">
-          Thinking (hidden by the provider)
-        </p>
+      // A thinking part without text (no reasoning summary) shows only
+      // the label of the summary line, with nothing to open (TASK-103).
+      return part.hidden || !part.text ? (
+        <div className="transcript-step-plain">
+          <span className="step-category">Thinking</span>
+        </div>
       ) : (
         <LazyDetails
           className="chat-tool transcript-step"
@@ -866,11 +868,18 @@ function FullText({
   const text = typeof value === "string" ? value : "";
   const cut = Boolean(source[`${field}_cut`]);
   const size = source[`${field}_size`];
-  const markdown = part.kind === "text" && field === "text";
+  // The reply and the reasoning summary are Markdown (TASK-103).
+  const markdown =
+    (part.kind === "text" || part.kind === "thinking") && field === "text";
   return (
     <>
       {markdown ? (
-        <Markdown text={text} />
+        <Markdown
+          text={text}
+          {...(part.kind === "thinking"
+            ? { className: "transcript-thinking" }
+            : {})}
+        />
       ) : (
         <CodeBlock label={label}>{text}</CodeBlock>
       )}

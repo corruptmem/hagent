@@ -20,6 +20,7 @@ from hagent_app.turns.component import provider_chat_model
 from helpers.fake_providers import Reply, fixture, route
 from helpers.providers_env import ProvidersEnv
 from pydantic_ai import Agent
+from pydantic_ai.capabilities import Thinking
 from pydantic_ai.exceptions import ModelHTTPError
 
 StartEnv = Callable[..., Awaitable[ProvidersEnv]]
@@ -261,21 +262,43 @@ async def _run(env: ProvidersEnv, model: str, effort: str | None = "low") -> Any
 async def test_openai_reasoning_requests_ask_for_a_summary(
     providers_env: StartEnv, effort: str
 ) -> None:
-    """A request that reasons gets ``reasoning.summary=auto``. A model
-    without reasoning gets no ``reasoning`` field."""
+    """A request that reasons gets ``reasoning.summary=detailed``
+    (TASK-103). A model without reasoning gets no ``reasoning`` field."""
     env = await providers_env(unknown_price_reserve_usd=0.01)
     body = await _send(env, "openai", "gpt-5.4", effort)
-    assert _summary(body) == "auto"
+    assert _summary(body) == "detailed"
     plain = await _send(env, "openai", "gpt-4.1", effort)
     assert "reasoning" not in plain
 
 
 async def test_no_summary_without_reasoning(providers_env: StartEnv) -> None:
     """GPT-5.4 does not reason by default: with no effort, Pydantic AI sends
-    no summary."""
+    no summary, and hagent sends no ``detailed`` summary."""
     env = await providers_env(unknown_price_reserve_usd=0.01)
     body = await _send(env, "openai", "gpt-5.4", None)
     assert _summary(body) is None
+    assert "effort" not in (body.get("reasoning") or {})
+
+
+async def test_the_thinking_capability_gets_a_detailed_summary(
+    providers_env: StartEnv,
+) -> None:
+    """A code turn sends its effort with the ``thinking`` capability, not
+    with the model reference. That request reasons, so it gets
+    ``detailed`` (TASK-103)."""
+    env = await providers_env(unknown_price_reserve_usd=0.01)
+    env.fake.reply(route("openai", "/responses"), Reply("chat-openai"))
+    metered = env.component.chat_model("openai", "gpt-5.4", agent_id="a1")
+    agent = Agent(
+        metered,
+        instructions="Answer in one word.",
+        capabilities=[Thinking(effort="medium")],
+    )
+    await agent.run("Colour?")
+    body = env.fake.seen[-1].body
+    assert isinstance(body, dict)
+    assert body["reasoning"]["effort"] == "medium"
+    assert _summary(body) == "detailed"
 
 
 async def test_openrouter_gets_no_summary_field(providers_env: StartEnv) -> None:
@@ -288,9 +311,11 @@ async def test_openrouter_gets_no_summary_field(providers_env: StartEnv) -> None
     assert "reasoning" not in unset
 
 
-async def test_a_refused_summary_is_retried_without_it_and_remembered(
+async def test_a_refused_detailed_summary_falls_back_to_auto(
     providers_env: StartEnv, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """TASK-103: a refusal of ``detailed`` sends the request again with
+    ``auto``. Later requests to that model ask for ``auto``."""
     env = await providers_env(unknown_price_reserve_usd=0.01)
     env.fake.reply(
         route("openai", "/responses"),
@@ -302,24 +327,59 @@ async def test_a_refused_summary_is_retried_without_it_and_remembered(
     first, second = (seen.body for seen in env.fake.seen)
     assert isinstance(first, dict)
     assert isinstance(second, dict)
-    assert _summary(first) == "auto"
-    assert _summary(second) is None
+    assert _summary(first) == "detailed"
+    assert _summary(second) == "auto"
     assert second["reasoning"]["effort"] == "low"
-    # The meter records one call for the request: the refusal had no cost.
+    [call] = await env.calls()
+    assert call["status"] == "ok"
+    await _run(env, "gpt-5.4")
+    third = env.fake.seen[2].body
+    assert isinstance(third, dict)
+    assert _summary(third) == "auto"
+    refusals = env.component.summary_refusals
+    assert refusals.refused_detailed("openai", "gpt-5.4")
+    assert not refusals.refused("openai", "gpt-5.4")
+    logged = [r for r in caplog.records if "refused detailed" in r.message]
+    assert len(logged) == 1
+    assert logged[0].levelno == logging.WARNING
+
+
+async def test_a_refused_summary_is_retried_without_it_and_remembered(
+    providers_env: StartEnv, caplog: pytest.LogCaptureFixture
+) -> None:
+    env = await providers_env(unknown_price_reserve_usd=0.01)
+    env.fake.reply(
+        route("openai", "/responses"),
+        Reply(status=400, json_body=_REFUSAL),
+        Reply(status=400, json_body=_REFUSAL),
+        Reply("chat-openai"),
+    )
+    run = await _run(env, "gpt-5.4")
+    assert run.output.startswith("Blue")
+    bodies = [seen.body for seen in env.fake.seen]
+    assert [_summary(b) for b in bodies if isinstance(b, dict)] == [
+        "detailed",
+        "auto",
+        None,
+    ]
+    last = bodies[-1]
+    assert isinstance(last, dict)
+    assert last["reasoning"]["effort"] == "low"
+    # The meter records one call for the request: the refusals had no cost.
     [call] = await env.calls()
     assert call["status"] == "ok"
     assert await env.reservations() == 0
     # A new chat model of the same provider and model skips the summary.
     await _run(env, "gpt-5.4")
-    assert len(env.fake.seen) == 3
-    third = env.fake.seen[2].body
-    assert isinstance(third, dict)
-    assert _summary(third) is None
-    # Another model still asks for it.
-    await _run(env, "gpt-6-luna")
+    assert len(env.fake.seen) == 4
     fourth = env.fake.seen[3].body
     assert isinstance(fourth, dict)
-    assert _summary(fourth) == "auto"
+    assert _summary(fourth) is None
+    # Another model still asks for it.
+    await _run(env, "gpt-6-luna")
+    fifth = env.fake.seen[4].body
+    assert isinstance(fifth, dict)
+    assert _summary(fifth) == "detailed"
     assert env.component.summary_refusals.refused("openai", "gpt-5.4")
     assert not env.component.summary_refusals.refused("openai", "gpt-6-luna")
     logged = [r for r in caplog.records if "refused reasoning summaries" in r.message]
@@ -343,9 +403,13 @@ async def test_a_refused_summary_is_retried_in_an_unstreamed_request(
     run = await Agent(metered, instructions="Answer in one word.").run("Colour?")
     assert run.output.startswith("Blue")
     bodies = [seen.body for seen in env.fake.seen]
-    assert [_summary(b) for b in bodies if isinstance(b, dict)] == ["auto", None]
+    assert [_summary(b) for b in bodies if isinstance(b, dict)] == [
+        "detailed",
+        "auto",
+    ]
     assert all(isinstance(b, dict) and b["stream"] is False for b in bodies)
-    assert env.component.summary_refusals.refused("openai", "gpt-5.4")
+    assert env.component.summary_refusals.refused_detailed("openai", "gpt-5.4")
+    assert not env.component.summary_refusals.refused("openai", "gpt-5.4")
 
 
 async def test_another_bad_request_is_not_retried(providers_env: StartEnv) -> None:
@@ -373,10 +437,11 @@ async def test_a_failed_retry_does_not_mark_the_model(providers_env: StartEnv) -
     with pytest.raises(ModelHTTPError):
         await _run(env, "gpt-5.4")
     assert [_summary(s.body) for s in env.fake.seen if isinstance(s.body, dict)] == [
+        "detailed",
         "auto",
         None,
     ]
-    assert not env.component.summary_refusals.refused("openai", "gpt-5.4")
+    assert not env.component.summary_refusals.refused_detailed("openai", "gpt-5.4")
 
 
 def test_refused_summary_reads_the_error_body() -> None:

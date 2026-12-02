@@ -257,7 +257,7 @@ describe("chat of a code agent", () => {
     });
   });
 
-  it("shows a reasoning summary as a Thinking step, else the hidden label", async () => {
+  it("shows a reasoning summary as a Thinking step, else a plain label", async () => {
     const parts: TranscriptPart[] = [
       { kind: "thinking", index: 0, hidden: false, text: "I check the rule." },
       { kind: "thinking", index: 1, hidden: true, text: "" },
@@ -265,11 +265,33 @@ describe("chat of a code agent", () => {
     transcriptApi(codeAgent(), page({ turns: [turn({ parts })] }));
     renderApp(`/agents/${AGENT_ID}/chat`);
     const steps = await screen.findByRole("list", { name: "Steps of turn 7" });
-    expect(within(steps).getByText("Thinking")).toBeInTheDocument();
+    const [summary, plain] = within(steps).getAllByText("Thinking");
     expect(within(steps).getByText("I check the rule.")).toBeInTheDocument();
-    expect(
-      within(steps).getByText("Thinking (hidden by the provider)"),
-    ).toBeInTheDocument();
+    // The summary opens; the plain label has no disclosure and no click.
+    expect(summary?.closest("summary")).not.toBeNull();
+    expect(plain?.closest("summary, details, button")).toBeNull();
+    expect(plain?.className).toBe(summary?.className);
+    expect(plain?.parentElement).toHaveClass("transcript-step-plain");
+    expect(within(steps).queryByText(/hidden by the provider/)).toBeNull();
+  });
+
+  it("shows an opened reasoning summary as safe Markdown", async () => {
+    const text = "I check **the rule**.\n\n- one\n- two <b>raw</b>";
+    const parts: TranscriptPart[] = [
+      { kind: "thinking", index: 0, hidden: false, text },
+    ];
+    transcriptApi(codeAgent(), page({ turns: [turn({ parts })] }));
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const steps = await screen.findByRole("list", { name: "Steps of turn 7" });
+    await userEvent.click(within(steps).getByText("Thinking"));
+    const strong = within(steps).getByText("the rule");
+    expect(strong.tagName).toBe("STRONG");
+    const body = strong.closest(".markdown");
+    expect(body).toHaveClass("transcript-thinking");
+    expect(body?.querySelectorAll("li")).toHaveLength(2);
+    // Raw HTML stays text.
+    expect(body?.querySelector("b")).toBeNull();
+    expect(body).toHaveTextContent("two <b>raw</b>");
   });
 
   it("shows a turn with no history in the tree with its reply", async () => {
