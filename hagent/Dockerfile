@@ -120,6 +120,9 @@ COPY source/client client
 # The built-in reference store is built from these documents on
 # each start (task-31.3). The app finds them in docs/ next to app/.
 COPY source/docs docs
+# The read-only skill library of code agents (TASK-115). The app finds it
+# in skills-library/ next to app/.
+COPY source/skills-library skills-library
 RUN uv sync --frozen --no-dev --package hagent-app --python "${PYTHON_VERSION}"
 
 # The wheel of the client library of code agents (design-code-first 10.3).

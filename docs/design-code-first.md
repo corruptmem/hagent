@@ -2751,6 +2751,31 @@ later.
   skill of the same name wins, and the prompt does not list the app skill
   as skipped. The skills move to the shared repository with TASK-66.12.
 
+**As built (TASK-115): the skill library.** The decision record
+`decisions/2026-12-02-ship-the-skill-library-with-the-app.md` replaces the
+shared repository of the operator. The rules:
+
+- The **skill library** is the folder `skills-library/` of the
+  repository. The image copies it next to `app/`. A release changes it.
+  `skills-library/README.md` gives the source, the licence and the
+  attribution of each skill.
+- The definition field `library_skills` is the **selection** of a code
+  agent: the names of the library skills that its turns load. It is in
+  `[core]` of `agent.toml`, so the judge checks each change of the agent.
+  The deterministic check refuses a name that the library does not have.
+  The operator changes the selection in the Definition tab.
+- A new code agent gets the installation setting
+  `library_skills_default`. Unset, it is each skill of the library.
+  Migration `20261202120832` gives this set to each code agent with no
+  selection.
+- `turn_skills` adds a third `Skills` source after the private skills and
+  the app skills: the library folder, with `include` set to the
+  selection and `unknown_names="skip"`. A private skill of the same name
+  wins. The compaction run before the cache expires loads the same
+  selection.
+- The library is read-only to the agent: it is outside the tree, the
+  file tools see only the tree, and the sandbox does not bind it.
+
 ## 16. Shadow mode
 
 `mode = "shadow"` in `core.toml` makes every write a recorded dry run.

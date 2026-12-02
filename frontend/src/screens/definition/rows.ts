@@ -73,9 +73,9 @@ export const SECTIONS: Section[] = [
 
 /**
  * The paths that the view does not show as a row. The operator
- * instructions have their own editor.
+ * instructions and the library skills have their own controls.
  */
-const OWN_CONTROL = new Set(["operator_instructions"]);
+const OWN_CONTROL = new Set(["operator_instructions", "library_skills"]);
 
 function under(path: string, prefix: string): boolean {
   return path === prefix || path.startsWith(`${prefix}.`);

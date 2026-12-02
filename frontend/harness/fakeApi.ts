@@ -3,7 +3,7 @@
 // logs each route that it does not know, so that a new screen shows up
 // as "[harness] no route" in the browser console.
 
-import { CACHE_LIFETIMES } from "./seed/cache";
+import { CACHE_LIFETIMES, LIBRARY_SKILLS } from "./seed/cache";
 import defaults from "../src/test/fixtures/defaults.json";
 import { AGENTS, AGENT_SUMMARIES, versionsOf } from "./seed/agents";
 import { chatTimeline, conversation, conversationTurn } from "./seed/chat";
@@ -71,6 +71,7 @@ const GET: Route[] = [
   [/^api\/agents$/, () => ok({ agents: AGENT_SUMMARIES })],
   [/^api\/agents\/defaults$/, () => ok(defaults)],
   [/^api\/agents\/cache-lifetimes$/, () => ok(CACHE_LIFETIMES)],
+  [/^api\/agents\/library-skills$/, () => ok({ skills: LIBRARY_SKILLS })],
   [
     /^api\/agents\/(\w+)$/,
     (m) =>

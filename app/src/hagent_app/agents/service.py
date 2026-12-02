@@ -156,11 +156,14 @@ class AgentService:
         events: ChangeEvents,
         check: DefinitionCheck | None = None,
         code_agents: CodeAgentsFlag | None = None,
+        *,
+        library_default: Callable[[], tuple[str, ...]] | None = None,
     ) -> None:
         self._db = db
         self._events = events
         self._check = check
         self._code_agents = code_agents
+        self._library_default = library_default
         self.reader = AgentReader(db)
 
     def _require_kind(self, definition: AgentDefinition) -> None:
@@ -224,12 +227,21 @@ class AgentService:
         ``parent_agent_id`` creates a sub-agent of that agent (task-51.5).
         """
         self._require_kind(definition)
+        definition = self._with_library(definition)
         self.check(definition)
         agent = await self._db.run(
             lambda c: store.create_agent(c, definition, parent_agent_id=parent_agent_id)
         )
         self._publish("created", agent)
         return agent
+
+    def _with_library(self, definition: AgentDefinition) -> AgentDefinition:
+        """A new code agent with no ``library_skills`` gets the installation
+        default set (TASK-115). An empty list stays empty."""
+        if definition.kind != "code" or definition.library_skills is not None:
+            return definition
+        names = self._library_default() if self._library_default else ()
+        return definition.model_copy(update={"library_skills": tuple(names)})
 
     async def update(
         self,

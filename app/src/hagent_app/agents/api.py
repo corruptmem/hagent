@@ -22,6 +22,7 @@ from hagent_app.agents.prompts import PromptSettings, effective_prompts
 from hagent_app.agents.service import AgentService
 from hagent_app.agents.store import parse_definition
 from hagent_app.http.errors import ApiError, json_response, read_json
+from hagent_app.skills_library import library_skills
 
 _STATUS = {
     "agent_not_found": 404,
@@ -163,6 +164,7 @@ class AgentsApi:
             web.get("/api/agents/schema", h(self.schema)),
             web.get("/api/agents/defaults", h(self.defaults)),
             web.get("/api/agents/cache-lifetimes", h(self.cache_lifetimes)),
+            web.get("/api/agents/library-skills", h(self.library_skills)),
             web.get("/api/agents", h(self.index)),
             web.post("/api/agents", h(self.create)),
             web.get(f"/api/agents/{_ID}", h(self.get)),
@@ -287,6 +289,12 @@ class AgentsApi:
         else:
             data = self._cache_lifetimes()
         return json_response(data)
+
+    async def library_skills(self, _request: web.Request) -> web.Response:
+        """GET /api/agents/library-skills: the skills of the skill library
+        that a code agent can select (TASK-115), sorted by name."""
+        skills = await library_skills()
+        return json_response({"skills": [s.to_data() for s in skills]})
 
     async def index(self, _request: web.Request) -> web.Response:
         """GET /api/agents."""

@@ -9,6 +9,7 @@
   "genai_prices_auto_update",
   "guard_judge_model",
   "installation_daily_budget_usd",
+  "library_skills_default",
   "max_workers",
   "price_overrides",
   "refusal_fallback_model",

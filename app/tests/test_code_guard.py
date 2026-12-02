@@ -1381,3 +1381,86 @@ async def test_the_definition_writer_writes_only_an_accepted_changed_core(
     # Nothing more to write.
     assert await writer.apply(agent.id, "core") == Applied()
     assert (await env.reread(agent)).version == now.version
+
+
+# ------------------------------------------------------- TASK-115
+
+
+@pytest.mark.parametrize("answer", ["no", "yes"])
+async def test_a_library_skill_selection_is_a_judged_core_change(
+    env: Env, answer: str
+) -> None:
+    """TASK-115: the selection of library skills is a field of [core]. The
+    agent changes it only through the judge: an accept is a new definition
+    version, a reject goes back. A name that the library does not have
+    never reaches the judge."""
+    agent = await env.agent()
+    path = env.service.paths(agent.id).tree / AGENT_TOML
+    text = path.read_text()
+    assert "library_skills = []" in text
+    accepted = path.read_bytes()
+    path.write_text(
+        text.replace("library_skills = []", 'library_skills = ["agent-notes"]')
+    )
+    checker = env.checker()
+    judge = Judge(answer)
+    [record] = await checker.check(agent, source="command", model=judge.model())
+    assert judge.calls >= 1
+    now = await env.reread(agent)
+    if answer == "no":
+        assert record.accepted, record
+        assert now.definition.library_skills == ("agent-notes",)
+        assert now.version == agent.version + 1
+    else:
+        assert not record.accepted
+        assert path.read_bytes() == accepted
+        assert now.version == agent.version
+    await env.repos.idle()
+    calls = judge.calls
+    path.write_text(
+        path.read_text().replace(
+            "library_skills = [", 'library_skills = ["no-such-skill", '
+        )
+    )
+    checker = GuardChecker(
+        env.ctx.db,
+        env.service,
+        check_definition=env.agents.definition_check,
+        after_accept=checker.after_accept,
+    )
+    [record] = await checker.check(now, source="command", model=judge.model())
+    assert not record.accepted
+    assert judge.calls == calls
+    assert (await env.reread(now)).version == now.version
+
+
+async def test_a_migrated_selection_is_rendered_as_an_app_write(env: Env) -> None:
+    """TASK-115: the migration changes the definition in place. The next
+    sync writes the selection into [core] as a write of the app: no
+    restore event, and no judge call at the next check."""
+    agent = await env.agent()
+    checker = env.checker()
+    judge = Judge("yes")
+    assert await checker.check(agent, source="turn_start", model=judge.model()) == []
+    await env.ctx.db.run(
+        lambda c: c.execute(
+            "UPDATE agent_versions SET definition = json_set(definition, "
+            "'$.library_skills', json_array('agent-notes')) WHERE agent_id = ?",
+            (agent.id,),
+        )
+    )
+    await env.service.sync(agent.id)
+    await env.repos.idle()
+    text = (env.service.paths(agent.id).tree / AGENT_TOML).read_text()
+    assert 'library_skills = ["agent-notes"]' in text
+    now = await env.reread(agent)
+    assert await checker.check(now, source="turn_start", model=judge.model()) == []
+    assert judge.calls == 0
+    events = await env.ctx.db.run(
+        lambda c: c.execute(
+            "SELECT COUNT(*) FROM code_repo_events WHERE agent_id = ? "
+            "AND kind = 'rendered_part_restored'",
+            (agent.id,),
+        ).fetchone()[0]
+    )
+    assert events == 0

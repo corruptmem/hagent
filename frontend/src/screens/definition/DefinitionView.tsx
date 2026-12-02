@@ -10,13 +10,15 @@ import { Loading } from "../../components/ui";
 import { getPath, issuePath } from "../../definition";
 import { DEFINITION_FIELDS, NOTES } from "../../help";
 import { ago, useAgentNames, when } from "../inspect/format";
+import { LibrarySkills } from "./LibrarySkills";
 import { SECTIONS, rowsOf, rowText } from "./rows";
 import "./definition.css";
 
 /**
  * The definition tab of an agent (TASK-105): a read-only view of the
  * definition. The agent changes its own definition. The operator changes
- * only the on/off state and the operator instructions here.
+ * only the on/off state, the operator instructions and the selection of
+ * library skills (TASK-115) here.
  */
 export function DefinitionView({ agentId }: { agentId: string }) {
   const agent = useQuery(agentQuery(agentId));
@@ -42,12 +44,20 @@ export function DefinitionView({ agentId }: { agentId: string }) {
         </span>
       </div>
       {a.definition.kind === "code" ? (
-        <OperatorInstructions
-          agent={a}
-          onReload={async () => {
-            await agent.refetch();
-          }}
-        />
+        <>
+          <OperatorInstructions
+            agent={a}
+            onReload={async () => {
+              await agent.refetch();
+            }}
+          />
+          <LibrarySkills
+            agent={a}
+            onReload={async () => {
+              await agent.refetch();
+            }}
+          />
+        </>
       ) : null}
       <ShowRaw label="Definition" value={a.definition}>
         <Sections definition={a.definition} />

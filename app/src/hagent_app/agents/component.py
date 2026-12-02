@@ -17,6 +17,7 @@ from hagent_app.http.errors import ApiError
 from hagent_app.http.events import ChangeEvents
 from hagent_app.providers.allowed_models import definition_errors
 from hagent_app.providers.cache import CacheTable, cache_lifetime_errors
+from hagent_app.skills_library import unknown_names
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -45,8 +46,20 @@ class DefinitionChecker:
 
     def __call__(self, definition: AgentDefinition) -> list[dict[str, Any]]:
         """The errors of the checks, or an empty list. ``allowed_models``
-        gives the installation list of allowed models (TASK-109)."""
+        gives the installation list of allowed models (TASK-109). Each
+        library skill must be in the skill library (TASK-115)."""
         errors: list[dict[str, Any]] = []
+        names = definition.library_skills or ()
+        unknown = set(unknown_names(names))
+        errors += [
+            {
+                "loc": ["library_skills", index],
+                "msg": f"the skill library has no skill {name!r}",
+                "type": "unknown_library_skill",
+            }
+            for index, name in enumerate(names)
+            if name in unknown
+        ]
         if self._allowed is not None:
             errors += definition_errors(self._allowed(), definition)
         if self._table is not None:
@@ -72,6 +85,7 @@ class AgentsComponent:
         default_cache_lifetime: Callable[[], str | None] | None = None,
         code_agents: Callable[[], bool] | None = None,
         allowed_models: Callable[[], Sequence[str]] | None = None,
+        library_default: Callable[[], tuple[str, ...]] | None = None,
     ) -> None:
         """``default_budget`` gives the settings default agent budget (task-20).
 
@@ -87,6 +101,10 @@ class AgentsComponent:
 
         ``allowed_models`` gives the installation list of allowed models
         (TASK-109). A save refuses a model that the list does not allow.
+
+        ``library_default`` gives the installation default set of library
+        skills (TASK-115). A new code agent with no ``library_skills`` gets
+        it.
         """
         self._events = events
         self._service: AgentService | None = None
@@ -100,6 +118,7 @@ class AgentsComponent:
         )
         self._default_cache_lifetime = default_cache_lifetime
         self._code_agents = code_agents
+        self._library_default = library_default
 
     def service(self) -> AgentService:
         """The running service. Raise ``ApiError`` 503 before start."""
@@ -122,7 +141,11 @@ class AgentsComponent:
     async def start(self, ctx: AppContext) -> None:
         """Bind the service to the database."""
         self._service = AgentService(
-            ctx.db, self._events, self.definition_check, self._code_agents
+            ctx.db,
+            self._events,
+            self.definition_check,
+            self._code_agents,
+            library_default=self._library_default,
         )
         # Design-code-first 18: a code agent has no private store. The
         # migration is a clean-up, not a safety check: a failure rolls back,

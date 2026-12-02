@@ -7,6 +7,7 @@ import {
   keys,
   knowledgeSettingsQuery,
   knowledgeStatusQuery,
+  librarySkillsQuery,
   sandboxQuery,
   settingsHistoryQuery,
   settingsQuery,
@@ -189,6 +190,7 @@ const SETTING_NAMES: readonly SettingName[] = [
   "refusal_fallback_model",
   "allowed_models",
   "guard_judge_model",
+  "library_skills_default",
 ];
 
 /**
@@ -255,6 +257,8 @@ function formatSetting(path: string, value: unknown): string | undefined {
   }
   if (path === "allowed_models" && Array.isArray(value))
     return (value as string[]).join(", ");
+  if (path === "library_skills_default" && Array.isArray(value))
+    return value.length ? count(value.length, "skill", "skills") : "none";
   if (path === "decision_models" && Array.isArray(value))
     return value.length
       ? (value as ModelRef[]).map((m) => `${m.provider}:${m.model}`).join(", ")
@@ -1520,6 +1524,19 @@ function CodeAgents({ data }: { data: SettingsResponse }) {
       .filter(Boolean);
     return lines.length ? lines : null;
   }
+  const library = useQuery(librarySkillsQuery());
+  const skillsDefault = data.defaults.library_skills_default ?? [];
+  const [skills, setSkills] = useState<string[]>(
+    data.settings.library_skills_default ?? skillsDefault,
+  );
+  /** The stored value of the default library skills: null for the
+   * built-in default set. */
+  function skillsValue(): string[] | null {
+    const same =
+      skills.length === skillsDefault.length &&
+      skills.every((n) => skillsDefault.includes(n));
+    return same ? null : skills;
+  }
   const [fallbackOn, setFallbackOn] = useState(fallback !== "off");
   const [fallbackProvider, setFallbackProvider] = useState<Provider>(
     fallback === "off" ? "openrouter" : fallback.provider,
@@ -1551,6 +1568,7 @@ function CodeAgents({ data }: { data: SettingsResponse }) {
         "refusal_fallback_model",
         "allowed_models",
         "guard_judge_model",
+        "library_skills_default",
       ]}
     >
       <Checkbox
@@ -1679,6 +1697,36 @@ function CodeAgents({ data }: { data: SettingsResponse }) {
           }}
         />
       </Field>
+      <Field
+        path="library_skills_default"
+        {...fieldProps(text("library_skills_default"))}
+      >
+        {library.data ? (
+          <ul className="checkbox-list" data-path="library_skills_default">
+            {library.data.map((skill) => (
+              <li key={skill.name}>
+                <label className="row">
+                  <input
+                    type="checkbox"
+                    aria-describedby={helpId("library_skills_default")}
+                    checked={skills.includes(skill.name)}
+                    onChange={(e) => {
+                      setSkills(
+                        e.target.checked
+                          ? [...skills, skill.name]
+                          : skills.filter((n) => n !== skill.name),
+                      );
+                    }}
+                  />
+                  <code>{skill.name}</code>
+                </label>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <ErrorMessage error={library.error} />
+        )}
+      </Field>
       <button
         type="button"
         disabled={patch.isPending || (fallbackOn && !fallbackModel.trim())}
@@ -1689,6 +1737,7 @@ function CodeAgents({ data }: { data: SettingsResponse }) {
             refusal_fallback_model: fallbackValue(),
             allowed_models: allowedValue(),
             guard_judge_model: judgeValue(),
+            library_skills_default: skillsValue(),
           });
         }}
       >

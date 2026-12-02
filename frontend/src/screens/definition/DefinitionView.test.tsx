@@ -9,7 +9,7 @@ import { AGENT_ID, DEFAULTS, fakeApi, makeAgent } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
 
 // The read-only definition view (TASK-105). The operator changes only the
-// on/off state and the operator instructions.
+// on/off state, the operator instructions and the library skills.
 
 /** A code agent whose retired fields hold values other than the defaults. */
 function codeAgent(): Agent {
@@ -56,7 +56,7 @@ describe("definition view", () => {
     // The fixture is the output of GET api/agents/defaults (a Python test
     // keeps it equal), so this list holds every field of the definition.
     const paths = leafPaths(DEFAULTS).filter(
-      (p) => p !== "operator_instructions",
+      (p) => p !== "operator_instructions" && p !== "library_skills",
     );
     expect(paths).toContain("tools.ha.scope.labels");
     expect(paths.filter((p) => !rowOf(container, p))).toEqual([]);
@@ -76,6 +76,8 @@ describe("definition view", () => {
     withAgent(codeAgent());
     const { container } = renderApp(`/agents/${AGENT_ID}`);
     await shown();
+    // The library skills have their own control (TASK-115).
+    await screen.findByRole("checkbox", { name: /agent-notes/ });
     const missing = leafPaths(DEFAULTS)
       .filter((p) => !retiredForCode(p))
       .filter((p) => !rowOf(container, p));
@@ -218,6 +220,48 @@ describe("definition view", () => {
     renderApp(`/agents/${AGENT_ID}`);
     await shown();
     expect(screen.queryByLabelText("Operator instructions")).toBeNull();
+    expect(screen.queryByText("Library skills")).toBeNull();
+  });
+
+  it("shows the library skills and saves only the selection", async () => {
+    const base = codeAgent();
+    const agent = {
+      ...base,
+      definition: { ...base.definition, library_skills: ["agent-notes"] },
+    };
+    const { calls } = fakeApi((call) => {
+      if (call.path !== `/api/agents/${AGENT_ID}`) return undefined;
+      if (call.method === "GET") return { status: 200, body: agent };
+      return { status: 200, body: { ...agent, version: agent.version + 1 } };
+    });
+    renderApp(`/agents/${AGENT_ID}`);
+    const notes = await screen.findByRole("checkbox", { name: /agent-notes/ });
+    expect(notes).toBeChecked();
+    const debugging = screen.getByRole("checkbox", {
+      name: /systematic-debugging/,
+    });
+    expect(debugging).not.toBeChecked();
+    expect(screen.getByText("Find the root cause first.")).toBeInTheDocument();
+    expect(screen.getByText("1 of 2")).toBeInTheDocument();
+    await userEvent.click(debugging);
+    await userEvent.click(notes);
+    const form = document.querySelector<HTMLElement>(
+      'form[data-path="library_skills"]',
+    );
+    if (!form) throw new Error("no form");
+    await userEvent.click(within(form).getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(calls.some((c) => c.method === "PUT")).toBe(true);
+    });
+    const put = calls.find((c) => c.method === "PUT")?.body as {
+      definition: AgentDefinition;
+      base_version: number;
+    };
+    expect(put.base_version).toBe(agent.version);
+    expect(put.definition).toEqual({
+      ...agent.definition,
+      library_skills: ["systematic-debugging"],
+    });
   });
 });
 

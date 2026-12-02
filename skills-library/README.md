@@ -10,9 +10,13 @@ Each skill is a folder with a `SKILL.md` file in the Agent Skills format
 (agentskills.io). The audience is an agent that works alone, in turns,
 with no person to pair with.
 
-Phase 1 of TASK-115 adds the files only. The app does not serve them yet.
-A later phase adds the selection of skills for each agent and a default
-set.
+The app serves the library read-only (TASK-115). Each code agent selects
+library skills with the definition field `library_skills`, and a new code
+agent gets the installation setting `library_skills_default`. Each turn
+loads the selected skills after the private skills and the app skills.
+The decision record
+`docs/decisions/2026-12-02-ship-the-skill-library-with-the-app.md` gives
+the rules. A new skill does not join the selection of an existing agent.
 
 ## Skills
 

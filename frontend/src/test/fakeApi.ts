@@ -3,6 +3,7 @@ import type {
   Agent,
   AgentDefinition,
   CacheLifetimeTable,
+  LibrarySkill,
   Prompts,
   VersionSummary,
 } from "../api/types";
@@ -10,6 +11,20 @@ import defaults from "./fixtures/defaults.json";
 
 export const DEFAULTS = defaults.definition as AgentDefinition;
 export const PROMPTS = defaults.prompts as Prompts;
+
+/** The skill library of GET api/agents/library-skills (TASK-115). */
+export const LIBRARY_SKILLS: LibrarySkill[] = [
+  {
+    name: "agent-notes",
+    description: "Keep AGENTS.md short.",
+    license: null,
+  },
+  {
+    name: "systematic-debugging",
+    description: "Find the root cause first.",
+    license: "MIT. LICENSE.txt has the full terms.",
+  },
+];
 export const AGENT_ID = "a".repeat(32);
 export const STORE_ID = "b".repeat(32);
 
@@ -131,6 +146,8 @@ export function fakeApi(handler: Handler = () => undefined, base = "") {
         return { status: 200, body: defaults };
       case "GET /api/agents/cache-lifetimes":
         return { status: 200, body: CACHE_LIFETIMES };
+      case "GET /api/agents/library-skills":
+        return { status: 200, body: { skills: LIBRARY_SKILLS } };
       case `GET /api/agents/${AGENT_ID}`:
         return { status: 200, body: agent };
       case `GET /api/agents/${AGENT_ID}/versions`:

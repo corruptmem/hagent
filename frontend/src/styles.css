@@ -903,6 +903,12 @@ button.reset-field {
   margin: var(--hg-space-1) 0;
 }
 
+.checkbox-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
 .row {
   display: flex;
   flex-wrap: wrap;

@@ -51,6 +51,7 @@ export const keys = {
   settingsHistory: ["settings", "history"] as const,
   // Below "settings", so that a settings change event refreshes it.
   cacheLifetimes: ["settings", "cache-lifetimes"] as const,
+  librarySkills: ["library-skills"] as const,
   inspect: ["inspect"] as const,
   invocations: (filters: InvocationFilters) =>
     ["inspect", "invocations", filters] as const,
@@ -179,6 +180,15 @@ export const defaultsQuery = () =>
   queryOptions({
     queryKey: keys.defaults,
     queryFn: api.defaults,
+    staleTime: Infinity,
+  });
+
+/** The skill library of the app (TASK-115). It changes only with a new
+ * release. */
+export const librarySkillsQuery = () =>
+  queryOptions({
+    queryKey: keys.librarySkills,
+    queryFn: api.librarySkills,
     staleTime: Infinity,
   });
 

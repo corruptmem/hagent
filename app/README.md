@@ -1577,6 +1577,14 @@ gets the old default: `worker.tool_calls`, `worker.model_calls`,
 the row of the migration from `schema_migrations`, so a later upgrade runs
 the migration again.
 
+Migration `20261202120832_library_skills` (TASK-115) has one too. The
+release before it has no definition field `library_skills` and refuses a
+definition with it. The revert file
+`src/hagent_app/storage/revert/20261202120832_library_skills.sql` removes
+the field from each definition version and each built-in copy, removes the
+setting `library_skills_default` and the row of the migration. The
+selection of each agent is lost. Run it with the same steps.
+
 ## How to add configuration keys
 
 The Supervisor writes the app options to `/data/options.json`. The core keys
