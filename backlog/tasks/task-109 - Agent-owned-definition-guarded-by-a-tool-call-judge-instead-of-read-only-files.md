@@ -4,6 +4,7 @@ title: Agent-owned definition guarded by a tool call judge instead of read-only 
 status: To Do
 assignee: []
 created_date: '2026-12-02 01:13'
+updated_date: '2026-12-02 01:14'
 labels: []
 dependencies:
   - TASK-100
@@ -24,7 +25,15 @@ Operator decision 2026-12-02. (1) Merge core.toml into agent.toml: one agent-own
 - [ ] #2 core.toml is merged into agent.toml and OPERATOR.md into a marked operator section of AGENTS.md, with a migration for existing agents (live agents keep their definition and instructions); the requests/core.toml flow is removed or reduced to what is still needed
 - [ ] #3 env/, .hagent/, agent.toml and AGENTS.md are writable by the agent; ToolCallJudge guards each judged tool call on the guarded paths with the default questions; the [judge] table configures it and the default guards [judge] itself
 - [ ] #4 After each command and at each commit, a deterministic diff of the guarded paths goes to the judge; a rejected change is reverted and recorded; a test changes agent.toml from a shell script and sees the revert
-- [ ] #5 An installation-level allowed-models list with price limits exists in installation settings; agent model lists only narrow it; installation budget and approvers stay operator-only
-- [ ] #6 Each guarded change is recorded with the verdict and shown in the UI
-- [ ] #7 Docs (design-code-first, api.md, AGENTS.md safety rule), help text and a changes/ fragment
+- [ ] #5 Each guarded change is recorded with the verdict and shown in the UI
+- [ ] #6 Docs (design-code-first, api.md, AGENTS.md safety rule), help text and a changes/ fragment
+- [ ] #7 An installation-level allowed-models list exists in installation settings: provider/model entries with no price limits (the installation budget covers cost), and wildcards allowed (for example openai/* or anthropic/claude-*); agent model lists only narrow it; installation budget and approvers stay operator-only
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Operator correction 2026-12-02: the installation-level allowed-models list has no price limits (the installation daily budget covers cost). It is a plain list of provider/model entries; an agent's own model list can only narrow it.
+
+Operator addition 2026-12-02: the installation allowed-models list supports wildcards.
+<!-- SECTION:NOTES:END -->
