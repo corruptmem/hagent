@@ -293,6 +293,25 @@ async def test_a_plain_code_call_keeps_its_refusal(tmp_path: Path) -> None:
         assert light_calls(env.ha) == []
 
 
+async def test_a_shadow_call_files_nothing_and_never_reaches_ha(
+    tmp_path: Path,
+) -> None:
+    """AC #6: shadow mode applies unchanged. A deferred call of a shadow
+    agent keeps its refusal: no request, no HA call, and a denied audit
+    row."""
+    async with approval_env(tmp_path) as env:
+        agent = await env.agent()
+        ctx = ToolContext(
+            agent, invocation_id="inv-1", deferred=True, force_shadow=True
+        )
+        result = await env.h.executor.execute(ctx, "ha.call_service", CALL)
+        assert result.error_code == "approval_required"
+        assert await env.approvals.service().list_requests() == []
+        assert light_calls(env.ha) == []
+        [entry] = await env.h.audit.entries(agent.id)
+        assert (entry.decision, entry.reason_code) == ("denied", "approval_required")
+
+
 # ------------------------------------------------------------- handler code
 
 
