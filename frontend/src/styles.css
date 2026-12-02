@@ -825,8 +825,7 @@ textarea.json {
 }
 
 .field > label,
-.field-label > label,
-.picker-label {
+.field-label > label {
   font-size: var(--hg-font-size-s);
   font-weight: var(--hg-font-weight-semibold);
 }
@@ -1306,59 +1305,6 @@ fieldset .empty-state,
   background: none;
   box-shadow: none;
   color: var(--hg-color-text);
-}
-
-/* ------------------------------------------------------------ Picker */
-
-.picker {
-  display: flex;
-  flex-direction: column;
-  gap: var(--hg-space-2);
-  min-width: 0;
-}
-
-.matches {
-  max-height: 240px;
-  margin: 0;
-  padding: var(--hg-space-1) 0;
-  overflow-y: auto;
-  border: var(--hg-card-border);
-  border-radius: var(--hg-radius-m);
-  background: var(--hg-color-surface-raised);
-  box-shadow: var(--hg-elevation-menu);
-  list-style: none;
-}
-
-.matches button {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-start;
-  gap: var(--hg-space-2);
-  width: 100%;
-  min-height: 40px;
-  padding: var(--hg-space-1) var(--hg-space-3);
-  border: none;
-  border-radius: 0;
-  color: var(--hg-color-text);
-  font-weight: var(--hg-font-weight-normal);
-  text-align: left;
-  white-space: normal;
-}
-
-.matches button:focus-visible {
-  outline-offset: -2px;
-}
-
-.matches code,
-.matches small {
-  color: var(--hg-color-text-muted);
-}
-
-.model {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--hg-space-2);
 }
 
 .attached {
@@ -2369,22 +2315,6 @@ summary:hover {
   color: var(--hg-color-warning-text);
 }
 
-/* The saved review schedule in the definition editor (task-43). */
-dl.review-status {
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 0.25rem 1rem;
-  margin: 0.5rem 0 0;
-}
-
-dl.review-status dt {
-  font-weight: 600;
-}
-
-dl.review-status dd {
-  margin: 0;
-}
-
 /* ------------------------------------------------- Invocation activity log */
 
 .activity.has-panel {
@@ -2821,33 +2751,6 @@ th.hidden-label {
 
 /* ------------------------------------------------------------ Task-56 */
 
-/* The introduction shows two lines; "More" opens the rest. */
-.intro-wrap {
-  display: flex;
-  align-items: flex-end;
-  gap: var(--hg-space-2);
-  max-width: 80ch;
-  margin: 0 0 var(--hg-space-4);
-}
-
-.intro-wrap p.intro {
-  display: -webkit-box;
-  margin: 0;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-}
-
-.intro-wrap.open p.intro {
-  display: block;
-}
-
-button.intro-more {
-  flex: none;
-  font-size: var(--hg-font-size-m);
-}
-
 /* The location line above the title of a screen. */
 .breadcrumb {
   display: flex;
@@ -2905,14 +2808,9 @@ button.small {
   margin-bottom: var(--hg-space-3);
 }
 
-.chat-head .intro-wrap {
+.chat-head p.intro {
   flex: 1 1 320px;
   margin: 0;
-}
-
-.chat-head .intro-wrap:not(.open) p.intro {
-  -webkit-line-clamp: 1;
-  line-clamp: 1;
 }
 
 .chat-head .chat-actions {
@@ -3074,7 +2972,7 @@ button.small {
     min-width: 0;
   }
 
-  .chat-head .intro-wrap {
+  .chat-head p.intro {
     display: none;
   }
 }

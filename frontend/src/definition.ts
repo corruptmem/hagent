@@ -45,14 +45,3 @@ export function leafPaths(value: unknown, prefix = ""): string[] {
 export function issuePath(issue: ValidationIssue): string {
   return issue.loc.map(String).join(".");
 }
-
-/** The issues for one field: its own path and the paths under it. */
-export function issuesFor(
-  issues: ValidationIssue[],
-  path: string,
-): ValidationIssue[] {
-  return issues.filter((issue) => {
-    const loc = issuePath(issue);
-    return loc === path || loc.startsWith(`${path}.`);
-  });
-}

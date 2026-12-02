@@ -1,0 +1,259 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import type { Agent, AgentDefinition } from "../../api/types";
+import { leafPaths } from "../../definition";
+import { RETIRED_FOR_CODE, retiredForCode } from "../../definitionKinds";
+import { DEFINITION_FIELDS } from "../../help";
+import { AGENT_ID, DEFAULTS, fakeApi, makeAgent } from "../../test/fakeApi";
+import { renderApp } from "../../test/render";
+
+// The read-only definition view (TASK-105). The operator changes only the
+// on/off state and the operator instructions.
+
+/** A code agent whose retired fields hold values other than the defaults. */
+function codeAgent(): Agent {
+  const agent = makeAgent();
+  return {
+    ...agent,
+    definition: {
+      ...agent.definition,
+      kind: "code",
+      operator_instructions: "Keep the house warm.",
+      retrieval: { ...agent.definition.retrieval, result_count: 7 },
+      wake_up: { min_interval_seconds: 3600, note: "Look again." },
+      tools: { ...agent.definition.tools, memory: false, sandbox: true },
+    },
+  };
+}
+
+function withAgent(agent: Agent) {
+  return fakeApi((call) =>
+    call.path === `/api/agents/${AGENT_ID}` && call.method === "GET"
+      ? { status: 200, body: agent }
+      : undefined,
+  );
+}
+
+/** The row that shows the leaf path `path`: its own row or a parent row. */
+function rowOf(container: HTMLElement, path: string): Element | null {
+  const parts = path.split(".");
+  while (parts.length) {
+    const row = container.querySelector(`[data-path="${parts.join(".")}"]`);
+    if (row) return row;
+    parts.pop();
+  }
+  return null;
+}
+
+const shown = () => screen.findByRole("button", { name: "Show raw" });
+
+describe("definition view", () => {
+  it("shows every definition field read-only, with its help as a tooltip", async () => {
+    withAgent(makeAgent());
+    const { container } = renderApp(`/agents/${AGENT_ID}`);
+    await shown();
+    // The fixture is the output of GET api/agents/defaults (a Python test
+    // keeps it equal), so this list holds every field of the definition.
+    const paths = leafPaths(DEFAULTS).filter(
+      (p) => p !== "operator_instructions",
+    );
+    expect(paths).toContain("tools.ha.scope.labels");
+    expect(paths.filter((p) => !rowOf(container, p))).toEqual([]);
+    // No edit control outside the on/off switch.
+    const view = container.querySelector(".definition-view");
+    expect(view?.querySelectorAll("input, select, textarea")).toHaveLength(1);
+    const name = container.querySelector('[data-path="name"]');
+    expect(name).toHaveTextContent("Test agent");
+    expect(name?.querySelector("dt")).toHaveAttribute(
+      "title",
+      DEFINITION_FIELDS.name?.help,
+    );
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+  });
+
+  it("shows only the fields that the code runtime reads", async () => {
+    withAgent(codeAgent());
+    const { container } = renderApp(`/agents/${AGENT_ID}`);
+    await shown();
+    const missing = leafPaths(DEFAULTS)
+      .filter((p) => !retiredForCode(p))
+      .filter((p) => !rowOf(container, p));
+    expect(missing).toEqual([]);
+    for (const path of RETIRED_FOR_CODE) {
+      expect(
+        container.querySelector(`[data-path^="${path}"]`),
+        path,
+      ).toBeNull();
+    }
+  });
+
+  it("shows the raw definition only after a press of Show raw", async () => {
+    withAgent(makeAgent());
+    renderApp(`/agents/${AGENT_ID}`);
+    const toggle = await shown();
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByLabelText("Definition (raw)")).toBeNull();
+    await userEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    const raw = screen.getByLabelText("Definition (raw)");
+    expect(raw).toHaveTextContent('"name": "Test agent"');
+    await userEvent.click(screen.getByRole("button", { name: "Hide raw" }));
+    expect(screen.queryByLabelText("Definition (raw)")).toBeNull();
+  });
+
+  it("turns the agent off", async () => {
+    let agent = makeAgent();
+    const { calls } = fakeApi((call) => {
+      if (call.method === "PUT" && call.path.endsWith("/enabled")) {
+        agent = { ...agent, enabled: false };
+        return { status: 200, body: agent };
+      }
+      return call.method === "GET" && call.path === `/api/agents/${AGENT_ID}`
+        ? { status: 200, body: agent }
+        : undefined;
+    });
+    renderApp(`/agents/${AGENT_ID}`);
+    const toggle = await screen.findByRole("checkbox", { name: "Agent on" });
+    expect(toggle).toBeChecked();
+    await userEvent.click(toggle);
+    await waitFor(() => {
+      expect(toggle).not.toBeChecked();
+    });
+    const put = calls.find((c) => c.method === "PUT");
+    expect(put?.path).toBe(`/api/agents/${AGENT_ID}/enabled`);
+    expect(put?.body).toEqual({ enabled: false });
+  });
+
+  it("saves the operator instructions with the rest of the definition unchanged", async () => {
+    const agent = codeAgent();
+    const { calls } = fakeApi((call) => {
+      if (call.path !== `/api/agents/${AGENT_ID}`) return undefined;
+      if (call.method === "GET") return { status: 200, body: agent };
+      return {
+        status: 200,
+        body: { ...agent, version: agent.version + 1 },
+      };
+    });
+    renderApp(`/agents/${AGENT_ID}`);
+    const text = await screen.findByDisplayValue("Keep the house warm.");
+    const save = screen.getByRole("button", { name: "Save" });
+    expect(save).toBeDisabled();
+    await userEvent.type(text, " Save energy.");
+    await userEvent.click(save);
+    await waitFor(() => {
+      expect(calls.some((c) => c.method === "PUT")).toBe(true);
+    });
+    const put = calls.find((c) => c.method === "PUT")?.body as {
+      definition: AgentDefinition;
+      base_version: number;
+    };
+    expect(put.base_version).toBe(agent.version);
+    expect(put.definition).toEqual({
+      ...agent.definition,
+      operator_instructions: "Keep the house warm. Save energy.",
+    });
+  });
+
+  it("keeps the draft after a version conflict and saves on the new version", async () => {
+    const first = codeAgent();
+    const newer = {
+      ...first,
+      version: first.version + 1,
+      definition: {
+        ...first.definition,
+        instructions: "Changed by the agent.",
+      },
+    };
+    let current = first;
+    let conflict = true;
+    const { calls } = fakeApi((call) => {
+      if (call.path !== `/api/agents/${AGENT_ID}`) return undefined;
+      if (call.method === "GET") return { status: 200, body: current };
+      if (conflict) {
+        conflict = false;
+        current = newer;
+        return {
+          status: 409,
+          body: {
+            error: {
+              code: "version_conflict",
+              message: "the agent changed",
+              details: { current_version: newer.version },
+            },
+          },
+        };
+      }
+      return { status: 200, body: { ...newer, version: newer.version + 1 } };
+    });
+    renderApp(`/agents/${AGENT_ID}`);
+    const text = await screen.findByDisplayValue("Keep the house warm.");
+    await userEvent.clear(text);
+    await userEvent.type(text, "New text.");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Save again");
+    expect(screen.getByDisplayValue("New text.")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(
+        screen.getByText(`Version ${String(newer.version)}`),
+      ).toBeInTheDocument();
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(calls.filter((c) => c.method === "PUT")).toHaveLength(2);
+    });
+    const put = calls.filter((c) => c.method === "PUT")[1]?.body as {
+      definition: AgentDefinition;
+      base_version: number;
+    };
+    expect(put.base_version).toBe(newer.version);
+    expect(put.definition).toEqual({
+      ...newer.definition,
+      operator_instructions: "New text.",
+    });
+  });
+
+  it("has no operator instructions editor for a pipeline agent", async () => {
+    withAgent(makeAgent());
+    renderApp(`/agents/${AGENT_ID}`);
+    await shown();
+    expect(screen.queryByLabelText("Operator instructions")).toBeNull();
+  });
+});
+
+describe("new agent", () => {
+  it("creates a code agent from the defaults with a name and instructions", async () => {
+    const created = makeAgent({ version: 1 });
+    const api = fakeApi((call) =>
+      call.method === "POST" && call.path === "/api/agents"
+        ? { status: 201, body: created }
+        : undefined,
+    );
+    const { router, container } = renderApp("/agents/new");
+    const form = await waitFor(() => {
+      const el = container.querySelector<HTMLElement>("form.new-agent");
+      if (!el) throw new Error("no form");
+      return el;
+    });
+    const create = within(form).getByRole("button", { name: "Create agent" });
+    expect(create).toBeDisabled();
+    await userEvent.type(within(form).getByLabelText("Name"), "Heating");
+    await userEvent.type(
+      within(form).getByLabelText(/Operator instructions/),
+      "Keep it warm.",
+    );
+    await userEvent.click(create);
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe(`/agents/${AGENT_ID}`);
+    });
+    const post = api.calls.find((c) => c.method === "POST")?.body as {
+      definition: AgentDefinition;
+    };
+    expect(post.definition).toEqual({
+      ...DEFAULTS,
+      name: "Heating",
+      kind: "code",
+      operator_instructions: "Keep it warm.",
+    });
+  });
+});

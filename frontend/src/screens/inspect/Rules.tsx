@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Explain, ExplainedHeader } from "../../components/Explain";
+import { Readable } from "../../components/ShowRaw";
 import { Intro } from "../../components/helpText";
 import { useState } from "react";
 import { api } from "../../api/client";
@@ -499,8 +500,12 @@ export function RuleView({
                   </td>
                   <td>{t.version}</td>
                   <td title={t.detail ?? undefined}>{t.status}</td>
-                  <td>{JSON.stringify(t.rule_result)}</td>
-                  <td>{JSON.stringify(t.agent_result)}</td>
+                  <td>
+                    <Readable value={t.rule_result} />
+                  </td>
+                  <td>
+                    <Readable value={t.agent_result} />
+                  </td>
                   <td>{formatUsd(t.cost_usd)}</td>
                 </tr>
               ))}
@@ -538,8 +543,12 @@ export function RuleView({
                   </td>
                   <td>{r.version}</td>
                   <td title={r.detail ?? undefined}>{r.status}</td>
-                  <td>{JSON.stringify(r.rule_result)}</td>
-                  <td>{JSON.stringify(r.agent_result)}</td>
+                  <td>
+                    <Readable value={r.rule_result} />
+                  </td>
+                  <td>
+                    <Readable value={r.agent_result} />
+                  </td>
                   <td>{r.writes.length}</td>
                   <td>{formatUsd(r.cost_usd)}</td>
                 </tr>

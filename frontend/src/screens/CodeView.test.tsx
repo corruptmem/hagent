@@ -395,7 +395,7 @@ describe("code view: history", () => {
       await screen.findByRole("list", { name: "Uncommitted files" }),
     ).toHaveTextContent("src/extra.py");
     expect(screen.getByRole("note")).toHaveTextContent(
-      "The working tree has 250 changed files.",
+      "The working tree has 250 changed files:",
     );
     expect(screen.queryByLabelText("Diff against HEAD")).toBeNull();
   });
@@ -466,7 +466,7 @@ describe("code view: footer", () => {
       "above the warning limit of 512 MiB",
     );
     expect(within(footer).getByRole("note")).toHaveTextContent(
-      "it does not get smaller",
+      "only a change of the history outside the app",
     );
   });
 });

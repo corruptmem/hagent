@@ -12,13 +12,6 @@ export interface ModelRef {
 
 /** A reasoning effort of a chat or summary model (design section 16). */
 export type ReasoningEffort = "minimal" | "low" | "medium" | "high";
-export const REASONING_EFFORTS: readonly ReasoningEffort[] = [
-  "minimal",
-  "low",
-  "medium",
-  "high",
-];
-
 /** A decision model. It takes no reasoning effort. */
 export interface DecisionModelRef {
   provider: Provider;
@@ -463,24 +456,6 @@ export interface Agent extends AgentSummary {
   prompts: Prompts;
 }
 
-/** The default definition of one agent (`GET api/agents/{id}/defaults`). */
-export interface AgentResetDefaults {
-  definition: AgentDefinition;
-}
-
-/** What a reset to the new-agent defaults keeps. */
-export interface ResetKeep {
-  name: boolean;
-  knowledge: boolean;
-}
-
-export interface AgentResetPreview {
-  preview: true;
-  version: number;
-  definition: AgentDefinition;
-  changes: FieldChange[];
-}
-
 export type VersionChange = "create" | "edit" | "copy" | "restore";
 
 export interface VersionSummary {
@@ -513,6 +488,7 @@ export interface ValidationIssue {
   type: string;
 }
 
+/** The HA catalogue (`GET api/ha/catalog`). The harness serves it. */
 export interface CatalogEntity {
   entity_id: string;
   name: string;

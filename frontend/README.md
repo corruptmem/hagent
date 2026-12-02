@@ -53,29 +53,41 @@ To test the build with the app, run `npm run build`. The app serves
   `index.html` is relative.
 - Load data with TanStack Query. The change-event WebSocket
   (`src/events.ts`) invalidates the queries.
-- Each definition field has a control with a `data-path` attribute. A test
-  checks this for each field of `src/test/fixtures/defaults.json`. A
-  Python test keeps that fixture equal to `GET api/agents/defaults`,
-  except `budget.daily_usd`, which the app takes from the settings.
-- All help text comes from `src/help.ts`: the labels, help texts and
-  examples of the definition form, the settings and the store forms, the
-  introduction of each screen and tab (`Intro`), and the explanations of
-  columns and status values (`Explain`, `ExplainedHeader`). Do not write
-  help text in a component. Write it in ASD-STE100 style and check it
-  against `docs/design.md`, `docs/api.md` and the code.
+- The agent changes its own definition. The Definition tab
+  (`src/screens/definition/`) is a read-only view. The operator changes
+  only the on/off state and the operator instructions of a code agent.
+  The save of the operator instructions sends the current definition with
+  only that field changed. Do not add an edit control for another
+  definition field.
+- Each row of the definition view has a `data-path` attribute: the path of
+  its `DEFINITION_FIELDS` entry. A test checks that a row shows each field
+  of `src/test/fixtures/defaults.json`. A Python test keeps that fixture
+  equal to `GET api/agents/defaults`, except `budget.daily_usd`, which the
+  app takes from the settings.
+- Show raw JSON only behind the "Show raw" toggle (`ShowRaw` in
+  `src/components/ShowRaw.tsx`). The toggle starts closed. By default,
+  `ShowRaw` shows a readable form (`Readable`): named values and lists,
+  with no braces and no quotes.
+- All help text comes from `src/help.ts`: the labels and help texts of the
+  definition view, the settings and the store forms, the introduction of
+  each screen and tab (`Intro`), and the explanations of columns and
+  status values (`Explain`, `ExplainedHeader`). Do not write help text in
+  a component. Write it in ASD-STE100 style and check it against
+  `docs/design.md`, `docs/api.md` and the code.
+- A screen shows no descriptive paragraph longer than one short sentence.
+  An introduction (`Intro`) is one short sentence. The help text of a
+  field or a form section shows in a toggletip (`Toggletip`), not on the
+  screen. A hidden copy keeps the description of the control for a screen
+  reader. A row of the definition view shows its help text as a tooltip.
 - `src/help.test.tsx` fails when a definition field (`defaults.json`) or a
-  setting (`settings-names.json`) has no help text, or when its control
-  does not name the help text in `aria-describedby`. A Python test keeps
-  both fixtures equal to the app. A new field or setting therefore needs
-  an entry in `src/help.ts`. Use `fieldProps` for a `Field`, and `HelpText`
-  with `helpId` for a plain control.
-- An explanation (`Explain`) is a toggletip: a button named "About
-  <term>" and a status region. It opens below the button with a fixed
-  position, so a scroll container does not cut it.
-- The knowledge editor (`KnowledgeEditor`) takes a `stores` list.
-  `Editor` in `src/screens/AgentEditor.tsx` loads it from
-  `api/knowledge/stores`. If that request fails, the editor asks for a
-  store ID instead.
+  setting (`settings-names.json`) has no help text, or when a settings
+  control does not name its help text in `aria-describedby`. A Python test
+  keeps both fixtures equal to the app. A new field or setting therefore
+  needs an entry in `src/help.ts`. Use `fieldProps` for a `Field`, and
+  `HelpText` with `helpId` for a plain control.
+- An explanation (`Explain`) and a toggletip (`Toggletip`) are a button
+  named "About <name>" and a status region. The text opens below the
+  button with a fixed position, so a scroll container does not cut it.
 - Never show an API key. The settings API returns only a hint. The key
   field is a password field, and it is empty again after a save.
 - A part of an item (more than 20000 characters) is read-only. A save
@@ -229,8 +241,7 @@ The workspace screen and the knowledge store view share one file explorer
 ## Defaults and reset
 
 A field is **modified** when its value differs from its default. The
-settings screen and the agent definition form mark each modified field and
-offer reset actions. `src/components/defaults.tsx` and
+settings screen marks each modified field and offers reset actions. `src/components/defaults.tsx` and
 `src/components/defaultsContext.ts` hold the generic parts.
 
 ### How a field gets the mark
@@ -240,7 +251,7 @@ offer reset actions. `src/components/defaults.tsx` and
 2. Each `Field`, `Checkbox` and `FormSection` reads the value and the
    default at its `path` (a dotted path, for example `retrieval.mode`).
 3. When they differ, `Field` and `Checkbox` show the "Modified" mark and a
-   reset button. The help text always ends with `Default: <value>.`
+   reset button. The line below the control shows `Default: <value>.`
 4. `FormSection` replaces `<fieldset><legend>`. It takes the paths of the
    section and shows "Reset section" when a field under them differs.
 5. Each reset opens a confirmation dialog that lists each changed value.
@@ -254,12 +265,10 @@ Give `Field` a `name` when its `label` is empty, for the button label.
 
 ### Where the defaults come from
 
-| Form                  | Defaults                                                                                                                       | `apply`                                                                                                                                                             |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| New agent             | `GET api/agents/defaults`                                                                                                      | Changes the form.                                                                                                                                                   |
-| Agent definition      | `GET api/agents/{id}/defaults`: the built-in definition, or the new-agent defaults with the name and the knowledge attachments | Changes the form. Save makes the new version.                                                                                                                       |
-| Installation settings | `defaults` of `GET api/settings`. The values are the stored values, or the default when a value is not stored.                 | `POST api/settings/reset` when each changed setting returns fully to its default, else `PATCH api/settings`. The settings history records it, and Undo restores it. |
-| Embedding model       | No model (keyword search only).                                                                                                | Turns off the embedding model.                                                                                                                                      |
+| Form                  | Defaults                                                                                                       | `apply`                                                                                                                                                             |
+| --------------------- | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Installation settings | `defaults` of `GET api/settings`. The values are the stored values, or the default when a value is not stored. | `POST api/settings/reset` when each changed setting returns fully to its default, else `PATCH api/settings`. The settings history records it, and Undo restores it. |
+| Embedding model       | No model (keyword search only).                                                                                | Turns off the embedding model.                                                                                                                                      |
 
 A field that inherits a text when it is `null` (the prompt fields of
 task-26) has the default `null`. It is therefore modified when its value
@@ -272,9 +281,8 @@ in the settings shows the mark, and the help text names `default_source`
 (the environment key, the option key or no key). "Remove key" asks for a
 confirmation first.
 
-"Reset to default" of an agent (`AgentResetDialog`) and "Reset all
-settings" load a preview from the API and list each change before the
-person confirms. "Reset all settings" keeps the API keys and the embedding
+"Reset all settings" loads a preview from the API and lists each change
+before the person confirms. "Reset all settings" keeps the API keys and the embedding
 model unless the person selects them.
 
 ## Look and theme
@@ -412,7 +420,7 @@ Classes for the other patterns:
 | Path                           | Screen                      | Content                                                                                                                                                                                                                                                                                             |
 | ------------------------------ | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `agents`                       | `AgentsList`                | The agents. Create, copy, turn on or off, delete.                                                                                                                                                                                                                                                   |
-| `agents/<id>`                  | `AgentShell`                | The definition, the versions and the test panel of one agent, and its inspect tabs.                                                                                                                                                                                                                 |
+| `agents/<id>`                  | `AgentShell`                | The read-only definition, the versions and the test panel of one agent, and its inspect tabs.                                                                                                                                                                                                       |
 | `agents/<id>/pipeline`         | `Pipeline`                  | The agent-owned pipeline (task-51.6): the core in short with a link to the definition, the current version, the handlers in order with type, state, model and the statistics of the current version, the version history with the changes of each version, a rollback, and the automatic rollbacks. |
 | `agents/<id>/chat`             | `Chat`                      | The chat with the agent: a virtual conversation, newest at the bottom (see "Chat screen"). Each message runs a real agent turn. Approval cards, "Run review now" and "Compact now".                                                                                                                 |
 | `agents/<id>/workspace`        | `Workspace`                 | The analysis workspace of the agent: its files with size and time, the used space and the quota. Delete one entry, or clear the workspace.                                                                                                                                                          |
@@ -490,12 +498,10 @@ routes: for a code agent, it opens the definition and sends no request of
 the screen. The chat of a code agent has no "Run review now" and no
 "Compact now".
 
-The definition form of a code agent hides each field of
+The definition view of a code agent hides each field of
 `RETIRED_FOR_CODE` (`src/definitionKinds.ts`): the code runtime does not
-read them. The form keeps their values in the draft, so a save sends the
-whole definition and changes no hidden value. A field that the code
-runtime starts to read must leave the list. A pipeline agent shows every
-field.
+read them. A field that the code runtime starts to read must leave the
+list. A pipeline agent shows every field.
 
 ### Code view
 

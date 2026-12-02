@@ -167,10 +167,22 @@ describe("rules", () => {
     const block = await screen.findByLabelText("Script of version 1");
     expect(block.tagName).toBe("PRE");
     expect(block.textContent).toBe(script);
-    // Read-only: no text field, and the spec shows as JSON too.
+    // Read-only: no text field. The spec shows in a readable form, and as
+    // JSON behind "Show raw".
     expect(within(block).queryByRole("textbox")).toBeNull();
     expect(screen.queryByRole("textbox", { name: /script/i })).toBeNull();
     expect(screen.getByLabelText("Spec of version 1")).toHaveTextContent(
+      "Typepython",
+    );
+    expect(screen.queryByLabelText("Spec of version 1 (raw)")).toBeNull();
+    const spec = screen
+      .getByLabelText("Spec of version 1")
+      .closest<HTMLElement>(".show-raw");
+    if (!spec) throw new Error("no spec block");
+    await userEvent.click(
+      within(spec).getByRole("button", { name: "Show raw" }),
+    );
+    expect(screen.getByLabelText("Spec of version 1 (raw)")).toHaveTextContent(
       '"type": "python"',
     );
   });

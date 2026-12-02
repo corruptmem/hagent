@@ -15,11 +15,8 @@ import {
   DEFINITION_FIELDS,
   INTROS,
   REQUEST_TEXT,
-  SKILL_EDITOR,
   SKILL_FIELDS,
   SKILL_TEXT,
-  KNOWLEDGE_EDITOR,
-  MODEL_EFFORT_FIELDS,
   NOTES,
   PIPELINE_FIELDS,
   PIPELINE_TEXT,
@@ -31,13 +28,7 @@ import {
   type FieldText,
 } from "./help";
 import settingNames from "./test/fixtures/settings-names.json";
-import {
-  AGENT_ID,
-  DEFAULTS,
-  STORE_ID,
-  fakeApi,
-  makeAgent,
-} from "./test/fakeApi";
+import { DEFAULTS, STORE_ID, fakeApi } from "./test/fakeApi";
 import { renderApp } from "./test/render";
 
 const HELP_FILE = "src/help.ts";
@@ -46,14 +37,6 @@ const USER = "c".repeat(32);
 /** The start of a help text, as the accessible description holds it. */
 function start(text: FieldText): string {
   return text.help.slice(0, 40);
-}
-
-/** The control of a field: the element with the path, or its first control. */
-function controlOf(container: HTMLElement, path: string): HTMLElement | null {
-  const el = container.querySelector<HTMLElement>(`[data-path="${path}"]`);
-  if (!el) return null;
-  if (el.matches("input, select, textarea")) return el;
-  return el.querySelector<HTMLElement>("input, select, textarea");
 }
 
 /**
@@ -95,7 +78,7 @@ function definitionHelp(path: string): FieldText | undefined {
   return undefined;
 }
 
-describe("help text of the agent definition form", () => {
+describe("help text of the agent definition view", () => {
   const paths = leafPaths(DEFAULTS);
 
   it("has an entry for every definition field and no other", () => {
@@ -107,70 +90,6 @@ describe("help text of the agent definition form", () => {
       (key) => !paths.some((p) => p === key || p.startsWith(`${key}.`)),
     );
     expect(stale, `remove these entries from ${HELP_FILE}`).toEqual([]);
-  });
-
-  it("describes each control with its help text and default", async () => {
-    fakeApi();
-    const { container } = renderApp(`/agents/${AGENT_ID}`);
-    await screen.findByDisplayValue("Test agent");
-    await screen.findAllByText(/Default:/);
-    const problems: string[] = [];
-    for (const path of paths) {
-      const text = definitionHelp(path);
-      const control = controlOf(container, path);
-      if (!text || !control) {
-        problems.push(`${path}: no help text or no control`);
-        continue;
-      }
-      try {
-        expect(control).toHaveAccessibleDescription(
-          expect.stringContaining(start(text)),
-        );
-        expect(control).toHaveAccessibleDescription(
-          expect.stringContaining("Default:"),
-        );
-      } catch {
-        problems.push(`${path}: the control does not show the help text`);
-      }
-    }
-    expect(problems, `see ${HELP_FILE} and DefinitionForm`).toEqual([]);
-    expect(
-      undescribed(container.querySelector(".definition-form") ?? container),
-    ).toEqual([]);
-  });
-});
-
-describe("help text of the reasoning effort fields", () => {
-  it("describes the effort of a summary and a review model that are set", async () => {
-    const agent = makeAgent();
-    fakeApi((call) =>
-      call.method === "GET" && call.path === `/api/agents/${AGENT_ID}`
-        ? {
-            status: 200,
-            body: makeAgent({
-              definition: {
-                ...agent.definition,
-                models: {
-                  ...agent.definition.models,
-                  summary: { provider: "openai", model: "small-model" },
-                },
-              },
-            }),
-          }
-        : undefined,
-    );
-    const { container } = renderApp(`/agents/${AGENT_ID}`);
-    await screen.findByDisplayValue("small-model");
-    for (const [path, text] of Object.entries(MODEL_EFFORT_FIELDS)) {
-      const control = controlOf(container, path);
-      expect(control, path).not.toBeNull();
-      expect(control).toHaveAccessibleDescription(
-        expect.stringContaining(start(text)),
-      );
-    }
-    expect(
-      undescribed(container.querySelector(".definition-form") ?? container),
-    ).toEqual([]);
   });
 });
 
@@ -401,7 +320,6 @@ describe("help text of the knowledge store forms", () => {
 describe("help module", () => {
   const texts = [
     ...Object.values(DEFINITION_FIELDS).flatMap((t) => [t.help, t.example]),
-    ...Object.values<FieldText>(MODEL_EFFORT_FIELDS).map((t) => t.help),
     ...Object.values(SETTINGS_FIELDS).flatMap((t) => [t.help, t.example]),
     ...Object.values(INTROS).flatMap((t: { all: string; agent?: string }) => [
       t.all,
@@ -417,7 +335,6 @@ describe("help module", () => {
       t.example,
     ]),
     ...Object.values(SETTINGS_SECTIONS).flatMap((t) => Object.values(t)),
-    ...Object.values(KNOWLEDGE_EDITOR),
     ...Object.values<FieldText>(SKILL_FIELDS).flatMap((t) => [
       t.help,
       t.example,
@@ -427,7 +344,6 @@ describe("help module", () => {
     ...Object.values(PIPELINE_TEXT).map((t) =>
       typeof t === "function" ? t("<value>") : t,
     ),
-    ...Object.values(SKILL_EDITOR),
     ...Object.values(REQUEST_TEXT).map((t) =>
       typeof t === "function" ? t("<value>") : t,
     ),
@@ -443,7 +359,6 @@ describe("help module", () => {
   it("ends each help text with a full stop", () => {
     const helps = [
       ...Object.values(DEFINITION_FIELDS),
-      ...Object.values<FieldText>(MODEL_EFFORT_FIELDS),
       ...Object.values(SETTINGS_FIELDS),
       ...Object.values(STORE_FIELDS),
       ...Object.values(TEST_FIELDS),

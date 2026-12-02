@@ -3,7 +3,6 @@ import type {
   Agent,
   AgentDefinition,
   CacheLifetimeTable,
-  Catalog,
   Prompts,
   VersionSummary,
 } from "../api/types";
@@ -113,38 +112,6 @@ export const CACHE_LIFETIMES: CacheLifetimeTable = {
   default_cache_lifetime: null,
 };
 
-export const CATALOG: Catalog = {
-  stale: false,
-  entities: [
-    {
-      entity_id: "light.test_lamp",
-      name: "Test lamp",
-      domain: "light",
-      state: "on",
-      device_id: "dev1",
-      area_id: "area1",
-      labels: [],
-      disabled: false,
-    },
-    {
-      entity_id: "sensor.test_temperature",
-      name: "Test temperature",
-      domain: "sensor",
-      state: "19.5",
-      device_id: null,
-      area_id: null,
-      labels: [],
-      disabled: false,
-    },
-  ],
-  devices: [{ id: "dev1", name: "Lamp device", area_id: "area1", labels: [] }],
-  areas: [{ id: "area1", name: "Room A", floor_id: null }],
-  floors: [],
-  labels: [{ id: "lbl1", name: "Test label" }],
-  domains: ["light", "sensor"],
-  services: ["light.turn_off", "light.turn_on"],
-};
-
 /**
  * Replace `fetch` with a fake management API. `handler` answers first; the
  * default routes answer the rest. Every call is recorded in `calls`.
@@ -166,15 +133,8 @@ export function fakeApi(handler: Handler = () => undefined, base = "") {
         return { status: 200, body: CACHE_LIFETIMES };
       case `GET /api/agents/${AGENT_ID}`:
         return { status: 200, body: agent };
-      case `GET /api/agents/${AGENT_ID}/defaults`:
-        return {
-          status: 200,
-          body: { definition: agent.definition },
-        };
       case `GET /api/agents/${AGENT_ID}/versions`:
         return { status: 200, body: { versions: VERSIONS } };
-      case "GET /api/ha/catalog":
-        return { status: 200, body: CATALOG };
       default:
         return {
           status: 404,

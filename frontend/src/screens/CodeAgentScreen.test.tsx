@@ -1,11 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import type { Agent, AgentDefinition } from "../api/types";
-import { leafPaths } from "../definition";
-import { RETIRED_FOR_CODE, retiredForCode } from "../definitionKinds";
-import { KNOWLEDGE_EDITOR } from "../help";
-import { AGENT_ID, DEFAULTS, fakeApi, makeAgent } from "../test/fakeApi";
+import type { Agent } from "../api/types";
+import { AGENT_ID, fakeApi, makeAgent } from "../test/fakeApi";
 import { renderApp } from "../test/render";
 
 // The agent screen of a code agent without the retired pipeline features
@@ -57,14 +53,11 @@ async function tabLabels(): Promise<string[]> {
     .map((l) => l.textContent);
 }
 
-/** The definition fields that the code runtime reads (TASK-66.13.2). */
-const CODE_FIELDS = leafPaths(DEFAULTS).filter((p) => !retiredForCode(p));
-
 describe("code agent screen: tabs", () => {
   it("has no pipeline, rules, versions or workspace tab, and has Requests", async () => {
     withAgent(codeAgent());
     renderApp(`/agents/${AGENT_ID}`);
-    await screen.findByDisplayValue("Test agent");
+    await screen.findByRole("button", { name: "Show raw" });
     await screen.findByRole("link", { name: "Code" });
     expect(await tabLabels()).toEqual([
       "Chat",
@@ -84,7 +77,7 @@ describe("code agent screen: tabs", () => {
   it("keeps every tab for a pipeline agent", async () => {
     withAgent(makeAgent());
     renderApp(`/agents/${AGENT_ID}`);
-    await screen.findByDisplayValue("Test agent");
+    await screen.findByRole("button", { name: "Show raw" });
     expect(await tabLabels()).toEqual([
       "Chat",
       "Workspace",
@@ -107,7 +100,7 @@ describe("code agent screen: tabs", () => {
     async (tab) => {
       const { calls } = withAgent(codeAgent());
       const { router } = renderApp(`/agents/${AGENT_ID}/${tab}`);
-      await screen.findByDisplayValue("Test agent");
+      await screen.findByRole("button", { name: "Show raw" });
       expect(router.state.location.pathname).toBe(`/agents/${AGENT_ID}`);
       const base = `/api/agents/${AGENT_ID}/`;
       const sent = calls
@@ -140,67 +133,6 @@ describe("code agent screen: tabs", () => {
     renderApp(`/agents/${AGENT_ID}/chat`);
     expect(
       await screen.findByRole("button", { name: "Run review now" }),
-    ).toBeInTheDocument();
-  });
-});
-
-describe("code agent screen: definition", () => {
-  it("shows only the fields that the code runtime reads", async () => {
-    withAgent(codeAgent());
-    const { container } = renderApp(`/agents/${AGENT_ID}`);
-    await screen.findByDisplayValue("Test agent");
-    const shown = leafPaths(DEFAULTS).filter((p) =>
-      container.querySelector(`[data-path="${p}"]`),
-    );
-    expect(shown).toEqual(CODE_FIELDS);
-    // The code runtime reads these fields, so the editor keeps them.
-    for (const path of [
-      "sandbox.runs_per_turn",
-      "models.summary",
-      "assist.enabled",
-      "tools.self",
-    ]) {
-      expect(shown, path).toContain(path);
-    }
-    for (const path of RETIRED_FOR_CODE) {
-      expect(
-        container.querySelector(`[data-path^="${path}"]`),
-        path,
-      ).toBeNull();
-    }
-    expect(
-      screen.queryByLabelText(`${KNOWLEDGE_EDITOR.injectMain} 1`),
-    ).toBeNull();
-  });
-
-  it("keeps the values of the hidden fields on save", async () => {
-    const agent = codeAgent();
-    const { calls } = withAgent(agent);
-    const user = userEvent.setup();
-    renderApp(`/agents/${AGENT_ID}`);
-    const name = await screen.findByDisplayValue("Test agent");
-    await user.clear(name);
-    await user.type(name, "Coder");
-    await user.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => {
-      expect(calls.some((c) => c.method === "PUT")).toBe(true);
-    });
-    const put = calls.find((c) => c.method === "PUT")?.body as {
-      definition: AgentDefinition;
-    };
-    expect(put.definition).toEqual({ ...agent.definition, name: "Coder" });
-  });
-
-  it("keeps every field and the inject column for a pipeline agent", async () => {
-    withAgent(makeAgent());
-    const { container } = renderApp(`/agents/${AGENT_ID}`);
-    await screen.findByDisplayValue("Test agent");
-    const missing = leafPaths(DEFAULTS).filter(
-      (p) => !container.querySelector(`[data-path="${p}"]`),
-    );
-    expect(missing).toEqual([]);
-    expect(
-      screen.getByLabelText(`${KNOWLEDGE_EDITOR.injectMain} 1`),
     ).toBeInTheDocument();
   });
 });

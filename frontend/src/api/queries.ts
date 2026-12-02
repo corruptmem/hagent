@@ -29,8 +29,6 @@ export const keys = {
   diff: (id: string, from: number, to: number) =>
     ["agents", id, "diff", from, to] as const,
   defaults: ["defaults"] as const,
-  agentDefaults: (id: string) => ["agents", id, "defaults"] as const,
-  catalog: ["catalog"] as const,
   haUsers: ["ha", "users"] as const,
   knowledge: ["knowledge"] as const,
   skills: ["skills"] as const,
@@ -191,13 +189,6 @@ export const cacheLifetimesQuery = () =>
     staleTime: 60_000,
   });
 
-export const catalogQuery = () =>
-  queryOptions({
-    queryKey: keys.catalog,
-    queryFn: api.catalog,
-    staleTime: 30_000,
-  });
-
 export const skillsQuery = (owner = "") =>
   queryOptions({
     queryKey: keys.skillList(owner),
@@ -268,12 +259,6 @@ export const knowledgeSettingsQuery = () =>
   queryOptions({
     queryKey: keys.knowledgeSettings,
     queryFn: api.knowledgeSettings,
-  });
-
-export const agentDefaultsQuery = (id: string) =>
-  queryOptions({
-    queryKey: keys.agentDefaults(id),
-    queryFn: () => api.agentDefaults(id),
   });
 
 export const settingsHistoryQuery = () =>
