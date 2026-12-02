@@ -73,8 +73,18 @@ def test_no_library_skill_names_hagent_tools_or_files() -> None:
 
 
 def test_adapted_skills_carry_their_licence() -> None:
-    for path in LIBRARY.glob("*/SKILL.md"):
-        text = path.read_text(encoding="utf-8")
-        match = re.search(r"^license: .*\b(licenses/[\w.-]+)", text, re.MULTILINE)
-        if match:
-            assert (LIBRARY / match.group(1)).is_file(), path
+    """Each adapted skill has a ``license`` field and its own LICENSE.txt
+    with the copyright line, so the notice travels with the skill."""
+    readme = (LIBRARY / "README.md").read_text(encoding="utf-8")
+    adapted = set(re.findall(r"^\| `([\w-]+)` \| Adapted from", readme, re.MULTILINE))
+    with_field = {
+        path.parent.name
+        for path in LIBRARY.glob("*/SKILL.md")
+        if re.search(r"^license: ", path.read_text(encoding="utf-8"), re.MULTILINE)
+    }
+    assert len(adapted) == 5
+    assert with_field == adapted
+    for name in adapted:
+        licence = (LIBRARY / name / "LICENSE.txt").read_text(encoding="utf-8")
+        assert "MIT License" in licence, name
+        assert "Copyright (c)" in licence, name

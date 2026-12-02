@@ -1,7 +1,7 @@
 ---
 name: writing-plans
 description: Break a goal into milestones and steps that span several turns. Use when a goal needs more than one turn or more than a few changes, before you change code, and when you start a turn with an unfinished plan.
-license: MIT (see licenses/superpowers-MIT.txt in this library)
+license: MIT. LICENSE.txt has the full terms.
 ---
 
 # Writing plans

@@ -4,7 +4,7 @@ title: 'Skill library for building agents, attached to code agents by default'
 status: To Do
 assignee: []
 created_date: '2026-12-02 02:05'
-updated_date: '2026-12-02 02:12'
+updated_date: '2026-12-02 02:14'
 labels: []
 dependencies:
   - TASK-109
@@ -32,4 +32,6 @@ Operator decision 2026-12-02. Guidance on how to build agents that would not cha
 
 <!-- SECTION:NOTES:BEGIN -->
 Phase 1 (builder, 2026-12-02): wrote the library skills as files in skills-library/<name>/SKILL.md, with skills-library/README.md (source, upstream commit, licence, attribution for each skill) and skills-library/licenses/ (full MIT texts). Adapted (MIT): karpathy-guidelines (forrestchang/andrej-karpathy-skills @2c60614; MIT stated in README and frontmatter, no LICENSE file, no copyright line), systematic-debugging, verification-before-completion, writing-plans (reframed as goal -> milestones over turns), test-driven-development (obra/superpowers @22f0b46, (c) 2025 Jesse Vincent). Own, ASD-STE100: commit-messages, agent-notes, validating-against-independent-evidence, choosing-a-model. Adaptations drop human-partner, handoff, superpowers cross-refs and the secrets-echo example. Each SKILL.md is under 4 kB. app/tests/test_skills_library.py: loads the library with Skills + ArtifactScanner (nothing skipped, no advice), names match folders, descriptions present, README lists each skill, no hagent tool name (CODE_TOOL_NAMES, TURN_TOOL_NAMES, dotted and underscore) or hagent file name in any SKILL.md, licence files exist. Red check: a skill with an HTML comment is skipped as flagged. Not done (waits for TASK-109): serving, per-agent selection, default set, migration, UI, AC #1/#2/#4.
+
+Correction: the licence notices moved from skills-library/licenses/ to a LICENSE.txt in each adapted skill folder (license: field points to it), so the notice travels with the skill on export. The karpathy repo now redirects to multica-ai/andrej-karpathy-skills.
 <!-- SECTION:NOTES:END -->

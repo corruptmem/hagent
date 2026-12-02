@@ -1,7 +1,7 @@
 ---
 name: systematic-debugging
 description: Find the root cause before you fix anything. Use when you meet a bug, a test failure, a failed run or unexpected behaviour, before you propose or make a fix.
-license: MIT (see licenses/superpowers-MIT.txt in this library)
+license: MIT. LICENSE.txt has the full terms.
 ---
 
 # Systematic debugging

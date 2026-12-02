@@ -1,7 +1,7 @@
 ---
 name: karpathy-guidelines
 description: Behavioural guidelines that reduce common coding mistakes of language models. Use when you write, review or refactor code, to avoid overcomplication, make surgical changes, state assumptions and define verifiable success criteria.
-license: MIT (see licenses/karpathy-skills-MIT.txt in this library)
+license: MIT. LICENSE.txt has the full terms.
 ---
 
 # Karpathy guidelines

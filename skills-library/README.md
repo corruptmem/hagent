@@ -18,11 +18,11 @@ set.
 
 | Skill | Source | Licence | Attribution |
 |---|---|---|---|
-| `karpathy-guidelines` | Adapted from `skills/karpathy-guidelines` of [forrestchang/andrej-karpathy-skills](https://github.com/forrestchang/andrej-karpathy-skills), commit `2c606141936f1eeef17fa3043a72095b4765b9c2` | MIT, see `licenses/karpathy-skills-MIT.txt` | The contributors of that repository. The source states MIT in its README and its frontmatter, and has no LICENSE file. |
-| `systematic-debugging` | Adapted from `skills/systematic-debugging` of [obra/superpowers](https://github.com/obra/superpowers), commit `22f0b463e7a5e579904dd6211a520321035526f7` | MIT, see `licenses/superpowers-MIT.txt` | Copyright (c) 2025 Jesse Vincent |
-| `verification-before-completion` | Adapted from `skills/verification-before-completion` of obra/superpowers, same commit | MIT, see `licenses/superpowers-MIT.txt` | Copyright (c) 2025 Jesse Vincent |
-| `writing-plans` | Adapted from `skills/writing-plans` of obra/superpowers, same commit. Reframed as a goal broken into milestones that span turns. | MIT, see `licenses/superpowers-MIT.txt` | Copyright (c) 2025 Jesse Vincent |
-| `test-driven-development` | Adapted from `skills/test-driven-development` of obra/superpowers, same commit | MIT, see `licenses/superpowers-MIT.txt` | Copyright (c) 2025 Jesse Vincent |
+| `karpathy-guidelines` | Adapted from `skills/karpathy-guidelines` of [forrestchang/andrej-karpathy-skills](https://github.com/forrestchang/andrej-karpathy-skills), commit `2c606141936f1eeef17fa3043a72095b4765b9c2` | MIT, `LICENSE.txt` in the skill folder | The contributors of that repository. The source states MIT in its README and its frontmatter, and has no LICENSE file. The repository now redirects to `multica-ai/andrej-karpathy-skills`. |
+| `systematic-debugging` | Adapted from `skills/systematic-debugging` of [obra/superpowers](https://github.com/obra/superpowers), commit `22f0b463e7a5e579904dd6211a520321035526f7` | MIT, `LICENSE.txt` in the skill folder | Copyright (c) 2025 Jesse Vincent |
+| `verification-before-completion` | Adapted from `skills/verification-before-completion` of obra/superpowers, same commit | MIT, `LICENSE.txt` in the skill folder | Copyright (c) 2025 Jesse Vincent |
+| `writing-plans` | Adapted from `skills/writing-plans` of obra/superpowers, same commit. Reframed as a goal broken into milestones that span turns. | MIT, `LICENSE.txt` in the skill folder | Copyright (c) 2025 Jesse Vincent |
+| `test-driven-development` | Adapted from `skills/test-driven-development` of obra/superpowers, same commit | MIT, `LICENSE.txt` in the skill folder | Copyright (c) 2025 Jesse Vincent |
 | `commit-messages` | hagent | Licence of this repository | hagent |
 | `agent-notes` | hagent | Licence of this repository | hagent |
 | `validating-against-independent-evidence` | hagent | Licence of this repository | hagent |
@@ -43,7 +43,8 @@ set.
 
 - The frontmatter has `name` (the folder name) and a precise
   `description` that says when to use the skill. An adapted skill also
-  has `license`.
+  has `license` and a `LICENSE.txt` with the full terms and the
+  copyright line in its own folder, so the notice travels with the skill.
 - The body is short: aim for less than about 4 kB.
 - No hagent tool names and no hagent file layout. Write "see the app
   skills" where the mechanics matter.

@@ -1,7 +1,7 @@
 ---
 name: test-driven-development
 description: Write the test first, see it fail, then write the minimum code that passes it. Use when you add a feature, fix a bug or change behaviour, before you write the implementation.
-license: MIT (see licenses/superpowers-MIT.txt in this library)
+license: MIT. LICENSE.txt has the full terms.
 ---
 
 # Test-driven development

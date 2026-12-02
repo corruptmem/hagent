@@ -1,7 +1,7 @@
 ---
 name: verification-before-completion
 description: Run the check that proves a claim, and read its output, before you claim that work is done, fixed or passing. Use before you commit, report success, mark a milestone done or claim a goal is met.
-license: MIT (see licenses/superpowers-MIT.txt in this library)
+license: MIT. LICENSE.txt has the full terms.
 ---
 
 # Verification before completion
