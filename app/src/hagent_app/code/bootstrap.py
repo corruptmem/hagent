@@ -266,13 +266,16 @@ _channel.call = _call
 sys.modules["_hagent_channel"] = _channel
 
 
+# Each text goes through _clean: an exception with a lone surrogate still
+# reaches the app as an error frame, and the worker keeps running.
 def _describe(err):
     frames = traceback.extract_tb(err.__traceback__)
     return {{
-        "exc_type": type(err).__qualname__[:200],
-        "message": str(err)[:4000],
-        "traceback": "".join(traceback.format_exception(err))[-16000:],
-        "frames": [[f.filename, f.name, f.lineno or 0] for f in frames][-50:],
+        "exc_type": _clean(type(err).__qualname__)[:200],
+        "message": _clean(err)[:4000],
+        "traceback": _clean("".join(traceback.format_exception(err)))[-16000:],
+        "frames": [[_clean(f.filename), _clean(f.name), f.lineno or 0]
+                   for f in frames][-50:],
     }}
 
 

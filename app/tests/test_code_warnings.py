@@ -219,6 +219,30 @@ def test_a_lone_surrogate_in_a_warning_keeps_the_worker(tmp_path: Path) -> None:
     found.close()
 
 
+RAISE_CODE = """
+import os
+
+
+def handle(invocation):
+    raise ValueError(os.fsdecode(b"bad \\xff name"))
+"""
+
+
+def test_an_exception_with_a_lone_surrogate_keeps_the_worker(
+    tmp_path: Path,
+) -> None:
+    """An exception message with a lone surrogate reaches the app as an
+    error frame with a backslash escape, and the worker keeps running."""
+    found = _Channel(tmp_path, RAISE_CODE)
+    assert found.frame()["type"] == "ready"
+    for ident in ("i1", "i2"):
+        frame = found.invoke(ident, {})
+        assert frame["type"] == "error"
+        assert frame["message"] == "bad \\udcff name"
+        assert "bad \\udcff name" in frame["traceback"]
+    found.close()
+
+
 LOOP_CODE = """
 import warnings
 

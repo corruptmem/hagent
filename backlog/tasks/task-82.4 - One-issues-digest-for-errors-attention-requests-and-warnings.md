@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-01 00:31'
-updated_date: '2026-12-02 17:49'
+updated_date: '2026-12-02 17:53'
 labels:
   - code-first
   - settings
@@ -63,4 +63,6 @@ Review fixes:
 - N6: logs.errors description no longer says blocks; it says the app keeps waking the agent and names the attention:<hash> rows. Client _commands.py and the template lock hash regenerated with hagent_app.code.library and hagent_app.code.wheel --lock.
 - N2: during an invocation only the first warning of each category and file goes to stderr; the item counts all.
 - N5 unchanged (link status stays error while a repair issue is open).
+
+- Lead request: _describe cleans lone surrogates in the exception type, message, traceback and frame names. An exception with a surrogate reaches the app as an error frame (also import_error), and the worker keeps running. Test in test_code_warnings.py.
 <!-- SECTION:NOTES:END -->
