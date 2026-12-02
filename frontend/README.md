@@ -406,13 +406,16 @@ Classes for the other patterns:
 - At phone width, each control is a **touch target** of at least 44 by
   44 px. A touch target is the area that takes a tap. Buttons, text
   fields, selects, tabs and collapsible lines grow to 44 px. A small
-  control (an About button, a tree toggle, a switch, a text link) keeps
+  control (an About button, a switch, a text link) keeps
   its look and gets an invisible `::after` box around it. The section
   "Touch targets at phone width" at the end of `src/styles.css` holds
   these rules. Add a new small control to it.
-- Run `harness/shots.mjs` after a layout change. At phone width it
-  reports each touch target under 44 px and each element that the window
-  cuts at the right edge.
+- A visible control is above the invisible boxes (`z-index: 1`): where a
+  box meets a neighbour, the neighbour takes the tap. Give a small control
+  room on each side, so that its box keeps 44 px.
+- Run `harness/shots.mjs` after a layout change. At phone width it taps
+  each control and reports each tap area under 44 px, and each element
+  that the window cuts at the right edge.
 - The agent screen shows the location (Agents › agent › tab), the agent
   kind ("Code agent" or "Pipeline agent") and the shadow mode in its header,
   and one row of tabs. Every agent screen is two steps from the agent

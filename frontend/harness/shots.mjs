@@ -118,29 +118,60 @@ async function firstCommit(page) {
 }
 
 /**
- * Runs in the page. Returns `small`: each visible control with a touch
- * target under 44 by 44 px, and `cut`: each element that ends right of the
- * window outside a box that scrolls or clips sideways. The target of a
- * control is its box, grown by an absolute ::after box (styles.css, "Touch
- * targets at phone width"). Exempt: a link in running text (WCAG 2.5.8),
- * a link in an invocation row (the whole row takes the tap) and a bar of
- * the activity chart (the filter chips do the same).
+ * Runs in the page (TASK-106). Returns:
+ *
+ * - `small`: each visible control with a touch target under 44 by 44 px.
+ *   The target is the box of the control, grown by its absolute ::after
+ *   box (styles.css, "Touch targets at phone width").
+ * - `taps`: with `hits`, each control whose tap area is under 44 by 44 px,
+ *   from real taps: the run of points through its centre that reach it,
+ *   sideways and up and down. This finds a target that a box clips or that
+ *   a neighbour covers, and names the neighbour. A control under an open
+ *   sheet and a control of the chat (a virtual list) are not tapped.
+ * - `cut`: each element that ends right of the window outside a box that
+ *   scrolls or clips sideways.
+ *
+ * Exempt: a link or an About button in running text (WCAG 2.5.8), a link in an invocation row
+ * (the whole row takes the tap) and a bar of the activity chart (the filter
+ * chips do the same).
  */
-function auditPage() {
+function auditPage({ hits }) {
   const W = innerWidth;
   const MIN = 44;
   const CONTROLS =
     "a[href],button,input:not([type=hidden]),select,textarea,summary,[role=tab]";
   const px = (v) => (v.endsWith("px") ? Number.parseFloat(v) : 0);
-  const small = [];
+  const describe = (el) => {
+    const text = (
+      el.getAttribute("aria-label") ||
+      el.textContent ||
+      el.getAttribute("placeholder") ||
+      ""
+    )
+      .trim()
+      .slice(0, 30);
+    return `${el.tagName.toLowerCase()}.${[...el.classList].join(".")} [${text}]`;
+  };
+  const controls = [];
   for (const el of document.querySelectorAll(CONTROLS)) {
     const r = el.getBoundingClientRect();
     if (r.width === 0 || r.height === 0) continue;
     const cs = getComputedStyle(el);
     if (cs.visibility === "hidden") continue;
     if (el.closest(".visually-hidden,.activity-row,.activity-chart")) continue;
+    // The content of a closed section keeps a box in Chrome, but no tap.
+    const closed = el.closest("details:not([open])");
+    if (closed && !closed.querySelector(":scope > summary")?.contains(el))
+      continue;
     if (el.tagName === "A" && cs.display === "inline" && el.closest("p,li"))
       continue;
+    // An About button in a sentence is inline too (WCAG 2.5.8).
+    if (el.matches("p .explain-button")) continue;
+    controls.push(el);
+  }
+  const small = [];
+  for (const el of controls) {
+    const r = el.getBoundingClientRect();
     // A control inside a label: the label takes the tap.
     const label = el.closest("label");
     const box =
@@ -149,22 +180,76 @@ function auditPage() {
     let h = box.height;
     const after = getComputedStyle(el, "::after");
     if (after.content !== "none" && after.position === "absolute") {
-      w = Math.max(w, r.width - px(after.left) - px(after.right));
-      h = Math.max(h, r.height - px(after.top) - px(after.bottom));
+      w = Math.max(w, px(after.width));
+      h = Math.max(h, px(after.height));
     }
     if (w < MIN - 0.5 || h < MIN - 0.5) {
-      const text = (
-        el.getAttribute("aria-label") ||
-        el.textContent ||
-        el.getAttribute("placeholder") ||
-        ""
-      )
-        .trim()
-        .slice(0, 30);
-      small.push(
-        `${el.tagName.toLowerCase()}.${[...el.classList].join(".")} [${text}] ${Math.round(w)}x${Math.round(h)}`,
-      );
+      small.push(`${describe(el)} ${Math.round(w)}x${Math.round(h)}`);
     }
+  }
+  const taps = [];
+  if (hits) {
+    const bar = document.querySelector(".sidebar .nav-links");
+    // An open sheet or dialog covers the page: only its controls count.
+    const sheet = document.querySelector(".trace-panel.full, .dialog-scrim");
+    const owns = (el, label, hit) =>
+      hit === el || el.contains(hit) || (label?.contains(hit) ?? false);
+    for (const el of controls) {
+      // A virtual list renders other rows after a scroll.
+      if (el.closest(".chat-scroll")) continue;
+      if (sheet && !sheet.contains(el)) continue;
+      if (bar?.contains(el)) continue;
+      el.scrollIntoView({ block: "center", inline: "center" });
+      const label = el.tagName === "INPUT" ? el.closest("label") : null;
+      const r = (label ?? el).getBoundingClientRect();
+      const cx = r.left + r.width / 2;
+      const cy = r.top + r.height / 2;
+      const at = (x, y) =>
+        x < 0 || y < 0 || x >= W || y >= innerHeight
+          ? null
+          : document.elementFromPoint(x, y);
+      const centre = at(cx, cy);
+      // The fixed bar covers the end of the window: the page ends there.
+      if (!centre || bar?.contains(centre)) continue;
+      if (!owns(el, label, centre)) {
+        // Covered by something that is no control: hidden, not small.
+        if (centre.closest(CONTROLS))
+          taps.push(
+            `${describe(el)}: centre on ${describe(centre.closest(CONTROLS))}`,
+          );
+        continue;
+      }
+      // The tap area: the run of points through the centre that reach the
+      // control, sideways and up and down.
+      const run = (dx, dy) => {
+        let n = 0;
+        let stop = null;
+        for (let i = 1; i <= 60; i++) {
+          const hit = at(cx + dx * i, cy + dy * i);
+          if (!hit) break;
+          if (bar && bar.contains(hit)) break;
+          if (!owns(el, label, hit)) {
+            stop = hit.closest(CONTROLS);
+            break;
+          }
+          n = i;
+        }
+        return [n, stop];
+      };
+      const [l, ls] = run(-1, 0);
+      const [rr, rs] = run(1, 0);
+      const [u, us] = run(0, -1);
+      const [d, ds] = run(0, 1);
+      const w = l + rr + 1;
+      const h = u + d + 1;
+      if (w < MIN || h < MIN) {
+        const by = [ls, rs, us, ds].filter(Boolean).map((c) => describe(c));
+        taps.push(
+          `${describe(el)} ${w}x${h}${by.length ? ` next to ${[...new Set(by)].join(", ")}` : ""}`,
+        );
+      }
+    }
+    scrollTo(0, 0);
   }
   const cut = [];
   for (const el of document.querySelectorAll("body *")) {
@@ -183,7 +268,11 @@ function auditPage() {
       continue;
     cut.push(`${el.tagName.toLowerCase()}.${[...el.classList].join(".")}`);
   }
-  return { small: [...new Set(small)], cut: [...new Set(cut)].slice(0, 20) };
+  return {
+    small: [...new Set(small)],
+    taps: [...new Set(taps)],
+    cut: [...new Set(cut)].slice(0, 20),
+  };
 }
 
 const browser = await chromium.launch({
@@ -223,12 +312,25 @@ for (const scheme of schemes) {
         const nav = document.querySelector(".nav-links");
         return nav ? nav.scrollWidth - nav.clientWidth : 0;
       });
-      // Touch targets under 44 px and content cut at the right edge
-      // (TASK-106). Only at phone width: a desktop has a mouse.
-      const audit = width <= 720 ? await page.evaluate(auditPage) : {};
+      // Touch targets and content cut at the right edge (TASK-106). Only
+      // at phone width: a desktop has a mouse. The tap test does not
+      // depend on the colours, so it runs in the first scheme only.
+      const phone = width <= 720;
+      const hits = scheme === schemes[0];
+      // The screenshot comes first: the tap test scrolls the boxes.
       const file = `${out}/${name}-${width}-${scheme}.png`;
       await page.screenshot({ path: file, fullPage: true });
+      const audit = phone ? await page.evaluate(auditPage, { hits }) : {};
       report.push({ name, width, scheme, overflow, navOverflow, ...audit });
+      if (phone) {
+        // Second pass: each closed section open, so that its content counts.
+        await page.evaluate(() => {
+          for (const d of document.querySelectorAll("details")) d.open = true;
+        });
+        await page.waitForTimeout(800);
+        const opened = await page.evaluate(auditPage, { hits });
+        report.push({ name: `${name} (open)`, width, scheme, ...opened });
+      }
     }
     if (misses.length)
       console.log(`${scheme} ${width}:`, [...new Set(misses)].join("\n"));
@@ -241,13 +343,18 @@ console.log(
   report
     .filter(
       (r) =>
-        r.overflow > 0 || r.navOverflow > 0 || r.small?.length || r.cut?.length,
+        (r.overflow ?? 0) > 0 ||
+        (r.navOverflow ?? 0) > 0 ||
+        r.small?.length ||
+        r.taps?.length ||
+        r.cut?.length,
     )
     .map(
       (r) =>
-        `${r.name}-${r.width}: ${r.overflow}px overflow, ${r.navOverflow}px nav overflow` +
+        `${r.name}-${r.width}: ${r.overflow ?? 0}px overflow, ${r.navOverflow ?? 0}px nav overflow` +
         (r.small?.length ? `, small targets: ${r.small.join("; ")}` : "") +
+        (r.taps?.length ? `, missed taps: ${r.taps.join("; ")}` : "") +
         (r.cut?.length ? `, cut: ${r.cut.join("; ")}` : ""),
     )
-    .join("\n") || "no overflow, no small targets",
+    .join("\n") || "no overflow, no small targets, no missed taps",
 );

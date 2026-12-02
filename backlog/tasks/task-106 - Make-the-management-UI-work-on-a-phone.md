@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-02 00:57'
-updated_date: '2026-12-02 14:39'
+updated_date: '2026-12-02 15:30'
 labels: []
 dependencies: []
 priority: medium
@@ -41,20 +41,25 @@ Operator feedback 2026-12-02: much of the UI does not work well on a phone. Make
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Audit (harness/shots.mjs, 43 screens x 360, 390, 430 and 1440 px x light and dark = 344 captures):
+Audit with harness/shots.mjs: 43 screens x 360, 390, 430 and 1440 px x light and dark. At phone width each screen is checked twice: as it loads, and with each closed section open.
 
-| Width | Page overflow | Nav overflow | Touch targets < 44 px | Cut elements |
-| --- | --- | --- | --- | --- |
-| 360 before | 0 px | 0 px | 1139 | not measured |
-| 360, 390, 430 after | 0 px on each screen | 0 px | 0 | 0 |
-| 1440 after | 0 px | 0 px | not measured (mouse) | not measured |
+| Width | Page overflow | Nav overflow | Touch targets < 44 px | Tap areas < 44 px | Cut elements |
+| --- | --- | --- | --- | --- | --- |
+| 360 px | 0 px on each screen | 0 px | 0 | 0 | 0 |
+| 390 px | 0 px on each screen | 0 px | 0 | 0 | 0 |
+| 430 px | 0 px on each screen | 0 px | 0 | 0 | 0 |
+| 1440 px | 0 px on each screen | 0 px | not checked (mouse) | not checked | not checked |
+
+Touch target: the box of a control plus its ::after box. Tap area: the run of points through the centre of a control where elementFromPoint reaches the control, sideways and up and down. The tap test finds boxes that a scroll box clips and neighbours that cover a box. Exempt: links and About buttons in running text, links in invocation rows (the row takes the tap), bars of the activity chart (the filter chips do the same), controls in closed sections, controls under an open sheet, controls of the chat (a virtual list).
+Before the change, an earlier and stricter probe (no ::after boxes, other exemptions) found 1139 controls under 44 px at 360 px. That number does not compare directly with the table.
 
 Screens: agents, agent-new, knowledge, knowledge-store, skills, skill, inspect-* (invocations, trace, rules, schedules, permissions, changes, cost, approvals, approval), settings, code-* (chat, folder, files, commits, commit, changes, invocations, trace, trace-panel, cost, approvals, outputs, output-history, schedules, definition, permissions, test), pipeline-* (chat, workspace, pipeline, rules, rule, versions, definition, invocations, cost), assist-chat.
-Extra states checked at 360 and 430 px with a Playwright script: the delete dialog (a bottom sheet above the bar), an About bubble at the right edge (8 px inside the window), the knowledge editor (no overflow) and the goal panel of the chat (no overflow).
-1440 px before and after: the same pixels, except anti-aliasing noise in 6 captures.
+Extra states at 360 and 430 px (Playwright script): the delete dialog is a bottom sheet above the bar; an About bubble at the right edge stays 8 px inside the window; the knowledge editor and the goal panel have no overflow.
+1440 px before and after the first commit: the same pixels except anti-aliasing noise in 6 captures. All later CSS is inside the phone media query.
 Regenerate: npm run harness, then PW_CORE=<playwright-core> node harness/shots.mjs <out dir> (harness/README.md). The screenshots are not committed: the repository is public and the PNGs are large.
 
-Side panels: the trace panel is the only side panel. At phone width it already fills the screen (trace-panel full) with Close, now 44 px high. Output history opens in place below its card at phone width, not in a side panel.
-Decisions: bottom navigation bar at phone width for one-thumb use; small controls keep their look and get an invisible ::after tap area; the chart bars of the activity summary stay narrow (the filter chips do the same job).
+Side panels: the trace panel is the only side panel. At phone width it fills the screen (trace-panel full), with Close at 44 px. Output history opens in place below its card at phone width.
+Decisions: bottom navigation bar at phone width for one-thumb use. Small controls keep their look and get an invisible ::after tap box of 46 px. Visible controls have z-index 1, so where a box meets a neighbour, the neighbour takes the tap. Tree toggles are real 44 px squares, because the tree box scrolls and clips a box. The activity chart bars stay narrow.
+Not tested: real phones, on-screen keyboards, and WebKit (Safari) behaviour of ::after on the switch with appearance none.
 Tests: Invocations.test.tsx (phone row of three lines, 84 px; desktop row 60 px), useFillHeight.test.ts (bottom bar inset). npm run check passes.
 <!-- SECTION:NOTES:END -->

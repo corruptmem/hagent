@@ -4103,9 +4103,12 @@ a.agent-name:hover {
 /*
  * TASK-106: at phone width each control is a touch target of at least
  * 44 by 44 px. Text controls and buttons grow to 44 px. A small control
- * (an About button, a tree toggle, a switch, a link in a table) keeps its
- * look: an invisible ::after box around it takes the tap. harness/shots.mjs
- * measures the targets, the ::after box included.
+ * (an About button, a switch, a text link) keeps its look:
+ * an invisible ::after box around it takes the tap. The box is 46 px, so
+ * that it reaches 44 px past a border. A visible control is above the
+ * invisible boxes (z-index 1): where a box meets a neighbour, the
+ * neighbour takes the tap. harness/shots.mjs measures the targets and
+ * taps each one.
  */
 @media (max-width: 720px) {
   :root {
@@ -4133,6 +4136,26 @@ a.agent-name:hover {
     min-height: 44px;
   }
 
+  /* The collapsible lines of the chat and the transcript. */
+  .chat-system > summary,
+  .chat-tool > summary,
+  .wake > .chat-tool > summary,
+  .transcript-step > summary,
+  .transcript-group > summary {
+    min-height: 44px;
+  }
+
+  /* A row of a table is 44 px high at least, so that the tap boxes of the
+   * links in two rows do not meet. A card table has no rows. */
+  table.data:not(.cards) td {
+    height: 44px;
+  }
+
+  /* A tree row is 44 px high for the same reason. */
+  .ws .ws-tree-row {
+    min-height: 44px;
+  }
+
   /* A label around a check box or a radio button is its touch target. */
   label:has(> input[type="checkbox"]),
   label:has(> input[type="radio"]) {
@@ -4148,51 +4171,119 @@ a.agent-name:hover {
     height: 22px;
   }
 
-  /* The filter chips and the 36 px buttons: 4 px more above and below. */
-  .filter-chips {
-    row-gap: var(--hg-space-2);
-  }
-
-  .filter-chips .filter-chip,
-  .code-sections button,
-  .chip button {
-    position: relative;
-  }
-
-  .filter-chips .filter-chip::after,
-  .code-sections button::after {
-    position: absolute;
-    inset: -4px 0;
-    content: "";
-  }
-
-  .chip button {
-    min-height: 36px;
-  }
-
-  .chip button::after {
-    position: absolute;
-    inset: -4px -2px;
-    content: "";
-  }
-
-  /* The collapsible lines of the chat and the transcript. */
-  .chat-system > summary,
-  .chat-tool > summary,
-  .wake > .chat-tool > summary,
-  .transcript-step > summary,
-  .transcript-group > summary {
+  button.show-raw-toggle,
+  a.waiting-marker {
+    display: inline-flex;
+    align-items: center;
     min-height: 44px;
   }
 
-  /* Small controls that keep their size: a larger invisible box. */
+  /* The header of a table: 44 px high. A sort button is 44 px wide, and
+   * an About button has room on each side. */
+  table.data thead th {
+    height: 44px;
+    padding-right: var(--hg-space-4);
+  }
+
+  table.data thead th button.link {
+    z-index: 1;
+    min-width: 44px;
+  }
+
+  table.data thead th .explain {
+    margin-left: var(--hg-space-3);
+  }
+
+  /* The label row of a field is 44 px high, for its About button. The
+   * About button of a field with no label row (helpTip.css) sits at the
+   * top right, level with the label. */
+  .field-label,
+  .field > label,
+  .field > .help-tip {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+  }
+
+  /* The wrapper of an About button outside running text: a 44 px line,
+   * with room on each side, so that its tap box clears its neighbours. */
+  .explain:not(p .explain) {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    margin: 0 var(--hg-space-1);
+  }
+
+  .field-label,
+  .checkbox-field {
+    row-gap: var(--hg-space-2);
+  }
+
+  /* The tap box of the top-right About button stays inside the window. */
+  .field > .help-tip {
+    right: var(--hg-space-1);
+  }
+
+  /* The path crumbs of a folder: more room around each "/". */
+  .ws .ws-crumbs ol {
+    gap: var(--hg-space-2);
+  }
+
+  .ws .ws-crumbs li + li::before {
+    margin-right: var(--hg-space-2);
+  }
+
+  /* A row with a text link (for example "Use inherited text" below a
+   * text area) is 44 px high, so the text area does not cover the link. */
+  .row:has(> button.link) {
+    align-items: center;
+    min-height: 44px;
+  }
+
+  /* Show raw sits in the header of a section: above its neighbours. */
+  button.show-raw-toggle {
+    z-index: 2;
+    min-width: 44px;
+  }
+
+  /* A name in the folder tree fills its row: it cuts its text, so it
+   * also cuts an ::after box. */
+  .ws .ws-tree-row button.link:not(.ws-tree-toggle) {
+    display: block;
+    flex: 1 1 auto;
+    min-height: 44px;
+    text-align: left;
+  }
+
+  .filter-chips {
+    row-gap: var(--hg-space-3);
+  }
+
+  .chip button {
+    min-height: 44px;
+  }
+
+  /* The visible controls are above the invisible tap boxes. */
+  button:not(.explain-button, .link),
+  .button,
+  select,
+  textarea,
+  input:not([type="checkbox"], [type="radio"]),
+  summary,
+  button.show-raw-toggle,
+  a.waiting-marker,
+  label:has(> input[type="checkbox"]),
+  label:has(> input[type="radio"]) {
+    position: relative;
+    z-index: 1;
+  }
+
+  /* Small controls that keep their size: an invisible box around them. */
   button.explain-button,
-  .ws .ws-tree .ws-tree-toggle,
   .switch input[type="checkbox"],
-  button.link,
+  button.link:not(.show-raw-toggle, .ws-tree-toggle),
   table.data td a,
   a.agent-name,
-  a.waiting-marker,
   .breadcrumb a,
   .chat-meta a,
   .card-actions a,
@@ -4200,38 +4291,13 @@ a.agent-name:hover {
     position: relative;
   }
 
-  button.explain-button::after {
-    position: absolute;
-    inset: -13px;
-    content: "";
-  }
-
-  /* A tree row is 44 px high, so the tap areas of two rows do not meet. */
-  .ws .ws-tree-row {
-    min-height: 44px;
-  }
-
-  .ws .ws-tree .ws-tree-toggle::after {
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    width: 44px;
-    height: 44px;
-    content: "";
-    transform: translate(-50%, -50%);
-  }
-
-  .switch input[type="checkbox"]::after {
-    position: absolute;
-    inset: -12px -5px;
-    content: "";
-  }
-
-  /* A text link: 44 px high, and at least 44 px wide around its centre. */
-  button.link::after,
+  button.explain-button::after,
+  .switch input[type="checkbox"]::after,
+  .filter-chips .filter-chip::after,
+  .code-sections button::after,
+  button.link:not(.show-raw-toggle, .ws-tree-toggle)::after,
   table.data td a::after,
   a.agent-name::after,
-  a.waiting-marker::after,
   .breadcrumb a::after,
   .chat-meta a::after,
   .card-actions a::after,
@@ -4239,9 +4305,38 @@ a.agent-name:hover {
     position: absolute;
     top: 50%;
     left: 50%;
-    width: max(calc(100% + 8px), 44px);
-    height: max(100%, 44px);
+    width: max(calc(100% + 8px), 46px);
+    height: max(100%, 46px);
     content: "";
     transform: translate(-50%, -50%);
+  }
+
+  /* A text link has no border: 44 px is enough, and the boxes of two
+   * links in rows of 44 px do not meet. */
+  button.link:not(.show-raw-toggle, .ws-tree-toggle)::after,
+  table.data td a::after,
+  a.agent-name::after,
+  .breadcrumb a::after,
+  .chat-meta a::after,
+  .card-actions a::after,
+  .trace-panel-header a::after {
+    height: max(100%, 44px);
+  }
+
+  /* A filter chip and a section button: wider than 44 px, so only 5 px
+   * more above and below. */
+  .filter-chips .filter-chip::after,
+  .code-sections button::after {
+    width: 100%;
+    height: calc(100% + 10px);
+  }
+
+  /* A tree toggle is a 44 px square: the tree box scrolls, so it would
+   * cut an ::after box at its edge. */
+  .ws .ws-tree .ws-tree-toggle {
+    display: inline-flex;
+    justify-content: center;
+    width: 44px;
+    min-height: 44px;
   }
 }
