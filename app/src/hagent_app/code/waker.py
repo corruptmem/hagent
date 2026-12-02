@@ -292,6 +292,14 @@ class _State:
     ending: bool = False
 
 
+# The record failures that become a wake failure of the kind ``error``.
+# ``missing_output``: an invocation did not write a required output
+# (TASK-108).
+_ERROR_FAILURES = frozenset(
+    {"exception", "limit", "start", "outputs", "missing_output"}
+)
+
+
 def failure_of(record: CodeRecord) -> Failure | None:
     """The wake failure of an invocation record, or ``None``.
 
@@ -316,7 +324,7 @@ def failure_of(record: CodeRecord) -> Failure | None:
             validation_errors=record.validation_errors,
             result=result,
         )
-    if record.failure not in {"exception", "limit", "start", "outputs"}:
+    if record.failure not in _ERROR_FAILURES:
         return None
     return Failure(
         fingerprint=fingerprint,

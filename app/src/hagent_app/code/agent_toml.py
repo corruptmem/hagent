@@ -78,6 +78,32 @@ MAX_DEPTH = 32
 DEFAULT_ENTRY = "agent:handle"
 MAX_ITEMS = 1000
 MAX_OUTPUTS = 500
+# The field of an output table that marks the output as required (TASK-108).
+REQUIRED_FIELD = "required"
+# The invocation kinds that the source filter of a required output names.
+REQUIRED_KINDS = ("event", "schedule", "call", "peer", "input")
+_REQUIRED_MSG = (
+    "required takes true, false or a list of invocation kinds: "
+    + ", ".join(REQUIRED_KINDS)
+)
+
+
+def _required(value: Any) -> tuple[str, ...] | str | None:
+    """The kinds of a ``required`` value: ``()`` for each kind, ``None``
+    for not required, or a message."""
+    if value is True:
+        return ()
+    if value is False:
+        return None
+    if not isinstance(value, list) or not value:
+        return _REQUIRED_MSG
+    if any(not isinstance(k, str) or k not in REQUIRED_KINDS for k in value):
+        return _REQUIRED_MSG
+    if len(set(value)) != len(value):
+        return "each invocation kind in required must be unique"
+    return tuple(value)
+
+
 MAX_LIST = 200
 # The most characters of the goal text.
 MAX_GOAL_CHARS = 4000
@@ -335,6 +361,9 @@ class Declarations:
     goal: str | None = None
     goal_done: bool = False
     inputs: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    # The required outputs (TASK-108): each key to the invocation kinds that
+    # must write it. An empty tuple: each kind.
+    required_outputs: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
     def to_data(self) -> dict[str, Any]:
         """The JSON form that the app stores as the last valid version."""
@@ -353,6 +382,7 @@ class Declarations:
                 else {"text": self.goal, "done": self.goal_done}
             ),
             "inputs": {k: dict(v) for k, v in self.inputs.items()},
+            "required_outputs": {k: list(v) for k, v in self.required_outputs.items()},
         }
 
     @classmethod
@@ -373,6 +403,10 @@ class Declarations:
             goal=str(goal["text"]) if isinstance(goal, Mapping) else None,
             goal_done=isinstance(goal, Mapping) and goal.get("done") is True,
             inputs=dict(data.get("inputs") or {}),
+            required_outputs={
+                str(k): tuple(str(i) for i in v)
+                for k, v in (data.get("required_outputs") or {}).items()
+            },
         )
 
 
@@ -546,22 +580,7 @@ def _checked(digest: str, model: AgentToml) -> Declarations | Invalid:
             schedules[schedule.id] = schedule.spec()
         except ValidationError as err:
             found += messages_of(err, ("schedules", index))
-    outputs: dict[str, dict[str, Any]] = {}
-    for key, fields in model.outputs.items():
-        if "key" in fields:
-            found.append(Message(f"outputs.{key}.key", "the table name is the key"))
-            continue
-        try:
-            outputs[key] = OutputSpec.model_validate({"key": key, **fields}).to_data()
-        except ValidationError as err:
-            # The table name is the key: an error of the key or of the whole
-            # spec names the table.
-            found += [
-                Message(f"outputs.{key}", m.msg)
-                if m.loc in {"key", FILE_NAME}
-                else Message(f"outputs.{key}.{m.loc}", m.msg)
-                for m in messages_of(err)
-            ]
+    outputs, required = _outputs_of(model, found)
     inputs: dict[str, dict[str, Any]] = {}
     for key, fields in model.inputs.items():
         if "key" in fields:
@@ -586,7 +605,42 @@ def _checked(digest: str, model: AgentToml) -> Declarations | Invalid:
         goal=None if model.goal is None else model.goal.text,
         goal_done=model.goal is not None and model.goal.done,
         inputs=inputs,
+        required_outputs=required,
     )
+
+
+def _outputs_of(
+    model: AgentToml, found: list[Message]
+) -> tuple[dict[str, dict[str, Any]], dict[str, tuple[str, ...]]]:
+    """The output specs and the required outputs (TASK-108) of the file.
+    Each message goes into ``found``."""
+    outputs: dict[str, dict[str, Any]] = {}
+    required: dict[str, tuple[str, ...]] = {}
+    for key, table in model.outputs.items():
+        if "key" in table:
+            found.append(Message(f"outputs.{key}.key", "the table name is the key"))
+            continue
+        # ``required`` belongs to the app, not to the HA output: the spec
+        # never sees it.
+        fields = dict(table)
+        if REQUIRED_FIELD in fields:
+            kinds = _required(fields.pop(REQUIRED_FIELD))
+            if isinstance(kinds, str):
+                found.append(Message(f"outputs.{key}.{REQUIRED_FIELD}", kinds))
+            elif kinds is not None:
+                required[key] = kinds
+        try:
+            outputs[key] = OutputSpec.model_validate({"key": key, **fields}).to_data()
+        except ValidationError as err:
+            # The table name is the key: an error of the key or of the whole
+            # spec names the table.
+            found += [
+                Message(f"outputs.{key}", m.msg)
+                if m.loc in {"key", FILE_NAME}
+                else Message(f"outputs.{key}.{m.loc}", m.msg)
+                for m in messages_of(err)
+            ]
+    return outputs, required
 
 
 def _table_messages(section: str, key: str, err: ValidationError) -> list[Message]:

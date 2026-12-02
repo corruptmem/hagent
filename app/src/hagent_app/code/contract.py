@@ -19,7 +19,7 @@ import functools
 import hashlib
 import json
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -416,6 +416,38 @@ def invalid_fingerprint(errors: Sequence[ResultError]) -> str:
     first = errors[0] if errors else ResultError("unknown", (), "")
     path = ".".join(str(p) for p in first.loc)
     return f"invalid_result:{fingerprint_part(first.code)}:{fingerprint_part(path)}"
+
+
+def missing_outputs(
+    required: Mapping[str, Sequence[str]],
+    kind: str,
+    written: Iterable[str],
+) -> list[str]:
+    """The required outputs (TASK-108) that an invocation of ``kind`` did not
+    write, sorted. ``required`` maps each key to its invocation kinds (empty:
+    each kind). A write is a key in ``Result.outputs`` (``None`` is the
+    explicit unavailable state) or in an ``output.set`` call that went
+    through."""
+    done = set(written)
+    return sorted(
+        key
+        for key, kinds in required.items()
+        if key not in done and (not kinds or kind in kinds)
+    )
+
+
+def missing_fingerprint(keys: Sequence[str], kind: str) -> str:
+    """``missing_output:<keys>:<kind>``: the sorted keys, joined by commas."""
+    return f"missing_output:{fingerprint_part(','.join(keys))}:{fingerprint_part(kind)}"
+
+
+def missing_text(keys: Sequence[str], kind: str) -> str:
+    """The error text of a missing required output."""
+    return (
+        f"the {kind} invocation ended without a write of the required "
+        f"output(s) {', '.join(keys)}; return a value (or None for "
+        "unavailable) in Result.outputs, or call output.set"
+    )
 
 
 def import_fingerprint(exc_type: str, frames: Sequence[Sequence[Any]]) -> str:

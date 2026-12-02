@@ -76,6 +76,7 @@ from test_code_shadow import (
     CONTROL_KITCHEN,
     NO_EFFECTS,
     RECORD_CASES,
+    ROOM_OUTPUT,
     WRITE_CASES,
     WriteCase,
     _effects,
@@ -1064,6 +1065,52 @@ async def test_test_invoke_of_a_shadow_agent_records_nothing(real: Real) -> None
     assert [w["tool"] for w in data["would_be_writes"]] == ["ha.call_service"]
     assert _effects(real.h) == NO_EFFECTS
     assert await _rows(real.h, agent) == []
+
+
+REQUIRED_TOML = """\
+[outputs.room]
+name = "Room"
+platform = "sensor"
+required = true
+
+[outputs.night]
+name = "Night"
+platform = "sensor"
+required = ["schedule"]
+"""
+
+OUTPUT_HANDLER = """\
+from hagent import output
+
+
+def handle(invocation):
+    if invocation.get("text") == "set":
+        output.set(values={"room": "Hall"})
+    return None
+"""
+
+
+async def test_test_invoke_reports_missing_required_outputs(real: Real) -> None:
+    """TASK-108: a test invocation checks the required outputs of the
+    agent.toml in the tree, with the filter of its kind. An output.set call
+    (a dry run) counts as a write. A test adds nothing to the wake."""
+    agent = await _code_agent(real, tools__self=True)
+    assert real.h.outputs is not None
+    await real.h.outputs.component.create(agent.id, "output", ROOM_OUTPUT)
+    real.turn.write(agent, "agent.toml", REQUIRED_TOML)
+    real.turn.write(agent, "src/agent/__init__.py", OUTPUT_HANDLER)
+    result = await real.turn.cli(agent, "code.test_invoke", {"kind": "event"})
+    data = result.data
+    assert data["status"] == "ok", data
+    assert data["missing_outputs"] == ["room"]
+    assert "room" in data["warning"]
+    result = await real.turn.cli(
+        agent, "code.test_invoke", {"kind": "event", "text": "set"}
+    )
+    data = result.data
+    assert data["status"] == "ok", data
+    assert "missing_outputs" not in data
+    assert [w["tool"] for w in data["would_be_writes"]] == ["output.set"]
 
 
 STORE_AND_PEER = """\

@@ -1054,7 +1054,7 @@ export const PIPELINE_TEXT = {
     "Schedules and subscriptions start invocations. They are live scheduler state, so they have no versions. See the Schedules tab.",
   outputs: "Managed outputs",
   outputsNote:
-    "The agent defines these HA entities itself, under its device, and sets their values. Only this agent writes them. Delete an output here: HA then removes its entity.",
+    "The agent defines these HA entities itself, under its device, and sets their values. Only this agent writes them. Delete an output here: HA then removes its entity. A code agent can mark an output required in agent.toml: an invocation that ends without a value for it is an error that wakes the agent.",
   noOutputs: "The agent has no managed outputs.",
   history: "Version history",
   noHistory: "No versions.",

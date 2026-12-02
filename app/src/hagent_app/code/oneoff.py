@@ -37,7 +37,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from hagent_app.code.channel import ErrorFrame
-from hagent_app.code.contract import ReturnedValue, check_result_async
+from hagent_app.code.contract import (
+    ReturnedValue,
+    check_result_async,
+    missing_outputs,
+    missing_text,
+)
 from hagent_app.code.declarations import entry_of, get_last_valid
 from hagent_app.code.runtree import RunTree, copy_tree
 from hagent_app.code.test_runs import copy_tree_for_test, uid_key_of_test_runs
@@ -174,7 +179,7 @@ class OneOffRunner:
         folders = await self._folders(sandbox, repos, agent, uid if root_mode else None)
         try:
             last = await self.parts.db.run(lambda c: get_last_valid(c, agent.id))
-            entry, form = await asyncio.to_thread(entry_of, folders.run, last)
+            run_decl = await asyncio.to_thread(entry_of, folders.run, last)
             invocation["commit"] = {
                 "sha": folders.run.commit,
                 "dirty": folders.run.dirty,
@@ -201,8 +206,8 @@ class OneOffRunner:
                 idle_seconds=float(limits.wall_seconds) + 60.0,
                 life_seconds=86_400.0,
                 life_invocations=1,
-                entry=entry,
-                invocation=form,
+                entry=run_decl.entry,
+                invocation=run_decl.invocation,
                 one_off=True,
                 interpreter=self.parts.interpreter,
             )
@@ -216,6 +221,7 @@ class OneOffRunner:
                 kind,
                 result_schema,
                 folders,
+                run_decl.required_outputs,
             )
         finally:
             await asyncio.shield(self._remove(sandbox, folders))
@@ -231,6 +237,7 @@ class OneOffRunner:
         kind: InvocationKind,
         result_schema: Mapping[str, Any] | None,
         folders: _Folders,
+        required: Mapping[str, tuple[str, ...]],
     ) -> dict[str, Any]:
         worker = Worker(sandbox.runtime, config)
         notes: list[str] = []
@@ -290,7 +297,15 @@ class OneOffRunner:
                 "status": "invalid",
                 "validation_errors": [e.to_data() for e in checked.errors][:20],
             }
-        return data | {"status": "ok", "result": checked.result.model_dump(mode="json")}
+        result = checked.result
+        data |= {"status": "ok", "result": result.model_dump(mode="json")}
+        # Required outputs (TASK-108): the run reports a miss. A test run
+        # adds nothing to the pending wake.
+        missing = missing_outputs(required, kind, [*result.outputs, *calls.written])
+        if missing:
+            data["missing_outputs"] = missing
+            data["warning"] = missing_text(missing, kind)
+        return data
 
     async def _folders(
         self, sandbox: Sandbox, repos: RepoService, agent: Agent, group: int | None
