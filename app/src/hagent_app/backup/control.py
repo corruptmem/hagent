@@ -85,19 +85,23 @@ class BackupComponent:
     async def start(self, ctx: AppContext) -> None:
         """Listen on the control socket. A failure only disables hot pauses."""
         marker = read_marker(ctx.config.data_dir)
-        if marker is not None and marker.age() < self._max_pause:
+        # A clock that went back (no real-time clock before NTP) gives a
+        # negative age: clamp it, so the pause is never longer than
+        # ``max_pause`` (TASK-135 re-review R3).
+        age = max(0.0, marker.age()) if marker is not None else 0.0
+        if marker is not None and age < self._max_pause:
             # This component starts first, so no write command runs yet.
             try:
                 await self._gate.pause(0.0)
             except PauseTimeoutError:
                 _LOG.warning("a git write runs at start; no backup pause")
             else:
-                self._expire_in(self._max_pause - marker.age())
+                self._expire_in(self._max_pause - age)
                 _LOG.warning(
                     "a backup started %.0f s ago and did not end; the git "
                     "writes wait for backup_post or %.0f s more",
-                    marker.age(),
-                    self._max_pause - marker.age(),
+                    age,
+                    self._max_pause - age,
                 )
         path = self._path or socket_path()
         try:

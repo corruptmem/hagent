@@ -403,7 +403,7 @@ def _finish(code: int, tmp_path: Path, *, marker: bool) -> list[str]:
     return calls.read_text().splitlines() if calls.exists() else []
 
 
-RENEW = "timeout 12 /opt/venv/bin/python -m hagent_app.backup stopped"
+RENEW = "timeout 14 /opt/venv/bin/python -m hagent_app.backup stopped"
 
 
 @pytest.mark.parametrize(

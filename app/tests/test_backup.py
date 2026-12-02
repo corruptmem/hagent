@@ -226,6 +226,37 @@ def test_a_crash_during_a_backup_keeps_the_newer_live_database(
     assert read_marker(tmp_path) is not None
 
 
+def test_a_new_device_number_after_a_reboot_is_no_restore(tmp_path: Path) -> None:
+    """Re-review R1: a reboot can give the data disk another device number.
+    With the same token and inode the start keeps the live database."""
+    import json  # noqa: PLC0415
+
+    database = tmp_path / "hagent.db"
+    conn = _wal_db(database)
+    ensure_token(tmp_path)
+    _pre(tmp_path, [database])
+    conn.execute("INSERT INTO t VALUES ('after the snapshot')")
+    conn.close()
+    path = snap.marker_path(tmp_path)
+    body = json.loads(path.read_text())
+    body["files"] = {k: [v[0] + 1, v[1]] for k, v in body["files"].items()}
+    path.write_text(json.dumps(body))
+    assert prepare_start(tmp_path, [database]) is Start.BACKUP
+    assert _rows(database) == ["committed", "after the snapshot"]
+
+
+def test_a_start_removes_a_left_temporary_snapshot(tmp_path: Path) -> None:
+    """Re-review R2: a copy that a timeout ended leaves a temporary file."""
+    database = tmp_path / "hagent.db"
+    _wal_db(database).close()
+    temp = snapshot_path(database)
+    temp.parent.mkdir(parents=True, exist_ok=True)
+    left = temp.with_name(temp.name + ".tmp")
+    left.write_bytes(b"partial")
+    prepare_start(tmp_path, [database])
+    assert not left.exists()
+
+
 def test_a_crash_during_a_backup_without_a_token_at_pre(tmp_path: Path) -> None:
     """``backup_pre`` makes the token when it is missing."""
     database = tmp_path / "hagent.db"
@@ -512,6 +543,34 @@ async def test_a_start_after_the_pause_time_does_not_pause(
         await app.start()
         assert not _paused()
         assert snapshot_path(config.database_path).exists()
+    finally:
+        await app.stop()
+        GIT_WRITES.resume()
+
+
+async def test_a_marker_from_the_future_pauses_at_most_max_pause(
+    fake_ha: FakeHA, tmp_path: Path, sock_dir: Path
+) -> None:
+    """Re-review R3: a clock that went back gives a negative marker age.
+    The pause still ends after ``max_pause``."""
+    import json  # noqa: PLC0415
+
+    data = tmp_path / "data"
+    config = _config(fake_ha, data)
+    app = App(config, [])
+    await app.start()
+    await app.stop()
+    await asyncio.to_thread(_pre, data, snap.database_files(config))
+    path = snap.marker_path(data)
+    body = json.loads(path.read_text())
+    body["time"] = time.time() + 3600
+    path.write_text(json.dumps(body))
+    app = App(config, [BackupComponent(sock_dir / "c.sock", max_pause=0.2)])
+    try:
+        await app.start()
+        assert _paused()
+        await asyncio.sleep(0.6)
+        assert not _paused()
     finally:
         await app.stop()
         GIT_WRITES.resume()

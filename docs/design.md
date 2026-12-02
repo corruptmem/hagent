@@ -2664,7 +2664,10 @@ The steps:
   from the closed databases: in a clean stop, and again in the s6
   `finish` script after each exit (also a kill by a signal, and a clean
   stop that ran out of time). The `finish` script has 15 seconds
-  (`timeout-finish`); the renewal has 10.
+  (`timeout-finish`); the renewal has 10 seconds from the start of its
+  process, imports included, and `timeout` ends it at 14. A copy that
+  does not end leaves the old snapshot; its temporary file goes at the
+  next start or `backup_post`.
   So a later backup of the stopped app holds no snapshot that is older
   than the live file.
 - At start, before the first open, a snapshot with a marker is a restore

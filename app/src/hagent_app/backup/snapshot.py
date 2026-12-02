@@ -256,6 +256,8 @@ def remove_snapshots(databases: list[Path]) -> int:
     removed = 0
     for database in databases:
         target = snapshot_path(database)
+        # A copy that a timeout ended can leave its temporary file.
+        target.with_name(target.name + ".tmp").unlink(missing_ok=True)
         if target.exists():
             target.unlink()
             removed += 1
@@ -296,6 +298,10 @@ def prepare_start(
 
     See the module documentation. Return what the start found.
     """
+    for database in databases:
+        # A copy that a timeout ended can leave its temporary file.
+        temp = snapshot_path(database)
+        temp.with_name(temp.name + ".tmp").unlink(missing_ok=True)
     snapshots = [d for d in databases if snapshot_path(d).exists()]
     marker = read_marker(data_dir)
     if not snapshots:
@@ -349,7 +355,10 @@ def _is_restore(data_dir: Path, marker: Marker, databases: list[Path]) -> bool:
             stat = database.stat()
         except FileNotFoundError:
             return True
-        if (stat.st_dev, stat.st_ino) != ids:
+        # Only the inode: the device number of the data disk can change at a
+        # reboot (probe order, NVMe minor numbers), which is no restore. The
+        # token covers a restore to another file system.
+        if stat.st_ino != ids[1]:
             return True
     return False
 

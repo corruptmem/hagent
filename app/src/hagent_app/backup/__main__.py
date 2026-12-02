@@ -44,6 +44,9 @@ _LOG = logging.getLogger("hagent_app.backup")
 # The most seconds of the ``stopped`` command. The s6 ``finish`` script
 # has 15 s (``timeout-finish``) and must still stop the container after it.
 STOPPED_SECONDS = 10.0
+# The start of this process: the renewal budget counts from here, so the
+# imports of a slow machine are inside it (TASK-135 re-review R2).
+_PROCESS_START = time.monotonic()
 
 
 async def pre() -> int:
@@ -95,7 +98,7 @@ async def post() -> int:
 async def stopped() -> int:
     """Renew the snapshots after an app exit with an error."""
     config = load_config(_env())
-    deadline = time.monotonic() + STOPPED_SECONDS
+    deadline = _PROCESS_START + STOPPED_SECONDS
     made = await asyncio.to_thread(
         refresh_snapshots, config.data_dir, database_files(config), deadline
     )
