@@ -17,6 +17,7 @@ import { Chat } from "./screens/Chat";
 import { Workspace } from "./screens/Workspace";
 import { CodeView, type CodeSection } from "./screens/CodeView";
 import { Requests } from "./screens/Requests";
+import { Outputs } from "./screens/outputs/Outputs";
 import { PipelineOnly } from "./screens/PipelineOnly";
 import { agentQuery } from "./api/queries";
 import { Loading } from "./components/ui";
@@ -332,10 +333,45 @@ const agentPermissionsRoute = createRoute({
   component: Permissions,
 });
 
+// The Outputs tab (TASK-111). `?output=<key>` opens the history of one
+// output.
+const agentOutputsRoute = createRoute({
+  getParentRoute: () => agentRoute,
+  path: "/outputs",
+  validateSearch: (search: Record<string, unknown>): { output?: string } => {
+    const value = search.output;
+    return typeof value === "string" && /^[a-z][a-z0-9_]{0,47}$/.test(value)
+      ? { output: value }
+      : {};
+  },
+  component: function AgentOutputsPage() {
+    const { agentId } = agentOutputsRoute.useParams();
+    const search = agentOutputsRoute.useSearch();
+    const navigate = agentOutputsRoute.useNavigate();
+    return (
+      <Outputs
+        agentId={agentId}
+        selected={search.output ?? null}
+        onSelect={(output) => {
+          void navigate({ search: output ? { output } : {} });
+        }}
+      />
+    );
+  },
+});
+
+// The Outputs tab replaced the "Changes to HA" tab of an agent (TASK-111).
+// Old links go to the Outputs tab.
 const agentChangesRoute = createRoute({
   getParentRoute: () => agentRoute,
   path: "/changes",
-  component: Changes,
+  beforeLoad: ({ params }) => {
+    // eslint-disable-next-line @typescript-eslint/only-throw-error
+    throw redirect({
+      to: "/agents/$agentId/outputs",
+      params: { agentId: params.agentId },
+    });
+  },
 });
 
 const agentCostRoute = createRoute({
@@ -537,6 +573,7 @@ export const routeTree = rootRoute.addChildren([
     agentRuleRoute,
     agentSchedulesRoute,
     agentPermissionsRoute,
+    agentOutputsRoute,
     agentChangesRoute,
     agentCostRoute,
     agentApprovalsRoute,

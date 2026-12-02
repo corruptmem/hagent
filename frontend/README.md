@@ -129,6 +129,14 @@ To test the build with the app, run `npm run build`. The app serves
   from now: new invocations show, and a running invocation shows its end.
   Else a button shows the new invocations and scrolls to the top. The
   list renders only the rows in view (`VirtualList`, fixed row height).
+- The Outputs tab of an agent (`src/screens/outputs/`, TASK-111) replaced
+  the "Changes to HA" tab. The agent route `changes` redirects to it. The
+  app computes the state of each output (`freshness`); the UI does not
+  compute it again. The history chart is an inline SVG with no chart
+  library. A numeric output (from its spec: `isNumeric`) gets the chart;
+  every output gets the list of writes. "Other HA actions" reads the audit
+  view `actions`. A confirmation or a shadow write sends no `outputs`
+  event, so a finished invocation also refreshes the outputs of its agent.
 - The trace side panel uses `Trace` with `compact`: the tool calls, each
   large result and the provider call tables open only on request
   (`LazyDetails`). At 720 px wide or less, the panel fills the screen and

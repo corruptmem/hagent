@@ -126,6 +126,7 @@ class RuntimeParts:
     - ``build``: the environment build in force of an agent
       (``EnvBuilder.current``), or ``None``.
     - ``specs`` and ``set_outputs``: the managed outputs of an agent.
+      ``set_outputs`` takes the agent ID, the values and the invocation ID.
     - ``inputs``: the current values of the declared inputs of an agent
       (TASK-83), for the invocation data.
     - ``uid_for``: the outer UID of an agent. ``None``: the app does not run
@@ -153,7 +154,7 @@ class RuntimeParts:
     quota: Callable[[AgentDefinition], tuple[int, int]]
     min_free_disk_bytes: Callable[[], int]
     specs: Callable[[str], Awaitable[Mapping[str, OutputSpec]]] | None = None
-    set_outputs: Callable[[str, Mapping[str, Any]], Awaitable[Any]] | None = None
+    set_outputs: Callable[[str, Mapping[str, Any], str], Awaitable[Any]] | None = None
     inputs: Callable[[str], Awaitable[Mapping[str, Any]]] | None = None
     uid_for: Callable[[str], Awaitable[int]] | None = None
     # The diff check of the guarded paths before a reload point (TASK-109).
@@ -602,7 +603,9 @@ class CodeRuntime:
                 )
         elif result.outputs and self.parts.set_outputs is not None:
             try:
-                await self.parts.set_outputs(agent.id, result.outputs)
+                await self.parts.set_outputs(
+                    agent.id, result.outputs, fields["invocation_id"]
+                )
             except Exception as err:
                 # The code returned a valid result, so the status stays ok
                 # and the caller gets the response. The failure is on the app

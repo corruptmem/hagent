@@ -206,7 +206,7 @@ every default value.
 | `turns.attention_interval_minutes` | integer | `60` | 0 to 1440. Code agents only. The minimum time between two attention turns. |
 | `turns.attention_turns_per_day` | integer | `6` | 0 to 288. Code agents only. The most attention turns in the last 24 hours. |
 | `turns.commit_reminder_hours` | integer | `6` | 1 to 168. Code agents only. A working tree that stays dirty for this time adds the wake reason `commit_reminder`. |
-| `turns.goal_stall_turns` | integer | `6` | 1 to 100. Code agents only. The agent distils its goal from the operator instructions (design-code-first section 11.2). After this count of idle turns in a row, the goal escalates. An idle turn is an ok turn in which the goal loop ran, the agent had goal work that it could do (not every open milestone waits for time or outside data), and no milestone progressed. Then no follow-up turn comes, and the agent must ask the operator with `requests/OPERATOR.md` instead of going on. The decision of the operator on a request of the kind `operator`, or a change of the operator instructions, ends the escalation. A decision on a request of another kind does not. TASK-100 removed `turns.goal`: an old definition with it still loads, and the next save leaves it out. |
+| `turns.goal_stall_turns` | integer | `6` | 1 to 100. Code agents only. The agent distils its goal from the operator instructions (design-code-first section 11.2). After this count of idle turns in a row, the goal escalates. An idle turn is an ok turn in which the goal loop ran, the agent had goal work that it could do (not every open milestone waits for time or outside data), and no milestone progressed. A turn that a runaway limit ends while the goal verifier rejects its answer also counts (TASK-118): the verifier accepts the answer of a scheduled or goal follow-up turn only after progress, a wait mark on each open milestone, a blocker (`report_blocked`) or a judged claim. A turn that a chat message, a request decision, an error or an attention text woke ends at its answer and does not count. Then no follow-up turn comes, and the agent must ask the operator with `requests/OPERATOR.md` instead of going on. The decision of the operator on a request of the kind `operator`, or a change of the operator instructions, ends the escalation. A decision on a request of another kind does not. TASK-100 removed `turns.goal`: an old definition with it still loads, and the next save leaves it out. |
 | `capabilities.thinking` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.announce_working_directory` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.report_stale_files` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
@@ -1237,13 +1237,14 @@ that ended after that snapshot (`ran`: the same fields and the `status`
 `completed` or `failed`): the history does not hold its result. The
 `earlier` field holds the IDs of the stopped turns before it in a row,
 and both lists cover these turns too. The agent must check the state
-before it repeats such a call. A budget stop resumes when the budget is free again. After 3
+before it repeats such a call. A budget stop resumes when the budget is free again. After 20
 app stops in a row of the same work, the app adds no more `resume`
 reason. A turn that fails for another reason does not resume.
 
 A turn that ends ok with its goal open and with milestone progress gets
 the `resume` reason with `cause` `goal`: the next turn continues the goal,
-at most 5 times in a row. This limit is fixed. It is not
+at most 100 times in a row, a runaway detector only (the cost budget is
+the real limit). This limit is fixed. It is not
 `turns.goal_stall_turns`, which counts the idle turns.
 
 When the operator turns an agent off or deletes it, or turns the setting
@@ -1304,7 +1305,7 @@ block.
 
 A turn that fails, or that an app stop interrupts, puts its request
 decisions and chat messages back into the pending wake. The next timer
-check (each 30 s) retries them. After 3 failed retries in a row, the app
+check (each 30 s) retries them. After 20 failed retries in a row, the app
 drops them and logs a warning. Failed turns of other reasons do not count.
 
 #### Show the wake state
@@ -1613,7 +1614,12 @@ The page:
   `missing` (the tree holds no run of the turn: the turn ended before its
   model run, or the tree removed its run, see "Code agents") or
   `unreadable`. A turn without its history keeps its row fields.
-- `start_lost` is true when a compaction replaced the start of the turn.
+- `start_lost` is true when a compaction replaced the start of the turn
+  and the steps file of the run does not hold its prompt.
+- A compaction during a turn removes its older steps from the snapshot.
+  The app keeps these steps in the steps file of the run (TASK-116), and
+  `parts` shows them first. So a part can come before a `compaction`
+  marker.
 
 A **source** is one wake reason of the turn. `kind` is one of:
 
@@ -1784,6 +1790,7 @@ changes them.
     "first_criteria": [{"id": "c1", "text": "...", "cites": "..."}],
     "rejected": null,
     "waits": [{"milestone": "...", "reason": "a week of readings", "at": "...", "turn": 5}],
+    "blocked": {"reason": "no permission for the boiler", "at": "...", "turn": 6},
     "verdicts": [
       {"at": "...", "turn": 4, "accepted": false, "faithful": true,
        "summary": "...", "criteria": [{"id": "c1", "met": false, "reason": "..."}]}
@@ -1811,7 +1818,18 @@ changes them.
   wrote last.
 - `history[].event` is `set`, `distilled`, `revised`, `stale`, `claimed`,
   `done`, `rejected`, `verify_failed`, `waiting`, `wait_ended`,
-  `escalated` or `resumed`.
+  `escalation`, `runaway`, `escalated` or `resumed`. `escalation` holds
+  the reason of a blocker that the agent reported. `runaway`: a runaway
+  limit (the output retries or the loop stop) ended a turn while the
+  verifier rejected its answer.
+- A goal with an empty `text` is a placeholder (TASK-118): no goal is
+  distilled yet, but a distil turn recorded a blocker or a runaway. Its
+  status is `stale` or `escalated`. `distil_pending` is true when an
+  escalation began in a distil turn: its end asks for a distil again.
+- `blocked` is the last blocker that the agent reported with
+  `report_blocked` (TASK-118): the reason, and when. It is `null` (or
+  missing in an older file) when there is none. The next milestone
+  progress, a new distil or the end of an escalation clears it.
 - `waits` holds the open milestones that wait for time or outside data.
   `at` and `turn` tell when the first mark was set. A new reason keeps
   them.
@@ -3250,13 +3268,67 @@ A rule write can name a managed output instead of a service:
 ### List and delete outputs
 
 `GET api/agents/{id}/outputs` returns `{"items": [...]}`: the outputs of
-the agent, as `self.list` returns them.
+the agent, as `self.list` returns them, with their state (TASK-111). The
+Outputs tab of the UI shows this list. Each item also has these fields:
+
+- `required`: the invocation kinds that must write the output (TASK-108,
+  the last valid `agent.toml`). `[]` means each kind. `null` means that
+  the output is not required, and is the value for each agent that is not
+  a code agent.
+- `last_live`: the newest live write, or `null`. A live write is a write
+  that went to HA: a change or a confirmation. A value from before the
+  write history has `id` 0 and no invocation ID.
+- `last_shadow`: the newest would-be write of shadow mode, or `null`.
+- `entity_id`: the HA entity ID of the output, from the HA entity
+  registry (platform `hagent` and the unique ID), or `null` when the
+  registry has no such entity, for example for a code agent in shadow
+  mode.
+- `freshness`: `fresh`, `stale`, `missing` or `unavailable`. It uses the
+  writes of the current mode of the agent (`live`, or `shadow` for a code
+  agent in shadow mode), in this order of check:
+  1. `missing`: the output has no write in the current mode.
+  2. `unavailable`: HA shows no value. The last value is `null` (HA shows
+     unknown). For a live agent, also when the integration link is down
+     or the link leaves out the outputs of the agent for their size.
+  3. `stale`: the output is required, and a code invocation of a required
+     kind started after the last write.
+  4. `fresh`: none of the above.
+
+A write has this form:
+
+```json
+{"id": 41, "key": "flow_target", "invocation_id": "<32 hex>",
+ "written_at": "...", "value": 21.5, "shadow": false, "changed": true}
+```
+
+`changed` is `false` for a confirmation: a live write of the current
+value. A shadow write always has `changed` `true`. `invocation_id` is
+`null` when the writer had no invocation. A spec change that refuses the
+current value clears it: the history gets a live write of `null` with no
+invocation.
+
+`GET api/agents/{id}/outputs/{key}/history?before=&limit=&mode=` returns
+the writes of one output, newest first:
+`{"items": [<write>], "next_before": 17}`. `mode` is `all` (the default),
+`live` or `shadow`. `limit` is 1 to 500 (default 100; a larger value
+counts as 500). `before` is a write ID: only older writes. `next_before`
+is the `before` of the next page, or `null` on the last page. Error:
+`bad_request` (400) for a bad parameter, `agent_not_found` (404). An
+unknown key gives an empty list.
+
+The app keeps the write history in the table `output_writes`: one row for
+each live write (`output.set` and the outputs of a code result) and each
+shadow write. It keeps at most 2000 rows for each output and mode, and
+deletes the rows of an output with the output.
+When the app adds the table, it copies the earlier shadow writes of the
+outputs that exist. It copies only the newest 2000 rows for each output, and
+no rows of a deleted agent or of a removed output.
 
 `DELETE api/agents/{id}/outputs/{key}` deletes one output. The response is
 `{"deleted": "<key>"}`. HA removes the entity. Errors: `agent_not_found`
 (404), `not_found` (404, the agent has no output with this key).
 
-Deleting an agent deletes its outputs.
+Deleting an agent deletes its outputs and their write history.
 
 ## Workspaces
 
@@ -5814,12 +5886,16 @@ holds each change to HA, each denied call, each `manage` tool call
 `decision=denied` the denied calls only. `before` is an audit row ID: only
 older rows.
 
-`view` is `all` (the default) or `changes`. `view=changes` is the "Changes
+`view` is `all` (the default), `changes` or `actions`. `view=changes` is the "Changes
 to HA" view of the UI: it leaves out each permitted call of a tool that
 does not change HA, for example a `manage` read, and each permitted call
 with the level `read`, for example a call from code on the read path of
 `ha.call_service`. Denied calls stay in this view. The tools that change HA
-are `ha.call_service` and `ha.admin_change`.
+are `ha.call_service`, `ha.admin_change` and `output.set`.
+
+`view=actions` is the "Other HA actions" list of the Outputs tab
+(TASK-111): the `changes` view without the rows of `output.set`. The
+Outputs tab shows the value writes for each output.
 
 ```json
 {"id": 12, "created_at": "...", "finished_at": "...",

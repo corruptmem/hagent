@@ -100,6 +100,11 @@ export function useChangeEvents(): EventsStatus {
           const agent = event.data?.agent_id;
           if (event.action === "finished" && typeof agent === "string") {
             pipelineRefresh(agent, false);
+            // A confirmation or a shadow write of an output publishes no
+            // outputs event, but changes the Outputs tab (TASK-111).
+            void client.invalidateQueries({
+              queryKey: keys.agentOutputs(agent),
+            });
           }
         } else if (event.topic === "pipeline") {
           // The app also sends a rules event for the same change.

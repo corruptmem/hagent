@@ -336,9 +336,7 @@ function TurnView({
       ? ["No step history", NOTES.transcriptMissing]
       : turn.history === "unreadable"
         ? ["Steps unreadable", NOTES.transcriptUnreadable]
-        : turn.history === "empty"
-          ? ["No steps yet", NOTES.transcriptEmpty]
-          : null;
+        : null;
   return (
     <div className="chat-message transcript-turn">
       {turn.sources.map((source, i) => (

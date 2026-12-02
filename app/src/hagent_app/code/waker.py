@@ -131,12 +131,13 @@ BUDGET_HELD = (
 )
 # The most failed or interrupted turns in a row that put their request
 # decisions and chat messages back into the pending wake.
-MAX_REQUEUES = 3
+MAX_REQUEUES = 20
 # The most app stops in a row of one resumed turn (TASK-80.4).
-MAX_RESUMES = 3
+MAX_RESUMES = 20
 # The most goal follow-up turns in a row (review B2-R1). After them, the
-# goal waits for the next other wake reason.
-MAX_GOAL_FOLLOW_UPS = 5
+# goal waits for the next other wake reason. Runaway detectors only
+# (TASK-117): the cost budget is the real guardrail.
+MAX_GOAL_FOLLOW_UPS = 100
 
 # Fingerprints of failures on the side of the app, not of the agent code.
 # A conversation turn cannot fix them, so they add no wake reason.

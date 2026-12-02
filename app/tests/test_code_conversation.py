@@ -28,7 +28,7 @@ import warnings
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import pytest
 from hagent_app.agents import store as agent_store
@@ -36,10 +36,12 @@ from hagent_app.agents.models import Agent
 from hagent_app.change_requests.service import RequestRow, decision_wake
 from hagent_app.code import records, turn_rows, wake_store
 from hagent_app.code.agent_toml import Declarations
+from hagent_app.code.capabilities import GOAL_RETRIES
 from hagent_app.code.conversation import (
     AGENTS_MAX_BYTES,
     CHAT_ANSWER_GOAL,
     COMMIT_REMINDER,
+    LOOP_STOP_REPEATS,
     MAX_UPDATE_CHARS,
     PREAMBLE,
     RAN_TEXT,
@@ -55,8 +57,8 @@ from hagent_app.code.conversation import (
 from hagent_app.code.declarations import APPLIED, _put_last_valid
 from hagent_app.code.goal import (
     DISTIL_GAP,
-    NUDGE_GAP,
     PURPOSE_GOAL_VERIFY,
+    WAYS_OUT,
     operator_sha,
 )
 from hagent_app.code.history import (
@@ -259,7 +261,18 @@ class Rig:
         self.turns += 1
         return await self.runner(agent, wake or _chat("hello"), self.turns)
 
+    async def goal_turn(self, agent: Agent, wake: Wake | None = None) -> TurnOutcome:
+        """A scheduled turn: a goal turn, not an answer turn (TASK-118), so
+        the verifier keeps the turn-end rule."""
+        return await self.turn(agent, wake or _scheduled())
+
     turns: int = 0
+
+
+def _scheduled() -> Wake:
+    wake = Wake()
+    wake.add_schedule({"at": "2026-12-02T06:00:00+00:00"})
+    return wake
 
 
 def _chat(text: str) -> Wake:
@@ -1434,10 +1447,16 @@ def _goal_file(rig: Rig, agent: Agent) -> dict[str, Any]:
     return data
 
 
+class _Writer(Protocol):
+    def write(self, agent: Agent, path: str, text: str) -> None: ...
+
+
 def _write_goal(
-    rig: Rig, agent: Agent, operator: str = OPERATOR, **changes: Any
+    rig: _Writer, agent: Agent, operator: str = OPERATOR, **changes: Any
 ) -> None:
-    """A goal file as a turn of the agent left it."""
+    """A goal file as a turn of the agent left it. ``status="done"`` gives
+    a turn with each capability on a met goal: the verifier accepts the
+    first answer (TASK-118)."""
     data = {
         "text": "Keep the house warm",
         "criteria": [{"id": "c1", "text": "The heating stays on", "cites": CITE}],
@@ -1526,7 +1545,7 @@ async def test_a_turn_with_no_goal_distils_it_from_the_operator_instructions(
         return _text("report")
 
     rig.script.reply = reply
-    outcome = await rig.turn(agent)
+    outcome = await rig.goal_turn(agent)
     assert outcome.ok, outcome.error
     messages, _info = rig.script.requests[-1]
     assert DISTIL_GAP in str(_retries(messages)[0].content)
@@ -1549,10 +1568,13 @@ async def test_a_criterion_must_quote_the_operator_instructions(rig: Rig) -> Non
     rig.script.reply = _steps(
         ("set_goal", {"text": "Save money", "criteria": bad, "reason": "r"})
     )
-    await rig.turn(agent)
+    await rig.goal_turn(agent)
     returns = _tool_returns(rig.script.requests[-1][0])
     assert "not a verbatim quote" in str(returns[0].content)
-    assert not (rig.tree(agent) / ".hagent" / "goal.json").exists()
+    # No goal is set: the runaway of the distil turn leaves only a
+    # placeholder goal file (TASK-118).
+    goal = _goal_file(rig, agent)
+    assert (goal["text"], goal["criteria"], goal["status"]) == ("", [], "stale")
 
 
 async def test_a_direct_write_of_the_goal_file_is_refused(rig: Rig) -> None:
@@ -1564,7 +1586,7 @@ async def test_a_direct_write_of_the_goal_file_is_refused(rig: Rig) -> None:
     rig.script.reply = _steps(
         ("write_file", {"path": ".hagent/goal.json", "content": forged})
     )
-    await rig.turn(agent)
+    await rig.goal_turn(agent)
     after = json.loads((rig.tree(agent) / ".hagent" / "goal.json").read_bytes())
     assert after["status"] == "active"
     assert after["text"] == json.loads(before)["text"]
@@ -1574,12 +1596,15 @@ async def test_a_change_of_the_operator_instructions_makes_the_goal_stale(
     rig: Rig,
 ) -> None:
     """AC2: the goal of older instructions is stale. The next turn must
-    distil it again before other goal work: a claim is refused."""
+    distil it again before other goal work: a claim is refused. A turn
+    that does not distil reaches no turn-end state (TASK-118): the loop
+    stop ends it."""
     agent = await rig.agent(capabilities=GOAL_CAPABILITIES)
     _write_goal(rig, agent, operator="OPERATOR_RULE: an older text.")
     rig.script.reply = _steps(CLAIM)
-    outcome = await rig.turn(agent)
-    assert outcome.ok, outcome.error
+    outcome = await rig.goal_turn(agent)
+    assert not outcome.ok
+    assert (outcome.error or "").startswith("LoopDetectedError"), outcome.error
     goal = _goal_file(rig, agent)
     assert goal["status"] == "stale"
     assert goal["history"][0]["event"] == "stale"
@@ -1592,7 +1617,7 @@ async def test_a_change_of_the_operator_instructions_makes_the_goal_stale(
     rig.script.reply = _steps(
         ("set_goal", {"text": "Keep it warm", "criteria": CRITERIA, "reason": "new"})
     )
-    await rig.turn(agent)
+    await rig.goal_turn(agent)
     goal = _goal_file(rig, agent)
     assert (goal["status"], goal["operator_sha"]) == ("active", operator_sha(OPERATOR))
     assert goal["history"][-1]["event"] == "distilled"
@@ -1605,7 +1630,7 @@ async def test_the_verifier_accepts_a_claim_with_evidence(rig: Rig) -> None:
     rig.write(agent, "knowledge/heating.md", "EVIDENCE_TEXT: on all week\n")
     rig.script.reply = _judging(_steps(CLAIM), met=True)
     JUDGE_PURPOSES.clear()
-    outcome = await rig.turn(agent)
+    outcome = await rig.goal_turn(agent)
     assert outcome.ok, outcome.error
     # The judge is metered with its own purpose.
     assert JUDGE_PURPOSES == [PURPOSE_GOAL_VERIFY]
@@ -1626,7 +1651,7 @@ async def test_the_verifier_accepts_a_claim_with_evidence(rig: Rig) -> None:
     assert "OPERATOR_RULE" in text
     # The next turn has a done goal: no goal work, no verifier.
     rig.script.reply = _steps()
-    await rig.turn(agent)
+    await rig.goal_turn(agent)
     assert "accepted your goal" in rig.script.instructions
 
 
@@ -1636,7 +1661,7 @@ async def test_the_verifier_rejects_a_claim_and_the_agent_goes_on(rig: Rig) -> N
     agent = await rig.agent(capabilities=GOAL_CAPABILITIES)
     _write_goal(rig, agent)
     rig.script.reply = _judging(_steps(CLAIM), met=False)
-    outcome = await rig.turn(agent)
+    outcome = await rig.goal_turn(agent)
     assert outcome.ok, outcome.error
     messages, _info = next(
         (m, i) for m, i in reversed(rig.script.requests) if not i.output_tools
@@ -1650,11 +1675,47 @@ async def test_the_verifier_rejects_a_claim_and_the_agent_goes_on(rig: Rig) -> N
     assert goal["claim"] is None
 
 
+async def test_a_second_claim_in_the_turn_of_a_rejection_is_refused(
+    rig: Rig,
+) -> None:
+    """TASK-118 review: after a rejection the agent cannot claim again in
+    the same turn, so the judge runs once and the next answer ends it."""
+    agent = await rig.agent(capabilities=GOAL_CAPABILITIES)
+    _with_pending_milestone(rig, agent)
+
+    def turn(messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        # Claim, answer, and after the rejection claim again; answer when
+        # the claim tool refuses.
+        returns = _tool_returns(messages)
+        last = messages[-1]
+        refused = "Claim again in the next turn" in str(last)
+        if refused or (
+            returns and not _retries(messages) and returns[-1] in last.parts
+        ):
+            return _text("report")
+        return ModelResponse(parts=[ToolCallPart(*CLAIM, tool_call_id="c")])
+
+    rig.script.reply = _judging(turn, met=False)
+    JUDGE_PURPOSES.clear()
+    outcome = await rig.goal_turn(agent)
+    assert outcome.ok, outcome.error
+    assert JUDGE_PURPOSES == [PURPOSE_GOAL_VERIFY]
+    messages = rig.script.requests[-1][0]
+    retries = _retries(messages)
+    assert len(retries) == 1
+    assert "claim again then" in str(retries[0].content)
+    returns = [str(r.content) for r in _tool_returns(messages)]
+    assert sum("Claim again in the next turn" in r for r in returns) == 1
+    goal = _goal_file(rig, agent)
+    assert [e["event"] for e in goal["history"]] == ["claimed", "rejected"]
+    assert goal["claim"] is None
+
+
 async def test_an_unfaithful_goal_is_rejected(rig: Rig) -> None:
     agent = await rig.agent(capabilities=GOAL_CAPABILITIES)
     _write_goal(rig, agent)
     rig.script.reply = _judging(_steps(CLAIM), met=True, faithful=False)
-    await rig.turn(agent)
+    await rig.goal_turn(agent)
     goal = _goal_file(rig, agent)
     assert goal["status"] == "active"
     assert goal["verdicts"][-1]["faithful"] is False
@@ -1721,7 +1782,7 @@ async def test_a_criterion_weakened_after_a_rejection_is_not_faithful(
         return _text("report")
 
     rig.script.reply = _judging(first, met=False)
-    outcome = await rig.turn(agent)
+    outcome = await rig.goal_turn(agent)
     assert outcome.ok, outcome.error
     assert made == ["claim", "weaken"]
     returns = _tool_returns(rig.script.requests[-1][0])
@@ -1733,7 +1794,7 @@ async def test_a_criterion_weakened_after_a_rejection_is_not_faithful(
     assert goal["rejected"]["criteria"][0]["text"] == "The heating stays on"
     # The next turn weakens the criterion and claims at once.
     rig.script.reply = _ratchet_judge(_steps(WEAKEN, CLAIM))
-    outcome = await rig.turn(agent)
+    outcome = await rig.goal_turn(agent)
     assert outcome.ok, outcome.error
     prompt = _judge_prompt(rig)
     assert "Earlier rejected claim" in prompt
@@ -1774,7 +1835,7 @@ async def test_a_failed_judge_leaves_the_goal_open(
     agent = await rig.agent(capabilities=GOAL_CAPABILITIES)
     _write_goal(rig, agent)
     rig.script.reply = _failing_judge(_steps(CLAIM), error)
-    outcome = await rig.turn(agent)
+    outcome = await rig.goal_turn(agent)
     assert outcome.ok, outcome.error
     goal = _goal_file(rig, agent)
     assert goal["status"] == "active"
@@ -1793,7 +1854,7 @@ async def test_a_budget_stop_of_the_judge_ends_the_turn(rig: Rig) -> None:
         return BudgetExceededError("the daily budget is used up", "agent")
 
     rig.script.reply = _failing_judge(_steps(CLAIM), broke)
-    outcome = await rig.turn(agent)
+    outcome = await rig.goal_turn(agent)
     assert not outcome.ok
     assert "BudgetExceededError" in (outcome.error or "")
     assert outcome.held
@@ -1824,7 +1885,7 @@ async def test_evidence_cannot_leave_the_data_frame_of_the_judge(rig: Rig) -> No
         ],
     }
     rig.script.reply = _judging(_steps(("claim_goal_done", claim)), met=False)
-    outcome = await rig.turn(agent)
+    outcome = await rig.goal_turn(agent)
     assert outcome.ok, outcome.error
     prompt = _judge_prompt(rig)
     # Each frame that opens closes once: no text closes a frame early.
@@ -1849,13 +1910,15 @@ async def test_a_completed_milestone_is_progress(rig: Rig) -> None:
         {"content": "Fit the model", "status": "pending"},
         {"content": "Write a note", "status": "completed"},
     ]
-    rig.script.reply = _steps(("write_plan", {"items": added}))
-    outcome = await rig.turn(agent)
+    rig.script.reply = _steps(
+        ("write_plan", {"items": added}), ("report_blocked", {"reason": "no data"})
+    )
+    outcome = await rig.goal_turn(agent)
     assert (outcome.goal, outcome.progress) == ("open", False)
     assert _goal_file(rig, agent)["idle_turns"] == 1
     done = [{"content": "Fit the model", "status": "completed"}]
     rig.script.reply = _steps(("write_plan", {"items": done}))
-    outcome = await rig.turn(agent)
+    outcome = await rig.goal_turn(agent)
     assert (outcome.goal, outcome.progress) == ("open", True)
     assert _goal_file(rig, agent)["idle_turns"] == 0
     assert _plan_file(rig, agent)[0]["status"] == "completed"
@@ -1885,7 +1948,7 @@ async def test_waiting_milestones_do_not_count_as_idle_turns(rig: Rig) -> None:
         ),
     )
     start = len(rig.script.requests)
-    outcome = await rig.turn(agent)
+    outcome = await rig.goal_turn(agent)
     assert outcome.ok, outcome.error
     returns = _tool_returns(rig.script.requests[-1][0])
     assert "Refused" in str(returns[-2].content)
@@ -1894,7 +1957,7 @@ async def test_waiting_milestones_do_not_count_as_idle_turns(rig: Rig) -> None:
     assert len(_retries(rig.script.requests[-1][0])) == before
     for _ in range(3):
         rig.script.reply = _steps()
-        outcome = await rig.turn(agent)
+        outcome = await rig.goal_turn(agent)
     goal = _goal_file(rig, agent)
     assert (goal["status"], goal["idle_turns"]) == ("active", 0)
     assert goal["waits"][0]["reason"] == "a week of readings"
@@ -1907,23 +1970,220 @@ async def test_waiting_milestones_do_not_count_as_idle_turns(rig: Rig) -> None:
         {"content": "Write the report", "status": "pending"},
     ]
     rig.script.reply = _steps(("write_plan", {"items": done}))
-    await rig.turn(agent)
+    await rig.goal_turn(agent)
     goal = _goal_file(rig, agent)
     assert goal["waits"] == []
     assert goal["idle_turns"] == 0
     rig.script.reply = _steps()
-    await rig.turn(agent)
+    await rig.goal_turn(agent)
     assert _goal_file(rig, agent)["idle_turns"] == 1
 
 
-async def test_a_turn_with_no_progress_gets_one_nudge(rig: Rig) -> None:
-    agent = await rig.agent(capabilities=GOAL_CAPABILITIES)
+def _with_pending_milestone(rig: Rig, agent: Agent) -> None:
     _write_goal(rig, agent)
-    outcome = await rig.turn(agent)
+    rig.write(
+        agent,
+        ".hagent/plan.json",
+        json.dumps([{"content": "Fit the model", "status": "pending"}]),
+    )
+
+
+def _turn_requests(rig: Rig) -> int:
+    """The requests of the turn model (not of the goal judge)."""
+    return sum(1 for _m, i in rig.script.requests if not i.output_tools)
+
+
+async def test_a_model_that_repeats_one_answer_ends_by_the_loop_stop(
+    rig: Rig,
+) -> None:
+    """TASK-118 AC3, AC4: no count of rejections ends a turn ok. A model
+    that repeats one answer after each rejection meets the hard stop of
+    DetectLoops: in a goal turn only a verifier rejection makes a final
+    answer come again. The turn is not ok, and it counts as an idle turn."""
+    agent = await rig.agent(capabilities=GOAL_CAPABILITIES)
+    _with_pending_milestone(rig, agent)
+    rig.script.reply = lambda _m, _i: _text("same report")
+    outcome = await rig.goal_turn(agent)
+    assert not outcome.ok
+    error = outcome.error or ""
+    assert error.startswith("LoopDetectedError: Your last 12 responses"), error
+    assert _turn_requests(rig) == LOOP_STOP_REPEATS
+    retries = _retries(rig.script.requests[-1][0])
+    assert len(retries) == LOOP_STOP_REPEATS - 1
+    assert all(WAYS_OUT in str(r.content) for r in retries)
+    goal = _goal_file(rig, agent)
+    assert goal["idle_turns"] == 1
+    assert goal["history"][-1]["event"] == "runaway"
+    assert outcome.goal is None
+
+
+async def test_a_model_that_varies_its_answer_ends_by_the_retry_limit(
+    rig: Rig,
+) -> None:
+    """TASK-118 AC3: the output retries are a runaway limit only. A model
+    that never reaches a turn-end state gets one rejection for each output
+    retry, and then the run fails. The Goal capability and the output
+    retries of the agent count the same rejections."""
+    agent = await rig.agent(capabilities=GOAL_CAPABILITIES)
+    _with_pending_milestone(rig, agent)
+    count = iter(range(1000))
+    rig.script.reply = lambda _m, _i: _text(f"report {next(count)}")
+    outcome = await rig.goal_turn(agent)
+    assert not outcome.ok
+    assert f"Exceeded maximum output retries ({GOAL_RETRIES})" in (outcome.error or "")
+    assert _turn_requests(rig) == GOAL_RETRIES + 1
+    assert len(_retries(rig.script.requests[-1][0])) == GOAL_RETRIES
+    goal = _goal_file(rig, agent)
+    assert goal["idle_turns"] == 1
+    assert goal["history"][-1]["event"] == "runaway"
+
+
+@pytest.mark.parametrize("rejections", [1, 30])
+async def test_a_model_that_follows_the_rejection_ends_ok(
+    rig: Rig, rejections: int
+) -> None:
+    """TASK-118 AC1, AC3: each rejection names the ways out. The model
+    marks the milestone as waiting after ``rejections`` rejections, and the
+    next answer ends the turn ok. No count of rejections decides it."""
+    agent = await rig.agent(capabilities=GOAL_CAPABILITIES)
+    _with_pending_milestone(rig, agent)
+    answers = iter(range(1000))
+
+    def reply(messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        if len(_retries(messages)) >= rejections and not _tool_returns(messages):
+            args = {"milestone": "Fit the model", "reason": "a week of readings"}
+            return ModelResponse(
+                parts=[ToolCallPart("wait_for_milestone", args, tool_call_id="w")]
+            )
+        # A new text each time: the loop stop does not end the turn.
+        return _text(f"report {next(answers)}")
+
+    rig.script.reply = reply
+    outcome = await rig.goal_turn(agent)
     assert outcome.ok, outcome.error
     retries = _retries(rig.script.requests[-1][0])
-    assert len(retries) == 1
-    assert NUDGE_GAP in str(retries[0].content)
+    assert len(retries) == rejections
+    assert all(WAYS_OUT in str(r.content) for r in retries)
+    goal = _goal_file(rig, agent)
+    assert goal["waits"][0]["reason"] == "a week of readings"
+    assert goal["idle_turns"] == 0
+
+
+async def test_a_chat_question_with_an_open_goal_ends_at_its_answer(
+    rig: Rig,
+) -> None:
+    """TASK-118 lead decision: a turn that a chat message woke ends ok at
+    its answer, with no turn-end state and no blocker, and it is no idle
+    turn. A scheduled turn keeps the rule."""
+    agent = await rig.agent(capabilities=GOAL_CAPABILITIES)
+    _with_pending_milestone(rig, agent)
+    rig.script.reply = _steps(final="The heating is on.")
+    outcome = await rig.turn(agent, _chat("Is the heating on?"))
+    assert outcome.ok, outcome.error
+    assert outcome.reply == "The heating is on."
+    assert _turn_requests(rig) == 1
+    assert _retries(rig.script.requests[-1][0]) == []
+    goal = _goal_file(rig, agent)
+    assert (goal["status"], goal["idle_turns"]) == ("active", 0)
+    assert outcome.goal == "open"
+    # A scheduled turn with the same answer gets rejections until the
+    # loop stop ends it.
+    rig.script.requests.clear()
+    scheduled = await rig.goal_turn(agent)
+    assert not scheduled.ok
+    assert _turn_requests(rig) == LOOP_STOP_REPEATS
+
+
+async def test_a_distil_turn_that_cannot_distil_counts_and_escalates(
+    rig: Rig,
+) -> None:
+    """TASK-118 review: a distil turn whose `set_goal` calls are all refused
+    runs to the loop stop. The runaway is recorded in a placeholder goal
+    file and counts toward the escalation."""
+    agent = await rig.agent(capabilities=GOAL_CAPABILITIES, turns__goal_stall_turns=2)
+    bad = [{"text": "The heating stays on", "cites": "not in the instructions"}]
+    refused = ("set_goal", {"text": "Warm", "criteria": bad, "reason": "r"})
+
+    def reply(messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        returns = _tool_returns(messages)
+        if returns and returns[-1].tool_name == "set_goal":
+            return _text("report")
+        return ModelResponse(parts=[ToolCallPart(*refused, tool_call_id="g")])
+
+    rig.script.reply = reply
+    first = await rig.goal_turn(agent)
+    assert not first.ok
+    assert (first.error or "").startswith("LoopDetectedError"), first.error
+    goal = _goal_file(rig, agent)
+    assert (goal["text"], goal["status"], goal["idle_turns"]) == ("", "stale", 1)
+    assert goal["history"][-1]["event"] == "runaway"
+    await rig.goal_turn(agent)
+    assert "Turns in a row with no goal distilled: 1 of 2" in _turn_prompt(rig)
+    goal = _goal_file(rig, agent)
+    assert (goal["status"], goal["distil_pending"]) == ("escalated", True)
+    assert goal["history"][-1]["event"] == "escalated"
+    # The escalation stays: the hash of the placeholder is current.
+    rig.script.reply = _steps(("report_blocked", {"reason": "no quote fits"}))
+    third = await rig.goal_turn(agent)
+    assert third.ok, third.error
+    assert "Status: escalated" in _turn_prompt(rig)
+    assert _goal_file(rig, agent)["status"] == "escalated"
+
+
+async def test_report_blocked_works_in_a_distil_turn(rig: Rig) -> None:
+    """TASK-118 review: with no goal file, a blocker ends a distil turn ok.
+    It is recorded in a placeholder goal file and counts as an idle turn.
+    A later distil replaces the placeholder and drops the blocker."""
+    agent = await rig.agent(capabilities=GOAL_CAPABILITIES)
+    rig.script.reply = _steps(("report_blocked", {"reason": "BLOCKER: unclear"}))
+    outcome = await rig.goal_turn(agent)
+    assert outcome.ok, outcome.error
+    assert _retries(rig.script.requests[-1][0]) == []
+    goal = _goal_file(rig, agent)
+    assert (goal["text"], goal["status"], goal["idle_turns"]) == ("", "stale", 1)
+    assert goal["blocked"]["reason"] == "BLOCKER: unclear"
+    assert goal["history"][-1]["event"] == "escalation"
+    args = {"text": "Keep the house warm", "criteria": CRITERIA, "reason": "r"}
+    rig.script.reply = _steps(("set_goal", args))
+    outcome = await rig.goal_turn(agent)
+    assert outcome.ok, outcome.error
+    assert "No goal yet" in _turn_prompt(rig)
+    assert "BLOCKER: unclear" in _turn_prompt(rig)
+    goal = _goal_file(rig, agent)
+    assert (goal["text"], goal["status"]) == ("Keep the house warm", "active")
+    assert (goal["blocked"], goal["idle_turns"]) == (None, 0)
+
+
+async def test_report_blocked_ends_the_turn_and_shows_the_blocker(
+    rig: Rig,
+) -> None:
+    """TASK-118 AC2: the blocker is recorded with its reason, goes to the
+    escalation helper, ends the turn ok, and shows in the next prompt. The
+    goal does not escalate at once: the idle rule still counts the turn."""
+    agent = await rig.agent(capabilities=GOAL_CAPABILITIES)
+    _with_pending_milestone(rig, agent)
+    rig.script.reply = _steps(
+        ("report_blocked", {"reason": "BLOCKER: no permission for the boiler"})
+    )
+    outcome = await rig.goal_turn(agent)
+    assert outcome.ok, outcome.error
+    assert _retries(rig.script.requests[-1][0]) == []
+    goal = _goal_file(rig, agent)
+    assert goal["blocked"]["reason"] == "BLOCKER: no permission for the boiler"
+    assert goal["blocked"]["turn"] == goal["history"][-1]["turn"]
+    assert goal["history"][-1]["event"] == "escalation"
+    assert "BLOCKER" in goal["history"][-1]["detail"]
+    assert (goal["status"], goal["idle_turns"]) == ("active", 1)
+    rig.script.reply = _steps(
+        ("write_plan", {"items": [{"content": "Fit the model", "status": "completed"}]})
+    )
+    await rig.goal_turn(agent)
+    assert "You reported a blocker" in _turn_prompt(rig)
+    assert "BLOCKER: no permission" in _turn_prompt(rig)
+    # Milestone progress ends the blocker.
+    goal = _goal_file(rig, agent)
+    assert goal["blocked"] is None
+    assert goal["idle_turns"] == 0
 
 
 async def test_a_stalled_goal_escalates_to_the_operator(rig: Rig) -> None:
@@ -1933,8 +2193,11 @@ async def test_a_stalled_goal_escalates_to_the_operator(rig: Rig) -> None:
     No request file. The "Resume goal" of the operator ends it."""
     agent = await rig.agent(capabilities=GOAL_CAPABILITIES, turns__goal_stall_turns=2)
     _write_goal(rig, agent)
-    first = await rig.turn(agent)
-    second = await rig.turn(agent)
+    # A blocker ends a turn ok, but it is no progress (TASK-118).
+    blocked = ("report_blocked", {"reason": "the boiler does not answer"})
+    rig.script.reply = _steps(blocked)
+    first = await rig.goal_turn(agent)
+    second = await rig.goal_turn(agent)
     assert (first.goal, second.goal) == ("open", None)
     goal = _goal_file(rig, agent)
     assert goal["status"] == "escalated"
@@ -1944,7 +2207,7 @@ async def test_a_stalled_goal_escalates_to_the_operator(rig: Rig) -> None:
     # and the verifier accepts the final text with no retry.
     rig.script.reply = _steps(CLAIM)
     start = len(rig.script.requests)
-    third = await rig.turn(agent)
+    third = await rig.goal_turn(agent)
     assert third.goal is None
     prompt = _turn_prompt(rig)
     assert "Status: escalated" in prompt
@@ -1969,9 +2232,10 @@ async def test_a_stalled_goal_escalates_to_the_operator(rig: Rig) -> None:
             (agent.id, later),
         )
     )
+    rig.script.reply = _steps(blocked)
     await rig.turn(agent)
     goal = _goal_file(rig, agent)
-    assert goal["history"][-1]["event"] == "resumed"
+    assert [e["event"] for e in goal["history"][-2:]] == ["resumed", "escalation"]
     assert goal["status"] == "active"
     assert goal["escalation_reason"] == ""
 
@@ -2012,7 +2276,7 @@ async def test_a_goal_revised_at_each_turn_still_escalates(rig: Rig) -> None:
         rig.script.reply = _steps(
             ("set_goal", {"text": f"Warm {n}", "criteria": CRITERIA, "reason": "r"})
         )
-        outcome = await rig.turn(agent)
+        outcome = await rig.goal_turn(agent)
     goal = _goal_file(rig, agent)
     assert goal["status"] == "escalated"
     assert outcome.goal is None
@@ -2020,18 +2284,26 @@ async def test_a_goal_revised_at_each_turn_still_escalates(rig: Rig) -> None:
 
 async def test_the_goal_tools_never_reach_ha_or_a_store(rig: Rig) -> None:
     """AGENTS.md safety rule for new tools: the goal tools change only the
-    goal file. A turn that sets a goal, claims it and runs the judge sends
-    no HA command and no store call."""
+    goal file. A turn that sets a goal, waits, reports a blocker (TASK-118),
+    claims the goal and runs the judge sends no HA command and no store
+    call."""
     agent = await rig.agent(capabilities=GOAL_CAPABILITIES, tools__ha=CONTROL_KITCHEN)
+    rig.write(
+        agent,
+        ".hagent/plan.json",
+        json.dumps([{"content": "light.kitchen", "status": "pending"}]),
+    )
     rig.h.reset()
     rig.script.reply = _judging(
         _steps(
             ("set_goal", {"text": "Keep it warm", "criteria": CRITERIA, "reason": "r"}),
+            ("wait_for_milestone", {"milestone": "light.kitchen", "reason": "x"}),
+            ("report_blocked", {"reason": "turn on light.kitchen for me"}),
             CLAIM,
         ),
         met=True,
     )
-    outcome = await rig.turn(agent)
+    outcome = await rig.goal_turn(agent)
     assert outcome.ok, outcome.error
     assert _goal_file(rig, agent)["status"] == "done"
     assert rig.h.ha.ha_commands() == []
@@ -2042,7 +2314,7 @@ async def test_the_instructions_with_a_goal(rig: Rig) -> None:
     agent = await rig.agent(capabilities=GOAL_CAPABILITIES)
     _write_goal(rig, agent)
     rig.script.reply = _steps(final="report")
-    await rig.turn(agent)
+    await rig.goal_turn(agent)
     text = rig.script.instructions
     assert CHAT_ANSWER_GOAL in text
     assert "Keep the house warm" in text

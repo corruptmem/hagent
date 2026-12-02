@@ -1,5 +1,63 @@
 # Changelog
 
+## 0.5.21
+
+- UI: a turn with no steps yet shows no "No steps yet" label.
+
+- Code agents: the goal verifier no longer accepts a final answer after 3 rejections. It accepts the answer only after milestone progress, a wait mark on each open milestone, a blocker that the agent reports with the new tool `report_blocked`, or a judged claim. Each rejection names these ways out. The output retries (now 50) and the loop stop are runaway limits only. A runaway turn is not ok, and it counts as an idle turn toward the goal escalation. The goal panel shows the reported blocker. A turn that a chat message, a request decision, an error or an attention text woke still ends at its answer and does not count as an idle turn. After a rejected claim, a new claim waits for the next turn. A turn that must distil the goal can also end with `report_blocked`, and a distil turn that ends with a blocker or a runaway counts toward the escalation.
+
+## 0.5.20
+
+- Code agents: a conversation turn compacts its context from 200,000 tokens on, not 60,000 (operator decision). A normal turn now finishes without a compaction; prompt caching keeps the longer context cheap.
+
+## 0.5.19
+
+- Agents: the Outputs tab replaces the "Changes to HA" tab (TASK-111). It
+  lists each managed output with its type and unit, the invocation kinds
+  that must write it (TASK-108), the latest value, the time of the last
+  write with a link to its invocation, live or shadow, and a state:
+  fresh, stale, missing or unavailable. A press on an output opens its
+  write history: a chart for a numeric output, and a list of the writes
+  with their invocations. A shadow write has the mark "shadow". The
+  service calls and the HA config changes of the agent follow in the list
+  "Other HA actions". An old link to the "Changes to HA" tab opens the
+  Outputs tab. The inspect area keeps the "Changes to HA" view of all
+  agents.
+- API: `GET api/agents/{id}/outputs` gives the state of each output
+  (`required`, `last_live`, `last_shadow`, `freshness`). The new route
+  `GET api/agents/{id}/outputs/{key}/history` gives the writes of one
+  output in pages. The new table `output_writes` keeps each live write
+  (also a write of the same value) and each shadow write, at most 2000 for
+  each output and mode. The audit log has the view `actions`: the changes
+  to HA without the writes of `output.set`.
+
+- Skill library, phase 1 (TASK-115): the new folder `skills-library/`
+  holds nine library skills in the Agent Skills format. Five are adapted
+  from public MIT sources, with attribution: `karpathy-guidelines`,
+  `systematic-debugging`, `verification-before-completion`,
+  `writing-plans` (a goal broken into milestones that span turns) and
+  `test-driven-development`. Four are new: `commit-messages`,
+  `agent-notes`, `validating-against-independent-evidence` and
+  `choosing-a-model`. No skill names a hagent tool. A test checks that
+  each skill loads, passes the artifact scanner and appears in the
+  README. The app does not serve the library skills yet.
+
+- Code agents: the transcript keeps the steps that a compaction removes
+  during a turn (TASK-116). A provider compaction replaces the older
+  messages of the history with one compaction part, so the snapshot of
+  the turn lost its start. A delegation (`delegate_task`, `run_workflow`)
+  in that start was hidden, but the turn still listed the helper calls
+  (`code_sub_agent`). The new capability `CompactionSteps` appends the
+  summarized messages of the turn to the steps file of its run
+  (`.hagent/history/<run ID>/compacted-steps.jsonl`). The summary tier of
+  `TieredCompaction` (`StepsSummarizingCompaction`) also appends them. On
+  that path, a tool result that `ClearToolResults` cleared stays cleared. The transcript shows
+  them before the compaction marker, with the task and the answer of each
+  delegation. `start_lost` is now false when the steps hold the prompt.
+  Turns before this change keep their lost start.
+
+- Code agents: the count and time limits inside a turn are runaway detectors only (TASK-117). The cost budget is the real guardrail. A helper run (sub-agent or workflow) may make 1000 requests, 100 delegations and 100 workflow helper calls, for at most 2 hours; the advisor 100 uses; 25 tool failures in a row; 100 goal follow-up turns in a row; 20 resume and requeue attempts. A two-helper workflow no longer fails at a shared limit of 20 requests.
+
 ## 0.5.18
 
 - Code agents: the agent distils its goal from the operator instructions

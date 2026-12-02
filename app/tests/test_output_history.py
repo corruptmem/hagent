@@ -1,0 +1,440 @@
+"""Tests of the write history and the state of managed outputs (TASK-111).
+
+- Each live write (change and confirmation) and each shadow write gets a
+  row with its invocation ID.
+- The list route gives the latest write and the freshness; the history
+  route gives pages.
+- The freshness states: missing, unavailable, stale and fresh.
+- The bound for each output, and the cleanup with the output and the agent.
+- The ``actions`` view of the audit log leaves out ``output.set``.
+- Scope: the history route of one agent never shows the writes of another
+  agent.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from aiohttp.test_utils import TestClient, TestServer
+from hagent_app.agents import Agent
+from hagent_app.agents.store import delete_agent
+from hagent_app.code import records
+from hagent_app.code.records import CodeRecord
+from hagent_app.http import HttpServer
+from hagent_app.inspection import queries
+from hagent_app.inspection.api import HA_ACTION_TOOLS
+from hagent_app.outputs import history
+from hagent_app.outputs.overview import freshness
+from hagent_app.outputs.overview import overview as output_overview
+from hagent_app.outputs.store import list_for
+from hagent_app.tools import ToolContext, ToolResult
+from hagent_app.tools.executor import HA_CHANGE_TOOLS
+from hagent_app.tools.output_tools import output_entries
+from hagent_app.tools.registry import parse_snapshot
+from hagent_app.tools.shadow import insert as shadow_insert
+from test_backtest import Env, _start
+
+ROOM = {"key": "room", "name": "Room", "platform": "sensor"}
+FLOW = {"key": "flow", "name": "Flow", "platform": "sensor", "unit": "°C"}
+
+
+@pytest.fixture
+async def env(tmp_path: Path) -> AsyncIterator[Env]:
+    async with _start(tmp_path) as value:
+        yield value
+
+
+@pytest.fixture
+async def api(env: Env) -> AsyncIterator[TestClient[Any, Any]]:
+    http = HttpServer(host="127.0.0.1", port=0)
+    http.add_routes(env.outputs.routes())
+    async with TestClient(TestServer(http.make_app())) as client:
+        yield client
+
+
+async def _tool(
+    env: Env, agent: Agent, tool: str, args: dict[str, Any], invocation: str
+) -> ToolResult:
+    ctx = ToolContext(agent, invocation_id=invocation)
+    return await env.tools.executor().execute(ctx, tool, args)
+
+
+async def _create(env: Env, agent: Agent, spec: dict[str, Any]) -> None:
+    result = await _tool(
+        env, agent, "self.create", {"kind": "output", "spec": spec}, "inv-setup"
+    )
+    assert result.ok, (result.error_code, result.error)
+
+
+async def _set(env: Env, agent: Agent, values: dict[str, Any], invocation: str) -> None:
+    result = await _tool(env, agent, "output.set", {"values": values}, invocation)
+    assert result.ok, (result.error_code, result.error)
+
+
+def _write(value: Any, at: str = "2026-12-02T10:00:00+00:00") -> history.Write:
+    return history.Write(1, "a", "k", "inv", at, value, shadow=False, changed=True)
+
+
+# ------------------------------------------------------------ freshness
+
+
+def test_the_freshness_states() -> None:
+    def state(last: history.Write | None, **kw: Any) -> str:
+        parts: dict[str, Any] = {
+            "required": None,
+            "later_run": False,
+            "link": None,
+            "shadow": False,
+        }
+        return freshness(last, **(parts | kw))
+
+    assert state(None) == "missing"
+    assert state(None, link="link_down") == "missing"
+    assert state(_write(None)) == "unavailable"
+    assert state(_write(1), link="link_down") == "unavailable"
+    assert state(_write(1), link="withheld") == "unavailable"
+    # A shadow agent has no entity in HA: the link does not count.
+    assert state(_write(1), link="link_down", shadow=True) == "fresh"
+    assert state(_write(1), required=[], later_run=True) == "stale"
+    assert state(_write(1), required=["event"], later_run=True) == "stale"
+    # Not required: a later run that did not write it is normal.
+    assert state(_write(1), required=None, later_run=True) == "fresh"
+    assert state(_write(1), required=[], later_run=False) == "fresh"
+
+
+# ------------------------------------------------------------ live writes
+
+
+async def test_each_live_write_has_a_row_with_its_invocation(
+    env: Env, api: TestClient[Any, Any]
+) -> None:
+    agent = await env.agent()
+    await _create(env, agent, ROOM)
+    await _set(env, agent, {"room": "Hall"}, "inv-1")
+    await _set(env, agent, {"room": "Hall"}, "inv-2")  # a confirmation
+    await _set(env, agent, {"room": "Lounge"}, "inv-3")
+
+    base = f"/api/agents/{agent.id}/outputs"
+    resp = await api.get(f"{base}/room/history")
+    assert resp.status == 200
+    body = await resp.json()
+    assert [(w["invocation_id"], w["value"], w["changed"]) for w in body["items"]] == [
+        ("inv-3", "Lounge", True),
+        ("inv-2", "Hall", False),
+        ("inv-1", "Hall", True),
+    ]
+    assert all(w["shadow"] is False for w in body["items"])
+    assert body["next_before"] is None
+
+    resp = await api.get(base)
+    [item] = (await resp.json())["items"]
+    assert item["last_live"]["invocation_id"] == "inv-3"
+    assert item["last_live"]["value"] == "Lounge"
+    assert item["last_shadow"] is None
+    assert item["required"] is None
+    # The test sets no link state, so the link does not count.
+    assert item["freshness"] == "fresh"
+
+
+async def test_the_history_comes_in_pages(env: Env, api: TestClient[Any, Any]) -> None:
+    agent = await env.agent()
+    await _create(env, agent, FLOW)
+    for i in range(5):
+        await _set(env, agent, {"flow": float(i)}, f"inv-{i}")
+    url = f"/api/agents/{agent.id}/outputs/flow/history"
+    resp = await api.get(url, params={"limit": "2"})
+    first = await resp.json()
+    assert [w["value"] for w in first["items"]] == [4.0, 3.0]
+    resp = await api.get(url, params={"limit": "2", "before": first["next_before"]})
+    second = await resp.json()
+    assert [w["value"] for w in second["items"]] == [2.0, 1.0]
+    resp = await api.get(url, params={"limit": "2", "before": second["next_before"]})
+    last = await resp.json()
+    assert [w["value"] for w in last["items"]] == [0.0]
+    assert last["next_before"] is None
+    for bad in ({"limit": "0"}, {"before": "x"}, {"mode": "other"}):
+        resp = await api.get(url, params=bad)
+        assert resp.status == 400
+    resp = await api.get(f"/api/agents/{'0' * 32}/outputs/flow/history")
+    assert resp.status == 404
+
+
+async def test_the_history_of_one_agent_holds_no_write_of_another(
+    env: Env, api: TestClient[Any, Any]
+) -> None:
+    first = await env.agent(name="First")
+    second = await env.agent(name="Second")
+    await _create(env, first, ROOM)
+    await _create(env, second, ROOM)
+    await _set(env, second, {"room": "Other"}, "inv-other")
+    resp = await api.get(f"/api/agents/{first.id}/outputs/room/history")
+    assert (await resp.json())["items"] == []
+    # output.set of one agent cannot reach the output of another.
+    result = await _tool(env, first, "output.set", {"values": {"zone": 1}}, "inv-x")
+    assert not result.ok
+
+    def count(conn: sqlite3.Connection) -> int:
+        return int(conn.execute("SELECT COUNT(*) FROM output_writes").fetchone()[0])
+
+    assert await env.h.db.run(count) == 1
+
+
+async def test_a_link_problem_makes_a_live_output_unavailable(
+    env: Env, api: TestClient[Any, Any]
+) -> None:
+    agent = await env.agent()
+    await _create(env, agent, ROOM)
+    await _create(env, agent, FLOW)
+    await _set(env, agent, {"room": "Hall", "flow": None}, "inv-1")
+    resp = await api.get(f"/api/agents/{agent.id}/outputs")
+    states = {i["key"]: i["freshness"] for i in (await resp.json())["items"]}
+    assert states == {"flow": "unavailable", "room": "fresh"}
+    env.outputs.link_state = lambda _agent_id: "link_down"
+    resp = await api.get(f"/api/agents/{agent.id}/outputs")
+    states = {i["key"]: i["freshness"] for i in (await resp.json())["items"]}
+    assert states == {"flow": "unavailable", "room": "unavailable"}
+
+
+# ------------------------------------------------------- required and stale
+
+
+def _run(conn: sqlite3.Connection, agent_id: str, kind: str, at: str) -> None:
+    records.insert(
+        conn,
+        CodeRecord(
+            invocation_id=f"run-{kind}-{at}",
+            agent_id=agent_id,
+            kind=kind,
+            mode="live",
+            started_at=at,
+            ended_at=at,
+            wall_ms=1.0,
+            status="ok",
+        ),
+    )
+
+
+async def test_a_required_output_is_stale_after_a_run_without_a_write(
+    env: Env,
+) -> None:
+    agent = await env.agent()
+    await _create(env, agent, ROOM)
+    await _create(env, agent, FLOW)
+    await _set(env, agent, {"room": "Hall", "flow": 20.0}, "inv-1")
+
+    def state(conn: sqlite3.Connection) -> dict[str, str]:
+        rows = list_for(conn, agent.id)
+        items = output_overview(
+            conn,
+            agent.id,
+            rows,
+            required={"room": ("event",), "flow": ()},
+            shadow=False,
+            link=None,
+        )
+        return {i["key"]: i["freshness"] for i in items}
+
+    assert await env.h.db.run(state) == {"room": "fresh", "flow": "fresh"}
+    # A schedule run after the write: only flow (each kind) is stale.
+    await env.h.db.run(lambda c: _run(c, agent.id, "schedule", "2999-01-01T00:00:00"))
+    assert await env.h.db.run(state) == {"room": "fresh", "flow": "stale"}
+    await env.h.db.run(lambda c: _run(c, agent.id, "event", "2999-01-01T00:00:01"))
+    assert await env.h.db.run(state) == {"room": "stale", "flow": "stale"}
+    # A test run never makes an output stale.
+    await env.h.db.run(lambda c: c.execute("DELETE FROM code_invocations"))
+    await env.h.db.run(lambda c: _run(c, agent.id, "test", "2999-01-01T00:00:02"))
+    assert await env.h.db.run(state) == {"room": "fresh", "flow": "fresh"}
+
+
+async def test_no_write_is_missing_and_an_old_value_counts(env: Env) -> None:
+    agent = await env.agent()
+    await _create(env, agent, ROOM)
+
+    def state(conn: sqlite3.Connection) -> dict[str, Any]:
+        [item] = output_overview(
+            conn,
+            agent.id,
+            list_for(conn, agent.id),
+            required={},
+            shadow=False,
+            link=None,
+        )
+        return item
+
+    assert (await env.h.db.run(state))["freshness"] == "missing"
+    await _set(env, agent, {"room": "Hall"}, "inv-1")
+    # A value from before the history (TASK-111): no row, but a value.
+    await env.h.db.run(lambda c: c.execute("DELETE FROM output_writes"))
+    item = await env.h.db.run(state)
+    assert item["freshness"] == "fresh"
+    assert (item["last_live"]["id"], item["last_live"]["invocation_id"]) == (0, None)
+    assert item["last_live"]["value"] == "Hall"
+
+
+# ------------------------------------------------------------ shadow writes
+
+
+async def test_a_shadow_write_has_a_row_and_sets_the_shadow_state(env: Env) -> None:
+    agent = await env.agent()
+    await _create(env, agent, FLOW)
+
+    def write(conn: sqlite3.Connection) -> None:
+        shadow_insert(
+            conn,
+            agent_id=agent.id,
+            invocation_id="inv-shadow",
+            tool="result",
+            entries=output_entries({"flow": 21.5}),
+            audit_id=None,
+        )
+
+    await env.h.db.run(write)
+
+    def state(conn: sqlite3.Connection) -> dict[str, Any]:
+        [item] = output_overview(
+            conn,
+            agent.id,
+            list_for(conn, agent.id),
+            required={"flow": ()},
+            shadow=True,
+            link="link_down",
+        )
+        return item
+
+    item = await env.h.db.run(state)
+    assert item["last_shadow"]["invocation_id"] == "inv-shadow"
+    assert item["last_shadow"]["value"] == 21.5
+    assert item["last_shadow"]["shadow"] is True
+    assert item["last_live"] is None
+    assert item["freshness"] == "fresh"
+    page = await env.h.db.run(lambda c: history.page(c, agent.id, "flow", shadow=False))
+    assert page == []
+
+
+# ---------------------------------------------------------- bound and cleanup
+
+
+async def test_the_history_keeps_a_bound_for_each_output(env: Env) -> None:
+    def fill(conn: sqlite3.Connection) -> list[Any]:
+        for i in range(7):
+            history.record(
+                conn,
+                agent_id="a",
+                writes=[("k", i, True), ("other", i, True)],
+                invocation_id=None,
+                written_at=f"2026-12-02T10:00:0{i}+00:00",
+                shadow=False,
+                keep=3,
+            )
+        history.record(
+            conn,
+            agent_id="a",
+            writes=[("k", "s", True)],
+            invocation_id=None,
+            written_at="2026-12-02T10:00:09+00:00",
+            shadow=True,
+            keep=3,
+        )
+        return [w.value for w in history.page(conn, "a", "k")]
+
+    assert await env.h.db.run(fill) == ["s", 6, 5, 4]
+
+
+async def test_a_deleted_output_or_agent_loses_its_history(env: Env) -> None:
+    agent = await env.agent()
+    await _create(env, agent, ROOM)
+    await _create(env, agent, FLOW)
+    await _set(env, agent, {"room": "Hall", "flow": 1.0}, "inv-1")
+    rows = await env.outputs.specs(agent.id)
+    await env.outputs.delete(agent.id, "output", rows["room"].id)
+
+    def keys(conn: sqlite3.Connection) -> list[str]:
+        return [r[0] for r in conn.execute("SELECT key FROM output_writes")]
+
+    assert await env.h.db.run(keys) == ["flow"]
+    await env.h.db.run(lambda c: delete_agent(c, agent.id, "delete"))
+    assert await env.h.db.run(keys) == []
+
+
+# ------------------------------------------------------------ audit view
+
+
+async def test_the_actions_view_leaves_out_output_writes(env: Env) -> None:
+    agent = await env.agent()
+    await _create(env, agent, ROOM)
+    await _set(env, agent, {"room": "Hall"}, "inv-1")
+
+    def tools(change_tools: frozenset[str]) -> Any:
+        def run(conn: sqlite3.Connection) -> list[str]:
+            rows = queries.list_audit(
+                conn, queries.AuditFilter(agent_id=agent.id, change_tools=change_tools)
+            )
+            return [r["tool"] for r in rows]
+
+        return run
+
+    assert "output.set" in await env.h.db.run(tools(HA_CHANGE_TOOLS))
+    assert await env.h.db.run(tools(HA_ACTION_TOOLS)) == []
+    assert "ha.call_service" in HA_ACTION_TOOLS
+
+
+# ------------------------------------------------- spec change and entity ID
+
+
+async def test_a_spec_change_that_clears_the_value_has_a_history_row(
+    env: Env, api: TestClient[Any, Any]
+) -> None:
+    agent = await env.agent()
+    await _create(env, agent, ROOM)
+    await _set(env, agent, {"room": "Hall"}, "inv-1")
+    rows = await env.outputs.specs(agent.id)
+    # The new spec permits only these options, so "Hall" goes.
+    spec = {**rows["room"].spec, "options": ["a", "b"]}
+    await env.outputs.update(agent.id, "output", rows["room"].id, spec)
+    resp = await api.get(f"/api/agents/{agent.id}/outputs")
+    [item] = (await resp.json())["items"]
+    assert item["last_live"]["value"] is None
+    assert item["last_live"]["invocation_id"] is None
+    assert item["freshness"] == "unavailable"
+
+
+async def test_the_list_gives_the_ha_entity_of_each_output(
+    env: Env, api: TestClient[Any, Any]
+) -> None:
+    agent = await env.agent()
+    await _create(env, agent, ROOM)
+    await _create(env, agent, FLOW)
+    snapshot = parse_snapshot(
+        entities=[
+            {
+                "entity_id": "sensor.probe_room",
+                "platform": "hagent",
+                "unique_id": f"{agent.id}_output_room",
+            },
+            {
+                "entity_id": "sensor.other_room",
+                "platform": "other",
+                "unique_id": f"{agent.id}_output_flow",
+            },
+        ],
+        devices=[],
+        areas=[],
+        floors=[],
+        labels=[],
+        services={},
+    )
+
+    def find(unique_id: str) -> str | None:
+        for entry in snapshot.entities.values():
+            if entry.platform == "hagent" and entry.unique_id == unique_id:
+                return entry.entity_id
+        return None
+
+    env.outputs.entity_id = find
+    resp = await api.get(f"/api/agents/{agent.id}/outputs")
+    found = {i["key"]: i["entity_id"] for i in (await resp.json())["items"]}
+    assert found == {"room": "sensor.probe_room", "flow": None}

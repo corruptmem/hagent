@@ -336,6 +336,21 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         inputs=inputs,
     )
     http.add_routes(link.routes())
+    outputs.link_state = link.output_state
+
+    def output_entity(unique_id: str) -> str | None:
+        # The HA entity of a managed output, from the last registry snapshot
+        # (best effort: the Outputs tab only shows it).
+        registry = tools.registry_handle.registry
+        snapshot = None if registry is None else registry.last()
+        if snapshot is None:
+            return None
+        for entry in snapshot.entities.values():
+            if entry.platform == "hagent" and entry.unique_id == unique_id:
+                return entry.entity_id
+        return None
+
+    outputs.entity_id = output_entity
 
     def inspect_secrets() -> list[str]:
         # The link secret, the HA access token and every API key.

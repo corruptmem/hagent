@@ -149,7 +149,6 @@ from pydantic_ai.usage import UsageLimits
 from pydantic_ai.workspaces import LocalWorkspaceBackend
 from pydantic_ai_harness.compaction import (
     ClearToolResults,
-    SummarizingCompaction,
     TieredCompaction,
 )
 from pydantic_ai_harness.conversation_search import (
@@ -157,7 +156,7 @@ from pydantic_ai_harness.conversation_search import (
     SnapshotHistorySource,
     SnapshotStore,
 )
-from pydantic_ai_harness.detect_loops import DetectLoops
+from pydantic_ai_harness.detect_loops import DetectLoops, LoopDetectedError
 from pydantic_ai_harness.planning import InMemoryPlanStore, PlanItem
 from pydantic_ai_harness.repair_tool_arguments import RepairToolArguments
 from pydantic_ai_harness.repo_context import RepoContext
@@ -191,8 +190,17 @@ from hagent_app.code.capabilities import (
     turn_capabilities,
 )
 from hagent_app.code.cli_channel import cli_calls
+from hagent_app.code.compaction_steps import (
+    CompactionSteps,
+    StepsSummarizingCompaction,
+)
 from hagent_app.code.declarations import APPLIED, APPLY_FAILED, get_last_valid
-from hagent_app.code.goal import RESUMED_EVENT, GoalState, judge_focus
+from hagent_app.code.goal import (
+    ANSWER_REASONS,
+    RESUMED_EVENT,
+    GoalState,
+    judge_focus,
+)
 from hagent_app.code.guard_model import judge_model
 from hagent_app.code.guard_service import GuardChecker, GuardHooks
 from hagent_app.code.history import (
@@ -320,8 +328,12 @@ MAX_EFFECT_BYTES = 1024
 MAX_UNRESOLVED = 20
 # The most characters of one data block of the prompt.
 MAX_BLOCK_CHARS = 12_000
-# The context size from which TieredCompaction compacts.
-COMPACTION_TARGET_TOKENS = 60_000
+# The context size from which the turn compacts (TieredCompaction or the
+# provider compaction). Operator decision 2026-12-02: about 200k, so that a
+# normal turn finishes without a compaction. Prompt caching makes a long
+# context cheap to re-read, and a compaction costs a full chat request and
+# drops detail. The chat models must have a larger context window.
+COMPACTION_TARGET_TOKENS = 200_000
 # The second DetectLoops ends a turn at a loop that the nudge did not stop:
 # so many repeats within the last LOOP_WINDOW tool calls (TASK-80.2).
 LOOP_WINDOW = 30
@@ -1592,7 +1604,16 @@ class ConversationRunner:
         plan = await self._load_plan(agent, tree)
         operator = await repos.operator_instructions(agent)
         guard = await self._guard_start(agent, turn_id)
-        goal = await self._goal(agent, tree, plan, turn_id, operator=operator)
+        goal = await self._goal(
+            agent,
+            tree,
+            plan,
+            turn_id,
+            operator=operator,
+            # A turn that answers the operator or another reason outside
+            # the goal ends with its answer (TASK-118, lead decision).
+            answer=bool(ANSWER_REASONS & set(wake.kinds())),
+        )
         tools = ConversationTools(
             executor,
             agent,
@@ -1620,6 +1641,8 @@ class ConversationRunner:
         request_id: str | None = None
         reply: str | None = None
         held = False
+        # The loop stop ended the turn (TASK-118): a runaway for the goal.
+        runaway = False
         # The messages of the run, also of a run that fails, for the tool
         # calls of the trace (TASK-71).
         captured: list[ModelMessage] = []
@@ -1659,6 +1682,7 @@ class ConversationRunner:
         except (ModelAPIError, UnexpectedModelBehavior, AgentRunError) as err:
             error = error_text(err)
             request_id = provider_request_id(err)
+            runaway = isinstance(err, LoopDetectedError)
         except FallbackExceptionGroup as group:
             # The chat model and the refusal fallback model each failed
             # (TASK-90). The first error of the group is the error of the
@@ -1673,7 +1697,9 @@ class ConversationRunner:
             request_id = provider_request_id(err)
         ok = error is None
         reply = cut_utf8(reply, MAX_REPLY_BYTES) if reply else None
-        goal_open, progress = (None, False) if goal is None else await goal.end(ok=ok)
+        goal_open, progress = (
+            (None, False) if goal is None else await goal.end(ok=ok, runaway=runaway)
+        )
         await self._save_tool_calls(rid, captured)
         await _guard_drain(guard)
         if plan is not None:
@@ -1779,7 +1805,7 @@ class ConversationRunner:
         await plan.set_items(items)
         return plan
 
-    async def _goal(
+    async def _goal(  # noqa: PLR0913 - one argument for each part of the turn
         self,
         agent: Agent,
         tree: Path,
@@ -1787,6 +1813,7 @@ class ConversationRunner:
         turn_id: int,
         *,
         operator: str,
+        answer: bool = False,
     ) -> GoalState | None:
         """The goal of the turn (TASK-100), or ``None`` with the ``goal``
         capability off. It loads ``.hagent/goal.json``: a change of the
@@ -1811,6 +1838,7 @@ class ConversationRunner:
             stall_turns=definition.turns.goal_stall_turns,
             resumed_at=resumed_at,
             plan=plan,
+            answer=answer,
         )
 
     async def _save_plan(
@@ -2019,6 +2047,7 @@ class ConversationRunner:
             )
         else:
             workspace = TreeWorkspace(tree=tree, agent_id=agent.id)
+        steps = CompactionSteps(run_dir=brain.history_root(tree) / rid)
         capabilities: list[AbstractCapability[None]] = [
             workspace,
             *edits,
@@ -2036,7 +2065,9 @@ class ConversationRunner:
                 nested_traversal=False,
             ),
             skills,
-            *self._compaction(model, summary, target, native=native),
+            *self._compaction(model, summary, target, native=native, steps=steps),
+            # The steps that a compaction removes (TASK-116).
+            steps,
             *output_limits(TOOL_RESULT_CHARS),
             Caching(),
             WarnOnCacheBusts(),
@@ -2325,11 +2356,18 @@ class ConversationRunner:
         return model
 
     def _compaction(
-        self, model: Model, summary: Model, target: int, *, native: bool
+        self,
+        model: Model,
+        summary: Model,
+        target: int,
+        *,
+        native: bool,
+        steps: CompactionSteps | None = None,
     ) -> list[AbstractCapability[None]]:
         """The compaction of a turn: at the provider for a model that
         compacts on demand (``native_compaction``), else ``TieredCompaction``
-        (first ``ClearToolResults``, then ``SummarizingCompaction``)."""
+        (first ``ClearToolResults``, then ``SummarizingCompaction``). The
+        summary tier gives the steps that it summarizes to ``steps``."""
         if native and supports_native_compaction(model):
             return native_compaction(target)
         return [
@@ -2341,7 +2379,8 @@ class ConversationRunner:
                         min_clear_tokens=COMPACTION_MIN_CLEAR_TOKENS,
                         clear_tool_inputs=True,
                     ),
-                    SummarizingCompaction(
+                    StepsSummarizingCompaction(
+                        steps=steps,
                         model=PurposeModel(summary, PURPOSE_COMPACTION),
                         max_messages=1,
                         keep_messages=SUMMARY_KEEP_MESSAGES,

@@ -30,6 +30,7 @@ import {
   SKILLS,
   STORES,
   itemHistory,
+  outputHistoryOf,
   outputsOf,
   pipelineOf,
   pipelineStats,
@@ -226,6 +227,20 @@ const GET: Route[] = [
   [
     /^api\/agents\/(\w+)\/outputs$/,
     (m) => ok({ items: outputsOf(m[1] ?? "") }),
+  ],
+  [
+    /^api\/agents\/(\w+)\/outputs\/(\w+)\/history$/,
+    (m, q) => {
+      const all = outputHistoryOf(m[1] ?? "", m[2] ?? "");
+      const before = Number(q.get("before") ?? Infinity);
+      const limit = Number(q.get("limit") ?? 100);
+      const page = all.filter((w) => w.id < before).slice(0, limit);
+      const more = all.filter((w) => w.id < before).length > limit;
+      return ok({
+        items: page,
+        next_before: more ? (page.at(-1)?.id ?? null) : null,
+      });
+    },
   ],
   [/^api\/ha\/catalog$/, () => ok(CATALOG)],
   [/^api\/ha\/users$/, () => ok(HA_USERS)],

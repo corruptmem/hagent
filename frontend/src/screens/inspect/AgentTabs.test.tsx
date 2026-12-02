@@ -154,9 +154,11 @@ const TABS: {
     filter: null,
   },
   {
-    tab: "changes",
-    request: (c) => hasAgentFilter(c, "/api/inspect/audit"),
-    filter: "Show",
+    tab: "outputs",
+    request: (c) =>
+      hasAgentFilter(c, "/api/inspect/audit") &&
+      c.some((x) => x.path === `/api/agents/${AGENT_ID}/outputs`),
+    filter: null,
   },
   {
     tab: "cost",
@@ -217,7 +219,7 @@ describe("inspect tabs on the agent view", () => {
     const at = (t: string) => `/agents/${AGENT_ID}${t ? `/${t}` : ""}`;
     expect(groups).toEqual([
       ["Talk", ["chat", "workspace"].map(at)],
-      ["Activity", ["invocations", "approvals", "changes", "cost"].map(at)],
+      ["Activity", ["invocations", "approvals", "outputs", "cost"].map(at)],
       ["Automation", ["pipeline", "rules", "schedules"].map(at)],
       ["Setup", ["", "versions", "permissions", "test"].map(at)],
     ]);

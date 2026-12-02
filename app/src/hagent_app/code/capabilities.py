@@ -116,16 +116,19 @@ PURPOSE_JUDGE = "code_judge"
 PURPOSE_SMART_SEARCH = "code_smart_search"
 PURPOSE_FILE_UNDERSTANDING = "code_file_understanding"
 PURPOSE_COMPACTION = "code_compaction"
+# Runaway detectors only (TASK-117): the cost budget is the real guardrail,
+# so each count and time limit sits far above legitimate use.
 # The most advisor calls of one turn.
-ADVISOR_MAX_USES = 3
+ADVISOR_MAX_USES = 100
 # The judge reviews the turn after each of so many model requests.
 JUDGE_EVERY = 10
-# The limits of one run of the helper agent (a sub-agent or a workflow
-# call). Its tool calls also count toward the tool call limit of the turn.
-HELPER_REQUESTS = 20
-HELPER_MAX_CALLS = 5
-HELPER_TIMEOUT_SECONDS = 600.0
-WORKFLOW_MAX_AGENT_CALLS = 8
+# The limits of the helper agent (a sub-agent or a workflow call), runaway
+# detectors only. A workflow shares HELPER_REQUESTS among its parallel
+# helpers, so the value leaves room for many of them.
+HELPER_REQUESTS = 1000
+HELPER_MAX_CALLS = 100
+HELPER_TIMEOUT_SECONDS = 7200.0
+WORKFLOW_MAX_AGENT_CALLS = 100
 # The tools that can run in the background: slow, and with a result that
 # the model can wait for.
 BACKGROUND_TOOLS = ("run_command",)
@@ -145,14 +148,23 @@ GOAL = (
     "running, and commit the work when it is done."
 )
 # The most output retries of a turn with a goal: each rejection of the goal
-# verifier uses one.
-GOAL_RETRIES = 3
+# verifier uses one. A runaway limit only (TASK-117, TASK-118): the verifier
+# accepts an answer only in a turn-end state and reads no retry count, so
+# this value does not change when an ok turn ends. A model that varies its
+# answer and never reaches a turn-end state ends here, not ok. A model that
+# repeats one answer meets the hard stop of DetectLoops first (12 equal
+# answers in a row): in a goal turn only a verifier rejection makes a final
+# answer come again, so that stop counts rejections of one answer. The
+# harness Goal capability raises each rejection as a ``ModelRetry`` against
+# this same budget; it keeps no count of its own.
+GOAL_RETRIES = 50
 # The retries of one tool for each agent of a turn (TASK-94): a tool that
 # fails so many times in a row goes back to the model each time, and the
 # next failure ends the turn. A success of the tool resets its count. The
 # loop nudge (DetectLoops, three equal results) reaches the model first, and
-# the count bounds a model that changes its arguments each time.
-TOOL_RETRIES = 5
+# the count bounds a model that changes its arguments each time. A
+# runaway detector only (TASK-117).
+TOOL_RETRIES = 25
 DEFERRED_REFUSAL = (
     "This call needs an approval outside the tool executor, and a code turn "
     "has none. The tool executor applies the approval rules of the agent."

@@ -559,6 +559,8 @@ class TurnLimits(_Model):
     - ``goal_stall_turns``: the ok turns in a row with an open goal and no
       milestone progress after which the goal escalates (TASK-100): the
       agent must ask the operator through a request instead of going on.
+      A turn that a runaway limit ends while the goal verifier rejects its
+      answer also counts (TASK-118).
       The agent distils the goal from the operator instructions; the
       operator sets no goal.
 

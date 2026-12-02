@@ -341,10 +341,15 @@ class CodeComponent:
         outputs = self._outputs
         inputs = self._inputs
 
-        async def set_outputs(agent_id: str, values: Mapping[str, Any]) -> Any:
+        async def set_outputs(
+            agent_id: str, values: Mapping[str, Any], invocation_id: str
+        ) -> Any:
             assert outputs is not None  # noqa: S101 - set only with outputs
             return await outputs.set_values(
-                agent_id, values, context_id=new_context_id()
+                agent_id,
+                values,
+                context_id=new_context_id(),
+                invocation_id=invocation_id,
             )
 
         def quota(definition: Any) -> tuple[int, int]:

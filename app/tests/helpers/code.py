@@ -241,7 +241,9 @@ async def make_rig(
     clock = Clock()
     rig_ref: list[Rig] = []
 
-    async def set_outputs(agent_id: str, values: Mapping[str, Any]) -> None:
+    async def set_outputs(
+        agent_id: str, values: Mapping[str, Any], invocation_id: str
+    ) -> None:
         error = rig_ref[0].outputs_error
         if error is not None:
             raise error

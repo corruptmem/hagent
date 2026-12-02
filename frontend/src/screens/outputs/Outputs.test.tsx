@@ -1,0 +1,261 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { OutputState, OutputWrite } from "../../api/outputs";
+import { AGENT_ID, fakeApi, makeAgent, type Call } from "../../test/fakeApi";
+import { INV_ID, makeAudit } from "../../test/inspectFixtures";
+import { renderApp } from "../../test/render";
+import { isNumeric, targetText } from "./format";
+
+const BASE = `/api/agents/${AGENT_ID}/outputs`;
+const SHADOW_INV = "2".repeat(32);
+
+function write(change: Partial<OutputWrite> = {}): OutputWrite {
+  return {
+    id: 1,
+    key: "flow",
+    invocation_id: INV_ID,
+    written_at: "2026-12-02T10:00:05+00:00",
+    value: 21.5,
+    shadow: false,
+    changed: true,
+    ...change,
+  };
+}
+
+function output(change: Partial<OutputState> = {}): OutputState {
+  return {
+    id: "o".repeat(32),
+    agent_id: AGENT_ID,
+    key: "flow",
+    name: "Flow target",
+    platform: "sensor",
+    spec: { key: "flow", name: "Flow target", platform: "sensor", unit: "°C" },
+    value: 21.5,
+    value_at: "2026-12-02T10:00:05+00:00",
+    last_confirmed: "2026-12-02T10:00:05+00:00",
+    unique_id: `${AGENT_ID}_output_flow`,
+    created_at: "2026-12-01T10:00:00+00:00",
+    updated_at: "2026-12-01T10:00:00+00:00",
+    required: ["event", "schedule"],
+    last_live: write(),
+    last_shadow: null,
+    freshness: "fresh",
+    entity_id: "sensor.test_agent_flow_target",
+    ...change,
+  };
+}
+
+const ROOM = output({
+  key: "room",
+  name: "Room",
+  spec: { key: "room", name: "Room", platform: "sensor" },
+  value: "Hall",
+  required: null,
+  last_live: null,
+  freshness: "missing",
+});
+
+const HISTORY: OutputWrite[] = [
+  write({ id: 3, value: 22, written_at: "2026-12-02T10:00:05+00:00" }),
+  write({
+    id: 2,
+    value: 21,
+    shadow: true,
+    invocation_id: SHADOW_INV,
+    written_at: "2026-12-02T09:30:00+00:00",
+  }),
+  write({
+    id: 1,
+    value: 21,
+    changed: false,
+    written_at: "2026-12-02T09:00:00+00:00",
+  }),
+];
+
+function codeAgent() {
+  const agent = makeAgent();
+  return { ...agent, definition: { ...agent.definition, kind: "code" } };
+}
+
+function reply(items: OutputState[]) {
+  return (call: Call) => {
+    const [path, search = ""] = call.path.split("?");
+    const ok = (body: unknown) => ({ status: 200, body });
+    if (path === `/api/agents/${AGENT_ID}`) return ok(codeAgent());
+    if (path === BASE) return ok({ items });
+    if (path === `${BASE}/flow/history`) {
+      const before = new URLSearchParams(search).get("before");
+      return before
+        ? ok({ items: [write({ id: 0, value: 19 })], next_before: null })
+        : ok({ items: HISTORY, next_before: 1 });
+    }
+    if (path === "/api/inspect/audit")
+      return ok({ entries: [makeAudit({ id: 9 })] });
+    return undefined;
+  };
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("Outputs tab", () => {
+  it("lists each output with its type, required kinds, value, write and state", async () => {
+    const api = fakeApi(reply([output(), ROOM]));
+    renderApp(`/agents/${AGENT_ID}/outputs`);
+    const table = await screen.findByRole("table", { name: "Outputs" });
+    const rows = within(table).getAllByRole("row");
+    expect(rows).toHaveLength(3);
+    const flow = rows[1];
+    if (!flow) throw new Error("no row");
+    expect(flow).toHaveTextContent("Flow target");
+    expect(flow).toHaveTextContent("sensor · °C");
+    expect(flow).toHaveTextContent("event, schedule");
+    expect(flow).toHaveTextContent("21.5 °C");
+    expect(flow).toHaveTextContent("fresh");
+    expect(flow).toHaveTextContent("sensor.test_agent_flow_target");
+    // A code agent shows live or shadow for each output.
+    expect(flow).toHaveTextContent("live");
+    expect(within(flow).getByRole("link", { name: /2026/ })).toHaveAttribute(
+      "href",
+      `/agents/${AGENT_ID}/invocations/${INV_ID}`,
+    );
+    const room = rows[2];
+    if (!room) throw new Error("no row");
+    expect(room).toHaveTextContent("never");
+    expect(room).toHaveTextContent("missing");
+    expect(within(room).getAllByRole("cell")[2]).toHaveTextContent("no");
+    // No raw JSON by default.
+    expect(screen.queryByText(/"unit"/)).toBeNull();
+    // The other HA actions: the audit view without output writes.
+    expect(
+      api.calls.some(
+        (c) =>
+          c.path.startsWith("/api/inspect/audit") &&
+          c.path.includes("view=actions") &&
+          c.path.includes(`agent_id=${AGENT_ID}`),
+      ),
+    ).toBe(true);
+    const actions = await screen.findByRole("list", {
+      name: "Other HA actions",
+    });
+    expect(actions).toHaveTextContent("Call service");
+    expect(actions).toHaveTextContent("light.turn_on");
+    expect(actions).toHaveTextContent("ok");
+    // The request opens on request; it shows no JSON by default.
+    expect(within(actions).getByText("Request")).toBeInTheDocument();
+    expect(within(actions).getByRole("button", { name: "Show raw" }));
+  });
+
+  it("opens the history with a chart, invocation links and shadow marks", async () => {
+    const api = fakeApi(
+      reply([output({ last_shadow: write({ shadow: true }) })]),
+    );
+    const { router } = renderApp(`/agents/${AGENT_ID}/outputs`);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Flow target" }),
+    );
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({ output: "flow" });
+    });
+    const history = await screen.findByRole("region", {
+      name: "History of Flow target",
+    });
+    expect(
+      await within(history).findByRole("img", { name: /3 points/ }),
+    ).toBeInTheDocument();
+    // Both series: a legend names them.
+    expect(history).toHaveTextContent("Live");
+    expect(history).toHaveTextContent("Shadow");
+    const list = within(history).getByRole("list", { name: "Writes" });
+    const items = within(list).getAllByRole("listitem");
+    expect(items).toHaveLength(3);
+    expect(items[1]).toHaveTextContent("shadow");
+    expect(within(items[1] as HTMLElement).getByRole("link")).toHaveAttribute(
+      "href",
+      `/agents/${AGENT_ID}/invocations/${SHADOW_INV}`,
+    );
+    expect(items[2]).toHaveTextContent("same value");
+    // The next page.
+    await userEvent.click(
+      within(history).getByRole("button", { name: "Load older writes" }),
+    );
+    await waitFor(() => {
+      expect(within(list).getAllByRole("listitem")).toHaveLength(4);
+    });
+    expect(api.calls.some((c) => c.path.includes("before=1"))).toBe(true);
+    await userEvent.click(
+      within(history).getByRole("button", { name: "Close" }),
+    );
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({});
+    });
+  });
+
+  it("shows a list and no chart for an output that is not numeric", async () => {
+    fakeApi(reply([output({ spec: { key: "flow", platform: "sensor" } })]));
+    renderApp(`/agents/${AGENT_ID}/outputs?output=flow`);
+    const history = await screen.findByRole("region", {
+      name: "History of Flow target",
+    });
+    await within(history).findByRole("list", { name: "Writes" });
+    expect(within(history).queryByRole("img")).toBeNull();
+  });
+
+  it("shows cards at phone width", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(max-width: 720px)",
+      media: query,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    }));
+    fakeApi(reply([output({ freshness: "stale" })]));
+    renderApp(`/agents/${AGENT_ID}/outputs`);
+    const cards = await screen.findByRole("list", { name: "Outputs" });
+    expect(cards).toHaveTextContent("Flow target");
+    expect(cards).toHaveTextContent("stale");
+    expect(screen.queryByRole("table", { name: "Outputs" })).toBeNull();
+  });
+
+  it("sends the old Changes to HA tab to Outputs", async () => {
+    fakeApi(reply([output()]));
+    const { router } = renderApp(`/agents/${AGENT_ID}/changes`);
+    await screen.findByRole("table", { name: "Outputs" });
+    expect(router.state.location.pathname).toBe(`/agents/${AGENT_ID}/outputs`);
+  });
+});
+
+describe("isNumeric", () => {
+  it("takes the decision from the spec", () => {
+    expect(isNumeric(output())).toBe(true);
+    expect(
+      isNumeric(
+        output({ spec: { platform: "sensor", state_class: "measurement" } }),
+      ),
+    ).toBe(true);
+    expect(isNumeric(output({ spec: { platform: "sensor" } }))).toBe(false);
+    expect(
+      isNumeric(
+        output({ spec: { platform: "sensor", unit: "x", options: ["a"] } }),
+      ),
+    ).toBe(false);
+    expect(isNumeric(output({ platform: "binary_sensor" }))).toBe(false);
+  });
+});
+
+describe("targetText", () => {
+  it("names the service and the entities, or the action and the ID", () => {
+    expect(
+      targetText({
+        domain: "light",
+        service: "turn_on",
+        target: { entity_id: ["light.a", "light.b"] },
+      }),
+    ).toBe("light.turn_on · light.a, light.b");
+    expect(targetText({ action: "update", id: "evening" })).toBe(
+      "update · evening",
+    );
+    expect(targetText(null)).toBe("");
+  });
+});

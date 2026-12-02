@@ -20,6 +20,7 @@ from hagent_app.code.goal import (
     MAX_REASON,
     MAX_TEXT,
     NUDGE_GAP,
+    WAYS_OUT,
     Claim,
     Criterion,
     CriterionInput,
@@ -31,7 +32,9 @@ from hagent_app.code.goal import (
     GoalState,
     Rejection,
     Verdict,
+    escalate,
     load,
+    note_blocker,
     operator_sha,
 )
 from hagent_app.repos import brain
@@ -286,3 +289,158 @@ async def test_a_revision_keeps_the_waits_and_drops_the_claim(tmp_path: Path) ->
     assert [w.milestone for w in goal.waits] == ["Fit the model"]
     assert goal.claim is None
     assert "open claim was dropped" in goal.history[-1].detail
+
+
+# ------------------------------------------------------------ turn-end states
+
+
+async def test_the_verifier_reads_no_retry_count(tmp_path: Path) -> None:
+    """TASK-118 AC1: the last output retry does not accept the answer. The
+    verifier marks it, so that the turn end counts the runaway."""
+    state = await _state(tmp_path)
+    for retry in (0, 1, 49):
+        ctx = SimpleNamespace(retry=retry, max_retries=50)
+        assert await state.verify(ctx) == NUDGE_GAP  # type: ignore[arg-type]
+        assert not state.exhausted
+    ctx = SimpleNamespace(retry=50, max_retries=50)
+    assert await state.verify(ctx) == NUDGE_GAP  # type: ignore[arg-type]
+    assert state.exhausted
+    assert await state.end(ok=False) == (None, False)
+    assert state.goal is not None
+    assert state.goal.idle_turns == 1
+    assert state.goal.history[-1].event == "runaway"
+
+
+async def test_a_failed_turn_that_is_no_runaway_does_not_count(
+    tmp_path: Path,
+) -> None:
+    """A provider error is no runaway: the turn adds no idle turn. Nor does
+    a loop stop after an accepted answer."""
+    state = await _state(tmp_path)
+    ctx = SimpleNamespace(retry=0, max_retries=50)
+    await state.verify(ctx)  # type: ignore[arg-type]
+    assert await state.end(ok=False) == (None, False)
+    state = await _state(tmp_path)
+    await state.wait_for_milestone("Fit the model", "a week of data")
+    assert await state.verify(ctx) is None  # type: ignore[arg-type]
+    await state.end(ok=False, runaway=True)
+    assert state.goal is not None
+    assert state.goal.idle_turns == 0
+
+
+async def test_each_gap_names_the_ways_out(tmp_path: Path) -> None:
+    """TASK-118 AC1: each rejection names the tools that end the turn."""
+    for tool in ("wait_for_milestone", "claim_goal_done", "report_blocked"):
+        assert f"`{tool}`" in WAYS_OUT
+    assert WAYS_OUT in NUDGE_GAP
+    ctx = SimpleNamespace(retry=0, max_retries=50)
+    (tmp_path / "none").mkdir()
+    state = await GoalState.start(tmp_path / "none", OPERATOR, 1, _now, stall_turns=2)
+    gap = await state.verify(ctx)  # type: ignore[arg-type]
+    assert gap is not None
+    assert "`set_goal`" in gap
+    assert "`report_blocked`" in gap
+    state = await _state(tmp_path)
+    assert state.goal is not None
+    state.goal.status = "escalated"
+    # TASK-109: an escalated goal waits for the operator; the verifier
+    # accepts the report of the turn.
+    assert await state.verify(ctx) is None  # type: ignore[arg-type]
+
+
+async def test_report_blocked_records_the_blocker(tmp_path: Path) -> None:
+    """TASK-118 AC2: the reason is in the goal file and in the escalation
+    event, and the verifier accepts the answer of the turn."""
+    state = await _state(tmp_path)
+    assert "Refused" in await state.report_blocked("  ")
+    text = await state.report_blocked("no permission for the boiler")
+    assert "recorded" in text
+    ctx = SimpleNamespace(retry=0, max_retries=50)
+    assert await state.verify(ctx) is None  # type: ignore[arg-type]
+    data = brain.read_goal(tmp_path)
+    assert data is not None
+    goal = load(data)
+    assert goal is not None
+    assert goal.blocked is not None
+    assert (goal.blocked.reason, goal.blocked.turn) == (
+        "no permission for the boiler",
+        1,
+    )
+    assert goal.history[-1].event == "escalation"
+    assert "turn 1: no permission" in state.prompt_text()
+    # A revision keeps the blocker; a fresh distil of new instructions drops it.
+    await state.set_goal("Warm rooms", [CRITERION], "reworded")
+    assert state.goal is not None
+    assert state.goal.blocked is not None
+    state.operator = OPERATOR + " Also keep the rooms dry."
+    state.goal.status = "stale"
+    await state.set_goal("Dry", [CRITERION], "new instructions")
+    assert state.goal.blocked is None
+
+
+async def test_report_blocked_without_a_goal_writes_a_placeholder(
+    tmp_path: Path,
+) -> None:
+    """TASK-118 review: a distil turn can report a blocker. With no goal
+    file it writes a placeholder; a done goal refuses."""
+    (tmp_path / ".hagent").mkdir()
+    state = await GoalState.start(tmp_path, OPERATOR, 1, _now, stall_turns=2)
+    assert state.distil
+    assert "recorded" in await state.report_blocked("stuck")
+    assert state.blocked_now
+    data = brain.read_goal(tmp_path)
+    assert data is not None
+    goal = load(data)
+    assert goal is not None
+    assert (goal.text, goal.status, goal.operator_sha) == (
+        "",
+        "stale",
+        operator_sha(OPERATOR),
+    )
+    assert goal.blocked is not None
+    ctx = SimpleNamespace(retry=0, max_retries=50)
+    assert await state.verify(ctx) is None  # type: ignore[arg-type]
+    assert await state.end(ok=True) == (None, False)
+    assert state.goal is not None
+    assert state.goal.idle_turns == 1
+    (tmp_path / "x").mkdir()
+    done = await _state(tmp_path / "x")
+    assert done.goal is not None
+    done.goal.status = "done"
+    assert (await done.report_blocked("stuck")).startswith("Refused")
+
+
+async def test_a_claim_after_a_rejection_is_refused(tmp_path: Path) -> None:
+    state = await _state(tmp_path)
+    state.rejected_now = True
+    text = await state.claim_goal_done(
+        "done", [EvidenceInput(criterion="c1", evidence="the note")]
+    )
+    assert text.startswith("Refused")
+    assert state.goal is not None
+    assert state.goal.claim is None
+
+
+def test_a_blocker_note_records_an_event_only() -> None:
+    goal = GoalFile(text="Warm", operator_sha=operator_sha(OPERATOR))
+    note_blocker(goal, "stuck", at="t", turn=3)
+    assert goal.status == "active"
+    assert [(e.event, e.detail, e.turn) for e in goal.history] == [
+        ("escalation", "stuck", 3)
+    ]
+
+
+def test_escalate_shows_needs_operator() -> None:
+    """TASK-109: the one helper of the app that asks the operator."""
+    goal = GoalFile(text="Warm", operator_sha=operator_sha(OPERATOR))
+    escalate(goal, "stuck", at="t", turn=3)
+    assert (goal.status, goal.escalation_reason) == ("escalated", "stuck")
+    assert [(e.event, e.detail) for e in goal.history] == [("escalated", "stuck")]
+
+
+def test_an_old_goal_file_without_a_blocker_loads() -> None:
+    data = GoalFile(text="Warm").model_dump(mode="json")
+    del data["blocked"]
+    goal = load(data)
+    assert goal is not None
+    assert goal.blocked is None

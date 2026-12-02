@@ -573,10 +573,17 @@ class SpyOutputs:
         return await self.component.output_specs(agent_id)
 
     async def set_values(
-        self, agent_id: str, values: Mapping[str, Any], *, context_id: str
+        self,
+        agent_id: str,
+        values: Mapping[str, Any],
+        *,
+        context_id: str,
+        invocation_id: str | None = None,
     ) -> dict[str, Any]:
         self.calls.append(("set_values", agent_id, dict(values)))
-        return await self.component.set_values(agent_id, values, context_id=context_id)
+        return await self.component.set_values(
+            agent_id, values, context_id=context_id, invocation_id=invocation_id
+        )
 
 
 class RecordingGate:
