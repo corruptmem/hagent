@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder-109'
 created_date: '2026-12-02 01:13'
-updated_date: '2026-12-02 10:07'
+updated_date: '2026-12-02 10:23'
 labels: []
 dependencies:
   - TASK-100
@@ -68,4 +68,6 @@ Review fixes (ac8575b): the apply re-reads the live agent and the hooks refresh 
 Lead decision (cafce86): report_blocked escalates the goal at once with the blocker reason; note_blocker removed. In a distil turn the escalated placeholder keeps the current hash and asks for a distil at the resume. The resume clears the blocker.
 
 Review fixes (aad1359..b45a396): B1 tool paths normalised as the tree workspace does; B2 commit, run and test copies, AGENTS.md and private skills read the accepted view, a change during the judge call is reverted and recorded, a failed check blocks the commit, test run and reload; S1 diff prompt through the harness tool_call_prompt; S2 judge model from the operator-only setting guard_judge_model, a build failure rejects each change; S3 reach flag on the parsed core with more fields; S4 operator_sha on each record and an 'operator section changed' marker; S6 backup table and revert file for the runaway-limits migration.
+
+Lead decisions (eb22ceb, f89d377): the operator-section marker follows only an accepted operator_section flag; the default guarded paths and questions are a floor that [judge] adds to; one diff check makes at most MAX_JUDGE_CALLS_PER_CHECK (2000) judge calls, then rejects the rest; the ADR states that an applied version has change edit and no actor, and the guarded-change record names it. Merged impl2 (3e2ff62): no conflicts; client modules and wheel hash unchanged.
 <!-- SECTION:NOTES:END -->
