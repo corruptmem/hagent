@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder-115b'
 created_date: '2026-12-02 02:05'
-updated_date: '2026-12-02 12:21'
+updated_date: '2026-12-02 12:29'
 labels: []
 dependencies:
   - TASK-109
@@ -22,11 +22,11 @@ Operator decision 2026-12-02. Guidance on how to build agents that would not cha
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Library skills are served read-only to code agents through the harness Skills capability; an agent cannot change them from tools, shell or code
-- [ ] #2 Per-agent selection of library skills and an installation default set for new agents; the live agents get the default set by migration; the UI shows which skills an agent has (read-only except the selection)
-- [ ] #3 The initial library skills exist, each with source, licence and attribution for adapted ones, and none names a hagent tool
-- [ ] #4 A test proves an attached library skill appears in the turn's catalogue and a detached one does not
-- [ ] #5 Docs, an ADR note if the design changes, and a changes/ fragment; TASK-66.12 closed or updated
+- [x] #1 Library skills are served read-only to code agents through the harness Skills capability; an agent cannot change them from tools, shell or code
+- [x] #2 Per-agent selection of library skills and an installation default set for new agents; the live agents get the default set by migration; the UI shows which skills an agent has (read-only except the selection)
+- [x] #3 The initial library skills exist, each with source, licence and attribution for adapted ones, and none names a hagent tool
+- [x] #4 A test proves an attached library skill appears in the turn's catalogue and a detached one does not
+- [x] #5 Docs, an ADR note if the design changes, and a changes/ fragment; TASK-66.12 closed or updated
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -57,4 +57,8 @@ Phase 2 (builder 115b, 2026-12-02):
 - Tests: test_library_skills.py (create default, operator change, unknown name, bad setting, pipeline refusal, route, read-only loader), test_code_conversation AC #4 turn catalogue (attached in, detached out, private wins), test_code_guard (judged [core] selection change accept/reject, unknown name no judge call, migrated selection rendered with no restore event and no judge call), frontend DefinitionView and Settings tests.
 - Docs: design-code-first 15 as-built, ADR 2026-12-02-ship-the-skill-library-with-the-app, api.md, app/README revert note, skills-library/README, changes/TASK-115.md.
 - Not run: full check. test_code_cli sandbox tests fail locally because the disk is full (1015 MiB free, the sandbox needs 1024); not related to this change.
+
+Review fixes (builder 115b): a reset of a code agent now applies the default set, as a create does (AgentService._with_library in reset and reset_target); api.md says a restore of a version from before the migration gives null, and that an older definition saves with no new version (update_agent compares the parsed to_json). skills-library/README: removing or renaming a skill needs a migration of library_skills. New test: the default set loads beside the app skills with nothing skipped and nothing in the run workspace.
+AC evidence: #1 test_library_skills_load_read_only_from_the_app_folder, test_the_default_set_loads_cleanly_beside_the_app_skills, test_a_library_skill_selection_is_a_judged_core_change; #2 test_a_new_code_agent_gets_the_installation_default_set, test_a_reset_code_agent_gets_the_default_set, test_the_operator_changes_the_selection, test_live_code_agents_get_the_default_set, test_a_migrated_selection_is_rendered_as_an_app_write, vitest DefinitionView 'shows the library skills and saves only the selection'; #3 test_skills_library.py (phase 1) plus the serving test; #4 test_an_attached_library_skill_is_in_the_catalogue; #5 design 15 as-built, ADR, api.md, changes/TASK-115.md, TASK-66.12 notes.
+Validation: touched pytest files (about 1,100 tests) pass; vitest 537 pass; tsc, eslint, prettier, ruff, mypy strict pass. Full check not run. Status stays In Progress for the lead.
 <!-- SECTION:NOTES:END -->

@@ -114,7 +114,7 @@ every default value.
 | `mode` | `live` or `shadow` | `live` | `shadow` only for the kind `code`, else `definition_invalid`. In `live` mode the app carries out each write of the code. In `shadow` mode the code runs on real invocations, and the app records each write but carries out none (see "Shadow mode"). A definition from before this field loads with `live`, and a save of it adds no version. |
 | `instructions` | text | (needed) | 1 to 100,000 characters. The fallback instructions. For a code agent, the first text of `AGENTS.md` in its repository. |
 | `operator_instructions` | text or `null` | `null` | 1 to 100,000 characters, not blank. Only for the kind `code`, else `definition_invalid`. The text of the operator section of `AGENTS.md` (see "Code agents"). |
-| `library_skills` | list of skill names or `null` | `null` | TASK-115. Only for the kind `code`, else `definition_invalid`. The **library skills** of the agent: names of skills in the skill library of the app (see "Library skills"). At most 50, each name once. A save refuses a name that the library does not have, with the error type `unknown_library_skill` at `["library_skills", <index>]`. `null` at a create: the app sets the installation setting `library_skills_default`. `null` after a create, or `[]`: no library skill. The field is in `[core]` of `agent.toml`, so the agent can change it, and the judge checks each change. |
+| `library_skills` | list of skill names or `null` | `null` | TASK-115. Only for the kind `code`, else `definition_invalid`. The **library skills** of the agent: names of skills in the skill library of the app (see "Library skills"). At most 50, each name once. A save refuses a name that the library does not have, with the error type `unknown_library_skill` at `["library_skills", <index>]`. `null` at a create or a reset: the app sets the installation setting `library_skills_default`. `null` after that, or `[]`: no library skill. A restore of a version from before migration `20261202120832` gives `null`. A save of an older definition without the field adds no version. The field is in `[core]` of `agent.toml`, so the agent can change it, and the judge checks each change. |
 | `models.chat` | model | (needed) | The **fallback model**: the model of each agent turn. |
 | `models.summary` | model or `null` | `null` | `null` means: use `models.chat`, with its `reasoning_effort`. |
 | `models.cache_lifetime` | cache lifetime or `null` | `null` | The prompt cache lifetime of the chat model. `null` uses `default_cache_lifetime` of the settings where the model supports it, else the provider default. A save refuses a lifetime that the lifetime table does not list for `models.chat` (see "Cache lifetimes"). |
@@ -4777,7 +4777,9 @@ A change takes effect for the next call. It needs no restart.
 
 Only the operator changes the backstop settings (TASK-109):
 `installation_daily_budget_usd`, `approvals`, `sandbox_limits`,
-`allowed_models`, `guard_judge_model` and `library_skills_default`. The settings service refuses a change by an agent actor,
+`allowed_models` and `guard_judge_model`. Only the operator changes
+`library_skills_default` (TASK-115) too: it is not a backstop, but it
+sets the skills of each new agent. The settings service refuses a change by an agent actor,
 and `manage.change_settings` refuses it with `operator_only_setting`.
 
 ### Change settings

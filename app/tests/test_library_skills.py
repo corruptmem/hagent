@@ -182,3 +182,34 @@ async def test_library_skills_load_read_only_from_the_app_folder(
     # No selection: no library skill.
     catalog = await turn_skills().load(TreeBackend(tree, "agent-a"))
     assert not {s.name for s in catalog.skills} & library_names()
+
+
+async def test_a_reset_code_agent_gets_the_default_set(api: Api) -> None:
+    status, agent = await api.create(
+        kind="code", operator_instructions="Rule.", library_skills=["agent-notes"]
+    )
+    assert status == 201, agent
+    status, data = await api.call(
+        "POST", f"/api/agents/{agent['id']}/reset", {"preview": True}
+    )
+    assert status == 200, data
+    assert data["definition"]["library_skills"] == list(DEFAULT_LIBRARY_SKILLS)
+    status, data = await api.call("POST", f"/api/agents/{agent['id']}/reset", {})
+    assert status == 200, data
+    assert data["definition"]["library_skills"] == list(DEFAULT_LIBRARY_SKILLS)
+
+
+async def test_the_default_set_loads_cleanly_beside_the_app_skills(
+    tmp_path: Path,
+) -> None:
+    """AC #3 on the serving path: each skill of the set of the live agents
+    loads read-only next to the app skills, and nothing is skipped."""
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    catalog = await turn_skills(library=DEFAULT_LIBRARY_SKILLS).load(
+        TreeBackend(tree, "agent-a")
+    )
+    names = {s.name for s in catalog.skills}
+    assert set(DEFAULT_LIBRARY_SKILLS) <= names
+    assert catalog.skipped == ()
+    assert not any(s.in_run_workspace for s in catalog.skills)

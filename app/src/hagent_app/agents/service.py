@@ -236,8 +236,8 @@ class AgentService:
         return agent
 
     def _with_library(self, definition: AgentDefinition) -> AgentDefinition:
-        """A new code agent with no ``library_skills`` gets the installation
-        default set (TASK-115). An empty list stays empty."""
+        """A new or reset code agent with no ``library_skills`` gets the
+        installation default set (TASK-115). An empty list stays empty."""
         if definition.kind != "code" or definition.library_skills is not None:
             return definition
         names = self._library_default() if self._library_default else ()
@@ -345,6 +345,7 @@ class AgentService:
         agent, target = await self._db.run(
             lambda c: store.reset_target(c, agent_id, defaults, keep)
         )
+        target = self._with_library(target)
         return agent, target, store.diff_definitions(agent.definition, target)
 
     async def reset(
@@ -361,6 +362,8 @@ class AgentService:
 
         def run(conn: Any) -> tuple[Agent, bool]:
             _, target = store.reset_target(conn, agent_id, defaults, keep)
+            # A reset code agent gets the default set, as a new one does.
+            target = self._with_library(target)
             self.check(target)
             return store.update_agent(conn, agent_id, target, base_version=base_version)
 
