@@ -1,0 +1,55 @@
+# Skill library
+
+This folder holds the **library skills**. A library skill is advice on how
+to build and run an agent. The advice stays true if hagent changes. So a
+library skill names no hagent tool and no hagent file layout. For the
+mechanics of hagent, a library skill points to the **app skills** in
+`app/src/hagent_app/code/skills/`.
+
+Each skill is a folder with a `SKILL.md` file in the Agent Skills format
+(agentskills.io). The audience is an agent that works alone, in turns,
+with no person to pair with.
+
+Phase 1 of TASK-115 adds the files only. The app does not serve them yet.
+A later phase adds the selection of skills for each agent and a default
+set.
+
+## Skills
+
+| Skill | Source | Licence | Attribution |
+|---|---|---|---|
+| `karpathy-guidelines` | Adapted from `skills/karpathy-guidelines` of [forrestchang/andrej-karpathy-skills](https://github.com/forrestchang/andrej-karpathy-skills), commit `2c606141936f1eeef17fa3043a72095b4765b9c2` | MIT, see `licenses/karpathy-skills-MIT.txt` | The contributors of that repository. The source states MIT in its README and its frontmatter, and has no LICENSE file. |
+| `systematic-debugging` | Adapted from `skills/systematic-debugging` of [obra/superpowers](https://github.com/obra/superpowers), commit `22f0b463e7a5e579904dd6211a520321035526f7` | MIT, see `licenses/superpowers-MIT.txt` | Copyright (c) 2025 Jesse Vincent |
+| `verification-before-completion` | Adapted from `skills/verification-before-completion` of obra/superpowers, same commit | MIT, see `licenses/superpowers-MIT.txt` | Copyright (c) 2025 Jesse Vincent |
+| `writing-plans` | Adapted from `skills/writing-plans` of obra/superpowers, same commit. Reframed as a goal broken into milestones that span turns. | MIT, see `licenses/superpowers-MIT.txt` | Copyright (c) 2025 Jesse Vincent |
+| `test-driven-development` | Adapted from `skills/test-driven-development` of obra/superpowers, same commit | MIT, see `licenses/superpowers-MIT.txt` | Copyright (c) 2025 Jesse Vincent |
+| `commit-messages` | hagent | Licence of this repository | hagent |
+| `agent-notes` | hagent | Licence of this repository | hagent |
+| `validating-against-independent-evidence` | hagent | Licence of this repository | hagent |
+| `choosing-a-model` | hagent | Licence of this repository | hagent |
+
+## What the adaptations change
+
+- They remove the parts that need a person: "ask your human partner",
+  the handoff of a plan, and the announcements.
+- They remove references to other skills and files of the source that
+  this library does not have, and the source's file paths.
+- They replace the examples that print secrets or read credential
+  files, so that the artifact scanner of the harness accepts them.
+- They add the turn model: a turn ends, and the next turn reads only
+  what the agent wrote down.
+
+## Rules for a library skill
+
+- The frontmatter has `name` (the folder name) and a precise
+  `description` that says when to use the skill. An adapted skill also
+  has `license`.
+- The body is short: aim for less than about 4 kB.
+- No hagent tool names and no hagent file layout. Write "see the app
+  skills" where the mechanics matter.
+- No model IDs of a provider. They change too often.
+- Our own skills use ASD-STE100 style. An adapted skill can keep the
+  wording of its source.
+- Each skill passes the artifact scanner of the harness.
+  `app/tests/test_skills_library.py` checks the format, the scanner, the
+  rules above and this table.
