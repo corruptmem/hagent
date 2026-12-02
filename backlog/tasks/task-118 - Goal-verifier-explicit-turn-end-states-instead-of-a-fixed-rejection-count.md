@@ -1,11 +1,11 @@
 ---
 id: TASK-118
 title: 'Goal verifier: explicit turn-end states instead of a fixed rejection count'
-status: In Progress
+status: Done
 assignee:
   - '@builder-118'
 created_date: '2026-12-02 07:48'
-updated_date: '2026-12-02 08:26'
+updated_date: '2026-12-02 08:36'
 labels: []
 dependencies: []
 priority: high
@@ -21,11 +21,11 @@ Operator 2026-12-02: the fixed GOAL_RETRIES = 3 (accept the answer after 3 verif
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A turn ends ok only in a recorded state (progress, all waiting, blocked, claim judged); each rejection names the ways out
-- [ ] #2 report_blocked records the reason, shows in the goal panel, and feeds the escalation helper
-- [ ] #3 The output retry count is a runaway level; a test with a model that repeats the same answer 30 times after rejections shows the turn ends by the runaway rule, and a model that follows the instruction ends ok without any count
-- [ ] #4 DetectLoops does not treat verifier rejections as repeated answers (or the interaction is tested and documented)
-- [ ] #5 Docs and a changes/ fragment
+- [x] #1 A turn ends ok only in a recorded state (progress, all waiting, blocked, claim judged); each rejection names the ways out
+- [x] #2 report_blocked records the reason, shows in the goal panel, and feeds the escalation helper
+- [x] #3 The output retry count is a runaway level; a test with a model that repeats the same answer 30 times after rejections shows the turn ends by the runaway rule, and a model that follows the instruction ends ok without any count
+- [x] #4 DetectLoops does not treat verifier rejections as repeated answers (or the interaction is tested and documented)
+- [x] #5 Docs and a changes/ fragment
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -62,3 +62,9 @@ Review fixes (findings in review118):
 1. claim_goal_done refuses a claim in the turn of a rejection (rejected_now), like set_goal. CLAIM_JUDGED now says to end the turn and claim again in the next turn. So the judge runs at most once after a rejection in a turn, and the verifier cannot loop an answer turn. Test: test_a_second_claim_in_the_turn_of_a_rejection_is_refused (judge runs once, one refusal, events claimed+rejected). Design doc line fixed.
 2. Distil turns: report_blocked now works with no goal file and writes a placeholder goal file (text '', status stale, current operator hash, blocker; takes the carry of an unreadable file). A distil turn that ends with a blocker (not an answer turn) or by a runaway adds one idle turn to the placeholder or the stale goal, with a runaway event; at goal_stall_turns it escalates with the current hash and distil_pending=True, so the escalation holds and its end asks for a distil again. A successful distil resets the idle count. Prompt, instructions, judge focus and panel treat an empty text as no goal yet. Tests: test_a_distil_turn_that_cannot_distil_counts_and_escalates (all set_goal calls refused), test_report_blocked_works_in_a_distil_turn, unit tests. test_a_criterion_must_quote_the_operator_instructions now expects the placeholder instead of no file. Docs: design 11.2, api.md (placeholder, distil_pending), changes fragment.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Turns end only in a recorded state (progress, all waiting, report_blocked, a judged claim, escalation with a request); answer turns (chat, decision, error, attention) end at their first answer with no idle count; one judged claim per turn; report_blocked also works in a distil turn; output retries 50 as a runaway limit. Review: approve, two should-fix fixed. Full check 4209 + 525 passed. Released in 0.5.21.
+<!-- SECTION:FINAL_SUMMARY:END -->

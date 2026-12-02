@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.5.22
+
+- Development tooling: `scripts/compaction_eval.py` compares the compaction strategies on recorded histories. For each strategy, it records the tokens before and after, the cost, the time and a recall score (TASK-122).
+
+- Code agents: each core tool (`ha.*`, `knowledge.*`, `llm.*`, `output.set`) is now also a direct tool. It stays a function of `run_code` for a batch of calls. Each call still goes through the tool executor: the scope check, the meter, shadow mode and the audit log.
+- Code agents: each request sends only the eager set in full: the most used tools of 326 live turns and the tools of the turn contract. The `logs` tools are now in the eager set. The tool search defers each other tool, also the direct core tools, until the model searches for it.
+- `llm.decide` has a new description, so that a tool search finds it for each yes or no question, choice, rating or score.
+
+## 0.5.21
+
+- UI: a turn with no steps yet shows no "No steps yet" label.
+
+- Code agents: the goal verifier no longer accepts a final answer after 3 rejections. It accepts the answer only after milestone progress, a wait mark on each open milestone, a blocker that the agent reports with the new tool `report_blocked`, or a judged claim. Each rejection names these ways out. The output retries (now 50) and the loop stop are runaway limits only. A runaway turn is not ok, and it counts as an idle turn toward the goal escalation. The goal panel shows the reported blocker. A turn that a chat message, a request decision, an error or an attention text woke still ends at its answer and does not count as an idle turn. After a rejected claim, a new claim waits for the next turn. A turn that must distil the goal can also end with `report_blocked`, and a distil turn that ends with a blocker or a runaway counts toward the escalation.
+
 ## 0.5.20
 
 - Code agents: a conversation turn compacts its context from 200,000 tokens on, not 60,000 (operator decision). A normal turn now finishes without a compaction; prompt caching keeps the longer context cheap.

@@ -12,8 +12,8 @@ The set comes from the code, not from a list here:
 
 - two full turns with every capability on, with the file and shell tools
   (the rig of ``test_code_files``): one with code mode and the tool
-  search, one without them (code mode folds the hagent tools into
-  ``run_code``, and the tool search hides some tools);
+  search, one without them (the tool search defers each tool outside the
+  eager set, TASK-124);
 - the native tools of the turn (web search and web fetch);
 - each tool of the app (``ALL_TOOLS``, which holds ``CODE_TOOL_NAMES``),
   also the tools of a pipeline agent and the ones that the scope of the

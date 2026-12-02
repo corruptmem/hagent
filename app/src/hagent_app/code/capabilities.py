@@ -26,6 +26,8 @@ Safety rules:
 - **Provider tools.** Web search and web fetch run at the provider. The
   native tools are optional: a model that does not support one leaves it
   out, and the turn does not fail.
+- **Eager set.** Each request sends only the tools of ``EAGER_TOOLS`` in
+  full. The tool search defers each other tool (TASK-124).
 - **Code mode.** The harness ``CodeMode`` (Monty), not ``IPythonCodeMode``.
   ``IPythonCodeMode`` is not a sandbox: the model code would run as the app
   process, with administrator access to HA. Monty does not run the
@@ -60,6 +62,7 @@ from pydantic_ai.messages import ToolCallPart
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.native_tools import WebFetchTool, WebSearchTool
 from pydantic_ai.tools import DeferredToolResults, ToolDenied
+from pydantic_ai.toolsets import AbstractToolset, CombinedToolset, FunctionToolset
 from pydantic_ai.usage import UsageLimits
 from pydantic_ai_harness.advisor import Advisor
 from pydantic_ai_harness.announce_working_directory import AnnounceWorkingDirectory
@@ -132,9 +135,61 @@ WORKFLOW_MAX_AGENT_CALLS = 100
 # The tools that can run in the background: slow, and with a result that
 # the model can wait for.
 BACKGROUND_TOOLS = ("run_command",)
-# The tools that stay hidden until the model searches for them: rarely
-# used, and each request then sends a shorter tool list.
-DEFERRED_PREFIXES = ("logs__", "git__show", "git__restore")
+# The tools that each request sends in full (TASK-124). The set comes from
+# measured usage: the tools with the most direct calls in 326 live turns
+# (3197 calls), and the tools that the turn contract needs (the goal tools,
+# load_capability and the tool search). The tool search defers each other
+# tool: the model finds it with a query, and each request then sends a
+# shorter tool list. A name of a tool that a turn does not have is no error.
+EAGER_TOOLS = frozenset(
+    {
+        # Measured usage, most calls first.
+        "read_file",
+        "edit_file",
+        "run_command",
+        "update_task_statuses",
+        "git__status",
+        "git__commit",
+        "git__diff",
+        "update_task_status",
+        "search_files",
+        "logs__read",
+        "read_plan",
+        "run_code",
+        "write_plan",
+        "logs__invocations",
+        "smart_search",
+        "write_file",
+        "logs__errors",
+        "list_directory",
+        "search_conversation_history",
+        # The turn contract.
+        "set_goal",
+        "claim_goal_done",
+        "wait_for_milestone",
+        "report_blocked",
+        "load_capability",
+        "tool_search",
+    }
+)
+# The description of the search tool where the search runs in hagent (the
+# local ``search_tools``, a provider with no native search, TASK-124). The
+# default description says that the search cannot find the tools of a
+# capability, so a model could skip the search for the helper or the
+# advisor. A provider with a native hosted search uses its own text.
+TOOL_SEARCH_DESCRIPTION = (
+    "Find a tool that you need but do not see. The search finds each "
+    "deferred tool of this turn: delegate_task (a helper agent), "
+    "run_workflow, advisor, the memory tools (read_memory, write_memory, "
+    "search_memory), the HA tools (ha__get_state, ha__find_entities, "
+    "ha__get_history, ha__get_statistics, ha__call_service), the knowledge "
+    "tools (knowledge__list, knowledge__read, knowledge__search, "
+    "knowledge__write), the llm tools (llm__ask, and llm__decide for each "
+    "yes or no, choice or score judgement), output__set, and the rarely "
+    "used file and git tools. Search with words of the task, for example "
+    "'state of an entity' or 'yes or no judgement'. If no tool is found, "
+    "do not retry with the same words."
+)
 # The memory folder in the working tree (below ``knowledge/``, the memory
 # of a code agent, design-code-first 11.3).
 MEMORY_FOLDER = "knowledge/memory"
@@ -319,7 +374,33 @@ def refuse_deferred(
 
 
 def _deferred(_ctx: RunContext[None], tool_def: Any) -> bool:
-    return str(tool_def.name).startswith(DEFERRED_PREFIXES)
+    """True for each tool outside the eager set: the tool search defers it."""
+    return str(tool_def.name) not in EAGER_TOOLS
+
+
+@dataclass
+class DirectCodeMode(CodeMode[None]):
+    """The harness ``CodeMode`` over its own copy of the core tools.
+
+    The harness ``CodeMode`` puts each tool either in ``run_code`` or on
+    the wire, never in both. This one wraps only ``sandboxed``, the core
+    tools, in ``run_code``, and leaves the tools of the turn as they are.
+    So each core tool is a direct tool (deferred by the tool search unless
+    it is in ``EAGER_TOOLS``) and also a function of ``run_code`` for a
+    batch of calls (TASK-124). Both are the same ``ModelTool``: each call
+    goes through ``ToolExecutor.execute``. The copies are outside the tool
+    search, so ``run_code`` has each of them from the first request.
+    """
+
+    sandboxed: Sequence[ModelTool[None]] = ()
+
+    def get_wrapper_toolset(
+        self, toolset: AbstractToolset[None]
+    ) -> AbstractToolset[None] | None:
+        code = super().get_wrapper_toolset(FunctionToolset(list(self.sandboxed)))
+        if code is None:
+            return None
+        return CombinedToolset([toolset, code])
 
 
 def thinking_effort(flags: Capabilities, effort: str | None) -> str | None:
@@ -367,8 +448,8 @@ class CapabilityParts:
     - ``time_zone``: the time zone of HA.
     - ``tools``: the tools of the helper agent: the tool functions of the
       turn, each one through the tool executor.
-    - ``code_tools``: the names of the tools that code mode folds into
-      ``run_code``.
+    - ``code_tools``: the names of the core tools of ``tools`` that code
+      mode also puts in ``run_code`` (``DirectCodeMode``).
     - ``memory``: the memory store behind the tool executor, or ``None``
       (no file tools in the turn).
     - ``goal``: the goal text of the harness ``Goal`` capability
@@ -450,7 +531,9 @@ def _prompt_capabilities(  # noqa: PLR0912 - one branch for each flag
     if flags.planning:
         out.append(Planning() if parts.plan is None else Planning(store=parts.plan))
     if flags.tool_search:
-        out.append(ToolSearch(tools=_deferred))
+        out.append(
+            ToolSearch(tools=_deferred, tool_description=TOOL_SEARCH_DESCRIPTION)
+        )
     if flags.use_thread_executor:
         out.append(UseThreadExecutor(executor=_thread_pool()))
     if flags.memory and parts.memory is not None:
@@ -462,7 +545,8 @@ def _prompt_capabilities(  # noqa: PLR0912 - one branch for each flag
     if flags.web_fetch:
         out.append(WebFetch(native=WebFetchTool(optional=True)))
     if flags.code_mode and parts.code_tools:
-        out.append(CodeMode(tools=sorted(parts.code_tools)))
+        sandboxed = [t for t in parts.tools if t.name in parts.code_tools]
+        out.append(DirectCodeMode(sandboxed=sandboxed))
     if flags.refine_output:
         out.append(RefineOutput())
     return out
