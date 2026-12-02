@@ -14,6 +14,10 @@ the parts that only the app writes in one folder at the top of the tree,
   with an operator goal reads it at its start and writes it at its end, so
   the next turn sees the plan. A JSON list of the steps of the harness
   ``Planning`` capability.
+- ``.hagent/goal.json``: the goal of the agent (TASK-100). The agent
+  distils it from the operator instructions with the goal tool
+  (``code/goal.py``). Only the app writes it: the agent cannot edit it or
+  mark it done.
 
 Terms:
 
@@ -64,6 +68,11 @@ PLAN_FILE = f"{BRAIN_DIR}/plan.json"
 MAX_PLAN_BYTES = 1024 * 1024
 # The temporary files of ``write_plan``, in the folder of ``PLAN_FILE``.
 PLAN_TEMPS = ".plan-*.tmp"
+GOAL_FILE = f"{BRAIN_DIR}/goal.json"
+# The largest goal file that a turn reads.
+MAX_GOAL_BYTES = 1024 * 1024
+# The temporary files of ``write_goal``.
+GOAL_TEMPS = ".goal-*.tmp"
 # The first parts of the brain paths, in lower case. The compare ignores
 # case, as the protected parts do.
 BRAIN_TOPS: frozenset[str] = frozenset({BRAIN_DIR})
@@ -358,50 +367,51 @@ def append_chat(tree: Path, entries: Iterable[Mapping[str, Any]]) -> int:
     return len(lines)
 
 
-def drop_plan_temps(tree: Path) -> None:
-    """Remove the temporary plan files that a stop of the app left in the
-    brain folder (review N6), so that no brain commit holds them."""
-    folder = (tree / PLAN_FILE).parent
+def _drop_temps(tree: Path, pattern: str) -> None:
+    """Remove the temporary files ``pattern`` that a stop of the app left in
+    the brain folder (review N6), so that no brain commit holds them."""
+    folder = tree / BRAIN_DIR
     if not folder.is_dir() or folder.is_symlink():
         return
-    for temp in folder.glob(PLAN_TEMPS):
+    for temp in folder.glob(pattern):
         with contextlib.suppress(OSError):
             if stat.S_ISREG(os.lstat(temp).st_mode):
                 temp.unlink()
 
 
-def read_plan(tree: Path) -> list[dict[str, Any]]:
-    """The steps of the plan file of ``tree``. A missing, refused or bad
-    file gives no steps. A step that is not a JSON object is skipped."""
-    drop_plan_temps(tree)
-    data = read_file(tree, PLAN_FILE, MAX_PLAN_BYTES, any_mode=True)
+def drop_plan_temps(tree: Path) -> None:
+    """Remove the temporary plan files of a stopped write."""
+    _drop_temps(tree, PLAN_TEMPS)
+
+
+def _read_json(tree: Path, path: str, limit: int) -> Any:
+    """The JSON value of the brain file ``path``, or ``None`` when the file
+    is missing, refused or bad."""
+    data = read_file(tree, path, limit, any_mode=True)
     if isinstance(data, Refusal):
-        return []
+        return None
     try:
-        items = json.loads(data)
+        return json.loads(data)
     except ValueError:
-        return []
-    if not isinstance(items, list):
-        return []
-    return [i for i in items if isinstance(i, dict)]
+        return None
 
 
-def write_plan(tree: Path, items: Iterable[Mapping[str, Any]]) -> None:
-    """Replace the plan file of ``tree`` with ``items``. It runs in a
-    thread. Raise ``TreeError``. The write goes to a new file and then
-    replaces the old one, so a stop of the app leaves the old or the new
-    plan. The folder belongs to the app (``ensure``)."""
-    text = json.dumps([dict(i) for i in items], ensure_ascii=False, indent=1)
-    path = tree / PLAN_FILE
+def _write_json(tree: Path, path: str, value: Any, temps: str) -> None:
+    """Replace the brain file ``path`` with ``value`` as JSON. The write goes
+    to a new file and then replaces the old one, so a stop of the app leaves
+    the old or the new file. The folder belongs to the app (``ensure``).
+    Raise ``TreeError``."""
+    text = json.dumps(value, ensure_ascii=False, indent=1)
+    target = tree / path
     try:
-        info = os.lstat(path)
+        info = os.lstat(target)
     except FileNotFoundError:
         info = None
     if info is not None and not stat.S_ISREG(info.st_mode):
-        msg = f"{PLAN_FILE} is not a regular file"
+        msg = f"{path} is not a regular file"
         raise TreeError(msg)
-    drop_plan_temps(tree)
-    temp = path.with_name(f".plan-{secrets.token_hex(4)}.tmp")
+    _drop_temps(tree, temps)
+    temp = target.with_name(temps.replace("*", secrets.token_hex(4)))
     fd = os.open(
         temp,
         os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
@@ -414,11 +424,41 @@ def write_plan(tree: Path, items: Iterable[Mapping[str, Any]]) -> None:
     finally:
         os.close(fd)
     try:
-        temp.replace(path)
+        temp.replace(target)
     except OSError:
         with contextlib.suppress(OSError):
             temp.unlink()
         raise
+
+
+def read_plan(tree: Path) -> list[dict[str, Any]]:
+    """The steps of the plan file of ``tree``. A missing, refused or bad
+    file gives no steps. A step that is not a JSON object is skipped."""
+    drop_plan_temps(tree)
+    items = _read_json(tree, PLAN_FILE, MAX_PLAN_BYTES)
+    if not isinstance(items, list):
+        return []
+    return [i for i in items if isinstance(i, dict)]
+
+
+def write_plan(tree: Path, items: Iterable[Mapping[str, Any]]) -> None:
+    """Replace the plan file of ``tree`` with ``items``. It runs in a
+    thread. Raise ``TreeError``."""
+    _write_json(tree, PLAN_FILE, [dict(i) for i in items], PLAN_TEMPS)
+
+
+def read_goal(tree: Path) -> dict[str, Any] | None:
+    """The goal file of ``tree`` as a JSON object, or ``None`` when it is
+    missing, refused or bad. It runs in a thread."""
+    _drop_temps(tree, GOAL_TEMPS)
+    data = _read_json(tree, GOAL_FILE, MAX_GOAL_BYTES)
+    return data if isinstance(data, dict) else None
+
+
+def write_goal(tree: Path, data: Mapping[str, Any]) -> None:
+    """Replace the goal file of ``tree`` with ``data``. It runs in a thread.
+    Raise ``TreeError``."""
+    _write_json(tree, GOAL_FILE, dict(data), GOAL_TEMPS)
 
 
 def read_chat(tree: Path) -> list[dict[str, Any]]:

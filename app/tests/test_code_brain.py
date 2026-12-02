@@ -184,6 +184,7 @@ async def test_runs_past_the_bound_leave_the_tree_and_main(
 BRAIN_PATHS = (
     ".hagent",
     ".hagent/chat.jsonl",
+    ".hagent/goal.json",
     ".hagent/history/x/run.json",
     ".HAGENT/history",
     "/repo/.hagent/new.txt",
@@ -250,7 +251,12 @@ async def test_git_restore_refuses_the_brain_paths(rig: Rig) -> None:
     """AC3: ``git.restore`` cannot write the history."""
     agent = await rig.agent()
     await rig.turn(agent)
-    for path in (".hagent", ".hagent/chat.jsonl", ".HAGENT/history"):
+    for path in (
+        ".hagent",
+        ".hagent/chat.jsonl",
+        ".hagent/goal.json",
+        ".HAGENT/history",
+    ):
         with pytest.raises(agent_git.AgentGitError) as caught:
             await agent_git.restore(
                 rig.repos, agent, ref="main", paths=[path], owner=None

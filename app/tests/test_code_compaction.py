@@ -34,7 +34,7 @@ from pydantic_ai.models import function as function_model
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.toolsets import FunctionToolset
 from pydantic_ai.usage import RequestUsage
-from test_code_conversation import CONTROL_KITCHEN, Rig, _chat, _text, rig
+from test_code_conversation import CONTROL_KITCHEN, Rig, _chat, _text, _write_goal, rig
 
 __all__ = ["rig"]
 
@@ -116,6 +116,9 @@ async def _long_turns(
     monkeypatch.setattr(function_model, "_estimate_usage", _usage)
     rig.runner.parts.extras.append(_files)
     agent = await rig.agent(tools__ha=CONTROL_KITCHEN, capabilities={})
+    # A goal that the verifier accepted: these turns test the compaction,
+    # not the goal.
+    _write_goal(rig, agent, status="done")
     assert all(agent.definition.capabilities.model_dump().values())
     # A large AGENTS.md (30,000 characters) and a large prompt.
     rig.write(agent, "AGENTS.md", "# Agent\n\n" + "a rule of the agent " * 1500)

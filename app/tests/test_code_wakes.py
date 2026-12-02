@@ -362,6 +362,15 @@ def test_an_old_definition_with_a_removed_turn_limit_still_loads() -> None:
     assert not REMOVED_TURN_FIELDS & limits.model_dump().keys()
 
 
+def test_an_old_definition_with_an_operator_goal_still_loads() -> None:
+    """AC5: TASK-100 removed ``turns.goal``. An old definition loads, and
+    the next save leaves the field out. The agent distils its goal from the
+    operator instructions instead."""
+    limits = TurnLimits.model_validate({"goal": "Keep the house warm"})
+    assert "goal" not in limits.model_dump()
+    assert limits.goal_stall_turns == 6
+
+
 async def test_reasons_during_a_turn_merge_into_the_next_one(env: Env) -> None:
     agent = await env.agent()
     env.starter.gate = asyncio.Event()
