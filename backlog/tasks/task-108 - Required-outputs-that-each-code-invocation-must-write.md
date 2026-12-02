@@ -1,11 +1,11 @@
 ---
 id: TASK-108
 title: Required outputs that each code invocation must write
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-02 01:02'
-updated_date: '2026-12-02 01:25'
+updated_date: '2026-12-02 01:49'
 labels: []
 dependencies: []
 priority: high
@@ -21,11 +21,11 @@ Operator request 2026-12-02: a code agent can mark values that its code must out
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 agent.toml output declarations accept required (and an optional source filter); invalid values follow the usual last-valid-version rule
-- [ ] #2 Each successful invocation is checked; a missing required write records a fingerprinted failure of a new kind with the output names and invocation IDs, coalesced like other failures, and it reaches the next turn's prompt and wakes the agent by the existing failure rules
-- [ ] #3 Dry runs, shadow mode and test invocations are checked the same way, and the test-invoke result reports missing required outputs
-- [ ] #4 Docs (api.md agent.toml and pending wake, design-code-first), help text, a changes/ fragment
-- [ ] #5 Tests: write present, write missing, explicit unavailable, source filter, coalescing of repeated misses, invalid declaration
+- [x] #1 agent.toml output declarations accept required (and an optional source filter); invalid values follow the usual last-valid-version rule
+- [x] #2 Each successful invocation is checked; a missing required write records a fingerprinted failure of a new kind with the output names and invocation IDs, coalesced like other failures, and it reaches the next turn's prompt and wakes the agent by the existing failure rules
+- [x] #3 Dry runs, shadow mode and test invocations are checked the same way, and the test-invoke result reports missing required outputs
+- [x] #4 Docs (api.md agent.toml and pending wake, design-code-first), help text, a changes/ fragment
+- [x] #5 Tests: write present, write missing, explicit unavailable, source filter, coalescing of repeated misses, invalid declaration
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -53,3 +53,9 @@ Tests: tests/test_code_required_outputs.py (parser, stored form, check, runtime 
 
 Added test_a_required_output_goes_through_the_real_sync (test_code_declarations.py): a real reload stores required, and an edit of only required takes effect (the store compares the file hash). Note: such an edit adds no change line to the agent_toml_applied event (the lines list item changes only).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+agent.toml outputs take required (true or a list of invocation kinds); each valid invocation is checked (live, shadow, dry run, test invoke); a miss becomes a missing_output failure on the existing error wake path, merged with a count. Migration rebuilds code_invocations (reviewed: all columns, indexes and rows kept). Review should-fix applied: null shows unknown in HA; keep a value by sending it again. Full check passed. Released in 0.5.17.
+<!-- SECTION:FINAL_SUMMARY:END -->

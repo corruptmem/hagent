@@ -1,5 +1,80 @@
 # Changelog
 
+## 0.5.17
+
+- Fix: a conversation row in the Invocations view opens the side panel
+  (TASK-101). The trace route `GET api/inspect/invocations/{id}`
+  took only IDs of 32 hex characters, so a conversation turn
+  (`code-<agent ID>-<turn ID>`) gave 404, and the UI dropped such an ID.
+  The route and the UI now take the three ID forms. The panel shows the
+  tool calls of the turn with their arguments and results, and the
+  provider calls with their cost. Each provider call shows its start time
+  and its duration. A failed call shows how long it ran and the output
+  tokens that the meter recorded. A text argument with more than one
+  line, for example code, shows as plain text. When the trace holds only
+  a preview of a call, the panel loads the full arguments and result
+  from the conversation routes. The Changes view links a change of a
+  conversation turn to its trace.
+- A cache compaction run (`code-<agent ID>-<turn ID>-cache`, TASK-99) has
+  a trace too. The run has no invocation row: its trace holds its
+  provider calls, the result of its compaction and a link to the turn
+  that it compacted.
+
+- Chat: the chat of a code agent now reads like a coding agent. Each wake reason is a bubble on the user side, with a colour for each kind: schedule, error, attention request, request decision, agent.toml update and app note. The steps between two texts of the model show as one summary line, for example "Searched for 1 pattern, ran 1 shell command, edited 2 files". Select the line to open the steps. The line keeps the count of failed calls. The UI builds the line. The recorded history does not change (TASK-104).
+- Chat: each tool call in the chat shows a friendly name, for example "Show diff" for `git__diff` (TASK-104).
+- Chat: the chat of a code agent shows the model of each turn, and the model of each call on another purpose (sub-agent, judge, compaction). A step on another model, for example the refusal fallback model, shows that model. The conversation API gives `model` for each turn and response part, and `models` for each turn (TASK-104).
+- Chat: the chat of a code agent has no "Start a new conversation" button and no long text blocks. The API route stays (TASK-104).
+
+- UI: the Definition tab is a read-only view of the agent definition
+  (TASK-105). The agent changes its own definition. The operator changes
+  only the on/off state and the operator instructions of a code agent. A
+  save of the operator instructions sends the current definition with only
+  that field changed. After a version conflict, the text stays and the view
+  loads the newer version. The definition form, "Reset to default" and the
+  Versions "Restore" action are gone. "New agent" asks only for the name,
+  the kind, and the operator instructions of a code agent or the
+  instructions of a pipeline agent. The other fields take their defaults.
+  The API routes do not change.
+- UI: raw JSON shows only behind a "Show raw" toggle, which starts closed
+  (TASK-105). By default, specs, payloads, results and definitions show as
+  named values and lists. This applies to the trace, rules, approvals,
+  permissions, changes, schedules, versions, requests and test screens.
+- UI: each screen introduction is one short sentence, with no "More"
+  (TASK-105). The help text of a form field or a settings section shows in
+  a "?" toggletip, not under the control. The line under a control shows
+  only its default. Long notes on the code, workspace, store, settings,
+  pipeline and requests screens are one short sentence.
+
+- Code tab: Files shows the repository in one column (TASK-107). The
+  folder tree is gone. A path at the top opens each folder above. The
+  list shows the open folder. A file opens in place of the list, and the `Up to <folder>`
+  button returns to the folder. The URL holds the folder and the
+  file, so the browser back and forward buttons and links work. A long
+  line scrolls inside the code box, also at phone width.
+
+- Code agents: required outputs (TASK-108). An output table in
+  `agent.toml` takes `required = true`, or a list of invocation kinds
+  (`event`, `schedule`, `call`, `peer`, `input`) as a source filter. After
+  each valid result, the app checks that the invocation wrote each
+  required output: a value in `outputs` (`None`, which HA shows as
+  unknown, counts; an unchanged value keeps the current state) or an `output.set` call. A miss keeps the status
+  `ok`, records the failure `missing_output` with the fingerprint
+  `missing_output:<keys>:<kind>`, and wakes the agent as an `error`
+  reason, merged and rate-limited like other code failures. Shadow
+  invocations get the same check. Test invocations and `code.test_invoke`
+  report `missing_outputs` and a `warning`, and add nothing to the wake.
+  An invalid `required` value makes `agent.toml` invalid, and the last
+  valid version stays. A migration rebuilds `code_invocations` for the new
+  failure value.
+
+- UI: clock times show seconds (TASK-112), for example 14:05:09.
+
+- Code tab: a file of a known type shows with syntax highlighting, in the
+  light and the dark scheme. The supported types are Python, TOML, JSON,
+  YAML, Markdown, shell, SQL, TypeScript, JavaScript, CSS and HTML. Other
+  types and files above 100,000 characters stay plain. The highlighter
+  loads only when a file opens, so the first load of the UI stays fast.
+
 ## 0.5.16
 
 - Chat: OpenAI requests that reason ask for detailed reasoning summaries

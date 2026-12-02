@@ -1,11 +1,11 @@
 ---
 id: TASK-113
 title: Syntax highlighting in the code browser
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-02 01:32'
-updated_date: '2026-12-02 01:40'
+updated_date: '2026-12-02 01:49'
 labels: []
 dependencies: []
 priority: low
@@ -21,11 +21,11 @@ Operator wants syntax highlighting in the file view of the Code tab (TASK-107 ha
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Files in the supported languages are highlighted in light and dark themes; unknown types stay plain
-- [ ] #2 The highlighter loads lazily; the main bundle size does not grow by more than a few kB (state the numbers)
-- [ ] #3 Large files (above a stated limit) stay plain and fast
-- [ ] #4 Line numbers stay aligned; long lines scroll inside the block; works at 360 px
-- [ ] #5 Tests and a changes/ fragment
+- [x] #1 Files in the supported languages are highlighted in light and dark themes; unknown types stay plain
+- [x] #2 The highlighter loads lazily; the main bundle size does not grow by more than a few kB (state the numbers)
+- [x] #3 Large files (above a stated limit) stay plain and fast
+- [x] #4 Line numbers stay aligned; long lines scroll inside the block; works at 360 px
+- [x] #5 Tests and a changes/ fragment
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -51,3 +51,9 @@ Colours: CSS variables on .code-source per scheme (data-scheme), contrast 5.68 t
 Checked with the harness (code-files) at 360 and 1440 px, light and dark: no overflow, lines aligned, long lines scroll in the box.
 npm run check: 48 files, 539 tests pass. app/tests/test_changelog.py passes.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+highlight.js core with selected languages, lazy-loaded (+2.9 kB main bundle, 22 kB gzip on demand), light and dark themes with 4.5:1 contrast, plain above 100k characters, output rendered as React elements (no HTML injection). Full check passed. Released in 0.5.17.
+<!-- SECTION:FINAL_SUMMARY:END -->
