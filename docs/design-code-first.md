@@ -1653,7 +1653,11 @@ Terms:
   goal text, the done criteria, the hash of the operator instructions,
   the status, the idle turns, the open claim, the newest 20 verdicts and
   the newest 100 history events. Only the app writes it (section 5.2):
-  the file tools, `git__restore` and the shell cannot write it.
+  the file tools, `git__restore` and the shell cannot write it. Each
+  refusal of an agent write goes through one helper,
+  `brain.refuses_agent_write` (and its harness patterns
+  `APP_OWNED_PATTERNS`), so that a later change of the protection keeps
+  the goal file refused in one place.
 - **Done criterion**: a condition that is true when the goal is met, with
   `cites`, a verbatim quote of the operator instructions that it serves.
   The app gives each criterion an ID (`c1`, `c2` ...).
@@ -1677,6 +1681,10 @@ the state does not permit.
   compare ignores case and runs of white space). The goal gets the hash of
   the current operator instructions. A revision of an open goal keeps its
   idle count, and a revision of an escalated goal stays escalated.
+- `wait_for_milestone(milestone, reason)`: mark an open milestone (the
+  exact content of the plan step) as waiting for time or outside data,
+  with the reason. An empty reason ends the mark. The app drops a mark
+  when its step is no longer open.
 - `claim_goal_done(summary, evidence)`: record a claim with the evidence
   for each criterion and up to 10 paths of the working tree. It refuses
   while the goal is missing, stale or escalated.
@@ -1713,8 +1721,8 @@ At the final answer of a turn it decides in this order:
    faithful: the goal is `done`. Else the reasons go back to the model. A
    model error of the judge records the event `verify_failed` and accepts
    the answer: the next turn claims again.
-5. No claim: one nudge when the turn made no milestone progress, then
-   accept.
+5. No claim: one nudge when the turn made no milestone progress and not
+   every open milestone waits, then accept.
 
 The output retries (3) bound the rejections. At the last one, the
 verifier accepts the answer: the turn ends ok with the answer as its
@@ -1724,7 +1732,11 @@ At the end of an ok turn with an `active` goal, the app counts milestone
 progress. With progress, the idle count goes back to 0, and the wake
 service adds the `resume` reason with the cause `goal`: the next turn
 continues the goal at once, at most 5 times in a row. With no progress,
-the idle count goes up by one, and no follow-up turn comes. When the idle
+no follow-up turn comes. The turn is an **idle turn** only when the goal
+loop ran (the verifier checked a final answer) and the agent had goal work
+that it could do: not every open milestone waits. An idle turn adds one to
+the idle count. A turn while each open milestone waits leaves the count as
+it is. When the idle
 count reaches `turns.goal_stall_turns` (default 6), the goal is
 `escalated`. An escalated goal gets no follow-up turn. The prompt of the
 next turns tells the agent to stop the goal work and to ask the operator

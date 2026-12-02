@@ -1685,6 +1685,60 @@ async def test_a_completed_milestone_is_progress(rig: Rig) -> None:
     assert _plan_file(rig, agent)[0]["status"] == "completed"
 
 
+async def test_waiting_milestones_do_not_count_as_idle_turns(rig: Rig) -> None:
+    """Lead decision 1: while each open milestone waits for time or outside
+    data, a turn with no progress does not count, and gets no nudge. A
+    milestone that is not open cannot wait."""
+    agent = await rig.agent(capabilities=GOAL_CAPABILITIES, turns__goal_stall_turns=2)
+    _write_goal(rig, agent)
+    rig.write(
+        agent,
+        ".hagent/plan.json",
+        json.dumps(
+            [
+                {"content": "Fit the model", "status": "completed"},
+                {"content": "Check a week of data", "status": "pending"},
+            ]
+        ),
+    )
+    rig.script.reply = _steps(
+        ("wait_for_milestone", {"milestone": "Fit the model", "reason": "x"}),
+        (
+            "wait_for_milestone",
+            {"milestone": "Check a week of data", "reason": "a week of readings"},
+        ),
+    )
+    start = len(rig.script.requests)
+    outcome = await rig.turn(agent)
+    assert outcome.ok, outcome.error
+    returns = _tool_returns(rig.script.requests[-1][0])
+    assert "Refused" in str(returns[-2].content)
+    assert "waits" in str(returns[-1].content)
+    before = len(_retries(rig.script.requests[start][0]))
+    assert len(_retries(rig.script.requests[-1][0])) == before
+    for _ in range(3):
+        rig.script.reply = _steps()
+        outcome = await rig.turn(agent)
+    goal = _goal_file(rig, agent)
+    assert (goal["status"], goal["idle_turns"]) == ("active", 0)
+    assert goal["waits"][0]["reason"] == "a week of readings"
+    assert "waits: a week of readings" in _turn_prompt(rig)
+    # The completed milestone ends the mark, and idle turns count again.
+    done = [
+        {"content": "Fit the model", "status": "completed"},
+        {"content": "Check a week of data", "status": "completed"},
+        {"content": "Write the report", "status": "pending"},
+    ]
+    rig.script.reply = _steps(("write_plan", {"items": done}))
+    await rig.turn(agent)
+    goal = _goal_file(rig, agent)
+    assert goal["waits"] == []
+    assert goal["idle_turns"] == 0
+    rig.script.reply = _steps()
+    await rig.turn(agent)
+    assert _goal_file(rig, agent)["idle_turns"] == 1
+
+
 async def test_a_turn_with_no_progress_gets_one_nudge(rig: Rig) -> None:
     agent = await rig.agent(capabilities=GOAL_CAPABILITIES)
     _write_goal(rig, agent)

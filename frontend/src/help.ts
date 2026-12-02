@@ -343,7 +343,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "turns.goal_stall_turns": {
     label: "Goal stall turns",
-    help: "Code agents only. The agent distils its goal from the operator instructions. A turn makes progress when it completes a milestone of the plan, or when the verifier accepts the goal. After this count of turns in a row with no progress, the goal escalates: the agent must ask the operator with a request in requests/OPERATOR.md instead of going on. Your decision on a request, or a change of the operator instructions, ends the escalation. 1 to 100. The default is 6.",
+    help: "Code agents only. The agent distils its goal from the operator instructions. A turn makes progress when it completes a milestone of the plan, or when the verifier accepts the goal. A turn with no progress counts only when the agent had goal work it could do: a turn while each open milestone waits for time or outside data does not count. After this count of turns in a row, the goal escalates: the agent must ask the operator with a request in requests/OPERATOR.md instead of going on. Your decision on a request, or a change of the operator instructions, ends the escalation. 1 to 100. The default is 6.",
   },
   "capabilities.thinking": {
     label: "Thinking",

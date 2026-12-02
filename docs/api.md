@@ -206,7 +206,7 @@ every default value.
 | `turns.attention_interval_minutes` | integer | `60` | 0 to 1440. Code agents only. The minimum time between two attention turns. |
 | `turns.attention_turns_per_day` | integer | `6` | 0 to 288. Code agents only. The most attention turns in the last 24 hours. |
 | `turns.commit_reminder_hours` | integer | `6` | 1 to 168. Code agents only. A working tree that stays dirty for this time adds the wake reason `commit_reminder`. |
-| `turns.goal_stall_turns` | integer | `6` | 1 to 100. Code agents only. The agent distils its goal from the operator instructions (design-code-first section 11.2). After this count of ok turns in a row with an open goal and no milestone progress, the goal escalates: no follow-up turn comes, and the agent must ask the operator with `requests/OPERATOR.md` instead of going on. A request decision or a change of the operator instructions ends the escalation. TASK-100 removed `turns.goal`: an old definition with it still loads, and the next save leaves it out. |
+| `turns.goal_stall_turns` | integer | `6` | 1 to 100. Code agents only. The agent distils its goal from the operator instructions (design-code-first section 11.2). After this count of idle turns in a row, the goal escalates. An idle turn is an ok turn in which the goal loop ran, the agent had goal work that it could do (not every open milestone waits for time or outside data), and no milestone progressed. Then no follow-up turn comes, and the agent must ask the operator with `requests/OPERATOR.md` instead of going on. A request decision or a change of the operator instructions ends the escalation. TASK-100 removed `turns.goal`: an old definition with it still loads, and the next save leaves it out. |
 | `capabilities.thinking` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.announce_working_directory` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.report_stale_files` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
@@ -1731,6 +1731,7 @@ changes them.
     "idle_turns": 2,
     "requests_at_escalation": null,
     "claim": null,
+    "waits": [{"milestone": "...", "reason": "a week of readings", "at": "...", "turn": 5}],
     "verdicts": [
       {"at": "...", "turn": 4, "accepted": false, "faithful": true,
        "summary": "...", "criteria": [{"id": "c1", "met": false, "reason": "..."}]}
@@ -1748,7 +1749,9 @@ changes them.
   `stale` for a goal of older operator instructions before the next turn
   marks it.
 - `history[].event` is `set`, `distilled`, `revised`, `stale`, `claimed`,
-  `done`, `rejected`, `verify_failed`, `escalated` or `resumed`.
+  `done`, `rejected`, `verify_failed`, `waiting`, `wait_ended`,
+  `escalated` or `resumed`.
+- `waits` holds the open milestones that wait for time or outside data.
 - `progress` counts the milestones of each status.
 
 ### Repository of a code agent

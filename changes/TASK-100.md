@@ -7,9 +7,10 @@
   checks each criterion against the operator instructions and the
   evidence files (meter purpose `code_goal_verify`), and a rejection goes
   back to the agent. The turn check counts completed milestones of the
-  persistent plan instead of an empty plan. After
-  `turns.goal_stall_turns` turns (default 6) with no progress, the agent
-  must ask the operator with `requests/OPERATOR.md`. The chat screen shows
+  persistent plan instead of an empty plan. The agent can mark a
+  milestone as waiting for time or outside data; such turns do not count.
+  After `turns.goal_stall_turns` turns (default 6) with goal work and no
+  progress, the agent must ask the operator with `requests/OPERATOR.md`. The chat screen shows
   the goal, its criteria, the verdicts and the milestone progress.
 - Removed: the definition field `turns.goal` and the `[goal]` table of
   `agent.toml` (TASK-100). Old definitions load without the field, and an

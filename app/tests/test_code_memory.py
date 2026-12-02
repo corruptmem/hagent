@@ -8,6 +8,7 @@ call count. A path outside the memory folder never reaches the tree.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -18,9 +19,11 @@ from hagent_app.code.capabilities import (
     HELPER_MAX_CALLS,
 )
 from hagent_app.code.conversation import model_tool_name
+from hagent_app.code.goal import GoalFile, operator_sha
 from hagent_app.code.memory_store import MEMORY_FOLDER, TreeMemoryStore
 from hagent_app.code.repo_tools import Gate
 from hagent_app.code.repo_workspace import RepoFiles
+from hagent_app.repos import brain
 from hagent_app.tools.base import ToolContext
 from hagent_app.tools.conversation_tools import TURN_TOOLS
 from hagent_app.tools.tree_tools import TREE_TOOLS
@@ -108,6 +111,12 @@ async def test_a_stale_version_does_not_overwrite(files_rig: Rig) -> None:
     assert await store.list_paths("main/", limit=10) == ["main/notes.md"]
 
 
+def _done_goal(tree: Path, operator: str | None) -> None:
+    goal = GoalFile(text="Warm", operator_sha=operator_sha(operator), status="done")
+    (tree / ".hagent").mkdir(exist_ok=True)
+    brain.write_goal(tree, goal.model_dump(mode="json"))
+
+
 async def test_a_turn_with_the_file_tools_and_every_capability_runs(
     files_rig: Rig,
 ) -> None:
@@ -116,6 +125,8 @@ async def test_a_turn_with_the_file_tools_and_every_capability_runs(
     rig = files_rig
     agent = await rig.agent(capabilities={})
     assert all(agent.definition.capabilities.model_dump().values())
+    # A goal that the verifier accepted: the goal tests cover the rest.
+    _done_goal(rig.tree(agent), agent.definition.operator_instructions)
     await rig.turn(
         agent,
         ("write_file", {"path": "src/note.py", "content": "VALUE = 1\n"}),

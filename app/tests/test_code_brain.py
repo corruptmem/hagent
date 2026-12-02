@@ -222,6 +222,18 @@ async def test_the_backend_refuses_the_brain_paths(rig: Rig, path: str) -> None:
         await backend.remove(path)
 
 
+def test_one_helper_refuses_the_agent_writes_of_the_goal_file() -> None:
+    """Lead decision 4 (TASK-100): every refusal of an agent write to the
+    goal file goes through ``brain.refuses_agent_write``, so TASK-109 can
+    swap it in one place."""
+    assert brain.refuses_agent_write(brain.GOAL_FILE)
+    assert brain.refuses_agent_write("/repo/.hagent/goal.json")
+    assert brain.refuses_agent_write_parts([".hagent", "goal.json"])
+    assert not brain.refuses_agent_write("knowledge/goal.json")
+    for pattern in brain.APP_OWNED_PATTERNS:
+        assert pattern in READ_ONLY_PATTERNS
+
+
 def test_the_harness_patterns_mark_the_brain_folder_read_only() -> None:
     """AC3, layer 1."""
     assert ".hagent" in READ_ONLY_PATTERNS

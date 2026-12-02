@@ -108,6 +108,28 @@ def is_brain_parts(parts: Iterable[str]) -> bool:
     return False
 
 
+# The harness read-only patterns of the paths that ``refuses_agent_write``
+# refuses: the brain folder and each path below it.
+APP_OWNED_PATTERNS: tuple[str, ...] = (BRAIN_DIR, f"{BRAIN_DIR}/**")
+
+
+def refuses_agent_write(path: str) -> bool:
+    """The one check of a write of the agent to an app-owned path: the
+    executor, the file backend, ``git__restore`` and the harness patterns
+    (``APP_OWNED_PATTERNS``) use it. Today it refuses each brain path, and
+    so ``.hagent/goal.json`` (TASK-100): the agent changes its goal only
+    through the goal tools. The shell cannot write the folder either: the
+    worker binds it read-only, and a test copy leaves it out. TASK-109
+    replaces the read-only folder; this check must then still refuse
+    ``GOAL_FILE``."""
+    return is_brain_path(path)
+
+
+def refuses_agent_write_parts(parts: Iterable[str]) -> bool:
+    """``refuses_agent_write`` for a tree path split into its parts."""
+    return refuses_agent_write("/".join(parts))
+
+
 def _as_root() -> bool:
     return hasattr(os, "geteuid") and os.geteuid() == 0
 

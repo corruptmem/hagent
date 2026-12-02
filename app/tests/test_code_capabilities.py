@@ -237,6 +237,7 @@ async def test_a_turn_with_every_capability_runs(rig: Rig) -> None:
     assert {
         "set_goal",
         "claim_goal_done",
+        "wait_for_milestone",
         "run_code",
         "delegate_task",
         "run_workflow",

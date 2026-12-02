@@ -45,6 +45,7 @@ export function GoalDetails({ view }: { view: GoalView }) {
   const total = view.progress.total ?? 0;
   const verdict = goal?.verdicts.at(-1);
   const met = new Map(verdict?.criteria.map((c) => [c.id, c]) ?? []);
+  const waits = new Map(goal?.waits?.map((w) => [w.milestone, w.reason]) ?? []);
   return (
     <details className="transcript-goal" aria-label="Goal">
       <summary title={NOTES.goalPanel}>
@@ -117,6 +118,12 @@ export function GoalDetails({ view }: { view: GoalView }) {
                   {m.status}
                 </StatusChip>{" "}
                 {m.content}
+                {waits.has(m.content) ? (
+                  <span className="muted">
+                    {" "}
+                    (waits: {waits.get(m.content)})
+                  </span>
+                ) : null}
               </li>
             ))}
           </ul>

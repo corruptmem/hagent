@@ -45,7 +45,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from hagent_app.agents.store import record_code_commit
-from hagent_app.repos.brain import BRAIN_TOPS, is_brain_path
+from hagent_app.repos.brain import BRAIN_TOPS, refuses_agent_write
 from hagent_app.repos.git import BRANCH_REF, Git, GitError, Identity
 from hagent_app.repos.render import PROTECTED_PATHS
 from hagent_app.repos.tree import Refusal, read_file, write_file
@@ -538,7 +538,7 @@ async def restore(  # noqa: PLR0913 - one argument for each part of the restore
         msg = "name the files or folders to restore"
         raise AgentGitError(msg, "invalid_path")
     for path in paths:
-        if is_brain_path(path):
+        if refuses_agent_write(path):
             msg = (
                 f"{path} is a file of the conversation history; only the app writes it"
             )

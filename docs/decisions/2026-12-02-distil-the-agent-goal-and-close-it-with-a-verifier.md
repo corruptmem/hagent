@@ -71,10 +71,14 @@ mechanism. The new verifier replaces the plan verifier as its `verify`.
 5. The plan holds the milestones of the goal and persists in
    `.hagent/plan.json`. The turn check counts milestone progress, not an
    empty plan. A new, reworded or cancelled step is no progress, and a
-   revision of an open goal is no progress either. A turn
-   with no progress and no claim gets one nudge. After
-   `turns.goal_stall_turns` ok turns in a row with no progress (default 6),
-   the goal escalates. The app then starts no goal follow-up turn. The
+   revision of an open goal is no progress either. The agent can mark an
+   open milestone as waiting for time or outside data, with the reason
+   (`wait_for_milestone`). An idle turn is an ok turn in which the goal
+   loop ran, the agent had goal work that it could do (not every open
+   milestone waits), and no milestone progressed. A turn
+   with no progress and no claim gets one nudge, except while each open
+   milestone waits. After `turns.goal_stall_turns` idle turns in a row
+   (default 6), the goal escalates. The app then starts no goal follow-up turn. The
    verifier rejects the final answer until the agent has filed a request
    in `requests/OPERATOR.md`. A decision of the operator on such a
    request, or a change of the operator instructions, ends the escalation.
@@ -105,8 +109,13 @@ Tradeoffs:
   the operator instructions. It does not prove that the criterion keeps
   their meaning. The judge checks that (`faithful`).
 - A goal that waits for outside data (for example a week of readings)
-  makes no progress for some turns, and it can escalate. The operator then
-  decides the request, which ends the escalation.
+  makes no progress for some turns. The wait mark keeps those turns out of
+  the idle count. The agent sets the mark itself, so an agent can mark
+  each milestone as waiting and never escalate. The trajectory judge and
+  the reasons in the goal panel make that visible.
+- The escalation is a request for new operator instructions. TASK-86
+  (asynchronous questions to the operator) should replace it with a
+  question that needs no change of the instructions.
 
 ## Alternatives Considered
 

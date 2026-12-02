@@ -25,8 +25,15 @@ Terms:
 - **Milestone progress**: a step that the plan held at the start of the
   turn is ``completed`` at its end, or the verifier accepted the goal. A
   new, reworded or cancelled step is no progress.
-- **Escalated goal**: a goal with no milestone progress in
-  ``turns.goal_stall_turns`` ok turns in a row. The agent must then ask the
+- **Waiting milestone**: an open milestone that the agent marked as
+  waiting for time or outside data, with the reason
+  (``wait_for_milestone``). The mark ends when the milestone is no longer
+  open in the plan.
+- **Idle turn**: an ok turn in which the goal loop ran (the verifier
+  checked a final answer), the agent had goal work it could do (not every
+  open milestone waits), and no milestone progressed.
+- **Escalated goal**: a goal with ``turns.goal_stall_turns`` idle turns in
+  a row. The agent must then ask the
   operator through a request (``requests/OPERATOR.md``) instead of going
   on. A decision of the operator or a change of the operator instructions
   ends it.
@@ -142,6 +149,15 @@ class Claim(_Model):
     evidence: list[Evidence] = Field(default_factory=list)
 
 
+class MilestoneWait(_Model):
+    """The mark of a milestone that waits for time or outside data."""
+
+    milestone: str
+    reason: str
+    at: str
+    turn: int
+
+
 class GoalEvent(_Model):
     """One event of the history of the goal."""
 
@@ -167,6 +183,7 @@ class GoalFile(_Model):
     idle_turns: int = 0
     requests_at_escalation: int | None = None
     claim: Claim | None = None
+    waits: list[MilestoneWait] = Field(default_factory=list)
     verdicts: list[Verdict] = Field(default_factory=list)
     history: list[GoalEvent] = Field(default_factory=list)
 
@@ -274,12 +291,13 @@ GOAL_FRAME = (
     "You distilled it from the operator instructions:\n{goal}\n"
     "Done criteria:\n{criteria}\n"
     "Keep the milestones of the goal in the plan. The plan persists across "
-    "turns: mark a milestone completed when it is done, and keep it as it is "
-    "while it waits. When each criterion is met, call `claim_goal_done` with "
-    "the evidence. A verifier decides; you cannot mark the goal done. The "
-    "final text is then a short progress report: what you did, what you "
-    "found, and what is next. Leave the code of the agent running, and "
-    "commit the work when it is done."
+    "turns: mark a milestone completed when it is done. When a milestone "
+    "waits for time or outside data, keep it open and mark it with "
+    "`wait_for_milestone` and the reason. When each criterion is met, call "
+    "`claim_goal_done` with the evidence. A verifier decides; you cannot "
+    "mark the goal done. The final text is then a short progress report: "
+    "what you did, what you found, and what is next. Leave the code of the "
+    "agent running, and commit the work when it is done."
 )
 DISTIL_FRAME = (
     "First handle each wake reason of the prompt. Then distil your goal from "
@@ -377,6 +395,8 @@ class GoalState:
     instructions: str = ""
     # The goal was set or accepted in this turn.
     changed: bool = False
+    # The verifier checked a final answer in this turn: the goal loop ran.
+    ran: bool = False
 
     @property
     def sha(self) -> str:
@@ -450,6 +470,64 @@ class GoalState:
             await asyncio.to_thread(brain.write_goal, self.tree, data)
         except Exception:
             _LOG.exception("the goal write failed")
+
+    async def _open_steps(self) -> list[str]:
+        if self.plan is None:
+            return []
+        return [
+            i.content
+            for i in await self.plan.get_items()
+            if i.status not in (TaskStatus.completed, TaskStatus.cancelled)
+        ]
+
+    async def _prune_waits(self) -> None:
+        """Drop the wait marks of the milestones that are no longer open."""
+        goal = self.goal
+        if goal is None or not goal.waits:
+            return
+        open_steps = set(await self._open_steps())
+        goal.waits = [w for w in goal.waits if w.milestone in open_steps]
+
+    async def all_waiting(self) -> bool:
+        """True when the plan has open milestones and each one waits: the
+        agent has no goal work that it can do now."""
+        goal = self.goal
+        open_steps = await self._open_steps()
+        if goal is None or not open_steps:
+            return False
+        waiting = {w.milestone for w in goal.waits}
+        return all(step in waiting for step in open_steps)
+
+    async def wait_for_milestone(self, milestone: str, reason: str) -> str:
+        """Mark an open milestone as waiting, or end the mark."""
+        goal = self.goal
+        if goal is None or self.distil:
+            return "Refused: " + DISTIL_GAP
+        if self.plan is None:
+            return "Refused: the plan tools are off, so there are no milestones."
+        milestone = milestone.strip()
+        if milestone not in await self._open_steps():
+            return (
+                "Refused: no open milestone of the plan has this exact text. "
+                "Copy the content of the plan step."
+            )
+        goal.waits = [w for w in goal.waits if w.milestone != milestone]
+        reason = reason.strip()[:MAX_CRITERION]
+        at = self._at()
+        if reason:
+            goal.waits.append(
+                MilestoneWait(milestone=milestone, reason=reason, at=at, turn=self.turn)
+            )
+            goal.event(at, self.turn, "waiting", f"{milestone}: {reason}")
+            text = "The milestone waits."
+        else:
+            goal.event(at, self.turn, "wait_ended", milestone)
+            text = "The milestone no longer waits."
+        await self.save()
+        return (
+            f"{text} While each open milestone waits, a turn without progress "
+            "does not count toward an escalation."
+        )
 
     async def progress(self) -> bool:
         """Milestone progress in this turn so far."""
@@ -575,7 +653,19 @@ class GoalState:
             done."""
             return await self.claim_goal_done(summary, evidence)
 
-        return [ModelTool(set_goal), ModelTool(claim_goal_done)]
+        async def wait_for_milestone(milestone: str, reason: str) -> str:
+            """Mark an open milestone of the plan as waiting for time or for
+            outside data, for example a week of readings. `milestone` is the
+            exact content of the plan step. `reason` says what it waits for;
+            an empty reason ends the mark. The mark ends by itself when the
+            step is completed or cancelled."""
+            return await self.wait_for_milestone(milestone, reason)
+
+        return [
+            ModelTool(set_goal),
+            ModelTool(claim_goal_done),
+            ModelTool(wait_for_milestone),
+        ]
 
     # -------------------------------------------------------- the verifier
 
@@ -587,6 +677,7 @@ class GoalState:
         ends ok with the answer as its progress report, and the goal stays
         open."""
         last = ctx.retry >= ctx.max_retries
+        self.ran = True
         goal = self.goal
         if not self.has_operator:
             return None
@@ -601,7 +692,13 @@ class GoalState:
         if goal.claim is not None:
             gap = await self._judge(goal, goal.claim)
             return None if last else gap
-        if last or ctx.retry > 0 or await self.progress() or self.changed:
+        if (
+            last
+            or ctx.retry > 0
+            or self.changed
+            or await self.progress()
+            or await self.all_waiting()
+        ):
             return None
         return NUDGE_GAP
 
@@ -736,10 +833,13 @@ class GoalState:
             return None, False
         if goal.status == "escalated":
             return None, False
+        await self._prune_waits()
         progress = await self.progress() or self.changed
         if progress:
             goal.idle_turns = 0
-        else:
+        elif self.ran and not await self.all_waiting():
+            # An idle turn: the goal loop ran, and the agent had goal work
+            # that it could do.
             goal.idle_turns += 1
             if goal.idle_turns >= self.stall_turns:
                 goal.status = "escalated"
@@ -777,6 +877,9 @@ class GoalState:
             lines.append(
                 f"Turns in a row with no milestone progress: {goal.idle_turns} "
                 f"of {self.stall_turns}."
+            )
+            lines.extend(
+                f'Milestone "{w.milestone}" waits: {w.reason}.' for w in goal.waits
             )
         if goal.verdicts:
             last = goal.verdicts[-1]
