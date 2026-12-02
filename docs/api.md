@@ -957,23 +957,34 @@ initial = "eco"
   `freshness.stale_after_seconds` or
   `outputs.<key>.stale_after_seconds`), and the last valid version stays.
   Both fields belong to the app: the output spec in HA does not have them.
-- **Stale output.** A required output is **stale** when its newest write
-  in the mode of the agent (live or shadow) is older than its staleness
-  duration. A write is a value in `outputs` of a result or an `output.set`
-  call. A confirmation (the same value sent again) counts. An output with
-  no write counts from its creation. Every 60 seconds, the app checks the
-  stale outputs of each code agent that is on, in live and in shadow
-  mode. For each new set of stale outputs, it adds one `error` reason to
-  the pending wake (see "Wake reasons of a code agent"). The fingerprint
-  is `stale_outputs:<keys>` (the keys, sorted and joined with commas),
-  and the source is `stale_outputs`. The text names each key, the time
-  since its last write and its duration. It also tells the agent to write
-  or confirm each required output within its duration, or to set
-  `required = false`. The same set adds no second reason. When no output
-  is stale, the warning clears: a reason that still waits goes, and the
-  next stale set adds a new reason. The app stores the reported set of
-  each agent (table `code_stale_outputs`), so an app restart adds no
-  second reason for a set that is still stale.
+- **Stale output.** A required output is **stale** when the time since
+  its newest write in the mode of the agent (live or shadow) is longer
+  than its staleness duration. A write is a value in `outputs` of a result
+  or an `output.set` call. A confirmation (the same value sent again)
+  counts. The count starts at the latest of the newest write, the creation
+  of the output and the last mode change of the agent (the first version
+  with the current mode). So a switch between live and shadow mode gives
+  each output a full duration. Every 60 seconds, the app checks the stale
+  outputs of each code agent that is on, in live and in shadow mode. It
+  adds an `error` reason to the pending wake (see "Wake reasons of a code
+  agent"). The fingerprint is `stale_outputs:<keys>` (the keys, sorted and
+  joined with commas), and the source is `stale_outputs`. The text names
+  each key, the time since its last write and its duration. It also tells
+  the agent to write or confirm each required output within its duration,
+  or to set `required = false`. The app stores the reported set of each
+  agent (table `code_stale_outputs`), so an app restart adds no second
+  reason. The rules:
+  - A set with a key that the last reported set does not have adds a
+    reason at once. A reason of the old set that still waits goes.
+  - Another set with no new key adds no reason while the warning is open.
+  - When no output is stale, the warning clears, and its waiting reason
+    goes. A set with no new key adds a reason again only after the warning
+    stayed clear for one hour (`STALE_REWARN_HOLD`). So an output that
+    goes stale and fresh again and again starts at most one turn an hour.
+  - The fix-attempt rule applies. When a reload opens a fix attempt on the
+    reason, and the same set is still stale one staleness duration (the
+    longest of the set) after the new worker took over, the app reports
+    the set once more. That report fails the attempt.
 
 The fields of a declared input. Each input has `platform`, `name` (1 to
 64 characters, no control or format characters) and an optional `icon`
@@ -3235,7 +3246,8 @@ Outputs tab of the UI shows this list. Each item also has these fields:
      shows the age from `changed_at` and `last` instead.
   4. `stale`: the output is required, and the current write is older
      than its staleness duration (TASK-126, see "agent.toml"). A
-     confirmation counts as a write.
+     confirmation counts as a write. After a mode change, the count
+     starts at the change.
   5. `fresh`: none of the above.
 
 A write has this form:

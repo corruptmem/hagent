@@ -2484,15 +2484,22 @@ duration: `stale_after_seconds` of the output, else of `[freshness]`
 `output.set` call. An invalid value keeps the last valid version.
 
 The wake service checks the required outputs every 60 seconds, in live
-and in shadow mode. A required output is stale when its newest write in
-the mode of the agent is older than its duration. An output with no write
-counts from its creation. For each new set of stale outputs, the service
-adds one failure with the fingerprint `stale_outputs:<keys>`. It enters
-the pending wake as an `error` reason. So it merges, wakes the agent and
-blocks after the fix attempts like an exception. Its text says that the
-agent must keep each required output up to date, or mark it optional. The
-same set adds no second failure. When no output is stale, the warning
-clears, and a pending failure of the set goes. The Outputs tab uses the
+and in shadow mode. A required output is stale when the time since its
+newest write in the mode of the agent is longer than its duration. The
+count starts at the latest of that write, the creation of the output and
+the last mode change. For a set of stale outputs with a new key, the
+service adds one failure with the fingerprint `stale_outputs:<keys>`. It
+enters the pending wake as an `error` reason. So it merges and wakes the
+agent like an exception. Its text says that the agent must keep each
+required output up to date, or mark it optional. The service stores the
+reported set, so the same set adds no second failure, also after a
+restart. When no output is stale, the warning clears, and a pending
+failure of the set goes. A set with no new key warns again only after the
+warning stayed clear for one hour, so a flapping output cannot start a
+turn each time. After a reload opens a fix attempt on the failure, the
+service reports the set once more if it is still stale one duration after
+the new worker took over. That report fails the attempt, so the block
+rule applies. The Outputs tab uses the
 same rule: a required output is fresh within its duration and stale after
 it. An optional output shows only the age of its value.
 

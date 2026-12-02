@@ -7,7 +7,9 @@
   bad value makes the file invalid, so the last valid version stays.
 - The wake service checks the stale required outputs and adds one
   ``error`` reason for each new set, in live and in shadow mode. The same
-  set adds no second reason. When no output is stale, the warning clears.
+  set adds no second reason, also after a restart. A cleared set with no
+  new key warns again only after one hour (flapping). A fix attempt on the
+  warning fails when the set is still stale one duration after the reload.
 - The per-invocation check of TASK-108 is gone: an invocation that writes
   no output has no failure.
 """
@@ -23,6 +25,7 @@ from typing import Any
 
 import pytest
 from hagent_app.agents.models import Agent
+from hagent_app.code import wake_store
 from hagent_app.code.agent_toml import (
     DEFAULT_ENTRY,
     DEFAULT_STALE_AFTER,
@@ -244,7 +247,8 @@ async def test_a_stale_set_warns_once_and_clears_after_a_write(se: StaleEnv) -> 
     await env.waker.check_stale_outputs()
     assert (await env.pending(agent)).empty()
 
-    # A new stale episode warns again.
+    # A new stale episode after the hold warns again.
+    env.clock.advance(minutes=61)
     se.stale[agent.id] = [_stale(env, "flow", 6)]
     await env.waker.check_stale_outputs()
     wake = await env.pending(agent)
@@ -267,18 +271,107 @@ async def test_a_changed_set_warns_again_and_a_turn_gets_it(se: StaleEnv) -> Non
     assert list((await env.pending(agent)).failures) == ["stale_outputs:flow,mode"]
 
 
-async def test_a_changed_set_without_a_turn_replaces_the_old_reason(
+async def test_a_new_key_replaces_the_old_reason_and_a_smaller_set_does_not(
     se: StaleEnv,
 ) -> None:
     env = se.env
     agent = await env.agent()
+    se.stale[agent.id] = [_stale(env, "flow", 6)]
+    await env.waker.check_stale_outputs()
+    # mode goes stale too, with no turn in between: a new key warns at once
+    # and the old reason goes.
+    se.stale[agent.id] = [_stale(env, "flow", 7), _stale(env, "mode", 6)]
+    await env.waker.check_stale_outputs()
+    assert list((await env.pending(agent)).failures) == ["stale_outputs:flow,mode"]
+    # mode got a write: no new key, so no new reason.
+    se.stale[agent.id] = [_stale(env, "flow", 8)]
+    await env.waker.check_stale_outputs()
+    wake = await env.pending(agent)
+    assert list(wake.failures) == ["stale_outputs:flow,mode"]
+    assert wake.failures["stale_outputs:flow,mode"].count == 1
+
+
+async def test_a_flapping_output_warns_at_most_once_an_hour(se: StaleEnv) -> None:
+    """S1: a change-only writer goes stale and fresh again and again. The
+    same set warns again only after it stayed clear for the hold."""
+    env = se.env
+    agent = await env.agent()
+    se.stale[agent.id] = [_stale(env, "flow", 6)]
+    await env.waker.check_stale_outputs()
+    assert len(await env.turn()) == 1
+    for _ in range(5):
+        env.clock.advance(minutes=2)
+        se.stale[agent.id] = []
+        await env.waker.check_stale_outputs()
+        env.clock.advance(minutes=6)
+        se.stale[agent.id] = [_stale(env, "flow", 6)]
+        await env.waker.check_stale_outputs()
+        assert (await env.pending(agent)).empty()
+        assert await env.turn() == []
+    # A new key within the hold warns at once.
+    se.stale[agent.id] = [_stale(env, "flow", 7), _stale(env, "mode", 6)]
+    await env.waker.check_stale_outputs()
+    assert list((await env.pending(agent)).failures) == ["stale_outputs:flow,mode"]
+    assert len(await env.turn()) == 1
+    # Clear for longer than the hold: the same set warns again.
+    se.stale[agent.id] = []
+    await env.waker.check_stale_outputs()
+    env.clock.advance(minutes=61)
     se.stale[agent.id] = [_stale(env, "flow", 6), _stale(env, "mode", 6)]
     await env.waker.check_stale_outputs()
     assert list((await env.pending(agent)).failures) == ["stale_outputs:flow,mode"]
-    # mode got a write; flow is still stale. No turn ran in between.
-    se.stale[agent.id] = [_stale(env, "flow", 7)]
+
+
+async def test_a_fix_that_does_not_work_fails_its_fix_attempt(se: StaleEnv) -> None:
+    """S3: a reload opened a fix attempt on the warning. The same set is
+    still stale one staleness duration after the new worker took over: the
+    set is reported once more, so the attempt fails."""
+    env = se.env
+    agent = await env.agent()
+    fingerprint = "stale_outputs:flow"
+    se.stale[agent.id] = [_stale(env, "flow", 6)]
     await env.waker.check_stale_outputs()
-    assert list((await env.pending(agent)).failures) == ["stale_outputs:flow"]
+    assert len(await env.turn()) == 1
+    # The turn committed a fix: a reload opened an attempt, and the new
+    # worker took over at once.
+    opened = env.clock.now.isoformat()
+    await env.db.run(
+        lambda c: wake_store.put_fingerprint(
+            c,
+            wake_store.FingerprintRow(
+                agent.id,
+                fingerprint,
+                attempt_at=opened,
+                attempt_turn=1,
+                adopted_at=opened,
+                last_at=opened,
+            ),
+        )
+    )
+
+    async def failed() -> int:
+        row = await env.db.run(
+            lambda c: wake_store.get_fingerprint(c, agent.id, fingerprint)
+        )
+        assert row is not None
+        return row.failed_attempts
+
+    # Within the duration: nothing yet.
+    env.clock.advance(minutes=4)
+    await env.waker.check_stale_outputs()
+    assert (await env.pending(agent)).empty()
+    assert await failed() == 0
+    # One duration after the take-over: the attempt fails, and a new
+    # reason waits.
+    env.clock.advance(minutes=2)
+    await env.waker.check_stale_outputs()
+    assert await failed() == 1
+    assert fingerprint in (await env.pending(agent)).failures
+    # Once for each attempt: no more reports while no new attempt opens.
+    env.clock.advance(minutes=10)
+    await env.waker.check_stale_outputs()
+    assert await failed() == 1
+    assert (await env.pending(agent)).failures[fingerprint].count == 1
 
 
 async def test_a_restart_does_not_warn_again_for_the_same_set(
@@ -311,9 +404,11 @@ async def test_a_restart_does_not_warn_again_for_the_same_set(
         assert list((await restarted.pending(agent)).failures) == [
             "stale_outputs:flow,mode"
         ]
-        # Cleared, then the old set again: a new warning.
+        # Cleared for longer than the hold, then the old set again: a new
+        # warning.
         se.stale[agent.id] = []
         await restarted.waker.check_stale_outputs()
+        restarted.clock.advance(minutes=61)
         se.stale[agent.id] = [_stale(env, "flow", 6), _stale(env, "mode", 6)]
         await restarted.waker.check_stale_outputs()
         entry = (await restarted.pending(agent)).failures["stale_outputs:flow,mode"]

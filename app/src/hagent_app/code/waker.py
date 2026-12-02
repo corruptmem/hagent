@@ -354,6 +354,93 @@ def stale_text(stale: Sequence[StaleOutput], now: datetime) -> str:
     )
 
 
+# A cleared stale-outputs warning warns again for a set with no new key only
+# after it stayed clear this long (a runaway guard: an output that goes
+# stale and fresh again and again starts at most one turn per hour).
+STALE_REWARN_HOLD = timedelta(hours=1)
+
+
+def _drop_pending(
+    conn: sqlite3.Connection, agent_id: str, fingerprint: str, at: str
+) -> None:
+    row = wake_store.load(conn, agent_id)
+    if fingerprint in row.wake.failures:
+        row.wake.drop_fingerprint(fingerprint)
+        wake_store.save(conn, agent_id, row, at)
+
+
+def _stale_decision(
+    conn: sqlite3.Connection,
+    agent_id: str,
+    stale: Sequence[StaleOutput],
+    now: datetime,
+) -> str | None:
+    """Update the stored warning of the agent for the stale outputs at
+    ``now``. Return the fingerprint to report, or ``None``. The caller holds
+    a transaction.
+
+    - No stale output: an open warning clears, and its waiting reason goes.
+    - A set with a key that the last reported set does not have: report it
+      at once.
+    - Another set (no new key): no report while the warning is open, or
+      while it was clear for less than ``STALE_REWARN_HOLD`` (it opens
+      again). After the hold, report it.
+    - The same set, still open: report it once more when a fix attempt is
+      open on it and the new worker took over at least one staleness
+      duration ago, so that the attempt fails (``_fails_attempt``).
+    """
+    at = now.isoformat()
+    row = wake_store.get_stale(conn, agent_id)
+    keys = sorted({s.key for s in stale})
+    if not keys:
+        if row is not None and row.cleared_at is None:
+            row.cleared_at = at
+            wake_store.put_stale(conn, row)
+            _drop_pending(conn, agent_id, row.fingerprint, at)
+        return None
+    if row is not None and set(keys) <= set(row.keys):
+        if row.cleared_at is None:
+            return _recheck(conn, row, keys, stale, now)
+        if now - datetime.fromisoformat(row.cleared_at) < STALE_REWARN_HOLD:
+            row.cleared_at = None
+            wake_store.put_stale(conn, row)
+            return None
+    fingerprint = stale_fingerprint(stale)
+    if row is not None and row.fingerprint != fingerprint:
+        # A reason of the old set that still waits is out of date.
+        _drop_pending(conn, agent_id, row.fingerprint, at)
+    wake_store.put_stale(conn, wake_store.StaleRow(agent_id, fingerprint, keys, at))
+    return fingerprint
+
+
+def _recheck(
+    conn: sqlite3.Connection,
+    row: wake_store.StaleRow,
+    keys: list[str],
+    stale: Sequence[StaleOutput],
+    now: datetime,
+) -> str | None:
+    """The fingerprint of an open warning to report once more for its open
+    fix attempt, or ``None``."""
+    if keys != sorted(row.keys):
+        return None
+    fp = wake_store.get_fingerprint(conn, row.agent_id, row.fingerprint)
+    if (
+        fp is None
+        or fp.attempt_at is None
+        or fp.adopted_at is None
+        or fp.blocked_at is not None
+        or row.recheck_attempt == fp.attempt_at
+    ):
+        return None
+    wait = timedelta(seconds=max(s.seconds for s in stale))
+    if now - datetime.fromisoformat(fp.adopted_at) < wait:
+        return None
+    row.recheck_attempt = fp.attempt_at
+    wake_store.put_stale(conn, row)
+    return row.fingerprint
+
+
 def failure_of(record: CodeRecord) -> Failure | None:
     """The wake failure of an invocation record, or ``None``.
 
@@ -1690,38 +1777,22 @@ class Waker:
     async def _stale_check(
         self, agent_id: str, stale: Sequence[StaleOutput], now: datetime
     ) -> None:
-        # The last reported set lives in the database (``code_stale_outputs``),
-        # so an app restart gives no second warning for the same set, and
-        # so never a failed fix attempt.
-        fingerprint = stale_fingerprint(stale) if stale else None
         at = now.isoformat()
 
-        def swap(conn: sqlite3.Connection) -> str | None:
-            """Store the new set. Return the old one when the set changed,
-            after its pending reason went; else the new one."""
+        def decide(conn: sqlite3.Connection) -> str | None:
             with transaction(conn):
-                last = wake_store.reported_stale(conn, agent_id)
-                if last == fingerprint:
-                    return fingerprint
-                if last is not None:
-                    # A reason of the old set that still waits is out of date.
-                    row = wake_store.load(conn, agent_id)
-                    if last in row.wake.failures:
-                        row.wake.drop_fingerprint(last)
-                        wake_store.save(conn, agent_id, row, at)
-                wake_store.set_reported_stale(conn, agent_id, fingerprint, at)
-                return last
+                return _stale_decision(conn, agent_id, stale, now)
 
         async with self._state(agent_id).lock:
-            last = await self.parts.db.run(swap)
-        if fingerprint is None or last == fingerprint:
+            fingerprint = await self.parts.db.run(decide)
+        if fingerprint is None:
             return
         await self.failure(
             agent_id,
             Failure(
                 fingerprint=fingerprint,
                 kind="error",
-                at=now.isoformat(),
+                at=at,
                 source=STALE_SOURCE,
                 case=stale_text(stale, now),
             ),

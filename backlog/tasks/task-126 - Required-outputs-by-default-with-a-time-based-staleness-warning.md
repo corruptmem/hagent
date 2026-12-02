@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-02 08:36'
-updated_date: '2026-12-02 09:14'
+updated_date: '2026-12-02 09:27'
 labels: []
 dependencies: []
 priority: high
@@ -47,4 +47,6 @@ Built: agent_toml.py makes each output required (required = false opts out; the 
 Follow-up: a stored form from before TASK-126 is stored again on a reload of the same file (declarations._same_outputs_rule), so required = false takes effect without a file edit; test added. A changed stale set drops the pending reason of the old set (Waker._drop_pending); test added.
 
 Lead follow-up: the reported stale set is stored per agent (table code_stale_outputs, migration 20261202091040), so an app restart adds no second reason and never fails a fix attempt; restart test added. Merged impl2: task files and uv.lock taken from task-125, client modules regenerated (no change) and wheel hash updated with wheel --lock; help.ts entries checked.
+
+Review S1-S3: code_stale_outputs keeps keys, cleared_at and recheck_attempt (migration not yet merged, so edited in place). S1: a cleared set with no new key warns again only after STALE_REWARN_HOLD (1 h); a new key warns at once; a smaller set adds nothing. S2: staleness counts from the latest of the last write, the creation and the last mode change (staleness.mode_since from agent_versions); tab and check share it. S3: when a fix attempt is open on the warning and the set is still stale one duration after adopted_at, the set is reported once per attempt, so _fails_attempt counts it. Tests: flap, new key, smaller set, fix attempt, restart with hold, mode switch both directions.
 <!-- SECTION:NOTES:END -->

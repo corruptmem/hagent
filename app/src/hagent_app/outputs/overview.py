@@ -26,6 +26,7 @@ Terms:
      agent. The tab shows the age instead (``changed_at``).
   4. ``stale``: the output is required, and its current write is older
      than its staleness duration. A live confirmation counts as a write.
+     After a mode change, the count starts at the change (``staleness``).
   5. ``fresh``: none of the above.
 
 """
@@ -38,7 +39,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from hagent_app.outputs import history
-from hagent_app.outputs.staleness import is_stale
+from hagent_app.outputs.staleness import is_stale, latest, mode_since
 from hagent_app.outputs.store import OutputRow
 
 type Freshness = Literal["fresh", "stale", "missing", "unavailable"] | None
@@ -47,23 +48,26 @@ type Freshness = Literal["fresh", "stale", "missing", "unavailable"] | None
 type LinkState = Literal["link_down", "withheld"] | None
 
 
-def freshness(
+def freshness(  # noqa: PLR0913 - the parts of one state
     last: history.Write | None,
     *,
     stale_after: int | None,
     now: datetime,
     link: LinkState,
     shadow: bool,
+    switched: str | None = None,
 ) -> Freshness:
     """The freshness of one output. ``stale_after`` is the staleness
-    duration of a required output, or ``None`` for an optional output."""
+    duration of a required output, or ``None`` for an optional output.
+    ``switched`` is the time of the last mode change, or ``None``."""
     if last is None:
         return "missing"
     if is_empty(last.value) or (not shadow and link is not None):
         return "unavailable"
     if stale_after is None:
         return None
-    return "stale" if is_stale(last.written_at, stale_after, now) else "fresh"
+    since = latest(last.written_at, switched) or last.written_at
+    return "stale" if is_stale(since, stale_after, now) else "fresh"
 
 
 def is_empty(value: Any) -> bool:
@@ -86,6 +90,7 @@ def overview(  # noqa: PLR0913 - the parts of one state
     costs at most three indexed reads, so the cost does not grow past the
     bound of the history."""
     items: list[dict[str, Any]] = []
+    switched = mode_since(conn, agent_id, shadow=shadow) if required else None
     for row in rows:
         live = history.latest(conn, agent_id, row.key, shadow=False)
         if live is None and row.value_at is not None:
@@ -127,6 +132,7 @@ def overview(  # noqa: PLR0913 - the parts of one state
                     now=now,
                     link=link,
                     shadow=shadow,
+                    switched=switched,
                 ),
             }
         )

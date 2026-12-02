@@ -742,3 +742,86 @@ async def test_the_actions_view_holds_only_ha_writes(env: Env) -> None:
     assert denied[1]["reason"] == "light.b is not in the control scope"
     every = await env.h.db.run(rows(None))
     assert {r["id"] for r in every} == {r["id"] for r in done + denied}
+
+
+def _switch(agent_id: str, mode: str, at: str) -> Any:
+    """Add an agent version with ``mode`` at the time ``at``: a copy of the
+    newest version."""
+
+    def run(conn: sqlite3.Connection) -> None:
+        conn.execute(
+            "INSERT INTO agent_versions (agent_id, version, definition, change,"
+            " created_at) SELECT agent_id, version + 1,"
+            " json_set(definition, '$.mode', ?), 'edit', ? FROM agent_versions"
+            " WHERE agent_id = ? ORDER BY version DESC LIMIT 1",
+            (mode, at, agent_id),
+        )
+
+    return run
+
+
+async def test_a_mode_switch_gives_each_output_a_full_duration(env: Env) -> None:
+    """S2: the count starts at the later of the creation and the last mode
+    change, in both directions, for the check and for the tab."""
+    agent = await env.agent()
+    await _create(env, agent, ROOM)
+    await _set(env, agent, {"room": "Hall"}, "inv-1")
+    old = "2026-01-01T00:00:00+00:00"
+
+    def age(conn: sqlite3.Connection) -> None:
+        conn.execute(
+            "UPDATE managed_outputs SET created_at = ?, value_at = ?,"
+            " last_confirmed = ? WHERE agent_id = ?",
+            (old, old, old, agent.id),
+        )
+        conn.execute(
+            "UPDATE output_writes SET written_at = ? WHERE agent_id = ?",
+            (old, agent.id),
+        )
+        conn.execute(
+            "UPDATE agent_versions SET created_at = ? WHERE agent_id = ?",
+            (old, agent.id),
+        )
+
+    await env.h.db.run(age)
+    switch = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+
+    def stale(now: datetime, *, shadow: bool) -> Any:
+        def run(conn: sqlite3.Connection) -> list[str]:
+            found = stale_outputs(conn, agent.id, {"room": 300}, shadow=shadow, now=now)
+            return [s.key for s in found]
+
+        return run
+
+    def tab(now: datetime, *, shadow: bool) -> Any:
+        def run(conn: sqlite3.Connection) -> Any:
+            [item] = output_overview(
+                conn,
+                agent.id,
+                list_for(conn, agent.id),
+                required={"room": 300},
+                shadow=shadow,
+                link=None,
+                now=now,
+            )
+            return item["freshness"]
+
+        return run
+
+    # Live with an old write and no mode change: stale.
+    assert await env.h.db.run(stale(switch, shadow=False)) == ["room"]
+    # Live to shadow: no shadow write yet, a full duration from the switch.
+    await env.h.db.run(_switch(agent.id, "shadow", switch.isoformat()))
+    assert await env.h.db.run(stale(switch + timedelta(minutes=4), shadow=True)) == []
+    assert await env.h.db.run(stale(switch + timedelta(minutes=6), shadow=True)) == [
+        "room"
+    ]
+    # Shadow back to live: the old live write does not count against it.
+    back = switch + timedelta(hours=1)
+    await env.h.db.run(_switch(agent.id, "live", back.isoformat()))
+    assert await env.h.db.run(stale(back + timedelta(minutes=4), shadow=False)) == []
+    assert await env.h.db.run(tab(back + timedelta(minutes=4), shadow=False)) == "fresh"
+    assert await env.h.db.run(stale(back + timedelta(minutes=6), shadow=False)) == [
+        "room"
+    ]
+    assert await env.h.db.run(tab(back + timedelta(minutes=6), shadow=False)) == "stale"
