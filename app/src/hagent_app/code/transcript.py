@@ -15,6 +15,10 @@ Sources, with no second copy:
 - ``code_repo_events``: the agent.toml update entries of the prompt of a
   turn, between the event cursor of the run that the turn continued from
   and the cursor of its own run.
+- ``code_repo_events`` (TASK-116): the ``compaction_steps`` events of a
+  turn. Each one holds the messages of the turn that a compaction
+  removed from the history (``code/compaction_steps.py``). The parts of
+  these messages come before the parts of the snapshot.
 
 Terms:
 
@@ -93,6 +97,7 @@ from pydantic_ai.messages import (
     CapabilityPart,
     CompactionPart,
     ModelMessage,
+    ModelMessagesTypeAdapter,
     ModelRequest,
     ModelResponse,
     RetryFeedbackPart,
@@ -109,6 +114,7 @@ import hagent_app.code.capabilities  # noqa: F401
 from hagent_app import json_text
 from hagent_app.agents.store import find_agent
 from hagent_app.code import goal as goal_file
+from hagent_app.code.compaction_steps import EVENT as STEPS_EVENT
 from hagent_app.code.conversation import META_CURSOR, META_TURN, UPDATE_KINDS, run_id
 from hagent_app.code.declarations import APPLY_FAILED
 from hagent_app.code.history import (
@@ -712,6 +718,63 @@ def refusal_notes(
     return notes
 
 
+def compacted_steps(
+    conn: sqlite3.Connection, agent_id: str, turn_id: int
+) -> list[dict[str, Any]]:
+    """The parts of the ``compaction_steps`` events of one turn: the steps
+    that a compaction of the turn removed from its history, oldest first.
+    A marker of an earlier compaction is left out (the snapshot shows the
+    newest one), and a text before a compaction is never final. An event
+    that does not parse is left out."""
+    rows = conn.execute(
+        "SELECT detail FROM code_repo_events WHERE agent_id = ? AND kind = ? "
+        "AND json_valid(detail) AND json_extract(detail, '$.turn_id') = ? "
+        "ORDER BY id",
+        (agent_id, STEPS_EVENT, turn_id),
+    ).fetchall()
+    steps: list[dict[str, Any]] = []
+    for (raw,) in rows:
+        try:
+            found = json.loads(raw).get("messages")
+            messages = ModelMessagesTypeAdapter.validate_python(found)
+        except (*_READ_ERRORS, AttributeError):
+            _LOG.warning(
+                "code agent %s: a compaction_steps event is unreadable", agent_id
+            )
+            continue
+        for part in build_parts(messages):
+            if part["kind"] == "compaction":
+                continue
+            if part["kind"] == "text":
+                part["final"] = False
+            steps.append(part)
+    return steps
+
+
+def with_steps(
+    steps: Sequence[Mapping[str, Any]], parts: Sequence[Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """The compacted ``steps`` of a turn before the ``parts`` of its
+    snapshot, with new indexes. A tool call that the snapshot (or an
+    earlier step) holds shows once. The prompt shows once: a summary of
+    ``SummarizingCompaction`` can keep it in the snapshot."""
+    seen = {p["tool_call_id"] for p in parts if p["kind"] == "tool_call"}
+    prompt = any(p["kind"] == "prompt" for p in parts)
+    out: list[dict[str, Any]] = []
+    for step in steps:
+        if step["kind"] == "prompt" and prompt:
+            continue
+        if step["kind"] == "tool_call":
+            if step.get("tool_call_id") in seen:
+                continue
+            seen.add(step.get("tool_call_id"))
+        out.append(dict(step))
+    out.extend(dict(p) for p in parts)
+    for index, part in enumerate(out):
+        part["index"] = index
+    return out
+
+
 # ------------------------------------------------------------ the cost
 
 
@@ -1080,7 +1143,11 @@ class TranscriptReader:
         models = await self._db.run(lambda c: turn_models(c, ident))
         turn_id = int(row["id"])
         notes = await self._db.run(lambda c: refusal_notes(c, self._agent_id, turn_id))
-        parts = list(read.parts)
+        steps = await self._db.run(
+            lambda c: compacted_steps(c, self._agent_id, turn_id)
+        )
+        parts = with_steps(redact(steps, self._forms), read.parts)
+        start_lost = read.start_lost and not any(p["kind"] == "prompt" for p in steps)
         for note in notes:
             parts.append({**note, "index": len(parts)})
         reply = row.pop("reply")
@@ -1090,11 +1157,11 @@ class TranscriptReader:
         return row | {
             "run_id": ident,
             "cost": cost,
-            "model": main_model(read.parts),
+            "model": main_model(parts),
             "models": models,
             "sources": sources,
             "history": read.state,
-            "start_lost": read.start_lost,
+            "start_lost": start_lost,
             "parts": parts if full else listed(parts),
             "reply": reply,
             "reply_size": size,
@@ -1322,6 +1389,7 @@ __all__ = [
     "TranscriptReader",
     "add_running",
     "build_parts",
+    "compacted_steps",
     "cut",
     "listed",
     "main_model",
@@ -1332,4 +1400,5 @@ __all__ = [
     "turn_messages",
     "turn_models",
     "wake_sources",
+    "with_steps",
 ]
