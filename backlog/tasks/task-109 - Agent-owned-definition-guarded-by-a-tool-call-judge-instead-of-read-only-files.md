@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder-109'
 created_date: '2026-12-02 01:13'
-updated_date: '2026-12-02 08:05'
+updated_date: '2026-12-02 09:07'
 labels: []
 dependencies:
   - TASK-100
@@ -56,4 +56,10 @@ Phase 1 done (commit on task-109): ADR docs/decisions/2026-12-02-guard-the-agent
 Phase 1 fix: ModelNotAllowedError derives from ProviderError (turn, rule and decision paths catch it). An installation refusal_fallback_model out of allowed_models counts as off (SettingsComponent.refusal_fallback_model), so a narrowed list does not stop each code turn; the definition models (chat, summary, own fallback, guardrails.models) are checked at save. ADR decision 5 reworded: .hagent/ stays root-owned with its read-only bind; the goal.json refusal becomes a judged, app-executed write. Open questions rephrased as confirmations with defaults.
 
 Phase 2 (41db51f): core = [core] table of agent.toml between marker lines; operator section of AGENTS.md between markers, byte-exact. DB stays source of truth in phase 2: the sync writes both parts back (event rendered_part_restored); phase 3 swaps this for the accepted snapshot + judge. Sync migrates core.toml/OPERATOR.md away. Operator readers go through RepoService.operator_instructions (falls back to the definition text). requests/OPERATOR.md intake removed; goal escalation via goal.escalate(goal, reason), goal panel 'needs operator' + Resume goal (POST conversation/goal/resume, event goal_resumed). Lead limits decision: model_calls 1000, tool_calls 100000, budget.max_tool_calls 10000, fix_attempts 50, runs_per_turn ceiling 1000, wider ranges; migration 20261202074107 lifts old defaults.
+
+Phase 3a (3442309): code/guard.py (judge core, [judge] table, flags, GuardJudge ToolCallJudge on {path, diff}), repos/accepted.py (accepted snapshot in the git dir), code/guard_service.py (diff check, records in code_guarded_changes), GET api/agents/{id}/code/guarded.
+Phase 3b (abea3c1): PROTECTED_PATHS empty (env/ writable; brain stays read-only); app writes update the snapshot under the repo lock; re-compare under the lock before accept/revert; restore removes entries in the way; deterministic checks before file tools; GuardApplier (core/operator section -> definition version, dependencies -> apply_requirements, app writes uv.lock); goal.json write by the app after the judges; check before code__test_invoke and in CodeRuntime.reload, after remove_path; requests/core.toml intake gone, migration closes pending core/operator requests.
+Phase 4 (aa6563b): minimal preamble edits (layout lines, Guarded files paragraph, conflict rule, goal rule, git__commit line, set_goal text).
+Phase 5 (b9de0e8): Requests tab lists guarded changes (reach first); ADR, design-code-first note, api.md, changes/TASK-109.md.
+Merge impl2 (2df3343): TASK-118 escalate renamed note_blocker; escalate stays the TASK-109 helper.
 <!-- SECTION:NOTES:END -->
