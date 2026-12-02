@@ -16,6 +16,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from aiohttp import web
 
 from hagent_app import json_text
+from hagent_app.code import turn_rows
+from hagent_app.code.precompaction import RUN_SUFFIX
 from hagent_app.http.errors import ApiError, json_response
 from hagent_app.inspection import queries
 from hagent_app.providers.meter import local_now
@@ -26,7 +28,13 @@ if TYPE_CHECKING:
     from hagent_app.inspection.component import InspectComponent
 
 _ID = "{agent_id:[a-f0-9]{32}}"
-_INVOCATION = "{invocation_id:[a-f0-9]{32}}"
+# An invocation ID: 32 hex characters, a conversation turn
+# (``code-<agent ID>-<turn ID>``, TASK-71) or a cache expiry compaction run
+# (``code-<agent ID>-<turn ID>-cache``, TASK-99). aiohttp puts the pattern
+# in a named group, so the alternation applies to the whole ID.
+_INVOCATION = (
+    "{invocation_id:[a-f0-9]{32}|" + turn_rows.ID_PATTERN + f"(?:{RUN_SUFFIX})?" + "}"
+)
 _BASE = "/api/inspect"
 
 INVOCATION_STATUSES = frozenset(

@@ -5376,6 +5376,18 @@ that is too long.
 
 `GET api/inspect/invocations/{invocation_id}`
 
+The route takes three forms of `invocation_id` (TASK-101):
+
+- 32 hex characters: an invocation of the router.
+- `code-<agent ID>-<turn ID>`: a conversation turn of a code agent (see
+  "Conversation turns in the inspect routes"). The turn ID has 1 to 18
+  digits.
+- `code-<agent ID>-<turn ID>-cache`: the run of a compaction before the
+  prompt cache expired (see "Compaction before the cache expires").
+
+An ID of another form, or an ID with no data, gives 404
+`invocation_not_found`.
+
 The example shows the trace of a pipeline agent. The trace of a
 conversation turn of a code agent has the differences in the list below.
 
@@ -5484,6 +5496,21 @@ conversation turn of a code agent has the differences in the list below.
   result before the run stopped, or `null`. A failed call takes the first
   unused denied audit row of the same tool and error code: its
   `scope_decision` is then `denied`.
+- A cache compaction run has no invocation row. The meter records its
+  provider calls under its ID. Its trace comes from these calls and has
+  no `turns`, `audit`, `trials` or `approvals`. `invocation.source` is
+  `cache_compaction` and `invocation.path` is `conversation`.
+  `invocation.created_at` and `invocation.started_at` are the start of
+  the first call. `invocation.finished_at` is the end of the last call.
+  `invocation.status` is `error` when a call failed or the event has the
+  action `failed`, else `ok`.
+  `invocation.cost_usd` is the sum of the calls. `invocation.result` is
+  the detail of the `cache_compaction` event of the run (see "Compaction
+  before the cache expires"), or `null`. `invocation.error` is the
+  `error` of that detail, or `null`. `invocation.compacted_turn` is
+  `{"invocation_id": "code-<agent ID>-<turn ID>", "turn_id": <turn ID>}`:
+  the turn whose conversation the run compacted. A run with no provider
+  call of its agent gives 404.
 - In the trace of a pipeline agent, `tool_calls[].result` is the full
   result. `cut` is `true` when the model
   received less: a summary, a result file or a cut result.

@@ -230,6 +230,221 @@ describe("invocation trace", () => {
     ).toHaveLength(1);
   });
 
+  it("shows how long a failed provider call ran (TASK-101)", async () => {
+    const trace = makeTrace({
+      provider_calls: [
+        makeProviderCall({
+          status: "error",
+          error: "TimeoutError: ",
+          started_at: "2026-12-01T10:00:00+00:00",
+          finished_at: "2026-12-01T10:05:00+00:00",
+          output_tokens: 0,
+        }),
+      ],
+    });
+    fakeApi((call) =>
+      call.path === `/api/inspect/invocations/${INV_ID}`
+        ? { status: 200, body: trace }
+        : undefined,
+    );
+    renderApp(`/inspect/invocations/${INV_ID}`);
+    const table = await screen.findByRole("table", { name: "Provider calls" });
+    const headers = within(table)
+      .getAllByRole("columnheader")
+      .map((h) => h.getAttribute("aria-label") ?? h.textContent);
+    const column = headers.indexOf("Started");
+    expect(column).toBeGreaterThan(0);
+    const [row] = within(table).getAllByRole("row").slice(1);
+    if (!row) throw new Error("no row");
+    expect(row).toHaveTextContent(
+      "TimeoutError: (after 5 min 0 s; 0 output tokens recorded)",
+    );
+    expect(within(row).getAllByRole("cell")[column]).toHaveTextContent(
+      "5 min 0 s",
+    );
+  });
+
+  it("shows a code argument as plain text (TASK-101)", async () => {
+    const base = makeTrace();
+    const [turn] = base.turns;
+    const [first] = turn?.tool_calls ?? [];
+    if (!turn || !first) throw new Error("no tool call");
+    const trace: Trace = {
+      ...base,
+      turns: [
+        {
+          ...turn,
+          tool_calls: [
+            {
+              ...first,
+              tool: "run_code",
+              arguments: { code: "a = 1\nprint(a)", timeout: 5 },
+            },
+            { ...first, seq: 2, arguments: '{"code": "x = ' },
+          ],
+        },
+      ],
+    };
+    fakeApi((call) =>
+      call.path === `/api/inspect/invocations/${INV_ID}`
+        ? { status: 200, body: trace }
+        : undefined,
+    );
+    renderApp(`/inspect/invocations/${INV_ID}`);
+    const code = await screen.findByLabelText("Argument code");
+    expect(code.textContent).toBe("a = 1\nprint(a)");
+    const [rest, cut] = screen.getAllByLabelText("Arguments");
+    expect(rest?.textContent).toContain('"timeout": 5');
+    expect(rest?.textContent).not.toContain("print");
+    // A cut argument text shows as it is.
+    expect(cut?.textContent).toBe('{"code": "x = ');
+  });
+
+  describe("a cut tool call of a conversation turn (TASK-101)", () => {
+    const turnInv = `code-${AGENT_ID}-7`;
+    const fullArgs = JSON.stringify({ code: "import os\nprint(os.sep)" });
+    function turnTrace(): Trace {
+      const base = makeTrace();
+      const [turn] = base.turns;
+      const [first] = turn?.tool_calls ?? [];
+      if (!turn || !first) throw new Error("no tool call");
+      return {
+        ...base,
+        invocation: {
+          ...base.invocation,
+          id: turnInv,
+          source: "wake:chat",
+          path: "conversation",
+          turn: {
+            turn_id: 7,
+            reasons: ["chat"],
+            status: "ok",
+            reloaded: false,
+            chat_invocation_ids: [],
+          },
+        },
+        turns: [
+          {
+            ...turn,
+            id: turnInv,
+            history: {
+              run_id: turnInv,
+              path: `.hagent/history/${turnInv}`,
+              commit: null,
+            },
+            tool_calls: [
+              {
+                ...first,
+                tool: "run_code",
+                tool_call_id: "c1",
+                // The preview: a cut JSON text.
+                arguments: fullArgs.slice(0, 20),
+                result: "/",
+                result_chars: 1,
+                cut: true,
+              },
+            ],
+          },
+        ],
+      };
+    }
+    const part = {
+      kind: "tool_call",
+      index: 1,
+      tool_call_id: "c1",
+      tool: "run_code",
+      category: "code",
+      arguments: fullArgs.slice(0, 10),
+      arguments_cut: true,
+      arguments_size: fullArgs.length,
+      status: "ok",
+      result: "/",
+    };
+
+    it("loads the full arguments from the conversation routes", async () => {
+      const conversation = `/api/agents/${AGENT_ID}/conversation/turns/7`;
+      fakeApi((call) => {
+        if (call.path === `/api/inspect/invocations/${turnInv}`)
+          return { status: 200, body: turnTrace() };
+        if (call.path === conversation)
+          return {
+            status: 200,
+            body: {
+              id: 7,
+              run_id: turnInv,
+              status: "ok",
+              ended_at: "2026-11-15T10:00:05+00:00",
+              parts: [part],
+            },
+          };
+        if (call.path === `${conversation}/parts/1`)
+          return {
+            status: 200,
+            body: {
+              turn_id: 7,
+              part: { ...part, arguments: fullArgs, arguments_cut: false },
+            },
+          };
+        return undefined;
+      });
+      renderApp(`/inspect/invocations/${turnInv}`);
+      const code = await screen.findByLabelText("Argument code");
+      expect(code.textContent).toBe("import os\nprint(os.sep)");
+      expect(screen.getByText("ok (preview)")).toBeInTheDocument();
+    });
+
+    it("keeps the preview when the conversation routes fail", async () => {
+      fakeApi((call) => {
+        if (call.path === `/api/inspect/invocations/${turnInv}`)
+          return { status: 200, body: turnTrace() };
+        if (call.path.startsWith(`/api/agents/${AGENT_ID}/conversation/`))
+          return {
+            status: 409,
+            body: {
+              error: { code: "code_agents_off", message: "code agents off" },
+            },
+          };
+        return undefined;
+      });
+      renderApp(`/inspect/invocations/${turnInv}`);
+      expect(await screen.findByText(/code agents off/)).toBeInTheDocument();
+      expect(screen.getByLabelText("Arguments").textContent).toBe(
+        fullArgs.slice(0, 20),
+      );
+    });
+  });
+
+  it("links a cache compaction run to the turn it compacted", async () => {
+    const base = makeTrace({ turns: [] });
+    const runId = `code-${AGENT_ID}-7-cache`;
+    const trace: Trace = {
+      ...base,
+      invocation: {
+        ...base.invocation,
+        id: runId,
+        source: "cache_compaction",
+        path: "conversation",
+        compacted_turn: { invocation_id: `code-${AGENT_ID}-7`, turn_id: 7 },
+      },
+    };
+    fakeApi((call) =>
+      call.path === `/api/inspect/invocations/${runId}`
+        ? { status: 200, body: trace }
+        : undefined,
+    );
+    renderApp(`/inspect/invocations/${runId}`);
+    expect(
+      await screen.findByRole("heading", {
+        name: /cache compaction after turn 7/,
+      }),
+    ).toBeInTheDocument();
+    expect(
+      within(screen.getByLabelText("Compacted turn")).getByRole("link", {
+        name: "turn 7",
+      }),
+    ).toHaveAttribute("href", `/inspect/invocations/code-${AGENT_ID}-7`);
+  });
+
   it("shows the spec of the rule version that answered", async () => {
     const trace = makeTrace({ turns: [] });
     trace.invocation = {

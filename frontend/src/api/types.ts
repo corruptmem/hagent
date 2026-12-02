@@ -1178,6 +1178,11 @@ export interface Trace {
     handler_chain?: HandlerStep[];
     /** The pipeline version that the invocation used. */
     pipeline_version?: number | null;
+    /**
+     * A cache compaction run (TASK-101): the turn whose conversation it
+     * compacted. The run has the source `cache_compaction`.
+     */
+    compacted_turn?: { invocation_id: string; turn_id: number };
   };
   /** The invocations that merged into this one (task-57): the count and
    * the first 50 IDs. */

@@ -35,6 +35,7 @@ import { Permissions } from "./screens/inspect/Permissions";
 import { Changes } from "./screens/inspect/Changes";
 import { Cost } from "./screens/inspect/Cost";
 import { ApprovalView, Approvals } from "./screens/inspect/Approvals";
+import { isInvocationId } from "./api/invocationId";
 
 interface RouterContext {
   queryClient: QueryClient;
@@ -266,13 +267,9 @@ function traceSearch(search: Record<string, unknown>): {
   trace?: string | undefined;
 } {
   const trace = search.trace;
-  // An explicit undefined drops a value that is not an invocation ID.
-  return {
-    trace:
-      typeof trace === "string" && /^[0-9a-f]{32}$/.test(trace)
-        ? trace
-        : undefined,
-  };
+  // An explicit undefined drops a value that is not an invocation ID. A
+  // conversation turn has an ID of another form (TASK-101).
+  return { trace: isInvocationId(trace) ? trace : undefined };
 }
 
 // The inspect screens as tabs of the agent view. `AgentShell` gives them
