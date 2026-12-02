@@ -770,6 +770,67 @@ async def test_the_wake_cron_adds_a_schedule(env: Env) -> None:
     assert wake.schedule == {"at": "2026-11-01T09:00:00+00:00", "cron": "0 9 * * *"}
 
 
+async def test_a_restart_just_before_a_cron_fire_still_wakes_once(
+    tmp_path: Path,
+) -> None:
+    """TASK-128: an app restart puts the first check of the new process in
+    the last second before a fire (start + 60 s). That check must not skip
+    the fire, and the fire gives one wake, not two. The clock has
+    microseconds, as the real clock has."""
+    db = await Database.open(tmp_path / "hagent.db")
+    try:
+        old = _make_env(db, tmp_path)
+        await old.waker.load()
+        agent = await old.agent()
+        old.cron[agent.id] = "0 * * * *"
+        old.clock.now = datetime(2026, 12, 2, 10, 57, 30, 250000, tzinfo=UTC)
+        await old.waker.check_schedules()
+        old.clock.advance(minutes=1)
+        await old.waker.check_schedules()
+        await old.waker.close()
+        # The new process starts at 10:58:59.4 and checks 60 s later.
+        new = _make_env(db, tmp_path)
+        new.cron[agent.id] = "0 * * * *"
+        await new.waker.load()
+        new.clock.now = datetime(2026, 12, 2, 10, 59, 59, 400000, tzinfo=UTC)
+        await new.waker.check_schedules()
+        assert (await new.pending(agent)).empty()
+        assert await new.waker._wake_before(
+            agent, datetime(2026, 12, 2, 11, 0, 30, tzinfo=UTC)
+        )
+        new.clock.advance(minutes=1)
+        await new.waker.check_schedules()
+        [(_, wake, _)] = await new.turn()
+        assert wake.schedule == {"at": "2026-12-02T11:00:00+00:00", "cron": "0 * * * *"}
+        for minutes in (1, 29):
+            new.clock.advance(minutes=minutes)
+            await new.waker.check_schedules()
+            assert (await new.pending(agent)).empty()
+        await new.waker.close()
+    finally:
+        await db.close()
+
+
+async def test_a_check_at_the_fire_second_counts_the_fire_once(env: Env) -> None:
+    """TASK-128: a check at exactly the fire time counts the fire. The next
+    check does not count it again."""
+    agent = await env.agent()
+    env.cron[agent.id] = "0 * * * *"
+    env.clock.now = datetime(2026, 12, 2, 10, 59, 59, 999999, tzinfo=UTC)
+    await env.waker.check_schedules()
+    assert (await env.pending(agent)).empty()
+    env.clock.now = datetime(2026, 12, 2, 11, 0, tzinfo=UTC)
+    await env.waker.check_schedules()
+    [(_, wake, _)] = await env.turn()
+    assert wake.schedule == {"at": "2026-12-02T11:00:00+00:00", "cron": "0 * * * *"}
+    env.clock.advance(minutes=1)
+    await env.waker.check_schedules()
+    assert (await env.pending(agent)).empty()
+    assert not await env.waker._wake_before(
+        agent, datetime(2026, 12, 2, 11, 59, 59, tzinfo=UTC)
+    )
+
+
 async def test_a_dirty_tree_adds_a_commit_reminder_merged_with_others(
     env: Env,
 ) -> None:
