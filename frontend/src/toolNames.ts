@@ -119,6 +119,7 @@ export const TOOL_NAMES: Record<string, ToolName> = {
   set_goal: { label: "Set goal", group: "plan" },
   claim_goal_done: { label: "Claim goal done", group: "plan" },
   wait_for_milestone: { label: "Mark milestone waiting", group: "plan" },
+  // The tool of old turns (TASK-86 replaced it with operator__ask).
   report_blocked: { label: "Report blocker", group: "plan" },
   read_plan: { label: "Read plan", group: "plan" },
   add_task: { label: "Add plan step", group: "plan" },

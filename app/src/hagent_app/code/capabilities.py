@@ -168,7 +168,6 @@ EAGER_TOOLS = frozenset(
         "set_goal",
         "claim_goal_done",
         "wait_for_milestone",
-        "report_blocked",
         # TASK-86: the question to the operator.
         "operator__ask",
         "load_capability",

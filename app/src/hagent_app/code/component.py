@@ -85,6 +85,7 @@ if TYPE_CHECKING:
     from hagent_app.agents.models import Agent
     from hagent_app.agents.service import AgentService
     from hagent_app.app import AppContext
+    from hagent_app.approvals.service import ApprovalService
     from hagent_app.code.declarations import Scheduler
     from hagent_app.code.oneoff import OneOffRunner
     from hagent_app.code.test_invocation import CodeTestRun
@@ -182,6 +183,9 @@ class CodeComponent:
         # The lifetime table of the providers, for the cost model of the
         # cache expiry compaction (TASK-99). Without it, the built-in table.
         self.cache_table: CacheTable | None = None
+        # The approval service: the stall pause of a goal asks the operator
+        # with it (TASK-86). The app binds it.
+        self.approvals: Callable[[], ApprovalService | None] = lambda: None
         self._oneoff_runner: OneOffRunner | None = None
         # The test invocations that run now, per agent (at most
         # MAX_PARALLEL_TESTS each).
@@ -556,6 +560,7 @@ class CodeComponent:
                 refusal_fallback=self._refusal_fallback,
                 cache_table=lambda: self.cache_table or CacheTable(),
                 guard=lambda: self.guard_checker(ctx),
+                approvals=self.approvals,
             )
         )
 

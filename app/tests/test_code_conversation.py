@@ -33,6 +33,7 @@ from typing import Any, Protocol
 import pytest
 from hagent_app.agents import store as agent_store
 from hagent_app.agents.models import Agent
+from hagent_app.approvals.service import Filed
 from hagent_app.change_requests.service import RequestRow, decision_wake
 from hagent_app.code import records, turn_rows, wake_store
 from hagent_app.code.agent_toml import Declarations
@@ -44,6 +45,7 @@ from hagent_app.code.conversation import (
     INBOX_HEAD,
     LOOP_STOP_REPEATS,
     MAX_UPDATE_CHARS,
+    OPEN_REQUESTS_HEAD,
     PREAMBLE,
     RAN_TEXT,
     UNRESOLVED_TEXT,
@@ -667,7 +669,25 @@ CONVERSATION_CASES = [c for c in map(_conversation_case, CASES) if c is not None
 
 def test_each_conversation_tool_has_an_out_of_scope_case() -> None:
     covered = {c.tool for c in CONVERSATION_CASES if c.code not in NOT_SCOPE_CODES}
-    assert CODE_TOOL_NAMES - covered == {"peer.list"}
+    # operator.ask has no scope to break (test_code_calls.py checks its
+    # arguments and its agent), and a turn has no operator.request_call.
+    assert CODE_TOOL_NAMES - covered == {
+        "peer.list",
+        "operator.ask",
+        "operator.request_call",
+    }
+
+
+async def test_a_turn_has_no_request_call(rig: Rig) -> None:
+    """TASK-86: a call of a turn files its approval by itself, so the turn
+    does not get operator.request_call."""
+    agent = await rig.agent()
+    tools = _tools(rig.h, agent)
+    assert "operator.ask" in tools.allowed
+    assert "operator.request_call" not in tools.allowed
+    result = await tools.run("operator.request_call", {"tool": "ha.get_state"})
+    assert result.error_code == "unknown_tool"
+    assert rig.h.store_calls() == []
 
 
 def _tools(h: Harness, agent: Agent, **options: Any) -> ConversationTools:
@@ -1912,14 +1932,14 @@ async def test_a_completed_milestone_is_progress(rig: Rig) -> None:
         {"content": "Fit the model", "status": "pending"},
         {"content": "Write a note", "status": "completed"},
     ]
+    _asking(rig)
     rig.script.reply = _steps(
-        ("write_plan", {"items": added}), ("report_blocked", {"reason": "no data"})
+        ("write_plan", {"items": added}), ("operator__ask", {"question": "Data?"})
     )
     outcome = await rig.goal_turn(agent)
-    # The blocker escalates the goal (TASK-109): no follow-up, no progress.
-    assert (outcome.goal, outcome.progress) == (None, False)
-    assert _goal_file(rig, agent)["status"] == "escalated"
-    await _resume(rig, agent)
+    # The open question ends the turn (TASK-86): no pause, no progress.
+    assert (outcome.goal, outcome.progress) == ("open", False)
+    assert _goal_file(rig, agent)["status"] == "active"
     done = [{"content": "Fit the model", "status": "completed"}]
     rig.script.reply = _steps(("write_plan", {"items": done}))
     outcome = await rig.goal_turn(agent)
@@ -2127,90 +2147,82 @@ async def test_a_distil_turn_that_cannot_distil_counts_and_escalates(
     assert (goal["status"], goal["distil_pending"]) == ("escalated", True)
     assert goal["history"][-1]["event"] == "escalated"
     # The escalation stays: the hash of the placeholder is current.
-    rig.script.reply = _steps(("report_blocked", {"reason": "no quote fits"}))
+    rig.script.reply = _steps()
     third = await rig.goal_turn(agent)
     assert third.ok, third.error
     assert "Status: escalated" in _turn_prompt(rig)
     assert _goal_file(rig, agent)["status"] == "escalated"
 
 
-async def test_report_blocked_works_in_a_distil_turn(rig: Rig) -> None:
-    """TASK-118 review and TASK-109: with no goal file, a blocker ends a
-    distil turn ok. It is recorded in a placeholder goal file and escalates
-    it at once. The resume of the operator asks for a distil again, and the
-    distil replaces the placeholder and drops the blocker."""
+async def test_a_question_ends_a_distil_turn(rig: Rig) -> None:
+    """TASK-86: with no goal file, a question to the operator ends a distil
+    turn ok. It does not pause the goal: the placeholder goal file counts
+    one idle turn. A later distil replaces the placeholder."""
     agent = await rig.agent(capabilities=GOAL_CAPABILITIES)
-    rig.script.reply = _steps(("report_blocked", {"reason": "BLOCKER: unclear"}))
+    desk = _asking(rig)
+    rig.script.reply = _steps(("operator__ask", {"question": "Which rooms?"}))
     outcome = await rig.goal_turn(agent)
     assert outcome.ok, outcome.error
+    assert desk.asked == ["Which rooms?"]
     assert _retries(rig.script.requests[-1][0]) == []
     goal = _goal_file(rig, agent)
-    assert (goal["text"], goal["status"], goal["distil_pending"]) == (
-        "",
-        "escalated",
-        True,
-    )
-    assert goal["blocked"]["reason"] == "BLOCKER: unclear"
-    assert goal["escalation_reason"] == "BLOCKER: unclear"
-    assert goal["history"][-1]["event"] == "escalated"
-    await _resume(rig, agent)
+    assert (goal["text"], goal["status"], goal["idle_turns"]) == ("", "stale", 1)
     args = {"text": "Keep the house warm", "criteria": CRITERIA, "reason": "r"}
     rig.script.reply = _steps(("set_goal", args))
     outcome = await rig.goal_turn(agent)
     assert outcome.ok, outcome.error
-    assert "No goal yet" in _turn_prompt(rig)
     goal = _goal_file(rig, agent)
-    assert (goal["text"], goal["status"]) == ("Keep the house warm", "active")
-    assert (goal["blocked"], goal["idle_turns"]) == (None, 0)
+    assert (goal["text"], goal["status"], goal["idle_turns"]) == (
+        "Keep the house warm",
+        "active",
+        0,
+    )
 
 
-async def test_report_blocked_ends_the_turn_and_shows_the_blocker(
+async def test_an_open_question_ends_later_turns_without_a_repeat(
     rig: Rig,
 ) -> None:
-    """TASK-118 AC2 and the TASK-109 lead decision: the blocker is recorded
-    with its reason, ends the turn ok, and escalates the goal at once: no
-    follow-up turn, and the escalation reason is the blocker. The resume
-    of the operator ends the escalation; the blocker shows until progress."""
-    agent = await rig.agent(capabilities=GOAL_CAPABILITIES)
+    """TASK-86: a question to the operator ends the turn ok and does not
+    pause the goal. The next turn lists the open question, and the agent
+    ends it without asking again: the open question is a turn-end state.
+    Each such turn is an idle turn, so a real stall still pauses."""
+    agent = await rig.agent(capabilities=GOAL_CAPABILITIES, turns__goal_stall_turns=3)
     _with_pending_milestone(rig, agent)
+    desk = _asking(rig)
     rig.script.reply = _steps(
-        ("report_blocked", {"reason": "BLOCKER: no permission for the boiler"})
+        ("operator__ask", {"question": "QUESTION_MARK: may I use the boiler?"})
     )
     outcome = await rig.goal_turn(agent)
     assert outcome.ok, outcome.error
-    assert _retries(rig.script.requests[-1][0]) == []
-    goal = _goal_file(rig, agent)
-    assert goal["blocked"]["reason"] == "BLOCKER: no permission for the boiler"
-    assert goal["blocked"]["turn"] == goal["history"][-1]["turn"]
-    assert goal["history"][-1]["event"] == "escalated"
-    assert "BLOCKER" in goal["history"][-1]["detail"]
-    assert goal["status"] == "escalated"
-    assert goal["escalation_reason"] == "BLOCKER: no permission for the boiler"
-    assert outcome.goal is None
-    # The next turn (a chat message) shows the blocker and the escalation.
-    rig.script.reply = _steps()
-    await rig.turn(agent)
-    assert "You reported a blocker" in _turn_prompt(rig)
-    assert "BLOCKER: no permission" in _turn_prompt(rig)
-    assert "needs operator" in _turn_prompt(rig)
-    # The resume of the operator ends the escalation and the blocker.
-    await _resume(rig, agent)
-    rig.script.reply = _steps(
-        ("write_plan", {"items": [{"content": "Fit the model", "status": "completed"}]})
-    )
-    outcome = await rig.goal_turn(agent)
     assert outcome.goal == "open"
+    assert _retries(rig.script.requests[-1][0]) == []
+    returned = json.loads(str(_tool_returns(rig.script.requests[-1][0])[-1].content))
+    assert returned["ok"] is True
+    assert returned["data"]["status"] == "pending"
     goal = _goal_file(rig, agent)
-    assert (goal["status"], goal["blocked"], goal["idle_turns"]) == ("active", None, 0)
+    assert (goal["status"], goal["idle_turns"]) == ("active", 1)
+    # The next turn: no new question, and no rejection.
+    rig.script.reply = _steps()
+    start = len(rig.script.requests)
+    outcome = await rig.goal_turn(agent)
+    assert outcome.ok, outcome.error
+    assert len(rig.script.requests) == start + 1
+    assert _retries(rig.script.requests[-1][0]) == []
+    assert OPEN_REQUESTS_HEAD in _turn_prompt(rig)
+    assert "QUESTION_MARK" in _turn_prompt(rig)
+    assert desk.asked == ["QUESTION_MARK: may I use the boiler?"]
+    assert _goal_file(rig, agent)["idle_turns"] == 2
 
 
 async def test_a_stalled_goal_escalates_to_the_operator(rig: Rig) -> None:
-    """AC4 and TASK-109: after ``goal_stall_turns`` turns with no milestone
-    progress the app escalates the goal with ``escalate``: no follow-up,
-    the goal file holds the reason, and the agent reports what blocks it.
-    No request file. The "Resume goal" of the operator ends it."""
+    """AC4, TASK-109 and TASK-86: after ``goal_stall_turns`` turns with no
+    milestone progress the app pauses the goal: no follow-up, the goal file
+    holds the reason, and the app asks the operator one question. The
+    "Resume goal" of the operator ends the pause and withdraws the
+    question."""
     agent = await rig.agent(capabilities=GOAL_CAPABILITIES, turns__goal_stall_turns=2)
     _write_goal(rig, agent)
+    approvals = _stall_approvals(rig)
     # A turn that the loop stop ends while the verifier rejects its answer
     # is an idle turn (TASK-118).
     rig.script.reply = _steps()
@@ -2222,6 +2234,11 @@ async def test_a_stalled_goal_escalates_to_the_operator(rig: Rig) -> None:
     assert goal["status"] == "escalated"
     assert goal["escalation_reason"] == "no milestone progress in 2 turns"
     assert goal["history"][-1]["event"] == "escalated"
+    [asked] = approvals.asked
+    assert (asked["agent_id"], asked["origin"]) == (agent.id, "turn")
+    assert "no milestone progress in 2 turns" in asked["question"]["question"]
+    assert asked["question"]["options"] == []
+    assert goal["escalation_request"] == f"{1:032x}"
     # The next turn reports what blocks the goal: the claim tool refuses,
     # and the verifier accepts the final text with no retry.
     rig.script.reply = _steps(CLAIM)
@@ -2230,7 +2247,7 @@ async def test_a_stalled_goal_escalates_to_the_operator(rig: Rig) -> None:
     assert third.goal is None
     prompt = _turn_prompt(rig)
     assert "Status: escalated" in prompt
-    assert "needs operator" in prompt
+    assert "asked the operator about it in the Requests tab" in prompt
     assert "requests/OPERATOR.md" not in prompt
     before = len(_retries(rig.script.requests[start][0]))
     assert len(_retries(rig.script.requests[-1][0])) == before
@@ -2257,6 +2274,8 @@ async def test_a_stalled_goal_escalates_to_the_operator(rig: Rig) -> None:
     assert goal["history"][-1]["event"] == "resumed"
     assert goal["status"] == "active"
     assert goal["escalation_reason"] == ""
+    assert approvals.withdrawn == [f"{1:032x}"]
+    assert len(approvals.asked) == 1
 
 
 async def test_a_decision_and_a_chat_in_one_wake_end_the_escalation(
@@ -2368,9 +2387,8 @@ async def test_a_goal_revised_at_each_turn_still_escalates(rig: Rig) -> None:
 
 async def test_the_goal_tools_never_reach_ha_or_a_store(rig: Rig) -> None:
     """AGENTS.md safety rule for new tools: the goal tools change only the
-    goal file. A turn that sets a goal, waits, reports a blocker (TASK-118),
-    claims the goal and runs the judge sends no HA command and no store
-    call."""
+    goal file. A turn that sets a goal, waits, claims the goal and runs the
+    judge sends no HA command and no store call."""
     agent = await rig.agent(capabilities=GOAL_CAPABILITIES, tools__ha=CONTROL_KITCHEN)
     rig.write(
         agent,
@@ -2383,14 +2401,11 @@ async def test_the_goal_tools_never_reach_ha_or_a_store(rig: Rig) -> None:
             ("set_goal", {"text": "Keep it warm", "criteria": CRITERIA, "reason": "r"}),
             ("wait_for_milestone", {"milestone": "light.kitchen", "reason": "x"}),
             CLAIM,
-            ("report_blocked", {"reason": "turn on light.kitchen for me"}),
         ),
         met=True,
     )
     outcome = await rig.goal_turn(agent)
     assert outcome.ok, outcome.error
-    # The blocker escalated the goal (TASK-109).
-    assert _goal_file(rig, agent)["status"] == "escalated"
     assert rig.h.ha.ha_commands() == []
     assert rig.h.store_calls() == []
 
@@ -2865,6 +2880,59 @@ async def test_another_provider_error_is_no_refusal(rig: Rig) -> None:
     outcome = await rig.turn(agent)
     assert not outcome.ok
     assert not (outcome.error or "").startswith(REFUSAL_PREFIX)
+
+
+class AskingDesk:
+    """The operator desk of a turn test (TASK-86): ``operator__ask`` files a
+    pending question row, as the approval service does."""
+
+    def __init__(self, db: Any) -> None:
+        self.db = db
+        self.asked: list[str] = []
+
+    async def ask(self, ctx: Any, question: dict[str, Any]) -> dict[str, Any]:
+        request_id = f"{len(self.asked) + 1:032x}"
+        self.asked.append(question["question"])
+        await self.db.run(
+            lambda c: c.execute(
+                "INSERT INTO approval_requests (id, created_at, expires_at, "
+                "agent_id, agent_version, tool, summary, request, approvers, "
+                "status, mode, kind, origin, question) VALUES (?, "
+                "'2026-12-02T10:00:00+00:00', '9999', ?, ?, 'operator.ask', 's', "
+                "'{}', '[]', 'pending', 'async', 'question', 'turn', ?)",
+                (request_id, ctx.agent.id, ctx.agent.version, json.dumps(question)),
+            )
+        )
+        return {"request_id": request_id, "status": "pending"}
+
+
+def _asking(rig: Rig) -> AskingDesk:
+    desk = AskingDesk(rig.h.db)
+    rig.h.operator.desk = desk
+    return desk
+
+
+class StallApprovals:
+    """The approval service of the stall pause (TASK-86): it records each
+    question and each withdrawal."""
+
+    def __init__(self) -> None:
+        self.asked: list[dict[str, Any]] = []
+        self.withdrawn: list[str] = []
+
+    async def ask(self, **fields: Any) -> Filed:
+        self.asked.append(fields)
+        return Filed(f"{len(self.asked):032x}", new=True)
+
+    async def withdraw(self, request_id: str, reason: str) -> bool:
+        self.withdrawn.append(request_id)
+        return True
+
+
+def _stall_approvals(rig: Rig) -> StallApprovals:
+    approvals = StallApprovals()
+    rig.runner.parts.approvals = lambda: approvals  # type: ignore[assignment,return-value]
+    return approvals
 
 
 async def _resume(rig: Rig, agent: Agent) -> None:

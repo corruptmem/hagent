@@ -774,6 +774,35 @@ class ApprovalService:
         await self._record_answer(request_id, "answer", user_id, via, outcome)
         return outcome
 
+    async def withdraw(self, request_id: str, reason: str) -> bool:
+        """End an open asynchronous request that no longer needs an answer,
+        for example the stall question of a goal that the operator resumed
+        in another way. The agent gets no decision: the row is marked
+        delivered. Return False when it was not pending."""
+        record = await self.get(request_id)
+        if record is None or record.mode != "async":
+            return False
+        now = _now().isoformat()
+
+        def run(conn: sqlite3.Connection) -> bool:
+            cur = conn.execute(
+                "UPDATE approval_requests SET status = 'expired', finished_at = ?, "
+                "reason = ?, delivered_at = ? WHERE id = ? AND status = 'pending'",
+                (now, reason[:200], now, request_id),
+            )
+            return cur.rowcount == 1
+
+        won = await self._db.run(run)
+        if won:
+            self._publish(request_id, "updated", "expired")
+            message = (
+                question_message(request_id, "")
+                if record.kind == "question"
+                else message_for(request_id, record.summary)
+            )
+            await self._clear_async(record, message)
+        return won
+
     def _answer_outcome(
         self, record: ApprovalRecord, user_id: str | None
     ) -> AnswerOutcome | None:
