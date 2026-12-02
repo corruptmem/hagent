@@ -18,7 +18,6 @@ import { traceQuery } from "../../api/queries";
 import {
   POLL_MS,
   runningTurn,
-  transcriptApi,
   samePart,
   transcriptHeadQuery,
   transcriptKeys,
@@ -30,6 +29,7 @@ import {
   type TranscriptSource,
   type TranscriptTurn,
   type TranscriptUpdate,
+  type TurnModel,
 } from "../../api/transcript";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { Markdown } from "../../components/Markdown";
@@ -47,16 +47,19 @@ import {
 import type { Tone } from "../../components/ui/StatusChip";
 import { useFillHeight } from "../../components/ui/useFillHeight";
 import { NOTES } from "../../help";
+import { toolName } from "../../toolNames";
 import { InvocationLink } from "../inspect/common";
 import { clockTime, formatUsd, when } from "../inspect/format";
+import { summarize, turnItems } from "./steps";
 import { Composer } from "./Thread";
 
 /**
  * The chat of a code agent as a coding agent transcript (TASK-72). The
  * screen shows the conversation turns only: no invocation of the agent
- * code. Each turn starts with the messages that woke it, on the user
- * side. Then the agent side shows each step of the model run: closed by
- * default, one line each. The reply shows as Markdown.
+ * code. Each turn starts with the messages that woke it, as bubbles on the
+ * user side: a colour for each kind of wake reason. Then the agent side
+ * shows the steps between two texts of the model as one summary line
+ * (TASK-104), which opens to the steps. The reply shows as Markdown.
  */
 export function Transcript({
   agentId,
@@ -176,19 +179,7 @@ export function Transcript({
     >
       {head.isPending ? <Loading /> : null}
       <ErrorMessage error={head.error ?? older.error} />
-      {empty ? (
-        <EmptyState>
-          Write a message to start. Each message goes to the conversation of the
-          agent, and a conversation turn answers it.
-        </EmptyState>
-      ) : null}
-      {head.data ? (
-        <NewConversation
-          agentId={agentId}
-          disabled={head.data.running}
-          hint={head.data.new_conversation_hint}
-        />
-      ) : null}
+      {empty ? <EmptyState>No messages yet.</EmptyState> : null}
       <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
         <div className="chat-older">
           {older.isFetching ? (
@@ -249,86 +240,6 @@ export function Transcript({
   );
 }
 
-/**
- * "Start a new conversation" with an inline confirm (TASK-88). After two
- * provider refusals in a row, a hint offers the same action.
- */
-function NewConversation({
-  agentId,
-  disabled,
-  hint,
-}: {
-  agentId: string;
-  disabled: boolean;
-  hint: boolean;
-}) {
-  const client = useQueryClient();
-  const [confirm, setConfirm] = useState(false);
-  const start = useMutation({
-    mutationFn: () => transcriptApi.newConversation(agentId),
-    onSuccess: () => {
-      setConfirm(false);
-      void client.invalidateQueries({ queryKey: transcriptKeys.all });
-    },
-  });
-  const action = confirm ? (
-    <span
-      className="actions"
-      role="group"
-      aria-label="Confirm new conversation"
-    >
-      <span>Start a new conversation?</span>
-      <button
-        type="button"
-        className="primary"
-        disabled={disabled || start.isPending}
-        aria-busy={start.isPending}
-        onClick={() => {
-          start.mutate();
-        }}
-      >
-        Start
-      </button>
-      <button
-        type="button"
-        disabled={start.isPending}
-        onClick={() => {
-          setConfirm(false);
-        }}
-      >
-        Cancel
-      </button>
-    </span>
-  ) : (
-    <button
-      type="button"
-      className="small"
-      title={NOTES.newConversation}
-      disabled={disabled}
-      onClick={() => {
-        setConfirm(true);
-      }}
-    >
-      Start a new conversation
-    </button>
-  );
-  return (
-    <div className="transcript-new" role="group" aria-label="Conversation">
-      {hint ? (
-        <div className="warning-box" role="status">
-          <p>
-            The provider refused the last two turns. It can refuse each turn of
-            this conversation. Start a new conversation to continue without the
-            earlier messages.
-          </p>
-        </div>
-      ) : null}
-      <div className="chat-actions-row">{action}</div>
-      <ErrorMessage error={start.error} />
-    </div>
-  );
-}
-
 function hasChat(turn: TranscriptTurn, id: string | null): boolean {
   return turn.sources.some((s) => s.kind === "chat" && s.invocation_id === id);
 }
@@ -337,7 +248,7 @@ function hasChat(turn: TranscriptTurn, id: string | null): boolean {
 function PendingBubble({ message }: { message: PendingChat }) {
   return (
     <div className="chat-message">
-      <WakeBubble label="From operator" at={message.at}>
+      <WakeBubble label="From operator" at={message.at} kind="chat">
         <span className="chat-user-text">{message.text}</span>
         <p className="chat-meta" title={NOTES.transcriptWaiting}>
           <span className="spinner" aria-hidden="true" />
@@ -411,6 +322,15 @@ function TurnView({
   turn: TranscriptTurn;
 }) {
   const final = turn.parts.some((p) => p.kind === "text" && p.final);
+  const items = turnItems(turn.parts);
+  const history =
+    turn.history === "missing"
+      ? ["No step history", NOTES.transcriptMissing]
+      : turn.history === "unreadable"
+        ? ["Steps unreadable", NOTES.transcriptUnreadable]
+        : turn.history === "empty"
+          ? ["No steps yet", NOTES.transcriptEmpty]
+          : null;
   return (
     <div className="chat-message transcript-turn">
       {turn.sources.map((source, i) => (
@@ -421,24 +341,31 @@ function TurnView({
       >
         <span className="visually-hidden">Agent: </span>
         {turn.start_lost ? (
-          <p className="muted">{NOTES.transcriptStartLost}</p>
+          <p className="muted" title={NOTES.transcriptStartLost}>
+            Start compacted
+          </p>
         ) : null}
-        {turn.history === "missing" ? (
-          <p className="muted">{NOTES.transcriptMissing}</p>
-        ) : turn.history === "unreadable" ? (
-          <p className="muted">{NOTES.transcriptUnreadable}</p>
-        ) : turn.history === "empty" ? (
-          <p className="muted">{NOTES.transcriptEmpty}</p>
+        {history ? (
+          <p className="muted" title={history[1]}>
+            {history[0]}
+          </p>
         ) : null}
         <ol
-          className="transcript-parts"
+          className="transcript-items"
           aria-label={`Steps of turn ${turn.id}`}
         >
-          {turn.parts.map((part) => (
-            <li key={part.index}>
-              <PartView agentId={agentId} turn={turn} part={part} />
-            </li>
-          ))}
+          {items.map((item) =>
+            item.kind === "text" ? (
+              <li key={`text-${String(item.part.index)}`}>
+                <PartView agentId={agentId} turn={turn} part={item.part} />
+                <ModelTag model={partModel(item.part)} turn={turn} />
+              </li>
+            ) : (
+              <li key={`steps-${String(item.key)}`}>
+                <StepGroup agentId={agentId} turn={turn} parts={item.parts} />
+              </li>
+            ),
+          )}
         </ol>
         {!final && turn.reply ? (
           <div className="chat-reply">
@@ -467,6 +394,7 @@ function TurnView({
           <span title={when(turn.started_at)}>
             Turn {turn.id}, {clockTime(turn.started_at)}
           </span>
+          <TurnModels turn={turn} />
           {turn.cost ? (
             <span
               title={`${turn.cost.input_tokens.toLocaleString()} input tokens, ${turn.cost.output_tokens.toLocaleString()} output tokens`}
@@ -483,34 +411,168 @@ function TurnView({
   );
 }
 
+/** The meter purpose of the calls of a turn itself. */
+const TURN_PURPOSE = "code_turn";
+
+/** The name of each meter purpose of a side call of a turn. */
+const PURPOSE_LABEL: Record<string, string> = {
+  code_sub_agent: "Sub-agent",
+  code_judge: "Judge",
+  code_advisor: "Advisor",
+  code_smart_search: "Smart search",
+  code_file_understanding: "File reading",
+  code_compaction: "Compaction",
+  refusal_probe: "Refusal check",
+};
+
 /**
- * The block of one wake source. A message of the operator is a bubble on
- * the right. Any other source (an error, a schedule, a reminder) is an
- * event line across the conversation, so that it does not look like a
- * message of the operator.
+ * The model of the turn, and each call of the turn on another purpose
+ * (a sub-agent, the judge, a compaction) with its model.
+ */
+function TurnModels({ turn }: { turn: TranscriptTurn }) {
+  const models = turn.models ?? [];
+  const main =
+    turn.model ?? models.find((m) => m.purpose === TURN_PURPOSE)?.model;
+  const side = models.filter((m) => m.purpose !== TURN_PURPOSE);
+  return (
+    <>
+      {main ? (
+        <span className="turn-model" title={NOTES.turnModel}>
+          <Icon name="spark" size={12} />
+          {main}
+        </span>
+      ) : null}
+      {side.map((m) => (
+        <span
+          key={`${m.purpose ?? ""}:${m.model}`}
+          className="turn-model side"
+          title={sideTitle(m)}
+        >
+          {PURPOSE_LABEL[m.purpose ?? ""] ?? m.purpose ?? "Other"}: {m.model}
+        </span>
+      ))}
+    </>
+  );
+}
+
+function sideTitle(m: TurnModel): string {
+  const calls = `${String(m.calls)} call${m.calls === 1 ? "" : "s"}`;
+  return `${calls}, ${formatUsd(m.cost_usd)}`;
+}
+
+function partModel(part: TranscriptPart): string | null {
+  return "model" in part ? (part.model ?? null) : null;
+}
+
+/** The model of a step, when it is not the model of the turn. */
+function ModelTag({
+  model,
+  turn,
+}: {
+  model: string | null;
+  turn: TranscriptTurn;
+}) {
+  if (!model || model === turn.model) return null;
+  return (
+    <span className="step-model" title={NOTES.stepModel}>
+      {model}
+    </span>
+  );
+}
+
+/**
+ * The steps between two texts as one summary line. The line opens to
+ * the steps. A running step and each failed step stay visible on the
+ * line.
+ */
+function StepGroup({
+  agentId,
+  turn,
+  parts,
+}: {
+  agentId: string;
+  turn: TranscriptTurn;
+  parts: TranscriptPart[];
+}) {
+  const summary = summarize(parts, turn.model);
+  return (
+    <details className="chat-tool transcript-group">
+      <summary>
+        {summary.running ? (
+          <span className="spinner" aria-hidden="true" />
+        ) : null}
+        <span className="group-line">{summary.line}</span>
+        {summary.failed > 0 ? (
+          <StatusChip tone="error">{summary.failed} failed</StatusChip>
+        ) : null}
+        {summary.otherModels.map((m) => (
+          <span key={m} className="step-model" title={NOTES.stepModel}>
+            {m}
+          </span>
+        ))}
+      </summary>
+      <ol className="transcript-parts" aria-label="Steps">
+        {parts.map((part) => (
+          <li key={part.index}>
+            <PartView agentId={agentId} turn={turn} part={part} />
+            <ModelTag model={partModel(part)} turn={turn} />
+          </li>
+        ))}
+      </ol>
+    </details>
+  );
+}
+
+/** The kind of a wake bubble: it picks the colour. */
+type WakeKind =
+  | "chat"
+  | "schedule"
+  | "error"
+  | "attention"
+  | "request_decision"
+  | "agent_toml"
+  | "app_note"
+  | "other";
+
+const WAKE_ICON: Record<WakeKind, IconName | null> = {
+  chat: null,
+  schedule: "clock",
+  error: "cross",
+  attention: "spark",
+  request_decision: "check",
+  agent_toml: "code",
+  app_note: "code",
+  other: "spark",
+};
+
+/**
+ * The bubble of one wake source, on the user side. A message of the
+ * operator keeps the operator bubble. Each other kind has its own colour
+ * and icon (TASK-104).
  */
 function WakeBubble({
   label,
   at,
-  icon = "spark",
+  kind,
   children,
 }: {
   label: ReactNode;
   at: string | null;
-  icon?: IconName | null;
+  kind: WakeKind;
   children?: ReactNode;
 }) {
-  const operator = icon === null;
+  const icon = WAKE_ICON[kind];
   return (
     <div
       className={
-        operator
+        kind === "chat"
           ? "chat-bubble user transcript-wake"
-          : `transcript-event transcript-event-${icon}`
+          : `chat-bubble user transcript-wake wake wake-${kind}`
       }
+      data-wake-kind={kind}
     >
       <div className="chat-meta transcript-wake-label">
-        {operator ? null : <Icon name={icon} />}
+        {icon ? <Icon name={icon} size={14} /> : null}
         <strong>{label}</strong>
         {at ? <span title={when(at)}>{clockTime(at)}</span> : null}
       </div>
@@ -548,7 +610,7 @@ function SourceBubble({
   switch (source.kind) {
     case "chat":
       return (
-        <WakeBubble label="From operator" at={source.at} icon={null}>
+        <WakeBubble label="From operator" at={source.at} kind="chat">
           <span className="chat-user-text">{source.text}</span>
         </WakeBubble>
       );
@@ -559,7 +621,7 @@ function SourceBubble({
       return (
         <WakeBubble
           at={source.last_at}
-          icon="cross"
+          kind="error"
           label={
             first ? (
               <>
@@ -590,7 +652,11 @@ function SourceBubble({
     }
     case "attention":
       return (
-        <WakeBubble label="Attention request" at={source.last_at}>
+        <WakeBubble
+          label="Attention request"
+          at={source.last_at}
+          kind="attention"
+        >
           <span className="chat-user-text">{source.text}</span>
           {source.invocation_ids.length > 0 ? (
             <Invocations ids={source.invocation_ids} />
@@ -611,7 +677,11 @@ function SourceBubble({
         <WakeBubble
           label={label}
           at={at}
-          icon={source.kind === "schedule" ? "clock" : "spark"}
+          kind={
+            source.kind === "schedule" || source.kind === "request_decision"
+              ? source.kind
+              : "other"
+          }
         >
           <LazyDetails className="chat-tool" summary="Details">
             {() => <CodeBlock>{json(source.data)}</CodeBlock>}
@@ -622,7 +692,11 @@ function SourceBubble({
     case "agent_toml":
       return (
         <WakeBubble
-          icon="code"
+          kind={
+            source.events.every((e) => e.kind === CLIENT_UPDATED)
+              ? "app_note"
+              : "agent_toml"
+          }
           label={updateLabel(source.events)}
           at={source.events.at(-1)?.at ?? at}
         >
@@ -641,7 +715,7 @@ function SourceBubble({
       );
     case "dropped":
       return (
-        <WakeBubble label="More reasons" at={at}>
+        <WakeBubble label="More reasons" at={at} kind="other">
           <p>{source.count} more failures or texts did not fit.</p>
         </WakeBubble>
       );
@@ -657,12 +731,6 @@ function updateLabel(events: TranscriptUpdate[]): string {
   if (events.some((e) => e.kind === CLIENT_UPDATED)) return "Updates";
   return "agent.toml update";
 }
-
-const CATEGORY: Record<string, string> = {
-  sub_agent: "Sub-agent",
-  workflow: "Workflow",
-  code: "Code",
-};
 
 const STATUS_TONE: Record<string, Tone> = {
   ok: "success",
@@ -759,17 +827,15 @@ function PartView({
         </LazyDetails>
       );
     case "tool_call": {
-      const category = CATEGORY[part.category];
       return (
         <LazyDetails
           className="chat-tool transcript-step"
           summary={
             <>
               <StepStatus status={part.status} />
-              {category ? (
-                <span className="step-category">{category}</span>
-              ) : null}{" "}
-              <code className="step-tool">{part.tool}</code>{" "}
+              <span className="step-tool">
+                {toolName(part.tool).label}
+              </span>{" "}
               <span className="muted step-args">
                 {oneLine(part.arguments, 90)}
               </span>
@@ -791,7 +857,7 @@ function PartView({
           className="chat-tool transcript-step"
           summary={
             <>
-              Background task <code>{part.tool}</code>{" "}
+              Background task {toolName(part.tool).label}{" "}
               <StatusChip tone={part.failed ? "error" : "success"}>
                 {part.failed ? "failed" : "finished"}
               </StatusChip>

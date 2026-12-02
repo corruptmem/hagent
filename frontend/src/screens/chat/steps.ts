@@ -1,0 +1,132 @@
+import type { TranscriptPart } from "../../api/transcript";
+import { groupPhrase, toolName, type ToolGroup } from "../../toolNames";
+
+// The steps of a turn between two texts, as one summary line (TASK-104).
+// The UI builds the line from the parts alone: no model writes it, and it
+// never goes into the recorded history or the API.
+
+/** One item of a turn: a text of the model, or a run of steps. */
+export type TurnItem =
+  | { kind: "text"; part: TranscriptPart }
+  | { kind: "steps"; key: number; parts: TranscriptPart[] };
+
+/** The summary of a run of steps. */
+export interface StepSummary {
+  /** For example "Searched for 1 pattern, ran 1 shell command". */
+  line: string;
+  /** The tool calls and background results that did not end ok. */
+  failed: number;
+  /** True while a tool call of the run runs. */
+  running: boolean;
+  /** The models of the run other than the model of the turn. */
+  otherModels: string[];
+}
+
+const FAILED = new Set(["failed", "denied", "interrupted"]);
+
+/**
+ * Split the parts of a turn into texts and runs of steps. A text of the
+ * model ends a run. The key of a run is the index of its first part, so
+ * that a poll keeps its open state.
+ */
+export function turnItems(parts: TranscriptPart[]): TurnItem[] {
+  const items: TurnItem[] = [];
+  let run: TranscriptPart[] = [];
+  const close = () => {
+    const first = run[0];
+    if (first) items.push({ kind: "steps", key: first.index, parts: run });
+    run = [];
+  };
+  for (const part of parts) {
+    if (part.kind === "text") {
+      close();
+      items.push({ kind: "text", part });
+    } else {
+      run.push(part);
+    }
+  }
+  close();
+  return items;
+}
+
+function plural(count: number, one: string, many: string): string {
+  return count === 1 ? one : many.replace("{n}", String(count));
+}
+
+/** The note phrases that have their own words. */
+const NOTE_PHRASES: Record<string, [string, string]> = {
+  refusal_recovery: ["recovered from a refusal", "recovered from {n} refusals"],
+  cache_compaction: [
+    "compacted before the cache expired",
+    "compacted before the cache expired {n} times",
+  ],
+};
+
+/**
+ * The summary line of a run of steps. The counts come in the order of the
+ * first step of each kind.
+ */
+export function summarize(
+  parts: TranscriptPart[],
+  turnModel: string | null | undefined,
+): StepSummary {
+  const counts = new Map<string, number>();
+  const phrases = new Map<string, (n: number) => string>();
+  const count = (key: string, phrase: (n: number) => string) => {
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+    if (!phrases.has(key)) phrases.set(key, phrase);
+  };
+  let failed = 0;
+  let running = false;
+  let thinking = 0;
+  let prompt = false;
+  const otherModels: string[] = [];
+  for (const part of parts) {
+    const model = "model" in part ? part.model : null;
+    if (model && model !== turnModel && !otherModels.includes(model))
+      otherModels.push(model);
+    switch (part.kind) {
+      case "tool_call": {
+        const group: ToolGroup = toolName(part.tool).group;
+        count(`tool:${group}`, (n) => groupPhrase(group, n));
+        if (FAILED.has(part.status)) failed += 1;
+        if (part.status === "running") running = true;
+        break;
+      }
+      case "background_result":
+        count("background", (n) =>
+          plural(n, "got 1 background result", "got {n} background results"),
+        );
+        if (part.failed) failed += 1;
+        break;
+      case "compaction":
+        count("compaction", (n) =>
+          plural(n, "compacted the context", "compacted the context {n} times"),
+        );
+        break;
+      case "note": {
+        const words = NOTE_PHRASES[part.name] ?? ["1 note", "{n} notes"];
+        count(`note:${words[0]}`, (n) => plural(n, words[0], words[1]));
+        break;
+      }
+      case "thinking":
+        thinking += 1;
+        break;
+      case "prompt":
+        prompt = true;
+        break;
+      case "text":
+      case "other":
+        break;
+    }
+  }
+  const said = [...counts].map(([key, n]) => phrases.get(key)?.(n) ?? "");
+  let line = said.join(", ");
+  if (!line) line = thinking > 0 ? "thought" : prompt ? "prompt" : "steps";
+  return {
+    line: line.charAt(0).toUpperCase() + line.slice(1),
+    failed,
+    running,
+    otherModels,
+  };
+}

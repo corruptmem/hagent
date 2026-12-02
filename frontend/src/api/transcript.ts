@@ -75,8 +75,14 @@ export type ToolStatus =
 export type TranscriptPart = Cut & { index: number } & (
     | { kind: "prompt"; name: string; text: string }
     | { kind: "note"; name: string; text: string }
-    | { kind: "thinking"; hidden: boolean; text: string }
-    | { kind: "text"; final: boolean; text: string }
+    | {
+        kind: "thinking";
+        hidden: boolean;
+        text: string;
+        /** The model of the response (TASK-104). */
+        model?: string | null;
+      }
+    | { kind: "text"; final: boolean; text: string; model?: string | null }
     | {
         kind: "tool_call";
         tool_call_id: string;
@@ -85,6 +91,7 @@ export type TranscriptPart = Cut & { index: number } & (
         arguments: string;
         status: ToolStatus;
         result: string | null;
+        model?: string | null;
       }
     | {
         kind: "background_result";
@@ -107,6 +114,14 @@ export interface TurnCost {
   output_tokens: number;
 }
 
+/** The provider calls of a turn for one purpose and model (TASK-104). */
+export interface TurnModel {
+  purpose: string | null;
+  model: string;
+  calls: number;
+  cost_usd: number;
+}
+
 /** One conversation turn. */
 export interface TranscriptTurn {
   id: number;
@@ -114,6 +129,10 @@ export interface TranscriptTurn {
   run_id: string;
   /** Null when the turn made no provider call. */
   cost?: TurnCost | null;
+  /** The model of most parts of the turn (TASK-104). */
+  model?: string | null;
+  /** The provider calls of the turn by purpose and model (TASK-104). */
+  models?: TurnModel[];
   started_at: string;
   ended_at: string | null;
   reasons: string[];
@@ -162,11 +181,6 @@ export const transcriptApi = {
     ),
   turn: (id: string, turn: number) =>
     request<TranscriptTurn>("GET", `${base(id)}/turns/${String(turn)}`),
-  newConversation: (id: string) =>
-    request<{ agent_id: string; after_turn: number }>(
-      "POST",
-      `${base(id)}/new`,
-    ),
   part: (id: string, turn: number, index: number) =>
     request<{ turn_id: number; part: TranscriptPart }>(
       "GET",
