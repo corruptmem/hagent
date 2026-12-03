@@ -14,6 +14,7 @@ from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import (
+    DEVICE_MODEL,
     DOMAIN,
     MANUFACTURER,
     OUTPUTS_WITHHELD,
@@ -25,10 +26,13 @@ from .link import LinkCommandError, LinkError
 from .runtime import (
     Agent,
     HagentRuntime,
+    device_identifier,
     device_version,
     find_input,
     find_output,
     input_unique_id,
+    managed_devices,
+    output_device,
     output_unique_id,
 )
 
@@ -132,6 +136,19 @@ class HagentOutputEntity(HagentAgentEntity):
         super().__init__(runtime, agent_id, f"output_{key}")
         self.key = key
         self._value_at: Any = None
+        # A managed device (TASK-137): the runtime made it, below the agent
+        # device, before the platform adds the entity. The runtime moves the
+        # entity when its device changes later.
+        agent = self.agent
+        device = output_device(agent, self.output or {})
+        if device is not None:
+            item = (managed_devices(agent) or {}).get(device, {})
+            self._attr_device_info = DeviceInfo(
+                identifiers={(DOMAIN, device_identifier(agent_id, device))},
+                name=str(item.get("name") or device),
+                manufacturer=MANUFACTURER,
+                model=str(item.get("model") or DEVICE_MODEL),
+            )
 
     @property
     def output(self) -> dict[str, Any] | None:
