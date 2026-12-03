@@ -1,11 +1,11 @@
 ---
 id: TASK-138
 title: Approval notifications fail silently when a notify target is ambiguous
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-03 00:57'
-updated_date: '2026-12-03 01:25'
+updated_date: '2026-12-03 01:28'
 labels: []
 dependencies: []
 priority: high
@@ -54,3 +54,9 @@ Implemented (builder):
 
 Review follow-up: checks wait for the end of an HA outage and its 2-minute grace (StateCache.wait_current / last_recovery), so an HA start raises no false issue (test with a not-current cache). Row marker: 'not delivered' only with no targets, else 'not delivered to every approver'; chat requests show none. hagent/DOCS.md: new section 'Approval notifications' with the same-name rule and remedy.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Built by an hc builder, independent review (should-fix: import cycle, fixed by the lead), merged into impl2; full check passed. Released in 0.5.37; the repair issue needs the new integration.
+<!-- SECTION:FINAL_SUMMARY:END -->
