@@ -72,7 +72,8 @@ function useAnswer(id: string) {
   });
 }
 
-function QuestionCard({
+/** One operator question, with its options and text field (TASK-86). */
+export function QuestionCard({
   item,
   question,
   canAnswer,

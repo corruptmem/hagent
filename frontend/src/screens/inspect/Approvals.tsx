@@ -15,6 +15,7 @@ import {
 } from "./common";
 import { useScopedAgent } from "./scope";
 import { useAgentNames, when } from "./format";
+import { QuestionCard } from "../WaitingForYou";
 import {
   CodeBlock,
   EmptyState,
@@ -170,7 +171,11 @@ export function ApprovalView({ approvalId }: { approvalId: string }) {
         </p>
       ) : null}
       <ErrorMessage error={answer.error} />
-      {a.can_answer ? (
+      {a.can_answer && a.kind === "question" && a.question ? (
+        // A question takes an answer, not accept (review of a live
+        // invalid_body: "a question takes 'answer' or 'reject'").
+        <QuestionCard item={a} question={a.question} canAnswer />
+      ) : a.can_answer ? (
         <div className="actions">
           <button
             type="button"

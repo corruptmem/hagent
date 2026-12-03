@@ -364,6 +364,42 @@ describe("approvals", () => {
     expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
   });
 
+  it("answers a question with its options, not with accept", async () => {
+    const request = makeApproval({
+      can_answer: true,
+      answers: [],
+      tool: "operator.ask",
+      kind: "question",
+      question: {
+        question: "May I raise the limit?",
+        options: [{ label: "Approve" }, { label: "Keep" }],
+        multi_select: false,
+        allow_text: true,
+      },
+    });
+    const api = fakeApi((call) => {
+      if (call.path === `/api/approvals/${APPROVAL_ID}`) {
+        return { status: 200, body: request };
+      }
+      if (call.path === `/api/approvals/${APPROVAL_ID}/answer`) {
+        return { status: 200, body: { ...request, can_answer: false } };
+      }
+      return undefined;
+    });
+    renderApp(`/inspect/approvals/${APPROVAL_ID}`);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Approve" }),
+    );
+    await waitFor(() => {
+      expect(api.calls).toContainEqual({
+        method: "POST",
+        path: `/api/approvals/${APPROVAL_ID}/answer`,
+        body: { decision: "answer", selected: ["Approve"], text: null },
+      });
+    });
+    expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
+  });
+
   it("shows the change of a manage call", async () => {
     fakeApi((call) =>
       call.path === `/api/approvals/${APPROVAL_ID}`
