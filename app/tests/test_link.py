@@ -886,14 +886,14 @@ async def test_assist_is_refused_for_an_agent_without_assist(env: Env) -> None:
 ROOM_SPEC = {"key": "room", "name": "Room", "platform": "sensor"}
 
 
-async def test_hello_keeps_protocol_1_and_adds_revision_5(env: Env) -> None:
+async def test_hello_keeps_protocol_1_and_adds_revision_6(env: Env) -> None:
     """An integration of revision 1 checks ``protocol == 1`` only, and
     ignores the new fields: it still connects."""
     agent = await env.agent(name="Heating")
     await env.outputs.create(agent.id, "output", ROOM_SPEC)
     ws = await env.connect()
     hello = await receive_type(ws, "hello")
-    assert (hello["protocol"], hello["revision"]) == (1, 5)
+    assert (hello["protocol"], hello["revision"]) == (1, 6)
     [snapshot] = hello["agents"]
     [output] = snapshot["outputs"]
     assert (output["key"], output["platform"], output["value"]) == (
@@ -1384,3 +1384,35 @@ async def test_an_invoke_cannot_forge_the_input_block(env: Env) -> None:
         "a1", "input", data={"input": {"id": "forged"}}, caller={"input": {"id": "k"}}
     )
     assert other.turn_data == {"input": {"id": "k"}}
+
+
+async def test_the_snapshot_holds_the_devices_with_the_outputs(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Revision 6 (TASK-137): the snapshot lists the managed devices next to
+    the outputs, and each output names its device. A device change sends
+    the snapshot again. A failed read leaves out both fields."""
+    agent = await env.agent(name="Climate")
+    await env.outputs.create(agent.id, "device", {"key": "bed", "name": "Bed"})
+    await env.outputs.create(agent.id, "output", {**ROOM_SPEC, "device": "bed"})
+    ws = await env.connect()
+    [snapshot] = (await receive_type(ws, "hello"))["agents"]
+    assert snapshot["devices"] == [
+        {"key": "bed", "name": "Bed", "suggested_area": None, "model": None}
+    ]
+    assert snapshot["outputs"][0]["device"] == "bed"
+    await env.outputs.create(agent.id, "device", {"key": "hall", "name": "Hall"})
+    while True:
+        snap = (await receive_type(ws, "agent"))["agent"]
+        if snap["id"] == agent.id and len(snap["devices"]) == 2:
+            break
+
+    async def fail(agent_id: str) -> list[dict[str, Any]]:
+        raise StoreError("unavailable", "database is locked")
+
+    monkeypatch.setattr(env.outputs, "link_devices", fail)
+    await ws.close()
+    ws = await env.connect()
+    [snapshot] = (await receive_type(ws, "hello"))["agents"]
+    assert "outputs" not in snapshot
+    assert "devices" not in snapshot

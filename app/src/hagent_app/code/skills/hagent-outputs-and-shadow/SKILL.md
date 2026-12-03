@@ -25,6 +25,31 @@ device_class = "temperature"
 - The key and the platform of an output stay fixed. A new key is a new
   entity.
 
+## Devices
+
+By default each output is on your agent device in HA. To group outputs,
+declare a **device** and name it in each output:
+
+```toml
+[devices.bedroom]
+name = "Bedroom Climate"
+suggested_area = "bedroom"  # optional: an HA area ID or name
+model = "Room readings"     # optional
+
+[outputs.bedroom_temp]
+platform = "sensor"
+name = "Temperature"
+device = "bedroom"
+```
+
+- HA shows the output as "Bedroom Climate Temperature", on a device below
+  your agent device.
+- HA sets the area only when it creates the device. An area that HA does
+  not have is ignored. The operator can change the area in HA later.
+- A change of `device` moves the entity in HA. A device that you remove
+  from the file goes after its outputs moved.
+- You can have at most 50 devices.
+
 ## Required outputs
 
 Each output is **required** unless its table has `required = false`. A

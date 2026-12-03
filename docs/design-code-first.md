@@ -426,6 +426,11 @@ platform = "sensor"
 name = "Flow target"
 unit = "°C"
 device_class = "temperature"
+device = "boiler"               # optional: a managed device (TASK-137)
+
+[devices.boiler]
+name = "Boiler control"
+suggested_area = "utility"
 
 [tools]
 llm_hidden = ["ha.history_stats"]   # offered to Python only
@@ -502,10 +507,10 @@ limit in between, and a reload with no change writes nothing. A failed
 import changes nothing: the old code and the old declarations stay
 together.
 
-The file owns each subscription, schedule and output of a code agent. The
-first sync deletes each item that has no declared ID. `self.create`
-refuses the kinds `subscription`, `schedule` and `output` for a code
-agent (error `declared_in_agent_toml`), so the conversation cannot make
+The file owns each subscription, schedule, output and device of a code
+agent. The first sync deletes each item that has no declared ID.
+`self.create` refuses the kinds `subscription`, `schedule`, `output` and
+`device` for a code agent (error `declared_in_agent_toml`), so the conversation cannot make
 an item that the next reload deletes. The text of `hagent.output.set`
 names `[outputs]` of `agent.toml`. The scheduler item keeps the ID of the
 file (`declared_id`), and the invocation shows that ID. The app stores the checked file as the last

@@ -41,7 +41,7 @@ from pydantic import (
 )
 
 from hagent_app.agents.definition import Cron, KnowledgeAttachment
-from hagent_app.outputs.spec import OutputSpec
+from hagent_app.outputs.spec import DeviceSpec, OutputSpec
 from hagent_app.tools.base import (
     Args,
     Prepared,
@@ -628,7 +628,7 @@ class ExportInvocations(Tool):
 
 # -------------------------------------------------------------------- self
 
-Kind = Literal["rule", "schedule", "subscription", "output"]
+Kind = Literal["rule", "schedule", "subscription", "output", "device"]
 Spec = dict[str, JsonValue]
 
 
@@ -831,6 +831,20 @@ def _output_spec(ctx: ToolContext, env: ToolEnv, spec: Spec) -> dict[str, Any]:
     return checked.to_data()
 
 
+def _device_spec(ctx: ToolContext, env: ToolEnv, spec: Spec) -> dict[str, Any]:
+    """Check a managed device spec (TASK-137). Sub-agents have no HA
+    entities, so they have no devices."""
+    if ctx.agent.parent_agent_id is not None:
+        raise ScopeDeniedError(
+            "sub_agent", "a sub-agent has no HA entities, so it has no devices"
+        )
+    try:
+        checked = DeviceSpec.model_validate(spec)
+    except ValidationError as err:
+        raise ScopeDeniedError("invalid_spec", _spec_message(err)) from err
+    return checked.to_data()
+
+
 # The seam for the spec kinds. A kind without an entry is not supported yet.
 # Rules (task-13): rules/checks.py, checked again before each rule run.
 # The scheduler runs the subscription check again before each delivery.
@@ -839,6 +853,7 @@ SPEC_CHECKS: dict[StateKind, SpecCheck] = {
     "schedule": _schedule_spec,
     "rule": _rule_spec,
     "output": _output_spec,
+    "device": _device_spec,
 }
 
 
@@ -891,8 +906,8 @@ class SelfList(Tool):
     name = "self.list"
     group = "self"
     description = (
-        "List your rules, schedules, subscriptions or managed outputs (kind "
-        "output, with their current values)."
+        "List your rules, schedules, subscriptions, managed outputs (kind "
+        "output, with their current values) or managed devices (kind device)."
     )
     args_model = SelfListArgs
 
@@ -913,7 +928,9 @@ class SelfCreateArgs(Args):
 
 
 # The kinds that agent.toml owns for a code agent.
-_DECLARED_KINDS: frozenset[str] = frozenset({"schedule", "subscription", "output"})
+_DECLARED_KINDS: frozenset[str] = frozenset(
+    {"schedule", "subscription", "output", "device"}
+)
 
 
 class SelfCreate(Tool):
@@ -940,8 +957,12 @@ class SelfCreate(Tool):
         "is an HA entity under your device: spec has key (a-z, 0-9, _), "
         "name, platform (sensor or binary_sensor) and optional unit, "
         "device_class, state_class, options (an enum sensor) and icon "
-        "(mdi:...). Set its value with output.set or a rule write "
-        "{output: key, value: template}."
+        "(mdi:...) and device (the key of one of your devices; else the "
+        "output is on your agent device). Set its value with output.set or "
+        "a rule write {output: key, value: template}. A managed device (kind "
+        "device) groups outputs in HA: spec has key, name and optional "
+        "suggested_area (an HA area ID or name, used when HA creates the "
+        "device) and model."
     )
     args_model = SelfCreateArgs
     writes = True
@@ -981,8 +1002,10 @@ class SelfUpdate(Tool):
     name = "self.update"
     group = "self"
     description = (
-        "Change one of your rules, schedules, subscriptions or managed "
-        "outputs. The key and the platform of an output cannot change."
+        "Change one of your rules, schedules, subscriptions, managed outputs "
+        "or managed devices. The key and the platform of an output and the "
+        "key of a device cannot change. Change the device of an output to "
+        "move it."
     )
     args_model = SelfUpdateArgs
     writes = True
@@ -1048,8 +1071,10 @@ class SelfDelete(Tool):
     name = "self.delete"
     group = "self"
     description = (
-        "Delete one of your rules, schedules, subscriptions or managed "
-        "outputs. HA removes the entity of a deleted output."
+        "Delete one of your rules, schedules, subscriptions, managed outputs "
+        "or managed devices. HA removes the entity of a deleted output. A "
+        "device that outputs still use cannot be deleted (device_in_use): "
+        "move or delete the outputs first."
     )
     args_model = SelfDeleteArgs
     writes = True

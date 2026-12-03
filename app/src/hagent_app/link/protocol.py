@@ -1,4 +1,4 @@
-"""Messages of the integration link, version 1, revision 5. See ``docs/link.md``.
+"""Messages of the integration link, version 1, revision 6. See ``docs/link.md``.
 
 Each message is one JSON object in one WebSocket text frame. ``type`` names
 the message. A command from the integration has an integer ``id``. The app
@@ -24,9 +24,10 @@ from hagent_app.turns.models import Attachment
 # revision only (task-64: revision 2 adds the managed outputs; TASK-66.8.1:
 # revision 3 adds the blocked fingerprints of a code agent; TASK-83:
 # revision 4 adds the declared inputs and the command ``input``; TASK-131:
-# revision 5 adds the spent budgets of an agent).
+# revision 5 adds the spent budgets of an agent; TASK-137: revision 6 adds
+# the managed devices and the output field ``device``).
 PROTOCOL_VERSION = 1
-PROTOCOL_REVISION = 5
+PROTOCOL_REVISION = 6
 LINK_PATH = "/api/link/ws"
 # Attachments travel as base64 inside an invoke command. The app accepts
 # 8 MiB of attachments (``ATTACHMENT_MAX_BYTES``), which is 11 MiB as base64.
@@ -219,6 +220,7 @@ def agent_snapshot(  # noqa: PLR0913
     blocked: tuple[str, ...] = (),
     inputs: list[dict[str, Any]] | None = None,
     budgets: list[dict[str, Any]] | None = None,
+    devices: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """The ``agent`` object of the ``hello`` and ``agent`` messages.
 
@@ -238,6 +240,10 @@ def agent_snapshot(  # noqa: PLR0913
     the integration then changes no output entity. The app sends ``None``
     when it cannot read the outputs, so that a read failure never deletes
     the output entities (review M1).
+
+    ``devices`` is the complete list of the managed devices of the agent
+    (revision 6, TASK-137). The app sends it together with ``outputs`` only:
+    ``None`` leaves it out, and the integration then changes no device.
 
     ``inputs`` is the complete list of the declared inputs of a code agent,
     with their values (revision 4, TASK-83). ``None`` leaves the field out
@@ -259,6 +265,8 @@ def agent_snapshot(  # noqa: PLR0913
     }
     if outputs is not None:
         snapshot["outputs"] = list(outputs)
+        if devices is not None:
+            snapshot["devices"] = [dict(d) for d in devices]
     if definition.kind == "code":
         snapshot["blocked"] = list(blocked)
     if inputs is not None:

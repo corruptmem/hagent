@@ -64,7 +64,7 @@ class KnowledgeContextSource(Protocol):
 
 
 MAIN_FILE = "MAIN.md"
-_STATE_KINDS = ("rule", "schedule", "subscription", "output")
+_STATE_KINDS = ("rule", "schedule", "subscription", "output", "device")
 _STATE_LIST_MAX = 50
 _STATE_LINE_MAX = 200
 # Only these fields of a rule, schedule, subscription or managed output go
@@ -72,7 +72,10 @@ _STATE_LINE_MAX = 200
 # time or the value of an output change between invocations, and would stop
 # the provider prompt cache from working.
 _STATE_FIELDS = ("id", "key", "name", "platform", "title", "description", "enabled")
-_STATE_LABELS = {"output": "Managed outputs"}
+_STATE_LABELS = {"output": "Managed outputs", "device": "Managed devices"}
+# Kinds that the base prompt lists only when the agent has items of them
+# (TASK-137), so that an agent without devices keeps the same prompt.
+_OPTIONAL_KINDS = frozenset({"device"})
 _RECALL_QUERY_MAX = 500
 
 HISTORY_NOTE = (
@@ -202,6 +205,8 @@ class BaseParts:
         lines = ["# Your rules, schedules and scopes", "", self.scopes]
         for kind in _STATE_KINDS if self.items is not None else ():
             items = (self.items or {}).get(kind, {})
+            if kind in _OPTIONAL_KINDS and not items:
+                continue
             label = _STATE_LABELS.get(kind, f"{kind.capitalize()}s")
             lines.append(f"\n{label} ({len(items)}):")
             lines += [f"- {items[i]}" for i in sorted(items)[:_STATE_LIST_MAX]]

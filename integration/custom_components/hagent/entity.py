@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import Context, HomeAssistant, callback
@@ -14,6 +14,7 @@ from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import (
+    DEVICE_MODEL,
     DOMAIN,
     MANUFACTURER,
     OUTPUTS_WITHHELD,
@@ -25,10 +26,13 @@ from .link import LinkCommandError, LinkError
 from .runtime import (
     Agent,
     HagentRuntime,
+    device_identifier,
     device_version,
     find_input,
     find_output,
     input_unique_id,
+    managed_devices,
+    output_device,
     output_unique_id,
 )
 
@@ -132,6 +136,34 @@ class HagentOutputEntity(HagentAgentEntity):
         super().__init__(runtime, agent_id, f"output_{key}")
         self.key = key
         self._value_at: Any = None
+        # The agent device. ``device_info`` gives the managed device of the
+        # output instead (TASK-137).
+        self._agent_device_info: DeviceInfo | None = cast(
+            DeviceInfo | None, self._attr_device_info
+        )
+
+    @property
+    def device_info(self) -> DeviceInfo | None:
+        """The device of the output, from the current agent snapshot.
+
+        A managed device (TASK-137): the runtime made it, below the agent
+        device, before the platform adds the entity, and it moves the
+        entity when its device changes. HA reads this again when it adds
+        the same entity object again (for example after an entity ID
+        change), so it must follow the snapshot, not the state at
+        construction (review S1).
+        """
+        agent = self.agent
+        device = output_device(agent, self.output or {})
+        if device is None:
+            return self._agent_device_info
+        item = (managed_devices(agent) or {}).get(device, {})
+        return DeviceInfo(
+            identifiers={(DOMAIN, device_identifier(self.agent_id, device))},
+            name=str(item.get("name") or device),
+            manufacturer=MANUFACTURER,
+            model=str(item.get("model") or DEVICE_MODEL),
+        )
 
     @property
     def output(self) -> dict[str, Any] | None:

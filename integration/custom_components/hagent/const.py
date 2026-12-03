@@ -24,6 +24,11 @@ ISSUE_BLOCKED: Final = "code_agent_blocked"
 # The link revision that added the spent budgets of an agent (TASK-131): the
 # snapshot field ``budgets``.
 BUDGETS_REVISION: Final = 5
+# The link revision that added the managed devices of an agent (TASK-137):
+# the snapshot field ``devices`` and the output field ``device``.
+DEVICES_REVISION: Final = 6
+# The model text of a managed device that sets none.
+DEVICE_MODEL: Final = "Agent device"
 # The translation keys and the issue ID prefixes of the repair issues of a
 # spent agent budget and of the spent installation budget (TASK-131).
 ISSUE_AGENT_BUDGET: Final = "agent_budget_spent"

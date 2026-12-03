@@ -410,3 +410,69 @@ initial = false
     assert again == decl
     old = {k: v for k, v in decl.to_data().items() if k != "inputs"}
     assert Declarations.from_data("x", old).inputs == {}
+
+
+DEVICES = """
+[devices.bedroom]
+name = "Bedroom Readings"
+suggested_area = "bedroom"
+model = "Room readings"
+
+[devices.hall]
+name = "Hall"
+
+[outputs.bedroom_temp]
+platform = "sensor"
+name = "Temperature"
+device = "bedroom"
+
+[outputs.flow]
+platform = "sensor"
+name = "Flow"
+"""
+
+
+def test_declared_devices_map_to_their_specs() -> None:
+    """TASK-137: a [devices.<key>] table declares a managed device, and an
+    output names it with ``device``."""
+    decl = parse(DEVICES.encode())
+    assert isinstance(decl, Declarations), decl
+    assert decl.devices == {
+        "bedroom": {
+            "key": "bedroom",
+            "name": "Bedroom Readings",
+            "suggested_area": "bedroom",
+            "model": "Room readings",
+        },
+        "hall": {"key": "hall", "name": "Hall"},
+    }
+    assert decl.outputs["bedroom_temp"]["device"] == "bedroom"
+    assert "device" not in decl.outputs["flow"]
+    # The stored form keeps the devices; an older stored form has none.
+    again = Declarations.from_data(decl.sha256, decl.to_data())
+    assert again.devices == decl.devices
+    old = {k: v for k, v in decl.to_data().items() if k != "devices"}
+    assert Declarations.from_data(decl.sha256, old).devices == {}
+
+
+@pytest.mark.parametrize(
+    ("text", "loc"),
+    [
+        ("[outputs.a]\nplatform='sensor'\nname='A'\ndevice='nope'", "outputs.a.device"),
+        ("[devices.Bad]\nname='A'", "devices.Bad"),
+        ("[devices.a]\nkey='a'\nname='A'", "devices.a.key"),
+        ("[devices.a]\nname=''", "devices.a.name"),
+        ("[devices.a]\nname='A'\narea='x'", "devices.a.area"),
+    ],
+)
+def test_a_bad_device_table_names_its_location(text: str, loc: str) -> None:
+    found = parse(text.encode())
+    assert isinstance(found, Invalid)
+    assert loc in [m.loc for m in found.messages], found.messages
+
+
+def test_the_device_tables_have_a_runaway_bound() -> None:
+    text = "".join(f"[devices.d{n}]\nname='D'\n" for n in range(51))
+    found = parse(text.encode())
+    assert isinstance(found, Invalid)
+    assert [m.loc for m in found.messages] == ["devices"]

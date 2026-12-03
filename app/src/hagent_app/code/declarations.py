@@ -18,8 +18,13 @@ At each reload point the code runtime makes a new run tree. Then it:
    file is not valid, it uses the entry function of the last valid version.
 4. after the worker is ready, applies the difference (``apply``): it
    deletes, then changes, then creates the subscriptions, schedules and
-   managed outputs that differ. The diff is against the current stores, so
-   a reload with no change writes nothing. The declared inputs have no
+   managed outputs that differ. Managed devices (TASK-137) wrap the
+   outputs: first it deletes each stray device that no output names, then
+   it creates and changes the devices, then it syncs the outputs, and last
+   it deletes the other stray devices. So an output never names a device
+   that does not exist, and the app never deletes a device in use. The
+   diff is against the current stores, so a reload with no change writes
+   nothing. The declared inputs have no
    store of their own: the last valid version holds them. After it stores
    a version with changed inputs, the sync tells the inputs component,
    which deletes stale values and publishes the change for the link.
@@ -80,7 +85,7 @@ if TYPE_CHECKING:
     from hagent_app.agents.definition import Guardrails
     from hagent_app.agents.models import Agent
     from hagent_app.code.runtree import RunTree
-    from hagent_app.outputs.store import OutputRow
+    from hagent_app.outputs.store import DeviceRow, OutputRow
     from hagent_app.scheduler.store import Item
     from hagent_app.storage import Database
     from hagent_app.tools.base import ToolEnv
@@ -131,6 +136,8 @@ class Outputs(Protocol):
     """The parts of ``OutputsComponent`` that the sync uses."""
 
     async def specs(self, agent_id: str) -> dict[str, OutputRow]: ...
+
+    async def device_specs(self, agent_id: str) -> dict[str, DeviceRow]: ...
 
     async def create(
         self, agent_id: str, kind: Any, spec: Mapping[str, Any]
@@ -293,6 +300,8 @@ def _describe(kind: str, spec: Mapping[str, Any]) -> str:
         return f"{spec.get('event_type', 'state_changed')} {entities}".strip()
     if kind in {"output", "input"}:
         return f"{spec.get('platform')} {spec.get('name')!r}"
+    if kind == "device":
+        return repr(spec.get("name"))
     if spec.get("type") == "interval":
         return f"every {spec.get('every_seconds')} s"
     return f"cron {spec.get('cron')}"
@@ -412,6 +421,7 @@ class DeclarationSync:
                     f"{guardrails.max_outputs} (guardrails.max_outputs)",
                 )
             )
+        found += _check_devices(ctx, env, decl)
         found += _check_inputs(decl, guardrails)
         last = await self.last_valid(agent.id)
         for key, spec in decl.inputs.items():
@@ -613,6 +623,9 @@ class DeclarationSync:
     ) -> None:
         diff = _Diff.of(decl, await scheduler.agent_items(agent.id))
         rows = await outputs.specs(agent.id)
+        # 0. Devices (TASK-137): the stray devices that outputs still name
+        # go after the outputs moved away (step 4).
+        stray = await _sync_devices(agent, decl, outputs, rows, lines)
         # 1. Deletes.
         for item in diff.stray:
             await scheduler.delete_item(agent.id, item.kind, item.id)
@@ -639,6 +652,10 @@ class DeclarationSync:
                 await outputs.create(agent.id, "output", spec)
                 text = _describe("output", spec)
                 lines.append(f"- output added: {out_key} ({text})")
+        # 4. The stray devices that outputs named before the sync.
+        for dev_key, device in stray.items():
+            await outputs.delete(agent.id, "device", device.id)
+            lines.append(f"- device removed: {dev_key}")
         last = await self.last_valid(agent.id)
         lines += _input_lines({} if last is None else last.inputs, decl.inputs)
 
@@ -654,6 +671,44 @@ class DeclarationSync:
             if not item.enabled:
                 await scheduler.set_item_enabled(agent.id, kind, item.id, True)
                 lines.append(f"- {kind} turned on: {item_id}")
+
+
+def _check_devices(ctx: ToolContext, env: ToolEnv, decl: Declarations) -> list[Message]:
+    """The check of the self tools for each declared device (TASK-137)."""
+    found: list[Message] = []
+    for key, spec in decl.devices.items():
+        try:
+            SPEC_CHECKS["device"](ctx, env, dict(spec))
+        except ScopeDeniedError as err:
+            found.append(_msg(f"devices.{key}", f"{err.code}: {err.message}"))
+    return found
+
+
+async def _sync_devices(
+    agent: Agent,
+    decl: Declarations,
+    outputs: Outputs,
+    rows: Mapping[str, OutputRow],
+    lines: list[str],
+) -> dict[str, DeviceRow]:
+    """Delete the stray devices that no output names now, then create and
+    change the declared devices (TASK-137). Return the stray devices that
+    outputs still name: the sync deletes them after the outputs."""
+    devices = await outputs.device_specs(agent.id)
+    stray = {k: d for k, d in devices.items() if k not in decl.devices}
+    used = {r.spec.get("device") for r in rows.values()}
+    for key in [k for k in stray if k not in used]:
+        await outputs.delete(agent.id, "device", stray.pop(key).id)
+        lines.append(f"- device removed: {key}")
+    for key, spec in decl.devices.items():
+        device = devices.get(key)
+        if device is None:
+            await outputs.create(agent.id, "device", spec)
+            lines.append(f"- device added: {key} ({_describe('device', spec)})")
+        elif dict(spec) != device.spec:
+            await outputs.update(agent.id, "device", device.id, spec)
+            lines.append(f"- device changed: {key} ({_describe('device', spec)})")
+    return stray
 
 
 def _check_inputs(decl: Declarations, guardrails: Guardrails) -> list[Message]:

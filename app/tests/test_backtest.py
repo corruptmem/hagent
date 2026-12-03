@@ -288,6 +288,7 @@ async def _start(tmp_path: Path, sandbox: Any = None) -> AsyncIterator[Env]:
         outputs.bind(h.db)
         tools.outputs = outputs
         rules.agent_state.stores["output"] = outputs
+        rules.agent_state.stores["device"] = outputs
         # memory.rule_stats reads the rule store through the history.
         history = TurnHistory(h.db)
         history.rules = rules.store

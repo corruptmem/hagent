@@ -35,6 +35,20 @@ sends. It keeps HA in step with the app:
   entity that no agent lists. A snapshot without the field ``inputs``
   changes no input entity: the runtime keeps the last list. A change of an
   input entity in HA sends the command ``input``.
+- Managed devices (link revision 6, TASK-137): each snapshot with
+  ``outputs`` also holds the complete list ``devices``. The runtime keeps
+  one HA device for each, below the agent device (``via_device``), and
+  puts each output that names it on it. An output that names no listed
+  device stays on the agent device. The runtime first moves the output
+  entities to their devices, and only then removes the devices that left
+  the list: HA removes the entities of a removed device. A snapshot without
+  ``outputs`` changes no device. A snapshot with ``outputs`` but without
+  ``devices`` (an app before revision 6) has no managed device, so the
+  outputs go back to the agent device.
+
+  The suggested area of a device is an HA area ID or name. The runtime
+  sets it only when it creates the device, so a later change in HA wins.
+  An unknown area is ignored: the text of an agent never creates an area.
 - Spent budgets (link revision 5, TASK-131): each snapshot lists the spent
   daily budgets that stop the calls of the agent. The runtime raises one
   repair issue for each agent with a spent budget of its own, and one
@@ -53,6 +67,7 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import Context, HomeAssistant, callback
+from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
@@ -61,12 +76,14 @@ from homeassistant.util import dt as dt_util
 
 from .const import (
     COMMAND_TIMEOUT,
+    DEVICE_MODEL,
     DOMAIN,
     EVENT_RESULT,
     INPUTS_REVISION,
     ISSUE_AGENT_BUDGET,
     ISSUE_BLOCKED,
     ISSUE_INSTALLATION_BUDGET,
+    MANUFACTURER,
     OUTPUTS_REVISION,
     TRANSPORT_GRACE,
     signal_agents,
@@ -85,6 +102,41 @@ INPUT_PLATFORMS = ("button", "select", "number", "text", "switch")
 def output_unique_id(agent_id: str, key: str) -> str:
     """The unique ID of a managed output entity."""
     return f"{agent_id}_output_{key}"
+
+
+DEVICE_PART = "_device_"
+
+
+def device_identifier(agent_id: str, key: str) -> str:
+    """The device registry identifier of a managed device (TASK-137)."""
+    return f"{agent_id}{DEVICE_PART}{key}"
+
+
+def agent_of(ident: str) -> str:
+    """The agent ID of an agent device or a managed device identifier. An
+    agent ID is 32 hex characters, so it never holds ``_device_``."""
+    return ident.split(DEVICE_PART, 1)[0]
+
+
+def managed_devices(agent: Mapping[str, Any]) -> dict[str, dict[str, Any]] | None:
+    """The managed devices of the snapshot by key, or ``None`` when the
+    snapshot changes no device."""
+    devices = agent.get("devices")
+    if not isinstance(devices, list):
+        return None
+    return {
+        str(d["key"]): dict(d)
+        for d in devices
+        if isinstance(d, Mapping) and isinstance(d.get("key"), str)
+    }
+
+
+def output_device(agent: Mapping[str, Any], output: Mapping[str, Any]) -> str | None:
+    """The key of the managed device of an output, or ``None`` for the agent
+    device: an output that names no listed device stays on the agent device."""
+    key = output.get("device")
+    devices = managed_devices(agent) or {}
+    return key if isinstance(key, str) and key in devices else None
 
 
 def output_ids(agent: Mapping[str, Any]) -> set[tuple[str, str]] | None:
@@ -256,6 +308,7 @@ class HagentRuntime:
         self._remove_stale_issues()
         for agent in agents.values():
             self._update_device(agent)
+            self._sync_devices(agent)
             self._sync_issue(agent)
             self._sync_budget_issue(agent)
         self._sync_installation_issue()
@@ -278,6 +331,7 @@ class HagentRuntime:
                 self._remove_gone_outputs(old, agent)
                 self._remove_gone_inputs(old, agent)
             self._update_device(agent)
+            self._sync_devices(agent)
             self._sync_issue(agent)
             self._sync_budget_issue(agent)
             self._sync_installation_issue()
@@ -292,7 +346,9 @@ class HagentRuntime:
             self.hass.bus.async_fire(EVENT_RESULT, dict(msg.get("result") or {}))
 
     def _keep_outputs(self, old: Agent | None, new: dict[str, Any]) -> None:
-        """Keep the last output list if an app of revision 2 left it out."""
+        """Keep the last output list if an app of revision 2 left it out,
+        with the last device list. An output list without a device list (an
+        app before revision 6) has no managed device."""
         if (
             self.revision >= OUTPUTS_REVISION
             and "outputs" not in new
@@ -300,6 +356,10 @@ class HagentRuntime:
             and "outputs" in old
         ):
             new["outputs"] = old["outputs"]
+            if "devices" in old:
+                new["devices"] = old["devices"]
+        elif "outputs" in new and "devices" not in new:
+            new["devices"] = []
 
     def _keep_inputs(self, old: Agent | None, new: dict[str, Any]) -> None:
         """Keep the last input list if an app of revision 4 left it out."""
@@ -327,13 +387,18 @@ class HagentRuntime:
             prefixes = (output_unique_id(agent_id, ""), input_unique_id(agent_id, ""))
             ids.difference_update({i for i in ids if i.startswith(prefixes)})
         devices = dr.async_get(self.hass)
+        # The managed devices of the agent first: their via device goes next.
+        for managed in dr.async_entries_for_config_entry(devices, self.entry.entry_id):
+            if any(
+                domain == DOMAIN and ident.startswith(agent_id + DEVICE_PART)
+                for domain, ident in managed.identifiers
+            ):
+                devices.async_remove_device(managed.id)
         device = devices.async_get_device_by_identifier(
             (DOMAIN, agent_id), self.entry.entry_id
         )
         if device is not None:
-            devices.async_update_device(
-                device.id, remove_config_entry_id=self.entry.entry_id
-            )
+            devices.async_remove_device(device.id)
 
     def _sync_issue(self, agent: Agent) -> None:
         """Raise or remove the repair issue of a code agent with failures
@@ -454,6 +519,91 @@ class HagentRuntime:
         if device.name != name or device.sw_version != version:
             devices.async_update_device(device.id, name=name, sw_version=version)
 
+    def _agent_device(self, agent: Agent) -> dr.DeviceEntry:
+        """The agent device, created if HA has none yet. The fields are the
+        ones of the agent entities (``HagentAgentEntity``)."""
+        return dr.async_get(self.hass).async_get_or_create(
+            config_entry_id=self.entry.entry_id,
+            identifiers={(DOMAIN, str(agent["id"]))},
+            name=str(agent.get("name") or agent["id"]),
+            manufacturer=MANUFACTURER,
+            model="Agent",
+            sw_version=device_version(agent),
+        )
+
+    def _area_id(self, value: Any) -> str | None:
+        """The HA area of a suggested area: an area ID, else an area name.
+        ``None`` for an unknown area: an agent never creates an area."""
+        if not isinstance(value, str) or not value:
+            return None
+        areas = ar.async_get(self.hass)
+        area = areas.async_get_area(value) or areas.async_get_area_by_name(value)
+        return None if area is None else area.id
+
+    def _sync_devices(self, agent: Agent) -> None:
+        """Keep the managed devices of the agent in step with the snapshot
+        (TASK-137): create and update each device, move each output entity
+        to its device, then remove the devices that left the list."""
+        wanted = managed_devices(agent)
+        if wanted is None:
+            return
+        agent_id = str(agent["id"])
+        devices = dr.async_get(self.hass)
+        prefix = agent_id + DEVICE_PART
+        current: dict[str, str] = {}
+        for entry in dr.async_entries_for_config_entry(devices, self.entry.entry_id):
+            for domain, name in entry.identifiers:
+                if domain == DOMAIN and name.startswith(prefix):
+                    current[name.removeprefix(prefix)] = entry.id
+        if not wanted and not current:
+            return  # No managed device: the outputs stay on the agent device.
+        parent = self._agent_device(agent)
+        targets: dict[str | None, str] = {None: parent.id}
+        for key, item in wanted.items():
+            ident = (DOMAIN, device_identifier(agent_id, key))
+            identifiers = {ident}
+            existed = (
+                devices.async_get_device_by_identifier(ident, self.entry.entry_id)
+                is not None
+            )
+            device = devices.async_get_or_create(
+                config_entry_id=self.entry.entry_id,
+                identifiers=identifiers,
+                name=str(item.get("name") or key),
+                manufacturer=MANUFACTURER,
+                model=str(item.get("model") or DEVICE_MODEL),
+                via_device_id=parent.id,
+            )
+            area_id = self._area_id(item.get("suggested_area"))
+            if not existed and device.area_id is None and area_id is not None:
+                device = (
+                    devices.async_update_device(device.id, area_id=area_id) or device
+                )
+            targets[key] = device.id
+        self._move_outputs(agent, targets)
+        for key, device_id in current.items():
+            if key not in wanted:
+                devices.async_remove_device(device_id)
+
+    def _move_outputs(self, agent: Agent, targets: Mapping[str | None, str]) -> None:
+        """Put the entity of each output on the device of the output."""
+        agent_id = str(agent["id"])
+        entities = er.async_get(self.hass)
+        for output in agent.get("outputs") or ():
+            if not isinstance(output, Mapping):
+                continue
+            entity_id = entities.async_get_entity_id(
+                str(output.get("platform")),
+                DOMAIN,
+                output_unique_id(agent_id, str(output.get("key"))),
+            )
+            if entity_id is None:
+                continue  # The platform adds it on its device.
+            target = targets[output_device(agent, output)]
+            entry = entities.async_get(entity_id)
+            if entry is not None and entry.device_id != target:
+                entities.async_update_entity(entity_id, device_id=target)
+
     def _remove_conversation(self, agent_id: str) -> None:
         self.tracked("conversation").discard(agent_id)
         entities = er.async_get(self.hass)
@@ -536,7 +686,9 @@ class HagentRuntime:
                 self._remove_input_entity(entry.domain, unique_id)
 
     def _remove_stale_devices(self) -> None:
-        """Remove agent devices that HA kept from an earlier run."""
+        """Remove agent devices that HA kept from an earlier run, with
+        their managed devices. ``_sync_devices`` removes a managed device
+        that a listed agent dropped."""
         devices = dr.async_get(self.hass)
         for device in dr.async_entries_for_config_entry(devices, self.entry.entry_id):
             agent_ids = [
@@ -544,10 +696,8 @@ class HagentRuntime:
             ]
             if not agent_ids or (DOMAIN, agent_ids[0]) == self.hub_identifier:
                 continue
-            if agent_ids[0] not in self.agents:
-                devices.async_update_device(
-                    device.id, remove_config_entry_id=self.entry.entry_id
-                )
+            if agent_of(agent_ids[0]) not in self.agents:
+                devices.async_remove_device(device.id)
 
     # ---------------------------------------------------------- commands
 
@@ -596,9 +746,10 @@ class HagentRuntime:
     def agent_for_device(self, device_id: str) -> str | None:
         """The agent ID of an HA device, or ``None``."""
         device = dr.async_get(self.hass).async_get(device_id)
-        if device is None or self.entry.entry_id not in device.config_entries:
+        if device is None or device.config_entry_id != self.entry.entry_id:
             return None
         for domain, ident in device.identifiers:
             if domain == DOMAIN and (domain, ident) != self.hub_identifier:
-                return ident
+                # A managed device (TASK-137) belongs to its agent.
+                return agent_of(ident)
         return None

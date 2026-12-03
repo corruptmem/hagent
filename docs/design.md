@@ -753,8 +753,9 @@ The definition turns on tool groups. hagent supplies nine groups.
   filter.
 - Start a fork with `self.fork` (section 9.8). The fork runs as the agent.
   A test invocation starts no fork.
-- Create, change and delete managed outputs (kind `output`), and set their
-  values with `output.set` (section 11). The scope is the agent's own
+- Create, change and delete managed outputs (kind `output`) and managed
+  devices (kind `device`), and set the output values with `output.set`
+  (section 11). The scope is the agent's own
   outputs: the agent ID comes from the invocation, and a key resolves
   among the outputs of that agent only.
 
@@ -1873,6 +1874,14 @@ budget.
     normal HA entity.
   - The key and the platform are fixed. The HA unique ID is
     `<agent ID>_output_<key>`.
+  - **Managed devices** (TASK-137). The agent can also define HA devices
+    (kind `device`) and put each output on one of them. The integration
+    creates each device below the agent device (`via_device`), and sets
+    its suggested area once, at the create, from an existing HA area
+    only. A device that outputs still use cannot be deleted
+    (`device_in_use`): the agent moves the outputs first, because a move
+    changes the HA names of the entities. A runaway bound of 50 devices
+    for each agent applies. It is not a core field.
   - `guardrails.max_outputs` limits the number of outputs (default 100).
     A sub-agent has no outputs, because it has no HA entities. An agent
     with the concurrency `parallel` has none either.

@@ -1,7 +1,7 @@
 # hagent integration link
 
 This document is the contract between the hagent app and the hagent
-integration. It describes the link protocol, version 1, revision 5.
+integration. It describes the link protocol, version 1, revision 6.
 Design sections 6, 9.2, 9.3, 11 and 15 set the behaviour that the link
 carries.
 
@@ -70,7 +70,7 @@ secret in one of two ways:
 After the upgrade, the app sends one `hello` message:
 
 ```json
-{"type": "hello", "protocol": 1, "revision": 2, "installation_id": "<ID>",
+{"type": "hello", "protocol": 1, "revision": 6, "installation_id": "<ID>",
  "agents": [<agent snapshot>, ...]}
 ```
 
@@ -108,6 +108,7 @@ user deleted while the link was down.
 | `last_result` | The last finished invocation, or `null`. |
 | `outputs` | Revision 2. The complete list of the managed outputs of the agent, with their values (see "Managed outputs"). An app before revision 2 sends no `outputs`. |
 | `outputs_withheld` | Revision 2. `true` when the app left out `outputs` for their size (see "Size limits"). Else the field is not there. |
+| `devices` | Revision 6. The complete list of the managed devices of the agent (see "Managed devices"). The app sends it in each snapshot that has `outputs`, and leaves it out when it leaves out `outputs`. |
 | `inputs` | Revision 4. The complete list of the declared inputs of the agent, with their values (see "Declared inputs"). An empty list for an agent that is not a code agent. The app leaves the field out when it cannot read the inputs. |
 | `budgets` | Revision 5. The spent daily budgets that stop the model calls of the agent (TASK-131): the budget of the agent itself, the budget of each parent agent that pays for its calls (a sub-agent), and the budget of the installation. An empty list when every budget is free. The app leaves the field out when it cannot read the budgets. See "Spent budgets". |
 | `blocked` | Revision 3. Code agents only. The blocked fingerprints of the agent: the failure classes that three issues turns did not fix (TASK-82.4, `docs/api.md`, "Wake reasons of a code agent"). The agent still works on them. An empty list when none is blocked. A pipeline agent has no `blocked`. |
@@ -163,6 +164,7 @@ Each item of `outputs` has these fields:
 | `state_class` | `measurement`, `total`, `total_increasing` or `null`. |
 | `options` | The options of an enum sensor, or `null`. |
 | `icon` | An `mdi:` icon, or `null`. |
+| `device` | Revision 6. The key of the managed device of the output, or `null` for the agent device. |
 | `value` | The value: a boolean, a number, a text or `null`. |
 | `value_at` | The time of the last change of the value, or `null` before the first write. |
 | `context_id` | The HA context ID of the last change, or `null`. |
@@ -175,7 +177,8 @@ The integration does this:
 
 - It adds one entity for each output, on the platform that `platform`
   names. The unique ID is `<agent ID>_output_<key>`, so the entity ID
-  stays the same across restarts. The entity belongs to the agent device.
+  stays the same across restarts. The entity belongs to the agent device,
+  or to its managed device (revision 6, see "Managed devices").
 - It removes the entity of each output that leaves the list of its agent.
   The `hello` list is complete: after a connect, the integration also
   removes each output entity that no agent lists.
@@ -210,6 +213,46 @@ bound fails (`outputs_too_large`), so the bound only protects against
 bugs.
 - The entity offers no service. No HA user, automation or other agent can
   set its value. Other agents read it as a normal HA entity.
+
+## Managed devices
+
+Revision 6 (TASK-137). A **managed device** is an HA device that an agent
+defines to group its outputs. Each item of `devices` has these fields:
+
+| Field | Content |
+|---|---|
+| `key` | The key of the device inside its agent. |
+| `name` | The device name. HA shows it before the name of each output on it. |
+| `suggested_area` | An HA area ID or area name, or `null`. |
+| `model` | The model text of the device, or `null`. |
+
+The integration does this:
+
+- It keeps one HA device for each item. The identifier is
+  `<agent ID>_device_<key>`, the manufacturer is `hagent`, the model is
+  `model` or `Agent device`, and `via_device` is the agent device. A new
+  `name` or `model` changes the device. A name that the user set in HA
+  still wins.
+- It sets the area only when it creates the device: first the area with
+  the ID `suggested_area`, else the area with that name. An unknown area
+  is ignored, so the text of an agent never creates an HA area. A later
+  change of the area in HA wins.
+- It puts each output whose `device` names a listed device on that
+  device. Another output stays on the agent device. When `device`
+  changes, it moves the entity in the entity registry.
+- It removes each managed device that leaves the list, after it moved the
+  entities of the outputs away: HA removes the entities of a removed
+  device. It also removes the managed devices of a removed agent and, after
+  a connect, of each agent that the `hello` list does not name.
+- A snapshot without `outputs` changes no device: the integration keeps
+  the last device list with the last output list. A snapshot with
+  `outputs` but without `devices` comes from an app before revision 6:
+  the agent then has no managed device, and each output is on the agent
+  device.
+- An integration before revision 6 ignores both fields: each output stays
+  on the agent device.
+- The action `hagent.invoke` with a managed device, or an entity on it,
+  as its target invokes the agent of the device.
 
 ## Declared inputs
 
@@ -562,3 +605,4 @@ knows. A new protocol number therefore stops every older integration.
 | 3 | Blocked fingerprints of code agents: the snapshot field `blocked` (TASK-66.8.1). |
 | 4 | Declared inputs of code agents: the snapshot field `inputs`, the command `input` and the error codes `unknown_input` and `invalid_value` (TASK-83). |
 | 5 | Spent budgets: the snapshot field `budgets` and its repair issues (TASK-131). |
+| 6 | Managed devices: the snapshot field `devices` and the output field `device` (TASK-137). |

@@ -769,7 +769,7 @@ async def test_a_waiting_check_of_a_new_agent_uses_the_entry_of_the_file(
     assert plan.declarations is None
 
 
-@pytest.mark.parametrize("kind", ["schedule", "subscription", "output"])
+@pytest.mark.parametrize("kind", ["schedule", "subscription", "output", "device"])
 async def test_a_code_agent_cannot_create_an_item_that_agent_toml_owns(
     s: Sync, kind: str
 ) -> None:
@@ -778,12 +778,14 @@ async def test_a_code_agent_cannot_create_an_item_that_agent_toml_owns(
         "schedule": {"type": "cron", "cron": "0 4 * * *"},
         "subscription": {"entity_ids": ["sensor.lounge_temp"]},
         "output": {"key": "x", "name": "X", "platform": "sensor"},
+        "device": {"key": "x", "name": "X"},
     }
     result = await s.env.call(agent, "self.create", {"kind": kind, "spec": specs[kind]})
     assert not result.ok
     assert result.error_code == "declared_in_agent_toml"
     assert await s.items(agent) == {}
     assert await s.output_specs(agent) == {}
+    assert await _devices(s, agent) == {}
 
 
 async def test_the_errors_of_one_event_have_a_total_size_cap(s: Sync) -> None:
@@ -1198,3 +1200,84 @@ async def test_a_stored_form_from_before_task_126_is_stored_again(b: Both) -> No
     assert await b.rig.runtime.reload(agent.id, "test") == "reloaded"
     last = await b.s.sync.last_valid(agent.id)
     assert last is not None and last.required_outputs == {}
+
+
+async def _devices(s: Sync, agent: Agent) -> dict[str, dict[str, Any]]:
+    return {k: r.spec for k, r in (await s.outputs.device_specs(agent.id)).items()}
+
+
+DEV_A = "[devices.a]\nname='A'\n"
+DEV_B = "[devices.b]\nname='B'\nsuggested_area='hall'\n"
+OUT_ON = "[outputs.flow]\nplatform='sensor'\nname='Flow'\ndevice='{}'\n"
+
+
+async def test_declared_devices_are_created_changed_and_removed(s: Sync) -> None:
+    """TASK-137: the sync creates a device before an output names it, and
+    deletes a stray device only after its outputs moved away."""
+    agent = await s.agent()
+    lines = await s.apply(agent, DEV_A + OUT_ON.format("a"))
+    assert lines[0] == "- device added: a ('A')"
+    assert (await s.output_specs(agent))["flow"]["device"] == "a"
+    assert set(await _devices(s, agent)) == {"a"}
+
+    # Swap: the file drops device a and moves the output to the new b.
+    lines = await s.apply(agent, DEV_B + OUT_ON.format("b"))
+    assert lines == [
+        "- device added: b ('B')",
+        "- output changed: flow (sensor 'Flow')",
+        "- device removed: a",
+    ]
+    assert (await s.output_specs(agent))["flow"]["device"] == "b"
+    assert await _devices(s, agent) == {
+        "b": {"key": "b", "name": "B", "suggested_area": "hall"}
+    }
+
+    # A changed device, and an unused stray device goes first.
+    lines = await s.apply(
+        agent,
+        "[devices.b]\nname='B2'\n"
+        + "[outputs.flow]\nplatform='sensor'\nname='Flow'\ndevice='b'\n",
+    )
+    assert lines == ["- device changed: b ('B2')"]
+    lines = await s.apply(agent, "[outputs.flow]\nplatform='sensor'\nname='Flow'\n")
+    assert lines == ["- output changed: flow (sensor 'Flow')", "- device removed: b"]
+    assert await _devices(s, agent) == {}
+    # A reload with no change writes nothing.
+    assert (
+        await s.apply(agent, "[outputs.flow]\nplatform='sensor'\nname='Flow'\n") == []
+    )
+
+
+async def test_a_device_that_the_self_tools_made_is_stray(s: Sync) -> None:
+    agent = await s.agent()
+    await s.outputs.create(agent.id, "device", {"key": "x", "name": "X"})
+    lines = await s.apply(agent, DEV_A)
+    assert lines == ["- device removed: x", "- device added: a ('A')"]
+
+
+async def test_the_self_tools_manage_devices_on_the_production_route(s: Sync) -> None:
+    """TASK-137: a pipeline agent reaches the kind device through the
+    scheduler state store, the route of the app. Another agent gets
+    not_owner, and the device stays."""
+    owner = await s.env.agent(tools__self=True, name="Owner")
+    intruder = await s.env.agent(tools__self=True, name="Intruder")
+    spec = {"key": "bed", "name": "Bed"}
+    created = await s.env.call(owner, "self.create", {"kind": "device", "spec": spec})
+    assert created.ok, created.error
+    device_id = created.data["id"]
+    output = {"key": "t", "name": "T", "platform": "sensor", "device": "bed"}
+    made = await s.env.call(owner, "self.create", {"kind": "output", "spec": output})
+    assert made.ok, made.error
+    for tool, args in [
+        ("self.update", {"kind": "device", "item_id": device_id, "spec": spec}),
+        ("self.delete", {"kind": "device", "item_id": device_id}),
+    ]:
+        result = await s.env.call(intruder, tool, args)
+        assert result.error_code == "not_owner"
+    result = await s.env.call(
+        owner, "self.delete", {"kind": "device", "item_id": device_id}
+    )
+    assert result.error_code == "device_in_use"
+    listed = await s.env.call(owner, "self.list", {"kind": "device"})
+    assert [d["key"] for d in listed.data] == ["bed"]
+    assert await _devices(s, owner) == {"bed": spec}
