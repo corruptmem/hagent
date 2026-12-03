@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-03 00:57'
-updated_date: '2026-12-03 01:19'
+updated_date: '2026-12-03 01:25'
 labels: []
 dependencies: []
 priority: high
@@ -21,9 +21,9 @@ Live 2026-12-03: an operator.ask approval recorded problems 'notify.mobile_app_<
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A delivery problem raises a repair issue and shows in the UI
-- [ ] #2 Two mobile_app devices with the same name no longer block delivery, or the operator can pick the device
-- [ ] #3 Tests and docs; CHANGELOG fragment
+- [x] #1 A delivery problem raises a repair issue and shows in the UI
+- [x] #2 Two mobile_app devices with the same name no longer block delivery, or the operator can pick the device
+- [x] #3 Tests and docs; CHANGELOG fragment
 <!-- AC:END -->
 
 ## Implementation Plan
