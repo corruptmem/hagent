@@ -364,6 +364,11 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     code.cache_table = providers.cache_table
     code.approvals = approvals.service_or_none
 
+    def approval_delivery() -> tuple[str, ...] | None:
+        # The approval delivery problems for the repair issue (TASK-138).
+        service = approvals.service_or_none()
+        return None if service is None else service.known_delivery_problems
+
     link = LinkComponent(
         http.events,
         router,
@@ -372,6 +377,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         blocked=code.blocked,
         inputs=inputs,
         budgets=spent_budgets,
+        delivery=approval_delivery,
     )
     http.add_routes(link.routes())
     outputs.link_state = link.output_state

@@ -5021,6 +5021,18 @@ approver. The app stores the service names without `notify.`.
 `timeout_seconds` is above 0 and at most 3600. The option
 `approvals.dev_trust_user_header` stays an option.
 
+Without a `notify_services` entry, the app finds the phones of an approver
+through the `person` entity of the HA user. The app sends to a service
+only when exactly one mobile_app device has its name (TASK-138). HA keys
+the service `notify.mobile_app_<device>` by the device name of the phone
+registration. With two registrations of one name, HA sends to one of them
+only, and the app cannot see which one. The app then sends nothing to that
+service and reports a delivery problem (see "List approval requests").
+To fix it, remove the Mobile App entry of the old phone in HA, or give one
+phone a new device name in the Companion app. A new name on the device
+page of HA does not change the service name. A `notify_services` entry can
+name the service of another phone of the approver, with a unique name.
+
 ### API keys
 
 - `PUT api/settings/keys/{provider}` with `{"key": "<API key>"}` stores
@@ -5123,10 +5135,21 @@ list holds only the requests of that agent. Another value gets 400
 `invalid_query`. `limit` is 1 to 500. The default is 100.
 
 ```json
-{"approvals": [<approval request>], "can_answer": true}
+{"approvals": [<approval request>], "can_answer": true,
+ "delivery_problems": []}
 ```
 
 `can_answer` is true when the user of the request is an approver.
+
+`delivery_problems` (TASK-138) lists the problems of the last send or
+check of an approval notification: an approver with no notify target, a
+notify service that matches more than one mobile_app device, or a send
+that HA refused. An empty list means that the last send or check reached
+each approver. The app checks the targets when HA connects, when the
+approval settings change, and every 5 minutes while the list is not
+empty. Each send replaces the list. A change sends
+the event `approvals` with the action `delivery`. The HA integration shows
+the same list as a repair issue (`docs/link.md`, "Approval delivery").
 
 ### Read an approval request
 

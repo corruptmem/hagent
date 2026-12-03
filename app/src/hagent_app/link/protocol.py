@@ -1,4 +1,4 @@
-"""Messages of the integration link, version 1, revision 6. See ``docs/link.md``.
+"""Messages of the integration link, version 1, revision 7. See ``docs/link.md``.
 
 Each message is one JSON object in one WebSocket text frame. ``type`` names
 the message. A command from the integration has an integer ``id``. The app
@@ -25,9 +25,17 @@ from hagent_app.turns.models import Attachment
 # revision 3 adds the blocked fingerprints of a code agent; TASK-83:
 # revision 4 adds the declared inputs and the command ``input``; TASK-131:
 # revision 5 adds the spent budgets of an agent; TASK-137: revision 6 adds
-# the managed devices and the output field ``device``).
+# the managed devices and the output field ``device``; TASK-138: revision 7
+# adds the approval delivery problems).
 PROTOCOL_VERSION = 1
-PROTOCOL_REVISION = 6
+PROTOCOL_REVISION = 7
+# The ``hello`` field and the message type of the approval delivery
+# problems (revision 7, TASK-138).
+APPROVAL_DELIVERY = "approval_delivery"
+# The most problems and the longest problem text that the link sends. The
+# management API has the full list.
+MAX_DELIVERY_PROBLEMS = 20
+MAX_PROBLEM_CHARS = 500
 LINK_PATH = "/api/link/ws"
 # Attachments travel as base64 inside an invoke command. The app accepts
 # 8 MiB of attachments (``ATTACHMENT_MAX_BYTES``), which is 11 MiB as base64.
@@ -207,6 +215,12 @@ def last_result_data(result: InvocationResult, finished_at: str) -> dict[str, An
     if result.error_code is not None:
         data["error"] = {"code": result.error_code, "message": result.error}
     return data
+
+
+def delivery_problems(problems: tuple[str, ...]) -> list[str]:
+    """The ``problems`` list of the approval delivery (revision 7), with
+    the bounds of the link."""
+    return [p[:MAX_PROBLEM_CHARS] for p in problems[:MAX_DELIVERY_PROBLEMS]]
 
 
 def agent_snapshot(  # noqa: PLR0913

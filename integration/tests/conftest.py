@@ -84,6 +84,9 @@ class FakeApp:
         # The link revision in the hello (2 adds managed outputs, 4 the
         # declared inputs).
         self.revision = 2
+        # Fields that the hello gets on top of the fixture (TASK-138). The
+        # value None leaves the field out.
+        self.hello_extra: dict[str, Any | None] = {}
 
     async def start(self) -> None:
         app = web.Application()
@@ -125,6 +128,11 @@ class FakeApp:
         hello["installation_id"] = self.installation_id
         hello["revision"] = self.revision
         hello["agents"] = copy.deepcopy(self.agents)
+        for key, value in self.hello_extra.items():
+            if value is None:
+                hello.pop(key, None)  # An older app: no such field.
+            else:
+                hello[key] = copy.deepcopy(value)
         await ws.send_json(hello)
         try:
             async for msg in ws:

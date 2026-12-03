@@ -471,6 +471,165 @@ async def test_duplicate_device_name_fails_closed(tmp_path: Path) -> None:
         record = await env.record()
         assert record.status == "failed"
         assert any("matches 2 mobile_app devices" in p for p in record.problems)
+        # TASK-138: the problem names both devices and the fix, and it is
+        # the delivery problem of the installation.
+        [problem] = [p for p in record.problems if "matches 2" in p]
+        assert "device dev_a" in problem
+        assert "device dev_b" in problem
+        assert "Remove the stale Mobile App entry" in problem
+        assert problem in env.approvals.service().delivery_problems
+
+
+def delivery_events(events: ChangeEvents) -> list[list[str]]:
+    """Collect the problem lists of the ``approvals``/``delivery`` events."""
+    seen: list[list[str]] = []
+
+    def listener(event: Any) -> None:
+        if event.topic == "approvals" and event.action == "delivery":
+            seen.append(list(event.data["problems"]))
+
+    events.subscribe(listener)
+    return seen
+
+
+async def test_start_checks_the_delivery(tmp_path: Path) -> None:
+    """TASK-138: the component checks the targets when HA connects. A
+    clean check gives an empty, known list."""
+    async with approval_env(tmp_path) as env:
+        service = env.approvals.service()
+        await wait_until(lambda: service.known_delivery_problems is not None)
+        assert service.delivery_problems == ()
+        assert notify_calls(env.ha) == []
+
+
+async def test_two_devices_with_one_name_are_a_delivery_problem(
+    tmp_path: Path,
+) -> None:
+    """TASK-138: an old phone with the same device name. The check finds
+    the problem, sends nothing, and publishes it. When the operator
+    removes the old device, the next check clears it."""
+    async with approval_env(tmp_path) as env:
+        service = env.approvals.service()
+        await wait_until(lambda: service.known_delivery_problems is not None)
+        seen = delivery_events(env.events)
+        # The old phone of the same approver, not linked to the person.
+        add_phone(
+            env.ha,
+            user_id=APPROVER,
+            person="a",
+            device_id="dev_old",
+            name="Phone A",
+            link=False,
+        )
+        problems = await service.check_delivery()
+        assert problems[1] == f"approver {APPROVER}: no notify target"
+        problem = problems[0]
+        assert f"approver {APPROVER}: notify.{SERVICE} matches 2" in problem
+        assert "device dev_a" in problem
+        assert "device dev_old" in problem
+        assert seen == [list(problems)]
+        # The same problem again publishes nothing.
+        await service.check_delivery()
+        assert len(seen) == 1
+        assert notify_calls(env.ha) == []
+
+        env.ha.registry["device"] = [
+            d for d in env.ha.registry["device"] if d["id"] != "dev_old"
+        ]
+        assert await service.check_delivery() == ()
+        assert seen[-1] == []
+        # The request now reaches the phone.
+        task = env.start_call(await env.agent())
+        accept, _ = actions(await env.sent())
+        await env.tap(accept, APPROVER)
+        assert (await task).ok
+
+
+async def test_a_new_name_in_ha_does_not_fix_two_devices_with_one_name(
+    tmp_path: Path,
+) -> None:
+    """TASK-138: ``name_by_user`` does not change the notify service of a
+    registration, so the device still counts for its registration name."""
+    async with approval_env(tmp_path) as env:
+        add_phone(
+            env.ha,
+            user_id=APPROVER,
+            person="a",
+            device_id="dev_old",
+            name="Phone A",
+            link=False,
+        )
+        env.ha.registry["device"][-1]["name_by_user"] = "Old phone"
+        problems = await env.approvals.service().check_delivery()
+        assert "matches 2" in problems[0]
+
+
+async def test_a_notice_records_its_delivery_problem(tmp_path: Path) -> None:
+    async with approval_env(tmp_path) as env:
+        del env.ha.services["notify"][SERVICE]
+        service = env.approvals.service()
+        delivery = await service.notice("t1", "Title", "Text")
+        assert delivery.targets == ()
+        assert f"approver {APPROVER}: notify.{SERVICE} does not exist" in (
+            service.delivery_problems
+        )
+
+
+async def test_a_failed_check_keeps_the_last_problems(tmp_path: Path) -> None:
+    async with approval_env(tmp_path) as env:
+        service = env.approvals.service()
+        del env.ha.services["notify"][SERVICE]
+        problems = await service.check_delivery()
+        assert problems
+
+        async def broken(_approvers: Any) -> Any:
+            raise TimeoutError
+
+        service.notifier.check = broken  # type: ignore[method-assign,assignment]
+        assert await service.check_delivery() == problems
+
+
+async def test_a_settings_change_checks_the_delivery(tmp_path: Path) -> None:
+    """TASK-138: a settings change checks again. While a problem stays, the
+    component also checks at an interval (next test)."""
+    async with approval_env(tmp_path) as env:
+        service = env.approvals.service()
+        await wait_until(lambda: service.known_delivery_problems is not None)
+        add_phone(
+            env.ha,
+            user_id=APPROVER,
+            person="a",
+            device_id="dev_old",
+            name="Phone A",
+            link=False,
+        )
+        env.approvals._on_settings(frozenset({"approvals"}))
+        await wait_until(lambda: bool(service.delivery_problems))
+
+
+async def test_the_recheck_clears_a_fixed_problem(tmp_path: Path) -> None:
+    approvals = ApprovalsComponent(ChangeEvents())
+    approvals.recheck_seconds = 0.05
+    async with approval_env(tmp_path) as env:
+        await approvals.start(env.ctx)
+        try:
+            service = approvals.service()
+            add_phone(
+                env.ha,
+                user_id=APPROVER,
+                person="a",
+                device_id="dev_old",
+                name="Phone A",
+                link=False,
+            )
+            await service.check_delivery()
+            assert service.delivery_problems
+            env.ha.registry["device"] = [
+                d for d in env.ha.registry["device"] if d["id"] != "dev_old"
+            ]
+            await wait_until(lambda: service.delivery_problems == ())
+        finally:
+            await approvals.stop()
 
 
 async def test_missing_service_fails_closed(tmp_path: Path) -> None:
@@ -614,6 +773,7 @@ async def test_api_lists_and_answers_pending_requests(tmp_path: Path) -> None:
             body = await resp.json()
         assert resp.status == 200
         assert body["can_answer"] is True
+        assert body["delivery_problems"] == []
         [item] = body["approvals"]
         assert item["status"] == "pending"
         assert item["tool"] == "ha.call_service"

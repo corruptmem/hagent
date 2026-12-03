@@ -35,6 +35,29 @@ const STATUSES = [
   "expired",
 ];
 
+/**
+ * The approval delivery problems of the installation (TASK-138): why the
+ * last approval notification did not reach each approver. Nothing when the
+ * list is empty.
+ */
+export function DeliveryProblems({
+  problems,
+}: {
+  problems: string[] | undefined;
+}) {
+  if (!problems || problems.length === 0) return null;
+  return (
+    <div className="warning-box" role="alert">
+      <p>Approval notifications do not reach every approver:</p>
+      <ul>
+        {problems.map((p) => (
+          <li key={p}>{p}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 /** The approval requests, newest first. Pending ones show by default. */
 export function Approvals() {
   const [status, setStatus] = useState("pending");
@@ -60,6 +83,7 @@ export function Approvals() {
         </label>
       </div>
       <ErrorMessage error={list.error} />
+      <DeliveryProblems problems={list.data?.delivery_problems} />
       {list.data && !list.data.can_answer ? (
         <p className="muted">
           You are not an approver. You can see the requests, but not answer
@@ -103,6 +127,9 @@ export function Approvals() {
                     <StatusChip tone={statusTone(a.status)}>
                       {a.status}
                     </StatusChip>
+                    {a.problems.length > 0 ? (
+                      <span className="cell-sub warning">not delivered</span>
+                    ) : null}
                   </td>
                   <td>{when(a.expires_at)}</td>
                 </tr>

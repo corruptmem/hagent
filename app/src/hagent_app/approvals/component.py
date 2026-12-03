@@ -14,6 +14,12 @@ sender in HA Core (task-17). Set it before the app starts.
 overrides and the time limit from the management UI. When the user set no
 approval settings, the component reads the ``approvals`` option section.
 A change in the settings takes effect for the next request.
+
+When HA connects and when the approval settings change, the component
+checks the notify targets of the approvers (``check_delivery``, TASK-138).
+A problem then shows before a request needs the phone. While a problem
+stays, the component checks again every ``RECHECK_SECONDS``, so that the
+problem clears after the operator fixed it in HA.
 """
 
 from __future__ import annotations
@@ -40,6 +46,9 @@ if TYPE_CHECKING:
     from hagent_app.settings import SettingsComponent
 
 _LOG = logging.getLogger(__name__)
+
+# The interval of the checks while a delivery problem stays (TASK-138).
+RECHECK_SECONDS = 300.0
 
 
 class ApprovalsUnavailableError(RuntimeError):
@@ -90,6 +99,10 @@ class ApprovalsComponent:
         self._user_task: asyncio.Task[None] | None = None
         self._trust_any_peer = False
         self._unsubscribe_agents: Callable[[], None] | None = None
+        # The delivery checks that run (TASK-138).
+        self._checks: set[asyncio.Task[Any]] = set()
+        self._recheck: asyncio.Task[None] | None = None
+        self.recheck_seconds = RECHECK_SECONDS
         self._api = ApprovalsApi(self.service, lambda: self._trust_any_peer)
 
     def routes(self) -> list[web.RouteDef]:
@@ -144,6 +157,7 @@ class ApprovalsComponent:
         if self._settings is not None:
             self._unsubscribe_settings = self._settings.subscribe(self._on_settings)
         self._service = service
+        self._recheck = asyncio.create_task(self._rechecker(), name="approvals-recheck")
 
     def _effective(self) -> ApprovalsConfig:
         """The approval settings, or else the option section."""
@@ -167,6 +181,24 @@ class ApprovalsComponent:
         service.set_config(config)
         if isinstance(service.notifier, MobileAppNotifier):
             service.notifier.set_overrides(config.notify_services)
+        self._spawn_check()
+
+    def _spawn_check(self) -> None:
+        """Check the notify targets of the approvers in the background."""
+        service = self._service
+        if service is None:
+            return
+        task = asyncio.ensure_future(service.check_delivery())
+        self._checks.add(task)
+        task.add_done_callback(self._checks.discard)
+
+    async def _rechecker(self) -> None:
+        """Check again at an interval while a delivery problem stays."""
+        while True:
+            await asyncio.sleep(self.recheck_seconds)
+            service = self._service
+            if service is not None and service.delivery_problems:
+                await service.check_delivery()
 
     def _on_change(self, event: ChangeEvent) -> None:
         """End the pending requests of an agent that changed (review M1)."""
@@ -189,6 +221,14 @@ class ApprovalsComponent:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._user_task
             self._user_task = None
+        tasks = list(self._checks)
+        if self._recheck is not None:
+            tasks.append(self._recheck)
+            self._recheck = None
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        self._checks.clear()
         if ctx is not None and self._sub is not None:
             await ctx.ha.unsubscribe(self._sub)
         self._sub = None
@@ -213,3 +253,4 @@ class ApprovalsComponent:
             _LOG.info("the app acts as HA user %s", user_id)
         else:
             _LOG.warning("HA returned no user ID for the app's token")
+        self._spawn_check()

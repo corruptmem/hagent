@@ -70,8 +70,8 @@ secret in one of two ways:
 After the upgrade, the app sends one `hello` message:
 
 ```json
-{"type": "hello", "protocol": 1, "revision": 6, "installation_id": "<ID>",
- "agents": [<agent snapshot>, ...]}
+{"type": "hello", "protocol": 1, "revision": 7, "installation_id": "<ID>",
+ "agents": [<agent snapshot>, ...], "approval_delivery": ["<problem>", ...]}
 ```
 
 - `protocol` is the protocol version. The integration closes the link if
@@ -86,6 +86,9 @@ After the upgrade, the app sends one `hello` message:
   It has no HA entities: the link never lists it, sends no `agent` or
   `result` message for it, and refuses `invoke` and `set_enabled` for it
   with the error code `agent_not_found`.
+- `approval_delivery` (revision 7) lists the approval delivery problems
+  (see "Approval delivery"). The app leaves the field out before it knows
+  them.
 
 The `hello` list is complete. The integration removes the device of each
 agent that is not in the list. This step also removes an agent that the
@@ -313,6 +316,19 @@ has at most 1 MiB. The app refuses an `agent.toml` past one of these
 limits. When a `hello` is still larger than 16 MiB after the app left out
 the outputs, the app also leaves out `inputs` of the largest agents.
 
+## Approval delivery
+
+An **approval delivery problem** (TASK-138) is a reason why an approval
+notification or a notice did not reach an approver. Examples: the approver
+has no notify target, a notify service matches two mobile_app devices with
+the same name, or HA refused the send. The app keeps the problems of the
+last send or check (`docs/api.md`, "List approval requests"). The list
+holds at most 20 problems of at most 500 characters each.
+
+The app sends the list in the `hello` and in an `approval_delivery`
+message each time it changes. An empty list means that the last send or
+check reached each approver.
+
 ## Messages from the app
 
 | Type | When | Fields |
@@ -320,6 +336,7 @@ the outputs, the app also leaves out `inputs` of the largest agents.
 | `hello` | Once, after the upgrade. | See above. |
 | `agent` | An agent is created or changed, an invocation starts or ends, a managed output or a declared input of the agent changes, or the periodic refresh runs (every 300 seconds by default). | `agent`: the agent snapshot. |
 | `agent_removed` | The user deleted the agent. | `agent_id`. |
+| `approval_delivery` | Revision 7. The approval delivery problems changed. | `problems`: the list of problems (see "Approval delivery"). |
 | `result` | Each invocation ends, also one that no command waits for. | `delivered`, `result`. |
 | `response` | The answer to one command. | See "Responses". |
 
@@ -515,6 +532,12 @@ Error codes of the link:
   reports it. An `agent_removed` message, a `hello` without the agent and
   the removal of the config entry remove the issues too. A snapshot
   without the field changes no issue.
+- Approval delivery (revision 7, TASK-138). A non-empty `problems` list (in
+  the `hello` or an `approval_delivery` message) raises one HA repair issue
+  for the installation (`approval_delivery`, severity error: an approval
+  that reaches no approver fails). The issue lists each problem as code
+  text, not as Markdown. An empty list and the removal of the config entry
+  remove it. A `hello` without the field changes no issue.
 
 ## HA features
 
@@ -584,6 +607,13 @@ notification to the registrations of an HA user. The app then sets
 `approvals.notifier` to a sender that uses this command. Version 1 has no
 command from the app to the integration.
 
+Such a command also removes the limit of two registrations with one device
+name (TASK-138). The legacy service `notify.mobile_app_<name>` goes to one
+of them only, and the app cannot see which one. So the app refuses that
+service and reports an approval delivery problem. The integration can read
+the HA user and the webhook ID of each registration, and it can address
+one registration with `notify.mobile_app` and `target`.
+
 ## Version changes
 
 An integration closes the link when `protocol` is not the number that it
@@ -606,3 +636,4 @@ knows. A new protocol number therefore stops every older integration.
 | 4 | Declared inputs of code agents: the snapshot field `inputs`, the command `input` and the error codes `unknown_input` and `invalid_value` (TASK-83). |
 | 5 | Spent budgets: the snapshot field `budgets` and its repair issues (TASK-131). |
 | 6 | Managed devices: the snapshot field `devices` and the output field `device` (TASK-137). |
+| 7 | Approval delivery problems: the `hello` field and the message `approval_delivery`, and their repair issue (TASK-138). |
