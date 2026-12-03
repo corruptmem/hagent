@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-02 23:39'
-updated_date: '2026-12-02 23:45'
+updated_date: '2026-12-03 00:10'
 labels: []
 dependencies: []
 priority: medium
@@ -40,3 +40,24 @@ Operator request 2026-12-02. Today the integration puts every managed output of 
 9. UI: the Outputs tab groups outputs by device.
 10. Docs (api.md, link.md, link-messages.json, skill, design-code-first), changes/TASK-137.md, tests on both HA Core versions.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Implemented on branch task-137 (app, link, integration, UI, docs).
+
+Choices:
+- Delete of a device that outputs use: refused with device_in_use (the message names the outputs). No ungroup: a move changes the HA names of the entities, so the agent moves them on purpose.
+- Bound: MAX_DEVICES = 50 per agent, a constant, not a core field. [devices] is outside [core], as [outputs] is, so wider_reach never sees it: guard.py is unchanged, and a new device is not a wider reach. The judge still sees each agent.toml diff.
+- Suggested area: the integration matches an area ID first, then an area name, and applies it only when it creates the device. An unknown area is ignored: agent text never creates an HA area. A later change in HA wins.
+- agent.toml apply order: delete stray devices that no output names; create and change declared devices; output deletes, changes, creates; delete the other stray devices. An output device must name a [devices] table of the same file (outputs.<key>.device).
+- Link revision 6: snapshot field devices (sent only with outputs, left out with them, empty for shadow agents) and output field device. An older integration ignores both; with an older app (outputs without devices) the integration drops managed devices and puts outputs on the agent device. A snapshot without outputs changes no device.
+- Integration: creates the agent device, then the managed devices (via_device_id), moves output entities with the entity registry, then removes devices that left the list. Stale-device removal, _forget and agent_for_device know the <agent>_device_<key> identifiers.
+- The base prompt lists Managed devices only when the agent has some, so prompts of agents without devices do not change.
+
+Changes to existing behaviour: the integration now removes devices with async_remove_device (HA 2026.11 deprecates remove_config_entry_id), and agent_for_device reads device.config_entry_id (HA 2026.11 deprecates config_entries).
+
+Known edge: a swap of devices at exactly 50 can fail with limit_reached in the apply (creates come before the removal of stray devices that outputs still name); the next reload with fewer devices passes.
+
+Tests: app tests touched (test_managed_devices, test_outputs, test_link, test_code_declarations, test_code_agent_toml, related tool, turn and scheduler tests) pass; integration tests/ (HA 2026.10.4) and tests_ha2611/ (HA 2026.11.1, bare HA with real registries) pass; mypy for app and integration pass; npm run check passes. The full mise run check was not run (lead runs it after merge).
+<!-- SECTION:NOTES:END -->
