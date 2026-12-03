@@ -6,7 +6,7 @@ import type { ApprovalRequest, OperatorQuestion } from "../api/types";
 import { ErrorMessage } from "../components/ErrorMessage";
 import { Card, CodeBlock, StatusChip } from "../components/ui";
 import { OPERATOR_TEXT } from "../help";
-import { DeliveryProblems } from "./inspect/Approvals";
+import { DeliveryProblems } from "../components/DeliveryProblems";
 import { when } from "./inspect/format";
 
 /** The longest answer text that the app takes (docs/api.md). */
