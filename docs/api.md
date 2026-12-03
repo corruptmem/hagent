@@ -888,6 +888,12 @@ unit = "°C"
 device_class = "temperature"
 required = false                # optional: true (the default) or false
 stale_after_seconds = 900       # optional: this output only
+device = "boiler"               # optional: a key of [devices]
+
+[devices.boiler]                # the table name is the device key
+name = "Boiler control"
+suggested_area = "utility"      # optional: an HA area ID or name
+model = "Flow control"          # optional
 
 [freshness]
 stale_after_seconds = 300       # optional: each required output (default)
@@ -919,7 +925,10 @@ initial = "eco"
   one of `cron` (5 fields, local time zone) and `every_seconds` (1 to
   31622400). An output has the fields of the `self.create` output spec
   without `key`, and the optional field `required` (see "Required
-  outputs" below). An input has the fields of its platform (see the table
+  outputs" below). An output `device` names a `[devices]` table of the
+  same file (location `outputs.<key>.device`). A device has the fields of
+  the `self.create` device spec without `key`, and the file has at most 50
+  devices. An input has the fields of its platform (see the table
   below) and no `key`. `[tools].llm_hidden` and `[index].exclude` hold at
   most 200 entries each. An old `[goal]` table (TASK-80.1) is ignored:
   the file stays valid, and the `agent_toml_applied` event of the new file
@@ -944,11 +953,18 @@ initial = "eco"
 - **Sync.** A valid file starts the worker with its entry function. After
   the new worker imported the entry function, the app deletes, then
   changes, then creates each subscription, schedule and managed output
-  that differs from the file. A start with no change writes nothing. The
-  file owns each subscription, schedule and output of a code agent: an
-  item that the file does not declare goes. `self.create` refuses the
-  kinds `subscription`, `schedule` and `output` for a code agent with
-  `declared_in_agent_toml`. The app stores the file as the
+  that differs from the file. The managed devices (TASK-137) wrap this
+  step: first the app deletes each device that the file does not declare
+  and no output names, then it creates and changes the declared devices,
+  and after the outputs it deletes the other devices that the file does
+  not declare. So no output names a missing device, and no delete fails
+  with `device_in_use`. A start with no change writes nothing. The
+  file owns each subscription, schedule, output and device of a code
+  agent: an item that the file does not declare goes. `self.create`
+  refuses the kinds `subscription`, `schedule`, `output` and `device` for
+  a code agent with `declared_in_agent_toml`. The guard judge treats `[devices]` as it
+  treats `[outputs]`: they are not in `[core]`, so a new device is no
+  wider reach. The app stores the file as the
   **last valid version**. The declared inputs have no store of their own:
   the last valid version holds them. When it adds, changes or removes an
   input, the app deletes the stored value of each removed input and each
@@ -3349,6 +3365,7 @@ Unknown keys fail with `invalid_spec`.
 | `state_class` | Optional. `measurement`, `total` or `total_increasing`. |
 | `options` | Optional. 1 to 100 unique texts of 1 to 100 characters, at most 4096 bytes (UTF-8) in total, no control or format characters. It makes an **enum sensor**: the device class becomes `enum`, and `unit` and `state_class` must be empty. |
 | `icon` | Optional. An `mdi:` icon. |
+| `device` | Optional (TASK-137). The `key` of one managed device of the agent (see "Managed devices"). HA then shows the output on that device. Without it, the output is on the agent device. An unknown key fails with `unknown_device`. A change of `device` moves the entity in HA. |
 
 `key` and `platform` cannot change: `self.update` returns `fixed_field`.
 A binary_sensor has no `unit`, `state_class` or `options`.
@@ -3370,8 +3387,8 @@ refuses the current value, the value becomes `null`.
 | Tool | Arguments | Result |
 |---|---|---|
 | `self.list` | `kind: "output"` | Each output: `id`, `agent_id`, `key`, `name`, `platform`, `spec`, `value`, `value_at`, `last_confirmed`, `unique_id`, `created_at`, `updated_at`. |
-| `self.create` | `kind: "output"`, `spec` | The output. Errors: `invalid_spec`, `sub_agent` (a sub-agent has no HA entities), `parallel_agent` (concurrency `parallel`), `limit_reached` (`guardrails.max_outputs`), `not_allowed` (the outputs allowlist, `guardrails.output_keys` and `guardrails.output_platforms`), `declared_in_agent_toml` (a code agent declares its outputs, subscriptions and schedules in `agent.toml`), `key_in_use`, `outputs_too_large` (see below). |
-| `self.update` | `kind: "output"`, `item_id`, `spec` | The output. An unchanged spec changes nothing and sends no snapshot. Errors: `not_owner`, `invalid_spec`, `fixed_field`, `outputs_too_large`. |
+| `self.create` | `kind: "output"`, `spec` | The output. Errors: `invalid_spec`, `sub_agent` (a sub-agent has no HA entities), `parallel_agent` (concurrency `parallel`), `limit_reached` (`guardrails.max_outputs`), `not_allowed` (the outputs allowlist, `guardrails.output_keys` and `guardrails.output_platforms`), `declared_in_agent_toml` (a code agent declares its outputs, devices, subscriptions and schedules in `agent.toml`), `key_in_use`, `unknown_device`, `outputs_too_large` (see below). |
+| `self.update` | `kind: "output"`, `item_id`, `spec` | The output. An unchanged spec changes nothing and sends no snapshot. Errors: `not_owner`, `invalid_spec`, `fixed_field`, `unknown_device`, `outputs_too_large`. |
 | `self.delete` | `kind: "output"`, `item_id` | `{"deleted": "<item ID>"}`. HA removes the entity. Error: `not_owner`. |
 | `self.set_enabled` | `kind: "output"` | Always `not_supported`: an output has no on and off state. |
 | `output.set` | `values`: an object from key to value, 1 to 50 keys | `{"changed": [keys], "confirmed": [keys], "at": "<time>"}`. Errors: `unknown_output`, `invalid_value`, `rate_limited`. |
@@ -3407,6 +3424,44 @@ Each change of the spec or the value goes into the agent history as an
 update entry, as for schedules (design section 13.1). The update entry
 shows the key, the name and the platform, never the value.
 
+### Managed devices
+
+A **managed device** is an HA device that an agent defines to group its
+outputs (TASK-137). The hagent integration creates it below the agent
+device (`via_device`), through the link (`docs/link.md`, revision 6). HA
+shows each output on it with the device name first, for example
+"Bedroom Climate Temperature". An output without `device` stays on the
+agent device, next to the status entities of the agent.
+
+`self.create` and `self.update` with `kind: "device"` take this spec.
+Unknown keys fail with `invalid_spec`.
+
+| Field | Content |
+|---|---|
+| `key` | Required. The rules of an output key. Unique for the agent. The HA device identifier is `<agent ID>_device_<key>`. |
+| `name` | Required. 1 to 64 characters, no control or format characters. |
+| `suggested_area` | Optional. An HA area ID or area name, 1 to 100 characters, no control or format characters. The integration sets the area only when it creates the device, so a later change of the area in HA wins. An area that HA does not have is ignored: an agent never creates an HA area. |
+| `model` | Optional. The model text of the HA device, 1 to 64 characters. The default is `Agent device`. |
+
+| Tool | Arguments | Result |
+|---|---|---|
+| `self.list` | `kind: "device"` | Each device: `id`, `agent_id`, `key`, `name`, `spec`, `identifier`, `created_at`, `updated_at`. |
+| `self.create` | `kind: "device"`, `spec` | The device. Errors: `invalid_spec`, `sub_agent`, `parallel_agent`, `limit_reached`, `declared_in_agent_toml`, `key_in_use`. |
+| `self.update` | `kind: "device"`, `item_id`, `spec` | The device. Errors: `not_owner`, `invalid_spec`, `fixed_field` (the key). |
+| `self.delete` | `kind: "device"`, `item_id` | `{"deleted": "<item ID>"}`. HA removes the device. Errors: `not_owner`, `device_in_use`. |
+
+- An agent has at most 50 devices (`limit_reached`). This bound only
+  stops a runaway agent. It is not a core field, so it is no part of the
+  reach of an agent.
+- A delete of a device that outputs still name fails with
+  `device_in_use`, and the message names the outputs. Move the outputs
+  with `self.update` (another `device`, or none), or delete them first.
+  The app never moves an output itself, because a move changes the name
+  of the entity in HA.
+- Each device change sends the agent snapshot again, as an output change
+  does.
+- A code agent declares its devices in `agent.toml` (`[devices.<key>]`).
+
 ### Rule writes to outputs
 
 A rule write can name a managed output instead of a service:
@@ -3433,9 +3488,12 @@ A rule write can name a managed output instead of a service:
 
 ### List and delete outputs
 
-`GET api/agents/{id}/outputs` returns `{"items": [...]}`: the outputs of
-the agent, as `self.list` returns them, with their state (TASK-111). The
-Outputs tab of the UI shows this list. Each item also has these fields:
+`GET api/agents/{id}/outputs` returns `{"items": [...], "devices":
+[...]}`: the outputs of the agent, as `self.list` returns them, with their
+state (TASK-111), and the managed devices of the agent, as `self.list`
+with `kind: "device"` returns them (TASK-137). The Outputs tab of the UI
+shows this list, in one group for each HA device when the agent has
+managed devices. Each item also has these fields:
 
 - `required`: `true` for a required output (TASK-126, the last valid
   `agent.toml`). `false` for an optional output, and for each output of
