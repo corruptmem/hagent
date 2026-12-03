@@ -19,7 +19,10 @@ When HA connects and when the approval settings change, the component
 checks the notify targets of the approvers (``check_delivery``, TASK-138).
 A problem then shows before a request needs the phone. While a problem
 stays, the component checks again every ``RECHECK_SECONDS``, so that the
-problem clears after the operator fixed it in HA.
+problem clears after the operator fixed it in HA. A check waits for the end
+of an HA outage and its grace time (TASK-136): while HA starts, its states
+and its notify services are not complete, and a check would report a false
+problem.
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
@@ -49,6 +53,9 @@ _LOG = logging.getLogger(__name__)
 
 # The interval of the checks while a delivery problem stays (TASK-138).
 RECHECK_SECONDS = 300.0
+# The longest wait of a check for the end of an HA outage. The next
+# connect starts a new check.
+CURRENT_WAIT_SECONDS = 900.0
 
 
 class ApprovalsUnavailableError(RuntimeError):
@@ -188,9 +195,26 @@ class ApprovalsComponent:
         service = self._service
         if service is None:
             return
-        task = asyncio.ensure_future(service.check_delivery())
+        task = asyncio.ensure_future(self._check_when_current(service))
         self._checks.add(task)
         task.add_done_callback(self._checks.discard)
+
+    async def _check_when_current(self, service: ApprovalService) -> None:
+        """Check the delivery after the HA outage and its grace time."""
+        ctx = self._ctx
+        if ctx is None:
+            return
+        states = ctx.states
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(CURRENT_WAIT_SECONDS):
+                await states.wait_current()
+        recovery = states.last_recovery()
+        if recovery is not None:
+            delay = (recovery - datetime.now(UTC)).total_seconds()
+            if delay > 0:
+                await asyncio.sleep(delay)
+        if states.current:
+            await service.check_delivery()
 
     async def _rechecker(self) -> None:
         """Check again at an interval while a delivery problem stays."""
@@ -198,7 +222,7 @@ class ApprovalsComponent:
             await asyncio.sleep(self.recheck_seconds)
             service = self._service
             if service is not None and service.delivery_problems:
-                await service.check_delivery()
+                await self._check_when_current(service)
 
     def _on_change(self, event: ChangeEvent) -> None:
         """End the pending requests of an agent that changed (review M1)."""

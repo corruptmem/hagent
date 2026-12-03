@@ -5147,7 +5147,8 @@ notify service that matches more than one mobile_app device, or a send
 that HA refused. An empty list means that the last send or check reached
 each approver. The app checks the targets when HA connects, when the
 approval settings change, and every 5 minutes while the list is not
-empty. Each send replaces the list. A change sends
+empty. A check waits for the end of an HA outage and its grace time. Each
+send replaces the list. A change sends
 the event `approvals` with the action `delivery`. The HA integration shows
 the same list as a repair issue (`docs/link.md`, "Approval delivery").
 

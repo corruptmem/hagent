@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-03 00:57'
-updated_date: '2026-12-03 01:14'
+updated_date: '2026-12-03 01:19'
 labels: []
 dependencies: []
 priority: high
@@ -51,4 +51,6 @@ Implemented (builder):
 - Docs: docs/link.md, docs/api.md; changes/TASK-138.md.
 - Tests run (touched only): app test_approvals, test_link, test_chat_approvals, test_changelog (206 passed); integration tests/ (90 passed), tests_ha2611 (20 passed), integration mypy, ruff, app mypy; frontend tsc, eslint, prettier, vitest WaitingForYou + inspect.
 - Follow-up for the lead: the exact fix (send to one registration of the approver's HA user) is the integration-side notify command from the link seam (docs/link.md); not built here.
+
+Review follow-up: checks wait for the end of an HA outage and its 2-minute grace (StateCache.wait_current / last_recovery), so an HA start raises no false issue (test with a not-current cache). Row marker: 'not delivered' only with no targets, else 'not delivered to every approver'; chat requests show none. hagent/DOCS.md: new section 'Approval notifications' with the same-name rule and remedy.
 <!-- SECTION:NOTES:END -->

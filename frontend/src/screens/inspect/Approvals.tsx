@@ -127,8 +127,12 @@ export function Approvals() {
                     <StatusChip tone={statusTone(a.status)}>
                       {a.status}
                     </StatusChip>
-                    {a.problems.length > 0 ? (
-                      <span className="cell-sub warning">not delivered</span>
+                    {a.channel !== "chat" && a.problems.length > 0 ? (
+                      <span className="cell-sub warning">
+                        {a.targets.length === 0
+                          ? "not delivered"
+                          : "not delivered to every approver"}
+                      </span>
                     ) : null}
                   </td>
                   <td>{when(a.expires_at)}</td>

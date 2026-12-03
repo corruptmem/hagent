@@ -502,6 +502,52 @@ async def test_start_checks_the_delivery(tmp_path: Path) -> None:
         assert notify_calls(env.ha) == []
 
 
+class _NotCurrentStates:
+    """The state cache during an HA outage: not current until ``ready``."""
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+        self.ready = asyncio.Event()
+
+    @property
+    def current(self) -> bool:
+        return self.ready.is_set()
+
+    async def wait_current(self) -> None:
+        await self.ready.wait()
+
+    def last_recovery(self) -> None:
+        return None
+
+    def __iter__(self) -> Any:
+        return iter(self._inner)
+
+
+async def test_the_check_waits_for_the_end_of_an_ha_outage(tmp_path: Path) -> None:
+    """TASK-138: while HA starts, its states and notify services are not
+    complete. The check after a connect waits until the cache is current,
+    so it reports no false problem."""
+    async with approval_env(tmp_path) as env:
+        states = _NotCurrentStates(env.h.states)
+        ctx = AppContext(env.ctx.config, env.h.db, env.h.client, states, "test")  # type: ignore[arg-type]
+        events = ChangeEvents()
+        seen = delivery_events(events)
+        approvals = ApprovalsComponent(events)
+        await approvals.start(ctx)
+        try:
+            await wait_until(lambda: approvals._app_user is not None)
+            await asyncio.sleep(0.1)
+            assert approvals.service().known_delivery_problems is None
+            assert seen == []
+            states.ready.set()
+            await wait_until(
+                lambda: approvals.service().known_delivery_problems is not None
+            )
+            assert approvals.service().delivery_problems == ()
+        finally:
+            await approvals.stop()
+
+
 async def test_two_devices_with_one_name_are_a_delivery_problem(
     tmp_path: Path,
 ) -> None:
