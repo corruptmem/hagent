@@ -1,1 +1,0 @@
-- Fix: the Approvals detail view answers an operator question with its options and text, as the Waiting for you list does. Before, it offered Accept and Reject for each request, and the app refused Accept for a question (`invalid_body`) (TASK-139).

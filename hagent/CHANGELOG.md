@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.36
+
+- Fix: the Approvals detail view answers an operator question with its options and text, as the Waiting for you list does. Before, it offered Accept and Reject for each request, and the app refused Accept for a question (`invalid_body`) (TASK-139).
+
 ## 0.5.35
 
 - New: an agent can define its own HA devices and put its managed outputs on them. A **managed device** has a key, a name, an optional suggested area (an HA area ID or name) and an optional model text. The `self` tools take the new kind `device`, and a code agent declares its devices in `agent.toml` (`[devices.<key>]`). The output spec has the new optional field `device`, the key of one device of the agent. An output without it stays on the agent device. The integration creates each device below the agent device, so HA shows "Bedroom Climate Temperature" for the output "Temperature" on the device "Bedroom Climate". It sets the area only when it creates the device, and only from an area that HA already has: a later change of the area in HA wins. A change of `device` moves the entity. A device that outputs still use cannot be deleted (`device_in_use`): move the outputs first. An agent has at most 50 devices. The Outputs tab groups the outputs by device (TASK-137).
