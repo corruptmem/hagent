@@ -32,6 +32,13 @@ Rules (design section 8, task-4 findings):
   API. The same approver list, time limit, re-check after accept and
   records apply. An answer from a notification action has no effect on a
   chat request (``not_approver``).
+- Delivery problems (TASK-138). The service keeps the problems of the last
+  send or check of the installation: ``delivery_problems``. Each send of a
+  request or a notice, and each ``check_delivery``, replaces them. The
+  component runs ``check_delivery`` when HA connects and when the approval
+  settings change. A change publishes the event ``approvals``/``delivery``.
+  The link shows the problems as an HA repair issue, and the management
+  API returns them with the request list. An empty list clears both.
 """
 
 from __future__ import annotations
@@ -415,6 +422,9 @@ class ApprovalService:
         self._waiters: dict[str, _Waiter] = {}
         self._tasks: set[asyncio.Task[Any]] = set()
         self._closed = False
+        # The problems of the last send or check (TASK-138). ``None``
+        # before the first one.
+        self._delivery: tuple[str, ...] | None = None
         # The delivery of asynchronous decisions (TASK-86). It gets the ID
         # of each asynchronous request that leaves ``pending``.
         self.on_decided: Callable[[str], Awaitable[object]] | None = None
@@ -432,6 +442,46 @@ class ApprovalService:
         """The approvers of the settings, without the app's own HA user."""
         app_user = self._app_user()
         return frozenset(a for a in self._config.approvers if a != app_user)
+
+    @property
+    def delivery_problems(self) -> tuple[str, ...]:
+        """The problems of the last send or check. Empty when the last one
+        reached each approver (TASK-138)."""
+        return self._delivery or ()
+
+    @property
+    def known_delivery_problems(self) -> tuple[str, ...] | None:
+        """``delivery_problems``, or ``None`` before the first send or
+        check. The link then changes no repair issue."""
+        return self._delivery
+
+    def _note_delivery(self, delivery: Delivery) -> None:
+        """Keep the problems of a send or check. Publish a change."""
+        problems = tuple(dict.fromkeys(delivery.problems))
+        if problems == self._delivery:
+            return
+        self._delivery = problems
+        for problem in problems:
+            _LOG.warning("approval delivery: %s", problem)
+        if not problems:
+            _LOG.info("approval delivery: every approver has a notify target")
+        if self._events is not None:
+            self._events.publish(TOPIC, "delivery", "", {"problems": list(problems)})
+
+    async def check_delivery(self) -> tuple[str, ...]:
+        """Resolve the notify targets of the current approvers, and send
+        nothing. Keep the old problems when HA does not answer."""
+        approvers = sorted(self.current_approvers())
+        if not approvers:
+            delivery = Delivery((), ())
+        else:
+            try:
+                delivery = await self._notifier.check(approvers)
+            except Exception as err:  # a check never fails
+                _LOG.info("cannot check the approval delivery: %s", err)
+                return self.delivery_problems
+        self._note_delivery(delivery)
+        return self.delivery_problems
 
     async def notice(self, tag: str, title: str, message: str) -> Delivery:
         """Send an information notice with no action buttons to the current
@@ -454,9 +504,8 @@ class ApprovalService:
             delivery = await self._notifier.send(notice, approvers)
         except Exception as err:
             _LOG.exception("cannot send the notice %s", tag)
-            return Delivery((), (str(err),))
-        for problem in delivery.problems:
-            _LOG.warning("notice %s: %s", tag, problem)
+            delivery = Delivery((), (str(err),))
+        self._note_delivery(delivery)
         return delivery
 
     # -- the gate
@@ -507,6 +556,7 @@ class ApprovalService:
             )
             delivery = await asyncio.shield(send)
             await self._set_delivery(request_id, delivery)
+            self._note_delivery(delivery)
             if not delivery.targets:
                 if await self._finish(
                     request_id, "failed", reason="no notification was sent"
@@ -754,6 +804,7 @@ class ApprovalService:
             _LOG.exception("cannot send the notification of request %s", request_id)
             delivery = Delivery((), (str(err),))
         await self._set_delivery(request_id, delivery)
+        self._note_delivery(delivery)
         return filed
 
     async def expire_async(self) -> int:

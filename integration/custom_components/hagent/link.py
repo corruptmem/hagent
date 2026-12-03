@@ -119,8 +119,8 @@ class LinkClient:
     Callbacks (plain functions, called on the event loop):
 
     - ``on_hello(hello)``: after each connect, with the full agent list.
-    - ``on_message(message)``: each ``agent``, ``agent_removed`` and
-      ``result`` message.
+    - ``on_message(message)``: each ``agent``, ``agent_removed``,
+      ``result`` and ``approval_delivery`` message.
     - ``on_connection(connected)``: when the link state changes.
     """
 

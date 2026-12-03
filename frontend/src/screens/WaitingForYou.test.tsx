@@ -63,7 +63,7 @@ const HELD = pending(CALL_ID, {
   summary: "Agent 'Test agent' asks to run ha.call_service.",
 });
 
-function withPending(canAnswer = true) {
+function withPending(canAnswer = true, deliveryProblems: string[] = []) {
   return fakeApi((call: Call) => {
     if (call.path === `/api/agents/${AGENT_ID}`) {
       return { status: 200, body: codeAgent() };
@@ -77,7 +77,11 @@ function withPending(canAnswer = true) {
     if (call.method === "GET" && call.path.startsWith("/api/approvals?")) {
       return {
         status: 200,
-        body: { approvals: [CHOICE, FREE, HELD], can_answer: canAnswer },
+        body: {
+          approvals: [CHOICE, FREE, HELD],
+          can_answer: canAnswer,
+          delivery_problems: deliveryProblems,
+        },
       };
     }
     if (call.method === "POST" && call.path.endsWith("/answer")) {
@@ -94,6 +98,28 @@ function answers(calls: Call[]): [string, unknown][] {
 }
 
 describe("waiting for you", () => {
+  it("shows the approval delivery problems (TASK-138)", async () => {
+    const problem =
+      "approver u1: notify.mobile_app_phone matches 2 mobile_app devices, not exactly 1";
+    withPending(true, [problem]);
+    renderApp(`/agents/${AGENT_ID}/requests`);
+    const list = await screen.findByRole("region", {
+      name: OPERATOR_TEXT.list,
+    });
+    const alert = within(list).getByRole("alert");
+    expect(alert).toHaveTextContent("do not reach every approver");
+    expect(alert).toHaveTextContent(problem);
+  });
+
+  it("shows no delivery box without a problem", async () => {
+    withPending();
+    renderApp(`/agents/${AGENT_ID}/requests`);
+    const list = await screen.findByRole("region", {
+      name: OPERATOR_TEXT.list,
+    });
+    expect(within(list).queryByRole("alert")).toBeNull();
+  });
+
   it("answers a choice with one tap", async () => {
     const api = withPending();
     renderApp(`/agents/${AGENT_ID}/requests`);

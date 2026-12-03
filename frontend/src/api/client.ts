@@ -601,10 +601,12 @@ export const api = {
 
   // Approvals
   approvals: (status?: string, agentId?: string) =>
-    request<{ approvals: ApprovalRequest[]; can_answer: boolean }>(
-      "GET",
-      `api/approvals${query({ status, agent_id: agentId })}`,
-    ),
+    request<{
+      approvals: ApprovalRequest[];
+      can_answer: boolean;
+      /** The problems of the last send or check (TASK-138). */
+      delivery_problems?: string[];
+    }>("GET", `api/approvals${query({ status, agent_id: agentId })}`),
   approval: (id: string) =>
     request<ApprovalRequest>("GET", `api/approvals/${encodeURIComponent(id)}`),
   answerApproval: (id: string, decision: "accept" | "reject") =>

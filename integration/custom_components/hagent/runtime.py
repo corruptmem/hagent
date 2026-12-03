@@ -57,6 +57,13 @@ sends. It keeps HA in step with the app:
   An empty list removes the issue of the agent, and the installation issue
   when no other snapshot reports it. A snapshot without the field changes
   no budget issue.
+- Approval delivery (link revision 7, TASK-138): the ``hello`` field and
+  the message ``approval_delivery`` list the reasons why an approval
+  notification did not reach an approver. A non-empty list raises one
+  repair issue for the installation (severity error). An empty list
+  removes it. A ``hello`` without the field changes no issue. The issue
+  shows each problem as code text: a device name is text of a phone, and
+  HA shows the issue as Markdown.
 """
 
 from __future__ import annotations
@@ -81,9 +88,12 @@ from .const import (
     EVENT_RESULT,
     INPUTS_REVISION,
     ISSUE_AGENT_BUDGET,
+    ISSUE_APPROVAL_DELIVERY,
     ISSUE_BLOCKED,
     ISSUE_INSTALLATION_BUDGET,
     MANUFACTURER,
+    MAX_DELIVERY_PROBLEMS,
+    MAX_PROBLEM_CHARS,
     OUTPUTS_REVISION,
     TRANSPORT_GRACE,
     signal_agents,
@@ -204,13 +214,31 @@ def installation_issue_id(entry_id: str) -> str:
     return f"{ISSUE_INSTALLATION_BUDGET}_{entry_id}"
 
 
+def delivery_issue_id(entry_id: str) -> str:
+    """The ID of the repair issue of the approval delivery (TASK-138)."""
+    return f"{ISSUE_APPROVAL_DELIVERY}_{entry_id}"
+
+
 def issue_prefixes(entry_id: str) -> tuple[str, ...]:
     """The ID prefixes of all repair issues of a config entry."""
     return (
         issue_id(entry_id, ""),
         budget_issue_id(entry_id, ""),
         installation_issue_id(entry_id),
+        delivery_issue_id(entry_id),
     )
+
+
+def problem_lines(problems: list[Any]) -> str:
+    """The problems as a Markdown list of code text. A problem loses its
+    backticks and line breaks, so that it cannot leave the code text."""
+    lines = []
+    for problem in problems[:MAX_DELIVERY_PROBLEMS]:
+        text = " ".join(str(problem)[:MAX_PROBLEM_CHARS].replace("`", "'").split())
+        lines.append(f"- `{text}`")
+    if len(problems) > MAX_DELIVERY_PROBLEMS:
+        lines.append(f"- {len(problems) - MAX_DELIVERY_PROBLEMS} more")
+    return "\n".join(lines)
 
 
 def spent_budget(agent: Mapping[str, Any], scope: str) -> dict[str, Any] | None:
@@ -312,11 +340,15 @@ class HagentRuntime:
             self._sync_issue(agent)
             self._sync_budget_issue(agent)
         self._sync_installation_issue()
+        problems = hello.get(ISSUE_APPROVAL_DELIVERY)
+        if isinstance(problems, list):
+            self._sync_delivery_issue(problems)
         async_dispatcher_send(self.hass, signal_agents(self.entry.entry_id))
 
     @callback
     def on_message(self, msg: Mapping[str, Any]) -> None:
-        """Handle an ``agent``, ``agent_removed`` or ``result`` message."""
+        """Handle an ``agent``, ``agent_removed``, ``result`` or
+        ``approval_delivery`` message."""
         kind = msg.get("type")
         if kind == "agent":
             agent = dict(msg["agent"])
@@ -344,6 +376,8 @@ class HagentRuntime:
             async_dispatcher_send(self.hass, signal_agents(self.entry.entry_id))
         elif kind == "result" and not msg.get("delivered"):
             self.hass.bus.async_fire(EVENT_RESULT, dict(msg.get("result") or {}))
+        elif kind == ISSUE_APPROVAL_DELIVERY and isinstance(msg.get("problems"), list):
+            self._sync_delivery_issue(msg["problems"])
 
     def _keep_outputs(self, old: Agent | None, new: dict[str, Any]) -> None:
         """Keep the last output list if an app of revision 2 left it out,
@@ -484,6 +518,27 @@ class HagentRuntime:
                 "budget": _usd(spent.get("budget_usd")),
                 "spent": _usd(spent.get("spent_usd")),
                 "resets": _reset_time(spent.get("resets_at")),
+            },
+        )
+
+    def _sync_delivery_issue(self, problems: list[Any]) -> None:
+        """Raise the repair issue of the approval delivery while the app
+        reports a problem, and remove it on an empty list (TASK-138)."""
+        ident = delivery_issue_id(self.entry.entry_id)
+        if not problems:
+            ir.async_delete_issue(self.hass, DOMAIN, ident)
+            return
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            ident,
+            is_fixable=False,
+            is_persistent=False,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key=ISSUE_APPROVAL_DELIVERY,
+            translation_placeholders={
+                "count": str(len(problems)),
+                "problems": problem_lines(problems),
             },
         )
 

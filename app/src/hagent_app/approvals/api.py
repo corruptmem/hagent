@@ -106,6 +106,7 @@ class ApprovalsApi:
             {
                 "approvals": [r.to_json() for r in records],
                 "can_answer": user is not None and user in approvers,
+                "delivery_problems": list(service.delivery_problems),
             }
         )
 

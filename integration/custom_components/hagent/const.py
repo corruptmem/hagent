@@ -27,6 +27,15 @@ BUDGETS_REVISION: Final = 5
 # The link revision that added the managed devices of an agent (TASK-137):
 # the snapshot field ``devices`` and the output field ``device``.
 DEVICES_REVISION: Final = 6
+# The link revision that added the approval delivery problems (TASK-138):
+# the ``hello`` field and the message ``approval_delivery``.
+DELIVERY_REVISION: Final = 7
+# The translation key and the issue ID prefix of the repair issue of the
+# approval delivery problems (TASK-138).
+ISSUE_APPROVAL_DELIVERY: Final = "approval_delivery"
+# The most problems and characters of one problem that the issue shows.
+MAX_DELIVERY_PROBLEMS: Final = 20
+MAX_PROBLEM_CHARS: Final = 500
 # The model text of a managed device that sets none.
 DEVICE_MODEL: Final = "Agent device"
 # The translation keys and the issue ID prefixes of the repair issues of a

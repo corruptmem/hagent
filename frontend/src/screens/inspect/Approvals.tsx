@@ -5,6 +5,7 @@ import { useState } from "react";
 import { api } from "../../api/client";
 import { approvalQuery, approvalsQuery, keys } from "../../api/queries";
 import { ChangeDiff } from "../../components/ChangeDiff";
+import { DeliveryProblems } from "../../components/DeliveryProblems";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import {
   AgentLink,
@@ -61,6 +62,7 @@ export function Approvals() {
         </label>
       </div>
       <ErrorMessage error={list.error} />
+      <DeliveryProblems problems={list.data?.delivery_problems} />
       {list.data && !list.data.can_answer ? (
         <p className="muted">
           You are not an approver. You can see the requests, but not answer
@@ -104,6 +106,13 @@ export function Approvals() {
                     <StatusChip tone={statusTone(a.status)}>
                       {a.status}
                     </StatusChip>
+                    {a.channel !== "chat" && a.problems.length > 0 ? (
+                      <span className="cell-sub warning">
+                        {a.targets.length === 0
+                          ? "not delivered"
+                          : "not delivered to every approver"}
+                      </span>
+                    ) : null}
                   </td>
                   <td>{when(a.expires_at)}</td>
                 </tr>

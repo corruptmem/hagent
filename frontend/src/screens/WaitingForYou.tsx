@@ -6,6 +6,7 @@ import type { ApprovalRequest, OperatorQuestion } from "../api/types";
 import { ErrorMessage } from "../components/ErrorMessage";
 import { Card, CodeBlock, StatusChip } from "../components/ui";
 import { OPERATOR_TEXT } from "../help";
+import { DeliveryProblems } from "../components/DeliveryProblems";
 import { when } from "./inspect/format";
 
 /** The longest answer text that the app takes (docs/api.md). */
@@ -38,6 +39,7 @@ export function WaitingForYou({ agentId }: { agentId: string }) {
         {OPERATOR_TEXT.title}{" "}
         <StatusChip tone="warning">{items.length}</StatusChip>
       </h2>
+      <DeliveryProblems problems={list.data?.delivery_problems} />
       {canAnswer ? null : <p className="muted">{OPERATOR_TEXT.notApprover}</p>}
       {items.map((item) =>
         item.kind === "question" && item.question ? (

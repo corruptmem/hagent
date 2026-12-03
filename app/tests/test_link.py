@@ -156,6 +156,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
             outputs=outputs,
             inputs=inputs,
             budgets=budgets,
+            delivery=lambda: (),
         )
         http.add_routes(link.routes())
         components: list[Component] = [guard, outputs, inputs, router, link, http]
@@ -752,6 +753,9 @@ async def test_app_messages_match_the_shared_fixture(env: Env) -> None:
     await env.agents.delete(agent.id, "delete")
     removed = await receive_type(ws, "agent_removed")
     assert set(removed) == set(fixture["agent_removed"])
+    env.events.publish("approvals", "delivery", "", {})
+    delivery = await receive_type(ws, "approval_delivery")
+    assert set(delivery) == set(fixture["approval_delivery"])
 
 
 def test_the_fixture_invoke_command_parses() -> None:
@@ -886,14 +890,14 @@ async def test_assist_is_refused_for_an_agent_without_assist(env: Env) -> None:
 ROOM_SPEC = {"key": "room", "name": "Room", "platform": "sensor"}
 
 
-async def test_hello_keeps_protocol_1_and_adds_revision_6(env: Env) -> None:
+async def test_hello_keeps_protocol_1_and_adds_revision_7(env: Env) -> None:
     """An integration of revision 1 checks ``protocol == 1`` only, and
     ignores the new fields: it still connects."""
     agent = await env.agent(name="Heating")
     await env.outputs.create(agent.id, "output", ROOM_SPEC)
     ws = await env.connect()
     hello = await receive_type(ws, "hello")
-    assert (hello["protocol"], hello["revision"]) == (1, 6)
+    assert (hello["protocol"], hello["revision"]) == (1, 7)
     [snapshot] = hello["agents"]
     [output] = snapshot["outputs"]
     assert (output["key"], output["platform"], output["value"]) == (
@@ -1057,6 +1061,32 @@ async def test_a_spent_budget_is_in_the_snapshot(env: Env) -> None:
     env.events.publish("agents", "updated", agent.id)
     snap = (await receive_type(ws, "agent"))["agent"]
     assert "budgets" not in snap
+    await ws.close()
+
+
+async def test_approval_delivery_problems_go_to_the_integration(env: Env) -> None:
+    """TASK-138: the ``hello`` has the approval delivery problems, and a
+    change sends an ``approval_delivery`` message. Before the app knows
+    the problems, the ``hello`` leaves the field out. The link bounds the
+    list."""
+    state: list[tuple[str, ...] | None] = [None]
+    env.link._delivery = lambda: state[0]
+    ws = await env.connect()
+    assert "approval_delivery" not in await receive_type(ws, "hello")
+    await ws.close()
+
+    state[0] = ("approver a: no notify target",)
+    ws = await env.connect()
+    hello = await receive_type(ws, "hello")
+    assert hello["approval_delivery"] == ["approver a: no notify target"]
+    state[0] = tuple(f"problem {i} " + "x" * 600 for i in range(30))
+    env.events.publish("approvals", "delivery", "", {})
+    msg = await receive_type(ws, "approval_delivery")
+    assert len(msg["problems"]) == 20
+    assert all(len(p) == 500 for p in msg["problems"])
+    state[0] = ()
+    env.events.publish("approvals", "delivery", "", {})
+    assert (await receive_type(ws, "approval_delivery"))["problems"] == []
     await ws.close()
 
 

@@ -30,6 +30,24 @@ send to that target, and it records the reason:
   service keys its targets by device name, so two devices with the same
   name route to one of them, and HA reports no error (task-4).
 
+Two registrations with one device name (TASK-138). HA Core keeps the
+targets of the legacy service in a dictionary keyed by the device name of
+the registration. The registration that HA set up last overwrites the
+others. The app cannot see that order, and it cannot read the webhook ID
+that addresses one registration. The mobile_app device action of HA has
+the same limit. The ``notify.send_message`` action of the notify entity of
+a device addresses one device, but it sends no ``data``: no action
+buttons and no tag. So no safe rule picks one of the devices. The notifier
+refuses the service, and the problem names each device with that name.
+The operator then removes the stale Mobile App entry in HA, or renames one
+phone in the Companion app. A new name on the device page of HA
+(``name_by_user``) does not change the service name, so it does not help.
+An approver with a second phone can also name its service in
+``notify_services``.
+
+``check`` resolves the targets and sends nothing. The approval service
+uses it to find a delivery problem before a request needs the phone.
+
 Limit: the user can link any device tracker to a person. A request can
 therefore reach a phone of another person. That phone cannot approve: the
 answer check uses the HA user of the registration that fires the answer
@@ -39,7 +57,6 @@ event, not the delivery target.
 from __future__ import annotations
 
 import logging
-from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -96,6 +113,12 @@ class Notifier(Protocol):
         """Remove the notification from each target. Never raise."""
         ...
 
+    async def check(self, approvers: Sequence[str]) -> Delivery:
+        """The targets that a send would use, and the problems. Send
+        nothing. Raise ``HAError`` or ``TimeoutError`` when HA does not
+        answer."""
+        ...
+
 
 def ha_slug(name: str) -> str:
     """The slug that HA Core makes from a device name (``util.slugify``)."""
@@ -131,9 +154,12 @@ class MobileAppNotifier:
             for d in devices or []
             if isinstance(d, Mapping) and _is_mobile_app(d) and d.get("id")
         }
-        slug_count = Counter(
-            ha_slug(str(d["name"])) for d in mobile.values() if d.get("name")
-        )
+        # The registry ``name`` is the device name of the registration.
+        # ``name_by_user`` does not change the service name.
+        by_slug: dict[str, list[Mapping[str, Any]]] = {}
+        for d in mobile.values():
+            if d.get("name"):
+                by_slug.setdefault(ha_slug(str(d["name"])), []).append(d)
         trackers = {
             e["entity_id"]: e
             for e in entities or []
@@ -147,10 +173,18 @@ class MobileAppNotifier:
 
         def check(user_id: str, service: str) -> bool:
             slug = service.removeprefix(SERVICE_PREFIX)
-            count = slug_count.get(slug, 0)
-            if count != 1:
+            same = by_slug.get(slug, [])
+            if len(same) > 1:
                 problems.append(
-                    f"approver {user_id}: notify.{service} matches {count} "
+                    f"approver {user_id}: notify.{service} matches {len(same)} "
+                    f"mobile_app devices, not exactly 1: {_devices(same)}. "
+                    "Remove the stale Mobile App entry in HA, or rename one "
+                    "phone in the Companion app"
+                )
+                return False
+            if not same:
+                problems.append(
+                    f"approver {user_id}: notify.{service} matches 0 "
                     "mobile_app devices, not exactly 1"
                 )
                 return False
@@ -206,6 +240,10 @@ class MobileAppNotifier:
                     device_ids.append(device_id)
         return device_ids
 
+    async def check(self, approvers: Sequence[str]) -> Delivery:
+        """Resolve the targets and send nothing."""
+        return await self.resolve(approvers)
+
     async def send(
         self, message: ApprovalMessage, approvers: Sequence[str]
     ) -> Delivery:
@@ -238,6 +276,16 @@ class MobileAppNotifier:
                 _LOG.warning(
                     "cannot clear approval notification on %s: %s", service, err
                 )
+
+
+def _devices(devices: Sequence[Mapping[str, Any]]) -> str:
+    """The devices of one slug, for the problem text: name, model and ID."""
+    parts = []
+    for d in devices:
+        model = d.get("model")
+        about = f"model {model}, " if model else ""
+        parts.append(f'"{d.get("name")}" ({about}device {d.get("id")})')
+    return ", ".join(parts)
 
 
 def _is_mobile_app(device: Mapping[str, Any]) -> bool:

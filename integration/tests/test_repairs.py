@@ -1,6 +1,7 @@
 """Tests of the repair issue of a blocked code agent (link revision 3,
-TASK-66.8.1), and of the repair issues of spent budgets (link revision 5,
-TASK-131).
+TASK-66.8.1), of the repair issues of spent budgets (link revision 5,
+TASK-131), and of the repair issue of the approval delivery (link revision
+7, TASK-138).
 
 A fake app sends agent snapshots with the field ``blocked``. The tests check
 that a non-empty list raises one HA repair issue, that an empty list, an
@@ -16,6 +17,7 @@ from custom_components.hagent import const
 from custom_components.hagent.const import (
     DOMAIN,
     ISSUE_AGENT_BUDGET,
+    ISSUE_APPROVAL_DELIVERY,
     ISSUE_BLOCKED,
     ISSUE_INSTALLATION_BUDGET,
 )
@@ -225,3 +227,81 @@ async def test_the_removal_of_the_entry_removes_the_budget_issues(
     assert await hass.config_entries.async_remove(entry.entry_id)
     await hass.async_block_till_done()
     assert not issues(hass)
+
+
+DUPLICATE = (
+    "approver 0123456789abcdef0123456789abcdef: notify.mobile_app_phone "
+    'matches 2 mobile_app devices, not exactly 1: "Phone" (device d1), '
+    '"Phone" (device d2)'
+)
+
+
+async def test_an_approval_delivery_problem_raises_one_issue(
+    hass: HomeAssistant, fake_app: FakeApp
+) -> None:
+    """TASK-138: the hello and the message ``approval_delivery`` raise one
+    issue for the installation; an empty list removes it; a hello without
+    the field changes nothing."""
+    fake_app.revision = 7
+    entry = await setup_entry(hass, fake_app)
+    await wait_for(hass, lambda: bool(fake_app.sockets))
+    assert not issues(hass)
+    await fake_app.push(
+        {"type": "approval_delivery", "problems": [DUPLICATE, "a `b`\n# c"]}
+    )
+    await wait_for(hass, lambda: len(issues(hass)) == 1)
+    [issue] = issues(hass)
+    assert issue.issue_id == f"{ISSUE_APPROVAL_DELIVERY}_{entry.entry_id}"
+    assert issue.translation_key == ISSUE_APPROVAL_DELIVERY
+    assert issue.severity == ir.IssueSeverity.ERROR
+    assert issue.is_fixable is False
+    placeholders = issue.translation_placeholders or {}
+    assert placeholders["count"] == "2"
+    # Each problem is one line of code text: no backtick, no line break.
+    assert placeholders["problems"] == f"- `{DUPLICATE}`\n- `a 'b' # c`"
+    await fake_app.push({"type": "approval_delivery", "problems": []})
+    await wait_for(hass, lambda: not issues(hass))
+
+
+async def test_a_hello_sets_the_approval_delivery_issue(
+    hass: HomeAssistant, fake_app: FakeApp
+) -> None:
+    fake_app.revision = 7
+    fake_app.hello_extra = {"approval_delivery": [DUPLICATE]}
+    entry = await setup_entry(hass, fake_app)
+    await wait_for(hass, lambda: len(issues(hass)) == 1)
+    # A hello without the field keeps the issue.
+    fake_app.hello_extra = {"approval_delivery": None}
+    connects = fake_app.connects
+    await fake_app.drop()
+    await wait_for(hass, lambda: fake_app.connects > connects)
+    await hass.async_block_till_done()
+    assert len(issues(hass)) == 1
+    # A hello with an empty list removes it.
+    fake_app.hello_extra = {"approval_delivery": []}
+    connects = fake_app.connects
+    await fake_app.drop()
+    await wait_for(hass, lambda: fake_app.connects > connects)
+    await wait_for(hass, lambda: not issues(hass))
+    # The removal of the entry removes a raised issue.
+    await fake_app.push({"type": "approval_delivery", "problems": [DUPLICATE]})
+    await wait_for(hass, lambda: len(issues(hass)) == 1)
+    assert await hass.config_entries.async_remove(entry.entry_id)
+    await hass.async_block_till_done()
+    assert not issues(hass)
+
+
+async def test_the_issue_shows_at_most_20_problems(
+    hass: HomeAssistant, fake_app: FakeApp
+) -> None:
+    fake_app.revision = 7
+    await setup_entry(hass, fake_app)
+    await wait_for(hass, lambda: bool(fake_app.sockets))
+    await fake_app.push(
+        {"type": "approval_delivery", "problems": [f"p{i}" for i in range(25)]}
+    )
+    await wait_for(hass, lambda: len(issues(hass)) == 1)
+    [issue] = issues(hass)
+    lines = (issue.translation_placeholders or {})["problems"].split("\n")
+    assert len(lines) == 21
+    assert lines[-1] == "- 5 more"
