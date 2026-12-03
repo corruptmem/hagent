@@ -1,4 +1,9 @@
-import type { Freshness, OutputState, OutputWrite } from "../../api/outputs";
+import type {
+  Freshness,
+  ManagedDevice,
+  OutputState,
+  OutputWrite,
+} from "../../api/outputs";
 import type { Tone } from "../../components/ui";
 import { formatDate } from "../../components/dateTime";
 
@@ -107,4 +112,41 @@ export function targetText(request: unknown): string {
   if (entities.length) parts.push(entities.join(", "));
   else if (typeof r.id === "string") parts.push(r.id);
   return parts.join(" · ");
+}
+
+/** The outputs on one device: a managed device, or the agent device. */
+export interface DeviceGroup {
+  /** null: the agent device. */
+  device: ManagedDevice | null;
+  items: OutputState[];
+}
+
+/**
+ * The outputs grouped by their device (TASK-137): the agent device first,
+ * then each managed device in key order, also one with no output. An output
+ * that names a device the list lacks stays on the agent device, as in HA.
+ * With no managed device, the one group is the agent device.
+ */
+export function groupByDevice(
+  items: OutputState[],
+  devices: ManagedDevice[],
+): DeviceGroup[] {
+  const known = new Map(devices.map((d) => [d.key, d]));
+  const own: OutputState[] = [];
+  const on = new Map<string, OutputState[]>();
+  for (const item of items) {
+    const key = item.spec.device;
+    if (typeof key === "string" && known.has(key)) {
+      on.set(key, [...(on.get(key) ?? []), item]);
+    } else {
+      own.push(item);
+    }
+  }
+  const groups: DeviceGroup[] = [];
+  if (own.length > 0 || devices.length === 0)
+    groups.push({ device: null, items: own });
+  const sorted = [...devices].sort((a, b) => a.key.localeCompare(b.key));
+  for (const device of sorted)
+    groups.push({ device, items: on.get(device.key) ?? [] });
+  return groups;
 }

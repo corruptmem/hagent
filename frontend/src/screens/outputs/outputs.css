@@ -310,3 +310,9 @@
     grid-column: 1 / -1;
   }
 }
+
+/* One group of outputs for each HA device (TASK-137). */
+.output-group h3 {
+  margin: 1rem 0 0.5rem;
+  font-size: 1rem;
+}

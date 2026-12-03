@@ -19,6 +19,7 @@ import { when } from "../inspect/format";
 import {
   ageText,
   FRESHNESS_TONE,
+  groupByDevice,
   requiredText,
   typeText,
   valueText,
@@ -35,7 +36,8 @@ import "./outputs.css";
  * never the HA value (TASK-125). A required output has a fresh or stale
  * state; another output shows only the age of its value. A press on a row opens
  * the write history (`?output=<key>`). The HA actions that are not output
- * values follow in their own list.
+ * values follow in their own list. When the agent has managed devices
+ * (TASK-137), the outputs show in one group for each HA device.
  */
 export function Outputs({
   agentId,
@@ -52,6 +54,7 @@ export function Outputs({
   const definition = agent.data?.definition;
   const code = definition?.kind === "code";
   const items = outputs.data?.items ?? [];
+  const groups = groupByDevice(items, outputs.data?.devices ?? []);
   const shadowMode = items.some((o) => o.mode === "shadow");
   // live or shadow: each code agent shows it. A pipeline agent is always
   // live.
@@ -67,81 +70,44 @@ export function Outputs({
         <Loading />
       ) : outputs.isError ? null : items.length === 0 ? (
         <EmptyState>This agent has no outputs.</EmptyState>
-      ) : phone ? (
-        <ul className="output-cards" aria-label="Outputs">
-          {items.map((o) => (
-            <li key={o.key}>
-              <OutputCard
-                output={o}
-                code={code}
-                anyShadow={anyShadow}
-                open={o.key === selected}
-                onOpen={() => {
-                  onSelect(o.key === selected ? null : o.key);
-                }}
-              />
-            </li>
-          ))}
-        </ul>
+      ) : groups.length === 1 && groups[0]?.device === null ? (
+        <OutputList
+          items={items}
+          code={code}
+          anyShadow={anyShadow}
+          phone={phone}
+          selected={selected}
+          onSelect={onSelect}
+        />
       ) : (
-        <TableWrap>
-          <table className="data outputs-table" aria-label="Outputs">
-            <thead>
-              <tr>
-                <th>Output</th>
-                <th>Type</th>
-                {code ? (
-                  <ExplainedHeader label="Required" term="output.required" />
-                ) : null}
-                <th>Value</th>
-                <th>Written</th>
-                {anyShadow ? (
-                  <ExplainedHeader label="Mode" term="output.mode" />
-                ) : null}
-                <ExplainedHeader label="State" term="output.freshness" />
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((o) => {
-                const last = o.last;
-                return (
-                  <tr
-                    key={o.key}
-                    className={o.key === selected ? "selected" : undefined}
-                  >
-                    <td>
-                      <button
-                        type="button"
-                        className="link"
-                        aria-expanded={o.key === selected}
-                        onClick={() => {
-                          onSelect(o.key === selected ? null : o.key);
-                        }}
-                      >
-                        {o.name || o.key}
-                      </button>
-                      <div className="muted output-key">
-                        {o.entity_id ?? o.key}
-                      </div>
-                    </td>
-                    <td>{typeText(o)}</td>
-                    {code ? <td>{requiredText(o)}</td> : null}
-                    <td>{last ? valueText(last.value, o) : "–"}</td>
-                    <td>
-                      <WrittenAt output={o} />
-                    </td>
-                    {anyShadow ? (
-                      <td>{last ? (last.shadow ? "shadow" : "live") : "–"}</td>
-                    ) : null}
-                    <td>
-                      <StateCell output={o} />
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </TableWrap>
+        groups.map((g) => {
+          const area = g.device?.spec.suggested_area;
+          const name = g.device ? g.device.name : "Agent device";
+          return (
+            <section
+              key={g.device?.key ?? ""}
+              className="output-group"
+              aria-label={name}
+            >
+              <h3>
+                {name}
+                {area ? <span className="muted"> · {area}</span> : null}
+              </h3>
+              {g.items.length === 0 ? (
+                <p className="muted">No outputs.</p>
+              ) : (
+                <OutputList
+                  items={g.items}
+                  code={code}
+                  anyShadow={anyShadow}
+                  phone={phone}
+                  selected={selected}
+                  onSelect={onSelect}
+                />
+              )}
+            </section>
+          );
+        })
       )}
       {open ? (
         <OutputHistory
@@ -155,6 +121,98 @@ export function Outputs({
       ) : null}
       <OtherActions agentId={agentId} />
     </section>
+  );
+}
+
+/** The outputs of one group: cards on a phone, else a table. */
+function OutputList({
+  items,
+  code,
+  anyShadow,
+  phone,
+  selected,
+  onSelect,
+}: {
+  items: OutputState[];
+  code: boolean;
+  anyShadow: boolean;
+  phone: boolean;
+  selected: string | null;
+  onSelect: (key: string | null) => void;
+}) {
+  return phone ? (
+    <ul className="output-cards" aria-label="Outputs">
+      {items.map((o) => (
+        <li key={o.key}>
+          <OutputCard
+            output={o}
+            code={code}
+            anyShadow={anyShadow}
+            open={o.key === selected}
+            onOpen={() => {
+              onSelect(o.key === selected ? null : o.key);
+            }}
+          />
+        </li>
+      ))}
+    </ul>
+  ) : (
+    <TableWrap>
+      <table className="data outputs-table" aria-label="Outputs">
+        <thead>
+          <tr>
+            <th>Output</th>
+            <th>Type</th>
+            {code ? (
+              <ExplainedHeader label="Required" term="output.required" />
+            ) : null}
+            <th>Value</th>
+            <th>Written</th>
+            {anyShadow ? (
+              <ExplainedHeader label="Mode" term="output.mode" />
+            ) : null}
+            <ExplainedHeader label="State" term="output.freshness" />
+          </tr>
+        </thead>
+        <tbody>
+          {items.map((o) => {
+            const last = o.last;
+            return (
+              <tr
+                key={o.key}
+                className={o.key === selected ? "selected" : undefined}
+              >
+                <td>
+                  <button
+                    type="button"
+                    className="link"
+                    aria-expanded={o.key === selected}
+                    onClick={() => {
+                      onSelect(o.key === selected ? null : o.key);
+                    }}
+                  >
+                    {o.name || o.key}
+                  </button>
+                  <div className="muted output-key">{o.entity_id ?? o.key}</div>
+                </td>
+                <td>{typeText(o)}</td>
+                {code ? <td>{requiredText(o)}</td> : null}
+                <td>{last ? valueText(last.value, o) : "–"}</td>
+                <td>
+                  <WrittenAt output={o} />
+                </td>
+                {anyShadow ? (
+                  <td>{last ? (last.shadow ? "shadow" : "live") : "–"}</td>
+                ) : null}
+                <td>
+                  <StateCell output={o} />
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </TableWrap>
   );
 }
 

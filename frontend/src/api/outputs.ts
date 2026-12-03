@@ -43,6 +43,16 @@ export interface OutputState extends ManagedOutput {
   entity_id: string | null;
 }
 
+/** A managed device (TASK-137): an HA device that groups outputs. */
+export interface ManagedDevice {
+  id: string;
+  key: string;
+  name: string;
+  spec: { key: string; name: string; suggested_area?: string; model?: string };
+  /** The HA device identifier: `<agent ID>_device_<key>`. */
+  identifier: string;
+}
+
 export interface OutputHistoryPage {
   items: OutputWrite[];
   next_before: number | null;
@@ -56,7 +66,10 @@ function outputsPath(agentId: string): string {
 
 export const outputsApi = {
   list: (agentId: string) =>
-    request<{ items: OutputState[] }>("GET", outputsPath(agentId)),
+    request<{ items: OutputState[]; devices?: ManagedDevice[] }>(
+      "GET",
+      outputsPath(agentId),
+    ),
   history: (agentId: string, key: string, before: number | null) => {
     const search = new URLSearchParams({ limit: String(HISTORY_PAGE) });
     if (before !== null) search.set("before", String(before));

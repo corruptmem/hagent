@@ -1,12 +1,16 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { OutputState, OutputWrite } from "../../api/outputs";
+import type {
+  ManagedDevice,
+  OutputState,
+  OutputWrite,
+} from "../../api/outputs";
 import { AGENT_ID, fakeApi, makeAgent, type Call } from "../../test/fakeApi";
 import { INV_ID, makeAudit } from "../../test/inspectFixtures";
 import type { HaAction } from "../../api/haActions";
 import { renderApp } from "../../test/render";
-import { isNumeric, targetText } from "./format";
+import { groupByDevice, isNumeric, targetText } from "./format";
 
 const BASE = `/api/agents/${AGENT_ID}/outputs`;
 const SHADOW_INV = "2".repeat(32);
@@ -104,12 +108,22 @@ function codeAgent() {
   return { ...agent, definition: { ...agent.definition, kind: "code" } };
 }
 
-function reply(items: OutputState[]) {
+function device(key: string, name: string, area?: string): ManagedDevice {
+  return {
+    id: key.repeat(32).slice(0, 32),
+    key,
+    name,
+    spec: { key, name, ...(area ? { suggested_area: area } : {}) },
+    identifier: `${AGENT_ID}_device_${key}`,
+  };
+}
+
+function reply(items: OutputState[], devices: ManagedDevice[] = []) {
   return (call: Call) => {
     const [path, search = ""] = call.path.split("?");
     const ok = (body: unknown) => ({ status: 200, body });
     if (path === `/api/agents/${AGENT_ID}`) return ok(codeAgent());
-    if (path === BASE) return ok({ items });
+    if (path === BASE) return ok({ items, devices });
     if (path === `${BASE}/flow/history`) {
       const before = new URLSearchParams(search).get("before");
       return before
@@ -334,6 +348,36 @@ describe("Outputs tab", () => {
     expect(screen.queryByRole("table", { name: "Outputs" })).toBeNull();
   });
 
+  it("groups the outputs by device when the agent has devices", async () => {
+    const onBed = output({
+      key: "bed_temp",
+      name: "Temperature",
+      spec: {
+        key: "bed_temp",
+        name: "Temperature",
+        platform: "sensor",
+        device: "bed",
+      },
+    });
+    fakeApi(
+      reply(
+        [output(), onBed],
+        [device("bed", "Bedroom", "bedroom"), device("hall", "Hall")],
+      ),
+    );
+    renderApp(`/agents/${AGENT_ID}/outputs`);
+    const bed = await screen.findByRole("region", { name: "Bedroom" });
+    expect(bed).toHaveTextContent("bedroom");
+    expect(
+      within(bed).getByRole("table", { name: "Outputs" }),
+    ).toHaveTextContent("Temperature");
+    expect(bed).not.toHaveTextContent("Flow target");
+    const own = screen.getByRole("region", { name: "Agent device" });
+    expect(own).toHaveTextContent("Flow target");
+    const hall = screen.getByRole("region", { name: "Hall" });
+    expect(hall).toHaveTextContent("No outputs.");
+  });
+
   it("sends the old Changes to HA tab to Outputs", async () => {
     fakeApi(reply([output()]));
     const { router } = renderApp(`/agents/${AGENT_ID}/changes`);
@@ -343,6 +387,19 @@ describe("Outputs tab", () => {
 });
 
 describe("isNumeric", () => {
+  it("puts an output with an unknown device on the agent device", () => {
+    const stray = output({
+      key: "x",
+      spec: { key: "x", name: "X", platform: "sensor", device: "gone" },
+    });
+    expect(groupByDevice([output()], [])).toEqual([
+      { device: null, items: [output()] },
+    ]);
+    const groups = groupByDevice([stray], [device("b", "B"), device("a", "A")]);
+    expect(groups.map((g) => g.device?.key ?? null)).toEqual([null, "a", "b"]);
+    expect(groups[0]?.items).toEqual([stray]);
+  });
+
   it("takes the decision from the spec", () => {
     expect(isNumeric(output())).toBe(true);
     expect(
