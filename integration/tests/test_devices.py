@@ -40,7 +40,7 @@ def device(key: str, name: str, **changes: Any) -> dict[str, Any]:
     return {"key": key, "name": name, "suggested_area": None, "model": None, **changes}
 
 
-BED = device("bed", "Bedroom Climate", suggested_area="Bedroom", model="Fusion")
+BED = device("bed", "Bedroom Climate", suggested_area="Bedroom", model="Room readings")
 HALL = device("hall", "Hall Climate")
 
 
@@ -82,7 +82,7 @@ async def test_outputs_go_on_their_device_below_the_agent_device(
     assert bed is not None and parent is not None
     assert (bed.name, bed.model, bed.manufacturer) == (
         "Bedroom Climate",
-        "Fusion",
+        "Room readings",
         "hagent",
     )
     assert bed.via_device_id == parent.id

@@ -414,9 +414,9 @@ initial = false
 
 DEVICES = """
 [devices.bedroom]
-name = "Bedroom Climate Fusion"
+name = "Bedroom Readings"
 suggested_area = "bedroom"
-model = "Climate Fusion"
+model = "Room readings"
 
 [devices.hall]
 name = "Hall"
@@ -440,9 +440,9 @@ def test_declared_devices_map_to_their_specs() -> None:
     assert decl.devices == {
         "bedroom": {
             "key": "bedroom",
-            "name": "Bedroom Climate Fusion",
+            "name": "Bedroom Readings",
             "suggested_area": "bedroom",
-            "model": "Climate Fusion",
+            "model": "Room readings",
         },
         "hall": {"key": "hall", "name": "Hall"},
     }

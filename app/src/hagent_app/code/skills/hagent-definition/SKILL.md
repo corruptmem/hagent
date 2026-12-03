@@ -16,7 +16,7 @@ The file holds your declarations and the `[core]` table:
 - **Declarations:** `entry` (the entry function), `invocation`, `[wake]`
   (the schedule of your turns), `[[subscriptions]]` (HA state or event
   triggers), `[[schedules]]` (`every_seconds` or `cron`), `[outputs.*]`,
-  `[inputs.*]` (HA entities that people use to tell you something),
+  `[devices.*]` (HA devices that group your outputs), `[inputs.*]` (HA entities that people use to tell you something),
   `[freshness]`, `[tools].llm_hidden` and `[index].exclude`.
 - **`[core]`:** the settings that the operator owned before: models,
   budgets, limits, HA scope and services, `mode`, `capabilities` and

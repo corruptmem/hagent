@@ -91,7 +91,12 @@ def snapshot(
     return value
 
 
-BED = {"key": "bed", "name": "Bed", "suggested_area": "Bedroom", "model": "Fusion"}
+BED = {
+    "key": "bed",
+    "name": "Bed",
+    "suggested_area": "Bedroom",
+    "model": "Room readings",
+}
 HALL = {"key": "hall", "name": "Hall", "suggested_area": None, "model": None}
 
 
@@ -127,7 +132,7 @@ async def test_devices_are_made_moved_and_removed(runtime: HagentRuntime) -> Non
     bed, hall, parent = (device_of(runtime, k) for k in ("bed", "hall", None))
     assert bed is not None and hall is not None and parent is not None
     assert bed.via_device_id == parent.id
-    assert (bed.name, bed.model, bed.manufacturer) == ("Bed", "Fusion", "hagent")
+    assert (bed.name, bed.model, bed.manufacturer) == ("Bed", "Room readings", "hagent")
     assert bed.area_id == bedroom.id
     assert hall.area_id is None
 

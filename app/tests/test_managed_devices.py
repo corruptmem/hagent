@@ -31,9 +31,9 @@ from test_backtest import Env, _start
 ROOM = {"key": "room", "name": "Room", "platform": "sensor"}
 BEDROOM = {
     "key": "bedroom",
-    "name": "Bedroom Climate Fusion",
+    "name": "Bedroom Readings",
     "suggested_area": "bedroom",
-    "model": "Climate Fusion",
+    "model": "Room readings",
 }
 
 
@@ -250,9 +250,9 @@ async def test_the_link_form_names_the_device(env: Env) -> None:
     assert await env.outputs.link_devices(agent.id) == [
         {
             "key": "bedroom",
-            "name": "Bedroom Climate Fusion",
+            "name": "Bedroom Readings",
             "suggested_area": "bedroom",
-            "model": "Climate Fusion",
+            "model": "Room readings",
         }
     ]
     outputs = {o["key"]: o for o in await env.outputs.link_outputs(agent.id)}
@@ -291,7 +291,7 @@ async def test_the_outputs_route_lists_the_devices(
     assert resp.status == 200
     body = await resp.json()
     [device] = body["devices"]
-    assert (device["key"], device["name"]) == ("bedroom", "Bedroom Climate Fusion")
+    assert (device["key"], device["name"]) == ("bedroom", "Bedroom Readings")
     [item] = body["items"]
     assert item["spec"]["device"] == "bedroom"
 

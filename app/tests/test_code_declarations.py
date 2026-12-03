@@ -1253,3 +1253,31 @@ async def test_a_device_that_the_self_tools_made_is_stray(s: Sync) -> None:
     await s.outputs.create(agent.id, "device", {"key": "x", "name": "X"})
     lines = await s.apply(agent, DEV_A)
     assert lines == ["- device removed: x", "- device added: a ('A')"]
+
+
+async def test_the_self_tools_manage_devices_on_the_production_route(s: Sync) -> None:
+    """TASK-137: a pipeline agent reaches the kind device through the
+    scheduler state store, the route of the app. Another agent gets
+    not_owner, and the device stays."""
+    owner = await s.env.agent(tools__self=True, name="Owner")
+    intruder = await s.env.agent(tools__self=True, name="Intruder")
+    spec = {"key": "bed", "name": "Bed"}
+    created = await s.env.call(owner, "self.create", {"kind": "device", "spec": spec})
+    assert created.ok, created.error
+    device_id = created.data["id"]
+    output = {"key": "t", "name": "T", "platform": "sensor", "device": "bed"}
+    made = await s.env.call(owner, "self.create", {"kind": "output", "spec": output})
+    assert made.ok, made.error
+    for tool, args in [
+        ("self.update", {"kind": "device", "item_id": device_id, "spec": spec}),
+        ("self.delete", {"kind": "device", "item_id": device_id}),
+    ]:
+        result = await s.env.call(intruder, tool, args)
+        assert result.error_code == "not_owner"
+    result = await s.env.call(
+        owner, "self.delete", {"kind": "device", "item_id": device_id}
+    )
+    assert result.error_code == "device_in_use"
+    listed = await s.env.call(owner, "self.list", {"kind": "device"})
+    assert [d["key"] for d in listed.data] == ["bed"]
+    assert await _devices(s, owner) == {"bed": spec}
