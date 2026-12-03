@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-02 23:39'
-updated_date: '2026-12-03 00:10'
+updated_date: '2026-12-03 00:22'
 labels: []
 dependencies: []
 priority: medium
@@ -21,9 +21,9 @@ Operator request 2026-12-02. Today the integration puts every managed output of 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 An agent can define, update and delete devices and assign outputs to them (self tools and agent.toml); limits and validation tested
-- [ ] #2 The integration creates the devices with via_device and suggested area, moves outputs between devices, and cleans up deleted devices; tests on both HA Core versions
-- [ ] #3 Link revision documented and compatible both ways; Outputs tab groups by device; docs and CHANGELOG fragment
+- [x] #1 An agent can define, update and delete devices and assign outputs to them (self tools and agent.toml); limits and validation tested
+- [x] #2 The integration creates the devices with via_device and suggested area, moves outputs between devices, and cleans up deleted devices; tests on both HA Core versions
+- [x] #3 Link revision documented and compatible both ways; Outputs tab groups by device; docs and CHANGELOG fragment
 <!-- AC:END -->
 
 ## Implementation Plan
