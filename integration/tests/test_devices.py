@@ -165,6 +165,31 @@ async def test_an_output_moves_and_a_dropped_device_goes(
     assert parent is not None and entity_device(hass, "room") == parent.id
 
 
+async def test_a_renamed_entity_stays_on_its_new_device(
+    hass: HomeAssistant, fake_app: FakeApp
+) -> None:
+    """Review S1: HA adds the same entity object again after an entity ID
+    change. Its device must follow the snapshot, not the first device."""
+    fake_app.agents = [agent(devices=[BED, HALL], outputs=[output(device="bed")])]
+    await setup_entry(hass, fake_app)
+    await wait_for(hass, lambda: entity_device(hass, "room") is not None)
+    await fake_app.push(
+        {
+            "type": "agent",
+            "agent": agent(devices=[HALL], outputs=[output(device="hall")]),
+        }
+    )
+    await wait_for(hass, lambda: device_of(hass, "bed") is None)
+    entities = er.async_get(hass)
+    eid = entities.async_get_entity_id("sensor", DOMAIN, f"{AGENT}_output_room")
+    assert eid is not None
+    entities.async_update_entity(eid, new_entity_id="sensor.renamed_room")
+    await hass.async_block_till_done()
+    hall = device_of(hass, "hall")
+    assert hall is not None and entity_device(hass, "room") == hall.id
+    assert device_of(hass, "bed") is None
+
+
 async def test_a_snapshot_without_outputs_changes_no_device(
     hass: HomeAssistant, fake_app: FakeApp
 ) -> None:

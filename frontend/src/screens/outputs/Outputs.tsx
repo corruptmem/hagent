@@ -91,12 +91,15 @@ export function Outputs({
             >
               <h3>
                 {name}
-                {area ? <span className="muted"> · {area}</span> : null}
+                {area ? (
+                  <span className="muted"> · suggested area {area}</span>
+                ) : null}
               </h3>
               {g.items.length === 0 ? (
                 <p className="muted">No outputs.</p>
               ) : (
                 <OutputList
+                  label={`Outputs on ${name}`}
                   items={g.items}
                   code={code}
                   anyShadow={anyShadow}
@@ -126,6 +129,7 @@ export function Outputs({
 
 /** The outputs of one group: cards on a phone, else a table. */
 function OutputList({
+  label = "Outputs",
   items,
   code,
   anyShadow,
@@ -133,6 +137,7 @@ function OutputList({
   selected,
   onSelect,
 }: {
+  label?: string;
   items: OutputState[];
   code: boolean;
   anyShadow: boolean;
@@ -141,7 +146,7 @@ function OutputList({
   onSelect: (key: string | null) => void;
 }) {
   return phone ? (
-    <ul className="output-cards" aria-label="Outputs">
+    <ul className="output-cards" aria-label={label}>
       {items.map((o) => (
         <li key={o.key}>
           <OutputCard
@@ -158,7 +163,7 @@ function OutputList({
     </ul>
   ) : (
     <TableWrap>
-      <table className="data outputs-table" aria-label="Outputs">
+      <table className="data outputs-table" aria-label={label}>
         <thead>
           <tr>
             <th>Output</th>

@@ -367,9 +367,9 @@ describe("Outputs tab", () => {
     );
     renderApp(`/agents/${AGENT_ID}/outputs`);
     const bed = await screen.findByRole("region", { name: "Bedroom" });
-    expect(bed).toHaveTextContent("bedroom");
+    expect(bed).toHaveTextContent("suggested area bedroom");
     expect(
-      within(bed).getByRole("table", { name: "Outputs" }),
+      within(bed).getByRole("table", { name: "Outputs on Bedroom" }),
     ).toHaveTextContent("Temperature");
     expect(bed).not.toHaveTextContent("Flow target");
     const own = screen.getByRole("region", { name: "Agent device" });
