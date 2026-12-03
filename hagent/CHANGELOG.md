@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.35
+
+- New: an agent can define its own HA devices and put its managed outputs on them. A **managed device** has a key, a name, an optional suggested area (an HA area ID or name) and an optional model text. The `self` tools take the new kind `device`, and a code agent declares its devices in `agent.toml` (`[devices.<key>]`). The output spec has the new optional field `device`, the key of one device of the agent. An output without it stays on the agent device. The integration creates each device below the agent device, so HA shows "Bedroom Climate Temperature" for the output "Temperature" on the device "Bedroom Climate". It sets the area only when it creates the device, and only from an area that HA already has: a later change of the area in HA wins. A change of `device` moves the entity. A device that outputs still use cannot be deleted (`device_in_use`): move the outputs first. An agent has at most 50 devices. The Outputs tab groups the outputs by device (TASK-137).
+- Change: the integration link has revision 6: the snapshot field `devices` and the output field `device`. An older integration ignores them, and its outputs stay on the agent device. With an older app, the outputs stay on the agent device. The integration now removes devices with `async_remove_device`, because HA Core 2026.11 deprecates the removal through `remove_config_entry_id` (TASK-137).
+
 ## 0.5.34
 
 - Fix: the app now stops in a few seconds after SIGTERM, with exit code 0. Before, each stop (each deploy and each backup) took longer than the stop time of the Supervisor, and the Supervisor killed the app (exit code 137). The cause was the HTTP server: it waited up to 60 seconds for open WebSocket connections (the integration link and the UI event stream). Now it waits 1 second. Each component stop has 5 seconds at most, and the whole stop 15 seconds after the signal, also when the signal comes during the start. The log line `hagent stopped in N s` names the slow components. The code workers stop at the same time. A watchdog ends the process 20 seconds after the signal. `config.yaml` sets `timeout: 40` (TASK-135).

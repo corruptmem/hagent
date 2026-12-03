@@ -1,11 +1,11 @@
 ---
 id: TASK-137
 title: Agent-defined devices for managed outputs
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-02 23:39'
-updated_date: '2026-12-03 00:22'
+updated_date: '2026-12-03 00:25'
 labels: []
 dependencies: []
 priority: medium
@@ -61,3 +61,9 @@ Known edge: a swap of devices at exactly 50 can fail with limit_reached in the a
 
 Tests: app tests touched (test_managed_devices, test_outputs, test_link, test_code_declarations, test_code_agent_toml, related tool, turn and scheduler tests) pass; integration tests/ (HA 2026.10.4) and tests_ha2611/ (HA 2026.11.1, bare HA with real registries) pass; mypy for app and integration pass; npm run check passes. The full mise run check was not run (lead runs it after merge).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Built by an hc builder, independent review (should-fix S1-S3 fixed by the lead), merged into impl2; full check passed. Released in 0.5.35; the integration part needs an HA restart.
+<!-- SECTION:FINAL_SUMMARY:END -->
