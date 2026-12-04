@@ -25,6 +25,7 @@ import {
   transcriptPartQuery,
   transcriptTurnQuery,
   turnLabel,
+  turnVersion,
   type PendingChat,
   type TranscriptPart,
   type TranscriptSource,
@@ -53,7 +54,7 @@ import { InvocationLink } from "../inspect/common";
 import { clockTime, formatUsd, when } from "../inspect/format";
 import { ContextGauge } from "./ContextGauge";
 import { newestReading } from "./contextInfo";
-import { GoalPanel } from "./Goal";
+import { GoalLine } from "./Goal";
 import { stepModel, summarize, turnItems, TURN_PURPOSE } from "./steps";
 import { Composer } from "./Thread";
 
@@ -186,10 +187,7 @@ export function Transcript({
       <ErrorMessage error={head.error ?? older.error} />
       {empty ? <EmptyState>No messages yet.</EmptyState> : null}
       {head.data ? (
-        <GoalPanel
-          agentId={agentId}
-          version={newest ? `${String(newest.id)}-${newest.status}` : "none"}
-        />
+        <GoalLine agentId={agentId} version={turnVersion(newest)} />
       ) : null}
       <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
         <div className="chat-older">

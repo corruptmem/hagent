@@ -54,13 +54,14 @@ async function tabLabels(): Promise<string[]> {
 }
 
 describe("code agent screen: tabs", () => {
-  it("has no pipeline, rules, versions or workspace tab, and has Requests", async () => {
+  it("has no pipeline, rules, versions or workspace tab, and has Goal and Requests", async () => {
     withAgent(codeAgent());
     renderApp(`/agents/${AGENT_ID}`);
     await screen.findByRole("button", { name: "Show raw" });
     await screen.findByRole("link", { name: "Code" });
     expect(await tabLabels()).toEqual([
       "Chat",
+      "Goal",
       "Code",
       "Invocations",
       "Approvals",

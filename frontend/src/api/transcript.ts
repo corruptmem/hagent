@@ -1,5 +1,6 @@
 import {
   infiniteQueryOptions,
+  keepPreviousData,
   queryOptions,
   type Query,
 } from "@tanstack/react-query";
@@ -262,6 +263,13 @@ export function turnLabel(turn: {
   return String(turn.number ?? turn.id);
 }
 
+/** The goal query version of the newest turn: its ID and its status. */
+export function turnVersion(
+  turn: { id: number; status: string } | undefined,
+): string {
+  return turn ? `${String(turn.id)}-${turn.status}` : "none";
+}
+
 /** The per-agent number of a turn that the goal names, else its ID. */
 export function goalTurn(view: GoalView, id: number): string {
   return String(view.turn_numbers?.[String(id)] ?? id);
@@ -363,6 +371,9 @@ export const transcriptGoalQuery = (id: string, version: string) =>
   queryOptions({
     queryKey: transcriptKeys.goal(id, version),
     queryFn: () => transcriptApi.goal(id),
+    // Keep the last goal on screen while the next version loads, so the
+    // Goal tab does not blank on each turn start and end.
+    placeholderData: keepPreviousData,
   });
 
 /** The older pages, from the turn `start` back. They load once. */

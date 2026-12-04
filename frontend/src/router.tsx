@@ -17,6 +17,7 @@ import { Chat } from "./screens/Chat";
 import { Workspace } from "./screens/Workspace";
 import { CodeView, type CodeSection } from "./screens/CodeView";
 import { Requests } from "./screens/Requests";
+import { GoalTab } from "./screens/chat/GoalTab";
 import { Outputs } from "./screens/outputs/Outputs";
 import { PipelineOnly } from "./screens/PipelineOnly";
 import { agentQuery } from "./api/queries";
@@ -234,6 +235,16 @@ const agentCodeRoute = createRoute({
         }}
       />
     );
+  },
+});
+
+// The goal and the milestones of a code agent (TASK-145).
+const agentGoalRoute = createRoute({
+  getParentRoute: () => agentRoute,
+  path: "/goal",
+  component: function AgentGoalPage() {
+    const { agentId } = agentGoalRoute.useParams();
+    return <GoalTab agentId={agentId} />;
   },
 });
 
@@ -566,6 +577,7 @@ export const routeTree = rootRoute.addChildren([
     agentChatRoute,
     agentWorkspaceRoute,
     agentCodeRoute,
+    agentGoalRoute,
     agentRequestsRoute,
     agentInvocationsRoute,
     agentTraceRoute,
