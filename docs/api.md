@@ -3433,16 +3433,54 @@ The kind of the value follows from the spec:
 Each output also takes `null`: HA then shows `unknown`. When a spec change
 refuses the current value, the value becomes `null`.
 
+### Output attributes
+
+TASK-152. An **output attribute** is a name and a value that an agent
+writes together with the value of an output. HA shows the attributes as
+the state attributes of the entity, so an agent can qualify a value (for
+example its source or its confidence) without an extra entity.
+
+`output.set` takes the optional argument `attributes`: an object from an
+output key to an object of attributes. Each key must also be in `values`.
+The app checks the attributes of each key:
+
+| Bound | Rule |
+|---|---|
+| Count | At most 16 attributes. |
+| Name | `a-z`, `0-9` and `_`, at most 32 characters, starts with a letter. |
+| Reserved names | The names that HA sets itself fail: `assumed_state`, `attribution`, `device_class`, `editable`, `entity_picture`, `friendly_name`, `icon`, `last_reset`, `options`, `restored`, `state_class`, `supported_features` and `unit_of_measurement`. |
+| Value | A text of at most 255 characters, a finite number, `true`, `false` or `null`. No object and no list. |
+| Size | At most 2048 bytes as JSON (UTF-8). |
+
+A bad attribute fails the call with `invalid_value` (or
+`invalid_arguments` for the form) and stores no value.
+
+The attributes are part of the value:
+
+- A write without attributes for a key clears the attributes of that key.
+- A write of the same value with the same attributes is a confirmation.
+- A write of the same value with other attributes is a change. It counts
+  against the write-rate bound, sets `value_at` and sends a snapshot to HA.
+- A spec change that clears the value also clears its attributes. A spec
+  change that keeps the value keeps them.
+- The outputs of a code result and the rule writes have no attributes. So
+  a value in `outputs` of a result clears the attributes of its key. An
+  agent that sets attributes for a key sets that key with `output.set`
+  only.
+
+`self.list`, the Outputs route and each write of the history have the
+field `attributes`: an object, empty for none.
+
 ### Self tools for outputs
 
 | Tool | Arguments | Result |
 |---|---|---|
-| `self.list` | `kind: "output"` | Each output: `id`, `agent_id`, `key`, `name`, `platform`, `spec`, `value`, `value_at`, `last_confirmed`, `unique_id`, `created_at`, `updated_at`. |
+| `self.list` | `kind: "output"` | Each output: `id`, `agent_id`, `key`, `name`, `platform`, `spec`, `value`, `attributes`, `value_at`, `last_confirmed`, `unique_id`, `created_at`, `updated_at`. |
 | `self.create` | `kind: "output"`, `spec` | The output. Errors: `invalid_spec`, `sub_agent` (a sub-agent has no HA entities), `parallel_agent` (concurrency `parallel`), `limit_reached` (`guardrails.max_outputs`), `not_allowed` (the outputs allowlist, `guardrails.output_keys` and `guardrails.output_platforms`), `declared_in_agent_toml` (a code agent declares its outputs, devices, subscriptions and schedules in `agent.toml`), `key_in_use`, `unknown_device`, `outputs_too_large` (see below). |
 | `self.update` | `kind: "output"`, `item_id`, `spec` | The output. An unchanged spec changes nothing and sends no snapshot. Errors: `not_owner`, `invalid_spec`, `fixed_field`, `unknown_device`, `outputs_too_large`. |
 | `self.delete` | `kind: "output"`, `item_id` | `{"deleted": "<item ID>"}`. HA removes the entity. Error: `not_owner`. |
 | `self.set_enabled` | `kind: "output"` | Always `not_supported`: an output has no on and off state. |
-| `output.set` | `values`: an object from key to value, 1 to 50 keys | `{"changed": [keys], "confirmed": [keys], "at": "<time>"}`. Errors: `unknown_output`, `invalid_value`, `rate_limited`. |
+| `output.set` | `values`: an object from key to value, 1 to 50 keys. Optional `attributes`: an object from a key of `values` to its attributes (see "Output attributes") | `{"changed": [keys], "confirmed": [keys], "at": "<time>"}`. Errors: `unknown_output`, `invalid_value`, `rate_limited`. |
 
 `output.set` belongs to the `self` group. The agent ID comes from the
 invocation, so a key resolves among the outputs of the calling agent only.
@@ -3458,12 +3496,14 @@ and uses none of the bound.
 The link to HA sends the outputs of one agent as one list of at most
 1 MiB. A create or an update fails with `outputs_too_large` when the list
 can pass this bound. The check counts each value at its largest size
-(1600 bytes), so that no later value write can pass it. The default limit
+(1600 bytes, plus 2048 bytes for the attributes), so that no later value
+write can pass it. The default limit
 of 100 outputs, each with 4096 bytes of options, fits.
 
 - `value_at` is the time of the last change of the value.
 - `last_confirmed` is the time of the last write. A write of an unchanged
-  value is a **confirmation**: only `last_confirmed` changes. HA sees no
+  value with the same attributes is a **confirmation**: only
+  `last_confirmed` changes. HA sees no
   state change, and the link sends no snapshot.
 - The audit log records each permitted `output.set` call as a change.
 - A dry run (a test invocation, a backtest or a shadow run) checks the
@@ -3588,11 +3628,13 @@ A write has this form:
 
 ```json
 {"id": 41, "key": "flow_target", "invocation_id": "<32 hex>",
- "written_at": "...", "value": 21.5, "shadow": false, "changed": true}
+ "written_at": "...", "value": 21.5, "attributes": {"source": "model"},
+ "shadow": false, "changed": true}
 ```
 
-`changed` is `false` for a confirmation: a live write of the current
-value. A shadow write always has `changed` `true`. `invocation_id` is
+`attributes` holds the attributes of the write (TASK-152), and is empty
+for none. `changed` is `false` for a confirmation: a live write of the
+current value with the same attributes. A shadow write always has `changed` `true`. `invocation_id` is
 `null` when the writer had no invocation. A spec change that refuses the
 current value clears it: the history gets a live write of `null` with no
 invocation.

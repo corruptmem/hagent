@@ -107,6 +107,7 @@ def overview(  # noqa: PLR0913 - the parts of one state
                 row.value,
                 shadow=False,
                 changed=True,
+                attributes=dict(row.attributes),
             )
         would = history.latest(conn, agent_id, row.key, shadow=True)
         stale_after = required.get(row.key)

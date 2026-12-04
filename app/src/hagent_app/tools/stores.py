@@ -506,9 +506,11 @@ class OutputAccess(Protocol):
         *,
         context_id: str,
         invocation_id: str | None = None,
+        attributes: Mapping[str, Mapping[str, Any] | None] | None = None,
     ) -> dict[str, Any]:
         """Store the values. Raise ``StoreError`` for a key or a bad value.
-        ``invocation_id`` goes to the write history (TASK-111)."""
+        ``invocation_id`` goes to the write history (TASK-111).
+        ``attributes`` holds the attributes of each value (TASK-152)."""
         ...
 
 

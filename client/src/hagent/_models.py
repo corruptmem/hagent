@@ -150,6 +150,7 @@ class OutputSet(_Args):
     """The arguments of ``output.set``."""
 
     values: dict[str, Any]
+    attributes: dict[str, Any] | None = None
 
 
 class PeerList(_Args):

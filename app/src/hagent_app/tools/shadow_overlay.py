@@ -103,11 +103,11 @@ class OverlaySource(Protocol):
 
     async def last_outputs(
         self, agent_id: str, keys: Collection[str], now: datetime
-    ) -> Mapping[str, Any]:
+    ) -> Mapping[str, tuple[Any, Mapping[str, Any]]]:
         """The newest would-be value of each output key of ``keys`` in the
-        current shadow period (TASK-146). A key with no such write is not
-        in the map. Empty when the current definition is not in shadow
-        mode."""
+        current shadow period (TASK-146), with its attributes (TASK-152). A
+        key with no such write is not in the map. Empty when the current
+        definition is not in shadow mode."""
         ...
 
 

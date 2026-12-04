@@ -1,0 +1,317 @@
+"""Tests of output attributes (TASK-152).
+
+- The bounds of ``check_attributes``.
+- ``output.set`` with attributes: the store, the confirmation rule, the
+  clear rule, the scope and the dry run.
+- The link snapshot, the write history and the management API.
+- A spec change that clears the value also clears its attributes.
+- The outputs of a code result set no attributes.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from aiohttp.test_utils import TestClient, TestServer
+from hagent_app.agents import Agent
+from hagent_app.http import HttpServer
+from hagent_app.outputs.spec import (
+    MAX_ATTRIBUTES,
+    MAX_ATTRIBUTES_BYTES,
+    RESERVED_ATTRIBUTES,
+    OutputValueError,
+    check_attributes,
+    same_write,
+)
+from hagent_app.tools import ToolContext, ToolResult
+from test_backtest import Env, _start
+
+ROOM = {"key": "room", "name": "Room", "platform": "sensor"}
+HOME = {"key": "home", "name": "Someone home", "platform": "binary_sensor"}
+TEMP = {
+    "key": "temp",
+    "name": "Temperature",
+    "platform": "sensor",
+    "unit": "°C",
+    "state_class": "measurement",
+}
+
+
+@pytest.fixture
+async def env(tmp_path: Path) -> AsyncIterator[Env]:
+    async with _start(tmp_path) as value:
+        yield value
+
+
+async def _tool(
+    env: Env, agent: Agent, args: dict[str, Any], *, dry_run: bool = False
+) -> ToolResult:
+    ctx = ToolContext(agent, invocation_id="inv-attr", dry_run=dry_run)
+    return await env.tools.executor().execute(ctx, "output.set", args)
+
+
+async def _create(env: Env, agent: Agent, spec: dict[str, Any]) -> dict[str, Any]:
+    ctx = ToolContext(agent, invocation_id="inv-attr")
+    result = await env.tools.executor().execute(
+        ctx, "self.create", {"kind": "output", "spec": spec}
+    )
+    assert result.ok, (result.error_code, result.error)
+    data: dict[str, Any] = result.data
+    return data
+
+
+async def _rows(env: Env, agent: Agent) -> dict[str, dict[str, Any]]:
+    rows = await env.outputs.list_items(agent.id, "output")
+    return {r["key"]: r for r in rows}
+
+
+# ---------------------------------------------------------------- the check
+
+
+def test_good_attributes_pass_sorted() -> None:
+    attrs = {"source": "survey", "n": 3, "ratio": 0.5, "ok": False, "gone": None}
+    assert list(check_attributes("k", attrs)) == sorted(attrs)
+    assert check_attributes("k", None) == {}
+    assert check_attributes("k", {}) == {}
+    full = {f"a{i}": i for i in range(MAX_ATTRIBUTES)}
+    assert check_attributes("k", full) == full
+
+
+@pytest.mark.parametrize(
+    "attrs",
+    [
+        [1],
+        {f"a{i}": i for i in range(MAX_ATTRIBUTES + 1)},
+        {"Bad": 1},
+        {"1abc": 1},
+        {"a" * 33: 1},
+        {"a-b": 1},
+        {"nested": {"a": 1}},
+        {"listed": [1, 2]},
+        {"nan": math.nan},
+        {"inf": math.inf},
+        {"long": "x" * 256},
+        {"huge": 2**900},
+        {f"t{i}": "é" * 100 for i in range(10)},
+        *({name: 1} for name in sorted(RESERVED_ATTRIBUTES)),
+    ],
+)
+def test_bad_attributes_fail(attrs: Any) -> None:
+    with pytest.raises(OutputValueError):
+        check_attributes("k", attrs)
+
+
+def test_the_size_bound_counts_the_link_encoding() -> None:
+    """The bound is in UTF-8 bytes of the link JSON (ensure_ascii off)."""
+    ok = {f"t{i}": "x" * 200 for i in range(9)}
+    assert len(json.dumps(ok, ensure_ascii=False).encode()) <= MAX_ATTRIBUTES_BYTES
+    check_attributes("k", ok)
+    wide = {f"t{i}": "é" * 120 for i in range(9)}
+    assert len(json.dumps(wide, ensure_ascii=False).encode()) > MAX_ATTRIBUTES_BYTES
+    with pytest.raises(OutputValueError, match="bytes"):
+        check_attributes("k", wide)
+
+
+def test_same_write_compares_json_not_python_equality() -> None:
+    assert same_write(1, {}, 1, None)
+    assert not same_write(True, {}, 1, {})
+    assert not same_write(1, {}, 1.0, {})
+    assert not same_write("a", {"x": 1}, "a", {"x": True})
+    assert not same_write("a", {"x": 1}, "a", {})
+    assert same_write("a", {"x": 1, "y": 2}, "a", {"y": 2, "x": 1})
+
+
+# ------------------------------------------------------------- output.set
+
+
+async def test_attributes_are_part_of_the_value(env: Env) -> None:
+    """AC1, AC2: a write stores its attributes. The same value with the same
+    attributes is a confirmation. Other attributes or none are a change,
+    and a write without attributes clears them."""
+    agent = await env.agent()
+    await _create(env, agent, ROOM)
+    args = {"values": {"room": "Hall"}, "attributes": {"room": {"source": "pir"}}}
+    result = await _tool(env, agent, args)
+    assert result.ok, result.error
+    assert result.data["changed"] == ["room"]
+    first = (await _rows(env, agent))["room"]
+    assert first["attributes"] == {"source": "pir"}
+
+    result = await _tool(env, agent, args)
+    assert (result.data["changed"], result.data["confirmed"]) == ([], ["room"])
+    assert (await _rows(env, agent))["room"]["value_at"] == first["value_at"]
+
+    other = {"values": {"room": "Hall"}, "attributes": {"room": {"source": "cam"}}}
+    result = await _tool(env, agent, other)
+    assert result.data["changed"] == ["room"]
+    second = (await _rows(env, agent))["room"]
+    assert second["attributes"] == {"source": "cam"}
+    assert second["value_at"] > first["value_at"]
+
+    result = await _tool(env, agent, {"values": {"room": "Hall"}})
+    assert result.data["changed"] == ["room"]
+    assert (await _rows(env, agent))["room"]["attributes"] == {}
+    # No attributes again: a confirmation.
+    result = await _tool(env, agent, {"values": {"room": "Hall"}})
+    assert result.data["confirmed"] == ["room"]
+
+
+async def test_a_switch_between_one_and_true_is_a_change(env: Env) -> None:
+    agent = await env.agent()
+    await _create(env, agent, ROOM)
+    await _tool(env, agent, {"values": {"room": "a"}, "attributes": {"room": {"x": 1}}})
+    result = await _tool(
+        env, agent, {"values": {"room": "a"}, "attributes": {"room": {"x": True}}}
+    )
+    assert result.data["changed"] == ["room"]
+    assert (await _rows(env, agent))["room"]["attributes"] == {"x": True}
+
+
+@pytest.mark.parametrize(
+    ("attributes", "code"),
+    [
+        ({"home": {"a": 1}}, "invalid_value"),
+        ({"room": {"friendly_name": "x"}}, "invalid_value"),
+        ({"room": {"unit_of_measurement": "K"}}, "invalid_value"),
+        ({"room": {"a": {"b": 1}}}, "invalid_arguments"),
+        ({"room": {"Bad": 1}}, "invalid_arguments"),
+        (
+            {"room": {f"a{i}": i for i in range(MAX_ATTRIBUTES + 1)}},
+            "invalid_arguments",
+        ),
+        (
+            {
+                "room": {
+                    "big": "x" * 255,
+                    "b2": "x" * 255,
+                    **{f"c{i}": "x" * 255 for i in range(6)},
+                }
+            },
+            "invalid_value",
+        ),
+    ],
+)
+async def test_bad_attributes_store_nothing(
+    env: Env, attributes: dict[str, Any], code: str
+) -> None:
+    agent = await env.agent()
+    await _create(env, agent, ROOM)
+    await _create(env, agent, HOME)
+    args = {"values": {"room": "Hall", "home": True}, "attributes": attributes}
+    if "home" in attributes:
+        args["values"] = {"room": "Hall"}
+    result = await _tool(env, agent, args)
+    assert result.error_code == code, result.error
+    rows = await _rows(env, agent)
+    assert rows["room"]["value"] is None
+    assert rows["room"]["attributes"] == {}
+
+
+async def test_attributes_never_reach_the_output_of_another_agent(env: Env) -> None:
+    first = await env.agent(name="First")
+    second = await env.agent(name="Second")
+    await _create(env, first, ROOM)
+    await _create(env, second, ROOM)
+    args = {"values": {"room": "Hall"}, "attributes": {"room": {"a": 1}}}
+    assert (await _tool(env, first, args)).ok
+    assert (await _rows(env, second))["room"]["attributes"] == {}
+    third = await env.agent(name="Third")
+    result = await _tool(env, third, args)
+    assert result.error_code == "unknown_output"
+
+
+async def test_a_dry_run_with_attributes_stores_nothing(env: Env) -> None:
+    agent = await env.agent()
+    await _create(env, agent, ROOM)
+    args = {"values": {"room": "Hall"}, "attributes": {"room": {"a": 1}}}
+    result = await _tool(env, agent, args, dry_run=True)
+    assert result.ok, result.error
+    assert (await _rows(env, agent))["room"]["attributes"] == {}
+
+
+async def test_the_store_refuses_attributes_without_a_value(env: Env) -> None:
+    """The store checks the keys again: an attribute key needs a value."""
+    from hagent_app.tools.stores import StoreError  # noqa: PLC0415
+
+    agent = await env.agent()
+    await _create(env, agent, ROOM)
+    with pytest.raises(StoreError, match="need a value"):
+        await env.outputs.set_values(
+            agent.id, {}, context_id="c", attributes={"room": {"a": 1}}
+        )
+
+
+# ------------------------------------------------- the link and the history
+
+
+async def test_the_link_snapshot_and_the_history_hold_the_attributes(
+    env: Env,
+) -> None:
+    """AC3, AC4: the link form and each history row hold the attributes."""
+    agent = await env.agent()
+    await _create(env, agent, TEMP)
+    await _tool(
+        env, agent, {"values": {"temp": 20.5}, "attributes": {"temp": {"n": 3}}}
+    )
+    await _tool(env, agent, {"values": {"temp": 20.5}})
+    [linked] = await env.outputs.link_outputs(agent.id)
+    assert linked["attributes"] == {}
+    await _tool(env, agent, {"values": {"temp": 21}, "attributes": {"temp": {"n": 4}}})
+    [linked] = await env.outputs.link_outputs(agent.id)
+    assert (linked["value"], linked["attributes"]) == (21, {"n": 4})
+
+    server = HttpServer(host="127.0.0.1", port=0)
+    server.add_routes(env.outputs.routes())
+    async with TestClient(TestServer(server.make_app())) as client:
+        resp = await client.get(f"/api/agents/{agent.id}/outputs/temp/history")
+        assert resp.status == 200
+        items = (await resp.json())["items"]
+        assert [i["attributes"] for i in items] == [{"n": 4}, {}, {"n": 3}]
+        resp = await client.get(f"/api/agents/{agent.id}/outputs")
+        [item] = (await resp.json())["items"]
+        assert item["attributes"] == {"n": 4}
+        assert item["last"]["attributes"] == {"n": 4}
+
+
+async def test_a_spec_change_that_clears_the_value_clears_the_attributes(
+    env: Env,
+) -> None:
+    agent = await env.agent()
+    zone = {
+        "key": "zone",
+        "name": "Zone",
+        "platform": "sensor",
+        "options": ["home", "away"],
+    }
+    created = await _create(env, agent, zone)
+    await _tool(
+        env, agent, {"values": {"zone": "away"}, "attributes": {"zone": {"a": 1}}}
+    )
+    # A spec change that keeps the value keeps the attributes.
+    await env.outputs.update(
+        agent.id, "output", created["id"], {**zone, "name": "Where"}
+    )
+    assert (await _rows(env, agent))["zone"]["attributes"] == {"a": 1}
+    await env.outputs.update(
+        agent.id, "output", created["id"], {**zone, "options": ["home", "work"]}
+    )
+    row = (await _rows(env, agent))["zone"]
+    assert (row["value"], row["attributes"]) == (None, {})
+
+
+async def test_values_without_attributes_clear_them(env: Env) -> None:
+    """The outputs of a code result pass no attributes (``set_values``
+    without ``attributes``), so they clear the attributes of a key."""
+    agent = await env.agent()
+    await _create(env, agent, ROOM)
+    await _tool(
+        env, agent, {"values": {"room": "Hall"}, "attributes": {"room": {"a": 1}}}
+    )
+    result = await env.outputs.set_values(agent.id, {"room": "Hall"}, context_id="c")
+    assert result["changed"] == ["room"]
+    assert (await _rows(env, agent))["room"]["attributes"] == {}

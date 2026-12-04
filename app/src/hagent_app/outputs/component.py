@@ -56,10 +56,13 @@ from hagent_app.outputs.overview import LinkState
 from hagent_app.outputs.overview import overview as output_overview
 from hagent_app.outputs.spec import (
     KEY_PATTERN,
+    MAX_ATTRIBUTES_BYTES,
     MAX_DEVICES,
     OutputSpec,
     OutputValueError,
+    check_attributes,
     check_value,
+    same_write,
 )
 from hagent_app.outputs.store import DeviceRow, OutputRow
 from hagent_app.storage import transaction
@@ -78,8 +81,10 @@ MAX_CHANGES_PER_WINDOW = 120
 RATE_WINDOW_SECONDS = 60.0
 # The room for the value of one output in the link form (review R2): a text
 # of 255 characters is at most 1530 bytes as JSON (``\\u`` escapes), and
-# ``value_at`` adds about 30 bytes.
-VALUE_ROOM_BYTES = 1600
+# ``value_at`` adds about 30 bytes. The attributes (TASK-152) add at most
+# MAX_ATTRIBUTES_BYTES in the encoding of the link, which the room holds
+# in full (the spec form below has an empty object).
+VALUE_ROOM_BYTES = 1600 + MAX_ATTRIBUTES_BYTES
 
 
 def _now() -> str:
@@ -108,7 +113,7 @@ def _check_link_size(conn: sqlite3.Connection, agent_id: str) -> None:
     from hagent_app.link.protocol import MAX_OUTPUTS_BYTES  # noqa: PLC0415 - cycle
 
     rows = store.list_for(conn, agent_id)
-    specs = [{**r.link(), "value": None} for r in rows]
+    specs = [{**r.link(), "value": None, "attributes": {}} for r in rows]
     size = len(json.dumps(specs, ensure_ascii=False).encode())
     size += len(rows) * VALUE_ROOM_BYTES
     if size > MAX_OUTPUTS_BYTES:
@@ -310,6 +315,7 @@ class OutputsComponent:
                     current.context_id,
                     current.created_at,
                     now,
+                    current.attributes,
                 )
                 value, value_at, context_id = (
                     current.value,
@@ -331,6 +337,7 @@ class OutputsComponent:
                     value_at=value_at,
                     context_id=context_id,
                     now=now,
+                    clear_attributes=cleared,
                 )
                 if cleared:
                     # The new spec cleared the value: HA shows unknown, and
@@ -521,8 +528,14 @@ class OutputsComponent:
         *,
         context_id: str,
         invocation_id: str | None = None,
+        attributes: Mapping[str, Mapping[str, Any] | None] | None = None,
     ) -> dict[str, Any]:
         """Store the values of the agent's outputs in one transaction.
+
+        ``attributes`` maps an output key to the attributes of its value
+        (TASK-152). Each key needs a value in ``values``. The attributes
+        are part of the value: a key without attributes clears them, and a
+        write with the same value but other attributes is a change.
 
         Each value passes the check of its spec again, inside the
         transaction, so that a parallel spec change cannot slip a bad value
@@ -531,6 +544,13 @@ class OutputsComponent:
         with ``invocation_id``.
         """
         now = _now()
+        extra = attributes or {}
+        stray = sorted(set(extra) - set(values))
+        if stray:
+            raise StoreError(
+                "invalid_value",
+                f"attributes for {', '.join(stray)} need a value in values",
+            )
 
         def write(conn: sqlite3.Connection) -> tuple[list[str], list[str]]:
             changed: list[str] = []
@@ -538,7 +558,7 @@ class OutputsComponent:
             at = self._clock()
             with transaction(conn):
                 rows = {r.key: r for r in store.list_for(conn, agent_id)}
-                checked: list[tuple[OutputRow, Any]] = []
+                checked: list[tuple[OutputRow, Any, dict[str, Any]]] = []
                 for key, raw in values.items():
                     row = rows.get(key)
                     if row is None:
@@ -546,32 +566,52 @@ class OutputsComponent:
                             "unknown_output", f"you have no output {key!r}"
                         )
                     try:
-                        checked.append((row, check_value(row.parsed(), raw)))
+                        checked.append(
+                            (
+                                row,
+                                check_value(row.parsed(), raw),
+                                check_attributes(key, extra.get(key)),
+                            )
+                        )
                     except OutputValueError as err:
                         raise StoreError("invalid_value", str(err)) from None
+
+                def same(row: OutputRow, value: Any, attrs: dict[str, Any]) -> bool:
+                    # The attributes are part of the value (TASK-152): a
+                    # write with other attributes is a change.
+                    return row.value_at is not None and same_write(
+                        value, attrs, row.value, row.attributes
+                    )
+
                 self._check_rate(
                     agent_id,
                     sum(
                         1
-                        for row, value in checked
-                        if row.value_at is None or row.value != value
+                        for row, value, attrs in checked
+                        if not same(row, value, attrs)
                     ),
                     at,
                 )
-                for row, value in checked:
-                    if row.value_at is not None and row.value == value:
+                for row, value, attrs in checked:
+                    if same(row, value, attrs):
                         store.confirm(conn, row.id, now)
                         confirmed.append(row.key)
                     else:
                         store.set_value(
-                            conn, row.id, value, context_id=context_id, now=now
+                            conn,
+                            row.id,
+                            value,
+                            context_id=context_id,
+                            now=now,
+                            attributes=attrs,
                         )
                         changed.append(row.key)
                 history.record(
                     conn,
                     agent_id=agent_id,
                     writes=[
-                        (row.key, value, row.key in changed) for row, value in checked
+                        (row.key, value, row.key in changed, attrs)
+                        for row, value, attrs in checked
                     ],
                     invocation_id=invocation_id,
                     written_at=now,

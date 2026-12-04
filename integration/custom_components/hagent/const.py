@@ -34,6 +34,31 @@ DELIVERY_REVISION: Final = 7
 # and devices in its snapshot (TASK-150). An app before it sends empty lists
 # for such an agent, so the runtime removes the entities then.
 SHADOW_OUTPUTS_REVISION: Final = 8
+# The link revision that added the output field ``attributes`` (TASK-152).
+# An app before it sends no attributes: the entity then has none.
+ATTRIBUTES_REVISION: Final = 9
+# The most output attributes that an entity shows, and the names that HA
+# sets itself. An output attribute with such a name could hide or replace
+# the value of HA, so the entity drops it (TASK-152). The app refuses them
+# too; this check also covers an app that does not.
+MAX_OUTPUT_ATTRIBUTES: Final = 16
+RESERVED_ATTRIBUTES: Final = frozenset(
+    {
+        "assumed_state",
+        "attribution",
+        "device_class",
+        "editable",
+        "entity_picture",
+        "friendly_name",
+        "icon",
+        "last_reset",
+        "options",
+        "restored",
+        "state_class",
+        "supported_features",
+        "unit_of_measurement",
+    }
+)
 # The translation key and the issue ID prefix of the repair issue of the
 # approval delivery problems (TASK-138).
 ISSUE_APPROVAL_DELIVERY: Final = "approval_delivery"

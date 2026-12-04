@@ -635,6 +635,39 @@ async def test_a_default_conversation_command_records_an_output(
     assert (row["kind"], row["target"], row["value"]) == ("output", "room", "Hall")
 
 
+async def test_a_recorded_output_write_keeps_its_attributes(h: Harness) -> None:
+    """TASK-152: a recorded write keeps its attributes in the row and in
+    the shadow write history. The same value with other attributes is a
+    change; the same value and attributes are a confirmation."""
+    agent, _ = await _output_set(h)
+    ctx = ToolContext(agent, invocation_id=INVOCATION, record_own=True)
+    args = {"values": {"room": "Hall"}, "attributes": {"room": {"source": "a"}}}
+    first = await h.executor.execute(ctx, "output.set", args)
+    assert first.ok, first.error
+    assert first.data["changed"] == ["room"]
+    again = await h.executor.execute(ctx, "output.set", args)
+    assert (again.data["changed"], again.data["confirmed"]) == ([], ["room"])
+    other = {"values": {"room": "Hall"}, "attributes": {"room": {"source": "b"}}}
+    third = await h.executor.execute(ctx, "output.set", other)
+    assert third.data["changed"] == ["room"]
+    rows = await _rows(h, agent)
+    assert rows[0]["arguments"]["attributes"] == {"source": "b"}
+
+    def shadow_history(conn: Any) -> list[str | None]:
+        return [
+            r[0]
+            for r in conn.execute(
+                "SELECT attributes FROM output_writes WHERE shadow = 1 ORDER BY id"
+            )
+        ]
+
+    assert await h.db.run(shadow_history) == [
+        '{"source": "a"}',
+        '{"source": "a"}',
+        '{"source": "b"}',
+    ]
+
+
 async def test_a_refused_shadow_write_does_not_name_the_mode(h: Harness) -> None:
     """TASK-146: a write to a shared store fails as a write to a store with
     read access only. The code and the text do not name shadow mode."""

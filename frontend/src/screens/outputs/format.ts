@@ -45,6 +45,23 @@ export function valueText(
   return unit ? `${String(value)} ${unit}` : String(value);
 }
 
+/**
+ * The state attributes of a write as short text (TASK-152):
+ * "confidence: 0.8 · source: survey". Empty with no attributes.
+ */
+export function attributesText(
+  attributes: OutputWrite["attributes"] | undefined,
+): string {
+  if (!attributes) return "";
+  return Object.keys(attributes)
+    .sort()
+    .map((name) => {
+      const v = attributes[name];
+      return `${name}: ${v === null ? "null" : String(v)}`;
+    })
+    .join(" · ");
+}
+
 /** Whether an output is required, with its staleness duration: "within
  * 5 min" or "no". */
 export function requiredText(output: OutputState): string {

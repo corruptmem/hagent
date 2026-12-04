@@ -890,14 +890,14 @@ async def test_assist_is_refused_for_an_agent_without_assist(env: Env) -> None:
 ROOM_SPEC = {"key": "room", "name": "Room", "platform": "sensor"}
 
 
-async def test_hello_keeps_protocol_1_and_adds_revision_8(env: Env) -> None:
+async def test_hello_keeps_protocol_1_and_adds_revision_9(env: Env) -> None:
     """An integration of revision 1 checks ``protocol == 1`` only, and
     ignores the new fields: it still connects."""
     agent = await env.agent(name="Heating")
     await env.outputs.create(agent.id, "output", ROOM_SPEC)
     ws = await env.connect()
     hello = await receive_type(ws, "hello")
-    assert (hello["protocol"], hello["revision"]) == (1, 8)
+    assert (hello["protocol"], hello["revision"]) == (1, 9)
     [snapshot] = hello["agents"]
     [output] = snapshot["outputs"]
     assert (output["key"], output["platform"], output["value"]) == (
@@ -946,6 +946,29 @@ async def test_an_output_change_sends_the_agent_snapshot(env: Env) -> None:
     await env.outputs.delete(agent.id, "output", row["id"])
     snap = await _snapshot_of(ws, agent.id, "<none>")
     assert snap["outputs"] == []
+
+
+async def test_an_attribute_change_sends_the_agent_snapshot(env: Env) -> None:
+    """TASK-152 (revision 9): the snapshot holds the attributes of each
+    output. The same value with other attributes is a change: a new
+    snapshot with the new context ID."""
+    agent = await env.agent(name="Heating")
+    await env.outputs.create(agent.id, "output", ROOM_SPEC)
+    ws = await env.connect()
+    await receive_type(ws, "hello")
+    await env.outputs.set_values(
+        agent.id, {"room": "Hall"}, context_id="c-1", attributes={"room": {"a": 1}}
+    )
+    snap = await _snapshot_of(ws, agent.id, "Hall")
+    assert snap["outputs"][0]["attributes"] == {"a": 1}
+    await env.outputs.set_values(
+        agent.id, {"room": "Hall"}, context_id="c-2", attributes={"room": {"a": 2}}
+    )
+    snap = await _snapshot_of(ws, agent.id, "Hall")
+    assert (snap["outputs"][0]["attributes"], snap["outputs"][0]["context_id"]) == (
+        {"a": 2},
+        "c-2",
+    )
 
 
 async def test_a_failed_output_read_leaves_the_outputs_field_out(

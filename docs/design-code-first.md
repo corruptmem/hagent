@@ -2849,6 +2849,13 @@ duration: `stale_after_seconds` of the output, else of `[freshness]`
 (default 300). A write is a value in `outputs` of a result or an
 `output.set` call. An invalid value keeps the last valid version.
 
+**Output attributes (TASK-152).** `output.set` can write attributes with
+a value. HA shows them as the state attributes of the entity. The
+attributes are part of the value: a write without them clears them. The
+`outputs` of a result carry no attributes, so they clear the attributes
+of their keys. An agent that uses attributes for a key sets that key with
+`output.set` only (`docs/api.md`, "Output attributes").
+
 The wake service checks the required outputs every 60 seconds, in live
 and in shadow mode. A required output is stale when the time since its
 newest write is longer than its duration. A shadow agent sets its outputs

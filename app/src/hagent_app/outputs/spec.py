@@ -16,11 +16,18 @@ Kinds of value:
 - A **text sensor** (none of the above): a text of at most 255 characters.
 
 Each kind also takes ``null``: HA then shows the state ``unknown``.
+
+**Output attributes** (TASK-152): a value write can carry a small flat
+object of attributes. HA shows them as the state attributes of the entity.
+The attributes are part of the value: a write without attributes clears
+them. ``check_attributes`` holds the bounds.
 """
 
 from __future__ import annotations
 
+import json
 import math
+import re
 import unicodedata
 from typing import Annotated, Any, Literal, Self
 
@@ -45,6 +52,33 @@ DEFAULT_MAX_OUTPUTS = 100
 # The most managed devices of one agent (TASK-137). A runaway bound, far
 # above normal use: a home has tens of rooms, not hundreds.
 MAX_DEVICES = 50
+# Output attributes (TASK-152). The bounds keep the link form of one output
+# small: at most MAX_ATTRIBUTES names, and at most MAX_ATTRIBUTES_BYTES of
+# JSON in the encoding of the link (UTF-8, ``ensure_ascii`` off).
+MAX_ATTRIBUTES = 16
+MAX_ATTRIBUTES_BYTES = 2048
+ATTRIBUTE_NAME_PATTERN = r"^[a-z][a-z0-9_]{0,31}$"
+_ATTRIBUTE_NAME = re.compile(ATTRIBUTE_NAME_PATTERN)
+# The attribute names that HA sets itself. An extra state attribute with one
+# of these names can hide or replace the value of HA (for example the unit
+# or the options), so the app refuses them. The integration drops them too.
+RESERVED_ATTRIBUTES = frozenset(
+    {
+        "assumed_state",
+        "attribution",
+        "device_class",
+        "editable",
+        "entity_picture",
+        "friendly_name",
+        "icon",
+        "last_reset",
+        "options",
+        "restored",
+        "state_class",
+        "supported_features",
+        "unit_of_measurement",
+    }
+)
 # A cheap bound before ``str(int)``: 850 bits are more than 255 digits.
 _MAX_INT_BITS = 850
 
@@ -294,20 +328,102 @@ def _check_number(spec: OutputSpec, value: int | float) -> None:
         raise OutputValueError(msg)
 
 
+def check_attributes(key: str, attributes: Any) -> dict[str, Any]:
+    """Return the attributes of a value write of output ``key`` in their
+    stored form: a flat object, sorted by name. ``None`` is no attributes.
+    Raise ``OutputValueError``."""
+    if attributes is None:
+        return {}
+    if not isinstance(attributes, dict):
+        msg = f"{key}: the attributes must be an object"
+        raise OutputValueError(msg)
+    if len(attributes) > MAX_ATTRIBUTES:
+        msg = f"{key}: an output has at most {MAX_ATTRIBUTES} attributes"
+        raise OutputValueError(msg)
+    for name, value in attributes.items():
+        if not isinstance(name, str) or not _ATTRIBUTE_NAME.fullmatch(name):
+            msg = (
+                f"{key}: the attribute name {name!r} must be a-z, 0-9 and _, "
+                "at most 32 characters, and start with a letter"
+            )
+            raise OutputValueError(msg)
+        if name in RESERVED_ATTRIBUTES:
+            msg = f"{key}: HA sets the attribute {name!r}; use another name"
+            raise OutputValueError(msg)
+        _check_attribute_value(key, name, value)
+    size = len(json.dumps(attributes, ensure_ascii=False).encode())
+    if size > MAX_ATTRIBUTES_BYTES:
+        msg = (
+            f"{key}: the attributes have {size} bytes as JSON, more than "
+            f"{MAX_ATTRIBUTES_BYTES}"
+        )
+        raise OutputValueError(msg)
+    return dict(sorted(attributes.items()))
+
+
+def _check_attribute_value(key: str, name: str, value: Any) -> None:
+    """An attribute value is a text, a finite number, a bool or null."""
+    if value is None or isinstance(value, bool):
+        return
+    if isinstance(value, str):
+        if len(value) > TEXT_MAX_CHARS:
+            msg = (
+                f"{key}: the attribute {name!r} has more than {TEXT_MAX_CHARS} "
+                "characters"
+            )
+            raise OutputValueError(msg)
+        return
+    if isinstance(value, int):
+        if value.bit_length() > _MAX_INT_BITS:
+            msg = f"{key}: the attribute {name!r} is too large"
+            raise OutputValueError(msg)
+        return
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            msg = f"{key}: the attribute {name!r} must be a finite number"
+            raise OutputValueError(msg)
+        return
+    msg = f"{key}: the attribute {name!r} must be a text, a number, a bool or null"
+    raise OutputValueError(msg)
+
+
+def same_write(
+    value: Any, attributes: dict[str, Any], other: Any, other_attributes: Any
+) -> bool:
+    """True if two writes have the same value and the same attributes.
+
+    The check compares the JSON forms, not Python values: ``1 == True`` and
+    ``1 == 1.0`` are true in Python, but HA shows them differently.
+    """
+    return _canonical(value) == _canonical(other) and _canonical(
+        attributes or {}
+    ) == _canonical(other_attributes or {})
+
+
+def _canonical(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+
 def parse_spec(data: Any) -> OutputSpec:
     """Validate a spec. Raise ``ValidationError``."""
     return OutputSpec.model_validate(data)
 
 
 __all__ = [
+    "ATTRIBUTE_NAME_PATTERN",
     "DEFAULT_MAX_OUTPUTS",
     "KEY_PATTERN",
+    "MAX_ATTRIBUTES",
+    "MAX_ATTRIBUTES_BYTES",
     "MAX_DEVICES",
     "MAX_OPTIONS_BYTES",
+    "RESERVED_ATTRIBUTES",
     "DeviceSpec",
     "OutputSpec",
     "OutputValueError",
     "ValidationError",
+    "check_attributes",
     "check_value",
     "parse_spec",
+    "same_write",
 ]

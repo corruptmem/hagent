@@ -24,6 +24,7 @@ import {
   typeText,
   valueText,
 } from "./format";
+import { Attributes } from "./Attributes";
 import { OtherActions } from "./OtherActions";
 import { OutputHistory } from "./OutputHistory";
 import "./outputs.css";
@@ -202,7 +203,10 @@ function OutputList({
                 </td>
                 <td>{typeText(o)}</td>
                 {code ? <td>{requiredText(o)}</td> : null}
-                <td>{last ? valueText(last.value, o) : "–"}</td>
+                <td>
+                  {last ? valueText(last.value, o) : "–"}
+                  <Attributes write={last} />
+                </td>
                 <td>
                   <WrittenAt output={o} />
                 </td>
@@ -288,6 +292,7 @@ function OutputCard({
           </StatusChip>
         ) : null}
       </div>
+      <Attributes write={last} />
       <dl className="output-card-facts">
         <div>
           <dt>Written</dt>

@@ -334,3 +334,90 @@ async def test_an_app_of_revision_1_keeps_the_output_entities(
     await fake_app.push({"type": "agent", "agent": old})
     await hass.async_block_till_done()
     assert output_entity(hass, "sensor", "room") is not None
+
+
+async def test_output_attributes_show_as_state_attributes(
+    hass: HomeAssistant, fake_app: FakeApp
+) -> None:
+    """TASK-152 (link revision 9): the attributes of an output value are
+    extra state attributes of the entity. A write without attributes clears
+    them, with the context of the app."""
+    fake_app.revision = 9
+    first = output(attributes={"source": "survey", "confidence": 0.8, "ok": True})
+    fake_app.agents = [agent(outputs=[first])]
+    await setup_entry(hass, fake_app)
+    await wait_for(hass, lambda: value(hass, "sensor", "room") == "Hall")
+    room = state_of(hass, "sensor", "room")
+    assert room is not None
+    assert room.attributes["source"] == "survey"
+    assert room.attributes["confidence"] == 0.8
+    assert room.attributes["ok"] is True
+
+    # The same value with no attributes: the app sends a new value_at.
+    cleared = output(
+        attributes={},
+        value_at="2026-01-01T09:00:00+00:00",
+        context_id="01JZZZZZZZZZZZZZZZZZZZZZZY",
+    )
+    await fake_app.push({"type": "agent", "agent": agent(outputs=[cleared])})
+
+    def cleared_in_ha() -> bool:
+        current = state_of(hass, "sensor", "room")
+        return current is not None and "source" not in current.attributes
+
+    await wait_for(hass, cleared_in_ha)
+    room = state_of(hass, "sensor", "room")
+    assert room is not None
+    assert room.context.id == "01JZZZZZZZZZZZZZZZZZZZZZZY"
+    assert room.state == "Hall"
+
+
+async def test_output_attributes_cannot_replace_the_attributes_of_ha(
+    hass: HomeAssistant, fake_app: FakeApp
+) -> None:
+    """TASK-152: the app refuses the names that HA sets itself. A forged
+    snapshot with such names, a nested value or too many names changes no
+    attribute of HA and shows only the valid names."""
+    fake_app.revision = 9
+    forged = {
+        "options": ["x"],
+        "state_class": "total",
+        "unit_of_measurement": "K",
+        "device_class": "power",
+        "friendly_name": "Forged",
+        "icon": "mdi:alert",
+        "nested": {"a": 1},
+        "listed": [1, 2],
+        **{f"a{i:02d}": i for i in range(20)},
+    }
+    fake_app.agents = [agent(outputs=[ZONE | {"attributes": forged}, TEMP])]
+    await setup_entry(hass, fake_app)
+    await wait_for(hass, lambda: value(hass, "sensor", "zone") == "away")
+    zone = state_of(hass, "sensor", "zone")
+    assert zone is not None
+    assert zone.attributes["options"] == ["home", "away"]
+    assert zone.attributes["device_class"] == "enum"
+    assert zone.attributes["friendly_name"] == "Heating Zone"
+    assert "state_class" not in zone.attributes
+    assert "unit_of_measurement" not in zone.attributes
+    assert "icon" not in zone.attributes
+    assert "nested" not in zone.attributes
+    assert "listed" not in zone.attributes
+    extra = [k for k in zone.attributes if k.startswith("a") and k[1:].isdigit()]
+    assert extra == [f"a{i:02d}" for i in range(16)]
+
+
+async def test_an_app_before_revision_9_sends_no_attributes(
+    hass: HomeAssistant, fake_app: FakeApp
+) -> None:
+    """An app before revision 9 sends outputs with no field ``attributes``:
+    the entity then has no extra attributes."""
+    fake_app.revision = 8
+    old = output()
+    old.pop("attributes", None)
+    fake_app.agents = [agent(outputs=[old])]
+    await setup_entry(hass, fake_app)
+    await wait_for(hass, lambda: value(hass, "sensor", "room") == "Hall")
+    room = state_of(hass, "sensor", "room")
+    assert room is not None
+    assert set(room.attributes) == {"friendly_name", "icon"}
