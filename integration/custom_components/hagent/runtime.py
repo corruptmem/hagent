@@ -308,7 +308,7 @@ def clean_name(name: str, prefixes: Iterable[str | None]) -> str:
             if (
                 len(result) > size
                 and result[:size].casefold() == prefix.casefold()
-                and not result[size].isalnum()
+                and (result[size].isspace() or result[size] in NAME_SEPARATORS)
             ):
                 rest = result[size:].lstrip(NAME_SEPARATORS)
                 if rest:
