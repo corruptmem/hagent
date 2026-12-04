@@ -9,8 +9,10 @@
 -- requests: after a switch to live, the call files a new request. So the
 -- unique key of the open requests also holds the column.
 --
--- The release before this migration does not read the column, and the
--- new key is wider than the old key, so it needs no revert file.
+-- The release before this migration does not read the column. It acts on
+-- a recorded request as on a live request, and can carry out an accepted
+-- recorded write for real. So the migration has a revert file:
+-- storage/revert/20261204160511_approval_recorded_only.sql.
 ALTER TABLE approval_requests ADD COLUMN recorded INTEGER NOT NULL DEFAULT 0;
 
 DROP INDEX approval_requests_open_key;

@@ -1594,6 +1594,16 @@ puts back each summary model of a code agent that the migration removed
 (table `code_summary_backup`). The job models of each agent are lost. Run
 it with the same steps.
 
+Migration `20261204160511_approval_recorded_only` (TASK-147) has one too.
+The release before it does not read the column `approval_requests.recorded`.
+It acts on a recorded request as on a live request, so an accept can carry
+out the write for real. The revert file
+`src/hagent_app/storage/revert/20261204160511_approval_recorded_only.sql`
+sets each open recorded request to `failed`: a pending request, and an
+accepted async request that the app did not deliver yet. Then it puts the
+old unique key of the open requests back, removes the column and removes
+the row of the migration. Run it with the same steps.
+
 ## How to add configuration keys
 
 The Supervisor writes the app options to `/data/options.json`. The core keys
