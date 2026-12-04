@@ -5186,9 +5186,12 @@ request, the app sends no notification, and the request waits for an
 answer through this API. When the notification reaches no phone and an
 API-only approver exists, the request also waits.
 
-The app checks each answer against the approver lists of that moment. A
-user that the settings no longer name cannot answer, also not a request
-that was pending before the change (`not_approver`).
+The app checks each answer against the approver lists of that moment
+(TASK-149). The `approvers` list of a request is a record of the approvers
+at its creation. It does not decide who can answer. A user that the
+settings name now can answer, also a request that was pending before the
+change. A user that the settings no longer name cannot answer
+(`not_approver`).
 
 The app trusts this header only when the TCP peer is the Supervisor
 address, `172.30.32.2`. From any other peer, the app ignores the header,
@@ -5245,7 +5248,9 @@ one of these:
 | `no_user` | The answer had no HA user, for example an event from an automation. |
 | `app_user` | The answer came from the HA user of the app token. |
 
-Here `can_answer` is true only while the request is pending.
+Here `can_answer` is true only while the request is pending. It uses
+the same rule as the list: the current approver lists, not the
+`approvers` list of the request.
 
 ### Answer an approval request
 
