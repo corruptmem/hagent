@@ -162,7 +162,7 @@ class HagentOutputEntity(HagentAgentEntity):
         item = (managed_devices(agent) or {}).get(device, {})
         return DeviceInfo(
             identifiers={(DOMAIN, device_identifier(self.agent_id, device))},
-            name=str(item.get("name") or device),
+            name=self.runtime.managed_device_name(agent, device),
             manufacturer=MANUFACTURER,
             model=str(item.get("model") or DEVICE_MODEL),
         )
@@ -194,9 +194,12 @@ class HagentOutputEntity(HagentAgentEntity):
 
     @property
     def name(self) -> str | None:
-        """The name that the agent gave the output."""
-        output = self.output or {}
-        return str(output.get("name") or self.key)
+        """The name that the agent gave the output, without a leading area
+        name or device name (TASK-154)."""
+        output = self.output
+        if output is None:
+            return self.key
+        return self.runtime.output_name(self.agent, output)
 
     @property
     def icon(self) -> str | None:

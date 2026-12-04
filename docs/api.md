@@ -904,7 +904,7 @@ stale_after_seconds = 900       # optional: this output only
 device = "boiler"               # optional: a key of [devices]
 
 [devices.boiler]                # the table name is the device key
-name = "Boiler control"
+name = "Boiler control"         # no room: suggested_area gives it
 suggested_area = "utility"      # optional: an HA area ID or name
 model = "Flow control"          # optional
 
@@ -941,7 +941,10 @@ initial = "eco"
   outputs" below). An output `device` names a `[devices]` table of the
   same file (location `outputs.<key>.device`). A device has the fields of
   the `self.create` device spec without `key`, and the file has at most 50
-  devices. An input has the fields of its platform (see the table
+  devices. HA makes an entity ID from the area, the device name and the
+  output name, so a device name does not repeat the room, and an output
+  name does not repeat the room or the device name. The HA integration
+  removes such a leading name (TASK-154). An input has the fields of its platform (see the table
   below) and no `key`. `[tools].llm_hidden` and `[index].exclude` hold at
   most 200 entries each. An old `[goal]` table (TASK-80.1) is ignored:
   the file stays valid, and the `agent_toml_applied` event of the new file
@@ -3528,8 +3531,15 @@ A **managed device** is an HA device that an agent defines to group its
 outputs (TASK-137). The hagent integration creates it below the agent
 device (`via_device`), through the link (`docs/link.md`, revision 6). HA
 shows each output on it with the device name first, for example
-"Bedroom Climate Temperature". An output without `device` stays on the
+"Climate Temperature". An output without `device` stays on the
 agent device, next to the status entities of the agent.
+
+HA makes the ID of a new entity from the area, the device name and the
+output name: the device "Climate" in the area Bedroom and the output
+"Temperature" give `sensor.bedroom_climate_temperature`. So a device name
+does not start with the room, and an output name does not start with the
+room or the device name. The integration removes such a leading name
+(TASK-154).
 
 `self.create` and `self.update` with `kind: "device"` take this spec.
 Unknown keys fail with `invalid_spec`.
