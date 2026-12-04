@@ -274,7 +274,7 @@ defines to group its outputs. Each item of `devices` has these fields:
 | Field | Content |
 |---|---|
 | `key` | The key of the device inside its agent. |
-| `name` | The device name. HA shows it before the name of each output on it. |
+| `name` | The device name. HA shows it before the name of each output on it. The integration removes a leading area name (TASK-154). |
 | `suggested_area` | An HA area ID or area name, or `null`. |
 | `model` | The model text of the device, or `null`. |
 
@@ -289,6 +289,22 @@ The integration does this:
   the ID `suggested_area`, else the area with that name. An unknown area
   is ignored, so the text of an agent never creates an HA area. A later
   change of the area in HA wins.
+- Clean names (TASK-154): HA makes the ID of a new entity from the area,
+  the device name and the entity name. The device name loses a leading
+  name of the HA area of the device. The entity name of an output loses a
+  leading area name or device name. The match ignores case and takes
+  whole words only, and a name never becomes empty. Only an area that HA
+  assigned counts, so that the room stays in the entity ID. Example: the
+  device "Utility Room Climate Fusion" in the area Utility Room shows as
+  "Climate Fusion", and its output "Utility Room Absolute Humidity" gets
+  the ID `sensor.utility_room_climate_fusion_absolute_humidity`.
+- It renames each output entity once to its clean ID, and only while the
+  entity ID is the ID that HA made from the old names. An entity ID that
+  the user changed stays. When another entity has the clean ID, the old
+  ID also stays: the integration never makes a `_2` ID. The registry
+  option `names_cleaned` (domain `hagent`) marks a checked entity. The
+  integration logs each rename and each kept old ID at WARNING, with the
+  old and the new ID. HA keeps the history of a renamed entity.
 - It puts each output whose `device` names a listed device on that
   device. Another output stays on the agent device. When `device`
   changes, it moves the entity in the entity registry.

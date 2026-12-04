@@ -79,7 +79,7 @@ sends. It keeps HA in step with the app:
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -90,6 +90,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.util import dt as dt_util
+from homeassistant.util import slugify
 
 from .const import (
     COMMAND_TIMEOUT,
@@ -280,6 +281,43 @@ def _reset_time(value: Any) -> str:
     return dt_util.as_local(moment).strftime("%Y-%m-%d %H:%M")
 
 
+# The characters between a removed prefix and the rest of a name.
+NAME_SEPARATORS = " \t-\u2013\u2014:,.|/"
+
+# The entity registry option (domain ``hagent``) that marks an output entity
+# that the one-time rename to the clean entity ID checked (TASK-154).
+NAMES_CLEANED = "names_cleaned"
+
+
+def clean_name(name: str, prefixes: Iterable[str | None]) -> str:
+    """``name`` without each leading prefix in ``prefixes`` (TASK-154).
+
+    A prefix matches without regard to case, and only as whole words. The
+    longest prefix goes first, and the removal repeats until no prefix
+    matches. The result is never empty: a name that is only a prefix stays.
+    """
+    result = name.strip()
+    found = sorted(
+        {p.strip() for p in prefixes if p and p.strip()}, key=len, reverse=True
+    )
+    changed = True
+    while changed:
+        changed = False
+        for prefix in found:
+            size = len(prefix)
+            if (
+                len(result) > size
+                and result[:size].casefold() == prefix.casefold()
+                and (result[size].isspace() or result[size] in NAME_SEPARATORS)
+            ):
+                rest = result[size:].lstrip(NAME_SEPARATORS)
+                if rest:
+                    result = rest
+                    changed = True
+                    break
+    return result
+
+
 def device_version(agent: Mapping[str, Any]) -> str:
     """The ``sw_version`` of an agent device: the definition version."""
     return f"definition {agent.get('version')}"
@@ -354,6 +392,8 @@ class HagentRuntime:
         if isinstance(problems, list):
             self._sync_delivery_issue(problems)
         async_dispatcher_send(self.hass, signal_agents(self.entry.entry_id))
+        for agent in agents.values():
+            self._clean_output_ids(agent)
 
     @callback
     def on_message(self, msg: Mapping[str, Any]) -> None:
@@ -378,6 +418,7 @@ class HagentRuntime:
             self._sync_budget_issue(agent)
             self._sync_installation_issue()
             async_dispatcher_send(self.hass, signal_agents(self.entry.entry_id))
+            self._clean_output_ids(agent)
         elif kind == "agent_removed":
             agent_id = str(msg["agent_id"])
             self.agents.pop(agent_id, None)
@@ -634,7 +675,7 @@ class HagentRuntime:
             device = devices.async_get_or_create(
                 config_entry_id=self.entry.entry_id,
                 identifiers=identifiers,
-                name=str(item.get("name") or key),
+                name=self.managed_device_name(agent, key),
                 manufacturer=MANUFACTURER,
                 model=str(item.get("model") or DEVICE_MODEL),
                 via_device_id=parent.id,
@@ -649,6 +690,152 @@ class HagentRuntime:
         for key, device_id in current.items():
             if key not in wanted:
                 devices.async_remove_device(device_id)
+
+    # ------------------------------------------------------------ names
+
+    def _area_name(self, area_id: str | None) -> str | None:
+        if area_id is None:
+            return None
+        area = ar.async_get(self.hass).async_get_area(area_id)
+        return None if area is None else area.name
+
+    def _device_entry(self, agent_id: str, key: str | None) -> dr.DeviceEntry | None:
+        """The agent device (``key`` ``None``) or a managed device."""
+        ident = agent_id if key is None else device_identifier(agent_id, key)
+        return dr.async_get(self.hass).async_get_device_by_identifier(
+            (DOMAIN, ident), self.entry.entry_id
+        )
+
+    def managed_device_name(self, agent: Mapping[str, Any], key: str) -> str:
+        """The clean name of a managed device: the name from the agent
+        without a leading name of the area of the device (TASK-154).
+
+        The area is the HA area of the device. Before HA has the device, it
+        is the suggested area, if HA knows it. Both ``_sync_devices`` and the
+        output entities give this name, so that it never flips.
+        """
+        item = (managed_devices(agent) or {}).get(key, {})
+        raw = str(item.get("name") or key)
+        device = self._device_entry(str(agent["id"]), key)
+        if device is not None:
+            area_id = device.area_id
+        else:
+            area_id = self._area_id(item.get("suggested_area"))
+        return clean_name(raw, [self._area_name(area_id)])
+
+    def _output_names(
+        self, agent: Mapping[str, Any], output: Mapping[str, Any]
+    ) -> tuple[str | None, str, str, list[str | None]]:
+        """The area name, the device name from the agent, the output name
+        from the agent, and the prefixes to remove from the output name."""
+        agent_id = str(agent["id"])
+        key = output_device(agent, output)
+        device = self._device_entry(agent_id, key)
+        if key is None:
+            raw_device = str(agent.get("name") or agent_id)
+            names: list[str | None] = [raw_device]
+        else:
+            item = (managed_devices(agent) or {}).get(key, {})
+            raw_device = str(item.get("name") or key)
+            clean_device = self.managed_device_name(agent, key)
+            names = [raw_device, clean_device]
+            # A device without an HA area keeps the room in its name, so
+            # the entity ID holds it once already.
+            room = item.get("suggested_area")
+            if isinstance(room, str) and clean_name(clean_device, [room]) != (
+                clean_device
+            ):
+                names.append(room)
+        area_id = None if device is None else device.area_id
+        entity_id = er.async_get(self.hass).async_get_entity_id(
+            str(output.get("platform")),
+            DOMAIN,
+            output_unique_id(agent_id, str(output.get("key"))),
+        )
+        if entity_id is not None:
+            entry = er.async_get(self.hass).async_get(entity_id)
+            if entry is not None and entry.area_id is not None:
+                area_id = entry.area_id
+        if device is not None:
+            names += [device.name, device.name_by_user]
+        area = self._area_name(area_id)
+        raw_output = str(output.get("name") or output.get("key"))
+        return area, raw_device, raw_output, [*names, area]
+
+    def output_name(self, agent: Mapping[str, Any], output: Mapping[str, Any]) -> str:
+        """The clean name of an output entity: the name from the agent
+        without a leading area name or device name (TASK-154)."""
+        _area, _device, raw, prefixes = self._output_names(agent, output)
+        return clean_name(raw, prefixes)
+
+    def _clean_output_ids(self, agent: Agent) -> None:
+        """Rename each output entity once to its clean entity ID (TASK-154).
+
+        The runtime renames an entity only while its entity ID is the ID
+        that HA made from the old names: the area, the device name and the
+        output name from the agent. An entity ID that the user changed
+        stays. When another entity has the clean ID, the old ID stays too.
+        Each rename and each kept old ID goes to the HA log at WARNING. Each
+        checked entity gets the registry option ``names_cleaned``, so that
+        the check runs once.
+
+        The runtime calls it after the entities wrote the new snapshot: a
+        registry change writes the state of a live entity at once, and that
+        write must not take the place of the write with the app context.
+        """
+        agent_id = str(agent["id"])
+        entities = er.async_get(self.hass)
+        for output in agent.get("outputs") or ():
+            if not isinstance(output, Mapping):
+                continue
+            entity_id = entities.async_get_entity_id(
+                str(output.get("platform")),
+                DOMAIN,
+                output_unique_id(agent_id, str(output.get("key"))),
+            )
+            entry = None if entity_id is None else entities.async_get(entity_id)
+            if entry is None:
+                continue
+            options = dict(entry.options.get(DOMAIN) or {})
+            if options.get(NAMES_CLEANED):
+                continue
+            area, raw_device, raw_output, prefixes = self._output_names(agent, output)
+            key = output_device(agent, output)
+            found = self._device_entry(agent_id, key)
+            device = (found.name_by_user if found is not None else None) or (
+                raw_device if key is None else self.managed_device_name(agent, key)
+            )
+            old_name = " ".join(p for p in (area, raw_device, raw_output) if p)
+            old = f"{entry.domain}.{slugify(old_name)}"
+            new_id = entry.entity_id
+            if entry.entity_id == old:
+                clean = clean_name(raw_output, prefixes)
+                parts = " ".join(p for p in (area, device, clean) if p)
+                preferred = f"{entry.domain}.{slugify(parts)}"
+                available = entities.async_get_available_entity_id(
+                    entry.domain, parts, current_entity_id=entry.entity_id
+                )
+                if available != preferred:
+                    # Another entity has the clean ID: a "_2" ID is worse
+                    # than the old one, so the old ID stays.
+                    _LOGGER.warning(
+                        "hagent: kept %s; the clean ID %s is not available",
+                        old,
+                        preferred,
+                    )
+                elif available != entry.entity_id:
+                    entities.async_update_entity(
+                        entry.entity_id, new_entity_id=available
+                    )
+                    new_id = available
+                    _LOGGER.warning(
+                        "hagent: renamed %s to %s (clean names); update the "
+                        "automations and dashboards that use the old ID",
+                        old,
+                        new_id,
+                    )
+            options[NAMES_CLEANED] = True
+            entities.async_update_entity_options(new_id, DOMAIN, options)
 
     def _move_outputs(self, agent: Agent, targets: Mapping[str | None, str]) -> None:
         """Put the entity of each output on the device of the output."""

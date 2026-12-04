@@ -80,8 +80,9 @@ async def test_outputs_go_on_their_device_below_the_agent_device(
     await wait_for(hass, lambda: entity_device(hass, "room") is not None)
     bed, parent = device_of(hass, "bed"), device_of(hass, None)
     assert bed is not None and parent is not None
+    # The area name leaves the device name (TASK-154).
     assert (bed.name, bed.model, bed.manufacturer) == (
-        "Bedroom Climate",
+        "Climate",
         "Room readings",
         "hagent",
     )
@@ -91,7 +92,7 @@ async def test_outputs_go_on_their_device_below_the_agent_device(
     assert entity_device(hass, "room") == bed.id
     assert entity_device(hass, "flow") == parent.id
     # has_entity_name: HA shows the device name and the output name.
-    assert friendly_name(hass, "room") == "Bedroom Climate Room"
+    assert friendly_name(hass, "room") == "Climate Room"
 
 
 async def test_the_suggested_area_is_an_id_or_a_name_and_never_a_new_area(

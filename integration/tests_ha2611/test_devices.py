@@ -176,3 +176,80 @@ async def test_a_gone_agent_takes_its_devices(runtime: HagentRuntime) -> None:
     runtime.on_hello({"revision": 6, "agents": []})
     assert device_of(runtime, "bed") is None
     assert device_of(runtime, None) is None
+
+
+FUSION = {
+    "key": "fusion",
+    "name": "Utility Room Climate Fusion",
+    "suggested_area": "Utility Room",
+    "model": None,
+}
+
+
+def old_entity(runtime: HagentRuntime, key: str, name: str, device_id: str) -> str:
+    """Register an output entity as an older integration did: HA makes the
+    entity ID from the area, the device name and the raw output name."""
+    entry = er.async_get(runtime.hass).async_get_or_create(
+        "sensor",
+        DOMAIN,
+        f"{AGENT}_output_{key}",
+        config_entry=runtime.entry,
+        device_id=device_id,
+        has_entity_name=True,
+        object_id_base=name,
+        original_name=name,
+    )
+    return entry.entity_id
+
+
+async def test_old_entity_ids_are_renamed_once(runtime: HagentRuntime) -> None:
+    """TASK-154 against HA Core 2026.11: HA makes the old ID, the runtime
+    renames it once, and an ID that the user set stays."""
+    ar.async_get(runtime.hass).async_create("Utility Room")
+    devices = dr.async_get(runtime.hass)
+    # The device of an older integration, with the raw name.
+    parent = devices.async_get_or_create(
+        config_entry_id=runtime.entry.entry_id,
+        identifiers={(DOMAIN, AGENT)},
+        name="Climate",
+    )
+    area = ar.async_get(runtime.hass).async_get_area_by_name("Utility Room")
+    assert area is not None
+    fusion = devices.async_get_or_create(
+        config_entry_id=runtime.entry.entry_id,
+        identifiers={(DOMAIN, f"{AGENT}_device_fusion")},
+        name="Utility Room Climate Fusion",
+        via_device_id=parent.id,
+    )
+    devices.async_update_device(fusion.id, area_id=area.id)
+    ah = old_entity(runtime, "ah", "Utility Room Absolute Humidity", fusion.id)
+    assert ah == (
+        "sensor.utility_room_utility_room_climate_fusion_utility_room_absolute_humidity"
+    )
+    dew = old_entity(runtime, "dew", "Utility Room Dew Point", fusion.id)
+    entities = er.async_get(runtime.hass)
+    entities.async_update_entity(dew, new_entity_id="sensor.my_dew_point")
+
+    ah_spec = {**output("ah", "fusion"), "name": "Utility Room Absolute Humidity"}
+    dew_spec = {**output("dew", "fusion"), "name": "Utility Room Dew Point"}
+    runtime.on_hello(
+        {"revision": 6, "agents": [snapshot([FUSION], [ah_spec, dew_spec])]}
+    )
+    found = device_of(runtime, "fusion")
+    assert found is not None and found.name == "Climate Fusion"
+    new = "sensor.utility_room_climate_fusion_absolute_humidity"
+    assert entities.async_get_entity_id("sensor", DOMAIN, f"{AGENT}_output_ah") == new
+    assert entities.async_get_entity_id("sensor", DOMAIN, f"{AGENT}_output_dew") == (
+        "sensor.my_dew_point"
+    )
+    sensor = HagentOutputSensor(runtime, AGENT, "ah")
+    assert sensor.name == "Absolute Humidity"
+    info = sensor.device_info
+    assert info is not None and info["name"] == "Climate Fusion"
+
+    # Once only: the user sets the old ID again, and it stays.
+    entities.async_update_entity(new, new_entity_id=ah)
+    runtime.on_hello(
+        {"revision": 6, "agents": [snapshot([FUSION], [ah_spec, dew_spec])]}
+    )
+    assert entities.async_get_entity_id("sensor", DOMAIN, f"{AGENT}_output_ah") == ah

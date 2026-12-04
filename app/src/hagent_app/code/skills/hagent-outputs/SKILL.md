@@ -32,7 +32,7 @@ declare a **device** and name it in each output:
 
 ```toml
 [devices.bedroom]
-name = "Bedroom Climate"
+name = "Climate"
 suggested_area = "bedroom"  # optional: an HA area ID or name
 model = "Room readings"     # optional
 
@@ -42,10 +42,20 @@ name = "Temperature"
 device = "bedroom"
 ```
 
-- HA shows the output as "Bedroom Climate Temperature", on a device below
-  your agent device.
+- HA shows the output as "Climate Temperature", on a device below your
+  agent device, in the area Bedroom. The entity ID is
+  `sensor.bedroom_climate_temperature`.
+- Names: HA puts the area, the device name and the output name together.
+  Do not put the room in the device name: `suggested_area` gives it. Do
+  not put the room or the device name in the output name. hagent removes
+  a leading area name or device name from a name, but a clean name in
+  `agent.toml` is clearer.
 - HA sets the area only when it creates the device. An area that HA does
   not have is ignored. The operator can change the area in HA later.
+- Use a `suggested_area` that HA has. When you are not sure that HA has
+  the area, keep the room in the device name.
+- Do not rename an existing device or output only to clean its name:
+  hagent cleans it.
 - A change of `device` moves the entity in HA. A device that you remove
   from the file goes after its outputs moved.
 - You can have at most 50 devices.
