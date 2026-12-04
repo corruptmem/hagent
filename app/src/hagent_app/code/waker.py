@@ -105,8 +105,10 @@ conversation turn only for them:
   an agent one at a time. When the budget holds a message (its reason is
   ``BUDGET_HELD``), its ticket calls ``on_held``, and the router frees the
   chat queue. When a turn takes the held message, its ticket calls
-  ``on_taken``, and the router holds the chat queue again. So no other
-  message joins the turn of a held message. A held message keeps its place
+  ``on_taken``, and the router holds the chat queue again. A message that
+  arrives after the budget is free, but before the turn of the held
+  messages starts (at most one tick), can join that turn, as a message
+  joins any turn that starts with it. A held message keeps its place
   in the pending wake, so the held messages run in their order when the
   budget is free. A later flagged message reaches the waker and starts an
   operator turn.
