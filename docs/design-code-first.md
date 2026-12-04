@@ -2648,13 +2648,17 @@ lost.
 
 **Operator turns (TASK-142).** Only a person sends a chat message: the
 chat route of the management API sets the typed flag `operator` of the
-invocation, and the wake reason `chat` comes only from that route. While
-only the daily budget of the agent (or of an ancestor) is spent, the chat
-messages start an operator turn. The wake service takes the chat messages
-into it and nothing else. Before each model request of the turn, only new
-chat messages join it. The other reasons (events, schedules, errors,
-request decisions, `resume`, goal follow-ups) stay pending until the
-budget is free. The wake service runs the turn under the context value
+invocation. The code component gives the flag to the wake service
+(`Waker.send_chat`), and the chat message in the wake stores it
+(`"operator": true`). The wake service never infers the flag from the
+reason kind. While only the daily budget of the agent (or of an ancestor)
+is spent, the flagged chat messages start an operator turn. The wake
+service takes the flagged chat messages into it and nothing else. Before
+each model request of the turn, only new flagged chat messages join it. A
+chat message with no flag waits for the budget like each other reason.
+An example is a message from before the upgrade. The other reasons
+(events, schedules, errors, request decisions, `resume`, goal follow-ups)
+also stay pending until the budget is free. The wake service runs the turn under the context value
 `current_operator` of the meter. The meter then skips the budget of the
 agent and of its ancestors for the calls of this agent. It still reserves
 and records each call, and the installation budget still applies. Each
@@ -2664,7 +2668,12 @@ follow-up or a sub-agent invocation that a task of an operator turn starts
 never inherits it. The budget stays spent: the link status, the repair
 issue and the `resume` rules do not change. The tasks that the turn
 starts inherit the value: a command (`run_command`) or a test run
-(`code.test_invoke`) of the turn calls models as a part of the turn. The chat shows the
+(`code.test_invoke`) of the turn calls models as a part of the turn. The
+background tasks of the code component and of the code runtime do not
+inherit it. They set the value to `None` when they start. An example: the
+turn changes `agent.toml`, the `agents` event starts a reload, and the
+reload makes a guard judge call. That call pays from the budget of the
+agent, because it outlives the turn. The chat shows the
 running message with a note: the budget is spent, and the message runs
 because a person sent it.
 

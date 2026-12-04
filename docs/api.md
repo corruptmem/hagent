@@ -1333,7 +1333,10 @@ budgets").
 starts from the management UI or API: a chat message ("Send a chat
 message") or a manual compaction ("Compact now"). While only the daily
 budget of the agent (or of a parent agent that pays for it) is spent, the
-chat messages still start a turn. That turn holds the chat messages only.
+chat messages still start a turn. The chat route sets the typed flag
+`operator` of the invocation, and the chat message keeps it. Only a
+flagged message starts or joins that turn. That turn holds the flagged
+chat messages only.
 Each other wake reason (an event, a schedule, an error, a request
 decision, a `resume`, a goal follow-up) stays pending until the budget is
 free, also when it arrives during the operator turn. The provider calls of

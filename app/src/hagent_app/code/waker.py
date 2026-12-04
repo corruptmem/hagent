@@ -90,11 +90,13 @@ conversation turn only for them:
   tick.
 - **Operator turns** (TASK-142). While only the budget of the agent or of
   an ancestor is spent and the installation budget is free
-  (``operator_left``), the chat messages start an operator turn. Only a
-  person sends a chat message (the chat of the management UI or API). The
-  turn takes the chat messages only, and ``deliver`` adds only chat
-  messages to it. Each other reason (an event, a schedule, an error, a
-  ``resume``, a goal follow-up, a request decision) stays pending until
+  (``operator_left``), the flagged chat messages start an operator turn.
+  The chat route sets the typed flag ``operator`` of the invocation, and
+  ``send_chat`` stores it in the message. The turn takes the flagged chat
+  messages only, and ``deliver`` adds only flagged chat messages to it. A
+  message with no flag (for example from before the upgrade) waits. Each
+  other reason (an event, a schedule, an error, a ``resume``, a goal
+  follow-up, a request decision) stays pending until
   the budget is free. The turn runs under ``current_operator`` of the
   meter, so its calls skip the budget of the agent and of its ancestors.
   The meter still records them. Each turn and each compaction sets the
@@ -761,10 +763,11 @@ def _take(
 def _take_chat(
     conn: sqlite3.Connection, agent_id: str, row: wake_store.WakeRow, now: datetime
 ) -> Wake | None:
-    """Take only the chat messages out of the pending wake, for an operator
-    turn (TASK-142), and store the rest. Return ``None`` with no message.
-    The caller holds a transaction."""
-    if not row.wake.chat:
+    """Take only the chat messages with the typed operator flag out of the
+    pending wake, for an operator turn (TASK-142), and store the rest.
+    Return ``None`` with no flagged message. The caller holds a
+    transaction."""
+    if not row.wake.operator_chat():
         return None
     turn = row.wake.take_chat()
     wake_store.save(conn, agent_id, row, now.isoformat())
@@ -1022,17 +1025,29 @@ class Waker:
         return merged
 
     async def chat(self, agent_id: str, message: Mapping[str, Any]) -> None:
-        """Merge one chat message of the user. A person waits, so a turn
-        starts at once when none runs."""
+        """Merge one chat message as it is, with no ticket. A turn starts
+        at once when none runs. The message has no operator flag unless
+        ``message`` holds one, so it does not start an operator turn
+        (TASK-142). The chat route uses ``send_chat``."""
         if await self._merge(agent_id, lambda wake: wake.add_chat(dict(message))):
             self._kick(agent_id)
 
     async def send_chat(
-        self, agent_id: str, invocation_id: str, text: str
+        self,
+        agent_id: str,
+        invocation_id: str,
+        text: str,
+        *,
+        operator: bool = False,
     ) -> asyncio.Future[ChatReply]:
         """Merge the chat message ``invocation_id`` of the operator once and
         try to start a turn now. Return the future of its ticket. Raise
-        ``ChatRefusedError`` when no turn can ever answer it now."""
+        ``ChatRefusedError`` when no turn can ever answer it now.
+
+        ``operator`` is the typed flag of the invocation
+        (``InvocationRequest.operator``). The message stores it. While the
+        budget of the agent is spent, only a flagged message starts an
+        operator turn (TASK-142)."""
         if not self.enabled():
             raise ChatRefusedError(
                 "code_runtime_missing",
@@ -1052,7 +1067,13 @@ class Waker:
         if wait is None or wait.future.done():
             future = asyncio.get_running_loop().create_future()
             wait = self._chats[invocation_id] = _ChatWait(agent_id, future)
-        message = {"invocation_id": invocation_id, "text": text, "at": self._iso()}
+        message: dict[str, Any] = {
+            "invocation_id": invocation_id,
+            "text": text,
+            "at": self._iso(),
+        }
+        if operator:
+            message["operator"] = True
         now = self._iso()
 
         def merge(conn: sqlite3.Connection) -> tuple[int, str | None] | None:

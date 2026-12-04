@@ -525,11 +525,18 @@ class Wake:
         self.chat = kept
         return found
 
+    def operator_chat(self) -> list[dict[str, Any]]:
+        """The chat messages that carry the typed operator flag: a person
+        sent them from the chat route (TASK-142)."""
+        return [m for m in self.chat if m.get("operator") is True]
+
     def take_chat(self) -> Wake:
-        """Move the chat messages out of this wake into a new wake, for an
-        operator turn (TASK-142). The other reasons stay here."""
-        taken = Wake(chat=self.chat)
-        self.chat = []
+        """Move the flagged chat messages (``operator_chat``) out of this
+        wake into a new wake, for an operator turn (TASK-142). The other
+        reasons stay here. An unflagged chat message stays too, for example
+        one from before the upgrade: it waits for the budget."""
+        taken = Wake(chat=self.operator_chat())
+        self.chat = [m for m in self.chat if m.get("operator") is not True]
         return taken
 
     def drop_fingerprint(self, fingerprint: str) -> None:

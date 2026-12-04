@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import logging
 import os
 import sqlite3
@@ -73,6 +74,7 @@ from hagent_app.code.waker import (
 )
 from hagent_app.outputs.store import new_context_id
 from hagent_app.providers.cache import CacheTable
+from hagent_app.providers.meter import current_operator
 from hagent_app.sandbox.service import SandboxUids, effective_limits
 from hagent_app.settings.model import (
     DEFAULT_WORKSPACE_MAX_ENTRIES,
@@ -260,7 +262,9 @@ class CodeComponent:
             raise ChatRefusedError(
                 "code_runtime_missing", "the code runtime is not running"
             )
-        future = await waker.send_chat(agent.id, invocation_id, request.text or "")
+        future = await waker.send_chat(
+            agent.id, invocation_id, request.text or "", operator=request.operator
+        )
         try:
             return await future
         finally:
@@ -718,7 +722,12 @@ class CodeComponent:
             await self._waker.idle()
 
     def _track(self, coro: Any) -> None:
-        task = asyncio.get_running_loop().create_task(coro)
+        """Run ``coro`` as a background task of the component. The task does
+        not inherit ``current_operator``: an event listener can start it
+        inside an operator turn, and the task outlives the turn (TASK-142)."""
+        context = contextvars.copy_context()
+        context.run(current_operator.set, None)
+        task = asyncio.get_running_loop().create_task(coro, context=context)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 

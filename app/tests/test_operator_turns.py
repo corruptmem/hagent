@@ -9,12 +9,16 @@ agent or the app starts stay blocked by a spent agent budget.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from dataclasses import dataclass, field
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from hagent_app.agents.models import Agent
+from hagent_app.code import CodeComponent
+from hagent_app.code.runtime import CodeRuntime
 from hagent_app.code.waker import (
     OPERATOR_RUNS,
     TurnOutcome,
@@ -22,6 +26,7 @@ from hagent_app.code.waker import (
     Waker,
 )
 from hagent_app.code.wakes import Wake
+from hagent_app.http.events import ChangeEvent
 from hagent_app.providers.config import ProvidersConfig
 from hagent_app.providers.errors import BudgetExceededError
 from hagent_app.providers.meter import (
@@ -33,6 +38,7 @@ from hagent_app.providers.meter import (
 from hagent_app.providers.prices import PriceTable, TokenUsage
 from hagent_app.router.models import InvocationRequest
 from hagent_app.storage import Database
+from helpers.wait import wait_until
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo
 from test_code_conversation import Rig, rig
@@ -228,7 +234,9 @@ async def test_a_chat_message_runs_while_the_agent_budget_is_spent(
     with pytest.raises(BudgetExceededError):
         await _spend(meter, agent.id)
     assert await env.turn() == []
-    future = await env.waker.send_chat(agent.id, "inv-1", "fix your budget")
+    future = await env.waker.send_chat(
+        agent.id, "inv-1", "fix your budget", operator=True
+    )
     await env.waker.idle()
     [(_, wake, _)] = starter.turns
     assert wake.kinds() == ["chat"]
@@ -250,6 +258,37 @@ async def test_a_chat_message_runs_while_the_agent_budget_is_spent(
     assert starter.operators[-1] is None
 
 
+async def test_an_unflagged_chat_message_waits_for_a_spent_budget(env: Env) -> None:
+    """B1: only a message with the typed operator flag starts an operator
+    turn. A message with no flag (from a caller other than the chat route,
+    or from before the upgrade) waits like any other reason."""
+    agent = await env.agent()
+    meter, starter = _bind(env, agent_daily_budget_usd=0.10)
+    with pytest.raises(BudgetExceededError):
+        await _spend(meter, agent.id)
+    await env.waker.send_chat(agent.id, "inv-1", "no flag")
+    await env.waker.chat(agent.id, {"invocation_id": "inv-old", "text": "old row"})
+    await env.waker.idle()
+    env.clock.advance(minutes=30)
+    assert await env.turn() == []
+    assert starter.turns == []
+    assert starter.operators == []
+    state = env.waker.chat_state("inv-1")
+    assert state is not None
+    assert state["state"] == "pending"
+    assert "budget" in state["reason"]
+    pending = await env.pending(agent)
+    assert [m["invocation_id"] for m in pending.chat] == ["inv-1", "inv-old"]
+    # A flagged message starts an operator turn with only itself.
+    await env.waker.send_chat(agent.id, "inv-2", "flagged", operator=True)
+    await env.waker.idle()
+    [(_, wake, _)] = starter.turns
+    assert [m["invocation_id"] for m in wake.chat] == ["inv-2"]
+    assert starter.operators == [OperatorTurn(agent.id)]
+    pending = await env.pending(agent)
+    assert [m["invocation_id"] for m in pending.chat] == ["inv-1", "inv-old"]
+
+
 async def test_the_installation_budget_holds_a_chat_message(env: Env) -> None:
     """AC2: with the installation budget spent, the chat message waits."""
     agent = await env.agent()
@@ -261,7 +300,7 @@ async def test_the_installation_budget_holds_a_chat_message(env: Env) -> None:
     await _spend(meter, None)
     with pytest.raises(BudgetExceededError):
         await _spend(meter, agent.id)
-    await env.waker.send_chat(agent.id, "inv-1", "hello")
+    await env.waker.send_chat(agent.id, "inv-1", "hello", operator=True)
     await env.waker.idle()
     assert starter.turns == []
     state = env.waker.chat_state("inv-1")
@@ -279,7 +318,7 @@ async def test_a_resume_after_an_operator_turn_stays_blocked(env: Env) -> None:
     with pytest.raises(BudgetExceededError):
         await _spend(meter, agent.id)
     starter.planned = [TurnOutcome(goal="open", progress=True)]
-    await env.waker.send_chat(agent.id, "inv-1", "start the plan")
+    await env.waker.send_chat(agent.id, "inv-1", "start the plan", operator=True)
     await env.waker.idle()
     assert len(starter.turns) == 1
     assert (await env.pending(agent)).kinds() == ["resume"]
@@ -309,7 +348,7 @@ async def test_an_installation_stop_of_an_operator_turn_resumes_blocked(
     # USD 0.30 of 0.40: the rest is above 0, but the next call of USD 0.15
     # does not fit. The refusal of the agent budget stays.
     await _spend(meter, None)
-    await env.waker.send_chat(agent.id, "inv-1", "hello")
+    await env.waker.send_chat(agent.id, "inv-1", "hello", operator=True)
     await env.waker.idle()
     assert len(starter.turns) == 1
     pending = await env.pending(agent)
@@ -354,7 +393,7 @@ async def test_an_operator_turn_takes_only_chat_reasons_during_its_run(
         await _spend(meter, agent.id)
     starter = _JoinStarter(waker=env.waker)
     env.waker.starter = starter
-    await env.waker.send_chat(agent.id, "inv-1", "first")
+    await env.waker.send_chat(agent.id, "inv-1", "first", operator=True)
     await asyncio.sleep(0)
     await asyncio.sleep(0)
     assert env.waker.running(agent.id)
@@ -362,7 +401,7 @@ async def test_an_operator_turn_takes_only_chat_reasons_during_its_run(
     assert state is not None
     assert (state["state"], state["reason"]) == ("running", OPERATOR_RUNS)
     await env.waker.request_decision(agent.id, {"request_id": "r1"})
-    await env.waker.send_chat(agent.id, "inv-2", "second")
+    await env.waker.send_chat(agent.id, "inv-2", "second", operator=True)
     starter.ready.set()
     await env.waker.idle()
     [joined] = starter.joined
@@ -381,7 +420,7 @@ async def test_a_turn_never_inherits_the_operator_value(env: Env) -> None:
     await env.waker.request_decision(agent.id, {"request_id": "r1"})
     token = current_operator.set(OperatorTurn(agent.id))
     try:
-        await env.waker.send_chat(agent.id, "inv-1", "hello")
+        await env.waker.send_chat(agent.id, "inv-1", "hello", operator=True)
     finally:
         current_operator.reset(token)
     await env.waker.idle()
@@ -402,7 +441,7 @@ async def test_without_operator_left_a_spent_budget_holds_the_chat(
         return Decimal(0)
 
     env.waker.parts.budget_left = spent
-    await env.waker.send_chat(agent.id, "inv-1", "hello")
+    await env.waker.send_chat(agent.id, "inv-1", "hello", operator=True)
     await env.waker.idle()
     assert starter.turns == []
 
@@ -437,7 +476,9 @@ async def test_the_real_runner_sees_the_operator_turn(rig: Rig) -> None:
     await waker.load()
     waker.starter = rig.runner
     try:
-        future = await waker.send_chat(agent.id, "inv-1", "why do you not run?")
+        future = await waker.send_chat(
+            agent.id, "inv-1", "why do you not run?", operator=True
+        )
         found = await asyncio.wait_for(future, 30)
         await waker.idle()
     finally:
@@ -458,3 +499,97 @@ def test_the_operator_flag_survives_the_queue_row() -> None:
     assert InvocationRequest.from_json(request.to_json()).operator is True
     plain = InvocationRequest("a" * 32, "event")
     assert InvocationRequest.from_json(plain.to_json()).operator is False
+
+
+# ------------------------------------------------------------ component
+
+
+def _component() -> CodeComponent:
+    return CodeComponent(
+        None,
+        code_agents=lambda: True,
+        max_workers=lambda: 4,
+        sandbox_limits=dict,
+        workspace_quota_mb=lambda: None,
+        workspace_max_entries=lambda: None,
+    )
+
+
+async def test_the_code_component_passes_the_operator_flag(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B1: ``CodeComponent.chat`` gives the typed flag of the invocation to
+    the waker, and the waker stores it in the chat message."""
+    agent = await env.agent()
+    code = _component()
+    code._waker = env.waker
+    monkeypatch.setattr(code, "enabled", lambda: True)
+    for count, (operator, ident) in enumerate(((True, "inv-1"), (False, "inv-2"))):
+        request = InvocationRequest(
+            agent.id, "chat", text="hi", conversation_id="ui", operator=operator
+        )
+        task = asyncio.ensure_future(code.chat(agent, ident, request))
+        expected = count + 1
+
+        def started(expected: int = expected) -> bool:
+            return len(env.starter.turns) >= expected
+
+        await wait_until(started)
+        await env.waker.idle()
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+    flags = [
+        (m["invocation_id"], m.get("operator"))
+        for _, wake, _ in env.starter.turns
+        for m in wake.chat
+    ]
+    assert flags == [("inv-1", True), ("inv-2", None)]
+
+
+async def test_a_reload_inside_an_operator_turn_has_no_operator_value(
+    env: Env,
+) -> None:
+    """S1: an operator turn can change the agent definition. The ``agents``
+    event reaches the listener in the task of the turn. The reload task
+    that it starts makes a guard judge call: that call must not skip the
+    agent budget."""
+    code = _component()
+    seen: list[OperatorTurn | None] = []
+
+    class _Runtime:
+        def enabled(self) -> bool:
+            return True
+
+        async def reload(self, _agent_id: str, _reason: str) -> None:
+            # The judge call of ``_check_guarded`` runs in this task.
+            seen.append(current_operator.get())
+
+    code._runtime = _Runtime()  # type: ignore[assignment]
+    token = current_operator.set(OperatorTurn("a1"))
+    try:
+        code._on_change(ChangeEvent("agents", "updated", "a1"))
+        code._on_built("a1")
+        assert current_operator.get() == OperatorTurn("a1")
+    finally:
+        current_operator.reset(token)
+    await asyncio.gather(*code._tasks)
+    assert seen == [None, None]
+
+
+async def test_a_runtime_background_reload_has_no_operator_value() -> None:
+    """S1: the runtime starts a ``life`` reload in the background after an
+    invocation. The task does not keep the operator value."""
+    seen: list[OperatorTurn | None] = []
+
+    async def reload() -> None:
+        seen.append(current_operator.get())
+
+    holder = SimpleNamespace(_tasks=set())
+    token = current_operator.set(OperatorTurn("a1"))
+    try:
+        CodeRuntime._spawn(holder, reload())  # type: ignore[arg-type]
+    finally:
+        current_operator.reset(token)
+    await asyncio.gather(*holder._tasks)
+    assert seen == [None]
