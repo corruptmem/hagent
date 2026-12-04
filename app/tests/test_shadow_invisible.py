@@ -10,7 +10,11 @@ names the mode. These tests scan the texts that reach the agent:
 - the descriptions and the argument schemas of the tools of code agents and
   of their turns;
 - the app skills of code agents;
-- the client library ``hagent`` (the generated modules and the program).
+- the client library ``hagent`` (the generated modules and the program);
+- ``agent.toml`` (TASK-147): the core that the app renders holds no mode,
+  so the file of a shadow agent equals the file of a live agent;
+- the texts of the judge of the guarded paths (TASK-147): its questions,
+  prompts and reasons do not name the mode.
 
 The results of a write in each mode are in ``test_code_shadow.py``
 (``test_a_shadow_write_gives_the_result_of_a_live_write``), and the read
@@ -26,10 +30,25 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-from hagent_app.code import capabilities, conversation, goal, refusal, waker, wakes
+from hagent_app.agents.store import parse_definition
+from hagent_app.code import (
+    capabilities,
+    conversation,
+    goal,
+    guard,
+    guard_apply,
+    guard_model,
+    guard_service,
+    refusal,
+    waker,
+    wakes,
+)
+from hagent_app.envs.files import EnvFiles
+from hagent_app.repos.render import AGENT_TOML, core_of, layout_files
 from hagent_app.tools import conversation_tools, tree_tools
 from hagent_app.tools.base import Tool
 from hagent_app.tools.executor import ALL_TOOLS, CODE_TOOL_NAMES
+from helpers.agents import definition
 
 import hagent
 
@@ -47,6 +66,19 @@ PROMPT_MODULES: tuple[ModuleType, ...] = (
 )
 
 
+# The modules of the judge of the guarded paths (TASK-109). Their texts
+# reach the judge, and the judge reasons reach the agent.
+GUARD_MODULES: tuple[ModuleType, ...] = (
+    guard,
+    guard_apply,
+    guard_model,
+    guard_service,
+)
+# A name of the run mode: the word shadow, the core key ``core.mode``, or
+# the mode key of the core.
+MODE_NAME = re.compile(r"shadow|core\.mode|\bmode key\b|\blive mode\b", re.I)
+
+
 def _texts(value: Any) -> Iterator[str]:
     if isinstance(value, str):
         yield value
@@ -59,8 +91,10 @@ def _texts(value: Any) -> Iterator[str]:
             yield from _texts(item)
 
 
-def _constants() -> Iterator[tuple[str, str]]:
-    for module in PROMPT_MODULES:
+def _constants(
+    modules: tuple[ModuleType, ...] = PROMPT_MODULES,
+) -> Iterator[tuple[str, str]]:
+    for module in modules:
         for name, value in vars(module).items():
             if name.startswith("__") or isinstance(value, ModuleType):
                 continue
@@ -133,3 +167,31 @@ def test_the_invocation_mode_has_no_shadow() -> None:
 
     assert contract.Mode.__value__.__args__ == ("live", "test")
     assert client_types.Mode.__value__.__args__ == ("live", "test")
+
+
+def test_agent_toml_does_not_hold_the_mode() -> None:
+    """TASK-147 AC1: the mode is an operator record of the app database.
+    The agent.toml of a new shadow agent equals the file of a live agent,
+    and its core has no mode key."""
+    env = EnvFiles(b"[project]\n", b"version = 1\n")
+    live = parse_definition(
+        json.dumps(definition(kind="code", operator_instructions="Rule."))
+    )
+    shadow = live.model_copy(update={"mode": "shadow"})
+    files = layout_files(shadow, env)
+    assert files[AGENT_TOML] == layout_files(live, env)[AGENT_TOML]
+    assert not SHADOW.search(files[AGENT_TOML].decode())
+    core = core_of(files[AGENT_TOML])
+    assert core is not None
+    assert "mode" not in core
+
+
+def test_the_guard_texts_do_not_name_the_mode() -> None:
+    """TASK-147 AC3: the judge questions, prompts and reasons do not name
+    the mode."""
+    named = [
+        where for where, text in _constants(GUARD_MODULES) if MODE_NAME.search(text)
+    ]
+    assert named == []
+    assert not any(MODE_NAME.search(q) for q in guard.DEFAULT_QUESTIONS)
+    assert not any(MODE_NAME.search(q) for q in guard.GuardConfig().questions)

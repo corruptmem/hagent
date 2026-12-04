@@ -1006,6 +1006,10 @@ in live mode (TASK-150). **Shadow mode is
 invisible to agents.** The agent gets the result of a live write, and no
 prompt, skill, tool text, result, error, log or status that the agent can
 read names the mode. Only the operator UI and the management API show it.
+The mode is an operator record of the app database. No file of the agent
+repository holds it (TASK-147). A call that needs approval takes the
+approval flow of live mode, and the approval request tells the approver
+that the write is recorded only.
 
 **Extension.** The tool system accepts more tool groups later, for example
 web search or notifications. Each group declares its own scope format.

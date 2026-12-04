@@ -1,10 +1,11 @@
 ---
 id: TASK-147
 title: Move the run mode out of the agent repository; approvals for recorded writes
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder'
 created_date: '2026-12-04 13:27'
-updated_date: '2026-12-04 15:01'
+updated_date: '2026-12-04 16:16'
 labels:
   - app
   - shadow
@@ -28,8 +29,30 @@ TASK-146 hid shadow mode from agent-visible text, but a code agent's agent.toml 
 - [ ] #5 The scan test of TASK-146 also checks agent.toml and the guard texts; docs updated
 <!-- AC:END -->
 
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Mode stays an operator field of the agent definition in the app DB (versions, UI, API unchanged). Add mode to NOT_IN_CORE in repos/render.py: the [core] rendering leaves it out, and definition_data takes it from the current definition, so an accepted [core] and a core request never change it.
+2. Migration: the start sync of each code agent re-renders [core] without mode and commits it as operator (no rendered_part_restored event, the written record matches). A mode change gives the same core bytes, so no commit. Test both.
+3. Guard: drop core.mode from the wider-reach judge question and from wider_reach().
+4. Executor: remove the shadow approval_required refusal. Run the approval hook before the shadow step, so a shadow call waits for the approver (or gets approval_pending for operator.request_call) as in live mode, then the shadow step records it (output.set runs). Calls from code stay refused in both modes.
+5. Approvals: summarize() adds an operator-only line that the write is recorded only when ctx.shadow; the agent-visible decision data does not hold the summary.
+6. Tests: test_shadow_invisible scans a rendered agent.toml and the guard texts; test_code_shadow approval tests (turn call waits and is recorded, request_call files, output.set, summary line, agent result same as live); render/guard tests updated.
+7. Docs: design-code-first 7.1 and 16, design.md, api.md; changes/TASK-147.md.
+<!-- SECTION:PLAN:END -->
+
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 From the TASK-150 review: with own outputs now real in shadow mode, an approval rule on output.set makes the shadow approval gap (approval_required) matter for own outputs too. AC4 must cover output.set.
+
+Implemented on branch task-147.
+
+Part (a): the mode stays a field of the agent definition (the operator record in the app DB, with versions; UI and API unchanged). render.NOT_IN_CORE now holds mode, so [core] of agent.toml leaves it out and definition_data takes it from the current definition: an accepted [core] or a core request cannot change it (a mode key that the agent writes is ignored, and the sync writes the core back). A mode change gives the same core bytes: no commit. Migration of existing agents: the start sync re-renders each code agent's [core] without mode as an operator commit, with no rendered_part_restored event (the written record matches the old part). No DB migration was needed for the mode. Guard: the wider-reach question and wider_reach() no longer name core.mode.
+
+Part (b): the executor gets Tool.shadow_action before the approval. refuse fails at once (no approver sees a request that cannot run). Then the approval hook runs in both modes; a record call sends Prepared.recorded_only. The approval row gets recorded=1 (migration 20261204160511_approval_recorded_only, ALTER TABLE ADD COLUMN, no revert needed) and summarize() adds RECORDED_ONLY_LINE. The agent never sees summary or recorded (decision_data and the pending-request prompt hold neither). The replay of an accepted recorded request runs with force_shadow (stays recorded after a switch to live), and ApprovalService.approved() refuses with approval_stale when a recorded request meets a call that would not be recorded. output.set (shadow_action run) gets a normal approval and runs for real. Calls from code keep approval_required in both modes.
+
+Tests: test_shadow_invisible (agent.toml of a shadow agent equals a live one, no mode key; guard module texts and default questions do not name the mode), test_code_shadow (same approval flow and results in both modes, output.set approval, refused shared-store write reaches no approver), test_operator_requests (recorded request, live request has no line, stays recorded after switch to live, gate refuses a non-recorded run, waiting call tells the approver), test_code_repos (mode not in repo, mode change makes no commit, sync removes the mode of an old core), test_code_guard updated. Touched test files run via the test slot: 1389 passed, 3 skipped (test_approvals, test_code_capabilities, test_code_guard, test_code_repos, test_code_shadow, test_guardrails_rollback, test_manage_changes, test_operator_requests, test_tools_no_writer, test_shadow_invisible, test_tool_executor, test_code_async_approvals, test_chat_approvals, test_api_approvers, test_code_calls, test_migrations, test_shadow_overlay, test_changelog, test_manage_tools, test_turns, test_code_turn_tools, test_code_conversation). ruff, ruff format and mypy strict (501 files) pass. Full check not run.
+
+Not done / for the lead: old git commits and .hagent history keep mode = "shadow" (no history rewrite; documented in design-code-first 16). A judge question that an agent copied into its own [judge] table stays. Audit rows do not carry the approval ID (same as live). Frontend unchanged: the summary carries the recorded-only line in the Requests tab, notification and chat.
 <!-- SECTION:NOTES:END -->

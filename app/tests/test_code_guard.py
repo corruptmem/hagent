@@ -195,7 +195,7 @@ LIGHTS = {"level": "control", "scope": {"domains": ["light"]}}
 def _core(**changes: Any) -> bytes:
     """The ``[core]`` block that the app writes for a code agent with
     ``changes``: the real field names, not hand-written TOML."""
-    data = definition(kind="code", operator_instructions="x", mode="shadow")
+    data = definition(kind="code", operator_instructions="x")
     data.update(changes)
     return core_block(parse_definition(json.dumps(data))).encode()
 
@@ -203,7 +203,6 @@ def _core(**changes: Any) -> bytes:
 @pytest.mark.parametrize(
     ("old", "new"),
     [
-        ({}, {"mode": "live"}),
         ({}, {"tools": {"manage": True}}),
         ({}, {"tools": {"peer": True}}),
         ({}, {"tools": {"ha": LIGHTS}}),
@@ -290,22 +289,45 @@ def test_the_missed_reach_fields_are_flagged(
 
 
 def test_a_deleted_key_is_read_with_its_default() -> None:
-    """Review S3: a core without the ``mode`` key parses as the default
-    (``live``). The reach flag reads the parsed core, so the delete of
-    ``mode = "shadow"`` is a wider reach."""
-    old = _core()
+    """Review S3: a core without a key parses as its default. The reach
+    flag reads the parsed core, so the delete of a limit is a wider
+    reach."""
+    old = _core(budget={"daily_usd": 1.0})
     lines = old.decode().splitlines(keepends=True)
-    assert any(line.startswith("mode = ") for line in lines)
-    new = "".join(x for x in lines if not x.startswith("mode = ")).encode()
+    assert any(line.startswith("daily_usd = ") for line in lines)
+    new = "".join(x for x in lines if not x.startswith("daily_usd = ")).encode()
     base = parse_definition(
-        json.dumps(definition(kind="code", operator_instructions="x", mode="shadow"))
+        json.dumps(definition(kind="code", operator_instructions="x"))
     )
     assert (
-        parse_definition(json.dumps(definition_data(base, core_of(new) or {}))).mode
-        == "live"
+        parse_definition(
+            json.dumps(definition_data(base, core_of(new) or {}))
+        ).budget.daily_usd
+        is None
     )
     assert "reach" in guard.flags(Change(AGENT_TOML, old, new), base)
     assert "reach" not in guard.flags(Change(AGENT_TOML, new, old), base)
+
+
+def test_the_core_does_not_hold_the_mode() -> None:
+    """TASK-147: the mode is an operator record of the app database. The
+    core of agent.toml does not hold it, and a mode key that the agent
+    writes into the core changes nothing."""
+    live = parse_definition(
+        json.dumps(definition(kind="code", operator_instructions="x"))
+    )
+    shadow = live.model_copy(update={"mode": "shadow"})
+    assert core_block(live) == core_block(shadow)
+    core = core_of(core_block(shadow).encode())
+    assert core is not None
+    assert "mode" not in core
+    for written in ("live", "shadow"):
+        data = definition_data(shadow, {**core, "mode": written})
+        assert parse_definition(json.dumps(data)).mode == "shadow"
+    assert not guard.wider_reach(
+        guard.parsed_core(core_block(shadow).encode(), shadow),
+        guard.parsed_core(core_block(live).encode(), live),
+    )
 
 
 def test_a_judge_edit_is_flagged_apart() -> None:
@@ -709,13 +731,15 @@ async def test_an_operator_change_is_accepted_with_no_judge_call(env: Env) -> No
     checker = env.checker()
     judge = Judge("yes")
     assert await checker.check(agent, source="turn_start", model=judge.model()) == []
-    agent = await env.put(agent, mode="shadow", operator_instructions="New rule.")
+    agent = await env.put(
+        agent, budget={"daily_usd": 3.5}, operator_instructions="New rule."
+    )
     tree = env.service.paths(agent.id).tree
     before = (tree / AGENT_TOML).read_bytes()
     assert await checker.check(agent, source="turn_start", model=judge.model()) == []
     assert judge.calls == 0
     assert (tree / AGENT_TOML).read_bytes() == before
-    assert b'mode = "shadow"' in before
+    assert b"daily_usd = 3.5" in before
 
 
 async def test_an_accepted_core_becomes_a_definition_version(env: Env) -> None:

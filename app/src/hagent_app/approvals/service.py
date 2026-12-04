@@ -133,7 +133,7 @@ _COLUMNS = (
     "summary, request, approvers, targets, problems, status, finished_at, "
     "answered_by, answered_via, reason, diff, "
     "mode, kind, origin, tool_call_id, arguments, question, answer, result, "
-    "run_at, delivered_at, dedupe_key, "
+    "run_at, delivered_at, dedupe_key, recorded, "
     # The channel follows from the source of the invocation: a request of a
     # chat turn goes to the chat. The invocation row never changes source.
     "CASE WHEN EXISTS (SELECT 1 FROM invocations i WHERE"
@@ -223,6 +223,10 @@ class ApprovalRecord:
     delivered_at: str | None = None
     dedupe_key: str | None = None
     channel: str = "notify"
+    # TASK-147: the write is recorded only (shadow mode), also its run
+    # after an accept. For the operator only: ``decision_data`` leaves it
+    # out.
+    recorded: bool = False
 
     @classmethod
     def from_row(cls, row: Sequence[Any]) -> ApprovalRecord:
@@ -257,7 +261,8 @@ class ApprovalRecord:
             run_at=row[26],
             delivered_at=row[27],
             dedupe_key=row[28],
-            channel=row[29],
+            recorded=bool(row[29]),
+            channel=row[30],
         )
 
     def to_json(self) -> dict[str, Any]:
@@ -289,6 +294,7 @@ class ApprovalRecord:
             "answer": self.answer,
             "result": self.result,
             "delivered_at": self.delivered_at,
+            "recorded": self.recorded,
         }
 
 
@@ -311,13 +317,23 @@ def safe_name(agent_name: str) -> str:
     return cleaned or "(unnamed)"
 
 
+# The line of the approval text of a write that the app records only
+# (TASK-147). The approver sees it; the agent never does.
+RECORDED_ONLY_LINE = (
+    "Shadow mode: the app records this write and does not carry it out."
+)
+
+
 def summarize(agent_name: str, tool: str, prepared: Prepared) -> str:
     """The notification text. It uses only checked services and entities.
 
     The text never contains free-form service data, so a model cannot write
-    a misleading prompt to the approver.
+    a misleading prompt to the approver. A recorded write
+    (``Prepared.recorded_only``) gets ``RECORDED_ONLY_LINE``.
     """
     lines = [f"Agent '{safe_name(agent_name)}' asks to run {tool}."]
+    if prepared.recorded_only:
+        lines.append(RECORDED_ONLY_LINE)
     if tool == ADMIN_CHANGE:
         lines.extend(_admin_lines(prepared.request))
     if prepared.diff is not None:
@@ -655,6 +671,7 @@ class ApprovalService:
                 question=None,
                 diff=prepared.diff,
                 key=request_key(ctx.agent.id, "call", tool, request),
+                recorded=prepared.recorded_only,
             )
         except Exception:
             _LOG.exception("cannot file an approval request")
@@ -726,6 +743,14 @@ class ApprovalService:
             return ApprovalOutcome(
                 False, "approval_stale", "the approval request does not fit the call"
             )
+        if record.recorded and not prepared.recorded_only:
+            # The approver accepted a recorded write: the run must not
+            # carry it out (TASK-147). Fail closed.
+            return ApprovalOutcome(
+                False,
+                "approval_stale",
+                "the call changed since the approval: the approver saw another request",
+            )
         key = request_key(ctx.agent.id, "call", tool, dict(prepared.request))
         if key != record.dedupe_key:
             return ApprovalOutcome(
@@ -759,6 +784,7 @@ class ApprovalService:
         question: Mapping[str, Any] | None,
         diff: Any,
         key: str,
+        recorded: bool = False,
     ) -> Filed | ApprovalOutcome:
         """File a request, or return the refusal of the runaway limit. A
         refused request gets no row and no notification."""
@@ -787,6 +813,7 @@ class ApprovalService:
             if arguments is None
             else json_text.dumps(dict(arguments), default=str),
             None if question is None else json_text.dumps(dict(question), default=str),
+            int(recorded),
         )
 
         def run(conn: sqlite3.Connection) -> Filed | None:
@@ -809,9 +836,9 @@ class ApprovalService:
                     "INSERT INTO approval_requests (id, created_at, expires_at, "
                     "agent_id, agent_version, invocation_id, tool, summary, "
                     "request, approvers, diff, status, mode, kind, origin, "
-                    "tool_call_id, dedupe_key, arguments, question) VALUES "
-                    "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'async', ?, ?, "
-                    "?, ?, ?, ?)",
+                    "tool_call_id, dedupe_key, arguments, question, recorded) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'async', "
+                    "?, ?, ?, ?, ?, ?, ?)",
                     values,
                 )
                 return Filed(request_id, new=True)
@@ -1338,6 +1365,7 @@ class ApprovalService:
             None
             if prepared.diff is None
             else json_text.dumps(prepared.diff, default=str),
+            int(prepared.recorded_only),
         )
 
         def run(conn: sqlite3.Connection) -> None:
@@ -1345,8 +1373,8 @@ class ApprovalService:
                 conn.execute(
                     "INSERT INTO approval_requests (id, created_at, expires_at, "
                     "agent_id, agent_version, invocation_id, tool, summary, request, "
-                    "approvers, diff, status) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')",
+                    "approvers, diff, recorded, status) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')",
                     values,
                 )
 
