@@ -300,9 +300,11 @@ The integration does this:
   the ID `sensor.utility_room_climate_fusion_absolute_humidity`.
 - It renames each output entity once to its clean ID, and only while the
   entity ID is the ID that HA made from the old names. An entity ID that
-  the user changed stays. The registry option `names_cleaned` (domain
-  `hagent`) marks a checked entity. The integration logs each rename.
-  HA keeps the history of a renamed entity.
+  the user changed stays. When another entity has the clean ID, the old
+  ID also stays: the integration never makes a `_2` ID. The registry
+  option `names_cleaned` (domain `hagent`) marks a checked entity. The
+  integration logs each rename and each kept old ID at WARNING, with the
+  old and the new ID. HA keeps the history of a renamed entity.
 - It puts each output whose `device` names a listed device on that
   device. Another output stays on the agent device. When `device`
   changes, it moves the entity in the entity registry.

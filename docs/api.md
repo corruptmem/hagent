@@ -3539,7 +3539,10 @@ output name: the device "Climate" in the area Bedroom and the output
 "Temperature" give `sensor.bedroom_climate_temperature`. So a device name
 does not start with the room, and an output name does not start with the
 room or the device name. The integration removes such a leading name
-(TASK-154).
+(TASK-154). An area that HA does not have is ignored, so the room is then
+missing from the ID. When HA may not have the area, keep the room in the
+device name. Do not rename an existing device or output only to clean its
+name: the integration renames the old entity IDs once.
 
 `self.create` and `self.update` with `kind: "device"` take this spec.
 Unknown keys fail with `invalid_spec`.

@@ -205,3 +205,40 @@ async def test_old_ids_are_renamed_at_a_restart(
         lambda: (s := hass.states.get(NEW_AH)) is not None and s.state == "Hall",
     )
     assert hass.states.get(OLD_AH) is None
+
+
+async def test_a_taken_clean_id_keeps_the_old_id(
+    hass: HomeAssistant,
+    fake_app: FakeApp,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Another entity has the clean ID: the old ID stays, not a "_2" ID."""
+    make_areas(hass)
+    with monkeypatch.context() as old:
+        old.setattr(runtime, "clean_name", lambda name, _prefixes: name.strip())
+        old.setattr(runtime.HagentRuntime, "_clean_output_ids", lambda *_: None)
+        fake_app.agents = [agent(devices=[FUSION, HEATING], outputs=OUTPUTS[:2])]
+        await setup_entry(hass, fake_app)
+        await wait_for(hass, lambda: entity_id(hass, "mrt") is not None)
+        assert entity_id(hass, "ah") == OLD_AH
+    entities = er.async_get(hass)
+    other = entities.async_get_or_create(
+        "sensor",
+        "test",
+        "other",
+        suggested_object_id=NEW_AH.removeprefix("sensor."),
+    )
+    assert other.entity_id == NEW_AH
+
+    await fake_app.drop()
+    await wait_for(hass, lambda: entity_id(hass, "mrt") == NEW_MRT)
+    assert entity_id(hass, "ah") == OLD_AH
+    entry = entities.async_get(OLD_AH)
+    assert entry is not None
+    assert entry.options[DOMAIN][NAMES_CLEANED] is True
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert f"hagent: kept {OLD_AH}; the clean ID {NEW_AH} is not available" in (
+        warnings
+    )
+    assert any(f"renamed {OLD_MRT} to {NEW_MRT}" in m for m in warnings)

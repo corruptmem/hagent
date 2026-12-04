@@ -774,8 +774,10 @@ class HagentRuntime:
         The runtime renames an entity only while its entity ID is the ID
         that HA made from the old names: the area, the device name and the
         output name from the agent. An entity ID that the user changed
-        stays. Each checked entity gets the registry option
-        ``names_cleaned``, so that the check runs once.
+        stays. When another entity has the clean ID, the old ID stays too.
+        Each rename and each kept old ID goes to the HA log at WARNING. Each
+        checked entity gets the registry option ``names_cleaned``, so that
+        the check runs once.
 
         The runtime calls it after the entities wrote the new snapshot: a
         registry change writes the state of a live entity at once, and that
@@ -809,12 +811,29 @@ class HagentRuntime:
             if entry.entity_id == old:
                 clean = clean_name(raw_output, prefixes)
                 parts = " ".join(p for p in (area, device, clean) if p)
-                new_id = entities.async_get_available_entity_id(
+                preferred = f"{entry.domain}.{slugify(parts)}"
+                available = entities.async_get_available_entity_id(
                     entry.domain, parts, current_entity_id=entry.entity_id
                 )
-                if new_id != entry.entity_id:
-                    entities.async_update_entity(entry.entity_id, new_entity_id=new_id)
-                    _LOGGER.info("hagent: renamed %s to %s (clean names)", old, new_id)
+                if available != preferred:
+                    # Another entity has the clean ID: a "_2" ID is worse
+                    # than the old one, so the old ID stays.
+                    _LOGGER.warning(
+                        "hagent: kept %s; the clean ID %s is not available",
+                        old,
+                        preferred,
+                    )
+                elif available != entry.entity_id:
+                    entities.async_update_entity(
+                        entry.entity_id, new_entity_id=available
+                    )
+                    new_id = available
+                    _LOGGER.warning(
+                        "hagent: renamed %s to %s (clean names); update the "
+                        "automations and dashboards that use the old ID",
+                        old,
+                        new_id,
+                    )
             options[NAMES_CLEANED] = True
             entities.async_update_entity_options(new_id, DOMAIN, options)
 
