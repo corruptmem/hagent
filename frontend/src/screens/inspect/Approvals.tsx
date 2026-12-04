@@ -3,7 +3,12 @@ import { ExplainedHeader } from "../../components/Explain";
 import { Intro } from "../../components/helpText";
 import { useState } from "react";
 import { api } from "../../api/client";
-import { approvalQuery, approvalsQuery, keys } from "../../api/queries";
+import {
+  approvalQuery,
+  approvalsQuery,
+  haUsersQuery,
+  keys,
+} from "../../api/queries";
 import { ChangeDiff } from "../../components/ChangeDiff";
 import { DeliveryProblems } from "../../components/DeliveryProblems";
 import { ErrorMessage } from "../../components/ErrorMessage";
@@ -133,7 +138,13 @@ export function Approvals() {
 export function ApprovalView({ approvalId }: { approvalId: string }) {
   const client = useQueryClient();
   const request = useQuery(approvalQuery(approvalId));
+  const users = useQuery(haUsersQuery());
   const agentName = useAgentNames();
+  // The HA user that answered, by name. An unknown user shows its ID, so
+  // an answer of an automation user (TASK-144) is always visible.
+  const names = new Map((users.data?.users ?? []).map((u) => [u.id, u.name]));
+  const userName = (id: string | null) =>
+    id === null ? "no user" : (names.get(id) ?? id);
   const answer = useMutation({
     mutationFn: (decision: "accept" | "reject") =>
       api.answerApproval(approvalId, decision),
@@ -155,6 +166,9 @@ export function ApprovalView({ approvalId }: { approvalId: string }) {
         Status: <StatusChip tone={statusTone(a.status)}>{a.status}</StatusChip>
         {a.reason ? ` (${a.reason})` : ""}. Created {when(a.created_at)},
         expires {when(a.expires_at)}.
+        {a.answered_by
+          ? ` Answered by ${userName(a.answered_by)}${a.answered_via ? ` via ${a.answered_via}` : ""}.`
+          : ""}
       </p>
       <CodeBlock label="Summary">{a.summary}</CodeBlock>
       <ChangeDiff diff={a.diff} />
@@ -220,6 +234,7 @@ export function ApprovalView({ approvalId }: { approvalId: string }) {
               <tr>
                 <th>Received</th>
                 <th>Decision</th>
+                <th>User</th>
                 <ExplainedHeader label="Via" term="approval.via" />
                 <ExplainedHeader label="Outcome" term="approval.outcome" />
               </tr>
@@ -229,6 +244,7 @@ export function ApprovalView({ approvalId }: { approvalId: string }) {
                 <tr key={`${ans.received_at}-${ans.via}`}>
                   <td>{when(ans.received_at)}</td>
                   <td>{ans.decision}</td>
+                  <td>{userName(ans.user_id)}</td>
                   <td>{ans.via}</td>
                   <td>{ans.outcome}</td>
                 </tr>

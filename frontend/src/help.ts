@@ -730,6 +730,11 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     name: "Approvers",
     help: "Select the HA users who can accept or reject a tool call that needs approval. Each approver gets a phone notification with Accept and Reject actions. A request from the Chat tab goes to the chat, not to the phones.",
   },
+  "approvals.api_approvers": {
+    label: "",
+    name: "API-only approvers",
+    help: "Optional, for each approver. An API-only approver answers only through the management API, for example the HA user of an automation client. It gets no phone notification and makes no delivery problem. It can answer each request, also a chat request. Each answer records the HA user that gave it.",
+  },
   "approvals.other": {
     label: "Other user IDs",
     help: "One HA user ID (32 hexadecimal characters) on each line, for a user that the list does not show. Find the ID in HA under Settings, People, Users.",
