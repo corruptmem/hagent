@@ -210,7 +210,9 @@ async def test_a_free_budget_keeps_one_chat_message_at_a_time(henv: Env) -> None
         first = await router.submit(_chat_request(agent, "one"))
         second = await router.submit(_chat_request(agent, "two"))
         await wait_until(lambda: bool(env.starter.turns))
-        await asyncio.sleep(0.05)
+        # The router keeps the second message in its queue: only ``_pump``
+        # sends it, and only after the first one ends.
+        assert _waiting(router, agent) == [second.invocation_id]
         assert env.waker.chat_state(second.invocation_id) is None
         env.starter.gate.set()
         await asyncio.wait_for(first.result(), 5)
@@ -221,6 +223,14 @@ async def test_a_free_budget_keeps_one_chat_message_at_a_time(henv: Env) -> None
         [first.invocation_id],
         [second.invocation_id],
     ]
+
+
+def _waiting(router: RouterComponent, agent: Agent) -> list[str]:
+    """The IDs of the chat messages that wait in the router chat queue of
+    ``agent``. A message in this queue has not reached the waker."""
+    key = _chat_request(agent, "").queue_key
+    lane = router._lanes.get(key)
+    return [] if lane is None else [j.id for j in lane.waiting]
 
 
 async def _held(env: Env, ident: str) -> None:
@@ -286,3 +296,144 @@ async def test_a_budget_stop_marks_a_waiting_message_as_held(henv: Env) -> None:
     state = env.waker.chat_state("inv-1")
     assert state is not None
     assert (state["state"], state["reason"]) == ("pending", BUDGET_HELD)
+
+
+async def test_a_turn_that_takes_a_held_message_holds_the_chat_queue(
+    henv: Env,
+) -> None:
+    """Review S1: a held message holds the router chat queue again when a
+    turn takes it. So the next message waits in the router and cannot join
+    that turn before its next model request (``deliver``)."""
+    env = henv
+    agent = await env.agent()
+    meter, starter = _bind(env, agent_daily_budget_usd=0.10)
+    with pytest.raises(BudgetExceededError):
+        await _spend(meter, agent.id)
+    router = RouterComponent(turns=None)  # type: ignore[arg-type]
+    router.code = ChatCode(env.waker)
+    await router.start(_ctx(env.db, env.base))
+    try:
+        a = await router.submit(_chat_request(agent, "A"))
+        await _held(env, a.invocation_id)
+        meter.set_agent_budgets({agent.id: 5.0})
+        starter.gate = asyncio.Event()
+        await env.waker.tick()
+        await wait_until(lambda: bool(starter.turns))
+        [(_, _, turn_id)] = starter.turns
+        c = await router.submit(_chat_request(agent, "C"))
+        assert _waiting(router, agent) == [c.invocation_id]
+        assert env.waker.chat_state(c.invocation_id) is None
+        # The real runner calls ``deliver`` before each model request.
+        assert await env.waker.deliver(agent.id, turn_id) is None
+        starter.gate.set()
+        await asyncio.wait_for(a.result(), 5)
+        await asyncio.wait_for(c.result(), 5)
+    finally:
+        await router.stop()
+    assert [[m["invocation_id"] for m in w.chat] for _, w, _ in starter.turns] == [
+        [a.invocation_id],
+        [c.invocation_id],
+    ]
+
+
+async def test_a_budget_stop_after_a_hold_frees_the_chat_queue_again(
+    henv: Env,
+) -> None:
+    """Review S1: a held message runs when the budget is free, and the
+    budget stops its turn. The message is held again and frees the router
+    chat queue again. A later flagged message gets an operator turn."""
+    env = henv
+    agent = await env.agent()
+    meter, starter = _bind(env, agent_daily_budget_usd=0.10)
+    with pytest.raises(BudgetExceededError):
+        await _spend(meter, agent.id)
+    router = RouterComponent(turns=None)  # type: ignore[arg-type]
+    router.code = ChatCode(env.waker)
+    await router.start(_ctx(env.db, env.base))
+    try:
+        a = await router.submit(_chat_request(agent, "A"))
+        await _held(env, a.invocation_id)
+        meter.set_agent_budgets({agent.id: 5.0})
+        starter.gate = asyncio.Event()
+        await env.waker.tick()
+        await wait_until(lambda: bool(starter.turns))
+        # The budget is spent again: the metered call of the turn fails, and
+        # the turn ends as held.
+        meter.set_agent_budgets({agent.id: 0.10})
+        starter.gate.set()
+        await env.waker.idle()
+        await _held(env, a.invocation_id)
+        starter.gate = None
+        flagged = await router.submit(_flagged(agent, "a person asks"))
+        result = await asyncio.wait_for(flagged.result(), 5)
+        assert (result.status, result.path) == ("ok", "conversation")
+        assert not a.done()
+    finally:
+        await router.stop()
+    assert [[m["invocation_id"] for m in w.chat] for _, w, _ in starter.turns] == [
+        [a.invocation_id],
+        [flagged.invocation_id],
+    ]
+    assert starter.operators == [None, OperatorTurn(agent.id)]
+
+
+async def test_the_hold_signals_run_on_each_change(henv: Env) -> None:
+    """A message calls ``on_held`` each time the budget holds it, and
+    ``on_taken`` each time a turn takes it while held."""
+    env = henv
+    agent = await env.agent()
+    meter, starter = _bind(env, agent_daily_budget_usd=0.10)
+    with pytest.raises(BudgetExceededError):
+        await _spend(meter, agent.id)
+    signals: list[str] = []
+    await env.waker.send_chat(
+        agent.id,
+        "inv-1",
+        "hello",
+        on_held=lambda: signals.append("held"),
+        on_taken=lambda: signals.append("taken"),
+    )
+    assert signals == ["held"]
+    # A second hold reason while held calls nothing.
+    assert await env.turn() == []
+    assert signals == ["held"]
+    meter.set_agent_budgets({agent.id: 5.0})
+    starter.gate = asyncio.Event()
+    await env.waker.tick()
+    await wait_until(lambda: bool(starter.turns))
+    assert signals == ["held", "taken"]
+    meter.set_agent_budgets({agent.id: 0.10})
+    starter.gate.set()
+    await env.waker.idle()
+    assert signals == ["held", "taken", "held"]
+
+
+async def test_held_unflagged_messages_do_not_refuse_a_flagged_message(
+    henv: Env,
+) -> None:
+    """A full chat queue of unflagged messages that the agent budget holds
+    refuses the next unflagged message, but not a flagged message: it
+    starts an operator turn."""
+    env = henv
+    agent = await env.agent()
+    meter, starter = _bind(env, agent_daily_budget_usd=0.10)
+    with pytest.raises(BudgetExceededError):
+        await _spend(meter, agent.id)
+    router = RouterComponent(turns=None)  # type: ignore[arg-type]
+    router.code = ChatCode(env.waker)
+    await router.start(_ctx(env.db, env.base))
+    size = RouterConfig().assist_queue_size
+    try:
+        for n in range(size):
+            handle = await router.submit(_chat_request(agent, f"message {n}"))
+            await _held(env, handle.invocation_id)
+        refused = await router.submit(_chat_request(agent, "one too many"))
+        result = await asyncio.wait_for(refused.result(), 5)
+        assert (result.status, result.error_code) == ("error", "queue_full")
+        flagged = await router.submit(_flagged(agent, "a person asks"))
+        result = await asyncio.wait_for(flagged.result(), 5)
+        assert (result.status, result.path) == ("ok", "conversation")
+    finally:
+        await router.stop()
+    [(_, wake, _)] = starter.turns
+    assert [m["invocation_id"] for m in wake.chat] == [flagged.invocation_id]

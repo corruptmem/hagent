@@ -234,6 +234,7 @@ class ChatCode:
         request: Any,
         *,
         on_held: Callable[[], None] | None = None,
+        on_taken: Callable[[], None] | None = None,
     ) -> ChatReply:
         future = await self.waker.send_chat(
             agent.id,
@@ -241,6 +242,7 @@ class ChatCode:
             request.text,
             operator=request.operator,
             on_held=on_held,
+            on_taken=on_taken,
         )
         try:
             return await future
@@ -468,6 +470,7 @@ class TestCode:
         request: Any,
         *,
         on_held: Callable[[], None] | None = None,
+        on_taken: Callable[[], None] | None = None,
     ) -> Any:
         msg = "no chat here"
         raise AssertionError(msg)

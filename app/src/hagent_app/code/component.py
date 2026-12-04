@@ -258,11 +258,13 @@ class CodeComponent:
         request: InvocationRequest,
         *,
         on_held: Callable[[], None] | None = None,
+        on_taken: Callable[[], None] | None = None,
     ) -> ChatReply:
         """Send one chat message to the conversation of a code agent and
         wait until a turn answers it (``Waker.send_chat``). Raise
         ``ChatRefusedError`` when no turn can answer it now. ``on_held``
-        runs once when the budget holds the message (TASK-151)."""
+        runs each time the budget holds the message, and ``on_taken`` each
+        time a turn takes the held message (TASK-151)."""
         waker = self._waker
         if waker is None or not self.enabled():
             raise ChatRefusedError(
@@ -274,6 +276,7 @@ class CodeComponent:
             request.text or "",
             operator=request.operator,
             on_held=on_held,
+            on_taken=on_taken,
         )
         try:
             return await future

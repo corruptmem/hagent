@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-04 14:37'
-updated_date: '2026-12-04 14:52'
+updated_date: '2026-12-04 15:06'
 labels:
   - app
   - bug
@@ -38,6 +38,8 @@ Live 2026-12-04: a code agent's chat invocation from before the 0.5.38 upgrade h
 5. Tests in app/tests/test_chat_held.py (live case), design 9.6 text, changes/TASK-151.md.
 
 6. Held messages still count toward the chat queue size (_Lane.held in _mode_refusal), so the bounded pending wake (MAX_ITEMS 50) never drops a message without notice. A turn that the budget stops marks the other pending chat messages held.
+
+7. Review S1: on_held runs on each change to BUDGET_HELD, and a new on_taken runs when a turn takes the held message. The router sets job.released True/False from the two signals, so a taken held message holds the chat queue again. A flagged message counts only held flagged messages toward the queue bound.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -49,4 +51,6 @@ Behaviour change: held messages that run when the budget is free run in one turn
 Tests: test_chat_held.py (4 tests). The live-case test times out with on_held=None in the router. Touched suites (test_chat_held, test_code_chat, test_operator_turns, test_code_wakes, test_router, test_chat, test_changelog) pass; ruff and mypy pass. Full check not run (lead runs it after merge).
 
 Review follow-up: a released job was neither waiting nor active, so held messages had no bound; Wake.add_chat keeps the last 50 and would drop the oldest without notice. _mode_refusal now counts held jobs (waiting + held >= assist_queue_size, default 10). A turn stopped by the budget now calls _mark_held for the other pending messages. I did not spawn _after on a held turn: if budget_left reports free while the meter refuses, it could loop. Tests: 6 in test_chat_held.py, stable over 8 runs; touched suites pass.
+
+Review S1 fix: _ChatWait.held tracks the hold. set_reason(BUDGET_HELD) calls on_held on each change into the hold; take() (maybe_start, deliver, send_chat) calls on_taken when the message was held. Router: _release sets released True and pumps; _take_lane sets released False. Both are idempotent. Queue bound: _Lane.held(operator=True) counts only held flagged messages, so held unflagged messages never refuse a flagged one; each kind has its own bound (default 10 + 10, below the pending-wake limit of 50). The sleep-based negative check now asserts that the second message waits in the router lane. New tests: router-level S1 probe (also calls deliver), budget stop after a hold then a flagged message, signal order held/taken/held, queue bound for flagged messages. Mutation checks: each new test fails with its fix reverted. Touched suites: 210 passed; ruff and mypy pass.
 <!-- SECTION:NOTES:END -->

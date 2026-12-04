@@ -103,10 +103,13 @@ conversation turn only for them:
   value explicitly, so a later turn never inherits it.
 - **Held chat messages** (TASK-151). The router sends the chat messages of
   an agent one at a time. When the budget holds a message (its reason is
-  ``BUDGET_HELD``), its ticket calls ``on_held`` once, and the router
-  frees the chat queue. The message keeps its place in the pending wake,
-  so the held messages run in their order when the budget is free. A
-  later flagged message reaches the waker and starts an operator turn.
+  ``BUDGET_HELD``), its ticket calls ``on_held``, and the router frees the
+  chat queue. When a turn takes the held message, its ticket calls
+  ``on_taken``, and the router holds the chat queue again. So no other
+  message joins the turn of a held message. A held message keeps its place
+  in the pending wake, so the held messages run in their order when the
+  budget is free. A later flagged message reaches the waker and starts an
+  operator turn.
 
 With the setting ``code_agents`` off, each intake and each timer does
 nothing, and ``blocked`` returns nothing. ``blocked`` lists the
@@ -272,21 +275,38 @@ class _ChatWait:
     turn_id: int | None = None
     # The typed operator flag of the message (TASK-142).
     operator: bool = False
-    # Runs once when the budget holds the message (TASK-151): the router
-    # then frees the chat queue for the next message.
+    # The hold signals of the router (TASK-151). ``on_held`` runs each time
+    # the budget holds the message: the router then frees the chat queue for
+    # the next message. ``on_taken`` runs each time a turn takes the held
+    # message: the router then holds the chat queue again.
     on_held: Callable[[], None] | None = None
+    on_taken: Callable[[], None] | None = None
+    # True after ``on_held`` and before ``on_taken``.
+    held: bool = False
 
     def set_reason(self, reason: str | None) -> None:
-        """Set the reason of a pending message. ``BUDGET_HELD`` calls
-        ``on_held`` once."""
+        """Set the reason of a pending message. A change to ``BUDGET_HELD``
+        calls ``on_held``."""
         self.reason = reason
-        if reason != BUDGET_HELD or self.on_held is None:
+        if reason == BUDGET_HELD and not self.held:
+            self.held = True
+            self._signal(self.on_held)
+
+    def take(self, turn_id: int, reason: str | None) -> None:
+        """A turn takes the message. A held message calls ``on_taken``."""
+        self.state, self.turn_id, self.reason = "running", turn_id, reason
+        if self.held:
+            self.held = False
+            self._signal(self.on_taken)
+
+    @staticmethod
+    def _signal(hook: Callable[[], None] | None) -> None:
+        if hook is None:
             return
-        hook, self.on_held = self.on_held, None
         try:
             hook()
         except Exception:
-            _LOG.exception("the hold callback of a chat message failed")
+            _LOG.exception("the hold signal of a chat message failed")
 
 
 class TurnStarter(Protocol):
@@ -1055,7 +1075,7 @@ class Waker:
         if await self._merge(agent_id, lambda wake: wake.add_chat(dict(message))):
             self._kick(agent_id)
 
-    async def send_chat(
+    async def send_chat(  # noqa: PLR0913 - keyword-only signals
         self,
         agent_id: str,
         invocation_id: str,
@@ -1063,6 +1083,7 @@ class Waker:
         *,
         operator: bool = False,
         on_held: Callable[[], None] | None = None,
+        on_taken: Callable[[], None] | None = None,
     ) -> asyncio.Future[ChatReply]:
         """Merge the chat message ``invocation_id`` of the operator once and
         try to start a turn now. Return the future of its ticket. Raise
@@ -1073,10 +1094,12 @@ class Waker:
         budget of the agent is spent, only a flagged message starts an
         operator turn (TASK-142).
 
-        ``on_held`` runs once when the budget holds the message, now or
+        ``on_held`` runs each time the budget holds the message, now or
         later (TASK-151). The router then frees its chat queue: the message
         keeps its place in the pending wake, and a later flagged message
-        can start an operator turn."""
+        can start an operator turn. ``on_taken`` runs each time a turn
+        takes the held message. The router then holds its chat queue again,
+        so no unheld message joins that turn."""
         if not self.enabled():
             raise ChatRefusedError(
                 "code_runtime_missing",
@@ -1097,7 +1120,7 @@ class Waker:
             future = asyncio.get_running_loop().create_future()
             wait = self._chats[invocation_id] = _ChatWait(agent_id, future)
         wait.operator = operator
-        wait.on_held = on_held
+        wait.on_held, wait.on_taken = on_held, on_taken
         message: dict[str, Any] = {
             "invocation_id": invocation_id,
             "text": text,
@@ -1129,7 +1152,7 @@ class Waker:
                 and self.running(agent_id)
                 and invocation_id in _chat_ids(turn.wake)
             ):
-                wait.state, wait.turn_id = "running", turn.turn_id
+                wait.take(turn.turn_id, wait.reason)
             else:
                 answered = await self.parts.db.run(merge)
                 if answered is not None:
@@ -1400,9 +1423,7 @@ class Waker:
             state.stop = None
             state.ending = False
             for wait in self._chat_waits(started.wake):
-                wait.state = "running"
-                wait.reason = OPERATOR_RUNS if operator else None
-                wait.turn_id = started.turn_id
+                wait.take(started.turn_id, OPERATOR_RUNS if operator else None)
             if operator:
                 self._hold_unflagged(agent_id)
             state.task = asyncio.ensure_future(self._run(agent, starter, started))
@@ -1455,9 +1476,7 @@ class Waker:
                 return None
             started.wake.merge(joined)
             for wait in self._chat_waits(joined):
-                wait.state = "running"
-                wait.reason = OPERATOR_RUNS if started.operator else None
-                wait.turn_id = turn_id
+                wait.take(turn_id, OPERATOR_RUNS if started.operator else None)
         self._publish(agent_id, "turn_extended")
         return joined
 

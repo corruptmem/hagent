@@ -1242,7 +1242,11 @@ the next turn of a code agent. A held message stays `running` in the
 router, but it frees the chat queue. The next message then reaches the
 pending wake after it, so the held messages keep their order. A later
 message with the operator flag can start an operator turn (section 17).
-The chat shows a held message as waiting for the budget.
+When a turn takes a held message, the message holds the chat queue again.
+So no other message joins that turn. A held message without the operator
+flag never refuses a flagged message: the chat queue bounds the held
+messages of each kind separately. The chat shows a held message as waiting
+for the budget.
 
 Changes to rules, schedules and the definition take effect between
 invocations, never during one. An invocation uses the versions that were
