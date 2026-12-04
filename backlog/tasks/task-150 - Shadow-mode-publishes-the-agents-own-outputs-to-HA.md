@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-04 14:37'
-updated_date: '2026-12-04 14:52'
+updated_date: '2026-12-04 14:55'
 labels:
   - app
   - integration
@@ -49,4 +49,6 @@ Staleness/overview no longer take the mode; mode_since and history.unchanged_sin
 Not changed (scope): the executor still refuses an approval-gated call of a shadow agent with approval_required before the shadow step, also for output.set. A shadow agent with an approval rule on output thus still differs from live. Left for the lead to decide.
 Upgrade note: an agent in shadow at upgrade shows its last live value in HA until its next write.
 Tests: touched app tests (test_link, test_outputs, test_output_history, test_code_required_outputs, test_code_shadow, test_shadow_overlay, test_shadow_invisible, test_changelog and the wider code_* set) pass; integration pytest 91 passed; typecheck-integration, ruff, mypy, frontend eslint/prettier/tsc and outputs vitest pass. Full check not run.
+
+Follow-up check: approval-gated calls of a shadow agent (also output.set) stay refused with approval_required; TASK-147 AC4 owns the shadow approval flow, so this task does not change it. mise run test-integration: 91 passed (tests) and 20 passed (tests_ha2611). The generated client library has no diff.
 <!-- SECTION:NOTES:END -->
