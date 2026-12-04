@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.41
+
+- Fix: a chat message of a code agent that waits for the budget no longer blocks the later chat messages. When the budget holds a message, the router frees the chat queue of the agent. A later message from the chat route then starts an operator turn. The held messages run in their order when the budget is free. The chat shows a held message as waiting for the budget, also when it arrives during an operator turn (TASK-151).
+
 ## 0.5.40
 
 - Change: in shadow mode, a code agent keeps its managed outputs and managed devices in HA. They are the agent's own entities, not external entities, so they work as in live mode. `output.set` and the outputs of a valid result set the values in HA, and the write history gets live writes. A switch between live and shadow mode no longer removes or recreates the output entities: the entity IDs, names, areas and the HA history stay. Shadow mode still records HA service calls, admin changes, peer messages and writes to shared stores, and the shadow writes route and the audit log still list them (TASK-150).
