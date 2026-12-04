@@ -1,11 +1,11 @@
 ---
 id: TASK-142
 title: Operator turns run when the agent budget is spent
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-04 12:33'
-updated_date: '2026-12-04 12:54'
+updated_date: '2026-12-04 13:41'
 labels:
   - app
   - budget
@@ -22,12 +22,12 @@ Code agents now own their budget in agent.toml [core] (TASK-109), so the operato
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A chat turn that a person starts runs when the agent's daily budget is spent; each provider call in it is metered and counts toward the agent's spend and the installation spend
-- [ ] #2 The installation budget still stops an operator turn (it is the operator's own global limit; the operator can raise it in settings)
-- [ ] #3 Turns started by events, timers, wakes, resumes, fix attempts and the agent itself stay blocked by a spent agent budget, also when they follow an operator turn
-- [ ] #4 Chat compaction that a person starts follows the same rule
-- [ ] #5 The budget repair issue and the UI show that the budget is spent, and that operator turns still run; the link status stays honest
-- [ ] #6 docs/design.md, docs/design-code-first.md and docs/api.md describe the rule; tests cover the operator bypass and the blocked agent-started turns
+- [x] #1 A chat turn that a person starts runs when the agent's daily budget is spent; each provider call in it is metered and counts toward the agent's spend and the installation spend
+- [x] #2 The installation budget still stops an operator turn (it is the operator's own global limit; the operator can raise it in settings)
+- [x] #3 Turns started by events, timers, wakes, resumes, fix attempts and the agent itself stay blocked by a spent agent budget, also when they follow an operator turn
+- [x] #4 Chat compaction that a person starts follows the same rule
+- [x] #5 The budget repair issue and the UI show that the budget is spent, and that operator turns still run; the link status stays honest
+- [x] #6 docs/design.md, docs/design-code-first.md and docs/api.md describe the rule; tests cover the operator bypass and the blocked agent-started turns
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -54,4 +54,12 @@ Tests: app/tests/test_operator_turns.py (meter, waker, request JSON), test_chat.
 
 Review follow-up: added a test with the real ConversationRunner (the model requests see OperatorTurn in the turn task) and a router test that a job submitted from an operator context runs with its own request value (a mutation check confirmed both router tests fail without the router line). Checked: InvocationRequest.from_json reads only stored rows, and only the chat route sets operator, so no caller can forge the flag. No budget gate runs before the meter on the pipeline path. help.ts (budget.daily_usd) updated. design-code-first now says the commands and test runs of the turn (run_command, code.test_invoke) inherit the value: they run in the turn task.
 Limits: AC4 for code agents: there is no person-started compaction for code agents (Compact now shows for pipeline agents only), so only the pipeline path has it. AC5 for pipeline agents: the UI shows no running note in their chat turns; the repair issue text covers both kinds.
+
+Lead: review B1 (typed flag dropped for code agents) and S1 (background tasks inherited the value) fixed in 95327e5d; re-review approved with no findings. AC4: only pipeline agents have a person-started compaction; AC5: running note in code chat only.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Person-started chat turns run when the agent's daily budget is spent; the typed operator flag goes from the chat route to the stored message, only flagged messages run in that state, background tasks reset it; every call stays metered and the installation budget still applies; the repair issue stays. Verified by test_operator_turns and touched tests, a review and a re-review.
+<!-- SECTION:FINAL_SUMMARY:END -->
