@@ -17,6 +17,12 @@ Terms:
 - **Declared input** (TASK-83): an HA entity that a code agent declares in
   ``agent.toml``. The command ``input`` stores its new value and starts an
   invocation of the agent code with the source ``input``.
+- **Run mark** (TASK-153): the start or the end of an invocation of an
+  agent. A run mark sends the snapshot of the agent at most once in each
+  ``agent_update_seconds``. A mark in the interval waits until the
+  interval ends, and the snapshot then holds the newest data. So an agent
+  that runs every few seconds does not fill the HA recorder. Each other
+  change (definition, outputs, inputs, blocked fingerprints) sends at once.
 """
 
 from __future__ import annotations
@@ -30,6 +36,7 @@ import sqlite3
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from decimal import Decimal
+from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 import aiohttp
@@ -40,10 +47,13 @@ from hagent_app.agents.models import AgentNotFoundError
 from hagent_app.config import SUPERVISOR_WS_URL
 from hagent_app.http.errors import ApiError, json_response
 from hagent_app.http.events import ChangeEvent, ChangeEvents
+from hagent_app.link import durations as duration_rows
 from hagent_app.link.config import LinkConfig
 from hagent_app.link.protocol import (
     APPROVAL_DELIVERY,
     INVALID_MESSAGE,
+    LAST_INVOCATION,
+    LAST_TURN,
     LINK_PATH,
     MAX_MESSAGE_BYTES,
     MAX_OUTPUTS_BYTES,
@@ -198,6 +208,10 @@ class LinkComponent:
         self._service: AgentSwitch | None = None
         self._connections: set[_Connection] = set()
         self._dirty: set[str] = set()
+        # The loop time of the last snapshot of each agent, and the
+        # deferred run marks (TASK-153).
+        self._sent_at: dict[str, float] = {}
+        self._deferred: dict[str, asyncio.TimerHandle] = {}
         self._wake = asyncio.Event()
         self._last: dict[str, dict[str, Any]] = {}
         # The agents whose outputs the link leaves out for their size, so
@@ -246,6 +260,9 @@ class LinkComponent:
             self._unsubscribe = None
         for conn in list(self._connections):
             conn.close()
+        for handle in self._deferred.values():
+            handle.cancel()
+        self._deferred.clear()
         for task in self._tasks:
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
@@ -618,6 +635,7 @@ class LinkComponent:
             status = STATUS_IDLE
         found = await self._link_outputs(agent)
         outputs, devices = (None, None) if found is None else found
+        durations = await self._durations_of(agent)
         snapshot = agent_snapshot(
             agent,
             status=status,
@@ -629,10 +647,26 @@ class LinkComponent:
             inputs=await self._link_inputs(agent),
             budgets=budgets,
             devices=devices,
+            durations=durations,
         )
         if outputs is not None:
             self._fit_outputs(snapshot, outputs)
         return snapshot
+
+    async def _durations_of(self, agent: Agent) -> dict[str, dict[str, Any] | None]:
+        """The run durations of the snapshot (revision 10, TASK-153). A
+        field that the app cannot read stays out of the snapshot."""
+        assert self._ctx is not None  # noqa: S101 - set before connections
+        readers = [(LAST_INVOCATION, duration_rows.last_invocation)]
+        if agent.definition.kind == "code":
+            readers.append((LAST_TURN, duration_rows.last_turn))
+        found: dict[str, dict[str, Any] | None] = {}
+        for key, reader in readers:
+            try:
+                found[key] = await self._ctx.db.run(partial(reader, agent_id=agent.id))
+            except Exception:
+                _LOG.warning("no %s for agent %s", key, agent.id, exc_info=True)
+        return found
 
     async def _blocked_of(self, agent: Agent) -> tuple[str, ...]:
         if self._blocked is None or agent.definition.kind != "code":
@@ -698,8 +732,26 @@ class LinkComponent:
             conn.send(message)
 
     def _mark(self, agent_id: str) -> None:
+        """Send the snapshot of the agent at once. The snapshot also
+        holds the change of a deferred run mark."""
+        handle = self._deferred.pop(agent_id, None)
+        if handle is not None:
+            handle.cancel()
         self._dirty.add(agent_id)
         self._wake.set()
+
+    def _mark_run(self, agent_id: str) -> None:
+        """A run mark (TASK-153): send the snapshot at most once in each
+        ``agent_update_seconds``."""
+        if agent_id in self._deferred:
+            return
+        loop = asyncio.get_running_loop()
+        sent = self._sent_at.get(agent_id)
+        interval = self._config.agent_update_seconds
+        if sent is None or loop.time() - sent >= interval:
+            self._mark(agent_id)
+            return
+        self._deferred[agent_id] = loop.call_at(sent + interval, self._mark, agent_id)
 
     def _on_change(self, event: ChangeEvent) -> None:
         # ``outputs`` (task-64): a managed output of the agent changed.
@@ -719,7 +771,7 @@ class LinkComponent:
                 self._broadcast({"type": APPROVAL_DELIVERY, "problems": problems})
 
     def _on_activity(self, agent_id: str, _running: int) -> None:
-        self._mark(agent_id)
+        self._mark_run(agent_id)
 
     def _on_result(self, result: InvocationResult) -> None:
         if result.parent_agent_id is not None:
@@ -739,7 +791,7 @@ class LinkComponent:
         data = result.to_data()
         data["agent_id"] = result.agent_id
         self._broadcast({"type": "result", "delivered": delivered, "result": data})
-        self._mark(result.agent_id)
+        self._mark_run(result.agent_id)
 
     async def _refresher(self) -> None:
         """Send the snapshot of each changed agent."""
@@ -757,11 +809,13 @@ class LinkComponent:
                         if agent_id in self._sub_agents:
                             continue
                         self._last.pop(agent_id, None)
+                        self._sent_at.pop(agent_id, None)
                         self._withheld.discard(agent_id)
                         self._broadcast({"type": "agent_removed", "agent_id": agent_id})
                     else:
                         snapshot = await self._snapshot(agent)
                         self._broadcast({"type": "agent", "agent": snapshot})
+                        self._sent_at[agent_id] = asyncio.get_running_loop().time()
                 except Exception:
                     _LOG.exception("could not send the snapshot of %s", agent_id)
 

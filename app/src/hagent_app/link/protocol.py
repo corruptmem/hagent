@@ -1,4 +1,4 @@
-"""Messages of the integration link, version 1, revision 9. See ``docs/link.md``.
+"""Messages of the integration link, version 1, revision 10. See ``docs/link.md``.
 
 Each message is one JSON object in one WebSocket text frame. ``type`` names
 the message. A command from the integration has an integer ``id``. The app
@@ -29,9 +29,13 @@ from hagent_app.turns.models import Attachment
 # adds the approval delivery problems; TASK-150: revision 8 sends the
 # outputs and devices of a code agent in shadow mode as in live mode. It
 # adds no field, so an integration of each revision reads it; TASK-152:
-# revision 9 adds the output field ``attributes``).
+# revision 9 adds the output field ``attributes``; TASK-153: revision 10
+# adds the run durations ``last_invocation`` and ``last_turn``).
 PROTOCOL_VERSION = 1
-PROTOCOL_REVISION = 9
+PROTOCOL_REVISION = 10
+# The snapshot fields of the run durations (revision 10, TASK-153).
+LAST_INVOCATION = "last_invocation"
+LAST_TURN = "last_turn"
 # The ``hello`` field and the message type of the approval delivery
 # problems (revision 7, TASK-138).
 APPROVAL_DELIVERY = "approval_delivery"
@@ -238,6 +242,7 @@ def agent_snapshot(  # noqa: PLR0913
     inputs: list[dict[str, Any]] | None = None,
     budgets: list[dict[str, Any]] | None = None,
     devices: list[dict[str, Any]] | None = None,
+    durations: Mapping[str, Mapping[str, Any] | None] | None = None,
 ) -> dict[str, Any]:
     """The ``agent`` object of the ``hello`` and ``agent`` messages.
 
@@ -265,6 +270,11 @@ def agent_snapshot(  # noqa: PLR0913
     ``inputs`` is the complete list of the declared inputs of a code agent,
     with their values (revision 4, TASK-83). ``None`` leaves the field out
     for the same reason.
+
+    ``durations`` maps ``last_invocation`` and, for a code agent,
+    ``last_turn`` to their duration objects or ``None`` (revision 10,
+    TASK-153, ``link/durations.py``). A key that is not in the map stays
+    out of the snapshot: the app could not read it.
     """
     definition = agent.definition
     snapshot = {
@@ -290,6 +300,8 @@ def agent_snapshot(  # noqa: PLR0913
         snapshot["inputs"] = list(inputs)
     if budgets is not None:
         snapshot["budgets"] = [dict(b) for b in budgets]
+    for key, value in (durations or {}).items():
+        snapshot[key] = None if value is None else dict(value)
     return snapshot
 
 

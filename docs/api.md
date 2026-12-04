@@ -6055,6 +6055,16 @@ for each turn in `code_turns` of an agent that the database holds, with
 the cost from the provider calls. Earlier turns have no tool calls in the
 trace.
 
+#### Run durations in HA
+
+The integration link sends the duration of the last run and of the last
+conversation turn of each agent, with the mean and the 95th percentile
+of the last 100 (TASK-153, `docs/link.md`, "Run durations"). It reads the
+same rows as this route: the duration is `finished_at` minus
+`started_at`. HA shows them as the sensors "Last run duration" and "Last
+turn duration" of the agent device. The turn rows feed only the turn
+sensor.
+
 ### Invocation summary
 
 `GET api/inspect/invocations/summary?agent_id=&since=&until=&bucket=&dry_run=`

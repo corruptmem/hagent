@@ -1,5 +1,5 @@
-"""The status, last-result and cost-today sensors of each agent, and the
-managed output sensors (task-64)."""
+"""The status, last-result, cost-today and run duration sensors of each
+agent, and the managed output sensors (task-64)."""
 
 from __future__ import annotations
 
@@ -10,11 +10,12 @@ from homeassistant.components.sensor import (
     SensorEntity,
     SensorStateClass,
 )
+from homeassistant.const import UnitOfTime
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import OUTPUTS_WITHHELD, STATE_MAX_CHARS
+from .const import LAST_INVOCATION, LAST_TURN, OUTPUTS_WITHHELD, STATE_MAX_CHARS
 from .entity import (
     HagentAgentEntity,
     HagentConfigEntry,
@@ -41,9 +42,24 @@ async def async_setup_entry(
             AgentStatusSensor(runtime, agent_id),
             AgentLastResultSensor(runtime, agent_id),
             AgentCostSensor(runtime, agent_id),
+            AgentDurationSensor(runtime, agent_id, LAST_INVOCATION),
         ]
 
+    def turn_factory(runtime: HagentRuntime, agent_id: str) -> list[Entity]:
+        return [AgentDurationSensor(runtime, agent_id, LAST_TURN)]
+
     setup_agent_platform(hass, entry, async_add_entities, "sensor", factory)
+    # Only a code agent has conversation turns. The snapshot of a code agent
+    # holds ``blocked`` from revision 3 on, so an app before revision 10
+    # also gives the turn sensor, with the state unknown (TASK-153).
+    setup_agent_platform(
+        hass,
+        entry,
+        async_add_entities,
+        "turn_sensor",
+        turn_factory,
+        lambda agent: "blocked" in agent,
+    )
     setup_output_platform(hass, entry, async_add_entities, "sensor", HagentOutputSensor)
 
 
@@ -121,6 +137,59 @@ class AgentCostSensor(HagentAgentEntity, SensorEntity):
         """The spend of today."""
         value = self.agent.get("cost_today_usd")
         return None if value is None else float(value)
+
+
+class AgentDurationSensor(HagentAgentEntity, SensorEntity):
+    """The duration of the last run of the agent, in seconds (TASK-153).
+
+    ``last_invocation``: the last invocation (a handler run of a code agent
+    or a pipeline run). ``last_turn``: the last conversation turn of a code
+    agent. The state is unknown before the first run and with an app before
+    link revision 10. The state class ``measurement`` makes HA keep
+    long-term statistics.
+    """
+
+    _attr_device_class = SensorDeviceClass.DURATION
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = UnitOfTime.SECONDS
+    _attr_suggested_display_precision = 2
+
+    def __init__(self, runtime: HagentRuntime, agent_id: str, field: str) -> None:
+        key = f"{field}_duration"
+        super().__init__(runtime, agent_id, key)
+        self._attr_translation_key = key
+        self._field = field
+
+    @property
+    def _run(self) -> dict[str, Any]:
+        run = self.agent.get(self._field)
+        return run if isinstance(run, dict) else {}
+
+    @property
+    def native_value(self) -> float | None:
+        """The duration of the last run."""
+        value = self._run.get("duration_s")
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            return None
+        return float(value)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """The kind, the end time, the status and the rolling figures."""
+        run = self._run
+        return {
+            name: run.get(name)
+            for name in (
+                "kind",
+                "status",
+                "ended_at",
+                "invocation_id",
+                "count",
+                "mean_s",
+                "p95_s",
+            )
+            if name in run
+        }
 
 
 class HagentOutputSensor(HagentOutputEntity, SensorEntity):

@@ -1,9 +1,11 @@
 ---
 id: TASK-153
 title: Execution time entity per agent
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder'
 created_date: '2026-12-04 17:15'
+updated_date: '2026-12-04 17:24'
 labels:
   - app
   - integration
@@ -26,3 +28,20 @@ The operator wants to see in HA how long each agent's runs take. Each agent devi
 - [ ] #4 Updates are rate-limited so a fast agent (runs every few seconds) does not flood the recorder; link revision bumped compatibly
 - [ ] #5 Tests in the app and the integration; docs/link.md, docs/api.md and the integration docs describe the sensors
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. App: new module link/durations.py reads the invocations table. It gives two objects per agent: last_invocation (rows that are not turn rows, not forks, not chat rows answered by a turn, not coalesced, not dry runs) and last_turn (turn rows of code agents). Each object: duration_s, kind, status, ended_at, and over the last 100 runs: count, mean_s, p95_s.
+2. Link revision 10: optional snapshot fields last_invocation and last_turn (last_turn only for code agents). Old integrations ignore them.
+3. Rate limit in the link refresher: at most one agent message per agent per link.agent_update_seconds (default 10 s). A deferred agent is sent at the end of the interval with the newest snapshot. hello, result and agent_removed are not delayed.
+4. Integration: AgentInvocationDurationSensor (all agents) and AgentTurnDurationSensor (agents whose snapshot has last_turn), device_class duration, state_class measurement, unit s, attributes from the object. Unknown when the app sends no field.
+5. Tests: app test_link (stats, rate limit, revision, fixture), integration tests for both sensors and old-app snapshots.
+6. Docs: docs/link.md (fields, rate limit, revision 10), docs/link-messages.json, docs/api.md, strings/translations, changes/TASK-153.md.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Implemented. App: link/durations.py reads invocations (started_at to finished_at). last_invocation leaves out dry runs, coalesced, never-started, forks and chat rows of code agents (path conversation); it scans the newest 2000 rows of the agent by created_at (index invocations_agent) and keeps 100. last_turn reads the turn rows (source_key wake). Link revision 10. Run marks (_on_activity, _on_result) are throttled per agent by link.agent_update_seconds (default 10 s, not in config.yaml); other marks send at once and cancel a deferred mark. Integration: AgentDurationSensor for last_invocation (all agents) and last_turn (agents whose snapshot has blocked, so a code agent gets it also from an older app, with state unknown). Tests: app test_link (4 new, env sets agent_update_seconds 0), integration tests/test_durations.py (3). Ran test_link, test_code_wakes, test_changelog, both integration suites and typecheck-integration: all pass. Full check not run (lead runs it after merge).
+<!-- SECTION:NOTES:END -->

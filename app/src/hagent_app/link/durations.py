@@ -1,0 +1,112 @@
+"""The run durations of an agent for its duration sensors in HA (TASK-153).
+
+The link sends two duration objects in the agent snapshot (revision 10):
+
+- ``last_invocation``: the last finished invocation of the agent. For a
+  code agent, this is a handler run. For a pipeline agent, this is a
+  pipeline run.
+- ``last_turn``: the last finished conversation (model) turn of a code
+  agent. The turn rows of ``invocations`` (``code/turn_rows.py``) hold them.
+
+The two objects stay apart, so that a slow model turn does not hide the
+time of the handler.
+
+A **duration** is the time from ``started_at`` to ``finished_at`` of the
+row in ``invocations``, in seconds. The **window** is the last
+``WINDOW`` finished runs of the same kind. Each object also holds the mean
+and the 95th percentile (nearest rank) of the window.
+
+These rows are not runs of the agent, so the objects leave them out:
+dry runs, coalesced invocations, invocations that never started, forks
+(internal work, task-58), and chat invocations of a code agent (path
+``conversation``). A conversation turn answers such a chat invocation, so
+its time is in ``last_turn``.
+"""
+
+from __future__ import annotations
+
+import math
+import sqlite3
+from datetime import datetime
+from typing import Any
+
+# The most finished runs in the rolling figures.
+WINDOW = 100
+# The most recent rows of an agent that the invocation query reads. The
+# query skips turn rows and other rows that are not runs, so this bound
+# keeps its cost fixed for an agent with many such rows.
+SCAN_ROWS = 2_000
+
+_INVOCATIONS_SQL = (
+    "SELECT id, source, status, started_at, finished_at FROM ("
+    " SELECT id, source, path, status, started_at, finished_at, dry_run"
+    " FROM invocations WHERE agent_id = ?"
+    " ORDER BY created_at DESC LIMIT ?)"
+    " WHERE dry_run = 0 AND status IN ('ok', 'fallback', 'error', 'cancelled')"
+    " AND started_at IS NOT NULL AND finished_at IS NOT NULL"
+    # The turn rows of code agents (TASK-71): see ``_TURNS_SQL``.
+    " AND source NOT LIKE 'wake:%' AND source != 'fork'"
+    " AND (path IS NULL OR path != 'conversation')"
+    " LIMIT ?"
+)
+# The turn rows have the source key ``wake`` (``code/turn_rows.py``). The
+# index ``invocations_last_result`` starts with (agent_id, source_key).
+_TURNS_SQL = (
+    "SELECT id, source, status, started_at, finished_at FROM invocations"
+    " WHERE agent_id = ? AND source_key = 'wake' AND dry_run = 0"
+    " AND status IN ('ok', 'fallback', 'error', 'cancelled')"
+    " AND started_at IS NOT NULL AND finished_at IS NOT NULL"
+    " ORDER BY finished_at DESC LIMIT ?"
+)
+_TURN_PREFIX = "wake:"
+
+
+def last_invocation(conn: sqlite3.Connection, agent_id: str) -> dict[str, Any] | None:
+    """The ``last_invocation`` object of the agent, or ``None``."""
+    rows = conn.execute(_INVOCATIONS_SQL, (agent_id, SCAN_ROWS, WINDOW)).fetchall()
+    return duration_data([tuple(r) for r in rows])
+
+
+def last_turn(conn: sqlite3.Connection, agent_id: str) -> dict[str, Any] | None:
+    """The ``last_turn`` object of a code agent, or ``None``."""
+    rows = conn.execute(_TURNS_SQL, (agent_id, WINDOW)).fetchall()
+    return duration_data([tuple(r) for r in rows])
+
+
+def _seconds(started_at: str, finished_at: str) -> float:
+    start = datetime.fromisoformat(started_at)
+    end = datetime.fromisoformat(finished_at)
+    return max(0.0, (end - start).total_seconds())
+
+
+def kind_of(source: str) -> str:
+    """The invocation kind: the source, or the wake reasons of a turn row
+    (for example ``chat+schedule``)."""
+    return source.removeprefix(_TURN_PREFIX)
+
+
+def duration_data(rows: list[tuple[Any, ...]]) -> dict[str, Any] | None:
+    """The duration object of the rows ``(id, source, status, started_at,
+    finished_at)``, in any order. ``None`` for no row."""
+    runs = []
+    for inv_id, source, status, started_at, finished_at in rows:
+        try:
+            seconds = _seconds(started_at, finished_at)
+        except TypeError, ValueError:
+            continue
+        runs.append((str(finished_at), str(inv_id), str(source), str(status), seconds))
+    if not runs:
+        return None
+    finished_at, inv_id, source, status, seconds = max(runs)
+    values = sorted(r[4] for r in runs)
+    rank = math.ceil(0.95 * len(values)) - 1
+    return {
+        "invocation_id": inv_id,
+        "kind": kind_of(source),
+        "status": status,
+        "duration_s": round(seconds, 3),
+        "ended_at": finished_at,
+        "count": len(values),
+        "mean_s": round(sum(values) / len(values), 3),
+        "p95_s": round(values[rank], 3),
+    }

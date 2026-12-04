@@ -37,6 +37,12 @@ SHADOW_OUTPUTS_REVISION: Final = 8
 # The link revision that added the output field ``attributes`` (TASK-152).
 # An app before it sends no attributes: the entity then has none.
 ATTRIBUTES_REVISION: Final = 9
+# The link revision that added the run durations of an agent (TASK-153):
+# the snapshot fields ``last_invocation`` and ``last_turn``. An app before it
+# sends neither: the duration sensors then show unknown.
+DURATIONS_REVISION: Final = 10
+LAST_INVOCATION: Final = "last_invocation"
+LAST_TURN: Final = "last_turn"
 # The most output attributes that an entity shows, and the names that HA
 # sets itself. An output attribute with such a name could hide or replace
 # the value of HA, so the entity drops it (TASK-152). The app refuses them

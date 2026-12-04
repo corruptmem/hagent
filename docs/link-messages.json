@@ -1,9 +1,9 @@
 {
-  "_comment": "Example messages of the integration link, protocol 1, revision 7 (see docs/link.md). The app tests check that the app sends messages with these keys. The integration tests replay them from a fake app. IDs and values are placeholders.",
+  "_comment": "Example messages of the integration link, protocol 1, revision 10 (see docs/link.md). The app tests check that the app sends messages with these keys. The integration tests replay them from a fake app. IDs and values are placeholders.",
   "hello": {
     "type": "hello",
     "protocol": 1,
-    "revision": 7,
+    "revision": 10,
     "installation_id": "installation-1",
     "agents": [
       {
@@ -43,7 +43,17 @@
         ],
         "devices": [],
         "inputs": [],
-        "budgets": []
+        "budgets": [],
+        "last_invocation": {
+          "invocation_id": "inv-0",
+          "kind": "schedule",
+          "status": "ok",
+          "duration_s": 2.4,
+          "ended_at": "2026-01-01T08:00:00+00:00",
+          "count": 42,
+          "mean_s": 2.1,
+          "p95_s": 3.8
+        }
       }
     ],
     "approval_delivery": []
@@ -80,7 +90,9 @@
           "icon": "mdi:map-marker",
           "device": null,
           "value": "Lounge",
-          "attributes": {"source": "survey"},
+          "attributes": {
+            "source": "survey"
+          },
           "value_at": "2026-01-01T08:04:00+00:00",
           "context_id": "01JABCDEFGHJKMNPQRSTVWXYZ0"
         },
@@ -127,7 +139,17 @@
           "context_id": "01JABCDEFGHJKMNPQRSTVWXYZ1"
         }
       ],
-      "budgets": []
+      "budgets": [],
+      "last_invocation": {
+        "invocation_id": "inv-1",
+        "kind": "invoke",
+        "status": "ok",
+        "duration_s": 2.4,
+        "ended_at": "2026-01-01T08:05:00+00:00",
+        "count": 43,
+        "mean_s": 2.1,
+        "p95_s": 3.8
+      }
     }
   },
   "agent_removed": {
