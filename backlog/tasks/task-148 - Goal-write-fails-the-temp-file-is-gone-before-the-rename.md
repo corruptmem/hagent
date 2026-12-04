@@ -1,11 +1,11 @@
 ---
 id: TASK-148
 title: 'Goal write fails: the temp file is gone before the rename'
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-04 13:47'
-updated_date: '2026-12-04 16:13'
+updated_date: '2026-12-04 16:19'
 labels:
   - app
   - bug
@@ -22,9 +22,9 @@ On 2026-12-04 13:02:47 the live app logged two 'the goal write failed' errors 24
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The cause is found and described in the task notes
-- [ ] #2 Concurrent goal saves and tree operations (commit, cleanup, reset, restore) cannot lose or fail a goal write; a test reproduces the race
-- [ ] #3 A failed goal write is retried or reported to the agent and the operator, not only logged
+- [x] #1 The cause is found and described in the task notes
+- [x] #2 Concurrent goal saves and tree operations (commit, cleanup, reset, restore) cannot lose or fail a goal write; a test reproduces the race
+- [x] #3 A failed goal write is retried or reported to the agent and the operator, not only logged
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -50,4 +50,12 @@ Reader at 13:02:47: the goal panel query key holds the newest turn ID and status
 The stale mark of a failed turn-start write heals by itself: the next turn computes it again from operator_sha. The failure texts say that the file keeps the older goal until a later write succeeds. They do not ask for a retry, because a repeated set_goal or claim_goal_done adds history events.
 docs/api.md lists the note name goal_write_failed.
 Follow-ups, not in this task: (1) wait_for_milestone holds the old goal object across an await. A parallel set_goal can replace self.goal in that time, so the wait mark is lost in memory (the file is not lost). This existed before the task. (2) The UI shows the raw name 'Note: goal_write_failed'. A NOTE_PHRASES entry in the frontend would give a friendly name.
+
+Lead: review approved; S1 (time-neutral failure text) fixed and a readable transcript label added. Follow-up from the builder: wait_for_milestone can lose a wait mark in memory when set_goal runs in parallel (pre-existing).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Goal and plan reads no longer delete temp files; per-file write lock, bounded retries, ordered goal saves; failures reach the agent (tool texts, ModelRetry, prompt) and the operator (transcript note). Verified by test_brain_goal_writes (both races reproduce on the old code), touched suites (249 passed) and a review.
+<!-- SECTION:FINAL_SUMMARY:END -->
