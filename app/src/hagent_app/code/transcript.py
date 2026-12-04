@@ -710,8 +710,9 @@ def goal_write_text(detail: Mapping[str, Any]) -> str:
     """The text of the note of one ``goal_write_failed`` event (TASK-148)."""
     return (
         "The app could not write the goal file "
-        f"({detail.get('error', 'unknown error')}). The goal change holds in "
-        "this turn only: the next turn reads the old goal file."
+        f"({detail.get('error', 'unknown error')}). The goal change held in "
+        "this turn. The file kept the older goal until a later write of the "
+        "goal succeeded."
     )
 
 

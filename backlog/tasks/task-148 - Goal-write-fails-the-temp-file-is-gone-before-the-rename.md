@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-04 13:47'
-updated_date: '2026-12-04 16:09'
+updated_date: '2026-12-04 16:13'
 labels:
   - app
   - bug
@@ -45,4 +45,9 @@ Concurrent actors that can do this: the goal API (GET .../conversation/goal, tra
 Ruled out: git operations do not touch the brain folder of the tree. The brain commit uses a temporary index (read-tree/update-index/write-tree with index=). git__restore and agent_git.restore refuse or skip brain paths (PROTECTED_TOPS holds BRAIN_TOPS). The prune removes only history run folders. No git clean, checkout or reset runs on the tree.
 Fix: readers remove no temp file. A per-file threading lock serialises _write_json; only the writer under the lock removes stale temp files. A write retries up to WRITE_TRIES (3) times with a new temp file when the temp file is gone. brain.files skips the temp files (is_temp), so a commit never holds one. GoalState.save takes an asyncio.Lock and dumps the goal inside it, so the newest goal is the last write. save() returns False and sets write_error. set_goal, claim_goal_done and wait_for_milestone then return WRITE_FAILED; the write_file path raises ModelRetry; prompt_text names a failed write at the turn start. GoalOperator.report (new, default None) records the repository event goal_write_failed with the turn ID once each turn; transcript.refusal_notes shows it as a note of the turn.
 Tests: app/tests/test_brain_goal_writes.py (12 tests). The read and second-writer races fail on the old code and pass on the new code. The related goal, brain, transcript, files, conversation, refusal, cache-compaction and capabilities tests pass. ruff and mypy are clean. No migration and no frontend change: the transcript already renders note parts generically.
+
+Reader at 13:02:47: the goal panel query key holds the newest turn ID and status (frontend Goal.tsx, turnVersion). A new turn thus makes the panel fetch GET .../goal, which ran read_goal and read_plan. That fetch comes at the turn start, the same time as the stale-mark save after the operator-instructions change. This is the most likely remover. The log does not show the second failure's pair of actors.
+The stale mark of a failed turn-start write heals by itself: the next turn computes it again from operator_sha. The failure texts say that the file keeps the older goal until a later write succeeds. They do not ask for a retry, because a repeated set_goal or claim_goal_done adds history events.
+docs/api.md lists the note name goal_write_failed.
+Follow-ups, not in this task: (1) wait_for_milestone holds the old goal object across an await. A parallel set_goal can replace self.goal in that time, so the wait mark is lost in memory (the file is not lost). This existed before the task. (2) The UI shows the raw name 'Note: goal_write_failed'. A NOTE_PHRASES entry in the frontend would give a friendly name.
 <!-- SECTION:NOTES:END -->

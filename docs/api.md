@@ -1816,7 +1816,7 @@ A **part** has `kind` and `index`, and the fields of its kind:
 | `tool_call` | `tool_call_id`, `tool`, `category` (`tool`, `sub_agent`, `workflow` or `code`), `arguments` (JSON text), `status`, `result` (null before the result). |
 | `background_result` | `tool_call_id`, `tool`, `failed`, `text`: the result of a call that ran in the background. |
 | `compaction` | `source` (`summary` or `provider`), `text`: the summary. |
-| `note` | `name`, `text`: a message of a capability, for example a reminder. The name `refusal_recovery` marks a step of the refusal recovery (see "Refusal recovery"). The name `cache_compaction` marks a compaction before the prompt cache expired (see "Compaction before the cache expires"). These notes come after the other parts of the turn. |
+| `note` | `name`, `text`: a message of a capability, for example a reminder. The name `refusal_recovery` marks a step of the refusal recovery (see "Refusal recovery"). The name `cache_compaction` marks a compaction before the prompt cache expired (see "Compaction before the cache expires"). The name `goal_write_failed` marks a write of `.hagent/goal.json` that failed in the turn (TASK-148). `text` gives the error. These notes come after the other parts of the turn. |
 | `other` | `name`: a part of another type. |
 
 The parts `thinking`, `text` and `tool_call` also have `model`: the model

@@ -493,8 +493,8 @@ WRITE_FAILED_EVENT = "goal_write_failed"
 # The text for the model when the goal write of a tool call failed.
 WRITE_FAILED = (
     "The app could not write the goal file ({error}). The change holds in "
-    "this turn only: the next turn reads the old goal file. Call the tool "
-    "again; the operator sees the failure."
+    "this turn. The file keeps the older goal until a later write of the "
+    "goal succeeds. The operator sees the failure."
 )
 
 
@@ -1470,8 +1470,9 @@ class GoalState:
         if text and self.write_error is not None:
             text += (
                 " The app could not write the goal file at the start of this "
-                f"turn ({self.write_error}). The goal above holds in this turn "
-                "only; the operator sees the failure."
+                f"turn ({self.write_error}). The goal above holds in this "
+                "turn. The file keeps the older goal until a later write of "
+                "the goal succeeds. The operator sees the failure."
             )
         return text
 
