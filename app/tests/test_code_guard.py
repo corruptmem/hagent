@@ -44,7 +44,7 @@ from hagent_app.http import HttpServer
 from hagent_app.providers.allowed_models import ModelNotAllowedError
 from hagent_app.providers.meter import current_purpose
 from hagent_app.providers.retry import RetryingModel
-from hagent_app.repos import ReposComponent, RepoService, agent_git
+from hagent_app.repos import ReposComponent, RepoService, agent_git, render
 from hagent_app.repos import accepted as accepted_mod
 from hagent_app.repos.guarded import guarded_changes
 from hagent_app.repos.render import (
@@ -740,6 +740,31 @@ async def test_an_operator_change_is_accepted_with_no_judge_call(env: Env) -> No
     assert judge.calls == 0
     assert (tree / AGENT_TOML).read_bytes() == before
     assert b"daily_usd = 3.5" in before
+
+
+async def test_the_upgrade_of_an_old_core_asks_no_judge(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-147: the sync that removes the mode from the [core] of an older
+    agent is an operator change. The judge never sees it, so no judge
+    prompt holds the old mode line."""
+    with monkeypatch.context() as patch:
+        patch.setattr(render, "NOT_IN_CORE", ("kind", *render.NOT_IN_CORE[2:]))
+        agent = await env.put(await env.agent(), mode="shadow")
+        tree = env.service.paths(agent.id).tree
+        assert b'mode = "shadow"' in (tree / AGENT_TOML).read_bytes()
+    checker = env.checker()
+    judge = Judge("yes")
+    report = await env.service.sync(agent.id)
+    assert report is not None
+    assert report.commit is not None
+    core = core_of((tree / AGENT_TOML).read_bytes())
+    assert core is not None
+    assert "mode" not in core
+    assert await checker.check(agent, source="turn_start", model=judge.model()) == []
+    assert judge.calls == 0
+    reread = await env.reread(agent)
+    assert reread.definition.mode == "shadow"
 
 
 async def test_an_accepted_core_becomes_a_definition_version(env: Env) -> None:

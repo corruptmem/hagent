@@ -5,6 +5,15 @@
 -- accepted request stays recorded only, also after a switch to live. The
 -- agent never sees the column.
 --
--- The release before this migration does not read the column, so it needs
--- no revert file.
+-- A recorded request and a live request of the same call are two
+-- requests: after a switch to live, the call files a new request. So the
+-- unique key of the open requests also holds the column.
+--
+-- The release before this migration does not read the column, and the
+-- new key is wider than the old key, so it needs no revert file.
 ALTER TABLE approval_requests ADD COLUMN recorded INTEGER NOT NULL DEFAULT 0;
+
+DROP INDEX approval_requests_open_key;
+CREATE UNIQUE INDEX approval_requests_open_key
+    ON approval_requests (agent_id, dedupe_key, recorded)
+    WHERE status = 'pending' AND dedupe_key IS NOT NULL;

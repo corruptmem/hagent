@@ -446,6 +446,27 @@ async def test_a_recorded_request_stays_recorded_after_a_switch_to_live(
         assert len(await _shadow_rows(env, shadow)) == 1
 
 
+async def test_a_live_call_does_not_join_a_recorded_request(
+    tmp_path: Path,
+) -> None:
+    """After a switch to live, the same call files a new request: the
+    pending recorded request would only record it."""
+    async with approval_env(tmp_path) as env:
+        bind(env)
+        shadow = await _shadow_agent(env)
+        first = await call_deferred(env, shadow, "call-1")
+        data = shadow.definition.to_data()
+        data["mode"] = "live"
+        live = await env.h.agents.update(
+            shadow.id, AgentDefinition.from_json(json.dumps(data))
+        )
+        second = await call_deferred(env, live, "call-2")
+        assert first.error_code == second.error_code == "approval_pending"
+        assert "already pending" not in (second.error or "")
+        records = await env.approvals.service().list_requests()
+        assert sorted(r.recorded for r in records) == [False, True]
+
+
 async def test_a_recorded_approval_does_not_fit_a_live_run(tmp_path: Path) -> None:
     """The gate refuses the run of an accepted recorded request when the
     call would not be recorded (fail closed)."""

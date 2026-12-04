@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-04 13:27'
-updated_date: '2026-12-04 16:16'
+updated_date: '2026-12-04 16:21'
 labels:
   - app
   - shadow
@@ -55,4 +55,6 @@ Part (b): the executor gets Tool.shadow_action before the approval. refuse fails
 Tests: test_shadow_invisible (agent.toml of a shadow agent equals a live one, no mode key; guard module texts and default questions do not name the mode), test_code_shadow (same approval flow and results in both modes, output.set approval, refused shared-store write reaches no approver), test_operator_requests (recorded request, live request has no line, stays recorded after switch to live, gate refuses a non-recorded run, waiting call tells the approver), test_code_repos (mode not in repo, mode change makes no commit, sync removes the mode of an old core), test_code_guard updated. Touched test files run via the test slot: 1389 passed, 3 skipped (test_approvals, test_code_capabilities, test_code_guard, test_code_repos, test_code_shadow, test_guardrails_rollback, test_manage_changes, test_operator_requests, test_tools_no_writer, test_shadow_invisible, test_tool_executor, test_code_async_approvals, test_chat_approvals, test_api_approvers, test_code_calls, test_migrations, test_shadow_overlay, test_changelog, test_manage_tools, test_turns, test_code_turn_tools, test_code_conversation). ruff, ruff format and mypy strict (501 files) pass. Full check not run.
 
 Not done / for the lead: old git commits and .hagent history keep mode = "shadow" (no history rewrite; documented in design-code-first 16). A judge question that an agent copied into its own [judge] table stays. Audit rows do not carry the approval ID (same as live). Frontend unchanged: the summary carries the recorded-only line in the Requests tab, notification and chat.
+
+Follow-up after the self-review: (1) checked that the production replay (approvals/delivery.py run_call) returns ToolResult.to_data(), and that the brain folder and the update entries hold no approval summary. (2) test_code_guard: the sync that removes the mode from an old [core] asks no judge, and the agent keeps the mode. (3) A recorded request and a live request of the same call are two requests: the pending lookup in ApprovalService._file and the unique index approval_requests_open_key now include recorded (same migration), so after a switch to live the call files a new request. Rerun: test_operator_requests, test_approvals, test_code_async_approvals, test_chat_approvals, test_migrations, test_migration_operator_requests, test_code_shadow, test_code_guard, test_code_repos, test_shadow_invisible, test_changelog: 381 passed, 1 skipped. mypy strict and ruff pass.
 <!-- SECTION:NOTES:END -->

@@ -5333,7 +5333,9 @@ Errors:
   the app records and does not carry out (TASK-147). The summary then has
   the line "Shadow mode: the app records this write and does not carry
   it out." The run of an accepted request with `recorded` `true` stays
-  recorded only, also after a switch of the agent to live mode. The agent
+  recorded only, also after a switch of the agent to live mode. After
+  such a switch, the same call files a new request: a pending recorded
+  request does not take a live call. The agent
   never gets this field or the summary.
 - `kind` is `call` or `question`.
 - `origin` is `turn` (a code turn) or `code` (the handler code) for an

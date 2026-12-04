@@ -818,10 +818,12 @@ class ApprovalService:
 
         def run(conn: sqlite3.Connection) -> Filed | None:
             with transaction(conn):
+                # A recorded request is not the same request as a live one
+                # (TASK-147): after a switch to live, the call files anew.
                 row = conn.execute(
                     "SELECT id FROM approval_requests WHERE agent_id = ? AND "
-                    "dedupe_key = ? AND status = 'pending'",
-                    (agent_id, key),
+                    "dedupe_key = ? AND status = 'pending' AND recorded = ?",
+                    (agent_id, key, int(recorded)),
                 ).fetchone()
                 if row is not None:
                     return Filed(row[0], new=False)

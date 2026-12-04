@@ -3202,8 +3202,11 @@ The rules of shadow mode:
   records the write and returns the result of a live write. The run of an
   accepted recorded request is a shadow call (`force_shadow`), also after
   a switch to live mode, and the gate refuses it with `approval_stale`
-  when the call would not be recorded (fail closed). `output.set` runs for
-  real (TASK-150), so its request is a normal request. Migration
+  when the call would not be recorded (fail closed). A recorded request
+  and a live request of the same call are two requests: the open-request
+  key holds `recorded`, so after a switch to live the call files a new
+  request. `output.set` runs for real (TASK-150), so its request is a
+  normal request. Migration
   `20261204160511_approval_recorded_only` adds the column.
 - **HA writes.** Then the executor records the call as a **would-be
   write** with its arguments, and returns the result of a live write.
