@@ -1645,7 +1645,9 @@ lists cover them too. The prompt tells the agent that the turn did not end and
 why. The turn writes its plan
 before each model request when it changed, so the resumed turn sees the
 plan of the stopped turn. A budget stop resumes when the budget is free
-again: no turn starts while the budget is spent. A resumed turn that the
+again: no turn starts while the budget is spent. The one exception is an
+operator turn (section 11.5, TASK-142): it holds chat messages only, so a
+`resume` never runs in it. A resumed turn that the
 app stops again counts one more attempt. After 20 attempts, the app adds no
 more `resume` reason. A turn that fails for another reason (a provider
 error, the loop check) does not resume.
@@ -2358,7 +2360,8 @@ holds the runner. The app binds it to the wake service at start.
     later than 30 seconds before the expiry. The wake service checks each
     minute (`Waker.check_cache_expiry`).
   - **Rules.** Only an idle agent gets a compaction: no turn runs, the
-    pending wake is empty, the daily budget is not spent, and the `[wake]`
+    pending wake is empty, the daily budget is not spent (a compaction is
+    never an operator turn, TASK-142), and the `[wake]`
     schedule (or the 24 h default wake) does not fire before the expiry.
     A turn due before the expiry reads the warm cache itself. The
     compaction holds the turn slot of the agent, so no turn starts during
@@ -2640,7 +2643,29 @@ its invocation ID. The invocation waits until a turn that holds the
 message ends. The final text of that turn is its reply. The step store
 keeps the conversation. Only the final text goes into the invocation
 result, as for each other invocation. A turn that fails puts the message
-back. A spent daily budget starts no turn, so the message is not lost.
+back. A spent installation budget starts no turn, so the message is not
+lost.
+
+**Operator turns (TASK-142).** Only a person sends a chat message: the
+chat route of the management API sets the typed flag `operator` of the
+invocation, and the wake reason `chat` comes only from that route. While
+only the daily budget of the agent (or of an ancestor) is spent, the chat
+messages start an operator turn. The wake service takes the chat messages
+into it and nothing else. Before each model request of the turn, only new
+chat messages join it. The other reasons (events, schedules, errors,
+request decisions, `resume`, goal follow-ups) stay pending until the
+budget is free. The wake service runs the turn under the context value
+`current_operator` of the meter. The meter then skips the budget of the
+agent and of its ancestors for the calls of this agent. It still reserves
+and records each call, and the installation budget still applies. Each
+turn start and each cache compaction sets the value explicitly, and the
+router sets it for each invocation from its own request. So a turn, a
+follow-up or a sub-agent invocation that a task of an operator turn starts
+never inherits it. The budget stays spent: the link status, the repair
+issue and the `resume` rules do not change. A test invocation that the
+operator turn runs (`code.test`) is part of the turn. The chat shows the
+running message with a note: the budget is spent, and the message runs
+because a person sent it.
 
 The chat invocation has the path `conversation` (TASK-71). It links to
 each turn that held its message: the rows of `code_turn_chats` with its

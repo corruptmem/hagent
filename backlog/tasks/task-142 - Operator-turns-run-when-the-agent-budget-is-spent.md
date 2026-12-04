@@ -1,9 +1,11 @@
 ---
 id: TASK-142
 title: Operator turns run when the agent budget is spent
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder'
 created_date: '2026-12-04 12:33'
+updated_date: '2026-12-04 12:48'
 labels:
   - app
   - budget
@@ -27,3 +29,26 @@ Code agents now own their budget in agent.toml [core] (TASK-109), so the operato
 - [ ] #5 The budget repair issue and the UI show that the budget is spent, and that operator turns still run; the link status stays honest
 - [ ] #6 docs/design.md, docs/design-code-first.md and docs/api.md describe the rule; tests cover the operator bypass and the blocked agent-started turns
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Meter: a typed context value OperatorTurn(agent_id) (current_operator). Under it, reserve() skips the budget of that agent and of its ancestors, never the installation budget, and stores no refusal for them. The call is reserved and recorded as before. spent_budgets() stays as is, so the link status and the repair issue stay honest.
+2. Code agents (waker): split the budget check by scope. Installation spent: hold all reasons. Only an agent or ancestor budget spent: start a turn with the chat reasons only (chat messages come only from the management UI chat route) and run it under OperatorTurn. deliver() joins only chat reasons into such a turn. Other reasons (events, schedule, errors, resume, goal, request decisions) stay pending. The waker sets the value explicitly at each turn and compaction start (None otherwise), so a following turn never inherits it.
+3. Router: a typed InvocationRequest.operator field (persisted in the request JSON). The chat route sets it; router _run sets current_operator from the job explicitly, so follow-ups and sub-agent invocations never inherit it. Pipeline chat turns then bypass the agent budget.
+4. Manual compaction (chat compact route) runs under OperatorTurn.
+5. UI and repair issue: chat state reason of a running operator turn under a spent budget; integration issue text says operator chat still runs.
+6. Docs: design.md, design-code-first.md, api.md, link.md. Tests for each part. changes/TASK-142.md.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Implemented. Meter: OperatorTurn/current_operator; reserve() skips the agent and ancestor budgets only for spec.agent_id == operator agent; the installation check and its refusal hold stay; spent_budgets unchanged (link status and repair issue stay honest).
+Waker: _budget() returns free/operator/held (new WakeParts.operator_left = installation rest only, wired in app.py). In operator mode the turn takes chat reasons only (_take_chat, Wake.take_chat), deliver() joins chat only; other reasons stay pending. _start_turn sets current_operator explicitly per turn, _compact sets None, so nothing inherits it. Chat state of a running operator turn has reason OPERATOR_RUNS; the UI shows it.
+Router: typed InvocationRequest.operator (persisted in the request JSON); only the chat route sets it; router _run sets current_operator per job from its request.
+Manual compaction (chat compact route) runs under OperatorTurn.
+Decisions: Assist, manual review, test invocations and request decisions are no operator turns (documented in design.md section 17). A code.test that an operator turn runs inherits the turn (documented).
+Integration: agent_budget_spent text updated in strings.json and translations/en.json.
+Tests: app/tests/test_operator_turns.py (meter, waker, request JSON), test_chat.py (chat turn and compaction run as operator turns), test_code_wakes.py (patched _budget instead of _budget_ok), frontend CodeChat.test.tsx. Touched test files pass (342); ruff, mypy, prettier, eslint, tsc clean. Full check not run (lead runs it after merge).
+<!-- SECTION:NOTES:END -->

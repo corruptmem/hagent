@@ -57,7 +57,11 @@ from hagent_app.guardrails.runtime import (
 from hagent_app.ha.state_cache import OUTAGE_CAUSES
 from hagent_app.http.errors import ApiError
 from hagent_app.peers.rules import link_refusal, sender_refusal
-from hagent_app.providers.meter import current_invocation
+from hagent_app.providers.meter import (
+    OperatorTurn,
+    current_invocation,
+    current_operator,
+)
 from hagent_app.providers.prices import from_pusd
 from hagent_app.providers.retry import RetryingModel, RetryPolicy
 from hagent_app.router import coalesce, store
@@ -1265,6 +1269,12 @@ class RouterComponent:
         # Each task has its own context, so the value stays in this run and
         # in the tasks that it starts (for example the summary update).
         current_invocation.set(job.id)
+        # Set explicitly for each job (TASK-142): a job that an operator
+        # turn submits (a follow-up, a sub-agent message) does not inherit
+        # the operator turn.
+        current_operator.set(
+            OperatorTurn(job.request.agent_id) if job.request.operator else None
+        )
         # The task copied the context of the task that submitted the job,
         # which can be the handler stage of a parent agent: drop its guard.
         clear_context()

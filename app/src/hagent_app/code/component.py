@@ -182,6 +182,9 @@ class CodeComponent:
         # The rest of the daily budget of an agent in USD (TASK-68): no turn
         # starts while it is spent.
         self.budget_left: Callable[[str], Awaitable[Decimal | None]] | None = None
+        # The rest of the budget that an operator turn of an agent pays from
+        # (TASK-142): the installation budget only.
+        self.operator_left: Callable[[str], Awaitable[Decimal | None]] | None = None
         # The lifetime table of the providers, for the cost model of the
         # cache expiry compaction (TASK-99). Without it, the built-in table.
         self.cache_table: CacheTable | None = None
@@ -508,6 +511,7 @@ class CodeComponent:
                 time_zone=lambda: self._time_zone,
                 events=self._events,
                 budget_left=self.budget_left,
+                operator_left=self.operator_left,
                 stale_outputs=stale,
                 outages=lambda: ctx.states,
             )

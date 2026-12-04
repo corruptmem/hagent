@@ -1329,6 +1329,22 @@ agent or of the settings checks the pending wakes at once. The link
 raises an HA repair issue for each spent budget (`docs/link.md`, "Spent
 budgets").
 
+**Operator turns (TASK-142).** An operator turn is a turn that a person
+starts from the management UI or API: a chat message ("Send a chat
+message") or a manual compaction ("Compact now"). While only the daily
+budget of the agent (or of a parent agent that pays for it) is spent, the
+chat messages still start a turn. That turn holds the chat messages only.
+Each other wake reason (an event, a schedule, an error, a request
+decision, a `resume`, a goal follow-up) stays pending until the budget is
+free, also when it arrives during the operator turn. The provider calls of
+an operator turn skip the budget of the agent and of its parent agents.
+The meter still reserves and records each call, so its cost counts toward
+the spend of the agent and of the installation. The installation budget
+still stops an operator turn: it is the global limit of the operator, and
+the operator can raise it in the settings. The budget stays spent, so the
+link status stays `budget_spent` and the repair issue stays. A turn that
+follows an operator turn is an operator turn only if it is one of its own.
+
 A turn that something outside the agent stopped gets the wake reason
 `resume` (TASK-80.4): an app stop or crash (`cause` `interrupted`) or the
 daily budget of the agent or of the installation (`cause` `budget`). The
@@ -2918,7 +2934,10 @@ with `type` `epoch` marks the start of a history epoch.
   ended: `{"state", "reason", "turn_id"}`. `state` is `pending` (the
   message waits; `reason` says why, for example another turn runs or the
   daily budget is spent) or `running` (`turn_id` is the conversation turn,
-  see "Code agents").
+  see "Code agents"). A `running` message has a `reason` only in an
+  operator turn while the daily budget of the agent is spent (TASK-142):
+  the message runs because a person sent it, and its cost still counts.
+  The UI shows that text.
 - `invocation_id` opens the trace ("Read an invocation trace").
 - The timeline leaves out an invocation of another source that the router
   refused at once (for example `busy`). That invocation never reached the
@@ -2984,7 +3003,10 @@ Starts a new history epoch of the agent at once (design section 13.1). The
 summary model of the definition compacts the current epoch. The new epoch
 starts with the current base prompt, the summary and the latest messages
 of each recent conversation in full. The call waits for the summary
-model. The provider call counts against the budget of the agent.
+model. The provider call counts toward the spend of the agent. A person
+starts the compaction, so it is an operator turn (TASK-142, see "Code
+agents"): a spent daily budget of the agent does not refuse it, but a spent
+installation budget does.
 
 Response (status 200):
 
@@ -3005,7 +3027,7 @@ epoch therefore records the epoch change and the summary in its trace (a
 compaction with kind `epoch`). "Read an epoch" names that turn.
 
 Errors: 404 `agent_not_found`; 409 `agent_off`; 409 `budget_exceeded`
-when the budget blocks the summary call; 502 `compaction_failed` when the
+when the installation budget blocks the summary call; 502 `compaction_failed` when the
 summary model fails (the history does not change); 503 `not_ready`.
 
 #### Read an epoch

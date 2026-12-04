@@ -2088,7 +2088,9 @@ it. These events start a new epoch:
 - a manual request, for example from the chat screen ("Compact now").
   A manual epoch starts outside a turn. The first turn of the new epoch
   therefore shows the epoch change and its summary in its trace. The
-  summary call counts against the budget of the agent.
+  summary call counts toward the spend of the agent. A manual request is
+  an operator turn (section 17): a spent agent budget does not stop it,
+  but the installation budget does.
 
 **Lazy compaction.** The runtime checks for a new epoch only at the start
 of a turn. Many changes between two turns therefore cause one compaction.
@@ -3528,6 +3530,20 @@ keys to HA and never writes them to logs.
 - Each agent has a daily budget. The default is USD 0.50. When the budget is
   spent, agent turns stop, rules continue, and the router returns the
   fallback (section 9.7). The status sensor shows the reason.
+- An operator turn is a turn that a person starts from the management UI
+  or API: a chat message or a manual compaction (TASK-142). An operator
+  turn runs when the daily budget of its agent (or of an ancestor) is
+  spent. The entry point of the turn marks it explicitly; the app never
+  infers it from text. The meter still records each call of the turn, and
+  its cost counts toward the spend of the agent and of the installation.
+  The installation budget still stops an operator turn. Turns that the
+  agent or the app starts (events, schedules, wakes, resumes, fix attempts,
+  sub-agent messages, follow-up reviews) stay blocked, also when they
+  follow an operator turn. Assist conversations are no operator turns:
+  each person in the home can use Assist, and the budget of the agent
+  belongs to the operator. The manual review of the chat screen and the
+  test invocations of the management UI are no operator turns either:
+  they run the work of the agent, not a conversation with it.
 - The spend of a sub-agent counts toward the budget of each ancestor
   (section 7.6).
 - A peer message runs on the budget of the receiver. A depth limit and an

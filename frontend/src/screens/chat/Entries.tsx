@@ -428,6 +428,10 @@ function Reply({ message }: { message: ChatMessage }) {
       </p>
     );
   }
+  if (message.status === "running" && message.code_turn?.reason) {
+    // An operator turn while the budget of the agent is spent (TASK-142).
+    return <p className="muted">{message.code_turn.reason}</p>;
+  }
   if (message.reply == null) {
     return message.status === "ok" ? (
       <p className="muted">The agent gave no reply.</p>

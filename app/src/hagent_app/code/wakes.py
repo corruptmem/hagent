@@ -525,6 +525,13 @@ class Wake:
         self.chat = kept
         return found
 
+    def take_chat(self) -> Wake:
+        """Move the chat messages out of this wake into a new wake, for an
+        operator turn (TASK-142). The other reasons stay here."""
+        taken = Wake(chat=self.chat)
+        self.chat = []
+        return taken
+
     def drop_fingerprint(self, fingerprint: str) -> None:
         """Remove the entry of a blocked fingerprint."""
         self.failures.pop(fingerprint, None)
