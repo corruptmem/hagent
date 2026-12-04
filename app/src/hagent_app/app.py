@@ -360,7 +360,16 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     async def spent_budgets(agent_id: str) -> list[dict[str, Any]]:
         return [b.to_data() for b in await providers.meter.spent_budgets(agent_id)]
 
+    async def operator_left(agent_id: str) -> Decimal | None:
+        # An operator turn skips the budgets of the agent and of its
+        # ancestors (TASK-142): only the installation budget holds it.
+        spent = await providers.meter.spent_budgets(agent_id)
+        if any(b.scope == "installation" for b in spent):
+            return Decimal(0)
+        return (await providers.meter.budget_state(None)).remaining_usd
+
     code.budget_left = agent_left
+    code.operator_left = operator_left
     code.cache_table = providers.cache_table
     code.approvals = approvals.service_or_none
 

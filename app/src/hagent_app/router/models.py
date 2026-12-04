@@ -154,6 +154,9 @@ class InvocationRequest:
     - ``attachments``: files for the model (AI Task attachments). The
       request refuses unsupported types and a total size above the limit
       (``ValueError``). The caller data gets their names, types and sizes.
+    - ``operator``: a person started the invocation from the management UI
+      or API (TASK-142). Only the chat route sets it. Its model calls then
+      skip the daily budget of the agent; the installation budget applies.
     """
 
     agent_id: str
@@ -164,6 +167,7 @@ class InvocationRequest:
     result_schema: Mapping[str, Any] | None = None
     caller: Mapping[str, Any] = field(default_factory=dict)
     attachments: tuple[Attachment, ...] = ()
+    operator: bool = False
 
     def __post_init__(self) -> None:
         check_attachments(self.attachments)
@@ -274,6 +278,7 @@ class InvocationRequest:
                     }
                     for a in self.attachments
                 ],
+                "operator": self.operator,
             },
             ensure_ascii=False,
             default=str,
@@ -295,6 +300,7 @@ class InvocationRequest:
                 Attachment(a["name"], a["mime_type"], base64.b64decode(a["data"]))
                 for a in raw.get("attachments") or ()
             ),
+            operator=raw.get("operator") is True,
         )
 
 

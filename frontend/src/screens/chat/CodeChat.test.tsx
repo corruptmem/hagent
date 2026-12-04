@@ -85,3 +85,33 @@ describe("pending chat message of a code agent", () => {
     expect(STATUS.pending[1]).toBe("warning");
   });
 });
+
+describe("operator turn while the agent budget is spent (TASK-142)", () => {
+  it("shows the reason of the running turn", async () => {
+    const reason =
+      "the daily budget of the agent is spent; your message runs because a person sent it, and its cost still counts toward the budget";
+    await withClient(
+      <EntryView
+        agentId={AGENT}
+        entry={message({
+          status: "running",
+          code_turn: { state: "running", reason, turn_id: 4 },
+        })}
+      />,
+    );
+    expect(screen.getByText(reason)).toBeInTheDocument();
+  });
+
+  it("shows no reason for a running turn without one", async () => {
+    await withClient(
+      <EntryView
+        agentId={AGENT}
+        entry={message({
+          status: "running",
+          code_turn: { state: "running", reason: null, turn_id: 4 },
+        })}
+      />,
+    );
+    expect(screen.queryByText(/budget of the agent is spent/)).toBeNull();
+  });
+});

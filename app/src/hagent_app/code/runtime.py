@@ -36,10 +36,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import dataclasses
 import logging
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, tzinfo
 from pathlib import Path
@@ -83,6 +84,7 @@ from hagent_app.code.worker import (
     WorkerConfig,
     WorkerStartError,
 )
+from hagent_app.providers.meter import current_operator
 from hagent_app.repos.brain import BRAIN_DIR, BrainError
 from hagent_app.repos.git import GitError
 from hagent_app.repos.render import PROTECTED_PATHS
@@ -296,8 +298,13 @@ class CodeRuntime:
             _LOG.warning("code agent %s: no input values", agent_id, exc_info=True)
             return {}
 
-    def _spawn(self, coro: Awaitable[Any]) -> None:
-        task = asyncio.ensure_future(coro)
+    def _spawn(self, coro: Coroutine[Any, Any, Any]) -> None:
+        """Run ``coro`` as a background task. The task does not inherit
+        ``current_operator``: it outlives the invocation that starts it, and
+        a reload makes a guard judge call (TASK-142)."""
+        context = contextvars.copy_context()
+        context.run(current_operator.set, None)
+        task = asyncio.get_running_loop().create_task(coro, context=context)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 

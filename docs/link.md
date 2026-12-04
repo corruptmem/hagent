@@ -527,7 +527,9 @@ Error codes of the link:
   one HA repair issue for the installation
   (`installation_budget_spent`), also when more agents report it. Both
   have severity warning: a notification only. The issue shows the budget,
-  the spend and the reset time. A snapshot whose list has no such item
+  the spend and the reset time. The agent issue also says that chat
+  messages and compactions that a person starts still run (operator turns,
+  TASK-142), and that their cost counts toward the budget. A snapshot whose list has no such item
   removes the agent issue. The installation issue goes when no snapshot
   reports it. An `agent_removed` message, a `hello` without the agent and
   the removal of the config entry remove the issues too. A snapshot

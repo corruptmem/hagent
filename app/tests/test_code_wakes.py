@@ -2103,12 +2103,12 @@ async def test_a_turn_does_not_start_when_the_agent_goes_off_during_the_start(
     await env.waker.request_decision(agent.id, {"request_id": "r1"})
     gate, waiting = asyncio.Event(), asyncio.Event()
 
-    async def budget_ok(_agent_id: str) -> bool:
+    async def budget(_agent_id: str) -> str:
         waiting.set()
         await gate.wait()
-        return True
+        return "free"
 
-    monkeypatch.setattr(env.waker, "_budget_ok", budget_ok)
+    monkeypatch.setattr(env.waker, "_budget", budget)
     start = asyncio.ensure_future(env.waker.maybe_start(agent.id))
     await asyncio.wait_for(waiting.wait(), timeout=30)
     await env.db.run(lambda c: store.set_enabled(c, agent.id, False))

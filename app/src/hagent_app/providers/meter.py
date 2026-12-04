@@ -26,6 +26,15 @@ response had one (``errors.provider_request_id``).
 The reservation check and insert run in one ``BEGIN IMMEDIATE`` transaction
 on the single database thread, so two reservations never interleave.
 
+**Operator turns** (TASK-142). An operator turn is a turn that a person
+starts from the management UI or API: a chat message or a manual
+compaction. The entry point of such a turn sets ``current_operator`` to an
+``OperatorTurn`` with the agent ID. A reservation of that agent then skips
+the daily budget of the agent and of its ancestors. The installation budget
+still applies. The call is still reserved and recorded, so its cost counts
+toward the spend of the agent and of the installation. ``spent_budgets``
+does not change: a spent budget stays spent.
+
 A call can cost more than its reservation. The meter records the real cost.
 The next reservation then sees the higher spend.
 """
@@ -80,6 +89,25 @@ current_invocation: ContextVar[str | None] = ContextVar(
 # it. ``Meter`` records the purpose in ``provider_calls.purpose``.
 current_purpose: ContextVar[str | None] = ContextVar(
     "hagent_current_purpose", default=None
+)
+
+
+@dataclass(frozen=True, slots=True)
+class OperatorTurn:
+    """A turn that a person started (TASK-142). ``agent_id`` is the agent
+    of the turn: only its own calls skip its daily budget."""
+
+    agent_id: str
+
+
+# The operator turn of the current provider calls, or None (TASK-142). Only
+# the entry points of person-started turns set it: the waker for a turn of
+# chat messages, the router for a chat invocation, and the chat route for a
+# manual compaction. Each entry point of agent work sets it explicitly (to
+# None when no person started the work), so a task that inherits the
+# context does not keep the value.
+current_operator: ContextVar[OperatorTurn | None] = ContextVar(
+    "hagent_current_operator", default=None
 )
 
 Clock = Callable[[], datetime]
@@ -291,12 +319,19 @@ class Meter:
     async def reserve(
         self, spec: CallSpec, amount_pusd: int, priced: bool
     ) -> Reservation:
-        """Reserve ``amount_pusd``. Raise ``BudgetExceededError``."""
+        """Reserve ``amount_pusd``. Raise ``BudgetExceededError``.
+
+        In an operator turn of ``spec.agent_id`` (``current_operator``),
+        only the installation budget applies (TASK-142).
+        """
         day = self.today()
+        operator = current_operator.get()
         # The agent and its ancestors (task-51.5): the spend of a sub-agent
         # counts toward the budget of each ancestor too.
         payers: list[str] = []
-        if spec.agent_id is not None:
+        if spec.agent_id is not None and (
+            operator is None or operator.agent_id != spec.agent_id
+        ):
             agent_id = spec.agent_id
             payers = [agent_id, *await self._db.run(lambda c: _ancestors(c, agent_id))]
         budgets = [(a, to_pusd(await self.agent_budget_usd(a))) for a in payers]

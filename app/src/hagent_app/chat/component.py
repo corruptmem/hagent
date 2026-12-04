@@ -32,6 +32,7 @@ from hagent_app.chat import queries
 from hagent_app.chat.api import ChatApi
 from hagent_app.http.errors import ApiError
 from hagent_app.providers.errors import BudgetExceededError
+from hagent_app.providers.meter import OperatorTurn, current_operator
 from hagent_app.router.errors import RouterNotRunningError
 from hagent_app.router.models import AGENT_OFF, InvocationRequest
 from hagent_app.turns.component import TurnsUnavailableError
@@ -137,6 +138,9 @@ class ChatComponent:
             text=text,
             conversation_id=queries.CHAT_CONVERSATION,
             caller={"chat": True},
+            # A person sent the message (TASK-142): the turn runs while the
+            # daily budget of the agent is spent.
+            operator=True,
         )
         handle = await self._submit(lambda: self._router.submit(request))
         await self._raise_refusal(handle)
@@ -197,11 +201,13 @@ class ChatComponent:
     async def compact(self, agent_id: str) -> dict[str, Any]:
         """Start a new history epoch now (manual compaction).
 
-        The summary model compacts the current epoch. Its provider call
-        counts against the budget of the agent, so a spent budget refuses
-        the compaction.
+        The summary model compacts the current epoch. A person starts it, so
+        it is an operator turn (TASK-142): its provider call counts toward
+        the spend of the agent, but a spent daily budget of the agent does
+        not refuse it. A spent installation budget refuses it.
         """
         agent = await self.enabled_agent(agent_id)
+        token = current_operator.set(OperatorTurn(agent.id))
         try:
             change = await self._turns.start_epoch(agent)
         except TurnsUnavailableError as err:
@@ -217,6 +223,8 @@ class ChatComponent:
                 "compaction_failed",
                 f"the summary model failed: {type(err).__name__}: {err}",
             ) from err
+        finally:
+            current_operator.reset(token)
         return {
             "epoch": change.epoch,
             "previous_epoch": change.previous_epoch,

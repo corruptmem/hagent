@@ -28,7 +28,7 @@ from hagent_app.config import Config, ConfigError
 from hagent_app.http import HttpServer
 from hagent_app.link.protocol import LinkError, parse_invoke
 from hagent_app.providers.errors import BudgetExceededError
-from hagent_app.providers.meter import current_purpose
+from hagent_app.providers.meter import OperatorTurn, current_operator, current_purpose
 from hagent_app.router import (
     NoRules,
     RouterComponent,
@@ -698,6 +698,71 @@ async def test_compact_now_refused_by_the_budget(env: Env) -> None:
     # The history did not change.
     status, _ = await env.get(env.url(agent.id, "/epochs/2"))
     assert status == 404
+
+
+def _seen_operator(
+    seen: list[OperatorTurn | None], value: str
+) -> Callable[[Call], ModelResponse]:
+    """A model reply that records the operator turn of its call (TASK-142)."""
+
+    def reply(call: Call) -> ModelResponse:
+        seen.append(current_operator.get())
+        return text(value)(call)
+
+    return reply
+
+
+async def test_a_chat_turn_runs_as_an_operator_turn(env: Env) -> None:
+    """TASK-142: the chat route marks the invocation as started by a
+    person, so the calls of its turn skip the budget of the agent."""
+    agent = await env.agent()
+    seen: list[OperatorTurn | None] = []
+    env.model.replies = [_seen_operator(seen, "hi")]
+    await env.send(agent, "hello")
+    await env.wait_status(agent, lambda s: s == "ok")
+    assert seen == [OperatorTurn(agent.id)]
+    row = await env.a.h.db.run(
+        lambda c: c.execute(
+            "SELECT request FROM invocations WHERE agent_id = ? AND source = 'chat'",
+            (agent.id,),
+        ).fetchone()
+    )
+    assert json.loads(row[0])["operator"] is True
+
+
+async def test_a_router_job_never_inherits_the_operator_value(env: Env) -> None:
+    """TASK-142: a job that a task of an operator turn submits (a follow-up,
+    a sub-agent message) runs with the value of its own request."""
+    agent = await env.agent()
+    seen: list[OperatorTurn | None] = []
+    env.model.replies = [_seen_operator(seen, "done")]
+    token = current_operator.set(OperatorTurn(agent.id))
+    try:
+        # A chat source skips the rules, so the turn calls the model. The
+        # request has no operator flag: the job must not take the value of
+        # the task that submits it.
+        handle = await env.router.submit(
+            InvocationRequest(
+                agent.id, "chat", text="check the lights", conversation_id="x"
+            )
+        )
+    finally:
+        current_operator.reset(token)
+    result = await asyncio.wait_for(handle.result(), 10)
+    assert result.status == "ok", result
+    assert seen == [None]
+
+
+async def test_compact_now_runs_as_an_operator_turn(env: Env) -> None:
+    """TASK-142: a manual compaction is an operator turn."""
+    agent = await env.agent()
+    await env.send(agent, "hello")
+    await env.wait_status(agent, lambda s: s == "ok")
+    seen: list[OperatorTurn | None] = []
+    env.models.summary_reply[0] = _seen_operator(seen, "A summary.")
+    status, _ = await env.post(env.url(agent.id, "/compact"))
+    assert status == 200
+    assert seen == [OperatorTurn(agent.id)]
 
 
 async def test_compact_now_reports_a_failed_summary(env: Env) -> None:

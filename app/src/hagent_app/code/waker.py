@@ -88,6 +88,19 @@ conversation turn only for them:
   change of an agent or of the settings checks the pending wakes at once
   (``code/component.py``), so a budget increase does not wait for the
   tick.
+- **Operator turns** (TASK-142). While only the budget of the agent or of
+  an ancestor is spent and the installation budget is free
+  (``operator_left``), the flagged chat messages start an operator turn.
+  The chat route sets the typed flag ``operator`` of the invocation, and
+  ``send_chat`` stores it in the message. The turn takes the flagged chat
+  messages only, and ``deliver`` adds only flagged chat messages to it. A
+  message with no flag (for example from before the upgrade) waits. Each
+  other reason (an event, a schedule, an error, a ``resume``, a goal
+  follow-up, a request decision) stays pending until
+  the budget is free. The turn runs under ``current_operator`` of the
+  meter, so its calls skip the budget of the agent and of its ancestors.
+  The meter still records them. Each turn and each compaction sets the
+  value explicitly, so a later turn never inherits it.
 
 With the setting ``code_agents`` off, each intake and each timer does
 nothing, and ``blocked`` returns nothing. ``blocked`` lists the
@@ -113,6 +126,7 @@ from hagent_app.code.contract import fingerprint_part
 from hagent_app.code.wake_store import FingerprintRow
 from hagent_app.code.wakes import DAY, Failure, Wake, WarningEntry, admit
 from hagent_app.providers.errors import provider_request_id
+from hagent_app.providers.meter import OperatorTurn, current_operator
 from hagent_app.scheduler.cron import cron_trigger
 from hagent_app.storage.database import transaction
 
@@ -156,6 +170,12 @@ TURN_RELOADS = frozenset({"code_reload", "commit", "turn_end"})
 BUDGET_HELD = (
     "a daily budget of the agent or of the installation is spent; the "
     "message waits until the budget allows a turn"
+)
+# The chat state of a message in an operator turn while the budget of the
+# agent is spent (TASK-142).
+OPERATOR_RUNS = (
+    "the daily budget of the agent is spent; your message runs because a "
+    "person sent it, and its cost still counts toward the budget"
 )
 # The most failed or interrupted turns in a row that put their request
 # decisions and chat messages back into the pending wake.
@@ -279,6 +299,10 @@ class WakeParts:
       ``None`` when the app cannot tell. 0 or less while a budget that the
       agent pays from is spent (TASK-131). With it, no turn starts while
       the budget is spent.
+    - ``operator_left``: the rest of the budget that an operator turn of
+      an agent pays from (TASK-142): the installation budget only. 0 or
+      less while it is spent, ``None`` when the app cannot tell. Without
+      it, a spent budget holds the chat messages too.
     - ``stale_outputs``: the stale required outputs of an agent in its
       current mode (TASK-126), or ``None`` to check none.
     - ``outages``: the HA outage view of the state cache, or ``None``
@@ -293,6 +317,7 @@ class WakeParts:
     time_zone: Callable[[], tzinfo] = lambda: UTC
     events: ChangeEvents | None = None
     budget_left: Callable[[str], Awaitable[Decimal | None]] | None = None
+    operator_left: Callable[[str], Awaitable[Decimal | None]] | None = None
     stale_outputs: (
         Callable[[Agent, datetime], Awaitable[Sequence[StaleOutput]]] | None
     ) = None
@@ -312,6 +337,9 @@ class _Intake:
 class _Started:
     turn_id: int
     wake: Wake
+    # An operator turn (TASK-142): chat messages only, while the budget of
+    # the agent is spent. Its calls skip the budget of the agent.
+    operator: bool = False
 
 
 @dataclass(slots=True)
@@ -732,6 +760,48 @@ def _take(
     return turn
 
 
+def _take_chat(
+    conn: sqlite3.Connection, agent_id: str, row: wake_store.WakeRow, now: datetime
+) -> Wake | None:
+    """Take only the chat messages with the typed operator flag out of the
+    pending wake, for an operator turn (TASK-142), and store the rest.
+    Return ``None`` with no flagged message. The caller holds a
+    transaction."""
+    if not row.wake.operator_chat():
+        return None
+    turn = row.wake.take_chat()
+    wake_store.save(conn, agent_id, row, now.isoformat())
+    return turn
+
+
+async def _free(
+    check: Callable[[str], Awaitable[Decimal | None]] | None, agent_id: str
+) -> bool:
+    """True when the budget of ``check`` has money left, or when the app
+    cannot tell."""
+    if check is None:
+        return True
+    try:
+        left = await check(agent_id)
+    except Exception:
+        _LOG.warning("cannot read the budget of code agent %s", agent_id)
+        return True
+    return left is None or left > 0
+
+
+async def _start_turn(
+    agent: Agent, starter: TurnStarter, started: _Started
+) -> TurnOutcome:
+    """Run the turn under the operator value of its kind (TASK-142). The
+    value is set explicitly, so the turn task does not keep a value that it
+    inherited (for example from the chat invocation that kicked it)."""
+    token = current_operator.set(OperatorTurn(agent.id) if started.operator else None)
+    try:
+        return await starter(agent, started.wake, started.turn_id)
+    finally:
+        current_operator.reset(token)
+
+
 def _still_on(conn: sqlite3.Connection, agent_id: str) -> bool:
     """Whether the agent is still there and on, read in the transaction
     that starts its turn (review S-R1)."""
@@ -955,17 +1025,29 @@ class Waker:
         return merged
 
     async def chat(self, agent_id: str, message: Mapping[str, Any]) -> None:
-        """Merge one chat message of the user. A person waits, so a turn
-        starts at once when none runs."""
+        """Merge one chat message as it is, with no ticket. A turn starts
+        at once when none runs. The message has no operator flag unless
+        ``message`` holds one, so it does not start an operator turn
+        (TASK-142). The chat route uses ``send_chat``."""
         if await self._merge(agent_id, lambda wake: wake.add_chat(dict(message))):
             self._kick(agent_id)
 
     async def send_chat(
-        self, agent_id: str, invocation_id: str, text: str
+        self,
+        agent_id: str,
+        invocation_id: str,
+        text: str,
+        *,
+        operator: bool = False,
     ) -> asyncio.Future[ChatReply]:
         """Merge the chat message ``invocation_id`` of the operator once and
         try to start a turn now. Return the future of its ticket. Raise
-        ``ChatRefusedError`` when no turn can ever answer it now."""
+        ``ChatRefusedError`` when no turn can ever answer it now.
+
+        ``operator`` is the typed flag of the invocation
+        (``InvocationRequest.operator``). The message stores it. While the
+        budget of the agent is spent, only a flagged message starts an
+        operator turn (TASK-142)."""
         if not self.enabled():
             raise ChatRefusedError(
                 "code_runtime_missing",
@@ -985,7 +1067,13 @@ class Waker:
         if wait is None or wait.future.done():
             future = asyncio.get_running_loop().create_future()
             wait = self._chats[invocation_id] = _ChatWait(agent_id, future)
-        message = {"invocation_id": invocation_id, "text": text, "at": self._iso()}
+        message: dict[str, Any] = {
+            "invocation_id": invocation_id,
+            "text": text,
+            "at": self._iso(),
+        }
+        if operator:
+            message["operator"] = True
         now = self._iso()
 
         def merge(conn: sqlite3.Connection) -> tuple[int, str | None] | None:
@@ -1224,8 +1312,10 @@ class Waker:
         if found is None:
             return False
         agent, _turns = found
-        if not agent.enabled or not await self._budget_ok(agent_id):
+        budget = await self._budget(agent_id) if agent.enabled else "held"
+        if budget == "held":
             return False
+        operator = budget == "operator"
         now = self.parts.now()
 
         def take(conn: sqlite3.Connection) -> _Started | None:
@@ -1233,13 +1323,16 @@ class Waker:
                 row = wake_store.load(conn, agent_id)
                 if row.wake.empty() or not _still_on(conn, agent_id):
                     return None
-                turn = _take(conn, agent_id, row, now, joining=False)
+                if operator:
+                    turn = _take_chat(conn, agent_id, row, now)
+                else:
+                    turn = _take(conn, agent_id, row, now, joining=False)
                 if turn is None:
                     # A chat message passes the pacing, so it never waits
                     # here.
                     return None
                 turn_id = wake_store.start_turn(conn, agent_id, now.isoformat(), turn)
-                return _Started(turn_id, turn)
+                return _Started(turn_id, turn, operator=operator)
 
         state = self._state(agent_id)
         async with state.lock:
@@ -1249,6 +1342,9 @@ class Waker:
                 return False
             started = await self.parts.db.run(take)
             if started is None:
+                if operator:
+                    # Only other reasons wait: they need the budget.
+                    state.held = BUDGET_HELD
                 return False
             state.turn = started
             state.reloaded = False
@@ -1256,7 +1352,8 @@ class Waker:
             state.stop = None
             state.ending = False
             for wait in self._chat_waits(started.wake):
-                wait.state, wait.reason = "running", None
+                wait.state = "running"
+                wait.reason = OPERATOR_RUNS if operator else None
                 wait.turn_id = started.turn_id
             state.task = asyncio.ensure_future(self._run(agent, starter, started))
         self._publish(agent_id, "turn_started")
@@ -1286,8 +1383,13 @@ class Waker:
                 if row.wake.empty():
                     return None
                 # The running turn is in the recent turns: it holds the
-                # interval when it is an issues turn.
-                joined = _take(conn, agent_id, row, now, joining=True)
+                # interval when it is an issues turn. An operator turn
+                # takes chat messages only (TASK-142).
+                joined = (
+                    _take_chat(conn, agent_id, row, now)
+                    if started.operator
+                    else _take(conn, agent_id, row, now, joining=True)
+                )
                 if joined is None:
                     return None
                 merged = Wake.from_data(started.wake.to_data())
@@ -1303,7 +1405,8 @@ class Waker:
                 return None
             started.wake.merge(joined)
             for wait in self._chat_waits(joined):
-                wait.state, wait.reason = "running", None
+                wait.state = "running"
+                wait.reason = OPERATOR_RUNS if started.operator else None
                 wait.turn_id = turn_id
         self._publish(agent_id, "turn_extended")
         return joined
@@ -1312,22 +1415,26 @@ class Waker:
         """False while a daily budget of the agent is spent. A turn then
         fails at its first model call, and a chat message would count a
         failed turn toward ``MAX_REQUEUES``."""
-        check = self.parts.budget_left
-        if check is None:
-            return True
-        try:
-            left = await check(agent_id)
-        except Exception:
-            _LOG.warning("cannot read the budget of code agent %s", agent_id)
-            return True
-        if left is None or left > 0:
+        if await _free(self.parts.budget_left, agent_id):
             return True
         self._mark_held(agent_id, BUDGET_HELD)
         return False
 
+    async def _budget(self, agent_id: str) -> str:
+        """Which turn the budgets allow: ``free`` (any turn), ``operator``
+        (only the budget of the agent or of an ancestor is spent: a turn of
+        chat messages, TASK-142) or ``held`` (no turn)."""
+        if await _free(self.parts.budget_left, agent_id):
+            return "free"
+        check = self.parts.operator_left
+        if check is not None and await _free(check, agent_id):
+            return "operator"
+        self._mark_held(agent_id, BUDGET_HELD)
+        return "held"
+
     async def _run(self, agent: Agent, starter: TurnStarter, started: _Started) -> None:
         try:
-            outcome = await starter(agent, started.wake, started.turn_id)
+            outcome = await _start_turn(agent, starter, started)
         except asyncio.CancelledError:
             ended = self._iso()
             state = self._state(agent.id)
@@ -1805,6 +1912,9 @@ class Waker:
         self, agent: Agent, compactor: CacheCompactor, plan: Plan
     ) -> None:
         cancelled = False
+        # No person started the compaction: the budget of the agent applies,
+        # also when the task inherited an operator turn (TASK-142).
+        token = current_operator.set(None)
         try:
             action = await compactor.compact_before_expiry(agent, plan)
             _LOG.info(
@@ -1817,6 +1927,7 @@ class Waker:
             cancelled = True
             raise
         finally:
+            current_operator.reset(token)
             self._state(agent.id).compacting = False
             self._publish(agent.id, "cache_compaction_ended")
             # A reason that arrived during the compaction starts its turn.
