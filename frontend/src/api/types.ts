@@ -717,6 +717,11 @@ export interface PriceOverride {
 
 export interface ApprovalSettings {
   approvers: string[];
+  /**
+   * API-only approvers (TASK-144): they answer only through the management
+   * API and get no notification. Missing in rows from before TASK-144.
+   */
+  api_approvers?: string[];
   notify_services: Record<string, string[]>;
   timeout_seconds: number;
 }

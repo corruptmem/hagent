@@ -364,6 +364,95 @@ describe("approvals", () => {
     expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
   });
 
+  it("names the HA user that answered (TASK-144)", async () => {
+    const automation = "d".repeat(32);
+    fakeApi((call) => {
+      if (call.path === "/api/ha/users")
+        return {
+          status: 200,
+          body: {
+            source: "auth",
+            reason: null,
+            users: [
+              {
+                id: automation,
+                name: "Automation",
+                username: null,
+                is_admin: false,
+              },
+            ],
+          },
+        };
+      if (call.path === `/api/approvals/${APPROVAL_ID}`)
+        return {
+          status: 200,
+          body: makeApproval({
+            status: "accepted",
+            answered_by: automation,
+            answered_via: "api",
+            can_answer: false,
+            answers: [
+              {
+                received_at: "2026-11-15T10:01:00+00:00",
+                decision: "accept",
+                user_id: automation,
+                via: "api",
+                outcome: "applied",
+              },
+            ],
+          }),
+        };
+      return undefined;
+    });
+    renderApp(`/inspect/approvals/${APPROVAL_ID}`);
+    expect(
+      await screen.findByText(/Answered by Automation via api/),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByRole("table", { name: "Answers" }),
+    ).toHaveTextContent("Automation");
+  });
+
+  it("lists the HA user that answered", async () => {
+    const automation = "d".repeat(32);
+    fakeApi((call) => {
+      if (call.path === "/api/ha/users")
+        return {
+          status: 200,
+          body: {
+            source: "auth",
+            reason: null,
+            users: [
+              {
+                id: automation,
+                name: "Automation",
+                username: null,
+                is_admin: false,
+              },
+            ],
+          },
+        };
+      if (call.path.startsWith("/api/approvals?"))
+        return {
+          status: 200,
+          body: {
+            approvals: [
+              makeApproval({ status: "accepted", answered_by: automation }),
+            ],
+            can_answer: true,
+          },
+        };
+      return undefined;
+    });
+    renderApp("/inspect/approvals");
+    const table = await screen.findByRole("table", {
+      name: "Approval requests",
+    });
+    await waitFor(() => {
+      expect(table).toHaveTextContent("Automation");
+    });
+  });
+
   it("answers a question with its options, not with accept", async () => {
     const request = makeApproval({
       can_answer: true,

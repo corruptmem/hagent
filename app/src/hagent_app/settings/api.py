@@ -116,6 +116,7 @@ def settings_view(component: SettingsComponent) -> dict[str, Any]:
             "decision_models": [dict(m) for m in base.decision_models],
             "approvals": {
                 "approvers": list(approvals.approvers),
+                "api_approvers": list(approvals.api_approvers),
                 "notify_services": {
                     k: list(v) for k, v in approvals.notify_services.items()
                 },

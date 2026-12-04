@@ -972,6 +972,18 @@ a chat request. If the person closes the chat, the request stays open
 until it expires, and the chat shows it again when the person reopens the
 chat. The approvals screen lists chat requests too.
 
+An **API-only approver** (TASK-144) is an HA user that the settings list
+in `api_approvers`. It answers only through the management API, for
+example as the HA user of an automation client. It gets no notification
+and makes no delivery problem. It can answer each request kind, also a
+chat request. The app refuses a notification action from it: phone
+answers come only from the phone approvers. A request that only API-only
+approvers can answer sends no notification and waits for an API answer.
+Each answer records the HA user that gave it, and the approvals screen
+shows that user. The app checks each answer against the settings of that
+moment, so a removal from the settings stops the answers of that user at
+once, also for pending requests.
+
 The approval notifier can also send a **notice**: an HA notification with
 no action buttons (`ApprovalService.notice`). A notice decides nothing. The
 change requests of code agents use it to tell the approvers about a new

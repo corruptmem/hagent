@@ -328,6 +328,7 @@ describe("settings", () => {
         body: {
           approvals: {
             approvers: [USER],
+            api_approvers: [],
             timeout_seconds: 120,
             notify_services: { [USER]: ["notify.mobile_app_test_phone"] },
           },
@@ -519,6 +520,54 @@ describe("settings", () => {
         body: {
           approvals: {
             approvers: [USER],
+            api_approvers: [],
+            timeout_seconds: 300,
+            notify_services: {},
+          },
+        },
+      });
+    });
+  });
+
+  it("marks an approver as API only, with no notify services", async () => {
+    const other = "e".repeat(32);
+    const api = settingsApi((call) => {
+      if (call.method === "GET" && call.path === "/api/ha/users")
+        return ok({
+          source: "auth",
+          reason: null,
+          users: [
+            { id: USER, name: "User A", username: "a_user", is_admin: true },
+            { id: other, name: "Automation", username: null, is_admin: false },
+          ],
+        });
+      if (call.method === "PATCH") return ok(makeSettings());
+      return undefined;
+    });
+    await openSettings();
+    const list = await screen.findByRole("list", { name: "HA users" });
+    await userEvent.click(
+      within(list).getByLabelText("User A (a_user, administrator)"),
+    );
+    await userEvent.click(within(list).getByLabelText("Automation"));
+    const apiOnly = screen.getByRole("list", { name: "API-only approvers" });
+    await userEvent.click(
+      within(apiOnly).getByLabelText("Automation: API only (no phone)"),
+    );
+    expect(
+      screen.queryByLabelText("Notify services for Automation"),
+    ).not.toBeInTheDocument();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Save approvers" }),
+    );
+    await waitFor(() => {
+      expect(api.calls).toContainEqual({
+        method: "PATCH",
+        path: "/api/settings",
+        body: {
+          approvals: {
+            approvers: [USER],
+            api_approvers: [other],
             timeout_seconds: 300,
             notify_services: {},
           },

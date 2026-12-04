@@ -21,7 +21,18 @@ Rules (design section 8, task-4 findings):
   request. The first valid answer wins. A timeout, a cancel and the app
   stop use the same statement.
 - A timeout counts as a rejection (``approval_timeout``).
-- If no notification reaches an approver, the request fails at once.
+- If no notification reaches an approver, the request fails at once. A
+  request with an API-only approver waits instead: that approver can still
+  answer it.
+- **API-only approver** (TASK-144): an HA user in ``api_approvers``. It
+  answers only through the management API, for example as the HA user of
+  an automation client. It can answer each request kind, also a chat
+  request. It gets no notification and makes no delivery problem. An
+  answer from a notification action of it has no effect
+  (``not_approver``): phone answers come only from the phone approvers.
+- The app checks each answer against the approver lists of that moment.
+  A user that the settings no longer name cannot answer, also not a
+  request that was pending before the change (``not_approver``).
 - After the end of a request, the app clears the notification on every
   target, with the tag.
 - When the app starts, it expires every pending request. The agent turn
@@ -439,9 +450,28 @@ class ApprovalService:
         self._config = config
 
     def current_approvers(self) -> frozenset[str]:
-        """The approvers of the settings, without the app's own HA user."""
+        """The HA users that can answer now: the phone approvers and the
+        API-only approvers of the settings, without the app's own HA user."""
+        return self.phone_approvers() | self.api_approvers()
+
+    def phone_approvers(self) -> frozenset[str]:
+        """The approvers that get the notifications, without the app's own
+        HA user."""
         app_user = self._app_user()
         return frozenset(a for a in self._config.approvers if a != app_user)
+
+    def api_approvers(self) -> frozenset[str]:
+        """The API-only approvers (TASK-144), without the app's own HA user.
+        They get no notification and answer only through the API."""
+        app_user = self._app_user()
+        return frozenset(a for a in self._config.api_approvers if a != app_user)
+
+    def _can_answer(self, record: ApprovalRecord, user_id: str, via: Via) -> bool:
+        """Whether the settings let ``user_id`` answer ``record`` now. A
+        phone answer comes only from a phone approver."""
+        if user_id not in record.approvers or user_id not in self.current_approvers():
+            return False
+        return via == "api" or user_id in self.phone_approvers()
 
     @property
     def delivery_problems(self) -> tuple[str, ...]:
@@ -470,8 +500,9 @@ class ApprovalService:
 
     async def check_delivery(self) -> tuple[str, ...]:
         """Resolve the notify targets of the current approvers, and send
-        nothing. Keep the old problems when HA does not answer."""
-        approvers = sorted(self.current_approvers())
+        nothing. Keep the old problems when HA does not answer. API-only
+        approvers have no notify target and make no problem."""
+        approvers = sorted(self.phone_approvers())
         if not approvers:
             delivery = Delivery((), ())
         else:
@@ -486,9 +517,13 @@ class ApprovalService:
     async def notice(self, tag: str, title: str, message: str) -> Delivery:
         """Send an information notice with no action buttons to the current
         approvers. The notice decides nothing. Never raise: a problem is
-        logged and returned."""
-        approvers = sorted(self.current_approvers())
+        logged and returned. API-only approvers get no notice."""
+        approvers = sorted(self.phone_approvers())
         if not approvers:
+            if self.api_approvers():
+                # Not a problem: the API-only approvers see the request in
+                # the management API.
+                return Delivery((), ())
             _LOG.info("no approver gets the notice %s: the list is empty", tag)
             return Delivery((), ("no approvers",))
         notice = ApprovalMessage(
@@ -518,6 +553,8 @@ class ApprovalService:
         if refusal is not None:
             return refusal
         approvers = self.current_approvers()
+        phones = sorted(self.phone_approvers())
+        api_only = bool(self.api_approvers())
         # The source comes from the turn input, never from the model.
         channel: Channel = "chat" if ctx.source == CHAT_SOURCE else "notify"
 
@@ -543,21 +580,20 @@ class ApprovalService:
         delivery = Delivery((), ())
         send: asyncio.Future[Delivery] | None = None
         try:
-            if channel == "chat":
-                # The chat shows the request. No phone gets it, so the
-                # notifier never sends or clears anything for it.
+            if channel == "chat" or not phones:
+                # The chat shows the request, or only API-only approvers
+                # can answer it. No phone gets it, so the notifier never
+                # sends or clears anything for it.
                 status = await self._wait(request_id, waiter, expires)
                 return await self._outcome(ctx, request_id, status, prepared)
             # A cancel during the send must not lose its targets: a phone can
             # already show the notification. The shield keeps the send alive,
             # so that the cancel path can wait for it and clear the targets.
-            send = asyncio.ensure_future(
-                self._notifier.send(message, sorted(approvers))
-            )
+            send = asyncio.ensure_future(self._notifier.send(message, phones))
             delivery = await asyncio.shield(send)
             await self._set_delivery(request_id, delivery)
             self._note_delivery(delivery)
-            if not delivery.targets:
+            if not delivery.targets and not api_only:
                 if await self._finish(
                     request_id, "failed", reason="no notification was sent"
                 ):
@@ -797,8 +833,14 @@ class ApprovalService:
             if kind == "call"
             else question_message(request_id, agent_name)
         )
+        phones = sorted(self.phone_approvers())
         try:
-            delivery = await self._notifier.send(message, approvers)
+            # API-only approvers get no notification (TASK-144).
+            delivery = (
+                await self._notifier.send(message, phones)
+                if phones
+                else Delivery((), ())
+            )
         except Exception as err:
             # The request stays pending: the Requests tab shows it.
             _LOG.exception("cannot send the notification of request %s", request_id)
@@ -857,7 +899,7 @@ class ApprovalService:
         record = await self.get(request_id)
         if record is None or record.kind != "question":
             return "unknown"
-        outcome = self._answer_outcome(record, user_id)
+        outcome = self._answer_outcome(record, user_id, via)
         if outcome is None:
             won = await self._finish(
                 request_id,
@@ -904,7 +946,7 @@ class ApprovalService:
         return won
 
     def _answer_outcome(
-        self, record: ApprovalRecord, user_id: str | None
+        self, record: ApprovalRecord, user_id: str | None, via: Via
     ) -> AnswerOutcome | None:
         """Why an answer to an asynchronous request has no effect, or
         ``None`` when it can decide it."""
@@ -912,7 +954,7 @@ class ApprovalService:
             return "no_user"
         if user_id == self._app_user():
             return "app_user"
-        if user_id not in record.approvers or user_id not in self.current_approvers():
+        if not self._can_answer(record, user_id, via):
             return "not_approver"
         if record.status != "pending":
             return "late"
@@ -1120,7 +1162,7 @@ class ApprovalService:
             outcome = "no_user"
         elif user_id == self._app_user():
             outcome = "app_user"
-        elif user_id not in record.approvers or user_id not in self.current_approvers():
+        elif not self._can_answer(record, user_id, via):
             outcome = "not_approver"
         elif record.channel == "chat" and via != "api":
             # A chat request is answered only in the chat (management API).
@@ -1161,7 +1203,7 @@ class ApprovalService:
         waits: the delivery gets the decision. A question takes only a
         reject here (the approver declines it); its answer goes through
         ``answer_question``."""
-        outcome = self._answer_outcome(record, user_id)
+        outcome = self._answer_outcome(record, user_id, via)
         if outcome is None and record.kind == "question" and decision == "accept":
             outcome = "late"
         if outcome is None:

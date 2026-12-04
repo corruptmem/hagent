@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { agentsQuery } from "../../api/queries";
+import { agentsQuery, haUsersQuery } from "../../api/queries";
 import { formatDate } from "../../components/dateTime";
 
 /** A map from agent ID to agent name. Deleted agents show their ID. */
@@ -7,6 +7,17 @@ export function useAgentNames(): (id: string | null) => string {
   const agents = useQuery(agentsQuery());
   const names = new Map((agents.data ?? []).map((a) => [a.id, a.name]));
   return (id) => (id === null ? "none" : (names.get(id) ?? id.slice(0, 8)));
+}
+
+/**
+ * A map from HA user ID to the name of the HA user. A user that HA does not
+ * list shows its ID, so an answer of an automation user (TASK-144) is
+ * always visible.
+ */
+export function useHaUserNames(): (id: string | null) => string {
+  const users = useQuery(haUsersQuery());
+  const names = new Map((users.data?.users ?? []).map((u) => [u.id, u.name]));
+  return (id) => (id === null ? "no user" : (names.get(id) ?? id));
 }
 
 /** A US dollar amount as text. Small amounts keep their precision. */

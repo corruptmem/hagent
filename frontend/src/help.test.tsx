@@ -154,7 +154,12 @@ function settings(): SettingsResponse {
       price_overrides: {},
       genai_prices_auto_update: false,
       decision_models: [],
-      approvals: { approvers: [], notify_services: {}, timeout_seconds: 300 },
+      approvals: {
+        approvers: [],
+        api_approvers: [],
+        notify_services: {},
+        timeout_seconds: 300,
+      },
       review_prompt: "Built-in review prompt.",
       summary_instructions: "Built-in summary instructions.",
       cache_lifetime_overrides: {},

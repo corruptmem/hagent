@@ -191,7 +191,11 @@ class ApprovalSettings(_Strict):
 
     The checks match ``ApprovalsConfig`` of the approvals area (task-16):
 
-    - ``approvers``: HA user IDs (32 hexadecimal characters).
+    - ``approvers``: HA user IDs (32 hexadecimal characters). They get a
+      phone notification.
+    - ``api_approvers``: the API-only approvers (TASK-144): HA user IDs
+      that answer only through the management API. They get no
+      notification. A user cannot be in both lists.
     - ``notify_services``: for an approver, an explicit list of mobile app
       notify services (``notify.mobile_app_<device>``). It replaces the
       default notify chain of that approver.
@@ -199,6 +203,7 @@ class ApprovalSettings(_Strict):
     """
 
     approvers: list[str] = Field(default_factory=list, max_length=50)
+    api_approvers: list[str] = Field(default_factory=list, max_length=50)
     notify_services: dict[str, list[str]] = Field(default_factory=dict)
     timeout_seconds: Annotated[
         float, Field(gt=0, le=MAX_APPROVAL_TIMEOUT, allow_inf_nan=False)
@@ -213,8 +218,15 @@ class ApprovalSettings(_Strict):
         if len(set(self.approvers)) != len(self.approvers):
             msg = "approvers: each user can appear once"
             raise ValueError(msg)
+        self._check_api_approvers()
         cleaned: dict[str, list[str]] = {}
         for user_id, services in self.notify_services.items():
+            if user_id in self.api_approvers:
+                msg = (
+                    f"notify_services: {user_id!r} is an API-only approver. "
+                    "It gets no notification"
+                )
+                raise ValueError(msg)
             if user_id not in self.approvers:
                 msg = f"notify_services: {user_id!r} is not an approver"
                 raise ValueError(msg)
@@ -234,6 +246,18 @@ class ApprovalSettings(_Strict):
             cleaned[user_id] = names
         object.__setattr__(self, "notify_services", cleaned)
         return self
+
+    def _check_api_approvers(self) -> None:
+        for user_id in self.api_approvers:
+            if not USER_ID.fullmatch(user_id):
+                msg = f"api_approvers: {user_id!r} is not an HA user ID"
+                raise ValueError(msg)
+            if user_id in self.approvers:
+                msg = f"api_approvers: {user_id!r} is also in approvers"
+                raise ValueError(msg)
+        if len(set(self.api_approvers)) != len(self.api_approvers):
+            msg = "api_approvers: each user can appear once"
+            raise ValueError(msg)
 
 
 class SettingsPatch(_Strict):
@@ -377,3 +401,4 @@ class Approvals:
     approvers: tuple[str, ...]
     timeout_seconds: float
     notify_services: dict[str, list[str]] = field(default_factory=dict)
+    api_approvers: tuple[str, ...] = ()

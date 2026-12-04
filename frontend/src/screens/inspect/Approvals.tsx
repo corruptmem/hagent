@@ -15,7 +15,7 @@ import {
   Json,
 } from "./common";
 import { useScopedAgent } from "./scope";
-import { useAgentNames, when } from "./format";
+import { useAgentNames, useHaUserNames, when } from "./format";
 import { QuestionCard } from "../WaitingForYou";
 import {
   CodeBlock,
@@ -41,6 +41,7 @@ const STATUSES = [
 export function Approvals() {
   const [status, setStatus] = useState("pending");
   const list = useQuery(approvalsQuery(status, useScopedAgent() ?? ""));
+  const userName = useHaUserNames();
   return (
     <section>
       <Intro id="approvals" />
@@ -83,6 +84,7 @@ export function Approvals() {
                 <th>Tool</th>
                 <ExplainedHeader label="Status" term="approval.status" />
                 <th>Expires</th>
+                <th>Answered by</th>
               </tr>
             </thead>
             <tbody>
@@ -115,6 +117,7 @@ export function Approvals() {
                     ) : null}
                   </td>
                   <td>{when(a.expires_at)}</td>
+                  <td>{a.answered_by ? userName(a.answered_by) : ""}</td>
                 </tr>
               ))}
             </tbody>
@@ -134,6 +137,7 @@ export function ApprovalView({ approvalId }: { approvalId: string }) {
   const client = useQueryClient();
   const request = useQuery(approvalQuery(approvalId));
   const agentName = useAgentNames();
+  const userName = useHaUserNames();
   const answer = useMutation({
     mutationFn: (decision: "accept" | "reject") =>
       api.answerApproval(approvalId, decision),
@@ -155,6 +159,9 @@ export function ApprovalView({ approvalId }: { approvalId: string }) {
         Status: <StatusChip tone={statusTone(a.status)}>{a.status}</StatusChip>
         {a.reason ? ` (${a.reason})` : ""}. Created {when(a.created_at)},
         expires {when(a.expires_at)}.
+        {a.answered_by
+          ? ` Answered by ${userName(a.answered_by)}${a.answered_via ? ` via ${a.answered_via}` : ""}.`
+          : ""}
       </p>
       <CodeBlock label="Summary">{a.summary}</CodeBlock>
       <ChangeDiff diff={a.diff} />
@@ -220,6 +227,7 @@ export function ApprovalView({ approvalId }: { approvalId: string }) {
               <tr>
                 <th>Received</th>
                 <th>Decision</th>
+                <th>User</th>
                 <ExplainedHeader label="Via" term="approval.via" />
                 <ExplainedHeader label="Outcome" term="approval.outcome" />
               </tr>
@@ -229,6 +237,7 @@ export function ApprovalView({ approvalId }: { approvalId: string }) {
                 <tr key={`${ans.received_at}-${ans.via}`}>
                   <td>{when(ans.received_at)}</td>
                   <td>{ans.decision}</td>
+                  <td>{userName(ans.user_id)}</td>
                   <td>{ans.via}</td>
                   <td>{ans.outcome}</td>
                 </tr>

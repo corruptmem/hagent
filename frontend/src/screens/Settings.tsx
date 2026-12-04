@@ -232,7 +232,10 @@ function formatSetting(path: string, value: unknown): string | undefined {
     return "the built-in text";
   if (path === "embedding")
     return value ? undefined : "none (keyword search only)";
-  if (path === "approvals.approvers" && Array.isArray(value))
+  if (
+    (path === "approvals.approvers" || path === "approvals.api_approvers") &&
+    Array.isArray(value)
+  )
     return value.length ? count(value.length, "user", "users") : "none";
   if (path === "price_overrides" && value && typeof value === "object")
     return Object.keys(value).length
@@ -1111,7 +1114,12 @@ function Approvals({ data }: { data: SettingsResponse }) {
   const patch = usePatch();
   const users = useQuery(haUsersQuery());
   const stored = data.settings.approvals;
-  const [checked, setChecked] = useState<string[]>(stored?.approvers ?? []);
+  // Rows from before TASK-144 have no api_approvers.
+  const [checked, setChecked] = useState<string[]>([
+    ...(stored?.approvers ?? []),
+    ...(stored?.api_approvers ?? []),
+  ]);
+  const [apiOnly, setApiOnly] = useState<string[]>(stored?.api_approvers ?? []);
   const [others, setOthers] = useState("");
   const [timeout, setTimeoutText] = useState(
     String(stored?.timeout_seconds ?? 300),
@@ -1128,11 +1136,13 @@ function Approvals({ data }: { data: SettingsResponse }) {
   const knownIds = new Set(known.map((u) => u.id));
   const ids = [...new Set([...checked, ...splitList(others)])];
   const names = new Map(known.map((u) => [u.id, u.name]));
+  const phoneIds = ids.filter((id) => !apiOnly.includes(id));
   const value: ApprovalSettings = {
-    approvers: ids,
+    approvers: phoneIds,
+    api_approvers: ids.filter((id) => apiOnly.includes(id)),
     timeout_seconds: Number(timeout),
     notify_services: Object.fromEntries(
-      ids
+      phoneIds
         .map((id) => [id, splitList(services[id] ?? "")] as const)
         .filter(([, list]) => list.length > 0),
     ),
@@ -1226,11 +1236,43 @@ function Approvals({ data }: { data: SettingsResponse }) {
         />
         <HelpText path="approvals.other" text={text("approvals.other")} />
       </div>
+      {ids.length > 0 ? (
+        <Field
+          path="approvals.api_approvers"
+          {...fieldProps(text("approvals.api_approvers"))}
+        >
+          <ul
+            className="attached"
+            aria-label="API-only approvers"
+            data-path="approvals.api_approvers"
+          >
+            {ids.map((id) => (
+              <li key={id}>
+                <label className="checkbox">
+                  <input
+                    type="checkbox"
+                    aria-describedby={helpId("approvals.api_approvers")}
+                    checked={apiOnly.includes(id)}
+                    onChange={(e) => {
+                      setApiOnly(
+                        e.target.checked
+                          ? [...apiOnly, id]
+                          : apiOnly.filter((a) => a !== id),
+                      );
+                    }}
+                  />
+                  {names.get(id) ?? <code>{id}</code>}: API only (no phone)
+                </label>
+              </li>
+            ))}
+          </ul>
+        </Field>
+      ) : null}
       <Field
         path="approvals.notify_services"
         {...fieldProps(text("approvals.notify_services"))}
       >
-        {ids.map((id) => (
+        {phoneIds.map((id) => (
           <div className="field" key={id}>
             <label htmlFor={`notify-${id}`}>
               Notify services for {names.get(id) ?? <code>{id}</code>}
