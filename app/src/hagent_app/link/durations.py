@@ -39,7 +39,8 @@ SCAN_ROWS = 2_000
 
 _INVOCATIONS_SQL = (
     "SELECT id, source, status, started_at, finished_at FROM ("
-    " SELECT id, source, path, status, started_at, finished_at, dry_run"
+    " SELECT id, source, path, status, started_at, finished_at, dry_run,"
+    " created_at"
     " FROM invocations WHERE agent_id = ?"
     " ORDER BY created_at DESC LIMIT ?)"
     " WHERE dry_run = 0 AND status IN ('ok', 'fallback', 'error', 'cancelled')"
@@ -47,7 +48,7 @@ _INVOCATIONS_SQL = (
     # The turn rows of code agents (TASK-71): see ``_TURNS_SQL``.
     " AND source NOT LIKE 'wake:%' AND source != 'fork'"
     " AND (path IS NULL OR path != 'conversation')"
-    " LIMIT ?"
+    " ORDER BY created_at DESC LIMIT ?"
 )
 # The turn rows have the source key ``wake`` (``code/turn_rows.py``). The
 # index ``invocations_last_result`` starts with (agent_id, source_key).

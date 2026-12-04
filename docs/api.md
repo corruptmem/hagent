@@ -5518,6 +5518,7 @@ The `link` section of the app options has these keys:
 | `supervisor_url` | `"http://supervisor"` | The Supervisor API. |
 | `host` | `""` | The host name for the integration. An empty value selects the host name of the container. |
 | `refresh_seconds` | `300` | The interval of the full agent refresh on the link (cost today and budget state). |
+| `agent_update_seconds` | `10` | The shortest interval between two agent snapshots that the start or the end of an invocation sends (`docs/link.md`, revision 10). 0 sends each snapshot at once. |
 
 ## Rules
 

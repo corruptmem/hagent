@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-04 17:15'
-updated_date: '2026-12-04 17:24'
+updated_date: '2026-12-04 17:28'
 labels:
   - app
   - integration
@@ -44,4 +44,6 @@ The operator wants to see in HA how long each agent's runs take. Each agent devi
 
 <!-- SECTION:NOTES:BEGIN -->
 Implemented. App: link/durations.py reads invocations (started_at to finished_at). last_invocation leaves out dry runs, coalesced, never-started, forks and chat rows of code agents (path conversation); it scans the newest 2000 rows of the agent by created_at (index invocations_agent) and keeps 100. last_turn reads the turn rows (source_key wake). Link revision 10. Run marks (_on_activity, _on_result) are throttled per agent by link.agent_update_seconds (default 10 s, not in config.yaml); other marks send at once and cancel a deferred mark. Integration: AgentDurationSensor for last_invocation (all agents) and last_turn (agents whose snapshot has blocked, so a code agent gets it also from an older app, with state unknown). Tests: app test_link (4 new, env sets agent_update_seconds 0), integration tests/test_durations.py (3). Ran test_link, test_code_wakes, test_changelog, both integration suites and typecheck-integration: all pass. Full check not run (lead runs it after merge).
+
+Follow-up: the router writes finished_at (_finish) before it calls the result listeners (_deliver), so last_invocation never lags last_result; a new test proves it. Within one snapshot last_invocation can be one run newer than last_result (the run ends while the snapshot is built); the next snapshot agrees. Explicit ORDER BY in the invocation window query. docs/api.md lists link.agent_update_seconds in Link options. Throttled run marks can delay status and last_result by up to 10 s.
 <!-- SECTION:NOTES:END -->

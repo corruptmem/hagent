@@ -1692,3 +1692,28 @@ async def test_run_marks_send_at_most_one_snapshot_per_interval(env: Env) -> Non
     assert loop.time() - before < interval * 0.8
     assert snap["last_invocation"]["invocation_id"] == resp["data"]["invocation_id"]
     assert agent.id not in env.link._deferred
+
+
+async def test_no_snapshot_has_durations_older_than_its_last_result(
+    env: Env,
+) -> None:
+    """The snapshot reads ``last_invocation`` from the database after the
+    router wrote the end of the run, so it never names an older run than
+    ``last_result``. It can name a newer run: the run can end while the
+    app builds the snapshot. The next snapshot then holds both."""
+    agent = await env.agent(name="Heating")
+    ws = await env.connect()
+    await receive_type(ws, "hello")
+    order: list[str | None] = [None]
+    for n in (1, 2):
+        resp = await command(ws, n, "invoke", agent_id=agent.id, text="ok")
+        order.append(resp["data"]["invocation_id"])
+        while True:
+            snap = (await receive_type(ws, "agent"))["agent"]
+            result = (snap["last_result"] or {}).get("invocation_id")
+            run = (snap["last_invocation"] or {}).get("invocation_id")
+            assert order.index(run) >= order.index(result)
+            if result == order[-1]:
+                break
+        assert run == order[-1]
+    assert snap["last_invocation"]["count"] == 2
