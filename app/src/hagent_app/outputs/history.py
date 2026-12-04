@@ -8,8 +8,11 @@ Terms:
   would-be write that reached no HA entity: a write of a code agent in
   shadow mode before TASK-150, or a recorded write of the default call of
   a conversation command.
-- **Confirmation**: a live write of the current value. It does not change
-  the value in HA, but it counts as a write of the output (TASK-108).
+- **Confirmation**: a live write of the current value with the same
+  attributes. It does not change the value in HA, but it counts as a write
+  of the output (TASK-108).
+- **Attributes** (TASK-152): the flat object of state attributes that a
+  write carries. Each row keeps them; an empty object is stored as NULL.
 
 The outputs component writes the live rows in the transaction of the
 value. The shadow log writes the shadow rows with its own rows. Each
@@ -21,8 +24,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
 from typing import Any
 
 from hagent_app import json_text
@@ -31,7 +34,11 @@ MAX_ROWS_PER_OUTPUT = 2000
 MAX_PAGE = 500
 DEFAULT_PAGE = 100
 
-_COLUMNS = "id, agent_id, key, invocation_id, written_at, value, shadow, changed"
+_COLUMNS = (
+    "id, agent_id, key, invocation_id, written_at, value, shadow, changed, attributes"
+)
+# One write: (key, value, changed) or (key, value, changed, attributes).
+WriteItem = tuple[str, Any, bool] | tuple[str, Any, bool, Mapping[str, Any] | None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +53,7 @@ class Write:
     value: Any
     shadow: bool
     changed: bool
+    attributes: dict[str, Any] = field(default_factory=dict)
 
     def public(self) -> dict[str, Any]:
         """The JSON form of the management API."""
@@ -55,13 +63,16 @@ class Write:
             "invocation_id": self.invocation_id,
             "written_at": self.written_at,
             "value": self.value,
+            "attributes": dict(self.attributes),
             "shadow": self.shadow,
             "changed": self.changed,
         }
 
 
 def _row(row: sqlite3.Row | tuple[Any, ...]) -> Write:
-    item_id, agent_id, key, invocation_id, at, value, shadow, changed = tuple(row)
+    (item_id, agent_id, key, invocation_id, at, value, shadow, changed, attributes) = (
+        tuple(row)
+    )
     return Write(
         int(item_id),
         agent_id,
@@ -71,6 +82,7 @@ def _row(row: sqlite3.Row | tuple[Any, ...]) -> Write:
         None if value is None else json.loads(value),
         bool(shadow),
         bool(changed),
+        {} if attributes is None else json.loads(attributes),
     )
 
 
@@ -78,20 +90,23 @@ def record(  # noqa: PLR0913 - one argument for each column
     conn: sqlite3.Connection,
     *,
     agent_id: str,
-    writes: Iterable[tuple[str, Any, bool]],
+    writes: Iterable[WriteItem],
     invocation_id: str | None,
     written_at: str,
     shadow: bool,
     keep: int = MAX_ROWS_PER_OUTPUT,
 ) -> None:
-    """Store one row for each ``(key, value, changed)`` and drop the rows
-    of each key past ``keep``. The caller holds the transaction."""
+    """Store one row for each ``(key, value, changed[, attributes])`` and
+    drop the rows of each key past ``keep``. The caller holds the
+    transaction."""
     keys: set[str] = set()
-    for key, value, changed in writes:
+    for item in writes:
+        key, value, changed = item[0], item[1], item[2]
+        attributes = item[3] if len(item) > 3 else None  # noqa: PLR2004
         keys.add(key)
         conn.execute(
             "INSERT INTO output_writes (agent_id, key, invocation_id, written_at,"
-            " value, shadow, changed) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            " value, shadow, changed, attributes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 agent_id,
                 key,
@@ -100,6 +115,9 @@ def record(  # noqa: PLR0913 - one argument for each column
                 None if value is None else json_text.dumps(value, sort_keys=True),
                 int(shadow),
                 int(changed or shadow),
+                json_text.dumps(dict(attributes), sort_keys=True)
+                if attributes
+                else None,
             ),
         )
     for key in keys:

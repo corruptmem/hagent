@@ -7,6 +7,7 @@ import { EmptyState, Loading, StatusChip } from "../../components/ui";
 import { InvocationLink } from "../inspect/common";
 import { when } from "../inspect/format";
 import { isNumeric, valueText } from "./format";
+import { Attributes } from "./Attributes";
 import { ValueChart } from "./ValueChart";
 
 /**
@@ -72,6 +73,7 @@ export function OutputHistory({
                 <span className="output-write-value">
                   {valueText(w.value, output)}
                 </span>
+                <Attributes write={w} />
                 {w.shadow ? <StatusChip tone="info">shadow</StatusChip> : null}
                 {!w.changed ? <span className="muted">same value</span> : null}
               </li>

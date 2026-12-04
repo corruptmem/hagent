@@ -70,6 +70,10 @@ sends. It keeps HA in step with the app:
   shadow mode removes no entity. The revision adds no field: the runtime
   applies each snapshot the same way. An app before revision 8 sends empty
   lists for a shadow agent, and the runtime removes the entities then.
+- Output attributes (link revision 9, TASK-152): each output can have the
+  field ``attributes``, a flat object. The output entity shows it as its
+  extra state attributes. An app before revision 9 sends no field: the
+  entity then has no extra attributes.
 """
 
 from __future__ import annotations

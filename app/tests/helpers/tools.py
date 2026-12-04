@@ -604,10 +604,15 @@ class SpyOutputs:
         *,
         context_id: str,
         invocation_id: str | None = None,
+        attributes: Mapping[str, Mapping[str, Any] | None] | None = None,
     ) -> dict[str, Any]:
         self.calls.append(("set_values", agent_id, dict(values)))
         return await self.component.set_values(
-            agent_id, values, context_id=context_id, invocation_id=invocation_id
+            agent_id,
+            values,
+            context_id=context_id,
+            invocation_id=invocation_id,
+            attributes=attributes,
         )
 
 

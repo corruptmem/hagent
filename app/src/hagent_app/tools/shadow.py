@@ -107,7 +107,7 @@ def insert(  # noqa: PLR0913 - one argument for each column
         conn,
         agent_id=agent_id,
         writes=[
-            (e.target, e.value, True)
+            (e.target, e.value, True, _output_attributes(e.arguments))
             for e in entries
             if e.kind == "output" and e.target is not None
         ],
@@ -117,14 +117,21 @@ def insert(  # noqa: PLR0913 - one argument for each column
     )
 
 
+def _output_attributes(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """The attributes of a would-be output write (TASK-152), or none."""
+    found = arguments.get("attributes")
+    return dict(found) if isinstance(found, Mapping) else {}
+
+
 def last_outputs(
     conn: sqlite3.Connection,
     agent_id: str,
     keys: Collection[str],
     now: datetime,
     max_age: timedelta = DEFAULT_MAX_AGE,
-) -> dict[str, Any]:
-    """The newest would-be value of each output key in ``keys`` (TASK-146).
+) -> dict[str, tuple[Any, dict[str, Any]]]:
+    """The newest would-be value of each output key in ``keys`` (TASK-146),
+    with its attributes (TASK-152).
 
     Only rows of the current shadow period and of the last ``max_age``
     count, as for the overlay. ``output.set`` uses it to tell a change from
@@ -137,21 +144,24 @@ def last_outputs(
     cutoff = max(since, now - max_age)
     coarse = (cutoff - timedelta(seconds=1)).isoformat()
     rows = conn.execute(
-        "SELECT created_at, target, value FROM code_shadow_writes"
+        "SELECT created_at, target, value, arguments FROM code_shadow_writes"
         " WHERE agent_id = ? AND kind = 'output' AND created_at >= ?"
         " AND target IN (SELECT value FROM json_each(?))"
         " ORDER BY id DESC LIMIT ?",
         (agent_id, coarse, json.dumps(wanted), MAX_ROWS),
     ).fetchall()
-    found: dict[str, Any] = {}
-    for created_at, target, value in rows:
+    found: dict[str, tuple[Any, dict[str, Any]]] = {}
+    for created_at, target, value, arguments in rows:
         at = _time(created_at)
         if at is None or at < cutoff or target in found:
             continue
         try:
-            found[target] = None if value is None else json.loads(value)
+            parsed = None if value is None else json.loads(value)
+            args = json.loads(arguments) if arguments else {}
         except ValueError:
             continue
+        attributes = _output_attributes(args) if isinstance(args, dict) else {}
+        found[target] = (parsed, attributes)
     return found
 
 
@@ -391,7 +401,7 @@ class ShadowLog:
 
     async def last_outputs(
         self, agent_id: str, keys: Collection[str], now: datetime
-    ) -> dict[str, Any]:
+    ) -> dict[str, tuple[Any, dict[str, Any]]]:
         """The newest would-be output values (``last_outputs``)."""
         wanted = frozenset(keys)
         return await self._db.run(

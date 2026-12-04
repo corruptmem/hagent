@@ -36,6 +36,7 @@
             "icon": "mdi:map-marker",
             "device": null,
             "value": "Hall",
+            "attributes": {},
             "value_at": "2026-01-01T08:04:00+00:00",
             "context_id": "01JABCDEFGHJKMNPQRSTVWXYZ0"
           }
@@ -79,6 +80,7 @@
           "icon": "mdi:map-marker",
           "device": null,
           "value": "Lounge",
+          "attributes": {"source": "survey"},
           "value_at": "2026-01-01T08:04:00+00:00",
           "context_id": "01JABCDEFGHJKMNPQRSTVWXYZ0"
         },
@@ -93,6 +95,7 @@
           "icon": null,
           "device": null,
           "value": true,
+          "attributes": {},
           "value_at": "2026-01-01T08:05:00+00:00",
           "context_id": "01JABCDEFGHJKMNPQRSTVWXYZ1"
         }

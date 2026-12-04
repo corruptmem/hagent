@@ -10,7 +10,7 @@ import { AGENT_ID, fakeApi, makeAgent, type Call } from "../../test/fakeApi";
 import { INV_ID, makeAudit } from "../../test/inspectFixtures";
 import type { HaAction } from "../../api/haActions";
 import { renderApp } from "../../test/render";
-import { groupByDevice, isNumeric, targetText } from "./format";
+import { attributesText, groupByDevice, isNumeric, targetText } from "./format";
 
 const BASE = `/api/agents/${AGENT_ID}/outputs`;
 const SHADOW_INV = "2".repeat(32);
@@ -318,6 +318,55 @@ describe("Outputs tab", () => {
     expect(within(history).queryByRole("img")).toBeNull();
   });
 
+  it("shows the attributes of the value and of each write", async () => {
+    const last = write({ attributes: { source: "survey", confidence: 0.8 } });
+    fakeApi(
+      reply([
+        output({
+          spec: { key: "flow", platform: "sensor" },
+          attributes: { source: "survey", confidence: 0.8 },
+          last,
+          last_live: last,
+        }),
+      ]),
+    );
+    renderApp(`/agents/${AGENT_ID}/outputs?output=flow`);
+    const table = await screen.findByRole("table", { name: "Outputs" });
+    expect(within(table).getByLabelText("Attributes")).toHaveTextContent(
+      "confidence: 0.8 · source: survey",
+    );
+    const history = await screen.findByRole("region", {
+      name: "History of Flow target",
+    });
+    await within(history).findByRole("list", { name: "Writes" });
+    expect(within(history).queryAllByLabelText("Attributes")).toHaveLength(0);
+  });
+
+  it("shows the attributes of a write in the history", async () => {
+    const calls = reply([
+      output({ spec: { key: "flow", platform: "sensor" } }),
+    ]);
+    fakeApi((call: Call) => {
+      if (call.path.startsWith(`${BASE}/flow/history`))
+        return {
+          status: 200,
+          body: {
+            items: [write({ id: 5, attributes: { source: "model" } })],
+            next_before: null,
+          },
+        };
+      return calls(call);
+    });
+    renderApp(`/agents/${AGENT_ID}/outputs?output=flow`);
+    const history = await screen.findByRole("region", {
+      name: "History of Flow target",
+    });
+    const writes = await within(history).findByRole("list", { name: "Writes" });
+    expect(within(writes).getByLabelText("Attributes")).toHaveTextContent(
+      "source: model",
+    );
+  });
+
   it("shows cards at phone width", async () => {
     vi.stubGlobal("matchMedia", (query: string) => ({
       matches: query === "(max-width: 720px)",
@@ -414,6 +463,16 @@ describe("isNumeric", () => {
       ),
     ).toBe(false);
     expect(isNumeric(output({ platform: "binary_sensor" }))).toBe(false);
+  });
+});
+
+describe("attributesText", () => {
+  it("lists the attributes by name, and nothing for none", () => {
+    expect(attributesText(undefined)).toBe("");
+    expect(attributesText({})).toBe("");
+    expect(attributesText({ b: true, a: null, c: "x" })).toBe(
+      "a: null · b: true · c: x",
+    );
   });
 });
 

@@ -17,7 +17,9 @@ from .const import (
     DEVICE_MODEL,
     DOMAIN,
     MANUFACTURER,
+    MAX_OUTPUT_ATTRIBUTES,
     OUTPUTS_WITHHELD,
+    RESERVED_ATTRIBUTES,
     signal_agents,
     signal_connection,
 )
@@ -203,6 +205,15 @@ class HagentOutputEntity(HagentAgentEntity):
         icon = output.get("icon")
         return str(icon) if icon else None
 
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """The attributes of the value (link revision 9, TASK-152).
+
+        An app before revision 9 sends none. The entity drops each name
+        that HA sets itself and each value that is not a scalar.
+        """
+        return output_attributes(self.output)
+
     @callback
     def _async_changed(self) -> None:
         output = self.output
@@ -212,6 +223,26 @@ class HagentOutputEntity(HagentAgentEntity):
             if context_id:
                 self.async_set_context(Context(id=str(context_id)))
         self.async_write_ha_state()
+
+
+def output_attributes(output: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The extra state attributes of an output entity, or ``None``."""
+    found = (output or {}).get("attributes")
+    if not isinstance(found, dict):
+        return None
+    attributes: dict[str, Any] = {}
+    for name in sorted(found):
+        value = found[name]
+        if (
+            not isinstance(name, str)
+            or name in RESERVED_ATTRIBUTES
+            or not isinstance(value, str | int | float | bool | None)
+        ):
+            continue
+        attributes[name] = value
+        if len(attributes) >= MAX_OUTPUT_ATTRIBUTES:
+            break
+    return attributes or None
 
 
 def setup_output_platform(

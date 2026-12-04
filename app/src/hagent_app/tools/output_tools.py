@@ -17,6 +17,12 @@ live mode: the value reaches HA. Only the default call of a command of the
 conversation (``ToolContext.record_own``, a dry run) records each checked
 value as a would-be write, one for each key.
 
+Output attributes (TASK-152): ``attributes`` maps an output key of
+``values`` to a flat object. HA shows it as the state attributes of the
+entity. The attributes are part of the value: a key without attributes
+clears them, and the same value with other attributes is a change, not a
+confirmation.
+
 Each write gets a new HA context ID. The integration uses it for the state
 write, and the own-write tracker of the scheduler knows it, so that a
 subscription of the agent sees the change as its own write (design
@@ -31,7 +37,15 @@ from typing import Annotated, Any
 
 from pydantic import Field, StringConstraints
 
-from hagent_app.outputs.spec import Key, OutputValueError, check_value
+from hagent_app.outputs.spec import (
+    ATTRIBUTE_NAME_PATTERN,
+    MAX_ATTRIBUTES,
+    Key,
+    OutputValueError,
+    check_attributes,
+    check_value,
+    same_write,
+)
 from hagent_app.outputs.store import new_context_id
 from hagent_app.tools.base import (
     Args,
@@ -48,12 +62,18 @@ from hagent_app.tools.stores import OutputAccess
 
 MAX_VALUES = 50
 Value = bool | int | float | Annotated[str, StringConstraints(max_length=1000)] | None
+AttributeName = Annotated[str, StringConstraints(pattern=ATTRIBUTE_NAME_PATTERN)]
+Attributes = Annotated[dict[AttributeName, Value], Field(max_length=MAX_ATTRIBUTES)]
 
 
 class OutputSetArgs(Args):
-    """Arguments of ``output.set``: a value for each key."""
+    """Arguments of ``output.set``: a value for each key, and optional
+    attributes for each value (TASK-152)."""
 
     values: Annotated[dict[Key, Value], Field(min_length=1, max_length=MAX_VALUES)]
+    attributes: (
+        Annotated[dict[Key, Attributes], Field(max_length=MAX_VALUES)] | None
+    ) = None
 
 
 def _outputs(env: ToolEnv) -> OutputAccess:
@@ -84,14 +104,43 @@ async def check_values(
     return checked
 
 
-def output_entries(values: dict[str, Any]) -> list[ShadowEntry]:
-    """One would-be write for each checked output value."""
-    return [
-        ShadowEntry(
-            kind="output", target=key, arguments={"key": key, "value": v}, value=v
+def check_attributes_of(
+    values: Mapping[str, Any], attributes: Mapping[str, Any] | None
+) -> dict[str, dict[str, Any]]:
+    """Check the attributes of each value (TASK-152). The result names only
+    keys with attributes."""
+    found = dict(attributes or {})
+    stray = sorted(set(found) - set(values))
+    if stray:
+        raise ScopeDeniedError(
+            "invalid_value",
+            f"attributes for {', '.join(stray)} need a value in values",
         )
-        for key, v in values.items()
-    ]
+    checked: dict[str, dict[str, Any]] = {}
+    for key, attrs in found.items():
+        try:
+            parsed = check_attributes(key, attrs)
+        except OutputValueError as err:
+            raise ScopeDeniedError("invalid_value", str(err)) from err
+        if parsed:
+            checked[key] = parsed
+    return checked
+
+
+def output_entries(
+    values: dict[str, Any], attributes: Mapping[str, Any] | None = None
+) -> list[ShadowEntry]:
+    """One would-be write for each checked output value."""
+    entries: list[ShadowEntry] = []
+    for key, v in values.items():
+        arguments: dict[str, Any] = {"key": key, "value": v}
+        attrs = (attributes or {}).get(key)
+        if attrs:
+            arguments["attributes"] = dict(attrs)
+        entries.append(
+            ShadowEntry(kind="output", target=key, arguments=arguments, value=v)
+        )
+    return entries
 
 
 class OutputSet(Tool):
@@ -104,9 +153,14 @@ class OutputSet(Tool):
         "to its value. A binary_sensor takes true or false, an enum sensor "
         "one of its options, a sensor with a unit, state_class or numeric "
         "device_class a number, and another sensor a text of at most 255 "
-        "characters. null sets the state unknown. Send an unchanged value to "
-        "confirm it; a confirmation does not count against the limit of 120 "
-        "changed values in 60 s. Create outputs with self.create (kind output)."
+        "characters. null sets the state unknown. Optional attributes maps "
+        "an output key of values to at most 16 state attributes (names "
+        "a-z, 0-9 and _, values text, number, bool or null, at most 2048 "
+        "bytes as JSON); HA shows them on the entity. They are part of the "
+        "value: a write without them clears them. Send the same value "
+        "and attributes again to confirm it; a "
+        "confirmation does not count against the limit of 120 changed values "
+        "in 60 s. Create outputs with self.create (kind output)."
     )
     code_description = (
         description.removesuffix(
@@ -116,7 +170,9 @@ class OutputSet(Tool):
         " required: write or confirm it within its staleness duration"
         " (stale_after_seconds of the output or of [freshness], default 300),"
         " or the next turn gets a stale-outputs error. To keep a value, send"
-        " it again unchanged. required = false makes an output optional."
+        " it again unchanged, with the same attributes. required = false makes"
+        " an output optional. The outputs of a result set no attributes, so"
+        " they clear the attributes of a key."
     )
     args_model = OutputSetArgs
     changes_ha = True
@@ -128,7 +184,11 @@ class OutputSet(Tool):
         self, ctx: ToolContext, env: ToolEnv, args: OutputSetArgs
     ) -> Prepared:
         checked = await check_values(ctx, env, dict(args.values))
-        return Prepared({"values": checked}, checked)
+        attributes = check_attributes_of(checked, args.attributes)
+        request: dict[str, Any] = {"values": checked}
+        if attributes:
+            request["attributes"] = attributes
+        return Prepared(request, {"values": checked, "attributes": attributes})
 
     async def shadow_action(
         self, ctx: ToolContext, env: ToolEnv, prepared: Prepared
@@ -139,8 +199,8 @@ class OutputSet(Tool):
         return "record" if ctx.record_own else "run"
 
     def shadow_entries(self, prepared: Prepared) -> list[ShadowEntry]:
-        values: dict[str, Any] = prepared.payload
-        return output_entries(values)
+        payload: dict[str, Any] = prepared.payload
+        return output_entries(payload["values"], payload["attributes"])
 
     async def recorded_result(
         self, ctx: ToolContext, env: ToolEnv, prepared: Prepared
@@ -149,17 +209,23 @@ class OutputSet(Tool):
         (``record_own``). A key whose value equals its newest would-be value
         is a confirmation, as in live mode. The executor makes the result
         before it records the write."""
-        values: dict[str, Any] = prepared.payload
+        values: dict[str, Any] = prepared.payload["values"]
+        attributes: dict[str, Any] = prepared.payload["attributes"]
         now = datetime.now(UTC)
-        before: Mapping[str, Any] = {}
+        before: Mapping[str, tuple[Any, Mapping[str, Any]]] = {}
         if env.shadow_overlay is not None:
             before = await env.shadow_overlay.last_outputs(ctx.agent.id, values, now)
-        changed = [k for k, v in values.items() if k not in before or before[k] != v]
+        changed = [
+            k
+            for k, v in values.items()
+            if k not in before or not same_write(v, attributes.get(k, {}), *before[k])
+        ]
         confirmed = [k for k in values if k not in changed]
         return {"changed": changed, "confirmed": confirmed, "at": now.isoformat()}
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
-        values: dict[str, Any] = prepared.payload
+        values: dict[str, Any] = prepared.payload["values"]
+        attributes: dict[str, Any] = prepared.payload["attributes"]
         observer = env.calls
         context_id = new_context_id()
         token = None if observer is None else observer.call_started(ctx.agent.id)
@@ -170,6 +236,7 @@ class OutputSet(Tool):
                 values,
                 context_id=context_id,
                 invocation_id=ctx.invocation_id,
+                attributes=attributes,
             )
             stored = True
         finally:

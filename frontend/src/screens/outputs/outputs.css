@@ -316,3 +316,9 @@
   margin: 1rem 0 0.5rem;
   font-size: 1rem;
 }
+
+/* The state attributes of a write (TASK-152): one short, wrapping line. */
+.output-attributes {
+  font-size: 0.85em;
+  overflow-wrap: anywhere;
+}

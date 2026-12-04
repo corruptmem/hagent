@@ -60,6 +60,13 @@ from test_tool_executor import (
 INVOCATION = "inv-shadow"
 CONTROL_KITCHEN = {"level": "control", "scope": {"areas": ["kitchen"]}}
 ROOM_OUTPUT = {"key": "room", "name": "Room", "platform": "sensor"}
+TEMP_OUTPUT = {
+    "key": "temp",
+    "name": "Temperature",
+    "platform": "sensor",
+    "unit": "°C",
+    "state_class": "measurement",
+}
 OLD_BOOLEAN = {"id": "guest", "name": "Guest mode", "icon": None}
 ADMIN_UPDATE = {
     "command": {
@@ -633,6 +640,59 @@ async def test_a_default_conversation_command_records_an_output(
     assert _effects(h) == NO_EFFECTS
     [row] = await _rows(h, agent)
     assert (row["kind"], row["target"], row["value"]) == ("output", "room", "Hall")
+
+
+async def test_a_recorded_output_write_keeps_its_attributes(h: Harness) -> None:
+    """TASK-152: a recorded write keeps its attributes in the row and in
+    the shadow write history. The same value with other attributes is a
+    change; the same value and attributes are a confirmation."""
+    agent, _ = await _output_set(h)
+    ctx = ToolContext(agent, invocation_id=INVOCATION, record_own=True)
+    args = {"values": {"room": "Hall"}, "attributes": {"room": {"source": "a"}}}
+    first = await h.executor.execute(ctx, "output.set", args)
+    assert first.ok, first.error
+    assert first.data["changed"] == ["room"]
+    again = await h.executor.execute(ctx, "output.set", args)
+    assert (again.data["changed"], again.data["confirmed"]) == ([], ["room"])
+    other = {"values": {"room": "Hall"}, "attributes": {"room": {"source": "b"}}}
+    third = await h.executor.execute(ctx, "output.set", other)
+    assert third.data["changed"] == ["room"]
+    rows = await _rows(h, agent)
+    assert rows[0]["arguments"]["attributes"] == {"source": "b"}
+
+    def shadow_history(conn: Any) -> list[str | None]:
+        return [
+            r[0]
+            for r in conn.execute(
+                "SELECT attributes FROM output_writes WHERE shadow = 1 ORDER BY id"
+            )
+        ]
+
+    assert await h.db.run(shadow_history) == [
+        '{"source": "a"}',
+        '{"source": "a"}',
+        '{"source": "b"}',
+    ]
+
+
+async def test_a_recorded_write_compares_values_by_equality(h: Harness) -> None:
+    """Review of TASK-152: as in live mode, 21.0 then 21 with the same
+    attributes is a confirmation, and {"a": 1} then {"a": true} is a
+    change."""
+    assert h.outputs is not None
+    agent = await h.agent(kind="code", mode="shadow", tools__self=True)
+    await h.outputs.component.create(agent.id, "output", TEMP_OUTPUT)
+    ctx = ToolContext(agent, invocation_id=INVOCATION, record_own=True)
+
+    async def write(value: Any, attributes: dict[str, Any]) -> Any:
+        args = {"values": {"temp": value}, "attributes": {"temp": attributes}}
+        result = await h.executor.execute(ctx, "output.set", args)
+        assert result.ok, result.error
+        return (result.data["changed"], result.data["confirmed"])
+
+    assert await write(21.0, {"a": 1}) == (["temp"], [])
+    assert await write(21, {"a": 1}) == ([], ["temp"])
+    assert await write(21, {"a": True}) == (["temp"], [])
 
 
 async def test_a_refused_shadow_write_does_not_name_the_mode(h: Harness) -> None:

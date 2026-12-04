@@ -9,6 +9,9 @@ import type { ManagedOutput } from "./types";
  */
 
 /** One write of an output value: live (sent to HA) or shadow. */
+/** The state attributes of an output value (TASK-152): a flat object. */
+export type OutputAttributes = Record<string, string | number | boolean | null>;
+
 export interface OutputWrite {
   /** 0 for a value from before the write history. */
   id: number;
@@ -16,6 +19,8 @@ export interface OutputWrite {
   invocation_id: string | null;
   written_at: string;
   value: string | number | boolean | null;
+  /** The state attributes of the write (TASK-152); empty for none. */
+  attributes?: OutputAttributes;
   shadow: boolean;
   /** false for a live write of the same value (a confirmation). */
   changed: boolean;

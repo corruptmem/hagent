@@ -9,7 +9,7 @@ import sqlite3
 import time
 import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from hagent_app import json_text
@@ -17,7 +17,7 @@ from hagent_app.outputs.spec import OutputSpec
 
 _COLUMNS = (
     "id, agent_id, key, spec, value, value_at, last_confirmed, context_id,"
-    " created_at, updated_at"
+    " created_at, updated_at, attributes"
 )
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
@@ -52,6 +52,9 @@ class OutputRow:
     context_id: str | None
     created_at: str
     updated_at: str
+    # The attributes of the current value (TASK-152): a flat object, empty
+    # for none. They are part of the value.
+    attributes: dict[str, Any] = field(default_factory=dict)
 
     def parsed(self) -> OutputSpec:
         """The spec as a model."""
@@ -67,6 +70,7 @@ class OutputRow:
             "platform": self.spec.get("platform"),
             "spec": dict(self.spec),
             "value": self.value,
+            "attributes": dict(self.attributes),
             "value_at": self.value_at,
             "last_confirmed": self.last_confirmed,
             "unique_id": unique_id(self.agent_id, self.key),
@@ -88,6 +92,9 @@ class OutputRow:
             "icon": spec.get("icon"),
             "device": spec.get("device"),
             "value": self.value,
+            # Link revision 9 (TASK-152). An integration before revision 9
+            # ignores the field.
+            "attributes": dict(self.attributes),
             "value_at": self.value_at,
             "context_id": self.context_id,
         }
@@ -105,6 +112,7 @@ def _row(row: sqlite3.Row | tuple[Any, ...]) -> OutputRow:
         context_id,
         created,
         updated,
+        attributes,
     ) = tuple(row)
     return OutputRow(
         item_id,
@@ -117,7 +125,13 @@ def _row(row: sqlite3.Row | tuple[Any, ...]) -> OutputRow:
         context_id,
         created,
         updated,
+        {} if attributes is None else json.loads(attributes),
     )
+
+
+def _attributes_json(attributes: Mapping[str, Any] | None) -> str | None:
+    """The stored form of the attributes: NULL for none."""
+    return _json(dict(attributes)) if attributes else None
 
 
 def _json(value: Any) -> str:
@@ -160,7 +174,7 @@ def insert(
     key = str(spec["key"])
     conn.execute(
         f"INSERT INTO managed_outputs ({_COLUMNS}) "  # noqa: S608
-        "VALUES (?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?)",
+        "VALUES (?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?, NULL)",
         (item_id, agent_id, key, _json(spec), now, now),
     )
     return OutputRow(
@@ -177,35 +191,47 @@ def replace_spec(  # noqa: PLR0913
     value_at: str | None,
     context_id: str | None,
     now: str,
+    clear_attributes: bool = False,
 ) -> None:
-    """Replace the spec, and the value when the new spec refuses it."""
+    """Replace the spec, and the value when the new spec refuses it. A
+    cleared value also clears its attributes (``clear_attributes``)."""
     conn.execute(
         "UPDATE managed_outputs SET spec = ?, value = ?, value_at = ?,"
-        " context_id = ?, updated_at = ? WHERE id = ?",
+        " context_id = ?, updated_at = ?,"
+        " attributes = CASE WHEN ? THEN attributes END WHERE id = ?",
         (
             _json(spec),
             None if value is None else _json(value),
             value_at,
             context_id,
             now,
+            int(not clear_attributes),
             item_id,
         ),
     )
 
 
-def set_value(
+def set_value(  # noqa: PLR0913 - the columns of one write
     conn: sqlite3.Connection,
     item_id: str,
     value: Any,
     *,
     context_id: str,
     now: str,
+    attributes: Mapping[str, Any] | None = None,
 ) -> None:
-    """Store a changed value."""
+    """Store a changed value with its attributes (TASK-152)."""
     conn.execute(
         "UPDATE managed_outputs SET value = ?, value_at = ?, last_confirmed = ?,"
-        " context_id = ? WHERE id = ?",
-        (None if value is None else _json(value), now, now, context_id, item_id),
+        " context_id = ?, attributes = ? WHERE id = ?",
+        (
+            None if value is None else _json(value),
+            now,
+            now,
+            context_id,
+            _attributes_json(attributes),
+            item_id,
+        ),
     )
 
 

@@ -1,7 +1,7 @@
 # hagent integration link
 
 This document is the contract between the hagent app and the hagent
-integration. It describes the link protocol, version 1, revision 8.
+integration. It describes the link protocol, version 1, revision 9.
 Design sections 6, 9.2, 9.3, 11 and 15 set the behaviour that the link
 carries.
 
@@ -70,7 +70,7 @@ secret in one of two ways:
 After the upgrade, the app sends one `hello` message:
 
 ```json
-{"type": "hello", "protocol": 1, "revision": 8, "installation_id": "<ID>",
+{"type": "hello", "protocol": 1, "revision": 9, "installation_id": "<ID>",
  "agents": [<agent snapshot>, ...], "approval_delivery": ["<problem>", ...]}
 ```
 
@@ -169,6 +169,7 @@ Each item of `outputs` has these fields:
 | `icon` | An `mdi:` icon, or `null`. |
 | `device` | Revision 6. The key of the managed device of the output, or `null` for the agent device. |
 | `value` | The value: a boolean, a number, a text or `null`. |
+| `attributes` | Revision 9. The attributes of the value: a flat object of at most 16 names. Each value is a text, a number, a boolean or `null`. An empty object means no attributes. See "Output attributes". |
 | `value_at` | The time of the last change of the value, or `null` before the first write. |
 | `context_id` | The HA context ID of the last change, or `null`. |
 
@@ -212,8 +213,10 @@ the `outputs` list is larger than 1 MiB. When a `hello` is larger than
 fits. In both cases the snapshot has `outputs_withheld: true`, and the app
 logs one error when an agent goes into this state and one line when it
 comes out. A create or an update of an output that can pass the 1 MiB
-bound fails (`outputs_too_large`), so the bound only protects against
-bugs.
+bound fails (`outputs_too_large`). A value write with attributes that
+make the list pass the bound also fails (`outputs_too_large`). A value
+write without attributes cannot fail on size. So the bound only protects
+against bugs.
 - The entity offers no service. No HA user, automation or other agent can
   set its value. Other agents read it as a normal HA entity.
 
@@ -258,6 +261,26 @@ The integration does this:
   see "Shadow mode").
 - The action `hagent.invoke` with a managed device, or an entity on it,
   as its target invokes the agent of the device.
+
+## Output attributes
+
+Revision 9 (TASK-152). An **output attribute** is a name and a value that
+an agent writes together with the value of a managed output. The entity
+shows the attributes as its state attributes.
+
+- The app checks each write (`docs/api.md`, "Output attributes"): at most
+  16 names, names `[a-z][a-z0-9_]{0,31}`, scalar values, and at most 2048
+  bytes as JSON. It refuses the names that HA sets itself, for example
+  `friendly_name`, `unit_of_measurement`, `device_class`, `state_class`,
+  `options` and `icon`.
+- The integration drops each name that HA sets itself and each value that
+  is not a scalar, also from an app that does not check them.
+- The attributes are part of the value. A write without attributes clears
+  them. A write of the same value with other attributes is a change: the
+  app sends an `agent` message with a new `value_at` and `context_id`.
+- An app before revision 9 sends no `attributes`. The integration then
+  shows no extra attributes. An integration before revision 9 ignores the
+  field.
 
 ## Shadow mode
 
@@ -660,3 +683,4 @@ knows. A new protocol number therefore stops every older integration.
 | 6 | Managed devices: the snapshot field `devices` and the output field `device` (TASK-137). |
 | 7 | Approval delivery problems: the `hello` field and the message `approval_delivery`, and their repair issue (TASK-138). |
 | 8 | Shadow mode: the snapshot of a code agent in shadow mode holds its `outputs` and `devices` as in live mode (TASK-150). No new field. |
+| 9 | Output attributes: the output field `attributes` (TASK-152). |
