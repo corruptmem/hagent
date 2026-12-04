@@ -73,6 +73,8 @@ class Change(_Model):
     value changes, ``last_updated`` also on an attribute-only update. When
     HA sends no ``last_reported``, it is ``last_updated``. ``old_state`` is
     ``None`` for a new entity, ``new_state`` for a removed entity.
+    A backtest replays stored invocations. One stored before hagent 0.5.38
+    has only ``last_changed``, so read the other two times with ``.get()``.
     """
 
     entity_id: str | None = None

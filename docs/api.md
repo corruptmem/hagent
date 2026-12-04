@@ -316,6 +316,9 @@ An `event` invocation of a `state_changed` subscription:
   `last_reported`. The delivery then gives `last_updated` in its place, as
   the state cache does. `old_state` is null for a new entity. `new_state`
   is null for a removed entity.
+- A backtest replays stored invocations. An invocation stored before
+  0.5.38 has only `last_changed`. Read `last_updated` and `last_reported`
+  with `.get()`.
 - A subscription to another event type gives `events` in place of
   `changes`. Each entry has `origin`, `own`, `time` and `data`.
 
