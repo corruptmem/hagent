@@ -1,11 +1,11 @@
 ---
 id: TASK-147
 title: Move the run mode out of the agent repository; approvals for recorded writes
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-04 13:27'
-updated_date: '2026-12-04 16:21'
+updated_date: '2026-12-04 16:30'
 labels:
   - app
   - shadow
@@ -22,11 +22,11 @@ TASK-146 hid shadow mode from agent-visible text, but a code agent's agent.toml 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 No file in the agent repository holds the run mode; a migration removes [core].mode from existing agent.toml files and keeps each agent's mode
-- [ ] #2 The operator sets and sees the mode in the UI and the management API as before; changing it needs no agent commit
-- [ ] #3 The guard judge prompt and its reasons do not name the mode
-- [ ] #4 In shadow mode, a call that needs approval waits for the approver as in live mode; the approval request tells the approver the write will be recorded only; the agent sees the same results as in live mode
-- [ ] #5 The scan test of TASK-146 also checks agent.toml and the guard texts; docs updated
+- [x] #1 No file in the agent repository holds the run mode; a migration removes [core].mode from existing agent.toml files and keeps each agent's mode
+- [x] #2 The operator sets and sees the mode in the UI and the management API as before; changing it needs no agent commit
+- [x] #3 The guard judge prompt and its reasons do not name the mode
+- [x] #4 In shadow mode, a call that needs approval waits for the approver as in live mode; the approval request tells the approver the write will be recorded only; the agent sees the same results as in live mode
+- [x] #5 The scan test of TASK-146 also checks agent.toml and the guard texts; docs updated
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -57,4 +57,12 @@ Tests: test_shadow_invisible (agent.toml of a shadow agent equals a live one, no
 Not done / for the lead: old git commits and .hagent history keep mode = "shadow" (no history rewrite; documented in design-code-first 16). A judge question that an agent copied into its own [judge] table stays. Audit rows do not carry the approval ID (same as live). Frontend unchanged: the summary carries the recorded-only line in the Requests tab, notification and chat.
 
 Follow-up after the self-review: (1) checked that the production replay (approvals/delivery.py run_call) returns ToolResult.to_data(), and that the brain folder and the update entries hold no approval summary. (2) test_code_guard: the sync that removes the mode from an old [core] asks no judge, and the agent keeps the mode. (3) A recorded request and a live request of the same call are two requests: the pending lookup in ApprovalService._file and the unique index approval_requests_open_key now include recorded (same migration), so after a switch to live the call files a new request. Rerun: test_operator_requests, test_approvals, test_code_async_approvals, test_chat_approvals, test_migrations, test_migration_operator_requests, test_code_shadow, test_code_guard, test_code_repos, test_shadow_invisible, test_changelog: 381 passed, 1 skipped. mypy strict and ruff pass.
+
+Lead: review B1 (downgrade could run an accepted recorded write) fixed with a revert file and tests; deviation accepted (wait-mode finished requests stay as they were).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The run mode is no longer in agent.toml (operator record in the definition, startup rewrite as an operator commit, guard texts cleaned); in shadow mode a call that needs approval waits for the approver as in live mode and an accepted recorded write is only recorded; revert file for the migration. Verified by test_shadow_invisible, shadow and operator request tests, the migration tests, a review and the fix.
+<!-- SECTION:FINAL_SUMMARY:END -->
