@@ -1,0 +1,1 @@
+- Change: the chat of a code agent no longer shows the goal line. The goal, its criteria and the milestones are in the Goal tab only.

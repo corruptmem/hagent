@@ -1596,12 +1596,6 @@ summary:hover {
 }
 
 /* The one goal line above the chat of a code agent (TASK-145). */
-.transcript-goal {
-  margin: 0 0 var(--hg-space-2);
-  font-size: var(--hg-font-size-s);
-  overflow-wrap: anywhere;
-}
-
 /* The Goal tab of a code agent: long criteria and quotes wrap at phone
    width. */
 .goal-view {

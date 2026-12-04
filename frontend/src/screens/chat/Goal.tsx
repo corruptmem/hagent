@@ -1,5 +1,4 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import {
   goalTurn,
@@ -47,29 +46,6 @@ export function GoalPanel({ agentId }: { agentId: string }) {
   if (!query.data) return <Loading />;
   return (
     <GoalDetails view={query.data} resume={<ResumeGoal agentId={agentId} />} />
-  );
-}
-
-/**
- * One line in the chat of a code agent: the goal status and the milestone
- * progress, with a link to the Goal tab (TASK-145).
- */
-export function GoalLine({
-  agentId,
-  version,
-}: {
-  agentId: string;
-  version: string;
-}) {
-  const query = useQuery(transcriptGoalQuery(agentId, version));
-  if (!query.data) return null;
-  return (
-    <p className="transcript-goal" aria-label="Goal">
-      <GoalSummary view={query.data} />{" "}
-      <Link to="/agents/$agentId/goal" params={{ agentId }}>
-        Open goal
-      </Link>
-    </p>
   );
 }
 
