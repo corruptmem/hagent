@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.40
+
+- Change: in shadow mode, a code agent keeps its managed outputs and managed devices in HA. They are the agent's own entities, not external entities, so they work as in live mode. `output.set` and the outputs of a valid result set the values in HA, and the write history gets live writes. A switch between live and shadow mode no longer removes or recreates the output entities: the entity IDs, names, areas and the HA history stay. Shadow mode still records HA service calls, admin changes, peer messages and writes to shared stores, and the shadow writes route and the audit log still list them (TASK-150).
+- Change: the staleness rule of required outputs and the Outputs tab no longer depend on the mode. The current write is the newest live write in both modes. A mode switch no longer gives each output a full staleness duration. A shadow write from before the upgrade stays in the history (`last_shadow`) and counts as a write for the staleness, but is never the current write (TASK-150).
+- Change: the link protocol is revision 8. The app sends the outputs and devices of a shadow agent as for a live agent. The revision adds no field, so each integration version accepts it. An app before revision 8 still sends empty lists for a shadow agent, and the integration then removes the entities (TASK-150).
+- Upgrade: an agent that is in shadow mode at the upgrade shows its last live value in HA until its next write. The would-be values from before the upgrade do not reach HA (TASK-150).
+
 ## 0.5.39
 
 - Change: the chat of a code agent no longer shows the goal line. The goal, its criteria and the milestones are in the Goal tab only.
