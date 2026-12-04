@@ -1209,7 +1209,9 @@ mode lets a new code agent run beside an old agent before a switch.
     true, it also has `state` (true if the overlay sets the state),
     `attributes` (the overlay attribute keys) and `live` (the live HA
     state and the live values of these attributes). `last_changed` and
-    `last_updated` get the time of the would-be write. When the newest
+    `last_updated` get the time of the would-be write. `last_reported`
+    gets the same time, but a later live report stays. So
+    `last_reported` is never before `last_updated`. When the newest
     would-be write uses another service, `applied` is false, `note` says
     why, and the state is the live HA value. The key stays when
     `attributes` or `times` is false.
