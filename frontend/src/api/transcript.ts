@@ -1,5 +1,6 @@
 import {
   infiniteQueryOptions,
+  keepPreviousData,
   queryOptions,
   type Query,
 } from "@tanstack/react-query";
@@ -370,6 +371,9 @@ export const transcriptGoalQuery = (id: string, version: string) =>
   queryOptions({
     queryKey: transcriptKeys.goal(id, version),
     queryFn: () => transcriptApi.goal(id),
+    // Keep the last goal on screen while the next version loads, so the
+    // Goal tab does not blank on each turn start and end.
+    placeholderData: keepPreviousData,
   });
 
 /** The older pages, from the turn `start` back. They load once. */

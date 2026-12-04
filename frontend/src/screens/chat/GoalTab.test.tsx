@@ -40,7 +40,7 @@ function goalView(change: Partial<GoalView> = {}): GoalView {
   };
 }
 
-const conversation: Conversation = {
+let conversation: Conversation = {
   agent_id: AGENT_ID,
   running: false,
   pending_chat: [],
@@ -127,5 +127,37 @@ describe("goal line in the chat of a code agent", () => {
       expect(screen.queryByRole("list", { name: "Milestones" })).toBeNull();
     });
     expect(screen.queryByText("Keep the house warm")).toBeNull();
+  });
+
+  it("keeps the goal on screen and loads it again when a turn ends", async () => {
+    const { calls } = goalApi(codeAgent());
+    const { queryClient } = renderApp(`/agents/${AGENT_ID}/goal`);
+    const goal = await screen.findByRole("region", { name: "Goal" });
+    const goalCalls = () =>
+      calls.filter((c) => c.path.split("?")[0] === `${BASE}/conversation/goal`)
+        .length;
+    const before = goalCalls();
+    const saved = conversation;
+    try {
+      conversation = {
+        ...conversation,
+        turns: [
+          { ...({} as Conversation["turns"][number]), id: 7, status: "ok" },
+        ],
+      };
+      await queryClient.invalidateQueries({
+        queryKey: ["conversation", AGENT_ID, "head"],
+        refetchType: "active",
+      });
+      await waitFor(() => {
+        expect(goalCalls()).toBeGreaterThan(before);
+      });
+      expect(within(goal).getByText("Keep the house warm")).toBeInTheDocument();
+      expect(
+        within(goal).getByRole("button", { name: "Resume goal" }),
+      ).toBeInTheDocument();
+    } finally {
+      conversation = saved;
+    }
   });
 });
