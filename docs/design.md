@@ -140,6 +140,8 @@ hagent has two parts: an app and an integration.
   - a status sensor (idle, running, budget spent, turned off, error);
   - a last-result sensor;
   - a cost-today sensor;
+  - a last-run duration sensor, and for a code agent a last-turn duration
+    sensor (`docs/link.md`, "Run durations");
   - an enabled switch;
   - an AI Task entity (section 9.3);
   - a conversation entity, only if the agent allows Assist (section 15).

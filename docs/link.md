@@ -1,7 +1,7 @@
 # hagent integration link
 
 This document is the contract between the hagent app and the hagent
-integration. It describes the link protocol, version 1, revision 9.
+integration. It describes the link protocol, version 1, revision 10.
 Design sections 6, 9.2, 9.3, 11 and 15 set the behaviour that the link
 carries.
 
@@ -70,7 +70,7 @@ secret in one of two ways:
 After the upgrade, the app sends one `hello` message:
 
 ```json
-{"type": "hello", "protocol": 1, "revision": 9, "installation_id": "<ID>",
+{"type": "hello", "protocol": 1, "revision": 10, "installation_id": "<ID>",
  "agents": [<agent snapshot>, ...], "approval_delivery": ["<problem>", ...]}
 ```
 
@@ -114,6 +114,8 @@ user deleted while the link was down.
 | `devices` | Revision 6. The complete list of the managed devices of the agent (see "Managed devices"). The app sends it in each snapshot that has `outputs`, and leaves it out when it leaves out `outputs`. |
 | `inputs` | Revision 4. The complete list of the declared inputs of the agent, with their values (see "Declared inputs"). An empty list for an agent that is not a code agent. The app leaves the field out when it cannot read the inputs. |
 | `budgets` | Revision 5. The spent daily budgets that stop the model calls of the agent (TASK-131): the budget of the agent itself, the budget of each parent agent that pays for its calls (a sub-agent), and the budget of the installation. An empty list when every budget is free. The app leaves the field out when it cannot read the budgets. See "Spent budgets". |
+| `last_invocation` | Revision 10. The duration of the last finished invocation of the agent, or `null` before the first one (see "Run durations"). The app leaves the field out when it cannot read it. |
+| `last_turn` | Revision 10. Code agents only. The duration of the last finished conversation turn of the agent, or `null` before the first one (see "Run durations"). The app leaves the field out when it cannot read it. A pipeline agent has no `last_turn`. |
 | `blocked` | Revision 3. Code agents only. The blocked fingerprints of the agent: the failure classes that three issues turns did not fix (TASK-82.4, `docs/api.md`, "Wake reasons of a code agent"). The agent still works on them. An empty list when none is blocked. A pipeline agent has no `blocked`. |
 
 The app sets `status` in this order:
@@ -130,6 +132,50 @@ The app sets `status` in this order:
 `result`, `finished_at`, and `error` (`code`, `message`) for a failed
 invocation. If the JSON text of `result` has more than 16000 characters,
 `result` is `null` and `result_clipped` is true.
+
+## Run durations
+
+Revision 10 (TASK-153). A **run** is one finished invocation of an agent:
+a handler run of a code agent, or a pipeline run. A **conversation turn**
+is one model turn of a code agent (`docs/api.md`, "Wake reasons of a code
+agent"). The **duration** of a run or a turn is the time from
+`started_at` to `finished_at` of its row in `invocations`, in seconds.
+The **window** is the last 100 finished runs, or the last 100 finished
+turns.
+
+`last_invocation` holds the runs. `last_turn` holds the turns. A slow
+model turn therefore does not hide the time of the handler. These
+invocations are not runs: dry runs, merged (coalesced) invocations,
+invocations that never started, forks, and each chat invocation of a
+code agent. A code agent never runs a chat in its handler. A
+conversation turn answers the chat, so its time is in `last_turn`. A
+refused chat and a chat that an operator cancelled while it waited are
+not runs either.
+
+The app reads the durations from the newest 2000 invocations of the agent
+only. So the cost of a read does not grow with the age of the agent.
+
+| Field | Content |
+|---|---|
+| `invocation_id` | The ID of the last run or turn. |
+| `kind` | The invocation kind: the source of the run (for example `schedule`, `event`, `invoke`, `input`, `chat`), or the wake reasons of the turn, joined with `+` (for example `chat+schedule`). |
+| `status` | `ok`, `fallback`, `error` or `cancelled`. |
+| `duration_s` | The duration of the last run or turn. |
+| `ended_at` | The end time of the last run or turn (ISO 8601). |
+| `count` | The number of runs or turns in the window. |
+| `mean_s` | The mean duration in the window. |
+| `p95_s` | The 95th percentile (nearest rank) of the durations in the window. |
+
+The integration shows each object as a sensor of the agent device:
+"Last run duration" for `last_invocation` and "Last turn duration" for
+`last_turn`. The integration adds the turn sensor only for a code agent,
+that is an agent whose snapshot has `blocked`. Each sensor has the device
+class `duration`, the state class `measurement` and the unit `s`, so HA
+keeps long-term statistics. The state is the `duration_s` value. The
+other fields are attributes. The state is unknown when the field is
+`null` or not in the snapshot. An app before revision 10 sends neither
+field, so both sensors show unknown. An integration before revision 10
+ignores both fields.
 
 ## Spent budgets
 
@@ -377,11 +423,23 @@ check reached each approver.
 | Type | When | Fields |
 |---|---|---|
 | `hello` | Once, after the upgrade. | See above. |
-| `agent` | An agent is created or changed, an invocation starts or ends, a managed output or a declared input of the agent changes, or the periodic refresh runs (every 300 seconds by default). | `agent`: the agent snapshot. |
+| `agent` | An agent is created or changed, an invocation starts or ends, a managed output or a declared input of the agent changes, or the periodic refresh runs (every 300 seconds by default). Revision 10: one more message can follow the end of an invocation, at most 10 seconds later, with fresh durations (see below). | `agent`: the agent snapshot. |
 | `agent_removed` | The user deleted the agent. | `agent_id`. |
 | `approval_delivery` | Revision 7. The approval delivery problems changed. | `problems`: the list of problems (see "Approval delivery"). |
 | `result` | Each invocation ends, also one that no command waits for. | `delivered`, `result`. |
 | `response` | The answer to one command. | See "Responses". |
+
+Revision 10 (TASK-153). The start and the end of an invocation (a **run
+mark**) send the `agent` message of the agent at once, as before. The
+fields `status`, `running` and `last_result` are always current. The app
+reads the duration fields (`last_invocation`, `last_turn`) at most once
+in each `link.agent_update_seconds` (default 10 seconds). Inside the
+interval, a snapshot holds the durations of the last read. A run mark
+inside the interval adds one more `agent` message at the end of the
+interval. That message holds the fresh durations. So an agent that runs
+every few seconds does not fill the HA recorder with duration changes. A
+change of the definition reads the durations again at once. The `result`
+message is never delayed.
 
 `result.result` holds the response data of design section 9.2 and the
 field `agent_id`. If `delivered` is false, the integration fires the HA
@@ -684,3 +742,4 @@ knows. A new protocol number therefore stops every older integration.
 | 7 | Approval delivery problems: the `hello` field and the message `approval_delivery`, and their repair issue (TASK-138). |
 | 8 | Shadow mode: the snapshot of a code agent in shadow mode holds its `outputs` and `devices` as in live mode (TASK-150). No new field. |
 | 9 | Output attributes: the output field `attributes` (TASK-152). |
+| 10 | Run durations: the snapshot fields `last_invocation` and `last_turn`, and at most one read of the durations for each agent in each 10 seconds (TASK-153). |

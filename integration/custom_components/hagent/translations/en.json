@@ -49,6 +49,12 @@
       },
       "cost_today": {
         "name": "Cost today"
+      },
+      "last_invocation_duration": {
+        "name": "Last run duration"
+      },
+      "last_turn_duration": {
+        "name": "Last turn duration"
       }
     },
     "switch": {

@@ -18,6 +18,7 @@ import logging
 import stat
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -36,11 +37,13 @@ from hagent_app.link import (
     INFO_PATH,
     LINK_PATH,
     LinkComponent,
+    durations,
     load_or_create_secret,
     post_discovery,
     secret_matches,
 )
 from hagent_app.link import component as link_component
+from hagent_app.link.config import LinkConfig
 from hagent_app.outputs import OutputsComponent
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.tools.stores import StoreError
@@ -129,7 +132,15 @@ class Env:
 @pytest.fixture
 async def env(tmp_path: Path) -> AsyncIterator[Env]:
     async with harness(tmp_path) as h:
-        config = Config(ha_url=h.ha.url, ha_token=h.ha.token, data_dir=tmp_path, port=0)
+        # No rate limit of run marks (TASK-153): the tests read each
+        # snapshot at once. The rate limit tests set their own interval.
+        config = Config(
+            ha_url=h.ha.url,
+            ha_token=h.ha.token,
+            data_dir=tmp_path,
+            port=0,
+            options={"link": {"agent_update_seconds": 0}},
+        )
         ctx = AppContext(config, h.db, h.client, h.states, "test-installation")
         http = HttpServer(port=0)
         events = http.events
@@ -890,14 +901,14 @@ async def test_assist_is_refused_for_an_agent_without_assist(env: Env) -> None:
 ROOM_SPEC = {"key": "room", "name": "Room", "platform": "sensor"}
 
 
-async def test_hello_keeps_protocol_1_and_adds_revision_9(env: Env) -> None:
+async def test_hello_keeps_protocol_1_and_adds_revision_10(env: Env) -> None:
     """An integration of revision 1 checks ``protocol == 1`` only, and
     ignores the new fields: it still connects."""
     agent = await env.agent(name="Heating")
     await env.outputs.create(agent.id, "output", ROOM_SPEC)
     ws = await env.connect()
     hello = await receive_type(ws, "hello")
-    assert (hello["protocol"], hello["revision"]) == (1, 9)
+    assert (hello["protocol"], hello["revision"]) == (1, 10)
     [snapshot] = hello["agents"]
     [output] = snapshot["outputs"]
     assert (output["key"], output["platform"], output["value"]) == (
@@ -1474,3 +1485,301 @@ async def test_the_snapshot_holds_the_devices_with_the_outputs(
     [snapshot] = (await receive_type(ws, "hello"))["agents"]
     assert "outputs" not in snapshot
     assert "devices" not in snapshot
+
+
+# ------------------------------------------------ run durations (TASK-153)
+
+
+def _insert_run(  # noqa: PLR0913 - one argument for each column
+    conn: Any,
+    agent_id: str,
+    inv_id: str,
+    *,
+    source: str,
+    path: str | None,
+    start: int,
+    seconds: float,
+    status: str = "ok",
+) -> None:
+    started = f"2026-12-04T10:00:{start:02d}+00:00"
+    finished = (
+        datetime.fromisoformat(started) + timedelta(seconds=seconds)
+    ).isoformat()
+    turn = source.startswith("wake:")
+    conn.execute(
+        "INSERT INTO invocations (id, agent_id, queue_key, source, source_key,"
+        " dry_run, request, created_at, started_at, finished_at, status, path)"
+        " VALUES (?, ?, ?, ?, ?, 0, '{}', ?, ?, ?, ?, ?)",
+        (
+            inv_id,
+            agent_id,
+            f"{agent_id}/wake" if turn else agent_id,
+            source,
+            "wake" if turn else source,
+            started,
+            started,
+            finished,
+            status,
+            path,
+        ),
+    )
+
+
+def test_duration_data_gives_the_last_run_and_the_rolling_figures() -> None:
+    """AC2: the last run by end time, the mean and the 95th percentile
+    (nearest rank) of the window. A row with a bad time is skipped."""
+    base = datetime(2026, 12, 4, tzinfo=UTC)
+    rows: list[tuple[Any, ...]] = [
+        (
+            f"i{n}",
+            "schedule",
+            "ok",
+            base.isoformat(),
+            (base + timedelta(seconds=n)).isoformat(),
+        )
+        for n in range(1, 101)
+    ]
+    rows.append(("bad", "event", "ok", "not a time", base.isoformat()))
+    data = durations.duration_data(rows)
+    assert data == {
+        "invocation_id": "i100",
+        "kind": "schedule",
+        "status": "ok",
+        "duration_s": 100.0,
+        "ended_at": (base + timedelta(seconds=100)).isoformat(),
+        "count": 100,
+        "mean_s": 50.5,
+        "p95_s": 95.0,
+    }
+    assert durations.duration_data([]) is None
+    assert durations.kind_of("wake:chat+schedule") == "chat+schedule"
+
+
+async def test_the_snapshot_holds_the_duration_of_the_last_invocation(
+    env: Env,
+) -> None:
+    """AC1, AC2: after an invocation ends, the snapshot holds its duration
+    object. A pipeline agent has no ``last_turn``."""
+    agent = await env.agent(name="Heating")
+    ws = await env.connect()
+    [hello] = (await receive_type(ws, "hello"))["agents"]
+    assert hello["last_invocation"] is None
+    assert "last_turn" not in hello
+    resp = await command(ws, 1, "invoke", agent_id=agent.id, text="ok")
+    inv_id = resp["data"]["invocation_id"]
+    snap = (await receive_type(ws, "agent"))["agent"]
+    while snap["last_invocation"] is None:
+        snap = (await receive_type(ws, "agent"))["agent"]
+    last = snap["last_invocation"]
+    assert (last["invocation_id"], last["kind"], last["status"]) == (
+        inv_id,
+        "invoke",
+        "ok",
+    )
+    assert last["count"] == 1
+    assert last["duration_s"] >= 0
+    assert last["mean_s"] == last["p95_s"] == last["duration_s"]
+    assert datetime.fromisoformat(last["ended_at"]) <= datetime.now(UTC)
+
+
+async def test_a_code_agent_reports_turns_apart_from_handler_runs(env: Env) -> None:
+    """AC3: the turn rows of a code agent go to ``last_turn``. Chat
+    invocations (answered, refused or cancelled) and forks are not handler
+    runs."""
+    env.agents._code_agents = lambda: True
+    agent = await env.agent(name="Coder", kind="code")
+
+    def write(conn: Any) -> None:
+        with conn:
+            _insert_run(
+                conn,
+                agent.id,
+                "h1",
+                source="schedule",
+                path="code",
+                start=0,
+                seconds=0.5,
+            )
+            _insert_run(
+                conn, agent.id, "h2", source="event", path="code", start=10, seconds=1.5
+            )
+            _insert_run(
+                conn,
+                agent.id,
+                "c1",
+                source="chat",
+                path="conversation",
+                start=20,
+                seconds=30,
+            )
+            _insert_run(
+                conn, agent.id, "f1", source="fork", path="code", start=21, seconds=30
+            )
+            # A refused chat and a chat that an operator cancelled while it
+            # waited: no turn answered them, but they are not handler runs.
+            _insert_run(
+                conn,
+                agent.id,
+                "c2",
+                source="chat",
+                path=None,
+                start=22,
+                seconds=0,
+                status="error",
+            )
+            _insert_run(
+                conn,
+                agent.id,
+                "c3",
+                source="chat",
+                path=None,
+                start=23,
+                seconds=180,
+                status="cancelled",
+            )
+            _insert_run(
+                conn,
+                agent.id,
+                f"code-{agent.id}-1",
+                source="wake:schedule",
+                path="conversation",
+                start=1,
+                seconds=2,
+            )
+            _insert_run(
+                conn,
+                agent.id,
+                f"code-{agent.id}-2",
+                source="wake:chat+schedule",
+                path="conversation",
+                start=20,
+                seconds=4,
+                status="error",
+            )
+
+    await env.ctx.db.run(write)
+    ws = await env.connect()
+    [hello] = (await receive_type(ws, "hello"))["agents"]
+    handler = hello["last_invocation"]
+    assert (handler["invocation_id"], handler["kind"], handler["count"]) == (
+        "h2",
+        "event",
+        2,
+    )
+    assert (handler["duration_s"], handler["mean_s"], handler["p95_s"]) == (
+        1.5,
+        1.0,
+        1.5,
+    )
+    turn = hello["last_turn"]
+    assert (turn["invocation_id"], turn["kind"], turn["status"]) == (
+        f"code-{agent.id}-2",
+        "chat+schedule",
+        "error",
+    )
+    assert (turn["duration_s"], turn["count"], turn["mean_s"]) == (4.0, 2, 3.0)
+    assert turn["ended_at"] == "2026-12-04T10:00:24+00:00"
+
+
+async def test_the_duration_queries_read_only_the_newest_rows(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both queries read at most ``SCAN_ROWS`` rows of the agent, so their
+    cost does not grow with the age of the agent."""
+    agent = await env.agent(name="Coder")
+    monkeypatch.setattr(durations, "SCAN_ROWS", 2)
+
+    def check(conn: Any) -> None:
+        with conn:
+            for n in range(3):
+                _insert_run(
+                    conn,
+                    agent.id,
+                    f"t{n}",
+                    source="wake:schedule",
+                    path="conversation",
+                    start=n,
+                    seconds=1,
+                )
+                _insert_run(
+                    conn,
+                    agent.id,
+                    f"h{n}",
+                    source="schedule",
+                    path="code",
+                    start=n,
+                    seconds=1,
+                )
+        turn = durations.last_turn(conn, agent.id)
+        run = durations.last_invocation(conn, agent.id, code=True)
+        assert turn is not None
+        assert run is not None
+        assert turn["count"] + run["count"] == 2
+
+    await env.ctx.db.run(check)
+
+
+async def test_run_marks_send_at_most_one_snapshot_per_interval(env: Env) -> None:
+    """AC4: the app reads the duration fields at most once in each
+    ``agent_update_seconds``. A status change inside the interval still
+    sends the snapshot at once, with the cached durations. One deferred
+    snapshot at the end of the interval holds the fresh durations."""
+    interval = 3.0
+    env.link._config = LinkConfig(agent_update_seconds=interval)
+    loop = asyncio.get_running_loop()
+    agent = await env.agent(name="Heating")
+    ws = await env.connect()
+    [hello] = (await receive_type(ws, "hello"))["agents"]
+    read = loop.time()
+    assert hello["last_invocation"] is None
+    env.turns.gated = True
+    await command(ws, 1, "invoke", agent_id=agent.id, text="ok", wait=False)
+    # The start of the run sends at once.
+    first = (await receive_type(ws, "agent"))["agent"]
+    assert (first["status"], first["last_invocation"]) == ("running", None)
+    env.turns.gated = False
+    env.turns.release.set()
+    result = (await receive_type(ws, "result"))["result"]
+    # The end of the run sends at once: the new status and last result,
+    # and the cached durations.
+    snap = (await receive_type(ws, "agent"))["agent"]
+    assert loop.time() - read < interval
+    assert snap["status"] == "idle"
+    assert snap["last_result"]["invocation_id"] == result["invocation_id"]
+    assert snap["last_invocation"] is None
+    assert agent.id in env.link._deferred
+    # The end of the run can send one more snapshot at once (activity and
+    # result). The deferred snapshot at the end of the interval holds the
+    # fresh durations.
+    while (snap := (await receive_type(ws, "agent"))["agent"])[
+        "last_invocation"
+    ] is None:
+        assert loop.time() - read < interval
+    assert loop.time() - read >= interval * 0.9
+    assert snap["last_invocation"]["invocation_id"] == result["invocation_id"]
+    assert agent.id not in env.link._deferred
+
+
+async def test_no_snapshot_has_durations_older_than_its_last_result(
+    env: Env,
+) -> None:
+    """The snapshot reads ``last_invocation`` from the database after the
+    router wrote the end of the run, so it never names an older run than
+    ``last_result``. It can name a newer run: the run can end while the
+    app builds the snapshot. The next snapshot then holds both."""
+    agent = await env.agent(name="Heating")
+    ws = await env.connect()
+    await receive_type(ws, "hello")
+    order: list[str | None] = [None]
+    for n in (1, 2):
+        resp = await command(ws, n, "invoke", agent_id=agent.id, text="ok")
+        order.append(resp["data"]["invocation_id"])
+        while True:
+            snap = (await receive_type(ws, "agent"))["agent"]
+            result = (snap["last_result"] or {}).get("invocation_id")
+            run = (snap["last_invocation"] or {}).get("invocation_id")
+            assert order.index(run) >= order.index(result)
+            if result == order[-1]:
+                break
+        assert run == order[-1]
+    assert snap["last_invocation"]["count"] == 2

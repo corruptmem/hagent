@@ -5518,6 +5518,7 @@ The `link` section of the app options has these keys:
 | `supervisor_url` | `"http://supervisor"` | The Supervisor API. |
 | `host` | `""` | The host name for the integration. An empty value selects the host name of the container. |
 | `refresh_seconds` | `300` | The interval of the full agent refresh on the link (cost today and budget state). |
+| `agent_update_seconds` | `10` | The shortest interval between two reads of the run durations of one agent for the agent snapshot (`docs/link.md`, revision 10). Status changes still send the snapshot at once. 0 reads the durations for each snapshot. |
 
 ## Rules
 
@@ -6054,6 +6055,16 @@ The turn rows of earlier turns come from migration 1480: it writes a row
 for each turn in `code_turns` of an agent that the database holds, with
 the cost from the provider calls. Earlier turns have no tool calls in the
 trace.
+
+#### Run durations in HA
+
+The integration link sends the duration of the last run and of the last
+conversation turn of each agent, with the mean and the 95th percentile
+of the last 100 (TASK-153, `docs/link.md`, "Run durations"). It reads the
+same rows as this route: the duration is `finished_at` minus
+`started_at`. HA shows them as the sensors "Last run duration" and "Last
+turn duration" of the agent device. The turn rows feed only the turn
+sensor.
 
 ### Invocation summary
 
