@@ -348,3 +348,33 @@ def test_settings_take_api_only_approvers() -> None:
     )
     assert value.api_approvers == [AUTOMATION]
     assert ApprovalSettings.model_validate({}).api_approvers == []
+
+
+async def test_a_phone_approver_without_a_phone_and_an_api_approver_wait(
+    tmp_path: Path,
+) -> None:
+    # The phone approver has no phone: the send reaches no target. The call
+    # still waits, because an API-only approver can answer it.
+    async with approval_env(
+        tmp_path, phone=False, approvers=[APPROVER], api_approvers=[AUTOMATION]
+    ) as env:
+        service = env.approvals.service()
+        task = env.start_call(await env.agent())
+        request_id = await waiting(env)
+        assert (await env.record(request_id)).status == "pending"
+        assert any(APPROVER in problem for problem in service.delivery_problems)
+        assert await service.answer(request_id, "accept", AUTOMATION, "api") == (
+            "applied"
+        )
+        assert (await task).ok
+        assert len(light_calls(env.ha)) == 1
+
+
+async def test_a_phone_approver_without_a_phone_alone_fails_closed(
+    tmp_path: Path,
+) -> None:
+    # The same setup with no API-only approver still fails at once.
+    async with approval_env(tmp_path, phone=False, approvers=[APPROVER]) as env:
+        result = await env.h.call(await env.agent(), "ha.call_service", CALL)
+        assert result.error_code == "approval_unavailable"
+        assert light_calls(env.ha) == []
