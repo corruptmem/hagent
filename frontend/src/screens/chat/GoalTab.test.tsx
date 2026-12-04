@@ -1,4 +1,4 @@
-/** The Goal tab of a code agent and the goal line of its chat (TASK-145). */
+/** The Goal tab of a code agent (TASK-145); the chat shows no goal. */
 import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { Conversation, GoalView } from "../../api/transcript";
@@ -111,21 +111,15 @@ describe("Goal tab", () => {
   });
 });
 
-describe("goal line in the chat of a code agent", () => {
-  it("shows the status in one line with a link to the Goal tab", async () => {
+describe("goal outside the Goal tab", () => {
+  it("shows no goal in the chat", async () => {
     goalApi(codeAgent());
     renderApp(`/agents/${AGENT_ID}/chat`);
-    const link = await screen.findByRole("link", { name: "Open goal" });
-    expect(link).toHaveAttribute("href", `/agents/${AGENT_ID}/goal`);
-    const line = screen.getByLabelText("Goal");
-    expect(within(line).getByText("needs operator")).toBeInTheDocument();
-    expect(
-      within(line).getByText("1 of 2 milestones completed"),
-    ).toBeInTheDocument();
-    // The criteria and the milestones are in the Goal tab only.
+    await screen.findByRole("log", { name: "Chat" }).catch(() => null);
     await waitFor(() => {
-      expect(screen.queryByRole("list", { name: "Milestones" })).toBeNull();
+      expect(screen.queryByRole("link", { name: "Open goal" })).toBeNull();
     });
+    expect(screen.queryByLabelText("Goal")).toBeNull();
     expect(screen.queryByText("Keep the house warm")).toBeNull();
   });
 
