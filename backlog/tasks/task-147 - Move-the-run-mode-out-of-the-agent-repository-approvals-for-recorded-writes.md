@@ -4,6 +4,7 @@ title: Move the run mode out of the agent repository; approvals for recorded wri
 status: To Do
 assignee: []
 created_date: '2026-12-04 13:27'
+updated_date: '2026-12-04 15:01'
 labels:
   - app
   - shadow
@@ -26,3 +27,9 @@ TASK-146 hid shadow mode from agent-visible text, but a code agent's agent.toml 
 - [ ] #4 In shadow mode, a call that needs approval waits for the approver as in live mode; the approval request tells the approver the write will be recorded only; the agent sees the same results as in live mode
 - [ ] #5 The scan test of TASK-146 also checks agent.toml and the guard texts; docs updated
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+From the TASK-150 review: with own outputs now real in shadow mode, an approval rule on output.set makes the shadow approval gap (approval_required) matter for own outputs too. AC4 must cover output.set.
+<!-- SECTION:NOTES:END -->

@@ -1,11 +1,11 @@
 ---
 id: TASK-150
 title: Shadow mode publishes the agent's own outputs to HA
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-04 14:37'
-updated_date: '2026-12-04 14:55'
+updated_date: '2026-12-04 15:01'
 labels:
   - app
   - integration
@@ -23,11 +23,11 @@ Today a code agent in shadow mode has no output entities in HA: the link leaves 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 In shadow mode the agent's outputs and managed devices exist in HA and get the values that output.set writes, as in live mode
-- [ ] #2 HA service calls, admin changes and other writes to entities that are not the agent's own outputs stay recorded only (unchanged)
-- [ ] #3 A switch between live and shadow no longer removes or recreates output entities; entity IDs and history stay
-- [ ] #4 Output history, freshness and the Outputs tab treat shadow output writes as real writes; the shadow/writes route and audit still list the recorded external writes
-- [ ] #5 Link protocol and integration updated with a compatible revision; docs/link.md, docs/api.md, docs/design.md describe the rule; tests cover output entities in shadow mode and a mode switch
+- [x] #1 In shadow mode the agent's outputs and managed devices exist in HA and get the values that output.set writes, as in live mode
+- [x] #2 HA service calls, admin changes and other writes to entities that are not the agent's own outputs stay recorded only (unchanged)
+- [x] #3 A switch between live and shadow no longer removes or recreates output entities; entity IDs and history stay
+- [x] #4 Output history, freshness and the Outputs tab treat shadow output writes as real writes; the shadow/writes route and audit still list the recorded external writes
+- [x] #5 Link protocol and integration updated with a compatible revision; docs/link.md, docs/api.md, docs/design.md describe the rule; tests cover output entities in shadow mode and a mode switch
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -51,4 +51,12 @@ Upgrade note: an agent in shadow at upgrade shows its last live value in HA unti
 Tests: touched app tests (test_link, test_outputs, test_output_history, test_code_required_outputs, test_code_shadow, test_shadow_overlay, test_shadow_invisible, test_changelog and the wider code_* set) pass; integration pytest 91 passed; typecheck-integration, ruff, mypy, frontend eslint/prettier/tsc and outputs vitest pass. Full check not run.
 
 Follow-up check: approval-gated calls of a shadow agent (also output.set) stay refused with approval_required; TASK-147 AC4 owns the shadow approval flow, so this task does not change it. mise run test-integration: 91 passed (tests) and 20 passed (tests_ha2611). The generated client library has no diff.
+
+Lead: independent review approved with no findings (no path to external entities; mode switch keeps entities; link rev 8 compatible both ways; TASK-146 holds).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+In shadow mode an agent's own outputs and managed devices are real HA entities, written as in live mode; external writes stay recorded only; mode switches keep entity IDs and history; link revision 8. Verified by app (364), integration and frontend tests and an independent review.
+<!-- SECTION:FINAL_SUMMARY:END -->
