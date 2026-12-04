@@ -443,6 +443,17 @@ async def test_operator_md_comes_from_the_definition_not_from_the_tree(
     assert "TREE_TEXT" not in rig.script.instructions
 
 
+async def test_a_shadow_turn_does_not_name_the_mode(rig: Rig) -> None:
+    """TASK-146: the instructions and the prompt of a turn of a shadow agent
+    do not name shadow mode. The state section has no mode."""
+    agent = await rig.agent(mode="shadow")
+    await rig.turn(agent)
+    assert "## State" in rig.script.prompt
+    assert "shadow" not in rig.script.prompt.lower()
+    assert "shadow" not in rig.script.instructions.lower()
+    assert "- mode:" not in rig.script.prompt
+
+
 async def test_the_dynamic_parts_are_in_the_prompt_not_the_instructions(
     rig: Rig,
 ) -> None:

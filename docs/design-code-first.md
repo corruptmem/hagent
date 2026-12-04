@@ -1723,7 +1723,7 @@ so that the provider prompt cache works:
 4. `AGENTS.md` (the `RepoContext` capability loads it). Pydantic AI puts
    the catalogue of deferred capabilities in front of the `RepoContext`
    block, so the catalogue comes first (see the as-built note in 11.3).
-5. The current state: mode, commit, dirty files, pending requests, new
+5. The current state: commit, dirty files, pending requests, new
    request decisions, and a
    short summary of the last 24 h (invocations, failures, cost).
 6. The wake reasons of this turn. For an error: the fingerprint, the
@@ -3107,6 +3107,8 @@ can read names the mode or says whether a write reached HA:
   invocation with `mode` `live`, and a recorded write with the status
   `ok`. The audit log keeps `dry_run` for the operator.
 - A state with an overlay has the keys of a live state: no marker.
+- The state section of the turn prompt has no mode line, and the preamble
+  does not list the mode in `[core]`.
 - A **test invocation** (`code.test_invoke`, `hagent invoke`) and a
   **dry run** of a command (a `hagent` write without `--live`) are the
   test notion that the agent knows. They are not shadow mode. Their reply
@@ -3116,7 +3118,11 @@ can read names the mode or says whether a write reached HA:
 Some differences stay, because the app cannot hide them without a write:
 
 - A recorded peer message starts no invocation, so the peer never
-  answers.
+  answers. It does not count towards the hourly limit of the pair.
+- A recorded HA write makes no `state_changed` event. So no own-write
+  event and no subscription of the agent fires for it.
+- A recorded `output.set` does not count towards the limit of 120 changed
+  values in 60 s.
 - A write to a shared store fails with `read_only`. In live mode it runs.
 - A call that needs approval fails with `approval_required`. In live mode
   a turn waits for the approver, and `operator.request_call` gets
@@ -3128,8 +3134,9 @@ Some differences stay, because the app cannot hide them without a write:
 - A would-be write with a service that the overlay does not map, or with
   a value that HA would refuse, reads as the live HA value.
 - `mode` in `[core]` of `agent.toml` names the mode. The agent can read
-  the file. A move of the mode out of the agent repository is an
-  architecture change (TASK-146 notes).
+  the file. The judge question on a wider reach also names `core.mode`. A
+  move of the mode out of the agent repository is an architecture change
+  (TASK-146 notes).
 
 The rules of shadow mode:
 

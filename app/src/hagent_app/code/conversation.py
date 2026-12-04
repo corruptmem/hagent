@@ -405,8 +405,8 @@ a result that is not valid gives the on-failure result, and a later turn \
 shows the error.
 
 Layout: `AGENTS.md` (your instructions, with the operator section), \
-`agent.toml` (your declarations, and `[core]`: models, budgets, scope, \
-mode), `src/`, `tests/`, `env/`, `knowledge/` (your notes), `state/` (the \
+`agent.toml` (your declarations, and `[core]`: models, budgets, \
+scope), `src/`, `tests/`, `env/`, `knowledge/` (your notes), `state/` (the \
 state of the code), `workspace/`, `.agents/skills/`, `requests/`, and \
 `.hagent/` (history, chat, goal, plan; only the app writes it). A judge \
 model checks each change of `agent.toml`, `AGENTS.md`, `env/` and \
@@ -676,9 +676,11 @@ def invocation_counts(
 
 @dataclass(frozen=True, slots=True)
 class TurnState:
-    """The current state of the agent for the prompt (design 11.2 part 5)."""
+    """The current state of the agent for the prompt (design 11.2 part 5).
 
-    mode: str
+    It has no mode: shadow mode is invisible to the agent (TASK-146).
+    """
+
     commit: str | None
     dirty: tuple[str, ...]
     dirty_count: int
@@ -774,7 +776,6 @@ def state_text(state: TurnState) -> str:
     """The state section of the prompt."""
     lines = [
         "## State",
-        f"- mode: {state.mode}",
         f"- commit: {state.commit or 'none'}",
         f"- dirty files: {state.dirty_count}",
     ]
@@ -3103,7 +3104,6 @@ class ConversationRunner:
         )
         spent = None if self.parts.cost is None else await self.parts.cost(agent.id)
         return TurnState(
-            mode=agent.definition.mode,
             commit=commit,
             dirty=tuple(f"{s} {p}" for s, p in changes[:MAX_DIRTY_FILES]),
             dirty_count=len(changes),

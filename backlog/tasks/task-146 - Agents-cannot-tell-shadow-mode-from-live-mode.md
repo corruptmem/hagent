@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-04 12:51'
-updated_date: '2026-12-04 13:10'
+updated_date: '2026-12-04 13:14'
 labels:
   - app
   - shadow
@@ -60,4 +60,6 @@ Differences that stay (documented in design-code-first 16), for the lead:
 - Operator side unchanged: UI, API, audit status dry_run, shadow/writes route, invocation record mode shadow.
 
 Tests run (touched files only, via the test slot): test_shadow_invisible (new), test_code_shadow, test_shadow_overlay, test_code_cli, test_code_capabilities, test_code_library, test_code_conversation, test_code_turn_tools, test_knowledge_stores, test_output_history, test_tool_executor, test_code_calls, test_code_runtime, test_code_goal, test_code_guard, test_outputs, test_link, test_peers, test_prompts, test_skills, test_changelog: all pass (1447 passed, 4 skipped, plus the later logs and changelog runs). ruff, ruff format and mypy strict pass. Full mise run check not run (lead runs it after merge).
+
+Follow-up after review: the state section of the turn prompt showed '- mode: shadow'. Removed the mode line (TurnState has no mode) and 'mode' from the preamble layout list; test_a_shadow_turn_does_not_name_the_mode checks the prompt and instructions of a shadow turn. Checked: the frontend reads only the definition and output history (no tool payload keys); HAGENT_MODE is only test; the HA status entities carry no mode; update entries come from agent.toml items. The judge question on wider reach still names core.mode (needed while the mode lives in agent.toml). Docs list three more differences: no state_changed event for a recorded HA write, and recorded output.set and peer.send do not count towards their rate limits.
 <!-- SECTION:NOTES:END -->
