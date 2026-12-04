@@ -252,18 +252,31 @@ class CodeComponent:
         return await self._runtime.invoke(agent, invocation_id, request)
 
     async def chat(
-        self, agent: Agent, invocation_id: str, request: InvocationRequest
+        self,
+        agent: Agent,
+        invocation_id: str,
+        request: InvocationRequest,
+        *,
+        on_held: Callable[[], None] | None = None,
+        on_taken: Callable[[], None] | None = None,
     ) -> ChatReply:
         """Send one chat message to the conversation of a code agent and
         wait until a turn answers it (``Waker.send_chat``). Raise
-        ``ChatRefusedError`` when no turn can answer it now."""
+        ``ChatRefusedError`` when no turn can answer it now. ``on_held``
+        runs each time the budget holds the message, and ``on_taken`` each
+        time a turn takes the held message (TASK-151)."""
         waker = self._waker
         if waker is None or not self.enabled():
             raise ChatRefusedError(
                 "code_runtime_missing", "the code runtime is not running"
             )
         future = await waker.send_chat(
-            agent.id, invocation_id, request.text or "", operator=request.operator
+            agent.id,
+            invocation_id,
+            request.text or "",
+            operator=request.operator,
+            on_held=on_held,
+            on_taken=on_taken,
         )
         try:
             return await future

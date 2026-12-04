@@ -154,11 +154,21 @@ def _router_config(config: Config) -> RouterConfig:
     return config.section("router", RouterConfig)
 
 
-def _mode_refusal(mode: Mode, size: int, lane: _Lane) -> tuple[str, str] | None:
-    """The refusal of the concurrency mode for a new invocation, or None."""
+def _mode_refusal(
+    mode: Mode, size: int, lane: _Lane, *, operator: bool = False
+) -> tuple[str, str] | None:
+    """The refusal of the concurrency mode for a new invocation, or None.
+    ``operator``: the typed operator flag of the invocation."""
     if mode == "single" and lane.busy:
         return BUSY, "the agent is busy (mode single)"
-    if mode == "queued" and lane.busy and len(lane.waiting) >= size:
+    # A chat message that the budget holds still counts (TASK-151): the
+    # pending wake keeps a bounded number of chat messages. A flagged
+    # message counts only the held flagged messages. So held unflagged
+    # messages never refuse it while only the agent budget is spent
+    # (TASK-142). Each kind has its own bound. With the default size
+    # (10), the sum stays below the chat limit of the pending wake (50).
+    held = lane.held(operator=operator)
+    if mode == "queued" and (lane.busy or held) and len(lane.waiting) + held >= size:
         return QUEUE_FULL, f"the queue holds {size}"
     if mode == "parallel" and len(lane.active) >= size:
         return QUEUE_FULL, f"{size} invocations run"
@@ -254,8 +264,18 @@ class CodeRunner(Protocol):
     ) -> CodeOutcomeLike: ...
 
     async def chat(
-        self, agent: Agent, invocation_id: str, request: InvocationRequest
-    ) -> CodeChatLike: ...
+        self,
+        agent: Agent,
+        invocation_id: str,
+        request: InvocationRequest,
+        *,
+        on_held: Callable[[], None] | None = None,
+        on_taken: Callable[[], None] | None = None,
+    ) -> CodeChatLike:
+        """Wait for the reply of the turn. Call ``on_held`` each time the
+        budget holds the message in the pending wake, and ``on_taken`` each
+        time a turn takes the held message (TASK-151)."""
+        ...
 
     async def drop_chat(self, agent_id: str, invocation_id: str) -> None: ...
 
@@ -381,6 +401,10 @@ class _Job:
     fork_body: ForkBody | None = None
     # The test run of a code agent (TASK-68).
     code_test: CodeTestLike | None = None
+    # A chat message of a code agent that the budget holds in the pending
+    # wake (TASK-151). It stays running, but it does not hold its lane. It
+    # holds the lane again when a turn takes it (``_take_lane``).
+    released: bool = False
 
 
 @dataclass(eq=False, slots=True)
@@ -423,7 +447,18 @@ class _Lane:
 
     @property
     def active(self) -> list[_Job]:
-        return [j for j in self.running if j.cancel_reason is None]
+        return [j for j in self.running if j.cancel_reason is None and not j.released]
+
+    def held(self, *, operator: bool = False) -> int:
+        """The running chat messages that the budget holds (TASK-151).
+        ``operator``: count only the messages with the operator flag."""
+        return sum(
+            1
+            for j in self.running
+            if j.released
+            and j.cancel_reason is None
+            and (j.request.operator or not operator)
+        )
 
     @property
     def busy(self) -> bool:
@@ -737,7 +772,11 @@ class RouterComponent:
             merges = not follow_up and lane.merge_target(job) is not None
             # A follow-up waits as in mode queued, with no size limit (see
             # ``submit_follow_up``).
-            refusal = None if follow_up or merges else _mode_refusal(mode, size, lane)
+            refusal = (
+                None
+                if follow_up or merges
+                else _mode_refusal(mode, size, lane, operator=request.operator)
+            )
             if refusal is not None:
                 await self._refuse(job, *refusal)
                 return handle
@@ -1162,7 +1201,9 @@ class RouterComponent:
         if request.conversation_id:
             # Assist runs the messages of one conversation in order. The
             # chat of an agent is one conversation, so its messages run one
-            # at a time, outside the concurrency mode of the agent.
+            # at a time, outside the concurrency mode of the agent. A chat
+            # message of a code agent that the budget holds frees the
+            # queue (TASK-151, ``_release``).
             return "queued", self._config.assist_queue_size
         concurrency = agent.definition.concurrency
         if request.source == PEER_SOURCE and concurrency.mode == "restart":
@@ -1179,6 +1220,26 @@ class RouterComponent:
             job = lane.waiting.popleft()
             self._absorb(lane, job)
             self._start(lane, job)
+
+    def _release(self, job: _Job) -> None:
+        """Free the lane of a running chat message of a code agent that the
+        budget holds (TASK-151). The message keeps its place in the pending
+        wake of the agent, so the next message starts after it in the same
+        order. A flagged message can then start an operator turn. The job
+        stays in ``running``, so a stop or a cancel still finds it."""
+        if job.released or self._stopping:
+            return
+        job.released = True
+        lane = self._lanes.get(job.request.queue_key)
+        if lane is not None and job in lane.running:
+            self._pump(lane)
+
+    def _take_lane(self, job: _Job) -> None:
+        """A turn takes the held chat message ``job`` (TASK-151). The job
+        holds its lane again, so the router sends no other chat message
+        until the turn ends: no unheld message joins the turn. Other jobs of
+        the lane that started while the job was held keep running."""
+        job.released = False
 
     def _start(self, lane: _Lane, job: _Job) -> None:
         lane.running.add(job)
@@ -1561,7 +1622,13 @@ class RouterComponent:
         from hagent_app.code.waker import ChatRefusedError  # noqa: PLC0415 - cycle
 
         try:
-            reply = await code.chat(agent, job.id, job.request)
+            reply = await code.chat(
+                agent,
+                job.id,
+                job.request,
+                on_held=lambda: self._release(job),
+                on_taken=lambda: self._take_lane(job),
+            )
         except asyncio.CancelledError:
             raise
         except ChatRefusedError as err:

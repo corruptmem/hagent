@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
@@ -227,8 +227,23 @@ class ChatCode:
         msg = "the warm worker must not run"
         raise AssertionError(msg)
 
-    async def chat(self, agent: Agent, invocation_id: str, request: Any) -> ChatReply:
-        future = await self.waker.send_chat(agent.id, invocation_id, request.text)
+    async def chat(
+        self,
+        agent: Agent,
+        invocation_id: str,
+        request: Any,
+        *,
+        on_held: Callable[[], None] | None = None,
+        on_taken: Callable[[], None] | None = None,
+    ) -> ChatReply:
+        future = await self.waker.send_chat(
+            agent.id,
+            invocation_id,
+            request.text,
+            operator=request.operator,
+            on_held=on_held,
+            on_taken=on_taken,
+        )
         try:
             return await future
         finally:
@@ -448,7 +463,15 @@ class TestCode:
         msg = "the warm worker must not run"
         raise AssertionError(msg)
 
-    async def chat(self, agent: Agent, invocation_id: str, request: Any) -> Any:
+    async def chat(
+        self,
+        agent: Agent,
+        invocation_id: str,
+        request: Any,
+        *,
+        on_held: Callable[[], None] | None = None,
+        on_taken: Callable[[], None] | None = None,
+    ) -> Any:
         msg = "no chat here"
         raise AssertionError(msg)
 
