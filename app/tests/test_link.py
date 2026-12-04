@@ -890,14 +890,14 @@ async def test_assist_is_refused_for_an_agent_without_assist(env: Env) -> None:
 ROOM_SPEC = {"key": "room", "name": "Room", "platform": "sensor"}
 
 
-async def test_hello_keeps_protocol_1_and_adds_revision_7(env: Env) -> None:
+async def test_hello_keeps_protocol_1_and_adds_revision_8(env: Env) -> None:
     """An integration of revision 1 checks ``protocol == 1`` only, and
     ignores the new fields: it still connects."""
     agent = await env.agent(name="Heating")
     await env.outputs.create(agent.id, "output", ROOM_SPEC)
     ws = await env.connect()
     hello = await receive_type(ws, "hello")
-    assert (hello["protocol"], hello["revision"]) == (1, 7)
+    assert (hello["protocol"], hello["revision"]) == (1, 8)
     [snapshot] = hello["agents"]
     [output] = snapshot["outputs"]
     assert (output["key"], output["platform"], output["value"]) == (
@@ -967,34 +967,39 @@ async def test_a_failed_output_read_leaves_the_outputs_field_out(
     assert snapshot["id"] == agent.id
 
 
-async def test_a_shadow_code_agent_has_no_output_entity(env: Env) -> None:
-    """Task-66.7 AC5: the outputs of a code agent in shadow mode exist only
-    in hagent. The snapshot sends an empty list, so the integration makes no
-    output entity, and removes the entities of a live agent that changes to
-    shadow. Back in live mode, the outputs come back."""
+async def test_a_shadow_code_agent_keeps_its_outputs_and_devices(env: Env) -> None:
+    """TASK-150 AC1, AC3: the outputs and devices of a code agent are its own
+    entities. The snapshot of a shadow agent holds them as in live mode, with
+    the values that the agent sets, and a switch in either direction keeps
+    them (revision 8)."""
     env.agents._code_agents = lambda: True
     agent = await env.agent(name="Coder", kind="code")
-    await env.outputs.create(agent.id, "output", ROOM_SPEC)
+    await env.outputs.create(agent.id, "device", {"key": "bed", "name": "Bed"})
+    await env.outputs.create(agent.id, "output", {**ROOM_SPEC, "device": "bed"})
     ws = await env.connect()
     [live] = (await receive_type(ws, "hello"))["agents"]
     assert [o["key"] for o in live["outputs"]] == ["room"]
+    assert [d["key"] for d in live["devices"]] == ["bed"]
     data = agent.definition.to_data()
     data["mode"] = "shadow"
     await env.agents.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
-    shadow = await _snapshot_of(ws, agent.id, "<none>")
-    assert shadow["outputs"] == []
-    # A value of the output in hagent does not change the snapshot.
+    shadow = await _snapshot_of(ws, agent.id, None)
+    assert [o["key"] for o in shadow["outputs"]] == ["room"]
+    assert [d["key"] for d in shadow["devices"]] == ["bed"]
+    # A value that the shadow agent sets reaches the snapshot.
     await env.outputs.set_values(agent.id, {"room": "Hall"}, context_id="c-1")
-    again = await _snapshot_of(ws, agent.id, "<none>")
-    assert again["outputs"] == []
+    again = await _snapshot_of(ws, agent.id, "Hall")
+    assert again["outputs"][0]["context_id"] == "c-1"
     await ws.close()
     fresh = await env.connect()
     [hello] = (await receive_type(fresh, "hello"))["agents"]
-    assert hello["outputs"] == []
+    assert [(o["key"], o["value"]) for o in hello["outputs"]] == [("room", "Hall")]
+    assert [d["key"] for d in hello["devices"]] == ["bed"]
     data["mode"] = "live"
     await env.agents.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
     back = await _snapshot_of(fresh, agent.id, "Hall")
     assert [o["key"] for o in back["outputs"]] == ["room"]
+    assert [d["key"] for d in back["devices"]] == ["bed"]
     await fresh.close()
 
 

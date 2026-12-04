@@ -562,13 +562,9 @@ class LinkComponent:
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]] | None:
         """The outputs and the devices (TASK-137) of the snapshot. ``None``
         leaves both fields out, so the integration keeps the output entities
-        and the devices (review M1)."""
-        if agent.definition.mode == "shadow":
-            # A code agent in shadow mode has no output entity in HA
-            # (design-code-first 16): its outputs exist in hagent only. The
-            # empty lists make the integration remove the entities and the
-            # devices of a live agent that changes to shadow.
-            return [], []
+        and the devices (review M1). A code agent in shadow mode has its
+        outputs and devices in HA as in live mode (revision 8, TASK-150):
+        they are its own entities, not external entities."""
         if self._outputs is None:
             return None
         try:

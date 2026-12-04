@@ -9,9 +9,13 @@ among the outputs of the invocation agent. A key of another agent is
 therefore an unknown key: no call can reach the output of another agent.
 Each value passes the check of its spec in ``authorize``, before ``run``.
 A dry run (a test invocation, a backtest or a shadow run) stops after
-``authorize``, so it never stores a value or reaches the link. A code agent
-in shadow mode (task-66.7) records each checked value as a would-be write,
-one for each key.
+``authorize``, so it never stores a value or reaches the link.
+
+Shadow mode (TASK-150): the outputs of an agent are its own entities, not
+external entities. A code agent in shadow mode sets them for real, as in
+live mode: the value reaches HA. Only the default call of a command of the
+conversation (``ToolContext.record_own``, a dry run) records each checked
+value as a would-be write, one for each key.
 
 Each write gets a new HA context ID. The integration uses it for the state
 write, and the own-write tracker of the scheduler knows it, so that a
@@ -32,6 +36,7 @@ from hagent_app.outputs.store import new_context_id
 from hagent_app.tools.base import (
     Args,
     Prepared,
+    ShadowAction,
     ShadowEntry,
     Tool,
     ToolContext,
@@ -125,6 +130,14 @@ class OutputSet(Tool):
         checked = await check_values(ctx, env, dict(args.values))
         return Prepared({"values": checked}, checked)
 
+    async def shadow_action(
+        self, ctx: ToolContext, env: ToolEnv, prepared: Prepared
+    ) -> ShadowAction:
+        # The outputs are the agent's own entities (TASK-150): a shadow call
+        # sets them as a live call does. The default call of a command of
+        # the conversation changes no data, so it records.
+        return "record" if ctx.record_own else "run"
+
     def shadow_entries(self, prepared: Prepared) -> list[ShadowEntry]:
         values: dict[str, Any] = prepared.payload
         return output_entries(values)
@@ -132,9 +145,10 @@ class OutputSet(Tool):
     async def recorded_result(
         self, ctx: ToolContext, env: ToolEnv, prepared: Prepared
     ) -> Any:
-        """The result of a live write (TASK-146). A key whose value equals
-        its newest would-be value is a confirmation, as in live mode. The
-        executor makes the result before it records the write."""
+        """The result of a live write (TASK-146), for a recorded call
+        (``record_own``). A key whose value equals its newest would-be value
+        is a confirmation, as in live mode. The executor makes the result
+        before it records the write."""
         values: dict[str, Any] = prepared.payload
         now = datetime.now(UTC)
         before: Mapping[str, Any] = {}

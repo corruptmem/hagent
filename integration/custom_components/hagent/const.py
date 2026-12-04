@@ -30,6 +30,10 @@ DEVICES_REVISION: Final = 6
 # The link revision that added the approval delivery problems (TASK-138):
 # the ``hello`` field and the message ``approval_delivery``.
 DELIVERY_REVISION: Final = 7
+# The link revision from which a code agent in shadow mode keeps its outputs
+# and devices in its snapshot (TASK-150). An app before it sends empty lists
+# for such an agent, so the runtime removes the entities then.
+SHADOW_OUTPUTS_REVISION: Final = 8
 # The translation key and the issue ID prefix of the repair issue of the
 # approval delivery problems (TASK-138).
 ISSUE_APPROVAL_DELIVERY: Final = "approval_delivery"

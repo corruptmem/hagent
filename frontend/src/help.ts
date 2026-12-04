@@ -1420,7 +1420,7 @@ export const TERMS = {
   },
   "output.freshness": {
     name: "State",
-    text: "fresh: the required output got a write or a confirmation within its staleness duration. stale: it did not. missing: the agent did not write the output yet. unavailable: HA shows no value, because the value is empty or the link to HA is down. An optional output shows only the age of its value. A shadow agent uses its shadow writes.",
+    text: "fresh: the required output got a write or a confirmation within its staleness duration. stale: it did not. missing: the agent did not write the output yet. unavailable: HA shows no value, because the value is empty or the link to HA is down. An optional output shows only the age of its value. A shadow agent sets its outputs in HA too, so the same rule applies.",
   },
   "output.required": {
     name: "Required",
@@ -1428,7 +1428,7 @@ export const TERMS = {
   },
   "output.mode": {
     name: "Mode",
-    text: "live: the value went to HA. shadow: the agent runs in shadow mode, so the app recorded the value and did not send it to HA.",
+    text: "live: the value went to HA. A shadow agent sets its outputs in HA too. shadow: an older write that the app recorded and did not send to HA.",
   },
   "change.previous": {
     name: "Previous version",
@@ -1519,7 +1519,7 @@ export const NOTES = {
   librarySkillsConflict:
     "The agent saved a newer version. Your selection stays here. Save again.",
   shadowMode:
-    "Shadow mode: the app records each write of this code agent and carries out none.",
+    "Shadow mode: the app records each write of this code agent to HA or to other agents and carries out none. The agent still sets its own outputs.",
   refresh:
     "Load the data of this page again. A browser refresh reloads the whole HA page; the app then opens the last page again.",
   workspaceOff:

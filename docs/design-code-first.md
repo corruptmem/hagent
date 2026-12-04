@@ -47,7 +47,7 @@ then applies to agent logic: files, tests, commits, diffs and history.
 | Operator | The person who controls the agent: the user of the management UI. |
 | Protected file | A file of the agent repository that only the operator changes through the app. The agent reads it and cannot change it. |
 | Change request | A file that the agent writes to ask the operator for a change of a protected file. |
-| Shadow mode | A mode in which the entry function runs on real invocations, and the app records each HA write and each output value, but does not carry it out. |
+| Shadow mode | A mode in which the entry function runs on real invocations, and the app records each write to an external entity, but does not carry it out. The managed outputs and managed devices of the agent are its own entities, not external entities: the app sets them as in live mode (TASK-150). |
 | Live mode | The normal mode: the app carries out the writes. |
 | cgroup | A kernel group of processes that shares a CPU weight and limits. Docker gives each container its own cgroup. The **cgroup weights** of two containers set their CPU shares against each other. |
 | SCHED_IDLE | A Linux scheduling class. A task in it runs only when no normal task in the same cgroup wants the CPU. |
@@ -2851,9 +2851,9 @@ duration: `stale_after_seconds` of the output, else of `[freshness]`
 
 The wake service checks the required outputs every 60 seconds, in live
 and in shadow mode. A required output is stale when the time since its
-newest write in the mode of the agent is longer than its duration. The
-count starts at the latest of that write, the creation of the output and
-the last mode change. For a set of stale outputs with a new key, the
+newest write is longer than its duration. A shadow agent sets its outputs
+for real (TASK-150), so the mode does not change the rule. The count
+starts at the latest of that write and the creation of the output. For a set of stale outputs with a new key, the
 service adds one failure with the fingerprint `stale_outputs:<keys>`. It
 enters the pending wake as an `error` reason. So it merges and wakes the
 agent like an exception. Its text says that the agent must keep each
@@ -3118,8 +3118,9 @@ the snapshot, so each tool context of a shadow agent is a shadow context,
 also one that a caller makes without the flag. The mode fails closed: a
 call is a shadow call if the definition at the start of the invocation or
 the current definition says `shadow`, so a switch to shadow takes effect at
-the next call, and a switch to live at the next invocation. The same rule
-applies to the outputs of the result.
+the next call, and a switch to live at the next invocation. The outputs of
+a result are the agent's own entities, so the app sets them in both modes
+(TASK-150).
 
 **Shadow mode is invisible to the agent** (TASK-146). Shadow mode is the
 test harness of the operator. The operator can trust a shadow trial only
@@ -3135,8 +3136,7 @@ can read names the mode or says whether a write reached HA:
   cannot know without the write gets a neutral value: a new context ID
   and no response for `ha.call_service`, no result for `ha.admin_change`,
   a new invocation ID and the status `queued` for `peer.send`. `output.set`
-  compares each value with the newest would-be value of its key, so a
-  confirmation is a confirmation, as in live mode. Only
+  runs for real (TASK-150), so it gives the result of a live write. Only
   `ToolResult.recorded` tells the app that the write was recorded. The
   JSON form of a result does not have it.
 - An error of a shadow write uses a neutral code: `read_only` for a shared
@@ -3161,16 +3161,13 @@ Some differences stay, because the app cannot hide them without a write:
   answers. It does not count towards the hourly limit of the pair.
 - A recorded HA write makes no `state_changed` event. So no own-write
   event and no subscription of the agent fires for it.
-- A recorded `output.set` does not count towards the limit of 120 changed
-  values in 60 s.
 - A write to a shared store fails with `read_only`. In live mode it runs.
 - A call that needs approval fails with `approval_required`. In live mode
   a turn waits for the approver, and `operator.request_call` gets
   `approval_pending`. A match needs real approval requests for recorded
   writes. That is a decision of the operator side (TASK-146 notes).
-- The output entities of a shadow agent are not in HA. A read of such an
-  entity finds no entity. `ha.get_history` and `ha.get_statistics` read
-  the real HA data, without the overlay.
+- `ha.get_history` and `ha.get_statistics` read the real HA data, without
+  the overlay.
 - A would-be write with a service that the overlay does not map, or with
   a value that HA would refuse, reads as the live HA value.
 - `mode` in `[core]` of `agent.toml` names the mode. The agent can read
@@ -3187,12 +3184,18 @@ The rules of shadow mode:
 - **HA writes.** Then the executor records the call as a **would-be
   write** with its arguments, and returns the result of a live write.
   HA sees nothing.
-- **Outputs.** The app stores the shadow values with their times, in
-  the invocation records and as would-be writes. It makes no shadow
-  entities in HA, and it does not publish the values. The link sends an
-  empty output list for a shadow agent, so the integration removes the
-  output entities of a live agent that changes to shadow. The output specs
-  stay in hagent: `output.set` and the result check need them.
+- **Outputs and managed devices** (TASK-150). An **external entity** is
+  an HA entity or other data that is not the agent's own: an entity that
+  `ha.call_service` or `ha.admin_change` changes, a peer, or a shared
+  store. The managed outputs and managed devices of the agent are its own
+  entities. Shadow mode limits only the writes to external entities. So
+  `output.set` and the outputs of a valid result set the values for real,
+  as in live mode. The link sends the outputs and devices of a shadow
+  agent as for a live agent (link revision 8). The values reach HA, the
+  write history gets live rows, and the freshness rule counts them. A
+  switch between live and shadow mode removes no entity: the entity IDs,
+  names, areas and the HA history stay. Only the default call of a
+  conversation command (a dry run) records an output value.
 - **Service calls that only read.** A call of `ha.call_service` runs for
   real only if the service is in `READ_ALLOWLIST`, HA declares it
   response-only, and the call sets `return_response`. This applies on the
@@ -3280,12 +3283,11 @@ The rules of shadow mode:
   result stay in HA. The integration also fires the HA result event when
   no caller waits for the result. An HA automation that listens to every
   hagent result thus sees the results of a shadow agent.
-- **Entity registry.** A switch from live to shadow removes the output
-  entities from the HA entity registry. A switch back makes new entities:
-  their names, areas and customisations from before are gone, and
-  automations and dashboards that use them break while the agent is in
-  shadow mode. For a comparison, make a new shadow agent beside the live
-  agent.
+- **Entity registry.** A switch between live and shadow mode keeps the
+  output entities and managed devices in the HA entity registry
+  (TASK-150). Two agents must not write the same outputs. For a
+  comparison with an old agent, make a new shadow agent beside it: the new
+  agent has its own outputs.
 
 The table `code_shadow_writes` (migration 1440) holds one row for each
 target of a would-be write: the time, the invocation ID, the kind

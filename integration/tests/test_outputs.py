@@ -152,8 +152,9 @@ async def test_outputs_update_with_the_app_context_and_go_away(
 async def test_an_empty_output_list_removes_every_output_entity(
     hass: HomeAssistant, fake_app: FakeApp
 ) -> None:
-    """The app sends ``outputs: []`` for a code agent in shadow mode
-    (design-code-first 16). Each output entity of the agent goes."""
+    """An agent with no outputs left, or a code agent in shadow mode of an
+    app before revision 8 (TASK-150): the app sends ``outputs: []``. Each
+    output entity of the agent goes."""
     fake_app.agents = [agent(outputs=[output(), HOME])]
     await setup_entry(hass, fake_app)
     await wait_for(hass, lambda: value(hass, "binary_sensor", "home") == STATE_ON)
@@ -162,6 +163,33 @@ async def test_an_empty_output_list_removes_every_output_entity(
     await wait_for(hass, lambda: output_entity(hass, "binary_sensor", "home") is None)
     assert hass.states.get("sensor.heating_room") is None
     assert hass.states.get("binary_sensor.heating_someone_home") is None
+
+
+async def test_a_mode_switch_of_a_revision_8_app_keeps_the_entities(
+    hass: HomeAssistant, fake_app: FakeApp
+) -> None:
+    """TASK-150: an app of revision 8 sends the outputs of a code agent in
+    shadow mode as in live mode. The snapshots after a switch keep the
+    registry entry, the entity ID and the user's customisation, and the
+    values that the shadow agent sets reach HA."""
+    fake_app.revision = 8
+    fake_app.agents = [agent(outputs=[output()])]
+    await setup_entry(hass, fake_app)
+    await wait_for(hass, lambda: value(hass, "sensor", "room") == "Hall")
+    registry = er.async_get(hass)
+    eid = output_entity(hass, "sensor", "room")
+    assert eid is not None
+    entry = registry.async_get(eid)
+    assert entry is not None
+    registry.async_update_entity(eid, name="My room")
+    # The switch to shadow: the same list, then a new value of the agent.
+    await fake_app.push({"type": "agent", "agent": agent(outputs=[output()])})
+    shadow = output(value="Attic", value_at="2026-01-01T09:00:00+00:00")
+    await fake_app.push({"type": "agent", "agent": agent(outputs=[shadow])})
+    await wait_for(hass, lambda: value(hass, "sensor", "room") == "Attic")
+    after = registry.async_get(eid)
+    assert after is not None
+    assert (after.id, after.entity_id, after.name) == (entry.id, eid, "My room")
 
 
 async def test_a_reconnect_removes_outputs_deleted_meanwhile(

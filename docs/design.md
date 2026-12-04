@@ -998,8 +998,11 @@ the call runs. If the write fails, the call does not run. For `admin` changes, i
 the previous version of the changed item. It also records each call from
 the code of a code agent, also a read, with the origin `code`
 (`docs/design-code-first.md` section 10.2). A write of a code agent in
-shadow mode gets an audit row with the status `dry_run`, and a row of
-would-be writes (`docs/design-code-first.md` section 16). **Shadow mode is
+shadow mode to an external entity gets an audit row with the status
+`dry_run`, and a row of would-be writes (`docs/design-code-first.md`
+section 16). The managed outputs and managed devices of the agent are its
+own entities, not external entities. The app sets them in shadow mode as
+in live mode (TASK-150). **Shadow mode is
 invisible to agents.** The agent gets the result of a live write, and no
 prompt, skill, tool text, result, error, log or status that the agent can
 read names the mode. Only the operator UI and the management API show it.
