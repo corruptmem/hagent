@@ -296,6 +296,12 @@ class Prepared:
     ``ha.call_service``. The executor then handles it as a read: no audit
     row as a change, and a dry run runs it. Service and entity approval
     still applies to it.
+
+    ``recorded_only`` (TASK-147) marks the request to the approver of a
+    shadow call that the app records and does not carry out. The executor
+    sets it before the approval. The approval request tells the approver,
+    and the run of an accepted request stays recorded only. The agent
+    never sees it.
     """
 
     request: Mapping[str, Any]
@@ -310,6 +316,7 @@ class Prepared:
     approval_id: str | None = None
     approved_by: str | None = None
     read_only: bool = False
+    recorded_only: bool = False
     # The path that the call took, for the audit log. ``None`` keeps the
     # level of the tool (``Tool.level``).
     audit_level: str | None = None

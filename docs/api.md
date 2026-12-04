@@ -111,7 +111,7 @@ every default value.
 |---|---|---|---|
 | `name` | text | (needed) | 1 to 64 characters. Unique among live agents. |
 | `kind` | `pipeline` or `code` | `pipeline` | The kind of agent (see "Code agents"). The kind is fixed when the agent is made: an edit, a restore or a reset cannot change it. A definition without this field is a `pipeline` agent. |
-| `mode` | `live` or `shadow` | `live` | `shadow` only for the kind `code`, else `definition_invalid`. In `live` mode the app carries out each write of the code. In `shadow` mode the code runs on real invocations, and the app records each write but carries out none (see "Shadow mode"). A definition from before this field loads with `live`, and a save of it adds no version. |
+| `mode` | `live` or `shadow` | `live` | `shadow` only for the kind `code`, else `definition_invalid`. In `live` mode the app carries out each write of the code. In `shadow` mode the code runs on real invocations, and the app records each write but carries out none (see "Shadow mode"). A definition from before this field loads with `live`, and a save of it adds no version. The mode is an operator record of the app database only (TASK-147). It is not in `[core]` of `agent.toml`, so no file of the agent repository holds it, and a change of the mode makes no commit in the repository. A core request or an accepted `[core]` cannot change it. |
 | `instructions` | text | (needed) | 1 to 100,000 characters. The fallback instructions. For a code agent, the first text of `AGENTS.md` in its repository. |
 | `operator_instructions` | text or `null` | `null` | 1 to 100,000 characters, not blank. Only for the kind `code`, else `definition_invalid`. The text of the operator section of `AGENTS.md` (see "Code agents"). |
 | `library_skills` | list of skill names or `null` | `null` | TASK-115. Only for the kind `code`, else `definition_invalid`. The **library skills** of the agent: names of skills in the skill library of the app (see "Library skills"). At most 50, each name once. A save refuses a name that the library does not have, with the error type `unknown_library_skill` at `["library_skills", <index>]`. `null` at a create or a reset: the app sets the installation setting `library_skills_default`. `null` after that, or `[]`: no library skill. A restore of a version from before migration `20261202120832` gives `null`. A save of an older definition without the field adds no version. The field is in `[core]` of `agent.toml`, so the agent can change it, and the judge checks each change. |
@@ -1156,15 +1156,22 @@ code can read names the mode. Only the management API and the UI show it:
 status `dry_run` and `GET api/agents/{id}/shadow/writes`. The invocation
 data of the code says `mode` `live`. The logs tools of the agent show a
 shadow invocation as `live`, and a recorded write with the status `ok`.
-Design-code-first section 16 lists the differences that stay: a recorded
-peer message gets no answer, a write to a shared store fails with
-`read_only`, and a call that needs approval fails with
-`approval_required`.
+The mode is not in `agent.toml` (TASK-147).
+Design-code-first section 16 lists the differences that stay: for
+example, a recorded peer message gets no answer, and a write to a shared
+store fails with `read_only`.
 
 - **Checks.** Each call takes the same checks as in live mode: the tool
-  group, the arguments and the scope check of the tool. A call that needs
-  approval fails with `approval_required`. A refused call writes no
-  would-be write.
+  group, the arguments and the scope check of the tool. A refused call
+  writes no would-be write.
+- **Approval** (TASK-147). A call that needs approval takes the approval
+  flow of live mode. A call from code fails with `approval_required`, as
+  in live mode. A call of a code turn and `operator.request_call` file an
+  operator request (`approval_pending`), and the accepted call runs later.
+  The request of a recorded write has `recorded` `true`, and its summary
+  tells the approver that the write is recorded only. After the accept,
+  the app records the write. The agent gets the same results as in live
+  mode. `output.set` runs for real, so its request is a normal request.
 - **HA writes.** `ha.call_service` and `ha.admin_change` do not reach HA.
   The result has the keys of a live result: `ha.call_service` gives
   `{"context_id": <a new context ID>, "response": null}`, and
@@ -5357,12 +5364,21 @@ Errors:
   "question": null,
   "answer": null,
   "result": null,
-  "delivered_at": null
+  "delivered_at": null,
+  "recorded": false
 }
 ```
 
 - `mode` is `wait` (a call waits for the answer) or `async` (an operator
   request).
+- `recorded` is `true` for a write of a code agent in shadow mode that
+  the app records and does not carry out (TASK-147). The summary then has
+  the line "Shadow mode: the app records this write and does not carry
+  it out." The run of an accepted request with `recorded` `true` stays
+  recorded only, also after a switch of the agent to live mode. After
+  such a switch, the same call files a new request: a pending recorded
+  request does not take a live call. The agent
+  never gets this field or the summary.
 - `kind` is `call` or `question`.
 - `origin` is `turn` (a code turn) or `code` (the handler code) for an
   operator request, else `null`.

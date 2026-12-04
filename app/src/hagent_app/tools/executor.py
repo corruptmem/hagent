@@ -42,13 +42,16 @@ read. The executor of ``for_code`` knows only the tools of
 ``CODE_TOOL_NAMES``.
 
 **Shadow calls** (design-code-first 16). A call with ``ToolContext.shadow``
-takes steps 1 to 3 and the approval refusal of a call from code. Then each
-call of a tool with ``writes``, also a call that takes the read path, does
-what ``Tool.shadow_action`` says: ``record`` writes the
-audit row with status ``dry_run`` and one row of ``code_shadow_writes`` for
-each target (``ToolEnv.shadow``), and returns the result of a live write
-(``Tool.recorded_result``) without ``run``; ``refuse`` fails with
-``read_only``; ``run`` goes on to step 6. Without a recorder, the call
+takes steps 1 to 4 and the approval refusal of a call from code. Then each
+call of a tool with ``writes``, also a call that takes the read path, gets
+its ``Tool.shadow_action``: ``refuse`` fails with ``read_only``. Step 5
+follows as in live mode (TASK-147): a call that needs approval waits for
+the approver, or the gate files it. The request of a ``record`` call has
+``Prepared.recorded_only``, so the approver knows. Then ``record`` writes
+the audit row with status ``dry_run`` and one row of ``code_shadow_writes``
+for each target (``ToolEnv.shadow``), and returns the result of a live
+write (``Tool.recorded_result``) without ``run``; ``run`` goes on to step
+6. Without a recorder, the call
 fails with ``write_unavailable``. A call of a tool without ``writes`` runs
 as in live mode. ``ToolContext.shadow`` comes from the definition, so no
 caller can forget it. Shadow mode is invisible to the agent (TASK-146): no
@@ -77,6 +80,7 @@ from hagent_app.tools.base import (
     APPROVAL_DENIAL_CODES,
     ApprovalOutcome,
     Prepared,
+    ShadowAction,
     StateView,
     Tool,
     ToolContext,
@@ -478,15 +482,6 @@ class ToolExecutor:
                 "the call needs approval, and a call from code cannot wait for "
                 "it; the conversation of the agent can ask for an approved call",
             )
-        if approval_needed and ctx.shadow:
-            # A recorded write sends no approval request (TASK-146 follow-up
-            # TASK-147). The text must stay true for a conversation call.
-            return await self._deny(
-                call,
-                APPROVAL_REQUIRED,
-                "the call needs approval, and no approval can be asked for it "
-                "now; ask the operator in the chat",
-            )
 
         # A dry run stops here for a call that writes or needs approval. It
         # sends no approval request, because a test invocation must not
@@ -497,17 +492,26 @@ class ToolExecutor:
         # A shadow call of a write tool records the call, or fails, or runs
         # for real when it stays in the agent's own data or only reads
         # (design-code-first 16). The tool decides, also for the read path of
-        # a write tool: the default records.
+        # a write tool: the default records. The decision comes before the
+        # approval (TASK-147), so that a refused call reaches no approver,
+        # and the approver sees that a recorded write is recorded only.
+        shadow_action: ShadowAction | None = None
         if ctx.shadow and tool.writes:
-            shadow = await self._shadow(ctx, call, tool, prepared)
-            if shadow is not None:
-                return shadow
+            decided = await self._shadow_action(ctx, call, tool, prepared)
+            if isinstance(decided, ToolResult):
+                return decided
+            shadow_action = decided
+            if decided == "refuse":
+                return await self._deny(call, SHADOW_READ_ONLY, SHADOW_READ_ONLY_TEXT)
 
-        # The approval hook. The gate of an asynchronous approval (TASK-86)
-        # stores the raw arguments, to run the call again after an accept.
+        # The approval hook, in both modes (TASK-147): a recorded write
+        # waits for the approver as a live write does. The gate of an
+        # asynchronous approval (TASK-86) stores the raw arguments, to run
+        # the call again after an accept.
         if approval_needed:
+            asked = replace(prepared, recorded_only=shadow_action == "record")
             gate_ctx = replace(ctx, arguments=dict(arguments)) if ctx.deferred else ctx
-            outcome = await self._approve(gate_ctx, call, name, prepared)
+            outcome = await self._approve(gate_ctx, call, name, asked)
             if isinstance(outcome, ToolResult):
                 return outcome
             stale = await self._recheck(prepared)
@@ -520,6 +524,9 @@ class ToolExecutor:
                 approval_id=outcome.request_id,
                 approved_by=outcome.approver,
             )
+
+        if shadow_action == "record":
+            return await self._record_shadow(ctx, call, tool, prepared)
 
         audit_id = None
         if (
@@ -637,12 +644,13 @@ class ToolExecutor:
         }
         return ToolResult(True, data, audit_id=audit_id)
 
-    async def _shadow(
+    async def _shadow_action(
         self, ctx: ToolContext, call: AuditCall, tool: Tool, prepared: Prepared
-    ) -> ToolResult | None:
-        """Handle a write of a shadow call. ``None``: run it for real."""
+    ) -> ShadowAction | ToolResult:
+        """What a shadow call of a write tool does (``Tool.shadow_action``),
+        or the denial when the check fails."""
         try:
-            action = await tool.shadow_action(ctx, self._env, prepared)
+            return await tool.shadow_action(ctx, self._env, prepared)
         except ToolUnavailableError as err:
             return await self._deny(call, "unavailable", str(err))
         except StoreError as err:
@@ -652,11 +660,6 @@ class ToolExecutor:
             return await self._deny(
                 call, "check_failed", "the check failed because of an internal error"
             )
-        if action == "run":
-            return None
-        if action == "refuse":
-            return await self._deny(call, SHADOW_READ_ONLY, SHADOW_READ_ONLY_TEXT)
-        return await self._record_shadow(ctx, call, tool, prepared)
 
     async def _record_shadow(
         self, ctx: ToolContext, call: AuditCall, tool: Tool, prepared: Prepared

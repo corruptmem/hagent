@@ -12,14 +12,17 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import sqlite3
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import aiohttp
 import pytest
 from hagent_app.agents import Agent
+from hagent_app.agents.definition import AgentDefinition
 from hagent_app.approvals import service as approval_service
 from hagent_app.approvals.delivery import RequestDelivery, replay_context, retry_loop
 from hagent_app.approvals.desk import OperatorDesk
@@ -31,6 +34,8 @@ from hagent_app.approvals.questions import (
 from hagent_app.approvals.service import ApprovalRecord, Filed
 from hagent_app.code.calls import CodeCalls
 from hagent_app.tools import ToolContext, ToolResult
+from hagent_app.tools.base import Prepared
+from hagent_app.tools.shadow import ShadowLog, ShadowQuery
 from helpers.legacy import with_legacy_private_store
 from helpers.wait import wait_until
 from pydantic import ValidationError
@@ -354,27 +359,153 @@ async def test_a_plain_code_call_keeps_its_refusal(tmp_path: Path) -> None:
         assert light_calls(env.ha) == []
 
 
-async def test_a_shadow_call_files_nothing_and_never_reaches_ha(
+async def _shadow_agent(env: Env) -> Agent:
+    """A code agent in shadow mode with the approval rule of ``APPROVE``."""
+    env.h.agents._code_agents = lambda: True
+    agent = await env.h.agent(kind="code", mode="shadow", **APPROVE)
+    env.h.reset()
+    return agent
+
+
+async def _shadow_rows(env: Env, agent: Agent) -> list[dict[str, Any]]:
+    return await ShadowLog(env.h.db).list(ShadowQuery(agent.id))
+
+
+async def test_a_shadow_call_files_a_recorded_request(tmp_path: Path) -> None:
+    """TASK-147 AC4: a call of a shadow agent that needs approval files a
+    request as in live mode. The approver sees that the write is recorded
+    only; the agent gets the result of a live call. After the accept, the
+    app records the write and HA gets nothing."""
+    async with approval_env(tmp_path) as env:
+        _, turns = bind(env)
+        live = await env.agent()
+        live_result = await call_deferred(env, live)
+        await env.sent(1)
+        shadow = await _shadow_agent(env)
+        result = await call_deferred(env, shadow)
+        assert result.error_code == live_result.error_code == "approval_pending"
+        records = {r.agent_id: r for r in await env.approvals.service().list_requests()}
+        record = records[shadow.id]
+        # The agent sees the same text, but for the request ID.
+        assert (result.error or "").replace(record.id, "ID") == (
+            live_result.error or ""
+        ).replace(records[live.id].id, "ID")
+        assert record.request == records[live.id].request
+        assert record.recorded is True
+        assert approval_service.RECORDED_ONLY_LINE in record.summary
+        assert record.to_json()["recorded"] is True
+        # The harness reset of the shadow agent cleared the first send.
+        message = await env.sent()
+        assert approval_service.RECORDED_ONLY_LINE in message["message"]
+        assert light_calls(env.ha) == []
+
+        accept, _ = actions(message)
+        await env.tap(accept, APPROVER)
+        await wait_until(lambda: len(turns.decisions) == 1)
+        agent_id, decision = turns.decisions[0]
+        assert agent_id == shadow.id
+        assert decision["status"] == "accepted"
+        assert decision["result"]["ok"] is True
+        assert "recorded" not in decision
+        assert "shadow" not in str(decision).lower()
+        assert light_calls(env.ha) == []
+        [row] = await _shadow_rows(env, shadow)
+        assert row["target"] == "light.turn_on"
+
+
+async def test_a_live_request_has_no_recorded_line(tmp_path: Path) -> None:
+    async with approval_env(tmp_path) as env:
+        bind(env)
+        await call_deferred(env, await env.agent())
+        record = await env.record()
+        assert record.recorded is False
+        assert approval_service.RECORDED_ONLY_LINE not in record.summary
+
+
+async def test_a_recorded_request_stays_recorded_after_a_switch_to_live(
     tmp_path: Path,
 ) -> None:
-    """AC #6 and the lead decision: a call of a shadow agent that needs
-    approval files no request to the operator, also with a deferred
-    context. It keeps its refusal and its denied audit row."""
+    """The approver accepted a recorded write: the run after a switch to
+    live mode records it too, and HA gets nothing (fail closed)."""
     async with approval_env(tmp_path) as env:
-        agent = await env.agent()
-        for deferred in (False, True):
-            ctx = ToolContext(
-                agent, invocation_id="inv-1", deferred=deferred, force_shadow=True
-            )
-            result = await env.h.executor.execute(ctx, "ha.call_service", CALL)
-            assert result.error_code == "approval_required"
-        assert await env.approvals.service().list_requests() == []
-        assert notify_calls(env.ha, clear=False) == []
+        _, turns = bind(env)
+        shadow = await _shadow_agent(env)
+        await call_deferred(env, shadow)
+        record = await env.record()
+        assert record.recorded is True
+        data = shadow.definition.to_data()
+        data["mode"] = "live"
+        await env.h.agents.update(
+            shadow.id, AgentDefinition.from_json(json.dumps(data))
+        )
+        accept, _ = actions(await env.sent())
+        await env.tap(accept, APPROVER)
+        await wait_until(lambda: len(turns.decisions) == 1)
+        assert turns.decisions[0][1]["result"]["ok"] is True
         assert light_calls(env.ha) == []
-        entries = await env.h.audit.entries(agent.id)
-        assert [(e.decision, e.reason_code) for e in entries] == [
-            ("denied", "approval_required")
-        ] * 2
+        assert len(await _shadow_rows(env, shadow)) == 1
+
+
+async def test_a_live_call_does_not_join_a_recorded_request(
+    tmp_path: Path,
+) -> None:
+    """After a switch to live, the same call files a new request: the
+    pending recorded request would only record it."""
+    async with approval_env(tmp_path) as env:
+        bind(env)
+        shadow = await _shadow_agent(env)
+        first = await call_deferred(env, shadow, "call-1")
+        data = shadow.definition.to_data()
+        data["mode"] = "live"
+        live = await env.h.agents.update(
+            shadow.id, AgentDefinition.from_json(json.dumps(data))
+        )
+        second = await call_deferred(env, live, "call-2")
+        assert first.error_code == second.error_code == "approval_pending"
+        assert "already pending" not in (second.error or "")
+        records = await env.approvals.service().list_requests()
+        assert sorted(r.recorded for r in records) == [False, True]
+
+
+async def test_a_recorded_approval_does_not_fit_a_live_run(tmp_path: Path) -> None:
+    """The gate refuses the run of an accepted recorded request when the
+    call would not be recorded (fail closed)."""
+    async with approval_env(tmp_path) as env:
+        bind(env)
+        shadow = await _shadow_agent(env)
+        await call_deferred(env, shadow)
+        record = await env.record()
+        service = env.approvals.service()
+        assert await service.answer(record.id, "accept", APPROVER, "api") == "applied"
+        ctx = ToolContext(shadow, invocation_id="inv-1", approved_request=record.id)
+        request = Prepared(request=record.request)
+        live_run = await service.approved(ctx, "ha.call_service", request)
+        assert (live_run.accepted, live_run.code) == (False, "approval_stale")
+        recorded_run = await service.approved(
+            ctx, "ha.call_service", replace(request, recorded_only=True)
+        )
+        assert recorded_run.accepted
+
+
+async def test_a_shadow_call_that_waits_tells_the_approver(tmp_path: Path) -> None:
+    """A call that waits for the approver (no deferred context): the
+    request of a shadow agent says that the write is recorded only."""
+    async with approval_env(tmp_path) as env:
+        shadow = await _shadow_agent(env)
+        task = asyncio.create_task(
+            env.h.executor.execute(
+                ToolContext(shadow, invocation_id="inv-1"), "ha.call_service", CALL
+            )
+        )
+        message = await env.sent()
+        assert approval_service.RECORDED_ONLY_LINE in message["message"]
+        accept, _ = actions(message)
+        await env.tap(accept, APPROVER)
+        result = await asyncio.wait_for(task, 5)
+        assert result.ok, result.error
+        assert result.recorded is not None
+        assert light_calls(env.ha) == []
+        assert len(await _shadow_rows(env, shadow)) == 1
 
 
 # ------------------------------------------------------------- handler code

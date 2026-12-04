@@ -53,8 +53,10 @@ JUDGE_KEY = "judge"
 JSON_FIELDS = (("result", "schema"), ("on_failure", "value"))
 # Definition fields that are not in the core: the app keeps the first
 # AGENTS.md text, and the operator section of AGENTS.md holds the operator
-# instructions.
-NOT_IN_CORE = ("kind", "instructions", "operator_instructions")
+# instructions. The run mode (``live`` or ``shadow``) is an operator record
+# of the app database only (TASK-147): no file of the agent repository
+# holds it, so the agent cannot read it.
+NOT_IN_CORE = ("kind", "mode", "instructions", "operator_instructions")
 
 _BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
 _ESCAPES = {

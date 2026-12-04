@@ -41,7 +41,7 @@ from hagent_app.app import App, AppContext
 from hagent_app.code.goal import operator_sha
 from hagent_app.config import Config
 from hagent_app.http import ChangeEvent, HttpServer
-from hagent_app.repos import ReposComponent, RepoService
+from hagent_app.repos import ReposComponent, RepoService, render
 from hagent_app.repos.git import APP, BRANCH_REF, BranchRefusedError, Git, GitError
 from hagent_app.repos.render import (
     AGENT_TOML,
@@ -308,6 +308,61 @@ async def test_definition_change_commits_protected_files_as_operator(
     assert len(await _log(git)) == count
     assert (tree / AGENTS_MD).read_text().endswith("\nKeep the rooms warm.\n")
     assert await api.service.events(agent["id"]) == []
+
+
+async def test_the_mode_is_not_in_the_repository(api: Api) -> None:
+    """TASK-147 AC1 and AC2: no file of the repository holds the mode. A
+    change of the mode in the API keeps it in the definition and makes no
+    commit."""
+    await api.flag(True)
+    agent = await api.create(kind="code", mode="shadow")
+    git = api.git(agent)
+    tree = api.tree(agent)
+    assert "mode" not in tomllib.loads((tree / AGENT_TOML).read_text())["core"]
+    count = len(await _log(git))
+    before = (tree / AGENT_TOML).read_bytes()
+    agent = await api.put(agent, mode="live")
+    assert agent["definition"]["mode"] == "live"
+    agent = await api.put(agent, mode="shadow")
+    status, data = await api.call("GET", f"/api/agents/{agent['id']}")
+    assert status == 200, data
+    assert data["definition"]["mode"] == "shadow"
+    assert len(await _log(git)) == count
+    assert (tree / AGENT_TOML).read_bytes() == before
+    assert await api.service.events(agent["id"]) == []
+
+
+async def test_the_sync_removes_the_mode_of_an_old_core(
+    api: Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-147 AC1: the migration. An agent of an older release has the
+    mode in [core]. The next sync (also the sync at start) writes the core
+    without it as an operator commit. The agent keeps its mode, and the
+    sync records no restored part."""
+    await api.flag(True)
+    old = ("kind", "instructions", "operator_instructions")
+    with monkeypatch.context() as patch:
+        patch.setattr(render, "NOT_IN_CORE", old)
+        agent = await api.create(kind="code", mode="shadow")
+    tree = api.tree(agent)
+    git = api.git(agent)
+    assert tomllib.loads((tree / AGENT_TOML).read_text())["core"]["mode"] == "shadow"
+    count = len(await _log(git))
+    report = await api.service.sync(agent["id"])
+    assert report is not None
+    assert report.commit is not None
+    assert report.restored == ()
+    log = await _log(git)
+    assert len(log) == count + 1
+    assert log[0][:2] == ("operator", "operator")
+    assert "mode" not in tomllib.loads((tree / AGENT_TOML).read_text())["core"]
+    committed = await git.text("show", f"{BRANCH_REF}:{AGENT_TOML}")
+    assert "mode" not in tomllib.loads(committed)["core"]
+    assert not await git.dirty()
+    assert await api.service.events(agent["id"]) == []
+    status, data = await api.call("GET", f"/api/agents/{agent['id']}")
+    assert status == 200, data
+    assert data["definition"]["mode"] == "shadow"
 
 
 async def test_operator_commit_holds_no_agent_work(api: Api) -> None:

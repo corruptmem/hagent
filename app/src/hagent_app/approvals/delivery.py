@@ -243,13 +243,16 @@ def _unmark(conn: sqlite3.Connection, request_id: str) -> None:
 def replay_context(agent: Agent, record: ApprovalRecord) -> ToolContext:
     """The tool context of the run of an accepted call. A request of the
     handler code runs as a call from code: the same origin and audit row
-    as the call it replaces (review B1)."""
+    as the call it replaces (review B1). The run of a recorded write stays
+    a shadow call, also after a switch to live (TASK-147): the approver
+    accepted a write that the app records only."""
     return ToolContext(
         agent,
         invocation_id=record.invocation_id,
         source=OPERATOR_SOURCE,
         origin=CODE_ORIGIN if record.origin == "code" else None,
         approved_request=record.id,
+        force_shadow=record.recorded,
     )
 
 

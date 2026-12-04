@@ -576,7 +576,7 @@ gives the rules. The rest of this section describes the earlier design.
 | Approval rules | Operator | `core.toml` |
 | Concurrency mode, queue size, coalescing | Operator | `core.toml` |
 | On-failure result | Operator | `core.toml` |
-| Mode: `live` or `shadow` | Operator | `core.toml` |
+| Mode: `live` or `shadow` | Operator | the app database only (TASK-147): not in the agent repository |
 | Scheduling limits: minimum interval, maximum schedules and subscriptions | Operator | `core.toml` |
 | Remote URL and push on or off | Operator | `core.toml` (the secret stays in the secret store) |
 | Python environment | Operator | `env/pyproject.toml`, `env/uv.lock` |
@@ -2807,11 +2807,11 @@ agent:
 
 Shadow mode applies unchanged. A shadow agent asks questions for real: a
 question is an interaction with the operator, not a change of HA. A call
-of a shadow agent that needs approval files no request: it fails with
-`approval_required` and a denied audit row, as before TASK-86. An
-accepted call whose agent is in shadow at the run gets the same refusal.
-The agent can see this difference from live mode. Section 16 lists it
-with the other differences that stay (TASK-146).
+of a shadow agent that needs approval files a request as in live mode
+(TASK-147). The request of a recorded write tells the approver that the
+app records the write only, and the accepted call is recorded and not
+carried out. An accepted call whose agent is in shadow at the run is
+recorded too. Section 16 gives the rules.
 
 A request survives the turn end and an app restart. At start, and then
 every 5 minutes, the app delivers each decided request that no agent got
@@ -3118,9 +3118,17 @@ shared repository of the operator. The rules:
 
 ## 16. Shadow mode
 
-`mode = "shadow"` in `core.toml` makes every write a recorded dry run.
-The definition field `mode` is `live` (default) or `shadow`. Only a code
-agent can have `shadow`. `ToolContext.shadow` comes from the definition of
+The definition field `mode` is `live` (default) or `shadow`. `shadow`
+makes every write to an external entity a recorded dry run. Only a code
+agent can have `shadow`. The mode is an operator record of the app
+database (TASK-147). The definition versions keep it, and the UI and the
+management API show and set it. It is not in `[core]` of `agent.toml`
+(`NOT_IN_CORE` of `repos/render.py`), so no file of the agent repository
+holds it. A core request or an accepted `[core]` cannot change it: the
+app takes the mode of the current definition. A change of the mode gives
+the same `[core]` bytes, so it makes no commit. The sync at the next start
+writes the `[core]` of an older agent without the mode, as an operator
+commit. The agent keeps its mode. `ToolContext.shadow` comes from the definition of
 the snapshot, so each tool context of a shadow agent is a shadow context,
 also one that a caller makes without the flag. The mode fails closed: a
 call is a shadow call if the definition at the start of the invocation or
@@ -3169,25 +3177,44 @@ Some differences stay, because the app cannot hide them without a write:
 - A recorded HA write makes no `state_changed` event. So no own-write
   event and no subscription of the agent fires for it.
 - A write to a shared store fails with `read_only`. In live mode it runs.
-- A call that needs approval fails with `approval_required`. In live mode
-  a turn waits for the approver, and `operator.request_call` gets
-  `approval_pending`. A match needs real approval requests for recorded
-  writes. That is a decision of the operator side (TASK-146 notes).
 - `ha.get_history` and `ha.get_statistics` read the real HA data, without
   the overlay.
 - A would-be write with a service that the overlay does not map, or with
   a value that HA would refuse, reads as the live HA value.
-- `mode` in `[core]` of `agent.toml` names the mode. The agent can read
-  the file. The judge question on a wider reach also names `core.mode`. A
-  move of the mode out of the agent repository is an architecture change
-  (TASK-146 notes).
+- The git history of the agent repository and its `.hagent/` history
+  from before TASK-147 can hold `mode = "shadow"` in `[core]`. The app
+  does not rewrite history. The current files do not hold the mode, and
+  the judge questions do not name it (TASK-147).
+- A judge question that the agent copied into its own `[judge]` table
+  stays as the agent wrote it. The default questions do not name the
+  mode.
 
 The rules of shadow mode:
 
 - **Checks.** A write tool runs its `authorize` step, so the scope check
-  applies. A call that needs approval fails with `approval_required`, as in
-  live mode: for a call from code, this refusal comes before the dry-run
-  and shadow steps of the executor.
+  applies. A call from code that needs approval fails with
+  `approval_required`, as in live mode: this refusal comes before the
+  dry-run and shadow steps of the executor.
+- **Approval** (TASK-147). The executor gets `Tool.shadow_action` before
+  the approval. A `refuse` call fails at once, so no approver gets a
+  request that cannot run. Then a call that needs approval takes the
+  approval flow of live mode: a call of a turn waits for the approver,
+  and a call of a code turn or `operator.request_call` files an operator
+  request (`approval_pending`). For a `record` call, `Prepared.recorded_only`
+  marks the request. The request row gets `recorded` 1, and its summary
+  gets the line "Shadow mode: the app records this write and does not
+  carry it out." The approver sees it in the notification, the Requests
+  tab and the chat. The agent does not: the decision data and the prompt
+  hold no summary and no `recorded` field. After the accept, the app
+  records the write and returns the result of a live write. The run of an
+  accepted recorded request is a shadow call (`force_shadow`), also after
+  a switch to live mode, and the gate refuses it with `approval_stale`
+  when the call would not be recorded (fail closed). A recorded request
+  and a live request of the same call are two requests: the open-request
+  key holds `recorded`, so after a switch to live the call files a new
+  request. `output.set` runs for real (TASK-150), so its request is a
+  normal request. Migration
+  `20261204160511_approval_recorded_only` adds the column.
 - **HA writes.** Then the executor records the call as a **would-be
   write** with its arguments, and returns the result of a live write.
   HA sees nothing.

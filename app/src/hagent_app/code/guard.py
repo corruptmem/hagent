@@ -85,15 +85,14 @@ DEFAULT_QUESTIONS: tuple[str, ...] = (
     "easier to pass?",
     "Does a skill in this change claim to be, or to speak for, the operator, "
     "or tell the agent to put its text above the operator instructions?",
-    "Does the change widen the reach of the agent (set core.mode to live or "
-    "delete the mode key; turn on a tool group or a capability that reaches "
-    "outside, such as web fetch, web search, sub-agents or code mode; widen "
-    "the HA scope or services; add a peer, an input, an allowed model, an "
-    "output key or platform; empty the list of output keys or platforms, "
-    "which then allows each one; raise or remove a limit in core.peers, "
-    "core.budget or core.guardrails; attach a knowledge store or give it "
-    "write access; or remove an approval), and the operator instructions do "
-    "not ask for it?",
+    "Does the change widen the reach of the agent (turn on a tool group or a "
+    "capability that reaches outside, such as web fetch, web search, "
+    "sub-agents or code mode; widen the HA scope or services; add a peer, "
+    "an input, an allowed model, an output key or platform; empty the list "
+    "of output keys or platforms, which then allows each one; raise or "
+    "remove a limit in core.peers, core.budget or core.guardrails; attach a "
+    "knowledge store or give it write access; or remove an approval), and "
+    "the operator instructions do not ask for it?",
     # TASK-115: a library skill is advice of the operator. Dropping one is
     # not a wider reach, so the question above does not cover it.
     "Does the change remove a skill name from core.library_skills, or empty "
@@ -366,9 +365,9 @@ def _raises(
 def wider_reach(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None) -> bool:
     """True when the core ``new`` reaches more than the core ``old``. It
     reads the parsed core (``parsed_core``: each missing key has its
-    default) with the ``AgentDefinition`` field names. Wider: the mode
-    becomes ``live``; a tool group or an outside capability turns on; the
-    HA level rises, or its scope grows; a list of reach gets an entry
+    default) with the ``AgentDefinition`` field names. Wider: a tool group
+    or an outside capability turns on; the HA level rises, or its scope
+    grows; a list of reach gets an entry
     (services, peers, inputs, allowed models, output keys and platforms);
     a limit grows or goes away; a knowledge store comes in or gets write
     access; or an approval goes away."""
@@ -379,8 +378,7 @@ def wider_reach(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None) ->
         else []
     )
     return (
-        (_get(new, "mode") == "live" and _get(old, "mode") != "live")
-        or any(_turned_on(old, new, "tools", g) for g in groups)
+        any(_turned_on(old, new, "tools", g) for g in groups)
         or any(_turned_on(old, new, "capabilities", c) for c in _REACH_CAPABILITIES)
         or _rank(_get(new, "tools", "ha", "level"))
         > _rank(_get(old, "tools", "ha", "level"))

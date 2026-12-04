@@ -10,6 +10,7 @@ The tests prove the acceptance criteria:
 - AC3: each would-be write and each shadow output value has a row with the
   time, the invocation ID and the arguments, and the API lists the rows.
 - AC4: the scope check and the approval refusal still apply in shadow mode.
+  A call that can wait for the approver waits as in live mode (TASK-147).
 - AC5: a shadow agent has no output entity in HA (``test_link.py``) and the
   outputs of its results are not set.
 """
@@ -82,9 +83,12 @@ class SpyGate:
     """An approval gate that records each request and accepts it."""
 
     requests: list[tuple[str, str]] = field(default_factory=list)
+    # ``Prepared.recorded_only`` of each request (TASK-147).
+    recorded: list[bool] = field(default_factory=list)
 
     async def request(self, ctx: ToolContext, tool: str, prepared: Prepared) -> bool:
         self.requests.append((ctx.agent.id, tool))
+        self.recorded.append(prepared.recorded_only)
         return True
 
 
@@ -853,31 +857,91 @@ async def test_an_out_of_scope_call_in_shadow_mode_is_refused(
 
 
 @pytest.mark.parametrize("ref", ["services", "tools", "entities"])
-async def test_a_shadow_write_that_needs_approval_is_refused(
+async def test_a_write_that_needs_approval_takes_the_live_flow_in_shadow_mode(
     h: Harness, gate: SpyGate, ref: str
 ) -> None:
+    """TASK-147 AC4: a call that needs approval gets the same results in
+    both modes. A call from code fails with ``approval_required``. A call
+    that can wait goes to the approver, who sees that a shadow write is
+    recorded only. After the accept, the shadow write is recorded and does
+    not reach HA."""
     rules: dict[str, Any] = {
         "services": {"approval__services": ["light.turn_on"]},
         "tools": {"approval__tools": ["ha.call_service"]},
         "entities": {"approval__entities": ["light.kitchen"]},
     }[ref]
-    agent = await h.agent(
-        kind="code", mode="shadow", tools__ha=CONTROL_KITCHEN, **rules
-    )
+    seen: dict[str, list[Any]] = {}
+    for mode in ("live", "shadow"):
+        agent = await h.agent(
+            kind="code", mode=mode, tools__ha=CONTROL_KITCHEN, **rules
+        )
+        h.reset()
+        gate.requests.clear()
+        gate.recorded.clear()
+        coded = await _calls(h, agent, shadow=mode == "shadow").run(
+            "ha.call_service", TURN_ON
+        )
+        assert coded.error_code == "approval_required"
+        assert gate.requests == []
+        waited = await h.executor.execute(
+            ToolContext(agent, invocation_id=INVOCATION), "ha.call_service", TURN_ON
+        )
+        assert waited.ok, waited.error
+        assert gate.requests == [(agent.id, "ha.call_service")]
+        assert gate.recorded == [mode == "shadow"]
+        seen[mode] = [
+            coded.error_code,
+            coded.error,
+            sorted(waited.to_data()),
+            sorted(waited.data),
+        ]
+        if mode == "shadow":
+            assert _effects(h) == NO_EFFECTS
+            [row] = await _rows(h, agent)
+            assert row["target"] == "light.turn_on"
+            assert waited.recorded is not None
+        else:
+            assert len(h.ha.commands_of("call_service")) == 1
+            assert await _rows(h, agent) == []
+    assert seen["live"] == seen["shadow"]
+
+
+async def test_an_output_write_that_needs_approval_waits_in_shadow_mode(
+    h: Harness, gate: SpyGate
+) -> None:
+    """TASK-147 AC4 and the TASK-150 review: output.set runs for real in
+    shadow mode, so its approval is a real approval. The approver is not
+    told that it is recorded only."""
+    assert h.outputs is not None
+    agent, args = await _output_set(h)
+    agent = await _set_definition(h, agent, approval__tools=["output.set"])
     h.reset()
-    result = await _calls(h, agent).run("ha.call_service", TURN_ON)
-    assert result.error_code == "approval_required"
+    coded = await _calls(h, agent).run("output.set", args)
+    assert coded.error_code == "approval_required"
     assert gate.requests == []
-    assert _effects(h) == NO_EFFECTS
-    assert await _rows(h, agent) == []
-    [entry] = await h.audit.entries(agent.id)
-    assert (entry.decision, entry.reason_code) == ("denied", "approval_required")
-    # TASK-86 lead decision: operator.request_call of a shadow agent files
-    # no held request either.
-    held = await _calls(h, agent).run(
-        "operator.request_call", {"tool": "ha.call_service", "arguments": TURN_ON}
+    waited = await h.executor.execute(
+        ToolContext(agent, invocation_id=INVOCATION), "output.set", args
     )
-    assert held.error_code == "approval_required"
+    assert waited.ok, waited.error
+    assert gate.requests == [(agent.id, "output.set")]
+    assert gate.recorded == [False]
+    assert [c[:2] for c in h.outputs.calls] == [("set_values", agent.id)]
+    assert await _rows(h, agent) == []
+
+
+async def test_a_refused_shadow_write_reaches_no_approver(
+    h: Harness, gate: SpyGate
+) -> None:
+    """A shadow write that fails (a shared store is read-only) fails
+    before the approval: the approver never gets a request that cannot
+    run."""
+    agent, args = await _write_shared(h)
+    agent = await _set_definition(h, agent, approval__tools=["knowledge.*"])
+    h.reset()
+    result = await h.executor.execute(
+        ToolContext(agent, invocation_id=INVOCATION), "knowledge.write", args
+    )
+    assert result.error_code == "read_only"
     assert gate.requests == []
     assert _effects(h) == NO_EFFECTS
 
@@ -901,7 +965,8 @@ def test_a_pipeline_agent_cannot_be_in_shadow_mode() -> None:
     assert data.mode == "live"
     code = AgentDefinition.from_json(json.dumps(definition(kind="code", mode="shadow")))
     assert code.mode == "shadow"
-    assert 'mode = "shadow"' in core_block(code)
+    # TASK-147: the mode is not in the core of agent.toml.
+    assert core_block(code) == core_block(code.model_copy(update={"mode": "live"}))
 
 
 async def test_a_pipeline_agent_write_is_unchanged(h: Harness) -> None:
