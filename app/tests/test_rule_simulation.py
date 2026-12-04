@@ -117,6 +117,8 @@ async def test_a_backtest_reports_coverage_and_why_cases_did_not_match(
     assert seen["source"] == "invoke"
     # The recorded state of the input entity, as the template saw it.
     assert seen["states"][TEMP]["state"] == "18"
+    times = {"last_changed", "last_updated", "last_reported"}
+    assert times <= set(seen["states"][TEMP])
     # An entity outside the scope reads as missing, as states() sees it.
     assert seen["states"]["light.hall"] is None
     assert "note" not in data

@@ -2267,7 +2267,9 @@ hagent uses four caches:
   `last_reported` again from `get_states` on an interval, 5 minutes by
   default (`docs/api.md`, "HA state times"). So `last_reported` can be up
   to one interval late. A report is not a change: it never starts a
-  subscription delivery. The cache records each HA outage: a time when it
+  subscription delivery. A `state_changed` delivery gives the same three
+  times for `old_state` and `new_state`, so an agent can merge event times
+  with state reads. The cache records each HA outage: a time when it
   is not current (section 9.7).
 - **Query cache.** Within one agent turn, the runtime keeps the results of
   history and statistics queries, so that a repeated query does not go to HA

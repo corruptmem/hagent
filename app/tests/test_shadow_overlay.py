@@ -40,6 +40,7 @@ from hagent_app.tools.shadow_overlay import (
     SERVICE_EFFECTS,
     UNMAPPED_NOTE,
     Effect,
+    OverlayEntry,
     WouldBeWrite,
     build,
 )
@@ -161,6 +162,8 @@ async def test_get_state_shows_the_would_be_value(h: Harness) -> None:
     assert marker["live"]["state"] == "65.0"
     assert state["last_changed"] == marker["at"]
     assert state["last_updated"] == marker["at"]
+    # The would-be write is also a report (TASK-141).
+    assert state["last_reported"] == marker["at"]
     # The live attributes stay.
     assert state["attributes"]["step"] == 1
     # The real HA value did not change.
@@ -762,3 +765,23 @@ async def test_a_live_agent_with_a_shadow_past_sees_no_request_data(
     )
     assert outcome.ok, outcome.record
     assert outcome.record.log["latest"] == "65.0"
+
+
+def test_the_overlay_keeps_a_later_live_report() -> None:
+    """Task-141: last_reported is never before last_updated."""
+    at = datetime(2026, 11, 30, 12, tzinfo=UTC)
+    entry = OverlayEntry(FLOW, at, "input_number.set_value", state="62.0")
+    earlier = (at - timedelta(minutes=5)).isoformat()
+    later = (at + timedelta(minutes=5)).isoformat()
+    for live, reported in ((earlier, at.isoformat()), (later, later)):
+        data = {
+            "state": "65.0",
+            "attributes": {},
+            "last_changed": earlier,
+            "last_updated": earlier,
+            "last_reported": live,
+        }
+        entry.apply(data)
+        assert data["last_updated"] == at.isoformat()
+        assert data["last_reported"] == reported
+        assert data["last_reported"] >= data["last_updated"]

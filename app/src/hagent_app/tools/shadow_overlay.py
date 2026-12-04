@@ -369,7 +369,8 @@ class OverlayEntry:
     def apply(self, data: dict[str, Any]) -> dict[str, Any]:
         """Put the overlay into one state (a dict with ``state`` and
         ``attributes``). The time keys of ``data`` that it has get the
-        time of the would-be write. Return ``data``."""
+        time of the would-be write. ``last_reported`` keeps a later live
+        report, so it is never before ``last_updated``. Return ``data``."""
         live_state = data.get("state")
         live_attributes: dict[str, Any] = dict(data.get("attributes") or {})
         live = {"state": live_state, "attributes": live_attributes}
@@ -382,8 +383,25 @@ class OverlayEntry:
                 data["attributes"] = {**live_attributes, **self.attributes}
             if "last_updated" in data:
                 data["last_updated"] = self.at.isoformat()
+            if "last_reported" in data:
+                data["last_reported"] = _later(data["last_reported"], self.at)
         data[MARKER] = self.marker(live)
         return data
+
+
+def _later(value: Any, at: datetime) -> str:
+    """The later of the time text ``value`` and ``at``, as ISO 8601 text.
+
+    A would-be write is also a report. A live report after it stays.
+    """
+    if isinstance(value, str):
+        try:
+            live = datetime.fromisoformat(value)
+            if live > at:
+                return value
+        except ValueError, TypeError:
+            pass
+    return at.isoformat()
 
 
 @dataclass(frozen=True, slots=True)

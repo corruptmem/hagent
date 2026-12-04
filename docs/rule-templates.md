@@ -53,8 +53,8 @@ The `agreement` template receives `rule_result` and `agent_result`, and the
 variables of the invocation. It renders true when the two results agree.
 
 A state object has `entity_id`, `domain`, `object_id`, `name`, `state`,
-`attributes`, `last_changed` and `last_updated`. It has no `context`,
-because the HA context holds user IDs.
+`attributes`, `last_changed`, `last_updated` and `last_reported`. It has
+no `context`, because the HA context holds user IDs.
 
 ## Variables
 

@@ -65,7 +65,17 @@ class SubscriptionRef(_Model):
 
 
 class Change(_Model):
-    """One state change. ``origin`` is ``agent`` or ``external``."""
+    """One state change. ``origin`` is ``agent`` or ``external``.
+
+    ``old_state`` and ``new_state`` each hold ``state``, ``attributes``,
+    ``last_changed``, ``last_updated`` and ``last_reported`` (ISO 8601
+    texts), as ``ha.get_state`` gives them. ``last_changed`` moves when the
+    value changes, ``last_updated`` also on an attribute-only update. When
+    HA sends no ``last_reported``, it is ``last_updated``. ``old_state`` is
+    ``None`` for a new entity, ``new_state`` for a removed entity.
+    A backtest replays stored invocations. One stored before hagent 0.5.38
+    has only ``last_changed``, so read the other two times with ``.get()``.
+    """
 
     entity_id: str | None = None
     origin: str | None = None
