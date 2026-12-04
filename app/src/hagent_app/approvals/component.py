@@ -174,6 +174,7 @@ class ApprovalsComponent:
             return options
         return ApprovalsConfig(
             approvers=list(stored.approvers),
+            api_approvers=list(stored.api_approvers),
             timeout_seconds=stored.timeout_seconds,
             notify_services={k: list(v) for k, v in stored.notify_services.items()},
             dev_trust_user_header=options.dev_trust_user_header,

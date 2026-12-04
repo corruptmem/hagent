@@ -7,12 +7,19 @@ exists (task-20), the app reads them from the ``approvals`` section of
 ```json
 {"approvals": {
     "approvers": ["<HA user ID>"],
+    "api_approvers": ["<HA user ID>"],
     "timeout_seconds": 300,
     "notify_services": {"<HA user ID>": ["mobile_app_<device>"]}
 }}
 ```
 
-- ``approvers``: the HA user IDs that can accept or reject a call.
+- ``approvers``: the HA user IDs that can accept or reject a call. They
+  get a phone notification.
+- ``api_approvers``: the **API-only approvers** (TASK-144). An API-only
+  approver is an HA user that answers only through the management API,
+  for example the HA user of an automation client. It gets no
+  notification and makes no delivery problem. A user cannot be in both
+  lists.
 - ``timeout_seconds``: how long an agent turn waits for an answer.
 - ``notify_services``: an optional explicit notify service list for an
   approver. It replaces the person chain for that approver (see
@@ -53,6 +60,7 @@ class ApprovalsConfig:
     """The approval settings. ``__post_init__`` checks every value."""
 
     approvers: list[str] = field(default_factory=list)
+    api_approvers: list[str] = field(default_factory=list)
     timeout_seconds: float = 300.0
     notify_services: dict[str, list[str]] = field(default_factory=dict)
     # Development only: trust X-Remote-User-Id from every allowed peer, not
@@ -69,6 +77,18 @@ class ApprovalsConfig:
         ):
             msg = "approvals.approvers must be a list of HA user IDs"
             raise ConfigError(msg)
+        if not isinstance(self.api_approvers, list) or not all(
+            isinstance(a, str) and USER_ID.fullmatch(a) for a in self.api_approvers
+        ):
+            msg = "approvals.api_approvers must be a list of HA user IDs"
+            raise ConfigError(msg)
+        both = set(self.approvers) & set(self.api_approvers)
+        if both:
+            msg = (
+                f"approvals.api_approvers: {sorted(both)[0]!r} is also in "
+                "approvals.approvers"
+            )
+            raise ConfigError(msg)
         timeout = self.timeout_seconds
         if (
             isinstance(timeout, bool)
@@ -83,6 +103,12 @@ class ApprovalsConfig:
             raise ConfigError(msg)
         cleaned: dict[str, list[str]] = {}
         for user_id, services in raw.items():
+            if user_id in self.api_approvers:
+                msg = (
+                    f"approvals.notify_services: {user_id!r} is an API-only "
+                    "approver; it gets no notification"
+                )
+                raise ConfigError(msg)
             if user_id not in self.approvers:
                 msg = f"approvals.notify_services: {user_id!r} is not an approver"
                 raise ConfigError(msg)
@@ -92,3 +118,6 @@ class ApprovalsConfig:
             cleaned[user_id] = [_service_name(s) for s in services]
         object.__setattr__(self, "notify_services", cleaned)
         object.__setattr__(self, "approvers", list(dict.fromkeys(self.approvers)))
+        object.__setattr__(
+            self, "api_approvers", list(dict.fromkeys(self.api_approvers))
+        )

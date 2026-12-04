@@ -22,6 +22,7 @@ from test_settings import APPROVER, NEW_KEY, Env, _start, _stop
 BUDGETS = {"installation_daily_budget_usd": 3.0, "agent_daily_budget_usd": 0.2}
 APPROVALS = {
     "approvers": [APPROVER],
+    "api_approvers": [],
     "notify_services": {},
     "timeout_seconds": 60.0,
 }
@@ -61,6 +62,7 @@ async def test_defaults_hold_every_setting_and_the_approvals_option(
     assert set(body["defaults"]) == set(body["settings"])
     assert body["defaults"]["approvals"] == {
         "approvers": [],
+        "api_approvers": [],
         "notify_services": {},
         "timeout_seconds": 300.0,
     }

@@ -395,6 +395,8 @@ async def test_genai_auto_update_toggle(env: Env) -> None:
             }
         },
         {"approvals": {"approvers": [], "notify_services": {APPROVER: ["x"]}}},
+        {"approvals": {"approvers": [APPROVER], "api_approvers": [APPROVER]}},
+        {"approvals": {"api_approvers": ["not-an-id"]}},
         {"unknown": 1},
     ],
 )

@@ -165,6 +165,8 @@ class SettingsService:
             approvers=tuple(raw["approvers"]),
             timeout_seconds=float(raw["timeout_seconds"]),
             notify_services={k: list(v) for k, v in raw["notify_services"].items()},
+            # Rows from before TASK-144 have no API-only approvers.
+            api_approvers=tuple(raw.get("api_approvers", ())),
         )
 
     # Changes
