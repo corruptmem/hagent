@@ -1,11 +1,11 @@
 ---
 id: TASK-146
 title: Agents cannot tell shadow mode from live mode
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-04 12:51'
-updated_date: '2026-12-04 13:14'
+updated_date: '2026-12-04 13:27'
 labels:
   - app
   - shadow
@@ -22,12 +22,12 @@ Shadow mode is the operator's test harness: the app records the agent's HA and o
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 No prompt, skill, tool description, tool result, error, log or status text that an agent or its code can read names shadow mode or says whether a write reached HA; tool results of a shadow write have the same shape and values as a live write
-- [ ] #2 The hagent client library and the invocation data expose no shadow flag; the shadow overlay (TASK-79) keeps working so reads show the agent's own writes
-- [ ] #3 Agent-visible logs and output records (logs tools, output history the agent can read) carry no shadow marker; the operator UI and API still show shadow clearly
-- [ ] #4 Peer messages and approvals in shadow mode behave the same as in live mode from the agent's view (document any case that cannot, and why)
-- [ ] #5 A test scans the agent-visible prompt, skills and tool descriptions for shadow wording, and tests check that a write gives the same result in both modes
-- [ ] #6 docs/design.md, docs/design-code-first.md and docs/api.md state the rule: shadow mode is invisible to agents
+- [x] #1 No prompt, skill, tool description, tool result, error, log or status text that an agent or its code can read names shadow mode or says whether a write reached HA; tool results of a shadow write have the same shape and values as a live write
+- [x] #2 The hagent client library and the invocation data expose no shadow flag; the shadow overlay (TASK-79) keeps working so reads show the agent's own writes
+- [x] #3 Agent-visible logs and output records (logs tools, output history the agent can read) carry no shadow marker; the operator UI and API still show shadow clearly
+- [x] #4 Peer messages and approvals in shadow mode behave the same as in live mode from the agent's view (document any case that cannot, and why)
+- [x] #5 A test scans the agent-visible prompt, skills and tool descriptions for shadow wording, and tests check that a write gives the same result in both modes
+- [x] #6 docs/design.md, docs/design-code-first.md and docs/api.md state the rule: shadow mode is invisible to agents
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -62,4 +62,12 @@ Differences that stay (documented in design-code-first 16), for the lead:
 Tests run (touched files only, via the test slot): test_shadow_invisible (new), test_code_shadow, test_shadow_overlay, test_code_cli, test_code_capabilities, test_code_library, test_code_conversation, test_code_turn_tools, test_knowledge_stores, test_output_history, test_tool_executor, test_code_calls, test_code_runtime, test_code_goal, test_code_guard, test_outputs, test_link, test_peers, test_prompts, test_skills, test_changelog: all pass (1447 passed, 4 skipped, plus the later logs and changelog runs). ruff, ruff format and mypy strict pass. Full mise run check not run (lead runs it after merge).
 
 Follow-up after review: the state section of the turn prompt showed '- mode: shadow'. Removed the mode line (TurnState has no mode) and 'mode' from the preamble layout list; test_a_shadow_turn_does_not_name_the_mode checks the prompt and instructions of a shadow turn. Checked: the frontend reads only the definition and output history (no tool payload keys); HAGENT_MODE is only test; the HA status entities carry no mode; update entries come from agent.toml items. The judge question on wider reach still names core.mode (needed while the mode lives in agent.toml). Docs list three more differences: no state_changed event for a recorded HA write, and recorded output.set and peer.send do not count towards their rate limits.
+
+Lead: review approved with should-fix. Fixed the approval text of recorded conversation calls (25ba36ef). The agent.toml mode field and the judge text, and real approvals for recorded writes, moved to TASK-147 (operator decision by the lead).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Prompt, skills, tool descriptions and results, logs tools, client library and invocation data no longer reveal shadow mode; a recorded write returns the live result shape; the overlay still shows own writes; the operator side is unchanged. Verified by test_shadow_invisible (scan), test_code_shadow and 1030 touched tests in review. Follow-up TASK-147.
+<!-- SECTION:FINAL_SUMMARY:END -->
