@@ -1,11 +1,11 @@
 ---
 id: TASK-152
 title: Output attributes
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-04 15:58'
-updated_date: '2026-12-04 16:25'
+updated_date: '2026-12-04 16:26'
 labels:
   - app
   - integration
@@ -23,11 +23,11 @@ An agent output is a plain sensor or binary_sensor value. Agents that want to qu
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 output.set accepts optional attributes per key: a flat JSON object, bounded (count, key format, value types string/number/bool/null, total size), validated in both modes
-- [ ] #2 The integration exposes them as extra state attributes of the output entity; a value write without attributes keeps or clears them by a documented rule
-- [ ] #3 Output history and the Outputs tab show the attributes; the hagent client and docs describe them
-- [ ] #4 Link protocol revision bumped compatibly (old integration ignores attributes, old app sends none)
-- [ ] #5 Tests cover validation, the link, the integration entity attributes and history
+- [x] #1 output.set accepts optional attributes per key: a flat JSON object, bounded (count, key format, value types string/number/bool/null, total size), validated in both modes
+- [x] #2 The integration exposes them as extra state attributes of the output entity; a value write without attributes keeps or clears them by a documented rule
+- [x] #3 Output history and the Outputs tab show the attributes; the hagent client and docs describe them
+- [x] #4 Link protocol revision bumped compatibly (old integration ignores attributes, old app sends none)
+- [x] #5 Tests cover validation, the link, the integration entity attributes and history
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -60,4 +60,12 @@ Tests: app touched tests 840 passed; integration tests 94 + tests_ha2611 20 pass
 Follow-up: reworded the output.set text so the generated client docstring keeps '[outputs] of agent.toml' on one line (test_code_declarations); added a frontend test for history attributes. Extra touched tests run: migration_1440, settings_reset, code_required_outputs, code_turn_tools, rules, peers, turns, code_declarations: all pass. Prompt identity and history entries use allowlists, so attributes do not reach agent-visible text.
 
 Review fixes: same_write compares the value by equality (int/float regression); VALUE_ROOM_BYTES back to 1600 with a write-time attribute size check. Tests: 21.0 then 21 confirmation (live and recorded), 1 -> true attribute change (recorded), attributes past the link bound fail at write, 500 plain outputs create and update. Touched tests (output_attributes, code_shadow, outputs, link, code_declarations): 353 passed.
+
+Lead: review should-fix 1 (value comparison) and 2 (link size room) fixed exactly as proposed, with tests; merged.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+output.set takes optional per-key attributes (bounded, reserved HA names refused), stored with the value, sent in link revision 9 and shown as entity attributes and in the Outputs tab; values compare as before, attributes as JSON; attribute size checked at write time. Verified by test_output_attributes, integration and frontend tests, a review and the fix tests.
+<!-- SECTION:FINAL_SUMMARY:END -->
