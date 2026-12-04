@@ -1,1 +1,0 @@
-- Change: the agent screen of a code agent has a Goal tab. The tab shows the goal, its done criteria, its status, the last verdict and the milestones. The chat no longer shows the goal panel. It shows one goal line with a link to the tab. A pipeline agent has no Goal tab (TASK-145).
