@@ -521,7 +521,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "budget.daily_usd": {
     label: "Daily budget (USD)",
-    help: "The maximum cost of the agent in one day. When the agent reaches it, agent turns stop and return the fallback result until the next day. Rules continue. Empty: the default agent budget of the settings. 0 to 1000.",
+    help: "The maximum cost of the agent in one day. When the agent reaches it, agent turns stop and return the fallback result until the next day. Rules continue. Your chat messages and a manual compaction still run, and their cost counts toward the budget. Empty: the default agent budget of the settings. 0 to 1000.",
   },
   "budget.max_tool_calls": {
     label: "Maximum tool calls per turn",

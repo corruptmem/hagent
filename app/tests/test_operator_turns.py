@@ -15,7 +15,12 @@ from typing import Any
 
 import pytest
 from hagent_app.agents.models import Agent
-from hagent_app.code.waker import OPERATOR_RUNS, TurnOutcome, Waker
+from hagent_app.code.waker import (
+    OPERATOR_RUNS,
+    TurnOutcome,
+    WakeParts,
+    Waker,
+)
 from hagent_app.code.wakes import Wake
 from hagent_app.providers.config import ProvidersConfig
 from hagent_app.providers.errors import BudgetExceededError
@@ -28,9 +33,12 @@ from hagent_app.providers.meter import (
 from hagent_app.providers.prices import PriceTable, TokenUsage
 from hagent_app.router.models import InvocationRequest
 from hagent_app.storage import Database
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
+from pydantic_ai.models.function import AgentInfo
+from test_code_conversation import Rig, rig
 from test_code_wakes import Env, Starter, env
 
-__all__ = ["env"]
+__all__ = ["env", "rig"]
 
 # gpt-4o-mini input costs USD 0.15 per million tokens.
 _MILLION = TokenUsage(input_tokens=1_000_000)
@@ -397,6 +405,46 @@ async def test_without_operator_left_a_spent_budget_holds_the_chat(
     await env.waker.send_chat(agent.id, "inv-1", "hello")
     await env.waker.idle()
     assert starter.turns == []
+
+
+async def test_the_real_runner_sees_the_operator_turn(rig: Rig) -> None:
+    """The conversation runner makes its model requests in the task of the
+    turn, so the meter sees the operator turn of a chat message."""
+    agent = await rig.agent()
+    seen: list[OperatorTurn | None] = []
+
+    def reply(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        seen.append(current_operator.get())
+        return ModelResponse(parts=[TextPart("the budget is spent; I can talk")])
+
+    rig.script.reply = reply
+
+    async def spent(_agent_id: str) -> Decimal | None:
+        return Decimal(0)
+
+    async def free(_agent_id: str) -> Decimal | None:
+        return Decimal(5)
+
+    waker = Waker(
+        WakeParts(
+            db=rig.h.db,
+            enabled=lambda: True,
+            repos=lambda: rig.repos,
+            budget_left=spent,
+            operator_left=free,
+        )
+    )
+    await waker.load()
+    waker.starter = rig.runner
+    try:
+        future = await waker.send_chat(agent.id, "inv-1", "why do you not run?")
+        found = await asyncio.wait_for(future, 30)
+        await waker.idle()
+    finally:
+        await waker.close()
+    assert found.ok, found
+    assert seen
+    assert set(seen) == {OperatorTurn(agent.id)}
 
 
 # ------------------------------------------------------------ router

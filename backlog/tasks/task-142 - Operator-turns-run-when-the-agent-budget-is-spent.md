@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-04 12:33'
-updated_date: '2026-12-04 12:48'
+updated_date: '2026-12-04 12:54'
 labels:
   - app
   - budget
@@ -51,4 +51,7 @@ Manual compaction (chat compact route) runs under OperatorTurn.
 Decisions: Assist, manual review, test invocations and request decisions are no operator turns (documented in design.md section 17). A code.test that an operator turn runs inherits the turn (documented).
 Integration: agent_budget_spent text updated in strings.json and translations/en.json.
 Tests: app/tests/test_operator_turns.py (meter, waker, request JSON), test_chat.py (chat turn and compaction run as operator turns), test_code_wakes.py (patched _budget instead of _budget_ok), frontend CodeChat.test.tsx. Touched test files pass (342); ruff, mypy, prettier, eslint, tsc clean. Full check not run (lead runs it after merge).
+
+Review follow-up: added a test with the real ConversationRunner (the model requests see OperatorTurn in the turn task) and a router test that a job submitted from an operator context runs with its own request value (a mutation check confirmed both router tests fail without the router line). Checked: InvocationRequest.from_json reads only stored rows, and only the chat route sets operator, so no caller can forge the flag. No budget gate runs before the meter on the pipeline path. help.ts (budget.daily_usd) updated. design-code-first now says the commands and test runs of the turn (run_command, code.test_invoke) inherit the value: they run in the turn task.
+Limits: AC4 for code agents: there is no person-started compaction for code agents (Compact now shows for pipeline agents only), so only the pipeline path has it. AC5 for pipeline agents: the UI shows no running note in their chat turns; the repair issue text covers both kinds.
 <!-- SECTION:NOTES:END -->

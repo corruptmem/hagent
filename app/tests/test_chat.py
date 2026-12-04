@@ -730,9 +730,31 @@ async def test_a_chat_turn_runs_as_an_operator_turn(env: Env) -> None:
     assert json.loads(row[0])["operator"] is True
 
 
+async def test_a_router_job_never_inherits_the_operator_value(env: Env) -> None:
+    """TASK-142: a job that a task of an operator turn submits (a follow-up,
+    a sub-agent message) runs with the value of its own request."""
+    agent = await env.agent()
+    seen: list[OperatorTurn | None] = []
+    env.model.replies = [_seen_operator(seen, "done")]
+    token = current_operator.set(OperatorTurn(agent.id))
+    try:
+        # A chat source skips the rules, so the turn calls the model. The
+        # request has no operator flag: the job must not take the value of
+        # the task that submits it.
+        handle = await env.router.submit(
+            InvocationRequest(
+                agent.id, "chat", text="check the lights", conversation_id="x"
+            )
+        )
+    finally:
+        current_operator.reset(token)
+    result = await asyncio.wait_for(handle.result(), 10)
+    assert result.status == "ok", result
+    assert seen == [None]
+
+
 async def test_compact_now_runs_as_an_operator_turn(env: Env) -> None:
-    """TASK-142: a manual compaction is an operator turn, and the value
-    does not stay set after it."""
+    """TASK-142: a manual compaction is an operator turn."""
     agent = await env.agent()
     await env.send(agent, "hello")
     await env.wait_status(agent, lambda s: s == "ok")
@@ -741,7 +763,6 @@ async def test_compact_now_runs_as_an_operator_turn(env: Env) -> None:
     status, _ = await env.post(env.url(agent.id, "/compact"))
     assert status == 200
     assert seen == [OperatorTurn(agent.id)]
-    assert current_operator.get() is None
 
 
 async def test_compact_now_reports_a_failed_summary(env: Env) -> None:

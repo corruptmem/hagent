@@ -2662,8 +2662,9 @@ turn start and each cache compaction sets the value explicitly, and the
 router sets it for each invocation from its own request. So a turn, a
 follow-up or a sub-agent invocation that a task of an operator turn starts
 never inherits it. The budget stays spent: the link status, the repair
-issue and the `resume` rules do not change. A test invocation that the
-operator turn runs (`code.test`) is part of the turn. The chat shows the
+issue and the `resume` rules do not change. The tasks that the turn
+starts inherit the value: a command (`run_command`) or a test run
+(`code.test_invoke`) of the turn calls models as a part of the turn. The chat shows the
 running message with a note: the budget is spent, and the message runs
 because a person sent it.
 
