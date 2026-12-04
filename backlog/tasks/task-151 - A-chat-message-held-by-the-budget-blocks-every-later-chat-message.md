@@ -1,9 +1,11 @@
 ---
 id: TASK-151
 title: A chat message held by the budget blocks every later chat message
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder'
 created_date: '2026-12-04 14:37'
+updated_date: '2026-12-04 14:45'
 labels:
   - app
   - bug
@@ -25,3 +27,22 @@ Live 2026-12-04: a code agent's chat invocation from before the 0.5.38 upgrade h
 - [ ] #3 The UI shows the held message as waiting for budget, not as running
 - [ ] #4 A test reproduces the live case
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Router: a code chat message that the budget holds frees its conversation lane (_Job.released, excluded from _Lane.active), so the next message reaches the waker. The job stays in running for stop and cancel.
+2. CodeRunner.chat / CodeComponent.chat / Waker.send_chat take an on_held callback. _ChatWait.set_reason calls it once when the reason becomes BUDGET_HELD.
+3. Waker: unflagged pending messages get BUDGET_HELD when an operator turn starts or finds no flagged message; _held returns BUDGET_HELD for an unflagged message during an operator turn; a turn that the budget stops reopens its messages as held.
+4. Keep one chat message at a time while the budget is free (one turn per message, no shared reply).
+5. Tests in app/tests/test_chat_held.py (live case), design 9.6 text, changes/TASK-151.md.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Cause: the router chat lane (conversation 'chat', mode queued) kept the first message active for the whole await of code.chat. After the restart, _recover resumed the unflagged running row; the waker held it for the budget, so every later chat stayed queued in lane.waiting and never reached send_chat. The waker never saw the flagged messages.
+Fix: release the lane only when the waker holds the message for the budget (on_held), at send time or later (operator turn starts, no flagged message, budget-stopped turn). Releasing on every hand-off was rejected: two messages in one turn get the same reply text in the timeline.
+Behaviour change: held messages that run when the budget is free run in one turn and get the same reply.
+Tests: test_chat_held.py (4 tests). The live-case test times out with on_held=None in the router. Touched suites (test_chat_held, test_code_chat, test_operator_turns, test_code_wakes, test_router, test_chat, test_changelog) pass; ruff and mypy pass. Full check not run (lead runs it after merge).
+<!-- SECTION:NOTES:END -->

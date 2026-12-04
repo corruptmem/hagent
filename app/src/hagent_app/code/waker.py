@@ -101,6 +101,12 @@ conversation turn only for them:
   meter, so its calls skip the budget of the agent and of its ancestors.
   The meter still records them. Each turn and each compaction sets the
   value explicitly, so a later turn never inherits it.
+- **Held chat messages** (TASK-151). The router sends the chat messages of
+  an agent one at a time. When the budget holds a message (its reason is
+  ``BUDGET_HELD``), its ticket calls ``on_held`` once, and the router
+  frees the chat queue. The message keeps its place in the pending wake,
+  so the held messages run in their order when the budget is free. A
+  later flagged message reaches the waker and starts an operator turn.
 
 With the setting ``code_agents`` off, each intake and each timer does
 nothing, and ``blocked`` returns nothing. ``blocked`` lists the
@@ -264,6 +270,23 @@ class _ChatWait:
     state: str = "pending"
     reason: str | None = None
     turn_id: int | None = None
+    # The typed operator flag of the message (TASK-142).
+    operator: bool = False
+    # Runs once when the budget holds the message (TASK-151): the router
+    # then frees the chat queue for the next message.
+    on_held: Callable[[], None] | None = None
+
+    def set_reason(self, reason: str | None) -> None:
+        """Set the reason of a pending message. ``BUDGET_HELD`` calls
+        ``on_held`` once."""
+        self.reason = reason
+        if reason != BUDGET_HELD or self.on_held is None:
+            return
+        hook, self.on_held = self.on_held, None
+        try:
+            hook()
+        except Exception:
+            _LOG.exception("the hold callback of a chat message failed")
 
 
 class TurnStarter(Protocol):
@@ -1039,6 +1062,7 @@ class Waker:
         text: str,
         *,
         operator: bool = False,
+        on_held: Callable[[], None] | None = None,
     ) -> asyncio.Future[ChatReply]:
         """Merge the chat message ``invocation_id`` of the operator once and
         try to start a turn now. Return the future of its ticket. Raise
@@ -1047,7 +1071,12 @@ class Waker:
         ``operator`` is the typed flag of the invocation
         (``InvocationRequest.operator``). The message stores it. While the
         budget of the agent is spent, only a flagged message starts an
-        operator turn (TASK-142)."""
+        operator turn (TASK-142).
+
+        ``on_held`` runs once when the budget holds the message, now or
+        later (TASK-151). The router then frees its chat queue: the message
+        keeps its place in the pending wake, and a later flagged message
+        can start an operator turn."""
         if not self.enabled():
             raise ChatRefusedError(
                 "code_runtime_missing",
@@ -1067,6 +1096,8 @@ class Waker:
         if wait is None or wait.future.done():
             future = asyncio.get_running_loop().create_future()
             wait = self._chats[invocation_id] = _ChatWait(agent_id, future)
+        wait.operator = operator
+        wait.on_held = on_held
         message: dict[str, Any] = {
             "invocation_id": invocation_id,
             "text": text,
@@ -1109,7 +1140,7 @@ class Waker:
         if wait.state == "pending":
             await self.maybe_start(agent_id)
         if wait.state == "pending" and wait.reason is None:
-            wait.reason = self._held(agent_id)
+            wait.set_reason(self._held(agent_id, operator=operator))
         return wait.future
 
     def chat_state(self, invocation_id: str) -> dict[str, Any] | None:
@@ -1228,19 +1259,24 @@ class Waker:
             if not wait.future.done():
                 wait.future.set_result(ChatReply(False, error=error, code=code))
 
-    def _held(self, agent_id: str) -> str:
-        if self.running(agent_id) and self._state(agent_id).compacting:
+    def _held(self, agent_id: str, *, operator: bool) -> str:
+        """Why a new chat message waits. ``operator``: its typed flag."""
+        state = self._state(agent_id)
+        if self.running(agent_id) and state.compacting:
             return (
                 "a cache compaction of the agent runs; the message starts the "
                 "next turn after it"
             )
+        turn = state.turn
+        if self.running(agent_id) and not operator and turn and turn.operator:
+            # An operator turn takes flagged messages only (TASK-142).
+            return BUDGET_HELD
         if self.running(agent_id):
             return (
                 "a turn of the agent runs; the message joins it before its next "
                 "model request, or starts the next turn"
             )
-        state = self._states.get(agent_id)
-        if state is not None and state.held is not None:
+        if state.held is not None:
             return state.held
         return "the message waits for the next turn"
 
@@ -1249,9 +1285,20 @@ class Waker:
 
     def _mark_held(self, agent_id: str, reason: str) -> None:
         self._state(agent_id).held = reason
-        for wait in self._chats.values():
+        for wait in list(self._chats.values()):
             if wait.agent_id == agent_id and wait.state == "pending":
-                wait.reason = reason
+                wait.set_reason(reason)
+
+    def _hold_unflagged(self, agent_id: str) -> None:
+        """Mark each pending chat message with no operator flag as held by
+        the budget: an operator turn does not take it (TASK-142, TASK-151)."""
+        for wait in list(self._chats.values()):
+            if (
+                wait.agent_id == agent_id
+                and wait.state == "pending"
+                and not wait.operator
+            ):
+                wait.set_reason(BUDGET_HELD)
 
     async def _merge(
         self,
@@ -1345,6 +1392,7 @@ class Waker:
                 if operator:
                     # Only other reasons wait: they need the budget.
                     state.held = BUDGET_HELD
+                    self._hold_unflagged(agent_id)
                 return False
             state.turn = started
             state.reloaded = False
@@ -1355,6 +1403,8 @@ class Waker:
                 wait.state = "running"
                 wait.reason = OPERATOR_RUNS if operator else None
                 wait.turn_id = started.turn_id
+            if operator:
+                self._hold_unflagged(agent_id)
             state.task = asyncio.ensure_future(self._run(agent, starter, started))
         self._publish(agent_id, "turn_started")
         return True
@@ -1601,6 +1651,11 @@ class Waker:
                 )
                 continue
             wait.state, wait.turn_id = "pending", None
+            if outcome.held:
+                # The budget stopped the turn (TASK-151): the message frees
+                # the chat queue of the router.
+                wait.set_reason(BUDGET_HELD)
+                continue
             wait.reason = (
                 f"turn {started.turn_id} failed ({outcome.error}); the message "
                 "waits for the next turn"

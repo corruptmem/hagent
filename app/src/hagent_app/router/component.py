@@ -254,8 +254,16 @@ class CodeRunner(Protocol):
     ) -> CodeOutcomeLike: ...
 
     async def chat(
-        self, agent: Agent, invocation_id: str, request: InvocationRequest
-    ) -> CodeChatLike: ...
+        self,
+        agent: Agent,
+        invocation_id: str,
+        request: InvocationRequest,
+        *,
+        on_held: Callable[[], None] | None = None,
+    ) -> CodeChatLike:
+        """Wait for the reply of the turn. Call ``on_held`` once when the
+        budget holds the message in the pending wake (TASK-151)."""
+        ...
 
     async def drop_chat(self, agent_id: str, invocation_id: str) -> None: ...
 
@@ -381,6 +389,9 @@ class _Job:
     fork_body: ForkBody | None = None
     # The test run of a code agent (TASK-68).
     code_test: CodeTestLike | None = None
+    # A chat message of a code agent that the budget holds in the pending
+    # wake (TASK-151). It stays running, but it no longer holds its lane.
+    released: bool = False
 
 
 @dataclass(eq=False, slots=True)
@@ -423,7 +434,7 @@ class _Lane:
 
     @property
     def active(self) -> list[_Job]:
-        return [j for j in self.running if j.cancel_reason is None]
+        return [j for j in self.running if j.cancel_reason is None and not j.released]
 
     @property
     def busy(self) -> bool:
@@ -1162,7 +1173,9 @@ class RouterComponent:
         if request.conversation_id:
             # Assist runs the messages of one conversation in order. The
             # chat of an agent is one conversation, so its messages run one
-            # at a time, outside the concurrency mode of the agent.
+            # at a time, outside the concurrency mode of the agent. A chat
+            # message of a code agent that the budget holds frees the
+            # queue (TASK-151, ``_release``).
             return "queued", self._config.assist_queue_size
         concurrency = agent.definition.concurrency
         if request.source == PEER_SOURCE and concurrency.mode == "restart":
@@ -1179,6 +1192,19 @@ class RouterComponent:
             job = lane.waiting.popleft()
             self._absorb(lane, job)
             self._start(lane, job)
+
+    def _release(self, job: _Job) -> None:
+        """Free the lane of a running chat message of a code agent that the
+        budget holds (TASK-151). The message keeps its place in the pending
+        wake of the agent, so the next message starts after it in the same
+        order. A flagged message can then start an operator turn. The job
+        stays in ``running``, so a stop or a cancel still finds it."""
+        if job.released or self._stopping:
+            return
+        job.released = True
+        lane = self._lanes.get(job.request.queue_key)
+        if lane is not None and job in lane.running:
+            self._pump(lane)
 
     def _start(self, lane: _Lane, job: _Job) -> None:
         lane.running.add(job)
@@ -1561,7 +1587,9 @@ class RouterComponent:
         from hagent_app.code.waker import ChatRefusedError  # noqa: PLC0415 - cycle
 
         try:
-            reply = await code.chat(agent, job.id, job.request)
+            reply = await code.chat(
+                agent, job.id, job.request, on_held=lambda: self._release(job)
+            )
         except asyncio.CancelledError:
             raise
         except ChatRefusedError as err:

@@ -1236,6 +1236,14 @@ chat turns never run on the same history at the same time. The Assist
 and chat queues use mode `queued`, outside the concurrency mode of the
 agent.
 
+A chat message of a code agent can wait for the budget in the pending
+wake of the agent (TASK-151). The pending wake is the list of reasons for
+the next turn of a code agent. A held message stays `running` in the
+router, but it frees the chat queue. The next message then reaches the
+pending wake after it, so the held messages keep their order. A later
+message with the operator flag can start an operator turn (section 17).
+The chat shows a held message as waiting for the budget.
+
 Changes to rules, schedules and the definition take effect between
 invocations, never during one. An invocation uses the versions that were
 active when it started.
