@@ -847,7 +847,7 @@ async def test_a_write_of_a_shadow_agent_in_the_conversation_is_recorded(
     h.reset()
     result = await _tools(h, agent).run(case.tool, args)
     assert result.ok, result.error
-    assert result.data["shadow"] is True
+    assert result.recorded is not None
     assert _effects(h) == NO_EFFECTS
     rows = await _rows(h, agent)
     assert rows
@@ -884,7 +884,7 @@ async def test_a_switch_to_shadow_during_a_turn_takes_effect_at_the_next_call(
     await _set_definition(h, agent, mode="shadow")
     h.reset()
     second = await tools.run("ha.call_service", dict(TURN_ON))
-    assert second.data["shadow"] is True
+    assert second.recorded is not None
     assert h.ha.commands_of("call_service") == []
 
 
@@ -897,7 +897,7 @@ async def test_a_turned_off_agent_calls_in_shadow_mode(rig: Rig) -> None:
     await h.db.run(lambda c: agent_store.set_enabled(c, agent.id, False))
     h.reset()
     result = await tools.run("ha.call_service", dict(TURN_ON))
-    assert result.data["shadow"] is True
+    assert result.recorded is not None
     assert h.ha.commands_of("call_service") == []
 
 

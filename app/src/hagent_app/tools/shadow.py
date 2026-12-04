@@ -121,6 +121,44 @@ def insert(  # noqa: PLR0913 - one argument for each column
     )
 
 
+def last_outputs(
+    conn: sqlite3.Connection,
+    agent_id: str,
+    keys: Collection[str],
+    now: datetime,
+    max_age: timedelta = DEFAULT_MAX_AGE,
+) -> dict[str, Any]:
+    """The newest would-be value of each output key in ``keys`` (TASK-146).
+
+    Only rows of the current shadow period and of the last ``max_age``
+    count, as for the overlay. ``output.set`` uses it to tell a change from
+    a confirmation, as a live write does.
+    """
+    since = shadow_since(conn, agent_id)
+    wanted = sorted(set(keys))
+    if since is None or not wanted:
+        return {}
+    cutoff = max(since, now - max_age)
+    coarse = (cutoff - timedelta(seconds=1)).isoformat()
+    rows = conn.execute(
+        "SELECT created_at, target, value FROM code_shadow_writes"
+        " WHERE agent_id = ? AND kind = 'output' AND created_at >= ?"
+        " AND target IN (SELECT value FROM json_each(?))"
+        " ORDER BY id DESC LIMIT ?",
+        (agent_id, coarse, json.dumps(wanted), MAX_ROWS),
+    ).fetchall()
+    found: dict[str, Any] = {}
+    for created_at, target, value in rows:
+        at = _time(created_at)
+        if at is None or at < cutoff or target in found:
+            continue
+        try:
+            found[target] = None if value is None else json.loads(value)
+        except ValueError:
+            continue
+    return found
+
+
 @dataclass(frozen=True, slots=True)
 class ShadowQuery:
     """The filters of a list of would-be writes. Each is optional."""
@@ -353,6 +391,15 @@ class ShadowLog:
         ids = frozenset(entity_ids)
         return await self._db.run(
             lambda conn: overlay_writes(conn, agent_id, ids, now, self._max_age)
+        )
+
+    async def last_outputs(
+        self, agent_id: str, keys: Collection[str], now: datetime
+    ) -> dict[str, Any]:
+        """The newest would-be output values (``last_outputs``)."""
+        wanted = frozenset(keys)
+        return await self._db.run(
+            lambda conn: last_outputs(conn, agent_id, wanted, now, self._max_age)
         )
 
     async def record(

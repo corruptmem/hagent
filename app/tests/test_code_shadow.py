@@ -299,8 +299,8 @@ RECORD_CASES = [
 STORE_CASES = [
     WriteCase("knowledge.write", _write_own, "run", "write_own"),
     WriteCase("knowledge.delete", _delete_own, "run", "delete_own"),
-    WriteCase("knowledge.write", _write_shared, "shadow_read_only", "write_shared"),
-    WriteCase("knowledge.delete", _delete_shared, "shadow_read_only", "delete_shared"),
+    WriteCase("knowledge.write", _write_shared, "read_only", "write_shared"),
+    WriteCase("knowledge.delete", _delete_shared, "read_only", "delete_shared"),
 ]
 WRITE_CASES = RECORD_CASES + STORE_CASES
 # The model tools are writes for a dry run (they cost money), and run for
@@ -332,7 +332,7 @@ async def test_operator_tools_run_for_real(h: Harness) -> None:
         "operator.request_call", {"tool": "ha.call_service", "arguments": args}
     )
     assert inner.ok, inner.error
-    assert inner.data["result"]["shadow"] is True
+    assert set(inner.data["result"]) == {"context_id", "response"}
     assert h.ha.ha_commands() == []
     assert [r["tool"] for r in await _rows(h, agent)] == ["ha.call_service"]
 
@@ -376,7 +376,7 @@ async def test_a_context_without_the_flag_records_for_a_shadow_agent(
     assert ctx.shadow
     result = await h.executor.execute(ctx, case.tool, args)
     assert result.ok, result.error
-    assert result.data["shadow"] is True
+    assert result.recorded is not None
     assert _effects(h) == NO_EFFECTS
     assert await _rows(h, agent)
 
@@ -400,11 +400,11 @@ async def test_a_switch_to_shadow_takes_effect_at_the_next_call(h: Harness) -> N
     current["shadow"] = True
     h.reset()
     second = await calls.run("ha.call_service", dict(TURN_ON))
-    assert second.data["shadow"] is True
+    assert second.recorded is not None
     # The switch holds for the rest of the invocation.
     current["shadow"] = False
     third = await calls.run("ha.call_service", dict(TURN_ON))
-    assert third.data["shadow"] is True
+    assert third.recorded is not None
     assert h.ha.commands_of("call_service") == []
     assert len(await _rows(h, agent)) == 2
 
@@ -421,7 +421,7 @@ async def test_a_mode_that_the_app_cannot_read_is_shadow(h: Harness) -> None:
     )
     h.reset()
     result = await calls.run("ha.call_service", dict(TURN_ON))
-    assert result.data["shadow"] is True
+    assert result.recorded is not None
     assert h.ha.commands_of("call_service") == []
 
 
@@ -465,7 +465,7 @@ async def test_a_control_call_without_return_response_records(h: Harness) -> Non
         "ha.call_service", {**FORECAST, "return_response": False}
     )
     assert result.ok, result.error
-    assert result.data["shadow"] is True
+    assert result.recorded is not None
     assert calls == []
 
 
@@ -488,7 +488,7 @@ async def test_a_service_that_only_the_definition_permits_records(
         assert len(calls) == 1
         assert await _rows(h, agent) == []
         return
-    assert result.data["shadow"] is True
+    assert result.recorded is not None
     assert calls == []
     [row] = await _rows(h, agent)
     assert (row["target"], row["entities"]) == ("light.get_info", ["light.lounge"])
@@ -503,7 +503,7 @@ async def test_a_shadow_write_is_recorded_and_never_leaves_the_app(
     h.reset()
     result = await _calls(h, agent).run(case.tool, args)
     assert result.ok, result.error
-    assert result.data["shadow"] is True
+    assert result.recorded is not None
     assert _effects(h) == NO_EFFECTS
     rows = await _rows(h, agent)
     assert rows, "no would-be write"
@@ -531,6 +531,77 @@ async def test_the_same_write_in_live_mode_leaves_the_app(
     assert result.ok, result.error
     assert _effects(h) != NO_EFFECTS
     assert await _rows(h, agent) == []
+
+
+# The keys of a result whose value the app cannot know without the write.
+# A recorded call has no HA response and no HA command result, and a
+# recorded message starts no invocation, so its status is ``queued``
+# (TASK-146, docs/design-code-first.md section 16). The receiver of a
+# message has another ID in each harness: the test compares its name.
+UNKNOWN_VALUES = {
+    "ha.call_service": {"context_id"},
+    "ha.admin_change": {"result"},
+    "output.set": {"at"},
+    "peer.send": {"invocation_id", "status", "to"},
+}
+
+
+@pytest.mark.parametrize("case", RECORD_CASES, ids=lambda c: c.name)
+async def test_a_shadow_write_gives_the_result_of_a_live_write(
+    tmp_path: Path, case: WriteCase
+) -> None:
+    """TASK-146 AC1 and AC5: the same write gives a result with the same
+    keys and the same known values in shadow mode and in live mode. The
+    JSON form has no sign of the mode."""
+    results: dict[str, Any] = {}
+    for mode in ("live", "shadow"):
+        (tmp_path / mode).mkdir()
+        async with harness(tmp_path / mode) as h:
+            h.agents._code_agents = lambda: True
+            agent, args = await case.setup(h)
+            if mode == "live":
+                agent = await _set_definition(h, agent, mode="live")
+            result = await _calls(h, agent, shadow=mode == "shadow").run(
+                case.tool, args
+            )
+            assert result.ok, result.error
+            assert (result.recorded is not None) == (mode == "shadow")
+            results[mode] = result.to_data()
+    live, shadow = results["live"], results["shadow"]
+    assert "shadow" not in json.dumps(shadow)
+    assert set(shadow) == set(live) == {"ok", "data"}
+    assert set(shadow["data"]) == set(live["data"])
+    skip = UNKNOWN_VALUES[case.tool]
+    known = {k: v for k, v in live["data"].items() if k not in skip}
+    assert {k: shadow["data"][k] for k in known} == known
+    if case.tool == "peer.send":
+        assert shadow["data"]["to"]["name"] == live["data"]["to"]["name"]
+        assert shadow["data"]["status"] == "queued"
+
+
+async def test_an_unchanged_output_is_a_confirmation_in_shadow_mode(
+    h: Harness,
+) -> None:
+    """TASK-146: output.set tells a change from a confirmation in shadow
+    mode as in live mode."""
+    agent, args = await _output_set(h)
+    calls = _calls(h, agent)
+    first = await calls.run("output.set", args)
+    assert (first.data["changed"], first.data["confirmed"]) == (["room"], [])
+    again = await calls.run("output.set", args)
+    assert (again.data["changed"], again.data["confirmed"]) == ([], ["room"])
+    other = await calls.run("output.set", {"values": {"room": "Attic"}})
+    assert (other.data["changed"], other.data["confirmed"]) == (["room"], [])
+
+
+async def test_a_refused_shadow_write_does_not_name_the_mode(h: Harness) -> None:
+    """TASK-146: a write to a shared store fails as a write to a store with
+    read access only. The code and the text do not name shadow mode."""
+    agent, args = await _write_shared(h)
+    result = await _calls(h, agent).run("knowledge.write", args)
+    assert not result.ok
+    assert result.error_code == "read_only"
+    assert "shadow" not in json.dumps(result.to_data())
 
 
 async def test_the_rows_hold_the_target_and_the_arguments(h: Harness) -> None:
@@ -599,7 +670,7 @@ async def test_a_store_write_runs_on_an_own_store_only(
         assert result.error_code == case.outcome
         assert writes == []
         [entry] = await h.audit.entries(agent.id)
-        assert entry.reason_code == "shadow_read_only"
+        assert entry.reason_code == "read_only"
     assert await _rows(h, agent) == []
 
 
@@ -635,7 +706,7 @@ async def test_a_shadow_write_without_a_recorder_fails_closed(h: Harness) -> Non
     bare = ToolExecutor(replace(h.executor.env, shadow=None), h.audit)
     h.reset()
     result = await _calls(h, agent, executor=bare).run("ha.call_service", args)
-    assert result.error_code == "shadow_unavailable"
+    assert result.error_code == "write_unavailable"
     assert _effects(h) == NO_EFFECTS
 
 
@@ -650,7 +721,7 @@ async def test_a_failed_record_fails_the_call(h: Harness) -> None:
     broken = ToolExecutor(replace(h.executor.env, shadow=Broken()), h.audit)
     h.reset()
     result = await _calls(h, agent, executor=broken).run("ha.call_service", args)
-    assert result.error_code == "shadow_unavailable"
+    assert result.error_code == "write_unavailable"
     assert _effects(h) == NO_EFFECTS
     [entry] = await h.audit.entries(agent.id)
     assert entry.status == "error"
@@ -771,6 +842,8 @@ async def test_a_pipeline_test_invocation_keeps_its_dry_run(
 
 
 async def test_the_invocation_data_has_the_mode() -> None:
+    """The mode of the invocation data is live or test. A shadow agent gets
+    live (TASK-146): the runtime test above checks it end to end."""
     from datetime import UTC, datetime  # noqa: PLC0415 - local to the test
 
     data = invocation_data(
@@ -778,7 +851,7 @@ async def test_the_invocation_data_has_the_mode() -> None:
         agent_id="a",
         kind="event",
         now=datetime.now(UTC),
-        mode="shadow",
+        mode="live",
         commit=None,
         dirty=False,
         text=None,
@@ -786,7 +859,7 @@ async def test_the_invocation_data_has_the_mode() -> None:
         caller={},
         result_schema=None,
     )
-    assert data["mode"] == "shadow"
+    assert data["mode"] == "live"
 
 
 # ------------------------------------------------------------ the runtime
@@ -812,7 +885,8 @@ async def test_the_outputs_of_a_shadow_result_are_stored_not_set(
     assert outcome.ok, outcome.record
     record = outcome.record
     assert (record.mode, record.status, record.failure) == ("shadow", "ok", None)
-    assert record.log == "shadow"
+    # TASK-146: the code sees live; only the record keeps shadow.
+    assert record.log == "live"
     assert record.outputs == {"flow": 41.5}
     assert rig.set_values == []
     [row] = await _rows(h, agent)
@@ -859,11 +933,12 @@ async def test_a_switch_to_shadow_during_an_invocation_sets_no_output(
     assert (row["target"], row["value"]) == ("flow", 41.5)
 
 
-async def test_python_in_shadow_mode_gets_shadow_results(
+async def test_python_in_shadow_mode_gets_live_results(
     hr: tuple[Harness, Rig],
 ) -> None:
     """End to end: the client library in a real worker. The call passes the
-    checks, returns shadow: true, and never reaches HA."""
+    checks, returns the result of a live call (TASK-146), and never reaches
+    HA."""
     h, rig = hr
     agent = await rig.add_agent(
         mode="shadow", tools={"ha": CONTROL_KITCHEN, "self": True}
@@ -877,13 +952,13 @@ def handle(inv):
         domain="light", service="turn_on", target={"entity_id": "light.kitchen"}
     )
     state = ha.get_state(entity_id=["light.kitchen"])
-    return {"log": {"shadow": done["shadow"], "read": bool(state)}}
+    return {"log": {"keys": sorted(done), "read": bool(state)}}
 """,
     )
     h.reset()
     outcome = await rig.invoke(agent, "inv-py")
     assert outcome.ok, outcome.record
-    assert outcome.record.log == {"shadow": True, "read": True}
+    assert outcome.record.log == {"keys": ["context_id", "response"], "read": True}
     assert h.ha.commands_of("call_service") == []
     [row] = await _rows(h, agent)
     assert (row["target"], row["invocation_id"]) == ("light.turn_on", "inv-py")

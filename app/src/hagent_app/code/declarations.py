@@ -528,7 +528,7 @@ class DeclarationSync:
     async def _record_shadowed(self, agent: Agent, paths: tuple[str, ...]) -> None:
         detail = {
             "paths": list(paths),
-            "message": "the tree shadows the client library hagent: "
+            "message": "the tree overrides the client library hagent: "
             "import hagent loads the file of the tree",
         }
 

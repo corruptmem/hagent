@@ -694,7 +694,7 @@ async def test_the_actions_view_holds_only_ha_writes(env: Env) -> None:
     )
     shadow_refused = await log.denied(
         call("ha.admin_change", "admin", {"action": "x"}, "i9"),
-        "shadow_read_only",
+        "read_only",
         "in shadow mode, the agent writes only to its own private stores",
     )
     await log.denied(call("git.status", "read", {}, "i10"), "x", "no")

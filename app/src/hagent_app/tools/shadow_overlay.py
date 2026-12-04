@@ -18,12 +18,16 @@ needs no clean-up.
 
 ``SERVICE_EFFECTS`` maps the common write services to the state or the
 attribute that they set. A would-be write with another service makes the
-read show the live HA value and say so (``applied`` false). HA refuses a
-value out of ``min`` and ``max`` or an option not in ``options``, and keeps
-the value that it had. So a would-be write with such a value keeps the
-earlier overlay value, and the marker says so (``refused``). With no
-earlier overlay value, the read shows the live HA value (``applied``
-false).
+read show the live HA value (``applied`` false). HA refuses a value out of
+``min`` and ``max`` or an option not in ``options``, and keeps the value
+that it had. So a would-be write with such a value keeps the earlier
+overlay value (``refused``). With no earlier overlay value, the read shows
+the live HA value (``applied`` false). ``note`` keeps the reason for the
+app.
+
+A read result has no marker of the overlay (TASK-146): shadow mode is
+invisible to the agent, so an overlaid state has the same keys as a live
+state.
 
 A **relative service** sets a value from the current value: ``toggle``,
 ``input_number.increment`` and ``decrement``, ``input_select.select_next``
@@ -34,8 +38,7 @@ real HA change does not move it. An absolute service sets the same value at
 each read.
 
 The overlay value stays after a later real HA change, by a person or by
-another agent, until the would-be write is older than the age limit. The
-key ``live`` of the marker shows the real HA value.
+another agent, until the would-be write is older than the age limit.
 
 The overlay changes read results only. The scope check, the group check
 and the data scan read the real state cache. The read paths are:
@@ -62,16 +65,11 @@ if TYPE_CHECKING:
 DEFAULT_MAX_AGE = timedelta(hours=24)
 # The most would-be writes that one read looks at, newest first.
 MAX_ROWS = 2000
-# The name of the marker key in a state.
-MARKER = "shadow"
 UNMAPPED_NOTE = (
     "hagent cannot tell the value that this service sets; the state is the "
     "live HA value"
 )
 REFUSED_NOTE = "HA would refuse this value; the state is the live HA value"
-REFUSED_KEPT_NOTE = (
-    "HA would refuse this value; the state is the value of the earlier would-be write"
-)
 SHADOW_TOOL = "ha.call_service"
 # The key of the resolved effects in the column ``value`` of a row.
 RESOLVED_KEY = "resolved"
@@ -101,6 +99,15 @@ class OverlaySource(Protocol):
         """The would-be service calls of the current shadow period that name
         one of ``entity_ids``, oldest first. Empty when the current
         definition is not in shadow mode."""
+        ...
+
+    async def last_outputs(
+        self, agent_id: str, keys: Collection[str], now: datetime
+    ) -> Mapping[str, Any]:
+        """The newest would-be value of each output key of ``keys`` in the
+        current shadow period (TASK-146). A key with no such write is not
+        in the map. Empty when the current definition is not in shadow
+        mode."""
         ...
 
 
@@ -343,29 +350,6 @@ class OverlayEntry:
     state: str | None = None
     attributes: dict[str, Any] = field(default_factory=dict)
 
-    def marker(self, live: Mapping[str, Any]) -> dict[str, Any]:
-        """The ``shadow`` key of a state: what the overlay changed, and the
-        live HA values that it replaced."""
-        marker: dict[str, Any] = {
-            "at": self.at.isoformat(),
-            "service": self.service,
-            "applied": self.applied,
-        }
-        if not self.applied:
-            marker["note"] = self.note
-            return marker
-        if self.refused:
-            marker["refused"] = True
-            marker["note"] = REFUSED_KEPT_NOTE
-        live_attributes = live.get("attributes") or {}
-        marker["state"] = self.state is not None
-        marker["attributes"] = sorted(self.attributes)
-        marker["live"] = {
-            "state": live.get("state"),
-            "attributes": {k: live_attributes.get(k) for k in sorted(self.attributes)},
-        }
-        return marker
-
     def apply(self, data: dict[str, Any]) -> dict[str, Any]:
         """Put the overlay into one state (a dict with ``state`` and
         ``attributes``). The time keys of ``data`` that it has get the
@@ -373,7 +357,6 @@ class OverlayEntry:
         report, so it is never before ``last_updated``. Return ``data``."""
         live_state = data.get("state")
         live_attributes: dict[str, Any] = dict(data.get("attributes") or {})
-        live = {"state": live_state, "attributes": live_attributes}
         if self.applied:
             if self.state is not None:
                 data["state"] = self.state
@@ -385,7 +368,6 @@ class OverlayEntry:
                 data["last_updated"] = self.at.isoformat()
             if "last_reported" in data:
                 data["last_reported"] = _later(data["last_reported"], self.at)
-        data[MARKER] = self.marker(live)
         return data
 
 

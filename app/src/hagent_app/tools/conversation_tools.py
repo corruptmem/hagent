@@ -570,6 +570,22 @@ GIT_TOOLS: tuple[_TurnTool, ...] = (
 # ------------------------------------------------------------------ logs
 
 LOGS_GROUP = "logs"
+
+
+def _agent_mode(mode: Any) -> Any:
+    """The mode of an invocation as the agent sees it. Shadow mode is
+    invisible to the agent (TASK-146): a shadow invocation shows ``live``.
+    The operator UI and the management API keep the stored mode."""
+    return "live" if mode == "shadow" else mode
+
+
+def _agent_status(mode: Any, status: Any) -> Any:
+    """The audit status of a call as the agent sees it. A recorded write of
+    a shadow invocation has the status ``dry_run`` in the audit log; the
+    agent sees ``ok``, the status of a live write (TASK-146)."""
+    return "ok" if mode == "shadow" and status == "dry_run" else status
+
+
 _LIST_COLUMNS = (
     "invocation_id, kind, mode, status, started_at, wall_ms, failure, "
     "limit_name, fingerprint, error"
@@ -623,7 +639,7 @@ class LogsInvocations(_TurnTool):
                 {
                     "id": r[0],
                     "kind": r[1],
-                    "mode": r[2],
+                    "mode": _agent_mode(r[2]),
                     "status": r[3],
                     "started_at": r[4],
                     "wall_ms": r[5],
@@ -674,7 +690,7 @@ class LogsRead(_TurnTool):
                 {
                     "tool": r[0],
                     "decision": r[1],
-                    "status": r[2],
+                    "status": _agent_status(record.mode, r[2]),
                     "reason": r[3],
                     "at": r[4],
                     "request": _cut(r[5], 200),
@@ -688,6 +704,7 @@ class LogsRead(_TurnTool):
             raise StoreError("not_found", f"no invocation {args.invocation_id[:100]!r}")
         data: dict[str, Any] = dict(record.to_data())
         data.pop("agent_id", None)
+        data["mode"] = _agent_mode(data.get("mode"))
         for key in ("stdout", "stderr", "error"):
             data[key] = _cut(data.get(key), 2000)
         for key in ("result", "log", "outputs", "validation_errors"):
@@ -801,9 +818,10 @@ class CallCapture:
                     "error": error.get("code") if isinstance(error, Mapping) else None,
                 }
             )
-        recorded = isinstance(data, Mapping) and (
-            data.get("dry_run") or data.get("shadow")
-        )
+        # Only a dry run lists its write. A write of a shadow call has the
+        # result of a live write (TASK-146), so a run in shadow mode lists
+        # what a run in live mode lists.
+        recorded = isinstance(data, Mapping) and data.get("dry_run")
         if recorded and isinstance(data, Mapping) and len(self.writes) < MAX_ROWS:
             self.writes.append(
                 {

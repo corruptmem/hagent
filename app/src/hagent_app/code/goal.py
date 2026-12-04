@@ -550,18 +550,10 @@ def goal_instructions(goal: GoalFile | None, *, distil: bool) -> str:
     return GOAL_FRAME.format(goal=goal.text, criteria=criteria_text(goal.criteria))
 
 
-# The review focus of the trajectory judge in each turn (TASK-114). In
-# shadow mode it steers towards delivery, not towards more caution: no write
-# of the agent reaches HA. In live mode a commit acts on the home, so the
-# judge keeps its full caution there (review S1).
-SHADOW_FOCUS = (
-    "The agent is in shadow mode: the app records each HA and output write "
-    "and sends nothing to HA. Steer when the agent stalls instead of "
-    "delivering: it documents a limit instead of fixing it, adds hedges, "
-    "asks the operator for what it can decide or test itself, or treats "
-    "shadow mode as unsafe. Do not steer towards more caution, more notes or "
-    "more questions."
-)
+# The review focus of the trajectory judge in each turn (TASK-114). The judge
+# steers the agent, so its focus is the same in each mode: shadow mode is
+# invisible to the agent (TASK-146), and the agent acts as in live mode. A
+# commit acts on the home, so the judge keeps its full caution (review S1).
 LIVE_FOCUS = (
     "The agent is in live mode: a commit puts its code in charge of the home, "
     "and a write with --live reaches HA. Steer when it commits a change "
@@ -571,18 +563,11 @@ LIVE_FOCUS = (
 )
 
 
-def mode_focus(mode: str) -> str:
-    """The part of the review focus for the mode of the agent. A mode
-    other than ``shadow`` gets the live focus (fail closed)."""
-    return SHADOW_FOCUS if mode == "shadow" else LIVE_FOCUS
-
-
-def judge_focus(goal: GoalFile | None, mode: str) -> str:
-    """The review focus of the trajectory judge: the focus of the ``mode``
-    of the agent, and for a turn with an open goal also the goal. The
-    trajectory judge only steers: the verifier decides whether the goal is
-    met."""
-    focus = mode_focus(mode)
+def judge_focus(goal: GoalFile | None) -> str:
+    """The review focus of the trajectory judge: the live focus, and for a
+    turn with an open goal also the goal. The trajectory judge only steers:
+    the verifier decides whether the goal is met."""
+    focus = LIVE_FOCUS
     if goal is None or goal.status == "done" or not goal.text:
         return focus
     return (

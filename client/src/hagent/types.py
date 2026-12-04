@@ -24,7 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
 type InvocationKind = Literal[
     "event", "schedule", "call", "peer", "input", "operator", "test"
 ]
-type Mode = Literal["live", "shadow", "test"]
+type Mode = Literal["live", "test"]
 
 
 class _Model(BaseModel):

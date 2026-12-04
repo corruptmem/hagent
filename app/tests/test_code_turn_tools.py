@@ -785,6 +785,38 @@ async def test_logs_read_lists_the_tool_calls_of_the_invocation(turn: Turn) -> N
     assert [c["tool"] for c in data["tool_calls"]] == ["ha.get_state"]
 
 
+async def test_logs_show_a_shadow_invocation_as_live(turn: Turn) -> None:
+    """TASK-146 AC3: the logs tools show a shadow invocation as a live one.
+    The record keeps shadow for the operator, and the audit row of a
+    recorded write keeps dry_run; the agent sees live and ok."""
+    agent = await turn.agent(mode="shadow", tools__ha=CONTROL_KITCHEN)
+    await _record(turn, agent, "inv-s", mode="shadow")
+    calls = CodeCalls(turn.h.executor.for_code(), agent, "inv-s", "event")
+    write = await calls.run(
+        "ha.call_service",
+        {
+            "domain": "light",
+            "service": "turn_on",
+            "target": {"entity_id": "light.kitchen"},
+        },
+    )
+    assert write.ok, write.error
+    assert write.recorded is not None
+    [entry] = await _audit(turn, agent, "ha.call_service")
+    assert entry.status == "dry_run"
+    listed = unframe((await turn.call(agent, "logs.invocations", {})).data)
+    assert [r["mode"] for r in listed["invocations"]] == ["live"]
+    read = unframe(
+        (await turn.call(agent, "logs.read", {"invocation_id": "inv-s"})).data
+    )
+    assert read["mode"] == "live"
+    assert [(c["tool"], c["status"]) for c in read["tool_calls"]] == [
+        ("ha.call_service", "ok")
+    ]
+    assert "shadow" not in json.dumps(read)
+    assert "dry_run" not in json.dumps(read)
+
+
 # ------------------------------------------------------------ code.reload
 
 
@@ -862,7 +894,7 @@ async def test_a_shadow_turn_records_the_core_writes(
         tools = ConversationTools(h.executor, agent, TURN, CODE_TOOL_NAMES)
         result = await tools.run(case.tool, args)
         assert result.ok, result
-        assert result.data["shadow"] is True
+        assert result.recorded is not None
         assert _effects(h) == NO_EFFECTS
         rows = await _rows(h, agent)
         assert rows and rows[0]["tool"] == case.tool

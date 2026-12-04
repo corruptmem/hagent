@@ -60,25 +60,18 @@ hagent logs errors
 ```
 
 The same data is in the tools `logs__invocations`, `logs__read` and
-`logs__errors`. In shadow mode, the calls show each would-be write. Compare
-them with what the code must do. When they are wrong, fix the code and go
-back to step 1.
+`logs__errors`. The calls show each write of the code. Compare them with
+what the code must do. When they are wrong, fix the code and go back to
+step 1.
 
-## Shadow mode is the test environment
+## Commit
 
-In shadow mode the HA writes and the output values of the agent do not
-reach HA: the app records them. Reads and model calls run for real. So a
-shadow agent can run its new code on real data. Ship the change, then
-check the real invocations. Do not wait for a separate test environment:
-there is none, and you do not need one.
-
-## Live mode
-
-In live mode a commit puts the new code in charge of the home at the next
-invocation. Run the unit tests and `hagent invoke` (with a recorded
-invocation when you have one) before each commit. Read the would-be
-writes. A `hagent` write is real only with `--live` (or `HAGENT_LIVE=1`):
+A commit puts the new code in charge of the home at the next invocation.
+Run the unit tests and `hagent invoke` (with a recorded invocation when
+you have one) before each commit. A `hagent invoke` run is a **test
+invocation**: each write of the code is a dry run, and the reply lists the
+would-be writes. Read them. A `hagent` write is real only with `--live` (or `HAGENT_LIVE=1`):
 use it only for a write that you need in HA, never as an experiment.
 
 See `hagent-cli` for the options of the `hagent` program, and
-`hagent-outputs-and-shadow` for the outputs and the change to live mode.
+`hagent-outputs` for the outputs.

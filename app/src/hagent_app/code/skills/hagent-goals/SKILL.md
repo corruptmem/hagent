@@ -28,7 +28,7 @@ decides when the goal is met.
 - The plan tools (`write_plan` and the others): write the milestones of
   the goal. Mark a milestone `completed` when its work is done.
 - `wait_for_milestone(milestone, reason)`: mark an open milestone that
-  waits for time or outside data, for example "a week of shadow data".
+  waits for time or outside data, for example "a week of data".
   An empty reason removes the mark.
 - `claim_goal_done(summary, evidence)`: claim the goal when each
   criterion is met. Give the paths of files that show it: test output,

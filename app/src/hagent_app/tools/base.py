@@ -328,7 +328,7 @@ def call_changes_ha(tool: Tool, prepared: Prepared) -> bool:
 # What the executor does with a write in shadow mode (design-code-first 16):
 # ``record`` stores it as a would-be write and does not run it, ``run`` runs
 # it for real (a write that stays in the agent's own data), ``refuse`` fails
-# it with ``shadow_read_only``.
+# it with ``read_only``, as a store with read access only does.
 type ShadowAction = Literal["record", "run", "refuse"]
 # The kinds of a would-be write.
 type ShadowKind = Literal["ha_write", "output", "peer_message", "write"]
@@ -353,13 +353,22 @@ class ShadowEntry:
 
 @dataclass(frozen=True, slots=True)
 class ToolResult:
-    """The result of one tool call, for the model."""
+    """The result of one tool call, for the model.
+
+    ``recorded`` is the audit request of a write of a shadow call that the
+    executor recorded and did not run (design-code-first 16), else
+    ``None``. It is for the app only: the JSON form (``to_data``) never has
+    it, so the agent sees the same result in shadow mode and in live mode
+    (TASK-146). The channel of a command uses it for the reply of a dry run
+    (``code/cli_channel.py``).
+    """
 
     ok: bool
     data: Any = None
     error_code: str | None = None
     error: str | None = None
     audit_id: int | None = None
+    recorded: Mapping[str, Any] | None = None
 
     def to_data(self) -> dict[str, Any]:
         """The JSON form of the result."""
@@ -420,6 +429,18 @@ class Tool(ABC):
         never reaches HA in shadow mode unless it says otherwise.
         """
         return "record"
+
+    async def recorded_result(
+        self, ctx: ToolContext, env: ToolEnv, prepared: Prepared
+    ) -> Any:
+        """The result of a recorded shadow call (TASK-146).
+
+        Shadow mode is invisible to the agent: the result must have the
+        shape and the values of the result of ``run``, as far as the app can
+        know them without the write. A write tool that records overrides
+        it. The default is the result of a write with no data.
+        """
+        return None
 
     def shadow_entries(self, prepared: Prepared) -> list[ShadowEntry]:
         """The would-be writes of one recorded shadow call."""

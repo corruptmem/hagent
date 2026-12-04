@@ -34,7 +34,9 @@ from hagent_app.sandbox.launcher import CODE_MOUNT, hint_in
 type InvocationKind = Literal[
     "event", "schedule", "call", "peer", "input", "operator", "test"
 ]
-type Mode = Literal["live", "shadow", "test"]
+# The mode of the invocation data. A shadow agent gets ``live``: shadow mode
+# is invisible to the agent (TASK-146).
+type Mode = Literal["live", "test"]
 
 # The router source of each invocation kind that the runtime runs now.
 # Test invocations (``code.test_invoke``, design-code-first 9.5) run in a

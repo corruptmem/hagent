@@ -21,6 +21,8 @@ section 12).
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from pydantic import Field, StringConstraints
@@ -126,6 +128,21 @@ class OutputSet(Tool):
     def shadow_entries(self, prepared: Prepared) -> list[ShadowEntry]:
         values: dict[str, Any] = prepared.payload
         return output_entries(values)
+
+    async def recorded_result(
+        self, ctx: ToolContext, env: ToolEnv, prepared: Prepared
+    ) -> Any:
+        """The result of a live write (TASK-146). A key whose value equals
+        its newest would-be value is a confirmation, as in live mode. The
+        executor makes the result before it records the write."""
+        values: dict[str, Any] = prepared.payload
+        now = datetime.now(UTC)
+        before: Mapping[str, Any] = {}
+        if env.shadow_overlay is not None:
+            before = await env.shadow_overlay.last_outputs(ctx.agent.id, values, now)
+        changed = [k for k, v in values.items() if k not in before or before[k] != v]
+        confirmed = [k for k in values if k not in changed]
+        return {"changed": changed, "confirmed": confirmed, "at": now.isoformat()}
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
         values: dict[str, Any] = prepared.payload

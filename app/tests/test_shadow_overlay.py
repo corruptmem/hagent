@@ -35,7 +35,6 @@ from hagent_app.tools.shadow import (
     shadow_since,
 )
 from hagent_app.tools.shadow_overlay import (
-    REFUSED_KEPT_NOTE,
     REFUSED_NOTE,
     SERVICE_EFFECTS,
     UNMAPPED_NOTE,
@@ -133,7 +132,9 @@ async def _write(
         args["data"] = data
     result = await _calls(h, agent).run("ha.call_service", args)
     assert result.ok, result.error
-    assert result.data["shadow"] is True
+    # The result of a live call (TASK-146): no sign of shadow mode.
+    assert set(result.data) == {"context_id", "response"}
+    assert result.data["response"] is None
 
 
 async def _read(
@@ -155,15 +156,21 @@ async def test_get_state_shows_the_would_be_value(h: Harness) -> None:
     assert h.ha.commands_of("call_service") == []
     state = await _read(h, agent, FLOW)
     assert state["state"] == "62.0"
-    marker = state["shadow"]
-    assert marker["applied"] is True
-    assert marker["state"] is True
-    assert marker["service"] == "input_number.set_value"
-    assert marker["live"]["state"] == "65.0"
-    assert state["last_changed"] == marker["at"]
-    assert state["last_updated"] == marker["at"]
+    # No marker (TASK-146): the state has the keys of a live state.
+    assert set(state) == {
+        "entity_id",
+        "state",
+        "attributes",
+        "last_changed",
+        "last_updated",
+        "last_reported",
+    }
+    [row] = await ShadowLog(h.db).list(ShadowQuery(agent.id))
+    at = state["last_changed"]
+    assert at[:19] == row["created_at"][:19]
+    assert state["last_updated"] == at
     # The would-be write is also a report (TASK-141).
-    assert state["last_reported"] == marker["at"]
+    assert state["last_reported"] == at
     # The live attributes stay.
     assert state["attributes"]["step"] == 1
     # The real HA value did not change.
@@ -183,12 +190,11 @@ async def test_each_new_run_reads_the_last_would_be_value(h: Harness) -> None:
     assert (await _read(h, agent, FLOW))["state"] == "56.0"
 
 
-async def test_the_marker_stays_without_attributes_and_times(h: Harness) -> None:
+async def test_the_overlay_stays_without_attributes_and_times(h: Harness) -> None:
     agent = await _shadow_agent(h)
     await _write(h, agent, "input_number", "set_value", FLOW, value=62)
     state = await _read(h, agent, FLOW, attributes=False, times=False)
-    assert state["state"] == "62.0"
-    assert state["shadow"]["applied"] is True
+    assert state == {"entity_id": FLOW, "state": "62.0"}
     assert "attributes" not in state
     assert "last_changed" not in state
 
@@ -200,15 +206,12 @@ async def test_bulk_get_state_shows_the_overlay(h: Harness) -> None:
     data = await _read(h, agent, [FLOW, THERMO, LIGHT], attributes=["temperature"])
     flow, thermo, light = data["states"]
     assert flow["state"] == "62.0"
-    assert flow["shadow"]["applied"] is True
     assert thermo["state"] == "heat"
     assert thermo["attributes"] == {"temperature": 19.5}
-    assert thermo["shadow"]["state"] is False
-    assert thermo["shadow"]["attributes"] == ["temperature"]
-    assert thermo["shadow"]["live"]["attributes"] == {"temperature": 21.0}
-    # An entity with no would-be write has no marker.
     assert light["state"] == "off"
-    assert "shadow" not in light
+    # No state has a marker (TASK-146).
+    assert set(flow) == set(thermo) == set(light)
+    assert all("shadow" not in state for state in data["states"])
 
 
 async def test_find_entities_shows_the_overlay(h: Harness) -> None:
@@ -220,8 +223,10 @@ async def test_find_entities_shows_the_overlay(h: Harness) -> None:
     assert result.ok, result.error
     [found] = [e for e in result.data if e["entity_id"] == LIGHT]
     assert found["state"] == "on"
-    assert found["shadow"]["applied"] is True
-    assert found["shadow"]["live"]["state"] == "off"
+    assert set(found) == {"entity_id", "name", "state", "last_reported"}
+    live = h.states.get(LIGHT)
+    assert live is not None
+    assert live.state == "off"
 
 
 async def test_a_relative_write_keeps_its_value_after_a_live_change(
@@ -236,7 +241,6 @@ async def test_a_relative_write_keeps_its_value_after_a_live_change(
     await _wait_for(h, FLOW, "62.0")
     state = await _read(h, agent, FLOW)
     assert state["state"] == "66.0"
-    assert state["shadow"]["live"]["state"] == "62.0"
     # The next relative write steps from the overlay value.
     await _write(h, agent, "input_number", "increment", FLOW)
     assert (await _read(h, agent, FLOW))["state"] == "67.0"
@@ -253,20 +257,18 @@ async def test_a_toggle_does_not_flip_with_the_live_value(h: Harness) -> None:
         await _wait_for(h, LIGHT, live)
         state = await _read(h, agent, LIGHT)
         assert state["state"] == "on"
-        assert state["shadow"]["live"]["state"] == live
 
 
 async def test_the_overlay_value_stays_after_a_real_change(h: Harness) -> None:
     """S2: a real HA change after a would-be write does not end the
-    overlay. The key ``live`` of the marker shows the real value."""
+    overlay."""
     agent = await _shadow_agent(h)
     await _write(h, agent, "input_number", "set_value", FLOW, value=62)
     await h.ha.set_state(FLOW, "70.0", FLOW_ATTRIBUTES)
     await _wait_for(h, FLOW, "70.0")
     state = await _read(h, agent, FLOW)
     assert state["state"] == "62.0"
-    assert state["shadow"]["applied"] is True
-    assert state["shadow"]["live"]["state"] == "70.0"
+    assert "shadow" not in state
 
 
 def test_a_stored_effect_wins_over_the_service_map() -> None:
@@ -309,9 +311,9 @@ def test_a_value_that_ha_would_refuse_keeps_the_live_value(
     states = _view(entity, live, attributes)
     entry = build(states, [WouldBeWrite(AT, service, (entity,), data)]).entries[entity]
     assert entry.applied is False
-    marked = entry.apply({"state": live, "attributes": dict(attributes)})
-    assert marked["state"] == live
-    assert marked["shadow"]["note"] == REFUSED_NOTE
+    assert entry.note == REFUSED_NOTE
+    shown = entry.apply({"state": live, "attributes": dict(attributes)})
+    assert shown == {"state": live, "attributes": attributes}
 
 
 async def test_a_refused_write_keeps_the_earlier_overlay_value(h: Harness) -> None:
@@ -322,15 +324,10 @@ async def test_a_refused_write_keeps_the_earlier_overlay_value(h: Harness) -> No
     await _write(h, agent, "input_number", "set_value", FLOW, value=15)
     state = await _read(h, agent, FLOW)
     assert state["state"] == "62.0"
-    marker = state["shadow"]
-    assert marker["applied"] is True
-    assert marker["refused"] is True
-    assert marker["note"] == REFUSED_KEPT_NOTE
-    assert marker["live"]["state"] == "65.0"
+    assert "shadow" not in state
     await _write(h, agent, "input_number", "decrement", FLOW)
     state = await _read(h, agent, FLOW)
     assert state["state"] == "61.0"
-    assert "refused" not in state["shadow"]
 
 
 async def test_a_resolve_fault_still_records_the_write(
@@ -368,12 +365,7 @@ async def test_an_unmapped_service_keeps_the_live_value(h: Harness) -> None:
     await _write(h, agent, "number", "set_value", LEVEL, value=4)
     state = await _read(h, agent, LEVEL)
     assert state["state"] == "off"
-    assert state["shadow"] == {
-        "at": state["shadow"]["at"],
-        "service": "number.set_value",
-        "applied": False,
-        "note": UNMAPPED_NOTE,
-    }
+    assert "shadow" not in state
 
 
 @dataclass
@@ -522,8 +514,8 @@ def test_an_unmapped_write_after_a_mapped_write_shows_the_live_value() -> None:
     entry = build(states, writes).entries[THERMO]
     assert entry.applied is False
     data = entry.apply({"state": "heat", "attributes": {"temperature": 21}})
-    assert data["attributes"] == {"temperature": 21}
-    assert data["shadow"]["note"] == UNMAPPED_NOTE
+    assert data == {"state": "heat", "attributes": {"temperature": 21}}
+    assert entry.note == UNMAPPED_NOTE
 
 
 def test_another_domain_says_live_and_an_unknown_entity_gets_none() -> None:
@@ -625,7 +617,7 @@ async def test_the_invocation_context_uses_the_same_overlay(
     assert outcome.record.log == {
         "read": "62.0",
         "latest": "62.0",
-        "marked": True,
+        "marked": False,
         "change": "65.0",
     }
 

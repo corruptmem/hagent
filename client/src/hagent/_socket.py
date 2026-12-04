@@ -21,7 +21,7 @@ control socket.
 
 Without ``live`` a write is a dry run: the app records it and does not make
 it. A process asks for real writes with ``live`` (``hagent --live``) or with
-the variable ``HAGENT_LIVE=1``. A shadow agent stays in shadow mode.
+the variable ``HAGENT_LIVE=1``.
 """
 
 import errno
