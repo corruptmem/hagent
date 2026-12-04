@@ -29,7 +29,7 @@ import {
 } from "../../components/ui";
 import { NOTES } from "../../help";
 import { InvocationLink } from "../inspect/common";
-import { clockTime, formatUsd, when } from "../inspect/format";
+import { clockTime, formatUsd, useHaUserNames, when } from "../inspect/format";
 
 /** The words of an epoch reason in the timeline. */
 const REASON: Record<string, string> = {
@@ -554,6 +554,8 @@ function ApprovalCard({
     },
   });
   const canAnswer = rights.data?.can_answer ?? false;
+  // The HA user that decided the request, also an automation user.
+  const userName = useHaUserNames();
   return (
     <Card
       className="chat-approval"
@@ -573,8 +575,10 @@ function ApprovalCard({
         {pending
           ? `Expires ${when(approval.expires_at)}.`
           : `${approval.status} ${when(approval.finished_at)}${
-              approval.reason ? ` (${approval.reason})` : ""
-            }.`}
+              approval.answered_by
+                ? ` by ${userName(approval.answered_by)}`
+                : ""
+            }${approval.reason ? ` (${approval.reason})` : ""}.`}
       </p>
       {pending ? (
         <>

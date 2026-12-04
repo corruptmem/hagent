@@ -3,12 +3,7 @@ import { ExplainedHeader } from "../../components/Explain";
 import { Intro } from "../../components/helpText";
 import { useState } from "react";
 import { api } from "../../api/client";
-import {
-  approvalQuery,
-  approvalsQuery,
-  haUsersQuery,
-  keys,
-} from "../../api/queries";
+import { approvalQuery, approvalsQuery, keys } from "../../api/queries";
 import { ChangeDiff } from "../../components/ChangeDiff";
 import { DeliveryProblems } from "../../components/DeliveryProblems";
 import { ErrorMessage } from "../../components/ErrorMessage";
@@ -20,7 +15,7 @@ import {
   Json,
 } from "./common";
 import { useScopedAgent } from "./scope";
-import { useAgentNames, when } from "./format";
+import { useAgentNames, useHaUserNames, when } from "./format";
 import { QuestionCard } from "../WaitingForYou";
 import {
   CodeBlock,
@@ -46,6 +41,7 @@ const STATUSES = [
 export function Approvals() {
   const [status, setStatus] = useState("pending");
   const list = useQuery(approvalsQuery(status, useScopedAgent() ?? ""));
+  const userName = useHaUserNames();
   return (
     <section>
       <Intro id="approvals" />
@@ -88,6 +84,7 @@ export function Approvals() {
                 <th>Tool</th>
                 <ExplainedHeader label="Status" term="approval.status" />
                 <th>Expires</th>
+                <th>Answered by</th>
               </tr>
             </thead>
             <tbody>
@@ -120,6 +117,7 @@ export function Approvals() {
                     ) : null}
                   </td>
                   <td>{when(a.expires_at)}</td>
+                  <td>{a.answered_by ? userName(a.answered_by) : ""}</td>
                 </tr>
               ))}
             </tbody>
@@ -138,13 +136,8 @@ export function Approvals() {
 export function ApprovalView({ approvalId }: { approvalId: string }) {
   const client = useQueryClient();
   const request = useQuery(approvalQuery(approvalId));
-  const users = useQuery(haUsersQuery());
   const agentName = useAgentNames();
-  // The HA user that answered, by name. An unknown user shows its ID, so
-  // an answer of an automation user (TASK-144) is always visible.
-  const names = new Map((users.data?.users ?? []).map((u) => [u.id, u.name]));
-  const userName = (id: string | null) =>
-    id === null ? "no user" : (names.get(id) ?? id);
+  const userName = useHaUserNames();
   const answer = useMutation({
     mutationFn: (decision: "accept" | "reject") =>
       api.answerApproval(approvalId, decision),

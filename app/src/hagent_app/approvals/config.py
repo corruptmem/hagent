@@ -106,7 +106,7 @@ class ApprovalsConfig:
             if user_id in self.api_approvers:
                 msg = (
                     f"approvals.notify_services: {user_id!r} is an API-only "
-                    "approver; it gets no notification"
+                    "approver. It gets no notification"
                 )
                 raise ConfigError(msg)
             if user_id not in self.approvers:

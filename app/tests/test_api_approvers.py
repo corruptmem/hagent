@@ -36,6 +36,7 @@ from test_approvals import (
     SERVICE,
     Env,
     approval_env,
+    delivery_events,
     light_calls,
     notify_calls,
 )
@@ -248,6 +249,41 @@ async def test_removal_stops_the_answers_of_chat_requests(tmp_path: Path) -> Non
             "not_approver"
         )
         assert (await task).error_code == "approval_timeout"
+
+
+async def test_a_move_to_api_only_clears_the_delivery_problem(
+    tmp_path: Path,
+) -> None:
+    """A phone approver with no phone makes a delivery problem. As an
+    API-only approver it makes none: the empty event clears the HA repair
+    issue (TASK-138)."""
+    settings = SettingsComponent()
+    async with approval_env(tmp_path, settings=settings) as env:
+        seen = delivery_events(env.events)
+        service = env.approvals.service()
+        await settings.service().update(
+            {
+                "approvals": {
+                    "approvers": [APPROVER, AUTOMATION],
+                    "notify_services": {},
+                    "timeout_seconds": 5.0,
+                }
+            }
+        )
+        await wait_until(lambda: bool(service.delivery_problems))
+        assert any(AUTOMATION in p for p in service.delivery_problems)
+        await settings.service().update(
+            {
+                "approvals": {
+                    "approvers": [APPROVER],
+                    "api_approvers": [AUTOMATION],
+                    "notify_services": {},
+                    "timeout_seconds": 5.0,
+                }
+            }
+        )
+        await wait_until(lambda: service.delivery_problems == ())
+        await wait_until(lambda: bool(seen) and seen[-1] == [])
 
 
 async def test_the_app_user_never_counts(tmp_path: Path) -> None:

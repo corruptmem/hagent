@@ -413,6 +413,46 @@ describe("approvals", () => {
     ).toHaveTextContent("Automation");
   });
 
+  it("lists the HA user that answered", async () => {
+    const automation = "d".repeat(32);
+    fakeApi((call) => {
+      if (call.path === "/api/ha/users")
+        return {
+          status: 200,
+          body: {
+            source: "auth",
+            reason: null,
+            users: [
+              {
+                id: automation,
+                name: "Automation",
+                username: null,
+                is_admin: false,
+              },
+            ],
+          },
+        };
+      if (call.path.startsWith("/api/approvals?"))
+        return {
+          status: 200,
+          body: {
+            approvals: [
+              makeApproval({ status: "accepted", answered_by: automation }),
+            ],
+            can_answer: true,
+          },
+        };
+      return undefined;
+    });
+    renderApp("/inspect/approvals");
+    const table = await screen.findByRole("table", {
+      name: "Approval requests",
+    });
+    await waitFor(() => {
+      expect(table).toHaveTextContent("Automation");
+    });
+  });
+
   it("answers a question with its options, not with accept", async () => {
     const request = makeApproval({
       can_answer: true,

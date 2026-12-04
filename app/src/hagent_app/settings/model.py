@@ -223,8 +223,8 @@ class ApprovalSettings(_Strict):
         for user_id, services in self.notify_services.items():
             if user_id in self.api_approvers:
                 msg = (
-                    f"notify_services: {user_id!r} is an API-only approver; "
-                    "it gets no notification"
+                    f"notify_services: {user_id!r} is an API-only approver. "
+                    "It gets no notification"
                 )
                 raise ValueError(msg)
             if user_id not in self.approvers:

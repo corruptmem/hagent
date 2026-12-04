@@ -5034,7 +5034,7 @@ The checks are the same as for the `approvals` option section (see
 characters), each at most once. These approvers get a phone
 notification. `api_approvers` (TASK-144) holds the API-only approvers
 (see "Approvals"): HA user IDs, each at most once, and none of them also
-in `approvers`. It is optional; a stored value from before TASK-144 has
+in `approvers`. It is optional. A stored value from before TASK-144 has
 none. A key of `notify_services` must be in `approvers`, not in
 `api_approvers`. The HA user of the app token never counts as an
 approver: the app ignores it in both lists, and its answers have the
