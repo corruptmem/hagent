@@ -1,11 +1,11 @@
 ---
 id: TASK-144
 title: Approvers that answer through the API only (no phone)
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-04 12:41'
-updated_date: '2026-12-04 12:58'
+updated_date: '2026-12-04 13:25'
 labels:
   - app
   - approvals
@@ -22,12 +22,12 @@ The operator wants an automation user (for example the HA user of an MCP client 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Approval settings can mark an HA user as an API-only approver (validated like approvers: 32-hex user ID, at most once, not the app user)
-- [ ] #2 An API-only approver can answer questions and approvals through the management API, including chat-channel requests; a phone action from it is not possible because it gets no notification
-- [ ] #3 No notification is sent to an API-only approver, and it makes no delivery problem or repair issue
-- [ ] #4 Each answer records which HA user answered, and the UI shows it, so an answer by the automation user is visible to the operator
-- [ ] #5 Removing the user from the setting stops its answers at once (not_approver), also for pending requests
-- [ ] #6 docs/api.md, docs/design.md and the settings UI describe and edit the setting; tests cover the answer, the missing notification and delivery problem, and the removal
+- [x] #1 Approval settings can mark an HA user as an API-only approver (validated like approvers: 32-hex user ID, at most once, not the app user)
+- [x] #2 An API-only approver can answer questions and approvals through the management API, including chat-channel requests; a phone action from it is not possible because it gets no notification
+- [x] #3 No notification is sent to an API-only approver, and it makes no delivery problem or repair issue
+- [x] #4 Each answer records which HA user answered, and the UI shows it, so an answer by the automation user is visible to the operator
+- [x] #5 Removing the user from the setting stops its answers at once (not_approver), also for pending requests
+- [x] #6 docs/api.md, docs/design.md and the settings UI describe and edit the setting; tests cover the answer, the missing notification and delivery problem, and the removal
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -54,4 +54,12 @@ Implemented on branch task-144.
 - UI: Settings has an 'API only (no phone)' toggle per selected approver; it hides the notify services input. The Approvals list, the approval view and the chat card show the HA user that answered (name, or ID when HA does not list it); the answers table has a User column.
 - Docs: api.md (Approvals, list, object, Approval settings, Approval options), design.md, DOCS.md, changes/TASK-144.md.
 - Tests: app/tests/test_api_approvers.py (new), test_settings.py, test_settings_reset.py; frontend Settings, help and inspect tests. Touched tests pass; full mise check not run (lead runs it after merge).
+
+Lead: independent review approved, no security defect; added the mixed phone/API-only test and the fail-closed reverse test (0f6ce554), 16/16 pass.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Approval settings gain api_approvers: HA users that answer questions and approvals through the management API only, get no notification and make no delivery problem; answers record the user and the UI shows it. Verified by test_api_approvers, approval and settings tests, and an independent review.
+<!-- SECTION:FINAL_SUMMARY:END -->
