@@ -127,7 +127,7 @@ export interface AgentDefinition {
   name: string;
   /** Fixed when the agent is made. */
   kind: AgentKind;
-  /** shadow records each write of a code agent and carries out none. */
+  /** shadow records each write of a code agent to an external entity and carries out none. The agent still sets its own outputs (TASK-150). */
   mode: AgentMode;
   /** The fallback instructions. */
   instructions: string;

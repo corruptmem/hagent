@@ -9,12 +9,11 @@ Terms:
   ``code_shadow_writes`` (migration 1440) holds one row for each target:
   the time, the invocation ID, the tool, the target and the arguments.
 
-Two paths write rows:
-
-- the tool executor, for each write tool call of a shadow invocation
-  (``ShadowLog.record``, the ``ShadowRecorder`` of ``ToolEnv.shadow``);
-- the code runtime, for the outputs of a valid result
-  (``ShadowLog.record_outputs``).
+The tool executor writes the rows, for each recorded write tool call of a
+shadow invocation (``ShadowLog.record``, the ``ShadowRecorder`` of
+``ToolEnv.shadow``). The managed outputs of the agent are its own entities:
+a shadow agent sets them for real (TASK-150). The rows of kind ``output``
+before TASK-150 stay in the table and in the output history.
 
 The rows exist only in hagent. No row reaches HA.
 """
@@ -30,7 +29,6 @@ from typing import TYPE_CHECKING, Any
 
 from hagent_app import json_text
 from hagent_app.outputs import history
-from hagent_app.tools.output_tools import output_entries
 from hagent_app.tools.shadow_overlay import (
     DEFAULT_MAX_AGE,
     MAX_ROWS,
@@ -47,8 +45,6 @@ if TYPE_CHECKING:
     from hagent_app.storage import Database
     from hagent_app.tools.base import ShadowEntry, StateView, ToolContext
 
-# The tool name of the rows for the outputs of a result.
-RESULT_TOOL = "result"
 # The most characters of the arguments of one row. A larger call keeps its
 # size only, so that a loop of large calls cannot fill the database.
 MAX_ARGUMENT_CHARS = 64 * 1024
@@ -424,22 +420,6 @@ class ShadowLog:
                 tool=tool,
                 entries=entries,
                 audit_id=audit_id,
-            )
-        )
-
-    async def record_outputs(
-        self, agent_id: str, invocation_id: str, values: Mapping[str, Any]
-    ) -> None:
-        """Store the checked outputs of a valid result, one row for each key."""
-        entries = output_entries(dict(values))
-        await self._db.run(
-            lambda conn: insert(
-                conn,
-                agent_id=agent_id,
-                invocation_id=invocation_id,
-                tool=RESULT_TOOL,
-                entries=entries,
-                audit_id=None,
             )
         )
 

@@ -1014,13 +1014,14 @@ initial = "eco"
   `outputs.<key>.stale_after_seconds`), and the last valid version stays.
   Both fields belong to the app: the output spec in HA does not have them.
 - **Stale output.** A required output is **stale** when the time since
-  its newest write in the mode of the agent (live or shadow) is longer
-  than its staleness duration. A write is a value in `outputs` of a result
-  or an `output.set` call. A confirmation (the same value sent again)
-  counts. The count starts at the latest of the newest write, the creation
-  of the output and the last mode change of the agent (the first version
-  with the current mode). So a switch between live and shadow mode gives
-  each output a full duration. Every 60 seconds, the app checks the stale
+  its newest write is longer than its staleness duration. A write is a
+  value in `outputs` of a result or an `output.set` call. A confirmation
+  (the same value sent again) counts. A shadow agent sets its outputs for
+  real (TASK-150), so the rule is the same in live and in shadow mode. A
+  shadow write from before TASK-150 also counts as a write. The count
+  starts at the latest of the newest write and the creation of the
+  output. A switch between live and shadow mode does not change the
+  count. Every 60 seconds, the app checks the stale
   outputs of each code agent that is on, in live and in shadow mode. It
   adds an `error` reason to the pending wake (see "Wake reasons of a code
   agent"). The fingerprint is `stale_outputs:<keys>` (the keys, sorted and
@@ -1139,8 +1140,12 @@ the agent environments names this path and pins the hash of the wheel.
 
 A code agent with `mode` `shadow` in its definition runs in **shadow
 mode** (design-code-first section 16). The code runs on real invocations.
-The app records each write of the code, but carries out none. A **would-be
-write** is one write that the app recorded and did not carry out. Shadow
+The app records each write of the code to an external entity, but carries
+out none. An **external entity** is an HA entity or other data that is not
+the agent's own: an entity that `ha.call_service` or `ha.admin_change`
+changes, a peer, or a shared store. The managed outputs and managed
+devices of the agent are its own entities (TASK-150). A **would-be write**
+is one write that the app recorded and did not carry out. Shadow
 mode lets a new code agent run beside an old agent before a switch.
 
 **Shadow mode is invisible to the agent** (TASK-146). The agent must act as
@@ -1153,8 +1158,8 @@ data of the code says `mode` `live`. The logs tools of the agent show a
 shadow invocation as `live`, and a recorded write with the status `ok`.
 Design-code-first section 16 lists the differences that stay: a recorded
 peer message gets no answer, a write to a shared store fails with
-`read_only`, a call that needs approval fails with `approval_required`, and
-the output entities are not in HA.
+`read_only`, and a call that needs approval fails with
+`approval_required`.
 
 - **Checks.** Each call takes the same checks as in live mode: the tool
   group, the arguments and the scope check of the tool. A call that needs
@@ -1169,15 +1174,15 @@ the output entities are not in HA.
   `todo.get_items`, `schedule.get_schedule`), HA declares it
   response-only, and the call sets `return_response`. A response-only
   service that only `tools.ha.services` permits is recorded.
-- **Outputs.** `output.set` checks each value against its output spec, and
-  then records it. The result is the result of a live write:
-  `{"changed", "confirmed", "at"}`. A value that equals the newest
-  would-be value of its key is in `confirmed`. The outputs of a valid result are recorded the same
-  way, and the invocation record keeps them in `outputs`. The app sets no
-  value. A code agent in shadow mode has no output entity in HA: the link
-  sends an empty output list for it. When a live code agent changes to
-  shadow, the integration removes its output entities. The output specs
-  stay in hagent.
+- **Outputs and managed devices** (TASK-150). They are the agent's own
+  entities, so they work as in live mode. `output.set` and the outputs of
+  a valid result set the values for real: the values reach HA, and the
+  write history gets live writes. The link sends the outputs and devices
+  of a shadow agent as for a live agent (link revision 8). A switch
+  between live and shadow mode removes no entity and no device. The
+  entity IDs, names, areas and the HA history stay. Only the default call
+  of a conversation command (a dry run) records an output value as a
+  would-be write.
 - **Peer messages.** `peer.send` checks the peer as in live mode, and then
   records the message with its text. The peer gets no invocation. The
   result has the keys of a live result, with a new `invocation_id` and the
@@ -1240,11 +1245,6 @@ the output entities are not in HA.
   of the invocation or the current definition says `shadow`. A switch to
   shadow thus takes effect at the next call, and a switch to live at the
   next invocation.
-- **Warning: entity registry.** A switch from live to shadow removes the
-  output entities from the HA entity registry. A switch back makes new
-  entities without the old names, areas and customisations. Automations
-  and dashboards that use the entities break while the agent is in shadow
-  mode.
 - **Warning: status in HA.** The agent device, its status sensors and its
   last result stay in HA. The integration fires the HA result event as in
   live mode, so an HA automation that listens to every hagent result sees
@@ -1263,12 +1263,12 @@ is one row for each target:
 | `invocation_id` | The invocation that made the write. |
 | `created_at` | The ISO time in UTC when the app recorded the write. |
 | `kind` | `ha_write`, `output`, `peer_message` or `write`. |
-| `tool` | The tool name, or `result` for the outputs of a result. |
+| `tool` | The tool name, or `result` for the outputs of a result (rows from before TASK-150 only). |
 | `target` | The service (`climate.set_temperature`), the admin command type, the output key, or the peer agent ID. `null` when a call names no single target. |
 | `entities` | The HA entities that the call names, sorted. |
 | `arguments` | The call in the form of its audit request. A peer message also has `text`. An output has `key` and `value`. A call with more than 64 KiB of arguments has `{"cut": true, "chars": <length>}`. |
 | `value` | The value of an output. For a would-be call of a relative service (`toggle`, `increment`, `decrement`, `select_next`, `select_previous`), `{"resolved": {"<entity_id>": {"state", "attributes"} or null}}`: the value that the shadow overlay uses. Else `null`. |
-| `audit_id` | The audit row of the call, or `null` for the outputs of a result. |
+| `audit_id` | The audit row of the call, or `null` for the outputs of a result (rows from before TASK-150 only). |
 
 The query parameters are optional:
 
@@ -3554,34 +3554,34 @@ managed devices. Each item also has these fields:
 - `last_live`: the newest live write, or `null`. A live write is a write
   that went to HA: a change or a confirmation. A value from before the
   write history has `id` 0 and no invocation ID.
-- `last_shadow`: the newest would-be write of shadow mode, or `null`.
+- `last_shadow`: the newest shadow write, or `null`. A **shadow write**
+  is a would-be write: a value of a code agent in shadow mode from before
+  TASK-150, or a value of the default call of a conversation command.
+  No shadow write reached HA.
 - `entity_id`: the HA entity ID of the output, from the HA entity
   registry (platform `hagent` and the unique ID), or `null` when the
-  registry has no such entity, for example for a code agent in shadow
-  mode.
-- `mode`: `live`, or `shadow` for a code agent in shadow mode.
-- `last`: the **current write**: the newest write of the mode of the
-  agent, or `null`. A shadow agent never gets a live write here, and a
-  live agent never gets a shadow write (TASK-125). The Outputs tab shows
-  this write.
-- `changed_at`: the time of the oldest write of the current value in the
-  mode of the agent, or `null`. For a live agent, it is the time when the
-  value in HA changed. The history keeps a bound of rows, so the time can
-  be later than the true start of the value.
+  registry has no such entity.
+- `mode`: `live`, or `shadow` for a code agent in shadow mode. The mode
+  does not change the other fields (TASK-150).
+- `last`: the **current write**: the newest live write, or `null`. A
+  shadow agent sets its outputs for real, so this is the value in HA in
+  both modes. A shadow write is never the current write. The Outputs tab
+  shows this write.
+- `changed_at`: the time when the value in HA changed, or `null`.
 - `freshness`: `fresh`, `stale`, `missing`, `unavailable` or `null`. It
   uses the current write, in this order of check:
-  1. `missing`: the output has no write in the current mode.
+  1. `missing`: the output has no live write.
   2. `unavailable`: HA shows no value. The value is empty: `null` (HA
-     shows unknown) or `""`. `0` and `false` are values. For a live agent,
-     also when the integration link is down or the link leaves out the
-     outputs of the agent for their size.
+     shows unknown) or `""`. `0` and `false` are values. Also when the
+     integration link is down or the link leaves out the outputs of the
+     agent for their size.
   3. `null`: the output is not required. A value that does not change can
      stay for a long time, so the app does not judge its age. The tab
      shows the age from `changed_at` and `last` instead.
   4. `stale`: the output is required, and the current write is older
      than its staleness duration (TASK-126, see "agent.toml"). A
-     confirmation counts as a write. After a mode change, the count
-     starts at the change.
+     confirmation counts as a write. A newer shadow write from before
+     TASK-150 also counts.
   5. `fresh`: none of the above.
 
 A write has this form:
@@ -3607,8 +3607,8 @@ is the `before` of the next page, or `null` on the last page. Error:
 unknown key gives an empty list.
 
 The app keeps the write history in the table `output_writes`: one row for
-each live write (`output.set` and the outputs of a code result) and each
-shadow write. It keeps at most 2000 rows for each output and mode, and
+each live write (`output.set` and the outputs of a code result, in live
+and in shadow mode) and each shadow write. It keeps at most 2000 rows for each output and mode, and
 deletes the rows of an output with the output.
 When the app adds the table, it copies the earlier shadow writes of the
 outputs that exist. It copies only the newest 2000 rows for each output, and

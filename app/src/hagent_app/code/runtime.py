@@ -20,9 +20,9 @@ when the setting ``code_agents`` is on. The runtime:
   the end of its life (time or count) at the next idle moment
   (``check_idle``).
 - checks each result (``contract.check_result``), sets the managed outputs
-  of a valid result in live mode, and stores the record of each invocation.
-  In shadow mode (design-code-first 16) it stores the outputs of a valid
-  result as would-be writes (``tools/shadow.py``) and sets none of them.
+  of a valid result, and stores the record of each invocation. The outputs
+  are the agent's own entities, so shadow mode (design-code-first 16) sets
+  them too (TASK-150).
 - serves the calls of the client library during each invocation
   (``code/calls.py``) through the tool executor of ``for_code``.
 
@@ -91,7 +91,6 @@ from hagent_app.repos.render import PROTECTED_PATHS
 from hagent_app.repos.service import RepoService
 from hagent_app.sandbox.launcher import MIB, SANDBOX_PYTHON, Runtime
 from hagent_app.sandbox.service import UID_BASE, effective_limits
-from hagent_app.tools.shadow import ShadowLog
 
 if TYPE_CHECKING:
     from hagent_app.agents.definition import AgentDefinition
@@ -401,16 +400,6 @@ class CodeRuntime:
         current = await self._reader.get(agent_id)
         return current is None or current.definition.mode == "shadow"
 
-    async def _shadow_result(self, agent: Agent) -> bool:
-        """True if the start or the current definition says ``shadow``."""
-        if agent.definition.mode == "shadow":
-            return True
-        try:
-            return await self._shadow_now(agent.id)
-        except Exception:
-            _LOG.exception("code agent %s: cannot read the current mode", agent.id)
-            return True
-
     def _base(
         self, agent: Agent, invocation_id: str, kind: str, worker: Worker | None
     ) -> dict[str, Any]:
@@ -616,27 +605,9 @@ class CodeRuntime:
             "attention": result.attention,
             "log": result.log,
         }
-        if result.outputs and await self._shadow_result(agent):
-            # Shadow mode (design-code-first 16): the record keeps the values,
-            # and each value becomes a would-be write. No value reaches HA.
-            try:
-                await ShadowLog(self.parts.db).record_outputs(
-                    agent.id, fields["invocation_id"], result.outputs
-                )
-            except Exception as err:
-                fields |= {
-                    "failure": "outputs",
-                    "fingerprint": f"outputs:{fingerprint_part(type(err).__name__)}",
-                    "error": f"the outputs were not set: {err}"[:2000],
-                }
-                _LOG.warning(
-                    "code agent %s: invocation %s: the shadow outputs were not "
-                    "stored: %s",
-                    agent.id,
-                    fields["invocation_id"],
-                    str(err)[:500],
-                )
-        elif result.outputs and self.parts.set_outputs is not None:
+        # The outputs are the agent's own entities (TASK-150): a valid result
+        # sets them in live and in shadow mode.
+        if result.outputs and self.parts.set_outputs is not None:
             try:
                 await self.parts.set_outputs(
                     agent.id, result.outputs, fields["invocation_id"]

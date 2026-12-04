@@ -485,7 +485,7 @@ class CodeComponent:
 
         async def stale(agent: Agent, now: datetime) -> list[StaleOutput]:
             """The stale required outputs of the last valid ``agent.toml``
-            (TASK-126), in the current mode of the agent. The count starts
+            (TASK-126), in live and in shadow mode (TASK-150). The count starts
             no earlier than the recovery from the last HA outage
             (TASK-136)."""
             recovery = ctx.states.last_recovery() if ctx.states else None
@@ -499,7 +499,6 @@ class CodeComponent:
                     conn,
                     agent.id,
                     found.required_outputs,
-                    shadow=agent.definition.mode == "shadow",
                     now=now,
                     floor=floor,
                 )

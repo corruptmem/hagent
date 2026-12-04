@@ -31,9 +31,9 @@ import "./outputs.css";
 /**
  * The Outputs tab of an agent (TASK-111). It replaces the "Changes to HA"
  * view: one row for each managed output with its type, the required kinds,
- * the current value and write, and its state. The app picks the write of
- * the mode of the agent (`last`): a shadow agent shows its shadow write,
- * never the HA value (TASK-125). A required output has a fresh or stale
+ * the current value and write, and its state. The current write (`last`)
+ * is the HA value in both modes: a shadow agent sets its outputs for real
+ * (TASK-150). A required output has a fresh or stale
  * state; another output shows only the age of its value. A press on a row opens
  * the write history (`?output=<key>`). The HA actions that are not output
  * values follow in their own list. When the agent has managed devices

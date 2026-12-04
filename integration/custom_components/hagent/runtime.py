@@ -64,6 +64,12 @@ sends. It keeps HA in step with the app:
   removes it. A ``hello`` without the field changes no issue. The issue
   shows each problem as code text: a device name is text of a phone, and
   HA shows the issue as Markdown.
+- Shadow outputs (link revision 8, TASK-150): the snapshot of a code agent
+  in shadow mode holds its outputs and devices as in live mode. The
+  outputs are the agent's own entities, so a switch between live and
+  shadow mode removes no entity. The revision adds no field: the runtime
+  applies each snapshot the same way. An app before revision 8 sends empty
+  lists for a shadow agent, and the runtime removes the entities then.
 """
 
 from __future__ import annotations

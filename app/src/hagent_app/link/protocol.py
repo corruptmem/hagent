@@ -1,4 +1,4 @@
-"""Messages of the integration link, version 1, revision 7. See ``docs/link.md``.
+"""Messages of the integration link, version 1, revision 8. See ``docs/link.md``.
 
 Each message is one JSON object in one WebSocket text frame. ``type`` names
 the message. A command from the integration has an integer ``id``. The app
@@ -26,9 +26,11 @@ from hagent_app.turns.models import Attachment
 # revision 4 adds the declared inputs and the command ``input``; TASK-131:
 # revision 5 adds the spent budgets of an agent; TASK-137: revision 6 adds
 # the managed devices and the output field ``device``; TASK-138: revision 7
-# adds the approval delivery problems).
+# adds the approval delivery problems; TASK-150: revision 8 sends the
+# outputs and devices of a code agent in shadow mode as in live mode. It
+# adds no field, so an integration of each revision reads it).
 PROTOCOL_VERSION = 1
-PROTOCOL_REVISION = 7
+PROTOCOL_REVISION = 8
 # The ``hello`` field and the message type of the approval delivery
 # problems (revision 7, TASK-138).
 APPROVAL_DELIVERY = "approval_delivery"

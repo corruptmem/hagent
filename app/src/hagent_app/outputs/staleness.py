@@ -7,15 +7,14 @@ Terms:
 - **Staleness duration**: the most seconds between two writes of a
   required output: its own ``stale_after_seconds``, else the one of the
   ``[freshness]`` table (default 300).
-- **Last write**: the newest write of the output in the mode of the agent
-  (live or shadow). A live confirmation (the same value sent again) counts.
-  With no write, the time when the output was created counts, so a new
-  output gets the full duration.
-- **Mode change**: the time of the agent version that set the current
-  mode, when an earlier version had the other mode. The count of a
-  staleness duration starts at the latest of the last write, the creation
-  of the output and the mode change. So a switch between live and shadow
-  mode gives each output a full duration in the new mode.
+- **Last write**: the newest write of the output. A confirmation (the
+  same value sent again) counts. A code agent sets its outputs for real in
+  live and in shadow mode (TASK-150), so the mode of the agent does not
+  change the rule. A shadow write from before TASK-150 (a would-be write)
+  counts too. With no write, the time when the output was created counts,
+  so a new output gets the full duration. The count of a staleness
+  duration starts at the latest of the last write and the creation of the
+  output.
 - **Recovery**: the end of the grace time after the last HA outage
   (TASK-136). The periodic check of the wake service passes it as
   ``floor``: the invocations that write the outputs could not run during
@@ -47,32 +46,17 @@ class StaleOutput:
     seconds: int
 
 
-def last_write_at(
-    conn: sqlite3.Connection, row: OutputRow, *, shadow: bool
-) -> str | None:
-    """The time of the last write of ``row`` in one mode, or ``None``. A
-    live value from before the write history counts by its output row."""
-    last = history.latest(conn, row.agent_id, row.key, shadow=shadow)
-    if last is not None:
-        return last.written_at
-    if shadow:
-        return None
-    return row.last_confirmed or row.value_at
-
-
-def mode_since(conn: sqlite3.Connection, agent_id: str, *, shadow: bool) -> str | None:
-    """The time of the last mode change of the agent: the first version
-    after the newest version with the other mode. ``None`` when the agent
-    always had its current mode."""
-    mode = "shadow" if shadow else "live"
-    row = conn.execute(
-        "SELECT created_at FROM agent_versions WHERE agent_id = ? AND version > ("
-        " SELECT MAX(version) FROM agent_versions WHERE agent_id = ?"
-        " AND COALESCE(json_extract(definition, '$.mode'), 'live') != ?)"
-        " ORDER BY version LIMIT 1",
-        (agent_id, agent_id, mode),
-    ).fetchone()
-    return None if row is None else str(row[0])
+def last_write_at(conn: sqlite3.Connection, row: OutputRow) -> str | None:
+    """The time of the last write of ``row``, or ``None``: the newest write,
+    and a shadow write from before TASK-150. A value from before the write
+    history counts by its output row."""
+    live = history.latest(conn, row.agent_id, row.key, shadow=False)
+    would = history.latest(conn, row.agent_id, row.key, shadow=True)
+    return latest(
+        None if live is None else live.written_at,
+        None if live is not None else row.last_confirmed or row.value_at,
+        None if would is None else would.written_at,
+    )
 
 
 def latest(*times: str | None) -> str | None:
@@ -92,12 +76,11 @@ def is_stale(at: str, seconds: int, now: datetime) -> bool:
     return (now - _parse(at)).total_seconds() > seconds
 
 
-def stale_outputs(  # noqa: PLR0913 - the parts of one check
+def stale_outputs(
     conn: sqlite3.Connection,
     agent_id: str,
     required: Mapping[str, int],
     *,
-    shadow: bool,
     now: datetime,
     floor: str | None = None,
 ) -> list[StaleOutput]:
@@ -108,15 +91,13 @@ def stale_outputs(  # noqa: PLR0913 - the parts of one check
     found: list[StaleOutput] = []
     if not required:
         return found
-    switched = mode_since(conn, agent_id, shadow=shadow)
     for row in list_for(conn, agent_id):
         seconds = required.get(row.key)
         if seconds is None:
             continue
         since = latest(
-            last_write_at(conn, row, shadow=shadow),
+            last_write_at(conn, row),
             row.created_at,
-            switched,
             floor,
         )
         if since is not None and is_stale(since, seconds, now):

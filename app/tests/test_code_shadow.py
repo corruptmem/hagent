@@ -34,7 +34,6 @@ from hagent_app.tools.base import Prepared, ShadowEntry, ToolContext
 from hagent_app.tools.executor import ALL_TOOLS, CODE_TOOL_NAMES, ToolExecutor
 from hagent_app.tools.shadow import (
     MAX_ARGUMENT_CHARS,
-    RESULT_TOOL,
     ShadowLog,
     ShadowQuery,
 )
@@ -293,16 +292,18 @@ class WriteCase:
 RECORD_CASES = [
     WriteCase("ha.call_service", _call_service, "record", "call_service"),
     WriteCase("ha.admin_change", _admin_change, "record", "admin_change"),
-    WriteCase("output.set", _output_set, "record", "output_set"),
     WriteCase("peer.send", _peer_send, "record", "peer_send"),
 ]
+# The outputs are the agent's own entities (TASK-150): a shadow call sets
+# them as a live call does.
+OWN_CASES = [WriteCase("output.set", _output_set, "run", "output_set")]
 STORE_CASES = [
     WriteCase("knowledge.write", _write_own, "run", "write_own"),
     WriteCase("knowledge.delete", _delete_own, "run", "delete_own"),
     WriteCase("knowledge.write", _write_shared, "read_only", "write_shared"),
     WriteCase("knowledge.delete", _delete_shared, "read_only", "delete_shared"),
 ]
-WRITE_CASES = RECORD_CASES + STORE_CASES
+WRITE_CASES = RECORD_CASES + OWN_CASES + STORE_CASES
 # The model tools are writes for a dry run (they cost money), and run for
 # real in shadow mode: ``test_model_calls_run_for_real``.
 MODEL_TOOLS = {"llm.ask", "llm.decide"}
@@ -541,7 +542,6 @@ async def test_the_same_write_in_live_mode_leaves_the_app(
 UNKNOWN_VALUES = {
     "ha.call_service": {"context_id"},
     "ha.admin_change": {"result"},
-    "output.set": {"at"},
     "peer.send": {"invocation_id", "status", "to"},
 }
 
@@ -594,6 +594,47 @@ async def test_an_unchanged_output_is_a_confirmation_in_shadow_mode(
     assert (other.data["changed"], other.data["confirmed"]) == (["room"], [])
 
 
+@pytest.mark.parametrize("case", OWN_CASES, ids=lambda c: c.name)
+async def test_a_shadow_output_write_reaches_ha(h: Harness, case: WriteCase) -> None:
+    """TASK-150 AC1: the outputs are the agent's own entities. output.set
+    of a shadow agent sets the value as in live mode, with no would-be
+    write. A context without the flag (the conversation) does the same."""
+    assert h.outputs is not None
+    agent, args = await case.setup(h)
+    assert agent.definition.mode == "shadow"
+    for ctx_calls in (
+        _calls(h, agent).run,
+        lambda tool, a: h.executor.execute(
+            ToolContext(agent, invocation_id=INVOCATION), tool, a
+        ),
+    ):
+        h.reset()
+        result = await ctx_calls(case.tool, args)
+        assert result.ok, result.error
+        assert result.recorded is None
+        assert "shadow" not in json.dumps(result.to_data())
+        assert [c[:2] for c in h.outputs.calls] == [("set_values", agent.id)]
+    assert await _rows(h, agent) == []
+    entries = await h.audit.entries(agent.id)
+    assert {e.status for e in entries} == {"ok"}
+
+
+async def test_a_default_conversation_command_records_an_output(
+    h: Harness,
+) -> None:
+    """The default call of a conversation command (``record_own``)
+    changes no data, so output.set records the value there."""
+    agent, args = await _output_set(h)
+    h.reset()
+    ctx = ToolContext(agent, invocation_id=INVOCATION, record_own=True)
+    result = await h.executor.execute(ctx, "output.set", args)
+    assert result.ok, result.error
+    assert result.recorded is not None
+    assert _effects(h) == NO_EFFECTS
+    [row] = await _rows(h, agent)
+    assert (row["kind"], row["target"], row["value"]) == ("output", "room", "Hall")
+
+
 async def test_a_refused_shadow_write_does_not_name_the_mode(h: Harness) -> None:
     """TASK-146: a write to a shared store fails as a write to a store with
     read access only. The code and the text do not name shadow mode."""
@@ -610,8 +651,6 @@ async def test_the_rows_hold_the_target_and_the_arguments(h: Harness) -> None:
     await _calls(h, agent).run("ha.call_service", args)
     admin, admin_args = await _admin_change(h)
     await _calls(h, admin).run("ha.admin_change", admin_args)
-    out, out_args = await _output_set(h)
-    await _calls(h, out).run("output.set", out_args)
     sender, peer_args = await _peer_send(h)
     await _calls(h, sender).run("peer.send", peer_args)
 
@@ -627,13 +666,6 @@ async def test_the_rows_hold_the_target_and_the_arguments(h: Harness) -> None:
     [change] = await _rows(h, admin)
     assert (change["kind"], change["target"]) == ("ha_write", "input_boolean/update")
     assert change["arguments"] == ADMIN_UPDATE["command"]
-    [value] = await _rows(h, out)
-    assert (value["kind"], value["target"], value["value"]) == (
-        "output",
-        "room",
-        "Hall",
-    )
-    assert value["arguments"] == {"key": "room", "value": "Hall"}
     [message] = await _rows(h, sender)
     assert (message["kind"], message["target"]) == ("peer_message", peer_args["to"])
     # The audit request has the length only; the row keeps the text.
@@ -872,11 +904,11 @@ def handle(inv):
 """
 
 
-async def test_the_outputs_of_a_shadow_result_are_stored_not_set(
+async def test_the_outputs_of_a_shadow_result_are_set(
     hr: tuple[Harness, Rig],
 ) -> None:
-    """AC5 and AC3: the record and the rows keep the values; no value is
-    set, so nothing reaches the link or HA."""
+    """TASK-150 AC1: the outputs of a valid result are the agent's own
+    entities, so shadow mode sets them as live mode does, with no row."""
     h, rig = hr
     agent = await rig.add_agent(mode="shadow")
     rig.specs[agent.id] = FLOW
@@ -888,15 +920,8 @@ async def test_the_outputs_of_a_shadow_result_are_stored_not_set(
     # TASK-146: the code sees live; only the record keeps shadow.
     assert record.log == "live"
     assert record.outputs == {"flow": 41.5}
-    assert rig.set_values == []
-    [row] = await _rows(h, agent)
-    assert (row["kind"], row["tool"], row["target"], row["value"]) == (
-        "output",
-        RESULT_TOOL,
-        "flow",
-        41.5,
-    )
-    assert (row["invocation_id"], row["audit_id"]) == ("inv-out", None)
+    assert rig.set_values == [(agent.id, {"flow": 41.5})]
+    assert await _rows(h, agent) == []
 
 
 async def test_the_outputs_of_a_live_result_are_set(hr: tuple[Harness, Rig]) -> None:
@@ -912,11 +937,11 @@ async def test_the_outputs_of_a_live_result_are_set(hr: tuple[Harness, Rig]) -> 
     assert await _rows(h, agent) == []
 
 
-async def test_a_switch_to_shadow_during_an_invocation_sets_no_output(
+async def test_a_switch_to_shadow_during_an_invocation_sets_the_outputs(
     hr: tuple[Harness, Rig],
 ) -> None:
-    """N2: the snapshot says live, but the current definition says shadow.
-    The outputs of the result are stored as would-be writes, not set."""
+    """N2, TASK-150: the snapshot says live, but the current definition says
+    shadow. The outputs of the result are still set, with no row."""
     from hagent_app.router.models import InvocationRequest  # noqa: PLC0415
 
     h, rig = hr
@@ -928,9 +953,8 @@ async def test_a_switch_to_shadow_during_an_invocation_sets_no_output(
         agent, "inv-switch", InvocationRequest(agent.id, "event")
     )
     assert outcome.ok, outcome.record
-    assert rig.set_values == []
-    [row] = await _rows(h, agent)
-    assert (row["target"], row["value"]) == ("flow", 41.5)
+    assert rig.set_values == [(agent.id, {"flow": 41.5})]
+    assert await _rows(h, agent) == []
 
 
 async def test_python_in_shadow_mode_gets_live_results(

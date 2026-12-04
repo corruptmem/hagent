@@ -1,7 +1,7 @@
 # hagent integration link
 
 This document is the contract between the hagent app and the hagent
-integration. It describes the link protocol, version 1, revision 6.
+integration. It describes the link protocol, version 1, revision 8.
 Design sections 6, 9.2, 9.3, 11 and 15 set the behaviour that the link
 carries.
 
@@ -70,7 +70,7 @@ secret in one of two ways:
 After the upgrade, the app sends one `hello` message:
 
 ```json
-{"type": "hello", "protocol": 1, "revision": 7, "installation_id": "<ID>",
+{"type": "hello", "protocol": 1, "revision": 8, "installation_id": "<ID>",
  "agents": [<agent snapshot>, ...], "approval_delivery": ["<problem>", ...]}
 ```
 
@@ -109,7 +109,7 @@ user deleted while the link was down.
 | `running` | The number of invocations of the agent that run now. |
 | `cost_today_usd` | The spend of the agent today, or `null` if the app does not know it. |
 | `last_result` | The last finished invocation, or `null`. |
-| `outputs` | Revision 2. The complete list of the managed outputs of the agent, with their values (see "Managed outputs"). An app before revision 2 sends no `outputs`. |
+| `outputs` | Revision 2. The complete list of the managed outputs of the agent, with their values (see "Managed outputs"). An app before revision 2 sends no `outputs`. A code agent in shadow mode has its outputs in the list as in live mode (revision 8, see "Shadow mode"). |
 | `outputs_withheld` | Revision 2. `true` when the app left out `outputs` for their size (see "Size limits"). Else the field is not there. |
 | `devices` | Revision 6. The complete list of the managed devices of the agent (see "Managed devices"). The app sends it in each snapshot that has `outputs`, and leaves it out when it leaves out `outputs`. |
 | `inputs` | Revision 4. The complete list of the declared inputs of the agent, with their values (see "Declared inputs"). An empty list for an agent that is not a code agent. The app leaves the field out when it cannot read the inputs. |
@@ -254,8 +254,28 @@ The integration does this:
   device.
 - An integration before revision 6 ignores both fields: each output stays
   on the agent device.
+- A code agent in shadow mode has its devices as in live mode (revision 8,
+  see "Shadow mode").
 - The action `hagent.invoke` with a managed device, or an entity on it,
   as its target invokes the agent of the device.
+
+## Shadow mode
+
+Revision 8 (TASK-150). **Shadow mode** is a mode of a code agent
+(`docs/design-code-first.md` section 16). The app records the writes of
+the agent to external entities and does not carry them out. The managed
+outputs and managed devices of an agent are its own entities, not external
+entities. So the snapshot of a shadow agent holds `outputs` and `devices`
+as in live mode, and each `output.set` changes the value in HA.
+
+- A switch between live and shadow mode changes no output entity and no
+  managed device. The entity IDs, names, areas and the HA history stay.
+- The revision adds no field and no message. An integration of each
+  revision applies the snapshot of a shadow agent as the snapshot of a
+  live agent.
+- An app before revision 8 sends empty `outputs` and `devices` lists for
+  a shadow agent. The integration then removes the output entities and
+  the managed devices of the agent, as before.
 
 ## Declared inputs
 
@@ -639,3 +659,4 @@ knows. A new protocol number therefore stops every older integration.
 | 5 | Spent budgets: the snapshot field `budgets` and its repair issues (TASK-131). |
 | 6 | Managed devices: the snapshot field `devices` and the output field `device` (TASK-137). |
 | 7 | Approval delivery problems: the `hello` field and the message `approval_delivery`, and their repair issue (TASK-138). |
+| 8 | Shadow mode: the snapshot of a code agent in shadow mode holds its `outputs` and `devices` as in live mode (TASK-150). No new field. |
