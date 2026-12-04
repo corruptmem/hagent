@@ -1,11 +1,11 @@
 ---
 id: TASK-149
 title: 'Approval answers use the current approver lists, not the list at creation'
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-04 14:32'
-updated_date: '2026-12-04 14:36'
+updated_date: '2026-12-04 14:38'
 labels:
   - app
   - approvals
@@ -22,11 +22,11 @@ Each approval request stores its approver list at creation, and an answer must c
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 An answer is accepted when the user is in the current approvers or api_approvers (by channel rules: phone answers only from phone approvers, API answers from either), whatever the list at creation
-- [ ] #2 A user removed from the settings cannot answer any pending request (unchanged)
-- [ ] #3 The app user is still refused; the chat-channel rule is unchanged
-- [ ] #4 The UI can_answer flag of each pending request follows the same rule
-- [ ] #5 Tests: an approver added after a request was created can answer it (held call, async call, question); a removed one cannot; docs updated
+- [x] #1 An answer is accepted when the user is in the current approvers or api_approvers (by channel rules: phone answers only from phone approvers, API answers from either), whatever the list at creation
+- [x] #2 A user removed from the settings cannot answer any pending request (unchanged)
+- [x] #3 The app user is still refused; the chat-channel rule is unchanged
+- [x] #4 The UI can_answer flag of each pending request follows the same rule
+- [x] #5 Tests: an approver added after a request was created can answer it (held call, async call, question); a removed one cannot; docs updated
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -43,4 +43,12 @@ Each approval request stores its approver list at creation, and an answer must c
 
 <!-- SECTION:NOTES:BEGIN -->
 Implemented. _can_answer checks only the current lists: API answers from current_approvers, notification answers from phone_approvers, chat requests only via API (rule moved from answer() into _can_answer; async requests never have channel chat, so no change there). _Waiter.approvers removed. GET can_answer drops record.approvers. New test test_an_approver_added_later_answers_pending_requests (test_api_approvers.py) covers held, async and question requests plus can_answer on GET and list; it fails on the old code. Existing removal and app-user tests unchanged and pass. Ran test_approvals, test_api_approvers, test_chat_approvals, test_code_async_approvals, test_operator_requests, test_changelog: 142 passed. ruff and mypy clean on touched files. Removed the now-unused PLR0912 noqa on answer().
+
+Lead review: _can_answer uses only the current lists; chat channel rule kept; waiter no longer stores approvers; 110 approval tests pass.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Approval answers are judged against the current approver settings only; an approver added later can answer pending requests; removal stays immediate. Verified by new tests in test_api_approvers and the approval suites (110 passed).
+<!-- SECTION:FINAL_SUMMARY:END -->
