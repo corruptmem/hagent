@@ -21,7 +21,9 @@ the project: <https://github.com/corruptmem/hagent#installation>.
    who can accept or reject a tool call that needs approval. The app sends
    approval notifications to the phones of the approver: the phones that
    the HA Companion app registered, and that the `person` entity of the HA
-   user tracks. See "Approval notifications".
+   user tracks. See "Approval notifications". To let an automation client
+   answer through the management API, select its HA user and mark it
+   **API only (no phone)**. An API-only approver gets no notification.
 4. Install the hagent integration. HA then shows "hagent app found" under
    Settings > Devices & services. Select **Configure** to connect HA to the
    app.

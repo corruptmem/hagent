@@ -5024,14 +5024,21 @@ Errors: 400 `invalid_body`, 404 `history_not_found`.
 
 ```json
 {"approvers": ["<HA user ID>"],
+ "api_approvers": ["<HA user ID>"],
  "notify_services": {"<HA user ID>": ["notify.mobile_app_<device>"]},
  "timeout_seconds": 300}
 ```
 
 The checks are the same as for the `approvals` option section (see
 "Approval options"). `approvers` holds HA user IDs (32 hexadecimal
-characters), each at most once. A key of `notify_services` must be an
-approver. The app stores the service names without `notify.`.
+characters), each at most once. These approvers get a phone
+notification. `api_approvers` (TASK-144) holds the API-only approvers
+(see "Approvals"): HA user IDs, each at most once, and none of them also
+in `approvers`. It is optional; a stored value from before TASK-144 has
+none. A key of `notify_services` must be in `approvers`, not in
+`api_approvers`. The HA user of the app token never counts as an
+approver: the app ignores it in both lists, and its answers have the
+outcome `app_user`. The app stores the service names without `notify.`.
 `timeout_seconds` is above 0 and at most 3600. The option
 `approvals.dev_trust_user_header` stays an option.
 
@@ -5128,8 +5135,23 @@ app restart does not expire it.
 The answer route needs the `X-Remote-User-Id` header. The Supervisor sets
 this header on each Ingress request to the ID of the HA user who is logged
 in. It removes a copy that the client sends. Only a user in
-`approvals.approvers` can answer. The HA user of the app token can never
-answer.
+`approvals.approvers` or `approvals.api_approvers` can answer. The HA user
+of the app token can never answer.
+
+An **API-only approver** (TASK-144) is an HA user in
+`approvals.api_approvers`. It answers only through this API, for example
+as the HA user of an automation client that the operator runs. It can
+answer each request kind, also a chat request. It gets no notification and
+makes no delivery problem. A notification action of it has the outcome
+`not_approver`: phone answers come only from the users in
+`approvals.approvers`. When only API-only approvers can answer a
+request, the app sends no notification, and the request waits for an
+answer through this API. When the notification reaches no phone and an
+API-only approver exists, the request also waits.
+
+The app checks each answer against the approver lists of that moment. A
+user that the settings no longer name cannot answer, also not a request
+that was pending before the change (`not_approver`).
 
 The app trusts this header only when the TCP peer is the Supervisor
 address, `172.30.32.2`. From any other peer, the app ignores the header,
@@ -5153,13 +5175,15 @@ list holds only the requests of that agent. Another value gets 400
  "delivery_problems": []}
 ```
 
-`can_answer` is true when the user of the request is an approver.
+`can_answer` is true when the user of the request is an approver or an
+API-only approver.
 
 `delivery_problems` (TASK-138) lists the problems of the last send or
 check of an approval notification: an approver with no notify target, a
 notify service that matches more than one mobile_app device, or a send
 that HA refused. An empty list means that the last send or check reached
-each approver. The app checks the targets when HA connects, when the
+each approver. API-only approvers have no notify target and add no
+problem. The app checks the targets when HA connects, when the
 approval settings change, and every 5 minutes while the list is not
 empty. A check waits for the end of an HA outage and its grace time. Each
 send replaces the list. A change sends
@@ -5318,6 +5342,9 @@ the same frozen result that runs after an accept:
   plain ID (`[a-z0-9_.-]`, at most 100 characters).
 - `targets` lists the notify services that received the notification.
 - `problems` lists why an approver or a device received no notification.
+- `answered_by` is the HA user ID of the answer that decided the request.
+  The Approvals tab shows the name of that HA user, so that an answer of
+  an automation user is visible to the operator.
 - `answered_via` is `notification` or `api`.
 - `channel` is `notify` or `chat`. The app derives it from the source of
   the invocation. A request of a chat turn (source `chat`) has `chat`: the
@@ -5330,11 +5357,13 @@ the same frozen result that runs after an accept:
 
 The `approvals` section of the app options has these keys. Approval
 settings that the user sets in the UI replace `approvers`,
-`timeout_seconds` and `notify_services` (see "Approval settings").
+`api_approvers`, `timeout_seconds` and `notify_services` (see "Approval
+settings").
 
 | Key | Default | Content |
 |---|---|---|
-| `approvers` | `[]` | The HA user IDs that can answer. With an empty list, each call that needs approval fails with `approval_unavailable`. |
+| `approvers` | `[]` | The HA user IDs that can answer. They get a phone notification. With no approver in this list and in `api_approvers`, each call that needs approval fails with `approval_unavailable`. |
+| `api_approvers` | `[]` | The API-only approvers (TASK-144). They answer only through the management API and get no notification. A user cannot be in both lists. |
 | `timeout_seconds` | `300` | How long an agent turn waits. Above 0 and at most 3600. |
 | `dev_trust_user_header` | `false` | Development only. Trust `X-Remote-User-Id` from every allowed address, not only from the Supervisor. |
 | `notify_services` | `{}` | An optional list of `notify.mobile_app_<device>` services for each approver. It replaces the person link for that approver. |
