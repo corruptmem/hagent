@@ -7,6 +7,7 @@
 export type AgentTabPath =
   | ""
   | "chat"
+  | "goal"
   | "workspace"
   | "code"
   | "invocations"
@@ -29,6 +30,7 @@ export const AGENT_TAB_GROUPS: {
     label: "Talk",
     tabs: [
       ["chat", "Chat"],
+      ["goal", "Goal"],
       ["workspace", "Workspace"],
     ],
   },
@@ -72,9 +74,13 @@ export const PIPELINE_ONLY_TABS: ReadonlySet<AgentTabPath> = new Set([
 ]);
 
 /**
- * The tabs that only a code agent has: its change requests (TASK-66.9.1).
+ * The tabs that only a code agent has: its goal and milestones (TASK-145)
+ * and its change requests (TASK-66.9.1).
  */
-export const CODE_ONLY_TABS: ReadonlySet<AgentTabPath> = new Set(["requests"]);
+export const CODE_ONLY_TABS: ReadonlySet<AgentTabPath> = new Set([
+  "goal",
+  "requests",
+]);
 
 /**
  * The tab groups of an agent of the kind `kind`. A code agent has the Code

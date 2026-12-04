@@ -505,18 +505,22 @@ The agent view (`AgentShell`) has a location line ("Agents › <agent> ›
 <tab>") and one tab bar with four labelled groups
 (`src/screens/agentTabs.ts`):
 
-| Group      | Tabs                                        |
-| ---------- | ------------------------------------------- |
-| Talk       | Chat, Workspace (Code for a code agent)     |
-| Activity   | Invocations, Approvals, Changes to HA, Cost |
-| Automation | Pipeline, Rules, Schedules                  |
-| Setup      | Definition, Versions, Permissions, Test     |
+| Group      | Tabs                                          |
+| ---------- | --------------------------------------------- |
+| Talk       | Chat, Goal, Workspace (Code for a code agent) |
+| Activity   | Invocations, Approvals, Changes to HA, Cost   |
+| Automation | Pipeline, Rules, Schedules                    |
+| Setup      | Definition, Versions, Permissions, Test       |
 
 Every screen of an agent is therefore two steps from the agent list: the
 agent, then the tab. The agent name in the list opens the chat.
 
 A code agent has the Code tab in place of Workspace
-(`agentTabGroups`). The `workspace` route of a code agent goes to the
+(`agentTabGroups`). Only a code agent has the Goal tab
+(`CODE_ONLY_TABS`, TASK-145). The tab shows the goal, its done criteria,
+its status, the last verdict and the milestones. The chat of a code agent
+shows one goal line with a link to the tab. The `goal` route of a
+pipeline agent opens the definition and makes no goal request. The `workspace` route of a code agent goes to the
 `code` route and makes no workspace request.
 
 A code agent has no Pipeline, Rules or Versions tab (`PIPELINE_ONLY_TABS`,

@@ -262,6 +262,13 @@ export function turnLabel(turn: {
   return String(turn.number ?? turn.id);
 }
 
+/** The goal query version of the newest turn: its ID and its status. */
+export function turnVersion(
+  turn: { id: number; status: string } | undefined,
+): string {
+  return turn ? `${String(turn.id)}-${turn.status}` : "none";
+}
+
 /** The per-agent number of a turn that the goal names, else its ID. */
 export function goalTurn(view: GoalView, id: number): string {
   return String(view.turn_numbers?.[String(id)] ?? id);

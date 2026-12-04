@@ -1,15 +1,18 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import {
   goalTurn,
   transcriptApi,
   transcriptGoalQuery,
+  transcriptHeadQuery,
+  turnVersion,
   type AgentGoal,
   type GoalStatus,
   type GoalView,
 } from "../../api/transcript";
 import { ErrorMessage } from "../../components/ErrorMessage";
-import { StatusChip } from "../../components/ui";
+import { EmptyState, Loading, StatusChip } from "../../components/ui";
 import type { Tone } from "../../components/ui/StatusChip";
 import { NOTES } from "../../help";
 
@@ -27,10 +30,31 @@ const STATUS_NOTE: Partial<Record<GoalStatus, string>> = {
 };
 
 /**
- * The goal of a code agent (TASK-100): the goal text, the done criteria
- * with the latest verdict of each, and the milestone progress of the plan.
+ * The goal of a code agent (TASK-100), in the Goal tab of the agent
+ * (TASK-145): the goal text, the done criteria with the latest verdict of
+ * each, and the milestone progress of the plan. The version of the newest
+ * turn loads the goal again when a turn ends.
  */
-export function GoalPanel({
+export function GoalPanel({ agentId }: { agentId: string }) {
+  const head = useQuery(transcriptHeadQuery(agentId));
+  const newest = head.data?.turns.at(-1);
+  const query = useQuery({
+    ...transcriptGoalQuery(agentId, turnVersion(newest)),
+    enabled: head.data != null || head.error != null,
+  });
+  const error = query.error ?? (head.data ? null : head.error);
+  if (error) return <ErrorMessage error={error} />;
+  if (!query.data) return <Loading />;
+  return (
+    <GoalDetails view={query.data} resume={<ResumeGoal agentId={agentId} />} />
+  );
+}
+
+/**
+ * One line in the chat of a code agent: the goal status and the milestone
+ * progress, with a link to the Goal tab (TASK-145).
+ */
+export function GoalLine({
   agentId,
   version,
 }: {
@@ -38,10 +62,39 @@ export function GoalPanel({
   version: string;
 }) {
   const query = useQuery(transcriptGoalQuery(agentId, version));
-  if (query.error) return <ErrorMessage error={query.error} />;
   if (!query.data) return null;
   return (
-    <GoalDetails view={query.data} resume={<ResumeGoal agentId={agentId} />} />
+    <p className="transcript-goal" aria-label="Goal">
+      <GoalSummary view={query.data} />{" "}
+      <Link to="/agents/$agentId/goal" params={{ agentId }}>
+        Open goal
+      </Link>
+    </p>
+  );
+}
+
+/** The goal status chips and the milestone count. */
+function GoalSummary({ view }: { view: GoalView }) {
+  const goal = view.goal;
+  const done = view.progress.completed ?? 0;
+  const total = view.progress.total ?? 0;
+  return (
+    <>
+      <span title={NOTES.goalPanel}>Goal</span>{" "}
+      {goal ? (
+        <StatusChip tone={STATUS_TONE[goal.status]}>{goal.status}</StatusChip>
+      ) : null}{" "}
+      {goal?.status === "escalated" ? (
+        <>
+          <StatusChip tone="error">needs operator</StatusChip>{" "}
+        </>
+      ) : null}
+      <span className="muted">
+        {total > 0
+          ? `${String(done)} of ${String(total)} milestones completed`
+          : "no milestones"}
+      </span>
+    </>
   );
 }
 
@@ -102,33 +155,18 @@ export function GoalDetails({
   resume?: ReactNode;
 }) {
   const goal = view.goal;
-  const done = view.progress.completed ?? 0;
-  const total = view.progress.total ?? 0;
   const verdict = goal?.verdicts.at(-1);
   const met = new Map(verdict?.criteria.map((c) => [c.id, c]) ?? []);
   const waits = new Map(goal?.waits?.map((w) => [w.milestone, w]) ?? []);
   return (
-    <details className="transcript-goal" aria-label="Goal">
-      <summary title={NOTES.goalPanel}>
-        Goal{" "}
-        {goal ? (
-          <StatusChip tone={STATUS_TONE[goal.status]}>{goal.status}</StatusChip>
-        ) : null}{" "}
-        {goal?.status === "escalated" ? (
-          <>
-            <StatusChip tone="error">needs operator</StatusChip>{" "}
-          </>
-        ) : null}
-        <span className="muted">
-          {total > 0
-            ? `${String(done)} of ${String(total)} milestones completed`
-            : "no milestones"}
-        </span>
-      </summary>
+    <section className="goal-view" aria-label="Goal">
+      <p className="goal-summary">
+        <GoalSummary view={view} />
+      </p>
       {!view.enabled ? (
-        <p className="muted">{NOTES.goalOff}</p>
+        <EmptyState>{NOTES.goalOff}</EmptyState>
       ) : !goal ? (
-        <p className="muted">{NOTES.goalNone}</p>
+        <EmptyState>{NOTES.goalNone}</EmptyState>
       ) : (
         <>
           <p>{goal.text || NOTES.goalNone}</p>
@@ -155,7 +193,7 @@ export function GoalDetails({
               {goal.blocked.reason}
             </p>
           ) : null}
-          <h4>Done criteria</h4>
+          <h3>Done criteria</h3>
           <ul aria-label="Done criteria">
             {goal.criteria.map((c) => {
               const v = met.get(c.id);
@@ -189,7 +227,7 @@ export function GoalDetails({
       )}
       {view.milestones.length > 0 ? (
         <>
-          <h4>Milestones</h4>
+          <h3>Milestones</h3>
           <ul aria-label="Milestones">
             {view.milestones.map((m, i) => (
               <li key={`${String(i)}-${m.content}`}>
@@ -207,6 +245,6 @@ export function GoalDetails({
           </ul>
         </>
       ) : null}
-    </details>
+    </section>
   );
 }
