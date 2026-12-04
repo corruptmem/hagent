@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.43
+
+- New: each agent device in HA has the sensor "Last run duration": the duration of the last finished invocation of the agent (a handler run of a code agent or a pipeline run), in seconds. A code agent also has the sensor "Last turn duration" for its conversation (model) turns, so a slow model turn does not hide the time of the handler. Both sensors have the device class `duration` and the state class `measurement`, so HA keeps long-term statistics. The attributes give the kind (for example `schedule`, `event` or `chat`), the status, the end time, and the mean and the 95th percentile of the last 100 runs (TASK-153).
+- Change: the app updates the duration sensors of an agent at most once in each 10 seconds. So an agent that runs every few seconds does not fill the HA recorder. The status and the last result of the agent still change at once (TASK-153).
+- Change: the link protocol is revision 10. The agent snapshot has the fields `last_invocation` and `last_turn`. An integration before revision 10 ignores them, and the duration sensors show unknown for an app before revision 10 (TASK-153).
+
 ## 0.5.42
 
 - Change: in shadow mode, the run mode of a code agent is now an operator record of the app database only. `[core]` of `agent.toml` no longer holds `mode`, and the judge question on a wider reach no longer names it. The sync at the next start writes the `[core]` of each code agent without the mode, as an operator commit, and each agent keeps its mode. A change of the mode in the UI or the API makes no commit in the agent repository (TASK-147).
