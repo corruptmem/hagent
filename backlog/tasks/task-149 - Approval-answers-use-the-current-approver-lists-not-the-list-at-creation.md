@@ -1,9 +1,11 @@
 ---
 id: TASK-149
 title: 'Approval answers use the current approver lists, not the list at creation'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder'
 created_date: '2026-12-04 14:32'
+updated_date: '2026-12-04 14:36'
 labels:
   - app
   - approvals
@@ -26,3 +28,19 @@ Each approval request stores its approver list at creation, and an answer must c
 - [ ] #4 The UI can_answer flag of each pending request follows the same rule
 - [ ] #5 Tests: an approver added after a request was created can answer it (held call, async call, question); a removed one cannot; docs updated
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. service._can_answer: drop the stored-list condition; use only current_approvers (api) or phone_approvers (notification); move the chat-channel rule into it.
+2. Remove _Waiter.approvers and its check in answer().
+3. api.get: can_answer uses only current_approvers.
+4. Test: an approver added after creation answers a held call, an async call and a question; can_answer follows. Existing removal tests stay.
+5. docs/api.md, docs/design.md, service docstring, changes/TASK-149.md.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Implemented. _can_answer checks only the current lists: API answers from current_approvers, notification answers from phone_approvers, chat requests only via API (rule moved from answer() into _can_answer; async requests never have channel chat, so no change there). _Waiter.approvers removed. GET can_answer drops record.approvers. New test test_an_approver_added_later_answers_pending_requests (test_api_approvers.py) covers held, async and question requests plus can_answer on GET and list; it fails on the old code. Existing removal and app-user tests unchanged and pass. Ran test_approvals, test_api_approvers, test_chat_approvals, test_code_async_approvals, test_operator_requests, test_changelog: 142 passed. ruff and mypy clean on touched files. Removed the now-unused PLR0912 noqa on answer().
+<!-- SECTION:NOTES:END -->

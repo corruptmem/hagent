@@ -12,6 +12,8 @@ client. These tests prove:
   fail for a missing notification;
 - a removal from the settings stops its answers at once, also for pending
   requests;
+- an addition to the settings lets it answer at once, also requests that
+  were pending before the change (TASK-149);
 - the app's own HA user in the list never counts.
 """
 
@@ -41,6 +43,7 @@ from test_approvals import (
     notify_calls,
 )
 from test_chat_approvals import chat_api, chat_invocation, pending, start_chat_call
+from test_operator_requests import call_deferred
 
 AUTOMATION = "d" * 32
 QUESTION = {
@@ -217,6 +220,83 @@ async def test_removal_stops_the_answers_of_pending_requests(tmp_path: Path) -> 
         assert (await task).error_code == "approval_timeout"
         assert light_calls(env.ha) == []
         assert (await env.record(question)).status == "pending"
+
+
+async def test_an_approver_added_later_answers_pending_requests(
+    tmp_path: Path,
+) -> None:
+    """The answer check uses the settings of that moment, not the list that
+    the request stored at its creation (TASK-149)."""
+    settings = SettingsComponent()
+    async with chat_api(tmp_path, settings=settings, dev_trust_user_header=True) as (
+        env,
+        base,
+        session,
+    ):
+        await settings.service().update(
+            {
+                "approvals": {
+                    "approvers": [APPROVER],
+                    "notify_services": {},
+                    "timeout_seconds": 5.0,
+                }
+            }
+        )
+        service = env.approvals.service()
+        agent = await env.agent()
+        question = await ask(env)
+        later = await call_deferred(env, agent)
+        assert later.error_code == "approval_pending"
+        task = env.start_call(agent)
+        held = await waiting(env)
+        [async_call] = [
+            r.id
+            for r in await service.list_requests(
+                status="pending", agent_id=None, limit=10
+            )
+            if r.mode == "async" and r.kind == "call"
+        ]
+        headers = {"X-Remote-User-Id": AUTOMATION}
+        for request_id in (question, async_call, held):
+            async with session.get(f"{base}/{request_id}", headers=headers) as resp:
+                assert (await resp.json())["can_answer"] is False
+
+        await settings.service().update(
+            {
+                "approvals": {
+                    "approvers": [APPROVER],
+                    "api_approvers": [AUTOMATION],
+                    "notify_services": {},
+                    "timeout_seconds": 5.0,
+                }
+            }
+        )
+        async with session.get(f"{base}?status=pending", headers=headers) as resp:
+            assert (await resp.json())["can_answer"] is True
+        for request_id in (question, async_call, held):
+            # The stored list is a record only. It does not decide.
+            assert (await env.record(request_id)).approvers == [APPROVER]
+            async with session.get(f"{base}/{request_id}", headers=headers) as resp:
+                assert (await resp.json())["can_answer"] is True
+        # Phone answers still come only from the phone approvers.
+        assert await service.answer(held, "accept", AUTOMATION, "notification") == (
+            "not_approver"
+        )
+        async with session.post(
+            f"{base}/{held}/answer", json={"decision": "accept"}, headers=headers
+        ) as resp:
+            assert resp.status == 200
+            assert (await resp.json())["answered_by"] == AUTOMATION
+        assert (await task).ok
+        assert await service.answer(async_call, "reject", AUTOMATION, "api") == (
+            "applied"
+        )
+        answer = check_answer((await env.record(question)).question, ["Hall"], None)
+        assert await service.answer_question(question, answer, AUTOMATION, "api") == (
+            "applied"
+        )
+        assert (await env.record(async_call)).answered_by == AUTOMATION
+        assert (await env.record(question)).answered_by == AUTOMATION
 
 
 async def test_removal_stops_the_answers_of_chat_requests(tmp_path: Path) -> None:

@@ -125,7 +125,6 @@ class ApprovalsApi:
         body["can_answer"] = (
             record.status == "pending"
             and user is not None
-            and user in record.approvers
             and user in service.current_approvers()
         )
         return json_response(body)

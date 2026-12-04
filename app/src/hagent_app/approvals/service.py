@@ -30,9 +30,11 @@ Rules (design section 8, task-4 findings):
   request. It gets no notification and makes no delivery problem. An
   answer from a notification action of it has no effect
   (``not_approver``): phone answers come only from the phone approvers.
-- The app checks each answer against the approver lists of that moment.
-  A user that the settings no longer name cannot answer, also not a
-  request that was pending before the change (``not_approver``).
+- The app checks each answer against the approver lists of that moment
+  (TASK-149). The ``approvers`` list that a request stores at its
+  creation is a record only. A user that the settings name now can
+  answer, also a request that was pending before the change. A user that
+  the settings no longer name cannot answer (``not_approver``).
 - After the end of a request, the app clears the notification on every
   target, with the tag.
 - When the app starts, it expires every pending request. The agent turn
@@ -292,7 +294,6 @@ class ApprovalRecord:
 
 @dataclass
 class _Waiter:
-    approvers: frozenset[str]
     ctx: ToolContext
     future: asyncio.Future[str] = field(
         default_factory=lambda: asyncio.get_running_loop().create_future()
@@ -467,11 +468,15 @@ class ApprovalService:
         return frozenset(a for a in self._config.api_approvers if a != app_user)
 
     def _can_answer(self, record: ApprovalRecord, user_id: str, via: Via) -> bool:
-        """Whether the settings let ``user_id`` answer ``record`` now. A
-        phone answer comes only from a phone approver."""
-        if user_id not in record.approvers or user_id not in self.current_approvers():
+        """Whether the settings let ``user_id`` answer ``record`` now. Only
+        the current approver lists count, not the list that the request
+        stored at its creation (TASK-149). A phone answer comes only from a
+        phone approver. A chat request takes only API answers."""
+        if record.channel == "chat" and via != "api":
             return False
-        return via == "api" or user_id in self.phone_approvers()
+        if via == "api":
+            return user_id in self.current_approvers()
+        return user_id in self.phone_approvers()
 
     @property
     def delivery_problems(self) -> tuple[str, ...]:
@@ -563,7 +568,7 @@ class ApprovalService:
         message = message_for(request_id, summary)
         created = _now()
         expires = created + timedelta(seconds=self._config.timeout_seconds)
-        waiter = _Waiter(approvers, ctx)
+        waiter = _Waiter(ctx)
         await self._insert(
             ctx=ctx,
             request_id=request_id,
@@ -1144,7 +1149,7 @@ class ApprovalService:
             )
         )
 
-    async def answer(  # noqa: PLR0912 - one branch for each outcome
+    async def answer(
         self, request_id: str, decision: Decision, user_id: str | None, via: Via
     ) -> AnswerOutcome:
         """Apply one answer. Return what happened to it."""
@@ -1164,13 +1169,8 @@ class ApprovalService:
             outcome = "app_user"
         elif not self._can_answer(record, user_id, via):
             outcome = "not_approver"
-        elif record.channel == "chat" and via != "api":
-            # A chat request is answered only in the chat (management API).
-            outcome = "not_approver"
         elif waiter is None or waiter.future.done():
             outcome = "late"
-        elif user_id not in waiter.approvers:
-            outcome = "not_approver"
         else:
             status = "accepted" if decision == "accept" else "rejected"
             won = await self._finish(

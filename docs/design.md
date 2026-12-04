@@ -981,8 +981,10 @@ answers come only from the phone approvers. A request that only API-only
 approvers can answer sends no notification and waits for an API answer.
 Each answer records the HA user that gave it, and the approvals screen
 shows that user. The app checks each answer against the settings of that
-moment, so a removal from the settings stops the answers of that user at
-once, also for pending requests.
+moment (TASK-149). A removal from the settings stops the answers of that
+user at once, also for pending requests. An addition lets that user answer
+at once, also pending requests. The approver list that a request stores at
+its creation is a record only.
 
 The approval notifier can also send a **notice**: an HA notification with
 no action buttons (`ApprovalService.notice`). A notice decides nothing. The
