@@ -2107,7 +2107,7 @@ holds the runner. The app binds it to the wake service at start.
     fallback model can count the same history with more tokens. The other
     job models get no history: the advisor gets a question, the
     trajectory judge a window of 20,000 tokens of the turn, and the goal
-    verifier a prompt of at most 80 KB of evidence.
+    verifier a prompt that it trims itself (section 11.2).
   - `compact_context(focus)` (harness `CompactOnRequest`): the model asks
     for a compaction at a break in its work. The strategy is
     `TieredCompaction` with the target 0.4 of the effective limit
