@@ -215,7 +215,7 @@ async def test_a_cli_write_is_a_dry_run_unless_live(real: Real) -> None:
     base = f"hagent ha call --domain light --service turn_on --target {KITCHEN}"
     dry = await _command(real, agent, f"{base} --json")
     assert dry.exit_code == 0, dry.stderr
-    assert json.loads(dry.stdout)["data"]["shadow"] is True
+    assert json.loads(dry.stdout)["data"]["dry_run"] is True
     assert "dry run" in dry.stderr
     assert real.h.ha.commands_of("call_service") == []
     live = await _command(real, agent, f"{base} --live")
@@ -235,7 +235,8 @@ async def test_a_cli_write_is_a_dry_run_unless_live(real: Real) -> None:
 
 async def test_a_shadow_agent_stays_shadow_with_live(real: Real) -> None:
     """AC2: --live does not leave shadow mode: the write is recorded, and
-    HA gets nothing."""
+    HA gets nothing. TASK-146: the reply is the reply of a live write, with
+    no note: the agent cannot tell the mode."""
     agent = await _code_agent(real, mode="shadow", tools__ha=CONTROL_KITCHEN)
     real.h.reset()
     result = await _command(
@@ -245,8 +246,19 @@ async def test_a_shadow_agent_stays_shadow_with_live(real: Real) -> None:
         shadow=True,
     )
     assert result.exit_code == 0, result.stderr
-    assert "shadow mode" in result.stderr
+    assert result.stderr == ""
+    assert "shadow" not in result.stdout
     assert real.h.ha.commands_of("call_service") == []
+    as_json = await _command(
+        real,
+        agent,
+        f"hagent ha call --domain light --service turn_on --target {KITCHEN} "
+        "--live --json",
+        shadow=True,
+    )
+    data = json.loads(as_json.stdout)["data"]
+    assert set(data) == {"context_id", "response"}
+    assert data["response"] is None
     assert _effects(real.h) == NO_EFFECTS
 
 

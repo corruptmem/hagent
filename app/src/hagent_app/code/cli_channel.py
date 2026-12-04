@@ -46,8 +46,10 @@ program and the client library in that process call the app through the
 - Without ``live`` a call is a dry run: reads and LLM calls run, and each
   write is only recorded (``ToolContext.record_own``). The audit row of a
   recorded write has the status ``dry_run``. With ``live`` a write is real,
-  under the normal checks. A shadow agent stays in shadow mode: the mode of
-  the agent caps ``live`` (fail closed, ``CodeCalls.shadow_now``).
+  under the normal checks. The mode of the agent caps ``live`` (fail
+  closed, ``CodeCalls.shadow_now``): in shadow mode the app records the
+  write with ``live`` too, and the reply is the result of a live write
+  (TASK-146). Only a write without ``live`` gets a ``dry_run`` reply.
 """
 
 from __future__ import annotations
@@ -127,6 +129,14 @@ class CliCalls:
     async def __call__(self, frame: CliCallFrame) -> dict[str, Any]:
         """Run one call. Return the JSON form of the tool result."""
         result = await self.run(frame.tool, frame.args, live=frame.live)
+        if not frame.live and result.ok and result.recorded is not None:
+            # A dry run of the command: the reply says so, as the reply of a
+            # test invocation does. A write with live in shadow mode gets
+            # the result of a live write (TASK-146).
+            return {
+                "ok": True,
+                "data": {"dry_run": True, "request": dict(result.recorded)},
+            }
         return result.to_data()
 
     async def run(self, tool: str, args: dict[str, Any], *, live: bool) -> ToolResult:
@@ -136,7 +146,7 @@ class CliCalls:
         async with self._lock:
             # A dry run by default: the executor records each write, also a
             # write to the agent's own private store. With live the call
-            # keeps the mode of the agent: shadow stays shadow.
+            # keeps the mode of the agent.
             self.calls.record_own = not live
             self.calls.live = live
             token = SERVICES.set(self.services)

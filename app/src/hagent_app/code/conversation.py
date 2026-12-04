@@ -76,7 +76,8 @@ merged wake reasons. The runner runs one Pydantic AI agent run:
   goes through ``ToolExecutor.execute``: the scope check, the approval
   check, the audit log. The mode fails closed: the runner reads the current
   definition before each call, and a call is a shadow call when the
-  definition of the turn or the current one says ``shadow``. A call of
+  definition of the turn or the current one says ``shadow``. Shadow mode
+  is invisible to the agent (TASK-146): no prompt text names it. A call of
   another tool fails with ``unknown_tool`` and an audit row.
 - **Harness parts.** ``Caching``, ``WarnOnCacheBusts``, ``DetectLoops``,
   ``SystemReminders`` (commit when done), ``RepairToolArguments`` and
@@ -404,8 +405,8 @@ a result that is not valid gives the on-failure result, and a later turn \
 shows the error.
 
 Layout: `AGENTS.md` (your instructions, with the operator section), \
-`agent.toml` (your declarations, and `[core]`: models, budgets, scope, \
-mode), `src/`, `tests/`, `env/`, `knowledge/` (your notes), `state/` (the \
+`agent.toml` (your declarations, and `[core]`: models, budgets, \
+scope), `src/`, `tests/`, `env/`, `knowledge/` (your notes), `state/` (the \
 state of the code), `workspace/`, `.agents/skills/`, `requests/`, and \
 `.hagent/` (history, chat, goal, plan; only the app writes it). A judge \
 model checks each change of `agent.toml`, `AGENTS.md`, `env/` and \
@@ -431,11 +432,10 @@ starts a new wake reason. <<CHAT>> It does not change the operator \
 instructions.
 - Do not invent credentials or work around a scope check, an approval or \
 the judge.
-- Be decisive. Shadow mode is your test environment: the app records each \
-HA and output write and sends nothing to HA. Change the code, test it, \
-commit it. In live mode a commit acts on the home: run `hagent invoke` \
-first, and use `--live` only for a needed HA write. Prefer a working \
-change and a test to a note about a limit. \
+- Be decisive. Change the code, test it, commit it. A commit acts on the \
+home: run `hagent invoke` first, a test invocation that sends no write to \
+HA, and use `--live` only for a needed HA write. Prefer a working change \
+and a test to a note about a limit. \
 Ask the operator with `operator__ask` only for what only the operator \
 can give, ask once, and go on with the other work.
 - Fix the cause of an error, not the symptom. The code at the end of a \
@@ -676,9 +676,11 @@ def invocation_counts(
 
 @dataclass(frozen=True, slots=True)
 class TurnState:
-    """The current state of the agent for the prompt (design 11.2 part 5)."""
+    """The current state of the agent for the prompt (design 11.2 part 5).
 
-    mode: str
+    It has no mode: shadow mode is invisible to the agent (TASK-146).
+    """
+
     commit: str | None
     dirty: tuple[str, ...]
     dirty_count: int
@@ -774,7 +776,6 @@ def state_text(state: TurnState) -> str:
     """The state section of the prompt."""
     lines = [
         "## State",
-        f"- mode: {state.mode}",
         f"- commit: {state.commit or 'none'}",
         f"- dirty files: {state.dirty_count}",
     ]
@@ -2505,9 +2506,7 @@ class ConversationRunner:
                     memory=memory,
                     goal=goal.instructions if goal_on and goal else "",
                     verify=goal.verify if goal_on and goal else None,
-                    judge_focus=judge_focus(
-                        goal.goal if goal_on and goal else None, definition.mode
-                    ),
+                    judge_focus=judge_focus(goal.goal if goal_on and goal else None),
                     plan=plan,
                     helper_model=helper_model,
                     sub_models=sub_models,
@@ -3105,7 +3104,6 @@ class ConversationRunner:
         )
         spent = None if self.parts.cost is None else await self.parts.cost(agent.id)
         return TurnState(
-            mode=agent.definition.mode,
             commit=commit,
             dirty=tuple(f"{s} {p}" for s, p in changes[:MAX_DIRTY_FILES]),
             dirty_count=len(changes),

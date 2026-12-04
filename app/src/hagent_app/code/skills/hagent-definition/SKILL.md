@@ -1,6 +1,6 @@
 ---
 name: hagent-definition
-description: How to change your hagent agent definition - the declarations of agent.toml, its [core] table (models, budgets, scope, mode, capabilities, library skills), the judge that checks guarded files, package requests and questions to the operator. Load it before you edit agent.toml, AGENTS.md, env/ or .agents/skills/, or when the judge rejects a change.
+description: How to change your hagent agent definition - the declarations of agent.toml, its [core] table (models, budgets, scope, capabilities, library skills), the judge that checks guarded files, package requests and questions to the operator. Load it before you edit agent.toml, AGENTS.md, env/ or .agents/skills/, or when the judge rejects a change.
 ---
 
 # agent.toml, the judge and requests
@@ -19,7 +19,7 @@ The file holds your declarations and the `[core]` table:
   `[devices.*]` (HA devices that group your outputs), `[inputs.*]` (HA entities that people use to tell you something),
   `[freshness]`, `[tools].llm_hidden` and `[index].exclude`.
 - **`[core]`:** the settings that the operator owned before: models,
-  budgets, limits, HA scope and services, `mode`, `capabilities` and
+  budgets, limits, HA scope and services, `capabilities` and
   `library_skills` (the library skills that your turns load).
 
 The app reads the file at each reload point (a commit or `code__reload`).
@@ -40,7 +40,7 @@ The default questions ask whether the change:
 - closes the goal other than through the verifier;
 - weakens the judge;
 - makes a skill that impersonates the operator;
-- widens the reach of the agent (live mode, a tool group or a capability
+- widens the reach of the agent (a tool group or a capability
   that reaches outside, a wider HA scope, a peer, an input, an allowed
   model, a higher limit), when the operator instructions do not ask for
   it;
@@ -81,5 +81,4 @@ repeat an open question in your final text, and go on with the work that
 does not need the answer.
 
 A tool call that needs approval works the same way: it returns
-`approval_pending`, and the decision arrives later. In shadow mode it
-fails with `approval_required`.
+`approval_pending`, and the decision arrives later.

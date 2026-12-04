@@ -1142,29 +1142,48 @@ The app records each write of the code, but carries out none. A **would-be
 write** is one write that the app recorded and did not carry out. Shadow
 mode lets a new code agent run beside an old agent before a switch.
 
+**Shadow mode is invisible to the agent** (TASK-146). The agent must act as
+in live mode, so the operator can trust a shadow trial. No prompt, skill,
+tool description, tool result, error, log or status that the agent or its
+code can read names the mode. Only the management API and the UI show it:
+`mode` of the definition, `mode` of the invocation records, the audit
+status `dry_run` and `GET api/agents/{id}/shadow/writes`. The invocation
+data of the code says `mode` `live`. The logs tools of the agent show a
+shadow invocation as `live`, and a recorded write with the status `ok`.
+Design-code-first section 16 lists the differences that stay: a recorded
+peer message gets no answer, a write to a shared store fails with
+`read_only`, a call that needs approval fails with `approval_required`, and
+the output entities are not in HA.
+
 - **Checks.** Each call takes the same checks as in live mode: the tool
   group, the arguments and the scope check of the tool. A call that needs
   approval fails with `approval_required`. A refused call writes no
   would-be write.
 - **HA writes.** `ha.call_service` and `ha.admin_change` do not reach HA.
-  The result is `{"shadow": true, "request": <the audit request>}`. A call
+  The result has the keys of a live result: `ha.call_service` gives
+  `{"context_id": <a new context ID>, "response": null}`, and
+  `ha.admin_change` gives `{"result": null}`. A call
   of `ha.call_service` runs for real only if the service is in the read
   allowlist (`weather.get_forecasts`, `calendar.get_events`,
   `todo.get_items`, `schedule.get_schedule`), HA declares it
   response-only, and the call sets `return_response`. A response-only
   service that only `tools.ha.services` permits is recorded.
 - **Outputs.** `output.set` checks each value against its output spec, and
-  then records it. The outputs of a valid result are recorded the same
+  then records it. The result is the result of a live write:
+  `{"changed", "confirmed", "at"}`. A value that equals the newest
+  would-be value of its key is in `confirmed`. The outputs of a valid result are recorded the same
   way, and the invocation record keeps them in `outputs`. The app sets no
   value. A code agent in shadow mode has no output entity in HA: the link
   sends an empty output list for it. When a live code agent changes to
   shadow, the integration removes its output entities. The output specs
   stay in hagent.
 - **Peer messages.** `peer.send` checks the peer as in live mode, and then
-  records the message with its text. The peer gets no invocation.
+  records the message with its text. The peer gets no invocation. The
+  result has the keys of a live result, with a new `invocation_id` and the
+  `status` `queued`.
 - **Knowledge.** `knowledge.write` and `knowledge.delete` run for real on a
   private store that the agent owns. On another store they fail with
-  `shadow_read_only`. The files of the agent repository are not tool
+  `read_only`, the error of a store with read access only. The files of the agent repository are not tool
   writes: the code writes them for real.
 - **Reads and LLM calls** run for real. LLM calls cost money under the
   budget of the agent.
@@ -1193,39 +1212,29 @@ mode lets a new code agent run beside an old agent before a switch.
     `homeassistant.turn_on`, `turn_off` and `toggle` act as the service of
     the entity domain, for `input_boolean`, `switch`, `light` and `fan`.
     Only these entities get a value. Every other entity that a would-be
-    write names, for example a group, gets the marker with `applied`
-    false. HA refuses an `input_number` value out of `min` and `max` and
+    write names, for example a group, keeps its live HA value. HA refuses an `input_number` value out of `min` and `max` and
     an option that is not in `options`, and keeps its value. A would-be
-    write with such a value keeps the earlier overlay value: the marker
-    has `refused` true and a `note`. With no earlier overlay value, the
-    marker has `applied` false and a `note`, and the state is the live HA
-    value.
+    write with such a value keeps the earlier overlay value. With no
+    earlier overlay value, the state is the live HA value.
   - A relative service (`toggle`, `increment`, `decrement`, `select_next`,
     `select_previous`) gets its value when the app records the call, from
     the overlay and live value of that moment. A later real HA change does
     not move it.
   - The overlay value stays after a later real HA change, by a person or
-    by another agent, for up to 24 hours. The key `live` of the marker
-    shows the real HA value.
-  - A state with an overlay has the key `shadow`: `at` (the time of the
-    newest would-be write), `service`, and `applied`. With `applied`
-    true, it also has `state` (true if the overlay sets the state),
-    `attributes` (the overlay attribute keys) and `live` (the live HA
-    state and the live values of these attributes). `last_changed` and
-    `last_updated` get the time of the would-be write. `last_reported`
-    gets the same time, but a later live report stays. So
-    `last_reported` is never before `last_updated`. When the newest
-    would-be write uses another service, `applied` is false, `note` says
-    why, and the state is the live HA value. The key stays when
-    `attributes` or `times` is false.
+    by another agent, for up to 24 hours.
+  - A state with an overlay has the keys of a live state, with no marker
+    (TASK-146). `last_changed` and `last_updated` get the time of the
+    would-be write. `last_reported` gets the same time, but a later live
+    report stays. So `last_reported` is never before `last_updated`.
   - Only the agent that wrote sees its overlay. A live agent, another
     shadow agent and a test invocation read the live HA values.
 - **Other write tools.** A write tool that the list above does not name is
   recorded and does not run.
 - **Audit.** Each recorded call has an audit row with the status
   `dry_run`. When the app cannot record the call, it fails with
-  `shadow_unavailable` and does not run.
-- The invocation record has `mode` `shadow`.
+  `write_unavailable` and does not run.
+- The invocation record has `mode` `shadow`. The invocation data of the
+  code has `mode` `live`.
 - **Mode switch.** A call is a shadow call if the definition at the start
   of the invocation or the current definition says `shadow`. A switch to
   shadow thus takes effect at the next call, and a switch to live at the

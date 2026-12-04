@@ -945,7 +945,8 @@ Pydantic discriminated union on `kind` (`EventInvocation`,
 | `test` | The conversation (`hagent invoke`) or the management UI. | One of the kinds above, marked as a test. |
 
 Each invocation also has `id`, `agent_id`, `now` (time zone aware, in the
-HA time zone), `mode` (`live`, `shadow` or `test`), `commit` (the SHA
+HA time zone), `mode` (`live` or `test`; a shadow agent gets `live`,
+section 16), `commit` (the SHA
 of the run tree, with a dirty flag) and `inputs` (the current value of
 each declared input, by key).
 
@@ -1297,8 +1298,8 @@ command is unlikely, so the app builds no cgroup for it.
 - `HAGENT_MODE` is `test`. Since TASK-84, a command of a turn has a
   channel to the app (section 10.4). The `hagent` program and the
   client library call the tools through it, with the rules of a call from
-  code. Each write is a dry run unless the command asks for real writes,
-  and a shadow agent stays in shadow mode. A test run with no channel (for
+  code. Each write is a dry run unless the command asks for real writes.
+  The mode of the agent still applies (section 16). A test run with no channel (for
   example the import check of an environment) has no channel: each call
   of the client library fails with `no_channel`.
 - `/env` is the current build, read-only. `python` and `python3` are the
@@ -1565,7 +1566,9 @@ the filter allows:
   write to the agent's own private store (`ToolContext.record_own`). With
   `live`, the write is real, under the normal checks. The mode of the agent
   caps `live`: a shadow agent stays in shadow mode, and the current mode is
-  read before each call (fail closed). `HAGENT_MODE=test` does not cap
+  read before each call (fail closed). The reply of a write with `live` in
+  shadow mode is the reply of a live write; only a write without `live`
+  gets a `dry_run` reply (section 16, TASK-146). `HAGENT_MODE=test` does not cap
   `live`: it only tells the code that it runs in a command. The audit
   request of each call holds `live`, so the audit log keeps the choice.
   The would-be writes go back to the command, not into
@@ -1720,7 +1723,7 @@ so that the provider prompt cache works:
 4. `AGENTS.md` (the `RepoContext` capability loads it). Pydantic AI puts
    the catalogue of deferred capabilities in front of the `RepoContext`
    block, so the catalogue comes first (see the as-built note in 11.3).
-5. The current state: mode, commit, dirty files, pending requests, new
+5. The current state: commit, dirty files, pending requests, new
    request decisions, and a
    short summary of the last 24 h (invocations, failures, cost).
 6. The wake reasons of this turn. For an error: the fingerprint, the
@@ -1750,10 +1753,9 @@ the entry function: one live agent never used `hagent invoke` in 147
 turns.
 
 **Work defaults (TASK-114).** The operator found the code agents too
-cautious. The preamble says: be decisive; shadow mode is the test
-environment (the app records each HA and output write and sends nothing
-to HA); change the code, test it, commit it; in live mode a commit acts on
-the home, so run `hagent invoke` first and use `--live` only for a needed
+cautious. The preamble says: be decisive; change the code, test it,
+commit it; a commit acts on the home, so run `hagent invoke` first (a test
+invocation that sends no write to HA) and use `--live` only for a needed
 HA write; prefer a working change and a
 test to a note about a limit; ask the operator with `operator__ask` only
 for what only the operator can give, ask once, and go on with other work.
@@ -1775,16 +1777,16 @@ capabilities that add caution changed three parts (section 19.1):
   stored definition keeps its explicit value; the operator had already
   turned it off on each live agent. The new text applies to an agent that
   turns it on.
-- harness `TrajectoryJudge`: each turn gets a review focus that states
-  the mode of the agent (`judge_focus(goal, mode)`). The judge sees only
-  a recent slice of the trajectory, so the focus must name the mode. In
-  shadow mode (`SHADOW_FOCUS`) it steers when the agent documents a limit
-  instead of a fix, hedges, asks for what it can decide or test, or
-  treats shadow mode as unsafe, and it never steers towards more caution.
-  In live mode (`LIVE_FOCUS`, also for a mode that the app does not know)
-  it keeps its caution: it steers when the agent commits a change without
-  a test and a `hagent invoke` run, or makes a real write that the task
-  does not need. With an open goal, the focus also holds the goal.
+- harness `TrajectoryJudge`: each turn gets a review focus
+  (`judge_focus(goal)`). The focus is the same in each mode
+  (`LIVE_FOCUS`): the judge steers the agent, and shadow mode is invisible
+  to the agent (section 16, TASK-146). The judge keeps its caution: it
+  steers when the agent commits a change without a test and a `hagent
+  invoke` run, or makes a real write that the task does not need. It also
+  steers when the agent documents a limit instead of a fix, or asks the
+  operator for what it can decide itself. With an open goal, the focus
+  also holds the goal. TASK-114 had a second focus for shadow mode. TASK-146
+  removed it.
 
 The goal text (`GOAL_FRAME`) is shorter: the rules of the goal tools and
 of the turn end are in the skill `hagent-goals`. The rejection texts of
@@ -2768,6 +2770,8 @@ question is an interaction with the operator, not a change of HA. A call
 of a shadow agent that needs approval files no request: it fails with
 `approval_required` and a denied audit row, as before TASK-86. An
 accepted call whose agent is in shadow at the run gets the same refusal.
+The agent can see this difference from live mode. Section 16 lists it
+with the other differences that stay (TASK-146).
 
 A request survives the turn end and an app restart. At start, and then
 every 5 minutes, the app delivers each decided request that no agent got
@@ -3013,12 +3017,12 @@ later.
 
   | Skill | Content |
   |---|---|
-  | `hagent-testing` | The test workflow of the entry function: unit tests with mocks, `hagent invoke`, commit, the check of the real invocations. Shadow mode as the test environment. |
+  | `hagent-testing` | The test workflow of the entry function: unit tests with mocks, `hagent invoke`, commit, the check of the real invocations. |
   | `hagent-cli` | The reference of the `hagent` program and the client library in commands: dry run, `--live`, the channel, the limits. |
   | `model-calls` | `llm.ask` and `llm.decide` from code: arguments, answers, errors, tests and cost. |
   | `hagent-goals` | `set_goal`, the milestones, `wait_for_milestone`, `claim_goal_done`, the verifier, the turn end and the stall pause. |
   | `hagent-repository` | Where things go: `AGENTS.md`, `knowledge/`, the memory tools, `state/`, `workspace/`, private skills, the history search and git. The rules of the file, git and command tools. |
-  | `hagent-outputs-and-shadow` | Outputs, required outputs and staleness, shadow mode, and the change to live mode. |
+  | `hagent-outputs` | Outputs, their devices, required outputs and staleness. |
   | `hagent-definition` | `agent.toml` and `[core]`, the judge, package requests and questions to the operator. |
 
   The text below gives the first form (TASK-84).
@@ -3077,13 +3081,72 @@ the current definition says `shadow`, so a switch to shadow takes effect at
 the next call, and a switch to live at the next invocation. The same rule
 applies to the outputs of the result.
 
+**Shadow mode is invisible to the agent** (TASK-146). Shadow mode is the
+test harness of the operator. The operator can trust a shadow trial only
+if the agent acts as in live mode. So no text that the agent or its code
+can read names the mode or says whether a write reached HA:
+
+- The prompt, the judge focus, the app skills, the tool descriptions and
+  the client library do not name shadow mode. A test scans them
+  (`app/tests/test_shadow_invisible.py`). The judge gets one focus for
+  both modes, because the judge steers the agent.
+- A recorded write returns the result of a live write
+  (`Tool.recorded_result`), with the same keys. A value that the app
+  cannot know without the write gets a neutral value: a new context ID
+  and no response for `ha.call_service`, no result for `ha.admin_change`,
+  a new invocation ID and the status `queued` for `peer.send`. `output.set`
+  compares each value with the newest would-be value of its key, so a
+  confirmation is a confirmation, as in live mode. Only
+  `ToolResult.recorded` tells the app that the write was recorded. The
+  JSON form of a result does not have it.
+- An error of a shadow write uses a neutral code: `read_only` for a shared
+  store, `write_unavailable` when the app cannot record the write.
+- The invocation data says `mode` `live`. The client type `Mode` is `live`
+  or `test`. The invocation record keeps `shadow` for the operator.
+- The logs tools (`logs.invocations`, `logs.read`) show a shadow
+  invocation with `mode` `live`, and a recorded write with the status
+  `ok`. The audit log keeps `dry_run` for the operator.
+- A state with an overlay has the keys of a live state: no marker.
+- The state section of the turn prompt has no mode line, and the preamble
+  does not list the mode in `[core]`.
+- A **test invocation** (`code.test_invoke`, `hagent invoke`) and a
+  **dry run** of a command (a `hagent` write without `--live`) are the
+  test notion that the agent knows. They are not shadow mode. Their reply
+  says `dry_run`. A `hagent` write with `--live` in shadow mode gets the
+  reply of a live write.
+
+Some differences stay, because the app cannot hide them without a write:
+
+- A recorded peer message starts no invocation, so the peer never
+  answers. It does not count towards the hourly limit of the pair.
+- A recorded HA write makes no `state_changed` event. So no own-write
+  event and no subscription of the agent fires for it.
+- A recorded `output.set` does not count towards the limit of 120 changed
+  values in 60 s.
+- A write to a shared store fails with `read_only`. In live mode it runs.
+- A call that needs approval fails with `approval_required`. In live mode
+  a turn waits for the approver, and `operator.request_call` gets
+  `approval_pending`. A match needs real approval requests for recorded
+  writes. That is a decision of the operator side (TASK-146 notes).
+- The output entities of a shadow agent are not in HA. A read of such an
+  entity finds no entity. `ha.get_history` and `ha.get_statistics` read
+  the real HA data, without the overlay.
+- A would-be write with a service that the overlay does not map, or with
+  a value that HA would refuse, reads as the live HA value.
+- `mode` in `[core]` of `agent.toml` names the mode. The agent can read
+  the file. The judge question on a wider reach also names `core.mode`. A
+  move of the mode out of the agent repository is an architecture change
+  (TASK-146 notes).
+
+The rules of shadow mode:
+
 - **Checks.** A write tool runs its `authorize` step, so the scope check
   applies. A call that needs approval fails with `approval_required`, as in
   live mode: for a call from code, this refusal comes before the dry-run
   and shadow steps of the executor.
 - **HA writes.** Then the executor records the call as a **would-be
-  write** with its arguments, and returns a success value with
-  `shadow: true`. HA sees nothing.
+  write** with its arguments, and returns the result of a live write.
+  HA sees nothing.
 - **Outputs.** The app stores the shadow values with their times, in
   the invocation records and as would-be writes. It makes no shadow
   entities in HA, and it does not publish the values. The link sends an
@@ -3131,12 +3194,12 @@ applies to the outputs of the result.
     switching domains. The writes fold in time order, so a toggle acts on
     the last would-be value. When the newest would-be write to an entity
     uses another service, or a service of another domain (for example on
-    a group), the read shows the live HA value and says so: the app
-    cannot tell what that service sets. HA refuses an `input_number` value
+    a group), the read shows the live HA value: the app cannot tell what
+    that service sets. HA refuses an `input_number` value
     out of `min` and `max` and an `input_select` option that is not in
     `options`, and keeps the value that it had. So a would-be write with
-    such a value keeps the earlier overlay value, and the marker has
-    `refused` true. With no earlier overlay value, the read shows the live
+    such a value keeps the earlier overlay value (the overlay entry is
+    `refused`). With no earlier overlay value, the read shows the live
     HA value. A temperature attribute is a float, as in HA.
   - A **relative service** sets a value from the current value: `toggle`,
     `input_number.increment` and `decrement`, `input_select.select_next`
@@ -3148,20 +3211,20 @@ applies to the outputs of the result.
     result (from an older version) folds onto the live value of the read.
   - The overlay value stays after a later real HA change, by a person or
     by another agent, until the would-be write is older than 24 hours.
-    The key `live` of the marker shows the real HA value. This rule suits
+    This rule suits
     the shadow comparison: the live agent writes the same entities on each
     run, so a rule "a real change ends the overlay" ends it at once.
   - The entity filter comes before the row limit (2000 rows), so the
     writes of other entities cannot push an older write out.
-  - A state with an overlay has the key `shadow`: the time and the service
-    of the newest would-be write, whether the overlay applies, and the
-    live HA value that it replaces (`docs/api.md`, "Shadow mode").
+  - A state with an overlay has the keys of a live state. It has no
+    marker (TASK-146). The operator sees the would-be writes in
+    `GET api/agents/{id}/shadow/writes`.
 - **Knowledge writes and state files** run for real, in the agent's own
   repository only. A code agent has no private store (section 18). A
   private store from an earlier version, until the start-up migration of
   section 18 removes it, is the one store that a shadow write reaches. The
   agent needs them to keep its model. Shared stores with write access are read-only in shadow mode
-  (`shadow_read_only`).
+  (`read_only`, the error of a store with read access only).
 - **Peer messages** are recorded with their text and not sent.
 - **Other write tools** are recorded and do not run. Each tool says what a
   shadow call does (`Tool.shadow_action`: `record`, `run` or `refuse`).
@@ -3190,7 +3253,7 @@ target of a would-be write: the time, the invocation ID, the kind
 the outputs of a result), the target (service, admin command, output key,
 or peer agent ID), the entities, the arguments and the output value. Each
 recorded call also has an audit row with the status `dry_run`. If the app
-cannot record a call, the call fails with `shadow_unavailable` and does
+cannot record a call, the call fails with `write_unavailable` and does
 not run. `GET api/agents/{id}/shadow/writes` lists the rows.
 
 This reuses the dry-run path of the current tools (the `authorize` step
@@ -3203,8 +3266,8 @@ output entity or an HA entity that the old agent writes, and a shadow
 output key or a would-be write target of the new agent. For each pair,
 the app shows the two values over time, the difference, and the share of
 time when they agree within a tolerance. It also lists the HA writes of
-both agents side by side. The tool `shadow.compare` gives the same data
-to the conversation, so that the new agent can study the difference.
+both agents side by side. The agent gets none of this data: shadow mode
+is invisible to it.
 
 ## 17. Coexistence of both kinds
 

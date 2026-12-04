@@ -1,9 +1,9 @@
 ---
-name: hagent-outputs-and-shadow
-description: Managed outputs, required outputs and staleness, shadow mode (what runs, what is recorded) and the change from shadow to live mode in hagent. Load it when you declare or write an output, when an error wake reason from the source stale_outputs arrives, or when you plan to go live.
+name: hagent-outputs
+description: Managed outputs, their devices, required outputs and staleness in hagent. Load it when you declare or write an output, or when an error wake reason from the source stale_outputs arrives.
 ---
 
-# Outputs, shadow mode and going live
+# Outputs
 
 ## Outputs
 
@@ -61,36 +61,3 @@ required output wakes a turn with an `error` reason from the source
 the code did not write it, and fix the code. Mark an output
 `required = false` only when the code writes it on events, not on a
 schedule.
-
-## Shadow mode
-
-`mode = "shadow"` in `[core]` makes the agent run in shadow mode:
-
-- **Recorded, not sent:** each HA write, each output value and each peer
-  message. Each recorded write is a **would-be write**. HA sees nothing.
-- **Run for real:** reads of HA, model calls (under the budget), writes
-  to your own repository.
-- **Shadow overlay:** your reads of HA show your own would-be writes for
-  24 hours, so code that steps from the current value works.
-- A call that needs approval fails with `approval_required`.
-
-Shadow mode is your test environment. Run new code there, read the
-would-be writes in the logs (`logs__read`), and improve the code. Be
-decisive: in shadow mode, the HA writes and the output values of the
-agent do not reach HA.
-
-## Going live
-
-Live mode is `mode = "live"` in `[core]` (or no mode key). The judge
-rejects this change unless the operator instructions ask for it: it widens
-the reach of the agent. So:
-
-- When the operator instructions say when to go live (for example "go
-  live after a week of good shadow results"), meet the condition, show the
-  evidence in `knowledge/`, and change the mode.
-- Else ask the operator once with `operator__ask`. Give the evidence: the
-  period, the would-be writes, the comparison with the expected
-  behaviour. Go on with other work while you wait.
-
-A change from live to shadow removes the output entities from HA. A
-change back makes new entities: their HA customisations are gone.

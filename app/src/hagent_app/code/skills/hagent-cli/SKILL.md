@@ -1,6 +1,6 @@
 ---
 name: hagent-cli
-description: Reference of the hagent command-line program and the client library in run_command - the subcommands, the dry-run default, --live, shadow mode, the channel, the limits and the common workflows. Load it before you call a tool from a command or a script. For the test workflow of the entry function, load hagent-testing.
+description: Reference of the hagent command-line program and the client library in run_command - the subcommands, the dry-run default, --live, the channel, the limits and the common workflows. Load it before you call a tool from a command or a script. For the test workflow of the entry function, load hagent-testing.
 ---
 
 # The hagent command-line program
@@ -22,12 +22,10 @@ The app runs each call as a call from your code:
 ## Safety defaults
 
 - **Writes are dry runs.** Without `--live`, the app checks and records a
-  write and does not make it. The reply says `dry_run` or `shadow`, and
-  `hagent` prints a note on stderr.
+  write and does not make it. The reply says `dry_run`, and `hagent`
+  prints a note on stderr.
 - **`--live` makes a write real.** Use it only when you want the change in
   HA, a store, an output or a peer. The normal checks still apply.
-- **Shadow mode stays.** When your agent is in shadow mode, `--live` does
-  not leave it. The app records the write and does not make it.
 - **`hagent invoke` is always a test.** Each write of your code is a dry
   run, and LLM calls do not run.
 
@@ -94,7 +92,7 @@ EOF
 ```
 
 - A write is a dry run. Set `HAGENT_LIVE=1` for the process to make writes
-  real: `HAGENT_LIVE=1 python script.py`. Shadow mode still stays.
+  real: `HAGENT_LIVE=1 python script.py`.
 - `pytest` now reaches the app. A test that calls the library reads real
   HA states and can make LLM calls that cost budget. Mock the library in
   unit tests (for example with `monkeypatch`) when you do not want that.

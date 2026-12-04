@@ -130,7 +130,6 @@ except ToolError as err:
 - In unit tests, mock `hagent.llm` (for example with `monkeypatch`). A test
   that calls a real model is slow, costs money and gives a different
   answer each time.
-- A shadow agent makes its model calls for real, under the budget.
 
 ## When a model call is worth it
 

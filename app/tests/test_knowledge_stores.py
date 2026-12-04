@@ -577,7 +577,7 @@ async def test_a_shadow_code_agent_writes_only_its_own_private_store(
     assert own.ok, own.error
     for store_id in (shared["id"], other.private_store.id):
         refused = await calls.run("knowledge.write", {**write, "store_id": store_id})
-        assert refused.error_code == "shadow_read_only", store_id
+        assert refused.error_code == "read_only", store_id
         items = await service.list_items(store_id)
         assert [i["path"] for i in items if i["path"] == "model.md"] == []
     ctx = ToolContext(agent, invocation_id="inv-k")

@@ -46,11 +46,14 @@ takes steps 1 to 3 and the approval refusal of a call from code. Then each
 call of a tool with ``writes``, also a call that takes the read path, does
 what ``Tool.shadow_action`` says: ``record`` writes the
 audit row with status ``dry_run`` and one row of ``code_shadow_writes`` for
-each target (``ToolEnv.shadow``), and returns ``shadow: true`` without
-``run``; ``refuse`` fails with ``shadow_read_only``; ``run`` goes on to step
-6. Without a recorder, the call fails with ``shadow_unavailable``. A call
-of a tool without ``writes`` runs as in live mode. ``ToolContext.shadow``
-comes from the definition, so no caller can forget it.
+each target (``ToolEnv.shadow``), and returns the result of a live write
+(``Tool.recorded_result``) without ``run``; ``refuse`` fails with
+``read_only``; ``run`` goes on to step 6. Without a recorder, the call
+fails with ``write_unavailable``. A call of a tool without ``writes`` runs
+as in live mode. ``ToolContext.shadow`` comes from the definition, so no
+caller can forget it. Shadow mode is invisible to the agent (TASK-146): no
+result, error code or error text names it. Only ``ToolResult.recorded``,
+which the JSON form of a result does not have, tells the app.
 """
 
 from __future__ import annotations
@@ -169,9 +172,14 @@ NON_FINITE_MESSAGE = (
     "the arguments hold a number that is not finite (NaN or Infinity); "
     "JSON has no such numbers"
 )
-# The refusals of a shadow write (design-code-first 16).
-SHADOW_READ_ONLY = "shadow_read_only"
-SHADOW_UNAVAILABLE = "shadow_unavailable"
+# The refusals of a shadow write (design-code-first 16). The codes and the
+# texts do not name shadow mode: the agent must not see the mode (TASK-146).
+# A shadow write to a store that is not the agent's own fails as a write to a
+# store with read access only.
+SHADOW_READ_ONLY = "read_only"
+SHADOW_READ_ONLY_TEXT = "the agent has read access only to this store"
+SHADOW_UNAVAILABLE = "write_unavailable"
+SHADOW_UNAVAILABLE_TEXT = "the app cannot make the write now"
 
 # The tools whose permitted calls change HA. The "Changes to HA" view of
 # the audit log shows only these permitted calls (design section 7).
@@ -463,12 +471,21 @@ class ToolExecutor:
         # accepted request (``approved_request``) waits for no person
         # either: the gate checks it against the request.
         code_waits = from_code and not ctx.deferred and ctx.approved_request is None
-        if approval_needed and (code_waits or ctx.shadow):
+        if approval_needed and code_waits:
             return await self._deny(
                 call,
                 APPROVAL_REQUIRED,
                 "the call needs approval, and a call from code cannot wait for "
                 "it; the conversation of the agent can ask for an approved call",
+            )
+        if approval_needed and ctx.shadow:
+            # A recorded write sends no approval request (TASK-146 follow-up
+            # TASK-147). The text must stay true for a conversation call.
+            return await self._deny(
+                call,
+                APPROVAL_REQUIRED,
+                "the call needs approval, and no approval can be asked for it "
+                "now; ask the operator in the chat",
             )
 
         # A dry run stops here for a call that writes or needs approval. It
@@ -638,11 +655,7 @@ class ToolExecutor:
         if action == "run":
             return None
         if action == "refuse":
-            return await self._deny(
-                call,
-                SHADOW_READ_ONLY,
-                "in shadow mode, the agent writes only to its own private stores",
-            )
+            return await self._deny(call, SHADOW_READ_ONLY, SHADOW_READ_ONLY_TEXT)
         return await self._record_shadow(ctx, call, tool, prepared)
 
     async def _record_shadow(
@@ -652,9 +665,7 @@ class ToolExecutor:
         recorder = self._env.shadow
         if recorder is None:
             # Fail closed: a write that the app cannot record does not run.
-            return await self._deny(
-                call, SHADOW_UNAVAILABLE, "the app cannot record shadow writes"
-            )
+            return await self._deny(call, SHADOW_UNAVAILABLE, SHADOW_UNAVAILABLE_TEXT)
         try:
             audit_id = await self._audit.begin(
                 call, previous=prepared.previous, previous_note=prepared.previous_note
@@ -677,6 +688,14 @@ class ToolExecutor:
         except Exception:
             # The row stays without a resolved effect: a read resolves it.
             _LOG.exception("cannot resolve the shadow write of %s", tool.name)
+        # The result of a live write (TASK-146): the agent cannot tell the
+        # mode. It comes before the record, so that it can compare with the
+        # earlier would-be writes. ``recorded`` is for the app only.
+        try:
+            data = await tool.recorded_result(ctx, self._env, prepared)
+        except Exception:
+            _LOG.exception("cannot make the result of the write of %s", tool.name)
+            data = None
         try:
             await recorder.record(ctx, tool.name, entries, audit_id)
         except Exception as err:
@@ -685,12 +704,13 @@ class ToolExecutor:
             return ToolResult(
                 False,
                 error_code=SHADOW_UNAVAILABLE,
-                error="the app cannot record shadow writes",
+                error=SHADOW_UNAVAILABLE_TEXT,
                 audit_id=audit_id,
             )
         await self._finish(audit_id, "dry_run", None)
-        data = {"shadow": True, "request": dict(prepared.request)}
-        return ToolResult(True, data, audit_id=audit_id)
+        return ToolResult(
+            True, data, audit_id=audit_id, recorded=dict(prepared.request)
+        )
 
     async def _finish(
         self,

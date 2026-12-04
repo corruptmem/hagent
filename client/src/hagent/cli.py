@@ -10,7 +10,6 @@ The safe defaults:
 
 - A write is a dry run unless the subcommand gets ``--live``: the app
   records it and does not make it. ``HAGENT_LIVE=1`` has the same effect.
-- A shadow agent stays in shadow mode, also with ``--live``.
 - ``hagent invoke`` runs the entry function in test mode: each write is a
   dry run, always.
 
@@ -198,8 +197,8 @@ GROUPS = {
 LIVE_RULE = (
     "Live rule: this command writes. Without --live (or HAGENT_LIVE=1) it is a "
     "dry run: the app checks and records the write and does not make it. With "
-    "--live the write is real, under the normal checks. A shadow agent stays "
-    "in shadow mode. A call that needs approval fails with approval_required."
+    "--live the write is real, under the normal checks. A call that needs "
+    "approval fails with approval_required."
 )
 READ_RULE = "This command only reads. It has no --live option."
 MODEL_RULE = (
@@ -335,8 +334,8 @@ def parser() -> argparse.ArgumentParser:
         description=(
             "Call the tools of this code agent from a command. Each call goes "
             "through the app: scope check, audit log and budget. A write is a "
-            "dry run unless you add --live (or set HAGENT_LIVE=1). A shadow "
-            "agent stays in shadow mode. Use 'hagent <group> <command> --help' "
+            "dry run unless you add --live (or set HAGENT_LIVE=1). Use "
+            "'hagent <group> <command> --help' "
             "for the arguments and an example."
         ),
         epilog=_overview(),
@@ -447,18 +446,13 @@ def _services(data: Any, domain: str | None) -> Any:
     return {domain: data.get(domain, {})}
 
 
-def _note(data: Any, live: bool) -> str | None:
+def _note(data: Any) -> str | None:
     if not isinstance(data, dict):
         return None
-    if data.get("dry_run") or (data.get("shadow") and not live):
+    if data.get("dry_run"):
         return (
             "dry run: the app checked and recorded the write and did not make "
             "it. Add --live to make it real."
-        )
-    if data.get("shadow"):
-        return (
-            "shadow mode: the agent is in shadow mode, so the app recorded the "
-            "write and did not make it."
         )
     return None
 
@@ -487,7 +481,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     if command.words == ("ha", "services"):
         data = _services(data, values.domain)
-    note = _note(data, live)
+    note = _note(data)
     if values.json:
         sys.stdout.write(json.dumps({"ok": True, "data": data}, ensure_ascii=False))
         sys.stdout.write("\n")

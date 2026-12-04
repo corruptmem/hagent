@@ -341,7 +341,9 @@ class CodeRuntime:
                 agent_id=agent.id,
                 kind=kind,
                 now=datetime.now(self.parts.time_zone()),
-                mode=agent.definition.mode,
+                # Shadow mode is invisible to the agent (TASK-146): the
+                # invocation data of a shadow agent says live.
+                mode="live",
                 commit=run_tree.commit,
                 dirty=run_tree.dirty,
                 text=request.text,
@@ -618,7 +620,7 @@ class CodeRuntime:
                 fields |= {
                     "failure": "outputs",
                     "fingerprint": f"outputs:{fingerprint_part(type(err).__name__)}",
-                    "error": f"the shadow outputs were not stored: {err}"[:2000],
+                    "error": f"the outputs were not set: {err}"[:2000],
                 }
                 _LOG.warning(
                     "code agent %s: invocation %s: the shadow outputs were not "

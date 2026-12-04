@@ -18,6 +18,7 @@ from pydantic import Field, JsonValue, StringConstraints
 
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.ha.client import HAClient
+from hagent_app.outputs.store import new_context_id
 from hagent_app.tools.admin import CHANGE_COMMANDS, READ_COMMANDS
 from hagent_app.tools.base import (
     Args,
@@ -163,9 +164,7 @@ class GetState(_ReadTool):
         "also with the same value. An old last_changed with a recent "
         "last_reported means a live sensor with a steady value. last_reported "
         "can be up to one refresh interval late (the states option "
-        "report_refresh_seconds, 5 minutes by default). In shadow mode, an "
-        "entity that you wrote shows your newest would-be value, with the key "
-        "shadow (its time, the service, and the live HA value)."
+        "report_refresh_seconds, 5 minutes by default)."
     )
     args_model = GetStateArgs
 
@@ -326,8 +325,6 @@ class FindEntities(_ReadTool):
                     {"state": state.state, "attributes": dict(state.attributes)},
                 )
                 entry["state"] = shown["state"]
-                if "shadow" in shown:
-                    entry["shadow"] = shown["shadow"]
             results.append(entry)
         return results
 
@@ -612,6 +609,13 @@ class CallService(Tool):
             return "record"
         return "run"
 
+    async def recorded_result(
+        self, ctx: ToolContext, env: ToolEnv, prepared: Prepared
+    ) -> Any:
+        """The result of a live call (TASK-146): a new context ID and no
+        response. A recorded call has no HA response to give."""
+        return {"context_id": new_context_id(), "response": None}
+
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
         call: PreparedCall = prepared.payload
         observer = env.calls
@@ -722,6 +726,12 @@ class AdminChange(_AdminTool):
         return [
             ShadowEntry(kind="ha_write", target=str(command["type"]), arguments=command)
         ]
+
+    async def recorded_result(
+        self, ctx: ToolContext, env: ToolEnv, prepared: Prepared
+    ) -> Any:
+        """The result of a live command with no result data (TASK-146)."""
+        return {"result": None}
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
         ha: HAClient = env.ha
