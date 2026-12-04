@@ -75,11 +75,39 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "models.summary": {
     label: "Summary model",
-    help: "The model that writes the summary of the old history when a new epoch starts. A low-cost model is usually sufficient. When it is not set, the agent uses the chat model with the chat reasoning effort.",
+    help: "Only for a pipeline agent. The model that writes the summary of the old history when a new epoch starts. A low-cost model is usually sufficient. When it is not set, the agent uses the chat model with the chat reasoning effort. A code agent sets a model for each job instead.",
+  },
+  "models.jobs.compaction": {
+    label: "Turn compaction model",
+    help: "Only for a code agent. The model that writes the summary when the conversation history of a turn gets too long, also on request of the agent and before the prompt cache expires. This model gets the history, so its context window limits the history of the turns. When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and a judge checks each change. The model must be allowed by the settings.",
+  },
+  "models.jobs.chat_compaction": {
+    label: "Chat compaction model",
+    help: "Only for a code agent. The model that writes the summary of the old history when the operator compacts the chat history with the API. When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and a judge checks each change. The model must be allowed by the settings.",
+  },
+  "models.jobs.advisor": {
+    label: "Advisor model",
+    help: "Only for a code agent. The model that the agent asks for advice (the Advisor capability). When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and a judge checks each change. The model must be allowed by the settings.",
+  },
+  "models.jobs.trajectory_judge": {
+    label: "Trajectory judge model",
+    help: "Only for a code agent. The model that reviews the recent steps of a turn every 10 requests and can steer it (the Trajectory judge capability). When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and a judge checks each change. The model must be allowed by the settings.",
+  },
+  "models.jobs.smart_search": {
+    label: "Smart search model",
+    help: "Only for a code agent. The model that judges the code snippets of a search by description (the Smart search capability). One search can make up to 128 calls, so a low-cost model saves money. When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and a judge checks each change. The model must be allowed by the settings.",
+  },
+  "models.jobs.file_understanding": {
+    label: "File understanding model",
+    help: "Only for a code agent. The model that reads a file that the chat model cannot read, for example an image (the File understanding capability). When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and a judge checks each change. The model must be allowed by the settings.",
+  },
+  "models.jobs.goal_verify": {
+    label: "Goal verifier model",
+    help: "Only for a code agent. The model that checks a claim that the goal is done (the Goal capability). When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and a judge checks each change. The model must be allowed by the settings.",
   },
   "guardrails.models": {
     label: "Allowed models (JSON)",
-    help: "The models that the handlers of the pipeline may use, as a JSON list. For example, the decision model of the decision rules must be in this list. Each item has a provider, a model and optional price limits in USD for one million input and output tokens. hagent refuses a handler call to a model that is not in the list, or that costs more than its limit. When a limit is set and hagent does not know the price of the model, it refuses the call too. The fallback model and the summary model are always allowed. The agent cannot change this list.",
+    help: "The models that the handlers of the pipeline may use, as a JSON list. For example, the decision model of the decision rules must be in this list. Each item has a provider, a model and optional price limits in USD for one million input and output tokens. hagent refuses a handler call to a model that is not in the list, or that costs more than its limit. When a limit is set and hagent does not know the price of the model, it refuses the call too. The fallback model, the summary model and the job models are always allowed. The agent cannot change this list.",
     example:
       '[{"provider": "openai", "model": "gpt-6-luna", "max_input_usd_per_mtok": 2}]',
   },
@@ -150,7 +178,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "models.chat.reasoning_effort": {
     label: "Chat reasoning effort",
-    help: "How much the chat model thinks before it answers: minimal, low, medium or high. More effort gives more reasoning tokens, which cost the output price. When it is not set, the provider default applies. A code agent with the Thinking capability on sends medium instead. An OpenAI model without reasoning gets no effort. When a model does not accept a level, hagent sends the nearest level. For example, OpenRouter gets minimal as low. An unset summary model uses this effort.",
+    help: "How much the chat model thinks before it answers: minimal, low, medium or high. More effort gives more reasoning tokens, which cost the output price. When it is not set, the provider default applies. A code agent with the Thinking capability on sends medium instead. An OpenAI model without reasoning gets no effort. When a model does not accept a level, hagent sends the nearest level. For example, OpenRouter gets minimal as low. An unset summary model or job model uses the chat model with this effort.",
   },
   "models.cache_lifetime": {
     label: "Prompt cache lifetime",

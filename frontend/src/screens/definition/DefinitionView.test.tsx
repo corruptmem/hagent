@@ -3,7 +3,12 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { Agent, AgentDefinition } from "../../api/types";
 import { leafPaths } from "../../definition";
-import { RETIRED_FOR_CODE, retiredForCode } from "../../definitionKinds";
+import {
+  ONLY_FOR_CODE,
+  RETIRED_FOR_CODE,
+  onlyForCode,
+  retiredForCode,
+} from "../../definitionKinds";
 import { DEFINITION_FIELDS } from "../../help";
 import { AGENT_ID, DEFAULTS, fakeApi, makeAgent } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
@@ -56,10 +61,20 @@ describe("definition view", () => {
     // The fixture is the output of GET api/agents/defaults (a Python test
     // keeps it equal), so this list holds every field of the definition.
     const paths = leafPaths(DEFAULTS).filter(
-      (p) => p !== "operator_instructions" && p !== "library_skills",
+      (p) =>
+        p !== "operator_instructions" &&
+        p !== "library_skills" &&
+        !onlyForCode(p),
     );
     expect(paths).toContain("tools.ha.scope.labels");
     expect(paths.filter((p) => !rowOf(container, p))).toEqual([]);
+    // The job models are only for a code agent (TASK-143).
+    for (const path of ONLY_FOR_CODE) {
+      expect(
+        container.querySelector(`[data-path^="${path}"]`),
+        path,
+      ).toBeNull();
+    }
     // No edit control outside the on/off switch.
     const view = container.querySelector(".definition-view");
     expect(view?.querySelectorAll("input, select, textarea")).toHaveLength(1);
@@ -88,6 +103,32 @@ describe("definition view", () => {
         path,
       ).toBeNull();
     }
+  });
+
+  it("shows the model of each job of a code agent, else the chat model", async () => {
+    const agent = codeAgent();
+    agent.definition.models = {
+      ...agent.definition.models,
+      jobs: {
+        advisor: {
+          provider: "openrouter",
+          model: "vendor/small",
+          reasoning_effort: "low",
+        },
+      },
+    };
+    withAgent(agent);
+    const { container } = renderApp(`/agents/${AGENT_ID}`);
+    await shown();
+    const advisor = container.querySelector(
+      '[data-path="models.jobs.advisor"]',
+    );
+    expect(advisor).toHaveTextContent("openrouter / vendor/small, effort low");
+    const verify = container.querySelector(
+      '[data-path="models.jobs.goal_verify"]',
+    );
+    expect(verify).toHaveTextContent("Chat model");
+    expect(container.querySelector('[data-path="models.summary"]')).toBeNull();
   });
 
   it("shows the raw definition only after a press of Show raw", async () => {

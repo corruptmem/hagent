@@ -13,7 +13,16 @@
       },
       "summary": null,
       "cache_lifetime": null,
-      "refusal_fallback": null
+      "refusal_fallback": null,
+      "jobs": {
+        "compaction": null,
+        "chat_compaction": null,
+        "advisor": null,
+        "trajectory_judge": null,
+        "smart_search": null,
+        "file_understanding": null,
+        "goal_verify": null
+      }
     },
     "guardrails": {
       "models": [],

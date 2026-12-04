@@ -198,7 +198,11 @@ from hagent_app.code import guard as guard_judge
 from hagent_app.code import turn_rows
 from hagent_app.code.capabilities import (
     GOAL_RETRIES,
+    PURPOSE_ADVISOR,
     PURPOSE_COMPACTION,
+    PURPOSE_FILE_UNDERSTANDING,
+    PURPOSE_JUDGE,
+    PURPOSE_SMART_SEARCH,
     PURPOSE_SUB_AGENT,
     TOOL_RESULT_CHARS,
     TOOL_RETRIES,
@@ -230,6 +234,7 @@ from hagent_app.code.context import (
 from hagent_app.code.declarations import APPLIED, APPLY_FAILED, get_last_valid
 from hagent_app.code.goal import (
     ANSWER_REASONS,
+    PURPOSE_GOAL_VERIFY,
     RESUMED_EVENT,
     GoalOperator,
     GoalState,
@@ -307,7 +312,7 @@ if TYPE_CHECKING:
     from pydantic_ai.models import Model, ModelRequestContext
     from pydantic_ai.workspaces import CommandResult
 
-    from hagent_app.agents.definition import AgentDefinition, ModelRef
+    from hagent_app.agents.definition import AgentDefinition, ModelJob, ModelRef
     from hagent_app.agents.models import Agent
     from hagent_app.approvals.service import ApprovalService
     from hagent_app.code.oneoff import OneOffRunner
@@ -318,6 +323,17 @@ if TYPE_CHECKING:
     from hagent_app.storage import Database
     from hagent_app.tools.executor import ToolExecutor
     from hagent_app.turns.summaries import ModelFactory
+
+# The job of each meter purpose of a side model (TASK-143,
+# ``ModelJobs``). A purpose with no job (the sub-agent helper) uses the
+# chat model.
+PURPOSE_JOBS: dict[str, ModelJob] = {
+    PURPOSE_ADVISOR: "advisor",
+    PURPOSE_JUDGE: "trajectory_judge",
+    PURPOSE_SMART_SEARCH: "smart_search",
+    PURPOSE_FILE_UNDERSTANDING: "file_understanding",
+    PURPOSE_GOAL_VERIFY: "goal_verify",
+}
 
 _LOG = logging.getLogger(__name__)
 
@@ -2374,8 +2390,10 @@ class ConversationRunner:
         # The agent retries a failed request (RetryOnModelErrors).
         chat = self._chat_model(agent)
         model, retries = agent_model(chat)
+        # The summary tier of the turn compaction (TASK-143: the job model
+        # ``compaction``, else the chat model).
         summary = self.parts.model_for(
-            definition.models.summary_model, agent.id, cache_lifetime=lifetime
+            definition.models.job("compaction"), agent.id, cache_lifetime=lifetime
         )
         limit = self._limit(agent, chat, summary)
         native = flags.native_compaction and supports_native_compaction(model)
@@ -2462,12 +2480,17 @@ class ConversationRunner:
         )
         core_tools = tools.model_tools()
 
-        # The retries stay outside the purpose, so that agent_model can
-        # take them off for the helper agent (code/capabilities.py).
-        plain_summary, _ = agent_model(summary)
-
         def side_model(purpose: str) -> Model:
-            return retrying_like(summary, PurposeModel(plain_summary, purpose))
+            # The model of the job of ``purpose`` (TASK-143), with that meter
+            # purpose. A capability calls it only when its flag is on, so a
+            # job model of a capability that is off is never built. The
+            # retries stay outside the purpose, so that agent_model can
+            # take them off for the helper agent (code/capabilities.py).
+            job = PURPOSE_JOBS.get(purpose)
+            ref = definition.models.chat if job is None else definition.models.job(job)
+            built = self.parts.model_for(ref, agent.id, cache_lifetime=lifetime)
+            plain, _ = agent_model(built)
+            return retrying_like(built, PurposeModel(plain, purpose))
 
         def sub_model(ref: ModelRef) -> Model:
             # A sub-agent model (TASK-123): the reasoning effort of the
@@ -2785,12 +2808,15 @@ class ConversationRunner:
     def _limit(self, agent: Agent, chat: Model, summary: Model | None = None) -> int:
         """The effective limit of the turns of ``agent`` (``code/context.py``):
         the lowest context limit of the models that can get the history.
-        These are the chat model ``chat``, the summary model (``summary``,
-        else built here) and the refusal fallback model, if any."""
+        These are the chat model ``chat``, the model of the job
+        ``compaction`` (``summary``, else built here) and the refusal
+        fallback model, if any. The other job models get no history: the
+        advisor gets a question, the trajectory judge a window of the turn,
+        and the goal verifier trims its own input (TASK-143)."""
         definition = agent.definition
         if summary is None:
             summary = self.parts.model_for(
-                definition.models.summary_model,
+                definition.models.job("compaction"),
                 agent.id,
                 cache_lifetime=definition.models.cache_lifetime,
             )

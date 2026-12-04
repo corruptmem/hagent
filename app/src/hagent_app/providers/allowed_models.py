@@ -73,8 +73,8 @@ def definition_errors(
     patterns: Sequence[str], definition: AgentDefinition
 ) -> list[dict[str, Any]]:
     """The errors (API format) of each model of ``definition`` that
-    ``patterns`` does not allow: the chat, summary and refusal fallback
-    models, and each entry of the agent model list."""
+    ``patterns`` does not allow: the chat, summary, job and refusal
+    fallback models, and each entry of the agent model list."""
     found: list[tuple[tuple[str | int, ...], str, str]] = []
     models = definition.models
     found.append((("models", "chat"), models.chat.provider, models.chat.model))
@@ -82,6 +82,10 @@ def definition_errors(
         found.append(
             (("models", "summary"), models.summary.provider, models.summary.model)
         )
+    found += [
+        (("models", "jobs", job), ref.provider, ref.model)
+        for job, ref in models.jobs.items()
+    ]
     fallback = models.refusal_fallback
     if fallback is not None and not isinstance(fallback, str):
         found.append(

@@ -301,6 +301,7 @@ def _check_models(
     ]
     if child.models.summary is not None:
         own.append((["models", "summary"], child.models.summary))
+    own += [(["models", "jobs", job], ref) for job, ref in child.models.jobs.items()]
     own += [
         (["guardrails", "models", i], entry)
         for i, entry in enumerate(child.guardrails.models)

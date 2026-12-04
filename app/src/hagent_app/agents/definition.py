@@ -186,16 +186,80 @@ class ModelRef(DecisionModelRef):
     reasoning_effort: ReasoningEffort | None = None
 
 
+# The jobs of a code agent that make model calls of their own (TASK-143),
+# in the order of ``ModelJobs``. Each one is a field of ``models.jobs``.
+JOB_NAMES = (
+    "compaction",
+    "chat_compaction",
+    "advisor",
+    "trajectory_judge",
+    "smart_search",
+    "file_understanding",
+    "goal_verify",
+)
+type ModelJob = Literal[
+    "compaction",
+    "chat_compaction",
+    "advisor",
+    "trajectory_judge",
+    "smart_search",
+    "file_understanding",
+    "goal_verify",
+]
+
+
+class ModelJobs(_Model):
+    """The model of each job of a code agent (TASK-143).
+
+    A **job** is a part of a code turn that sends model calls of its own.
+    Each field is optional. ``None`` uses the chat model (``models.chat``)
+    with its reasoning effort. Read a job model with ``Models.job``.
+
+    - ``compaction``: the summary tier of the turn compaction
+      (``TieredCompaction``, also on request and before the cache expires).
+    - ``chat_compaction``: the epoch summary of a manual compaction
+      (``POST /api/agents/{id}/chat/compact``).
+    - ``advisor``: the harness ``Advisor``.
+    - ``trajectory_judge``: the harness ``TrajectoryJudge``.
+    - ``smart_search``: the harness ``SmartSearch``.
+    - ``file_understanding``: Pydantic AI ``FileUnderstanding``.
+    - ``goal_verify``: the goal verifier (design-code-first 11.2).
+
+    The judge of the guarded paths is not a job: its model is the
+    installation setting ``guard_judge_model``, so an agent cannot choose
+    its own judge.
+    """
+
+    compaction: ModelRef | None = None
+    chat_compaction: ModelRef | None = None
+    advisor: ModelRef | None = None
+    trajectory_judge: ModelRef | None = None
+    smart_search: ModelRef | None = None
+    file_understanding: ModelRef | None = None
+    goal_verify: ModelRef | None = None
+
+    def items(self) -> list[tuple[ModelJob, ModelRef]]:
+        """Each job that has a model, with the model, in field order."""
+        out: list[tuple[ModelJob, ModelRef]] = []
+        for name in JOB_NAMES:
+            ref = getattr(self, name)
+            if ref is not None:
+                out.append((name, ref))  # type: ignore[arg-type]
+        return out
+
+
 class Models(_Model):
-    """The fallback model and the summary model.
+    """The fallback model, the summary model and the job models.
 
     ``chat`` is the **fallback model**: the model of each agent turn (design
     section 9.5). The fallback is the part of the core that receives every
     invocation that no handler of the pipeline answers.
 
-    ``summary`` is the low-cost model for compaction summaries. If it is not
-    set, the runtime uses ``chat`` with its reasoning effort. Read it with
-    ``summary_model``.
+    ``summary`` is the low-cost model for compaction summaries of a
+    pipeline agent. If it is not set, the runtime uses ``chat`` with its
+    reasoning effort. Read it with ``summary_model``. A code agent has no
+    summary model (TASK-143): it sets a model for each job in ``jobs``
+    instead, and a job with no model uses ``chat``. Read it with ``job``.
 
     ``cache_lifetime`` is the prompt cache lifetime of the chat model
     (design section 16). ``None`` uses the default of the settings, else the
@@ -219,11 +283,18 @@ class Models(_Model):
     summary: ModelRef | None = None
     cache_lifetime: CacheLifetime | None = None
     refusal_fallback: ModelRef | Literal["off"] | None = None
+    jobs: ModelJobs = ModelJobs()
 
     @property
     def summary_model(self) -> ModelRef:
-        """The model for compaction summaries."""
+        """The model for compaction summaries of a pipeline agent."""
         return self.summary or self.chat
+
+    def job(self, name: ModelJob) -> ModelRef:
+        """The model of the job ``name`` of a code agent: the job model, or
+        else the chat model (TASK-143)."""
+        ref: ModelRef | None = getattr(self.jobs, name)
+        return ref if ref is not None else self.chat
 
 
 class Inputs(_Model):
@@ -1025,6 +1096,21 @@ class AgentDefinition(_Model):
         return self
 
     @model_validator(mode="after")
+    def _check_models(self) -> Self:
+        """The job models are for code agents, the summary model is for
+        pipeline agents (TASK-143)."""
+        if self.models.jobs.items() and self.kind != "code":
+            msg = "models.jobs is only for agents of the kind 'code'"
+            raise ValueError(msg)
+        if self.models.summary is not None and self.kind == "code":
+            msg = (
+                "models.summary is only for pipeline agents: a code agent "
+                "sets a model for each job in models.jobs"
+            )
+            raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
     def _check(self) -> Self:
         if self.operator_instructions is not None and self.kind != "code":
             msg = "operator_instructions is only for agents of the kind 'code'"
@@ -1074,12 +1160,14 @@ class AgentDefinition(_Model):
     def allows_model(self, provider: str, model: str) -> bool:
         """True if a handler may use the model (design section 7.1).
 
-        The model allowlist names it, or it is the fallback model or the
-        summary model of the core: those two need no allowlist entry.
+        The model allowlist names it, or it is the fallback model, the
+        summary model or a job model of the core: these need no allowlist
+        entry.
         """
         if self.guardrails.allows(provider, model):
             return True
         own = [self.models.chat, self.models.summary_model]
+        own += [ref for _, ref in self.models.jobs.items()]
         return any(m.provider == provider and m.model == model for m in own)
 
     def to_json(self) -> str:

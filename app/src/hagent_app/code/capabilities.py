@@ -18,9 +18,10 @@ Safety rules:
 - **Deferred calls.** ``HandleDeferredToolCalls`` refuses each deferred
   call. The approvals of hagent stay in the tool executor.
 - **Model calls.** Each model call of a capability (advisor, judge, smart
-  search, file understanding) goes to the summary model of the definition
-  through the model factory, so the meter counts it against the daily
-  budget of the agent. The helper agent of the sub-agents and of the
+  search, file understanding) goes to the model of its job in the
+  definition (``models.jobs``, else the chat model, TASK-143) through the
+  model factory, so the meter counts it against the daily budget of the
+  agent. The helper agent of the sub-agents and of the
   dynamic workflow runs on the chat model, or on a model of the menu of
   ``delegate_task`` (``model_menu``, TASK-123). ``PurposeModel`` gives
   each one its own meter purpose (``code_<capability>``). The refine round
@@ -130,10 +131,6 @@ PURPOSE_COMPACTION = "code_compaction"
 # The notes of the model menu of delegate_task (model_menu, TASK-123).
 MENU_NOTE_CHAT = (
     "your own chat model, the default: tasks that need the same skill as you"
-)
-MENU_NOTE_SUMMARY = (
-    "the low-cost summary model: short, well-defined tasks such as a search "
-    "or a summary"
 )
 MENU_NOTE_ALLOWLIST = (
     "a model of your allowlist (guardrails.models): pick it for the task that it suits"
@@ -471,8 +468,9 @@ class CapabilityParts:
     - ``flags``: the capability flags of the definition.
     - ``effort``: the reasoning effort that the requests carry
       (``thinking_effort``), or ``None``.
-    - ``side_model``: the summary model with a meter purpose. It retries
-      at the model (``RetryingModel``) when the summary model does.
+    - ``side_model``: the job model of a meter purpose (``models.jobs``,
+      else the chat model, TASK-143). It retries at the model
+      (``RetryingModel``) when the job model does.
     - ``time_zone``: the time zone of HA.
     - ``tools``: the tools of the helper agent: the tool functions of the
       turn, each one through the tool executor.
@@ -488,7 +486,7 @@ class CapabilityParts:
       run). The runner loads it from the brain folder of the agent.
     - ``helper_model``: the model of the helper agent: the chat model of the
       agent with the sub-agent meter purpose (TASK-123). ``None``: the
-      summary model with that purpose.
+      side model of that purpose (the chat model).
     - ``sub_models``: the model menu of ``delegate_task`` (``model_menu``),
       or empty: no menu, and the tool has no ``model`` argument.
     """
@@ -553,11 +551,13 @@ def model_menu(
     """The model menu of ``delegate_task`` (TASK-123), keyed by model key
     (``<provider>/<model>``).
 
-    The menu holds the chat model (the default of a sub-agent), the summary
-    model and each model of the agent allowlist (``guardrails.models``),
-    each with a note. A model is on the menu only if the agent allows it
-    (``AgentDefinition.allows_model``) and ``build`` makes it. ``build``
-    gives the model with the sub-agent meter purpose. It raises
+    The menu holds the chat model (the default of a sub-agent) and each
+    model of the agent allowlist (``guardrails.models``), each with a note.
+    A code agent has no summary model (TASK-143), and a job model is not on
+    the menu unless the allowlist names it. A model is on the menu only if
+    the agent allows it (``AgentDefinition.allows_model``) and ``build``
+    makes it. ``build`` gives the model with the sub-agent meter purpose.
+    It raises
     ``ModelNotAllowedError`` when the installation list of allowed models
     (TASK-109) does not allow the model, and another ``ProviderError`` when
     it cannot make the model (for example, no API key). The menu then skips
@@ -570,7 +570,6 @@ def model_menu(
     models = definition.models
     candidates: list[tuple[ModelRef, str]] = [
         (models.chat, MENU_NOTE_CHAT),
-        (models.summary_model, MENU_NOTE_SUMMARY),
     ]
     candidates += [
         (ModelRef(provider=e.provider, model=e.model), MENU_NOTE_ALLOWLIST)
@@ -642,8 +641,8 @@ def _prompt_capabilities(  # noqa: PLR0912 - one branch for each flag
 
 
 def _model_capabilities(parts: CapabilityParts) -> list[AbstractCapability[None]]:
-    """The capabilities that make model calls of their own, on the summary
-    model with a meter purpose."""
+    """The capabilities that make model calls of their own, each on the
+    model of its job with a meter purpose."""
     flags = parts.flags
     side = parts.side_model
     out: list[AbstractCapability[None]] = []

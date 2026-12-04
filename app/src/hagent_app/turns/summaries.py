@@ -69,8 +69,13 @@ INSTRUCTIONS_CHANGED = (
 
 
 def summary_model_ref(agent: Agent) -> ModelRef:
-    """The model that writes the epoch summary of the agent."""
-    return agent.definition.models.summary_model
+    """The model that writes the epoch summary of the agent: the summary
+    model of a pipeline agent, or the model of the job
+    ``chat_compaction`` of a code agent (TASK-143)."""
+    models = agent.definition.models
+    if agent.definition.kind == "code":
+        return models.job("chat_compaction")
+    return models.summary_model
 
 
 async def summarize_epoch(  # noqa: PLR0913

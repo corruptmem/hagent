@@ -608,7 +608,8 @@ class GoalState:
       ``AGENTS.md`` (``RepoService.operator_instructions``).
     - ``plan`` and ``plan_before``: the plan store of the turn and the
       steps at its start, for milestone progress.
-    - ``side_model``: the summary model with a meter purpose, for the judge.
+    - ``side_model``: the job model of a meter purpose, for the verifier
+      (the job ``goal_verify``, else the chat model, TASK-143).
     """
 
     tree: Path
