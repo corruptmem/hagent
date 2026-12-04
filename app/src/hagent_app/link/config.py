@@ -17,9 +17,10 @@ class LinkConfig:
       value selects the host name of the container.
     - ``refresh_seconds``: the interval of the full status refresh (cost
       today, budget state).
-    - ``agent_update_seconds``: the shortest interval between two snapshots
-      of one agent that the start or the end of an invocation sends
-      (TASK-153). 0 sends each snapshot at once.
+    - ``agent_update_seconds``: the shortest interval between two reads of
+      the run durations of one agent for its snapshot (TASK-153). Status
+      changes still send the snapshot at once. 0 reads the durations for
+      each snapshot.
     """
 
     discovery: bool = True

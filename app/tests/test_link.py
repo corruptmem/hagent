@@ -1496,7 +1496,7 @@ def _insert_run(  # noqa: PLR0913 - one argument for each column
     inv_id: str,
     *,
     source: str,
-    path: str,
+    path: str | None,
     start: int,
     seconds: float,
     status: str = "ok",
@@ -1584,7 +1584,8 @@ async def test_the_snapshot_holds_the_duration_of_the_last_invocation(
 
 async def test_a_code_agent_reports_turns_apart_from_handler_runs(env: Env) -> None:
     """AC3: the turn rows of a code agent go to ``last_turn``. Chat
-    invocations that a turn answered and forks are not handler runs."""
+    invocations (answered, refused or cancelled) and forks are not handler
+    runs."""
     env.agents._code_agents = lambda: True
     agent = await env.agent(name="Coder", kind="code")
 
@@ -1613,6 +1614,28 @@ async def test_a_code_agent_reports_turns_apart_from_handler_runs(env: Env) -> N
             )
             _insert_run(
                 conn, agent.id, "f1", source="fork", path="code", start=21, seconds=30
+            )
+            # A refused chat and a chat that an operator cancelled while it
+            # waited: no turn answered them, but they are not handler runs.
+            _insert_run(
+                conn,
+                agent.id,
+                "c2",
+                source="chat",
+                path=None,
+                start=22,
+                seconds=0,
+                status="error",
+            )
+            _insert_run(
+                conn,
+                agent.id,
+                "c3",
+                source="chat",
+                path=None,
+                start=23,
+                seconds=180,
+                status="cancelled",
             )
             _insert_run(
                 conn,
@@ -1658,39 +1681,82 @@ async def test_a_code_agent_reports_turns_apart_from_handler_runs(env: Env) -> N
     assert turn["ended_at"] == "2026-12-04T10:00:24+00:00"
 
 
+async def test_the_duration_queries_read_only_the_newest_rows(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both queries read at most ``SCAN_ROWS`` rows of the agent, so their
+    cost does not grow with the age of the agent."""
+    agent = await env.agent(name="Coder")
+    monkeypatch.setattr(durations, "SCAN_ROWS", 2)
+
+    def check(conn: Any) -> None:
+        with conn:
+            for n in range(3):
+                _insert_run(
+                    conn,
+                    agent.id,
+                    f"t{n}",
+                    source="wake:schedule",
+                    path="conversation",
+                    start=n,
+                    seconds=1,
+                )
+                _insert_run(
+                    conn,
+                    agent.id,
+                    f"h{n}",
+                    source="schedule",
+                    path="code",
+                    start=n,
+                    seconds=1,
+                )
+        turn = durations.last_turn(conn, agent.id)
+        run = durations.last_invocation(conn, agent.id, code=True)
+        assert turn is not None
+        assert run is not None
+        assert turn["count"] + run["count"] == 2
+
+    await env.ctx.db.run(check)
+
+
 async def test_run_marks_send_at_most_one_snapshot_per_interval(env: Env) -> None:
-    """AC4: the start and the end of an invocation send the snapshot at most
-    once in each ``agent_update_seconds``. The deferred snapshot holds the
-    newest data. Another change sends at once."""
-    interval = 1.0
+    """AC4: the app reads the duration fields at most once in each
+    ``agent_update_seconds``. A status change inside the interval still
+    sends the snapshot at once, with the cached durations. One deferred
+    snapshot at the end of the interval holds the fresh durations."""
+    interval = 3.0
     env.link._config = LinkConfig(agent_update_seconds=interval)
     loop = asyncio.get_running_loop()
     agent = await env.agent(name="Heating")
     ws = await env.connect()
-    await receive_type(ws, "hello")
+    [hello] = (await receive_type(ws, "hello"))["agents"]
+    read = loop.time()
+    assert hello["last_invocation"] is None
     env.turns.gated = True
     await command(ws, 1, "invoke", agent_id=agent.id, text="ok", wait=False)
+    # The start of the run sends at once.
     first = (await receive_type(ws, "agent"))["agent"]
-    sent = loop.time()
     assert (first["status"], first["last_invocation"]) == ("running", None)
     env.turns.gated = False
     env.turns.release.set()
-    await receive_type(ws, "result")
-    # The end of the invocation waits for the interval.
+    result = (await receive_type(ws, "result"))["result"]
+    # The end of the run sends at once: the new status and last result,
+    # and the cached durations.
     snap = (await receive_type(ws, "agent"))["agent"]
-    assert loop.time() - sent >= interval * 0.8
+    assert loop.time() - read < interval
     assert snap["status"] == "idle"
-    assert snap["last_invocation"] is not None
-    # A second run: its start falls in the new interval and waits too. A
-    # definition change sends at once, with the newest data.
-    resp = await command(ws, 2, "invoke", agent_id=agent.id, text="again")
-    await receive_type(ws, "result")
+    assert snap["last_result"]["invocation_id"] == result["invocation_id"]
+    assert snap["last_invocation"] is None
     assert agent.id in env.link._deferred
-    before = loop.time()
-    env.events.publish("agents", "updated", agent.id)
-    snap = (await receive_type(ws, "agent"))["agent"]
-    assert loop.time() - before < interval * 0.8
-    assert snap["last_invocation"]["invocation_id"] == resp["data"]["invocation_id"]
+    # The end of the run can send one more snapshot at once (activity and
+    # result). The deferred snapshot at the end of the interval holds the
+    # fresh durations.
+    while (snap := (await receive_type(ws, "agent"))["agent"])[
+        "last_invocation"
+    ] is None:
+        assert loop.time() - read < interval
+    assert loop.time() - read >= interval * 0.9
+    assert snap["last_invocation"]["invocation_id"] == result["invocation_id"]
     assert agent.id not in env.link._deferred
 
 

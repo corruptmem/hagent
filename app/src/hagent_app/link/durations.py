@@ -18,9 +18,16 @@ and the 95th percentile (nearest rank) of the window.
 
 These rows are not runs of the agent, so the objects leave them out:
 dry runs, coalesced invocations, invocations that never started, forks
-(internal work, task-58), and chat invocations of a code agent (path
-``conversation``). A conversation turn answers such a chat invocation, so
-its time is in ``last_turn``.
+(internal work, task-58), and each chat invocation of a code agent
+(source ``chat``). A code agent never runs a chat in its handler: a
+conversation turn answers the chat, so its time is in ``last_turn``. The
+router also refuses a chat (status ``error``, 0 s) or an operator cancels
+a waiting chat (status ``cancelled``, the wait time). Such a row is not a
+handler run either.
+
+Both queries read only the newest ``SCAN_ROWS`` rows of the agent (index
+``invocations_agent``), so the cost of a query does not grow with the age
+of the agent.
 """
 
 from __future__ import annotations
@@ -32,11 +39,13 @@ from typing import Any
 
 # The most finished runs in the rolling figures.
 WINDOW = 100
-# The most recent rows of an agent that the invocation query reads. The
-# query skips turn rows and other rows that are not runs, so this bound
-# keeps its cost fixed for an agent with many such rows.
+# The most recent rows of an agent that each query reads. The queries skip
+# rows of the other kind and rows that are not runs, so this bound keeps
+# their cost fixed for an agent with many such rows.
 SCAN_ROWS = 2_000
 
+# Each query reads the newest rows of the agent first, by the index
+# ``invocations_agent`` (agent_id, created_at), then filters them.
 _INVOCATIONS_SQL = (
     "SELECT id, source, status, started_at, finished_at FROM ("
     " SELECT id, source, path, status, started_at, finished_at, dry_run,"
@@ -48,13 +57,17 @@ _INVOCATIONS_SQL = (
     # The turn rows of code agents (TASK-71): see ``_TURNS_SQL``.
     " AND source NOT LIKE 'wake:%' AND source != 'fork'"
     " AND (path IS NULL OR path != 'conversation')"
+    # A code agent (parameter 1) never runs a chat in its handler.
+    " AND (? = 0 OR source != 'chat')"
     " ORDER BY created_at DESC LIMIT ?"
 )
-# The turn rows have the source key ``wake`` (``code/turn_rows.py``). The
-# index ``invocations_last_result`` starts with (agent_id, source_key).
+# The turn rows have the source key ``wake`` (``code/turn_rows.py``).
 _TURNS_SQL = (
-    "SELECT id, source, status, started_at, finished_at FROM invocations"
-    " WHERE agent_id = ? AND source_key = 'wake' AND dry_run = 0"
+    "SELECT id, source, status, started_at, finished_at FROM ("
+    " SELECT id, source, source_key, status, started_at, finished_at, dry_run"
+    " FROM invocations WHERE agent_id = ?"
+    " ORDER BY created_at DESC LIMIT ?)"
+    " WHERE source_key = 'wake' AND dry_run = 0"
     " AND status IN ('ok', 'fallback', 'error', 'cancelled')"
     " AND started_at IS NOT NULL AND finished_at IS NOT NULL"
     " ORDER BY finished_at DESC LIMIT ?"
@@ -62,15 +75,19 @@ _TURNS_SQL = (
 _TURN_PREFIX = "wake:"
 
 
-def last_invocation(conn: sqlite3.Connection, agent_id: str) -> dict[str, Any] | None:
-    """The ``last_invocation`` object of the agent, or ``None``."""
-    rows = conn.execute(_INVOCATIONS_SQL, (agent_id, SCAN_ROWS, WINDOW)).fetchall()
+def last_invocation(
+    conn: sqlite3.Connection, agent_id: str, *, code: bool = False
+) -> dict[str, Any] | None:
+    """The ``last_invocation`` object of the agent, or ``None``. ``code``:
+    the agent is a code agent, so no chat row is a handler run."""
+    params = (agent_id, SCAN_ROWS, int(code), WINDOW)
+    rows = conn.execute(_INVOCATIONS_SQL, params).fetchall()
     return duration_data([tuple(r) for r in rows])
 
 
 def last_turn(conn: sqlite3.Connection, agent_id: str) -> dict[str, Any] | None:
     """The ``last_turn`` object of a code agent, or ``None``."""
-    rows = conn.execute(_TURNS_SQL, (agent_id, WINDOW)).fetchall()
+    rows = conn.execute(_TURNS_SQL, (agent_id, SCAN_ROWS, WINDOW)).fetchall()
     return duration_data([tuple(r) for r in rows])
 
 

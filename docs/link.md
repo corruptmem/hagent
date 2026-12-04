@@ -146,9 +146,14 @@ turns.
 `last_invocation` holds the runs. `last_turn` holds the turns. A slow
 model turn therefore does not hide the time of the handler. These
 invocations are not runs: dry runs, merged (coalesced) invocations,
-invocations that never started, forks, and chat invocations of a code
-agent. A conversation turn answers a chat invocation of a code agent, so
-its time is in `last_turn`.
+invocations that never started, forks, and each chat invocation of a
+code agent. A code agent never runs a chat in its handler. A
+conversation turn answers the chat, so its time is in `last_turn`. A
+refused chat and a chat that an operator cancelled while it waited are
+not runs either.
+
+The app reads the durations from the newest 2000 invocations of the agent
+only. So the cost of a read does not grow with the age of the agent.
 
 | Field | Content |
 |---|---|
@@ -418,22 +423,23 @@ check reached each approver.
 | Type | When | Fields |
 |---|---|---|
 | `hello` | Once, after the upgrade. | See above. |
-| `agent` | An agent is created or changed, an invocation starts or ends, a managed output or a declared input of the agent changes, or the periodic refresh runs (every 300 seconds by default). The start and the end of an invocation send at most one message for each agent in each 10 seconds (revision 10, see below). | `agent`: the agent snapshot. |
+| `agent` | An agent is created or changed, an invocation starts or ends, a managed output or a declared input of the agent changes, or the periodic refresh runs (every 300 seconds by default). Revision 10: one more message can follow the end of an invocation, at most 10 seconds later, with fresh durations (see below). | `agent`: the agent snapshot. |
 | `agent_removed` | The user deleted the agent. | `agent_id`. |
 | `approval_delivery` | Revision 7. The approval delivery problems changed. | `problems`: the list of problems (see "Approval delivery"). |
 | `result` | Each invocation ends, also one that no command waits for. | `delivered`, `result`. |
 | `response` | The answer to one command. | See "Responses". |
 
 Revision 10 (TASK-153). The start and the end of an invocation (a **run
-mark**) send the `agent` message of the agent at most once in each
-`link.agent_update_seconds` (default 10 seconds). A run mark in the
-interval waits until the interval ends. The app then builds the snapshot,
-so the message holds the newest data. So an agent that runs every few
-seconds does not fill the HA recorder. Each other change sends at once:
-a change of the definition, of the enabled state, of a managed output, of
-a declared input or of the blocked fingerprints, and the periodic refresh.
-Such a message also holds the data of each waiting run mark. The
-`result` message is never delayed.
+mark**) send the `agent` message of the agent at once, as before. The
+fields `status`, `running` and `last_result` are always current. The app
+reads the duration fields (`last_invocation`, `last_turn`) at most once
+in each `link.agent_update_seconds` (default 10 seconds). Inside the
+interval, a snapshot holds the durations of the last read. A run mark
+inside the interval adds one more `agent` message at the end of the
+interval. That message holds the fresh durations. So an agent that runs
+every few seconds does not fill the HA recorder with duration changes. A
+change of the definition reads the durations again at once. The `result`
+message is never delayed.
 
 `result.result` holds the response data of design section 9.2 and the
 field `agent_id`. If `delivered` is false, the integration fires the HA
@@ -736,4 +742,4 @@ knows. A new protocol number therefore stops every older integration.
 | 7 | Approval delivery problems: the `hello` field and the message `approval_delivery`, and their repair issue (TASK-138). |
 | 8 | Shadow mode: the snapshot of a code agent in shadow mode holds its `outputs` and `devices` as in live mode (TASK-150). No new field. |
 | 9 | Output attributes: the output field `attributes` (TASK-152). |
-| 10 | Run durations: the snapshot fields `last_invocation` and `last_turn`, and at most one `agent` message for each agent in each 10 seconds for the start and the end of an invocation (TASK-153). |
+| 10 | Run durations: the snapshot fields `last_invocation` and `last_turn`, and at most one read of the durations for each agent in each 10 seconds (TASK-153). |
