@@ -1,11 +1,11 @@
 ---
 id: TASK-153
 title: Execution time entity per agent
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-04 17:15'
-updated_date: '2026-12-04 17:36'
+updated_date: '2026-12-04 17:37'
 labels:
   - app
   - integration
@@ -22,11 +22,11 @@ The operator wants to see in HA how long each agent's runs take. Each agent devi
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each agent device in HA has a sensor with the duration of the agent's last completed invocation (handler run of a code agent or pipeline run), in seconds, device_class duration, state_class measurement, so HA keeps long-term statistics
-- [ ] #2 Attributes give the invocation kind (schedule, event, chat, ...), when it ended and a rolling figure (for example the mean and the 95th percentile of the last 100 runs)
-- [ ] #3 Conversation (model) turns of code agents are reported separately (a second sensor for the last turn duration), so slow LLM turns do not hide handler timing
-- [ ] #4 Updates are rate-limited so a fast agent (runs every few seconds) does not flood the recorder; link revision bumped compatibly
-- [ ] #5 Tests in the app and the integration; docs/link.md, docs/api.md and the integration docs describe the sensors
+- [x] #1 Each agent device in HA has a sensor with the duration of the agent's last completed invocation (handler run of a code agent or pipeline run), in seconds, device_class duration, state_class measurement, so HA keeps long-term statistics
+- [x] #2 Attributes give the invocation kind (schedule, event, chat, ...), when it ended and a rolling figure (for example the mean and the 95th percentile of the last 100 runs)
+- [x] #3 Conversation (model) turns of code agents are reported separately (a second sensor for the last turn duration), so slow LLM turns do not hide handler timing
+- [x] #4 Updates are rate-limited so a fast agent (runs every few seconds) does not flood the recorder; link revision bumped compatibly
+- [x] #5 Tests in the app and the integration; docs/link.md, docs/api.md and the integration docs describe the sensors
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -48,4 +48,12 @@ Implemented. App: link/durations.py reads invocations (started_at to finished_at
 Follow-up: the router writes finished_at (_finish) before it calls the result listeners (_deliver), so last_invocation never lags last_result; a new test proves it. Within one snapshot last_invocation can be one run newer than last_result (the run ends while the snapshot is built); the next snapshot agrees. Explicit ORDER BY in the invocation window query. docs/api.md lists link.agent_update_seconds in Link options. Throttled run marks can delay status and last_result by up to 10 s.
 
 Review fixes (B1, S1, S2). B1: run marks send the snapshot at once again, so status, running and last_result never lag. Only the duration fields are throttled: a per-agent duration cache (loop time of the read) is read again only when older than link.agent_update_seconds. A run mark inside the interval schedules one deferred mark at the end of the interval, so the last snapshot holds fresh durations. An agents change drops the cache (the kind can change). S1: last_invocation(code=True) leaves out every source chat row of a code agent, so refused (error, 0 s) and cancelled (wait time) chats are not handler runs. S2: the turn query reads the newest SCAN_ROWS rows of the agent by created_at (index invocations_agent) before the filter, like the invocation query. Tests: the interval test now asserts that the status change sends at once with cached durations and that the deferred snapshot carries fresh durations; the code-agent test adds refused and cancelled chat rows; a new test proves both queries respect SCAN_ROWS. Docs: link.md, api.md, config docstring, changes fragment. Ran test_link and test_code_wakes (190 passed), integration tests (97) and tests_ha2611 (20); ruff and mypy clean. The earlier note that throttled run marks delay status by up to 10 s no longer holds.
+
+Lead: review B1 (throttle hid status changes), S1 (code-agent chats counted), S2 (unbounded turn query) fixed as proposed, with tests.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Each agent device gets Last run duration (and code agents Last turn duration) sensors with kind, end time, mean and p95 of the last 100 runs; status and last result still update at once, durations are cached per interval; queries bounded; link revision 10. Verified by link and integration tests, a review and the fix tests.
+<!-- SECTION:FINAL_SUMMARY:END -->
