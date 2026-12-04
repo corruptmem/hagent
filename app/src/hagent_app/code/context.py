@@ -15,8 +15,9 @@ The **context limit** of a model is the lower of two sizes:
 ``AUTO_COMPACTION_FRACTION`` of its window, and ``PRICE_TIER_MARGIN``
 below its price tier start. A model with no price tier has only the first.
 The **effective limit** of a turn is the lowest context limit of the models
-that can get its history: the chat model, the summary model and the refusal
-fallback model (``context_limit``).
+that can get its history: the chat model, the model of the job
+``compaction`` (TASK-143) and the refusal fallback model
+(``context_limit``).
 
 The model manages its context. The app gives it these harness parts:
 

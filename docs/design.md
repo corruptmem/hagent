@@ -233,8 +233,8 @@ API keys. An agent with the `manage` group can change the other settings.
 | Field | Content |
 |---|---|
 | Name and instructions | What the agent is for, in plain text. The instructions are the fallback instructions. |
-| Models | The fallback model (`models.chat`), and an optional low-cost model for compaction summaries. The summary model defaults to the fallback model. Each model has a provider and an optional reasoning effort (section 16). The decision model of rule handlers is a pipeline setting (section 7.4). |
-| Guardrails | The model allowlist: the models that handlers may use, each with optional input and output price limits. The fallback model and the summary model are always allowed, also as handler models. The recursion limits: the handler chain depth (default 10), the model calls of handlers in one invocation (default: no limit, because the daily budget limits the cost), the pipeline changes in one day (default 50), and the nesting depth of sub-agents (default 0), and the number of managed outputs (default 100, section 11). The limits of the automatic pipeline rollback. The app enforces them outside the agent (section 7.5). The budget, scopes and approval rules are guardrails too. |
+| Models | The fallback model (`models.chat`), and an optional low-cost model for compaction summaries. The summary model defaults to the fallback model. Only a pipeline agent has a summary model. A code agent has an optional model for each **job** instead (`models.jobs`, TASK-143). A job is a part of a code turn that makes model calls of its own: the turn compaction, the chat compaction, the advisor, the trajectory judge, the smart search, the file understanding and the goal verifier. A job with no model uses the fallback model (design-code-first section 19). Each model has a provider and an optional reasoning effort (section 16). The decision model of rule handlers is a pipeline setting (section 7.4). |
+| Guardrails | The model allowlist: the models that handlers may use, each with optional input and output price limits. The fallback model, the summary model and the job models are always allowed, also as handler models. The recursion limits: the handler chain depth (default 10), the model calls of handlers in one invocation (default: no limit, because the daily budget limits the cost), the pipeline changes in one day (default 50), and the nesting depth of sub-agents (default 0), and the number of managed outputs (default 100, section 11). The limits of the automatic pipeline rollback. The app enforces them outside the agent (section 7.5). The budget, scopes and approval rules are guardrails too. |
 | Inputs | Entities or devices whose current values go into every invocation. |
 | Outputs | Entities that the agent may set. |
 | Result type | `none`, `text`, or `structured` with a JSON schema. |
@@ -447,7 +447,7 @@ No tool and no handler can pass them.
 The router starts one guard for each invocation. It makes the guard current
 around the handler chain, and the `self.ask_model` and `self.decide` tools
 make the same guard current around their calls, so all of them share one
-call counter. The fallback turn's own chat calls run without it. The fallback model and the summary model are always
+call counter. The fallback turn's own chat calls run without it. The fallback model, the summary model and the job models are always
 allowed. Backtests and shadow runs check the allowlist and the price limits
 with a guard that counts no calls. Embedding calls are not handler model
 calls: knowledge search in a rule context makes them with the embedding
@@ -552,7 +552,7 @@ write transaction of each create and copy (`sub_agent_limit`).
 | HA | The level is at most the ancestor's level. A `read` or `control` scope names only targets that the ancestor's scope names (an entity can also be in a domain of the ancestor). Each service that the sub-agent's services list permits is permitted for the ancestor. At `control`, an empty list permits every service that is not indirect, so a sub-agent needs a list when the ancestor has one; `<domain>.*` needs `<domain>.*` (or an empty list) at the ancestor. A sub-agent at `read` has the built-in response-only services, so it cannot be below an ancestor at `control` with a services list. |
 | Inputs and outputs | Inputs that the ancestor reads, and outputs of the ancestor. |
 | Knowledge | Only stores attached to the ancestor, with at most the same access. The private store of the sub-agent is its own. |
-| Models | The fallback model, the summary model and each allowlist entry are allowed for the ancestor. When the ancestor's entry has a price limit, the sub-agent entry has a limit that is not higher. |
+| Models | The fallback model, the summary model, each job model and each allowlist entry are allowed for the ancestor. When the ancestor's entry has a price limit, the sub-agent entry has a limit that is not higher. |
 | Limits | The guardrail limits, the daily budget, the turn limits, the sandbox limits, the workspace quota, the queue size and the schedule limits (most schedules) are not higher. The schedule interval and the debounce are not shorter. A workspace quota is empty when the ancestor uses the quota of the settings. |
 | Runs | No `parallel` concurrency below an ancestor that does not run in parallel. No minimum wake-up below an ancestor without one; else an interval that is not shorter. |
 | Rollback | The automatic rollback is on when the ancestor's is on, and its limits are not looser. The window is free. |
@@ -3461,17 +3461,18 @@ Reasoning effort (task-40). A **reasoning effort** tells a reasoning model
 how much to think before it answers. The provider bills the reasoning
 tokens as output tokens, and on a busy agent they can be more than half of
 the output cost. Control turns often need less reasoning than other turns.
-So each chat and summary model reference of the definition has an
+So each chat, summary and job model reference of the definition has an
 optional `reasoning_effort`: `minimal`, `low`, `medium` or `high`. These
 values are provider-neutral. Not set (`null`) sends nothing, so the
-provider default applies. A summary model that is not set is the chat
-model with the chat effort. The decision model of the pipeline and the
+provider default applies. A summary model or a job model that is not set
+is the chat model with the chat effort. The decision model of the pipeline and the
 entries of the model allowlist take no effort, because the decision
 endpoints have no such parameter. A save refuses an effort there.
 
 The effort applies to each call of its model: the chat model (the fallback
-model) for agent turns of all sources, and the summary model for epoch
-summaries and tool-result summaries.
+model) for agent turns of all sources, the summary model for epoch
+summaries and tool-result summaries, and each job model for the calls of
+its job.
 
 The chat adapter sends the effort as the unified Pydantic AI `thinking`
 setting. Pydantic AI writes it in the form of each provider:

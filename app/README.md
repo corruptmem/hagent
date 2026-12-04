@@ -1585,6 +1585,15 @@ the field from each definition version and each built-in copy, removes the
 setting `library_skills_default` and the row of the migration. The
 selection of each agent is lost. Run it with the same steps.
 
+Migration `20261204124430_code_job_models` (TASK-143) has one too. The
+release before it has no definition field `models.jobs` and refuses a
+definition with it. The revert file
+`src/hagent_app/storage/revert/20261204124430_code_job_models.sql` removes
+the field from each definition version and each built-in copy. Then it
+puts back each summary model of a code agent that the migration removed
+(table `code_summary_backup`). The job models of each agent are lost. Run
+it with the same steps.
+
 ## How to add configuration keys
 
 The Supervisor writes the app options to `/data/options.json`. The core keys

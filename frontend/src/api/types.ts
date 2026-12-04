@@ -10,6 +10,16 @@ export interface ModelRef {
   reasoning_effort?: ReasoningEffort | null;
 }
 
+/** A job of a code agent with a model of its own (TASK-143). */
+export type ModelJob =
+  | "compaction"
+  | "chat_compaction"
+  | "advisor"
+  | "trajectory_judge"
+  | "smart_search"
+  | "file_understanding"
+  | "goal_verify";
+
 /** A reasoning effort of a chat or summary model (design section 16). */
 export type ReasoningEffort = "minimal" | "low" | "medium" | "high";
 /** A decision model. It takes no reasoning effort. */
@@ -136,6 +146,11 @@ export interface AgentDefinition {
      * or null/missing for the installation setting.
      */
     refusal_fallback?: ModelRef | "off" | null;
+    /**
+     * The model of each job of a code agent (TASK-143). null: the chat
+     * model. A pipeline agent has only nulls.
+     */
+    jobs?: Partial<Record<ModelJob, ModelRef | null>>;
   };
   guardrails: {
     models: AllowedModel[];

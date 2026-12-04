@@ -110,6 +110,7 @@ from pydantic_ai.models.function import (
     FunctionModel,
     _estimate_usage,
 )
+from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.workspaces import LocalWorkspaceBackend, WorkspaceReadOnlyError
 from pydantic_ai_harness.skills import Skills
 from pydantic_ai_harness.step_persistence import RunRecord, continue_run
@@ -1759,6 +1760,52 @@ async def test_the_verifier_accepts_a_claim_with_evidence(rig: Rig) -> None:
     rig.script.reply = _steps()
     await rig.goal_turn(agent)
     assert "accepted your goal" in rig.script.instructions
+
+
+class _Tagged(WrapperModel):
+    """A model that notes its name and the meter purpose of each request
+    with an output tool (a request of the goal judge)."""
+
+    def __init__(self, wrapped: Model, name: str, seen: list[Any]) -> None:
+        super().__init__(wrapped)
+        self.tag = name
+        self.seen = seen
+
+    async def request(self, *args: Any, **kwargs: Any) -> ModelResponse:
+        params = args[2] if len(args) > 2 else kwargs["model_request_parameters"]
+        if params.output_tools:
+            self.seen.append((self.tag, current_purpose.get()))
+        return await super().request(*args, **kwargs)
+
+
+@pytest.mark.parametrize(
+    ("jobs", "want"),
+    [
+        ({}, "chat"),
+        ({"goal_verify": {"provider": "openai", "model": "verify-model"}}, "verify"),
+    ],
+)
+async def test_the_verifier_runs_on_its_job_model(
+    rig: Rig, jobs: dict[str, Any], want: str
+) -> None:
+    """TASK-143: the goal verifier runs on the job model ``goal_verify``,
+    else on the chat model, with its own meter purpose."""
+    agent = await rig.agent(capabilities=GOAL_CAPABILITIES, models__jobs=jobs)
+    _write_goal(rig, agent)
+    rig.write(agent, "knowledge/heating.md", "EVIDENCE_TEXT: on all week\n")
+    rig.script.reply = _judging(_steps(CLAIM), met=True)
+    seen: list[Any] = []
+    base = rig.script.model_for
+
+    def model_for(ref: Any, agent_id: str, /, *, cache_lifetime: Any = None) -> Model:
+        built = base(ref, agent_id, cache_lifetime=cache_lifetime)
+        return _Tagged(built, ref.model, seen)
+
+    rig.runner.parts.model_for = model_for
+    outcome = await rig.goal_turn(agent)
+    assert outcome.ok, outcome.error
+    model = agent.definition.models.chat.model if want == "chat" else "verify-model"
+    assert seen == [(model, PURPOSE_GOAL_VERIFY)]
 
 
 async def test_the_verifier_rejects_a_claim_and_the_agent_goes_on(rig: Rig) -> None:

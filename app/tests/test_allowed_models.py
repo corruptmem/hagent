@@ -69,8 +69,11 @@ def test_definition_errors_name_each_model_out_of_the_list() -> None:
     definition = _definition(
         models={
             "chat": {"provider": "openai", "model": "gpt-5-mini"},
-            "summary": {"provider": "openrouter", "model": "vendor/small"},
             "refusal_fallback": {"provider": "openrouter", "model": "vendor/big"},
+            "jobs": {
+                "advisor": {"provider": "openrouter", "model": "vendor/small"},
+                "smart_search": {"provider": "openai", "model": "gpt-5-nano"},
+            },
         },
         guardrails={
             "models": [
@@ -82,7 +85,7 @@ def test_definition_errors_name_each_model_out_of_the_list() -> None:
     assert definition_errors(DEFAULT_ALLOWED_MODELS, definition) == []
     errors = definition_errors(("openai/*",), definition)
     assert [e["loc"] for e in errors] == [
-        ["models", "summary"],
+        ["models", "jobs", "advisor"],
         ["models", "refusal_fallback"],
         ["guardrails", "models", 1],
     ]

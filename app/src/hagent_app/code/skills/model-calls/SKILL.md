@@ -38,8 +38,9 @@ summary = reply["answer"]  # also: reply["model"] and reply["usage"]
 
 - The model gets **no tools and no history**. Put everything that it needs
   in `question` (at most 20,000 characters).
-- The model must be your fallback model, your summary model or a model in
-  the model allowlist of `[core]` in `agent.toml` (`guardrails.models`). Another model
+- The model must be your fallback model, a job model of
+  `[core.models.jobs]` or a model in the model allowlist of `[core]` in
+  `agent.toml` (`guardrails.models`). Another model
   fails with `model_not_allowed`.
 - Set `max_output_tokens` to the length that you need. Output tokens cost
   money.

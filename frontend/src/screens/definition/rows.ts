@@ -5,7 +5,7 @@
  */
 import type { AgentDefinition } from "../../api/types";
 import { getPath } from "../../definition";
-import { retiredForCode } from "../../definitionKinds";
+import { onlyForCode, retiredForCode } from "../../definitionKinds";
 import {
   DEFINITION_FIELDS,
   DEFINITION_OPTIONS,
@@ -93,7 +93,8 @@ export function rowsOf(section: Section, d: AgentDefinition): string[] {
     (path) =>
       !OWN_CONTROL.has(path) &&
       sectionOf(path) === section.id &&
-      !(code && retiredForCode(path)),
+      !(code && retiredForCode(path)) &&
+      !(!code && onlyForCode(path)),
   );
 }
 
@@ -128,6 +129,10 @@ export function rowText(
   if (path === "models.summary")
     return value === null
       ? "Fallback model"
+      : (modelText(value, true) ?? undefined);
+  if (path.startsWith("models.jobs."))
+    return value === null || value === undefined
+      ? "Chat model"
       : (modelText(value, true) ?? undefined);
   if (path === "models.refusal_fallback") {
     if (value === "off") return "off";

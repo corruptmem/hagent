@@ -31,8 +31,8 @@ This module holds the parts that do not run a model:
 - **Decision** (``decide``). The app compacts only when the compaction
   reads the conversation cache (``reads_cache``: the provider compaction of
   ``NativeCompaction``) and ``compact`` costs less than ``nothing``. The
-  summary path (``TieredCompaction``) sends a new prompt to the summary
-  model. It never reads the conversation cache, so its timing saves
+  summary path (``TieredCompaction``) sends a new prompt to the model of
+  the job ``compaction``. It never reads the conversation cache, so its timing saves
   nothing.
 
 - **Timing** (``due_window``). The cache expires one cache window after the

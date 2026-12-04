@@ -4,7 +4,8 @@ The core of an agent sets limits that its pipeline cannot pass (design
 section 7.1). This module enforces three of them outside the agent:
 
 - **Model allowlist.** A handler can call only a model of
-  ``guardrails.models``, the fallback model or the summary model.
+  ``guardrails.models``, the fallback model, the summary model or a job
+  model.
 - **Price limit.** An allowlist entry can set a limit in USD for one
   million input or output tokens. The call is refused when the price table
   gives a higher rate for the model. When a limit is set and the price is
@@ -92,7 +93,8 @@ class GuardrailError(ProviderError):
 def model_allowed(definition: AgentDefinition, provider: str, model: str) -> bool:
     """True if a handler of the agent may use the model.
 
-    The fallback model and the summary model are always allowed. Other
+    The fallback model, the summary model and the job models are always
+    allowed. Other
     models must be in the allowlist of the core (``guardrails.models``).
     ``AgentDefinition.allows_model`` holds the rule.
     """

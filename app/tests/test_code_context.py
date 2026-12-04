@@ -332,10 +332,17 @@ def test_the_effective_limit_is_the_lowest_of_the_models() -> None:
     assert context_limit([chat, summary, fallback]) == 80_000
 
 
-async def test_the_runner_limit_covers_the_summary_and_fallback_models(
+async def test_the_runner_limit_covers_the_compaction_and_fallback_models(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    windows = {"chat-model": LARGE_WINDOW, "small-summary": 100_000}
+    """The model of the job ``compaction`` gets the history, so its window
+    sets the limit (TASK-143). The advisor job model gets no history, so
+    its smaller window does not."""
+    windows = {
+        "chat-model": LARGE_WINDOW,
+        "small-summary": 100_000,
+        "tiny-advisor": 20_000,
+    }
 
     def model_for(ref: Any, _agent_id: str, /, *, cache_lifetime: Any = None) -> Any:
         window = windows.get(ref.model, LARGE_WINDOW)
@@ -343,7 +350,10 @@ async def test_the_runner_limit_covers_the_summary_and_fallback_models(
 
     rig.runner.parts.model_for = model_for
     agent = await rig.agent(
-        models__summary={"provider": "openai", "model": "small-summary"}
+        models__jobs={
+            "compaction": {"provider": "openai", "model": "small-summary"},
+            "advisor": {"provider": "openai", "model": "tiny-advisor"},
+        }
     )
     chat = model_for(agent.definition.models.chat, agent.id)
     assert rig.runner._limit(agent, chat) == 80_000

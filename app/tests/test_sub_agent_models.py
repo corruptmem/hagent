@@ -9,6 +9,8 @@ The tests prove the acceptance criteria:
   meter purpose.
 - AC4: ``delegate_task`` takes a model from the menu. With no pick, the
   sub-agent runs on the chat model of the agent, not on the summary model.
+- TASK-143: a code agent has no summary model, and a job model is not on
+  the menu unless the allowlist names it.
 """
 
 from __future__ import annotations
@@ -42,15 +44,18 @@ from pydantic_ai.models import Model
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 CHAT = "openai/gpt-5-mini"
-SUMMARY = "openai/gpt-5-nano"
+SMALL = "openai/gpt-5-nano"
+JOB = "openai/gpt-5-job"
 DEEP = "openrouter/anthropic/claude-opus-5.5"
 BLOCKED = "openrouter/vendor/blocked-model"
 
 
 def _definition() -> AgentDefinition:
     data = definition(
-        models__summary={"provider": "openai", "model": "gpt-5-nano"},
+        kind="code",
+        models__jobs={"advisor": {"provider": "openai", "model": "gpt-5-job"}},
         guardrails__models=[
+            {"provider": "openai", "model": "gpt-5-nano"},
             {"provider": "openrouter", "model": "anthropic/claude-opus-5.5"},
             {"provider": "openrouter", "model": "vendor/blocked-model"},
             # The chat model again: the menu lists it once.
@@ -84,10 +89,15 @@ class _Calls:
 
 def test_the_menu_holds_the_allowed_models_with_notes() -> None:
     menu = model_menu(_definition(), _Calls().build)
-    assert list(menu) == [CHAT, SUMMARY, DEEP]
+    assert list(menu) == [CHAT, SMALL, DEEP]
     assert menu[CHAT].description == caps.MENU_NOTE_CHAT
-    assert menu[SUMMARY].description == caps.MENU_NOTE_SUMMARY
+    assert menu[SMALL].description == caps.MENU_NOTE_ALLOWLIST
     assert menu[DEEP].description == caps.MENU_NOTE_ALLOWLIST
+
+
+def test_a_job_model_is_not_on_the_menu() -> None:
+    """TASK-143: the advisor job model is not in the allowlist."""
+    assert JOB not in model_menu(_definition(), _Calls().build)
 
 
 def test_a_model_that_the_installation_refuses_is_not_on_the_menu() -> None:
@@ -104,7 +114,7 @@ def test_a_model_that_cannot_be_built_is_skipped() -> None:
             raise MissingKeyError(msg)
         return calls.build(ref)
 
-    assert list(model_menu(_definition(), build)) == [CHAT, SUMMARY]
+    assert list(model_menu(_definition(), build)) == [CHAT, SMALL]
 
 
 def test_an_allowlist_entry_with_a_price_limit_is_not_on_the_menu() -> None:
@@ -119,7 +129,7 @@ def test_an_allowlist_entry_with_a_price_limit_is_not_on_the_menu() -> None:
         ],
     )
     agent = AgentDefinition.from_json(json.dumps(data))
-    assert list(model_menu(agent, _Calls().build)) == [CHAT, SUMMARY]
+    assert list(model_menu(agent, _Calls().build)) == [CHAT, SMALL]
 
 
 def test_one_model_is_no_menu() -> None:
@@ -157,7 +167,7 @@ async def _run(delegations: list[dict[str, str]]) -> tuple[_Calls, list[str]]:
     parts = CapabilityParts(
         flags=flags,
         effort=None,
-        side_model=lambda purpose: PurposeModel(calls.model(SUMMARY), purpose),
+        side_model=lambda purpose: PurposeModel(calls.model(SMALL), purpose),
         helper_model=PurposeModel(calls.model(CHAT), PURPOSE_SUB_AGENT),
         sub_models=model_menu(_definition(), calls.build),
     )
@@ -183,9 +193,9 @@ async def test_a_model_off_the_menu_gets_no_request() -> None:
 
 async def test_a_delegation_runs_on_the_model_that_it_picks() -> None:
     """AC2 and AC4: the pick runs on its model, metered as a sub-agent."""
-    calls, refusals = await _run([{"model": DEEP}, {"model": SUMMARY}])
+    calls, refusals = await _run([{"model": DEEP}, {"model": SMALL}])
     assert refusals == []
-    assert calls.seen == [(DEEP, PURPOSE_SUB_AGENT), (SUMMARY, PURPOSE_SUB_AGENT)]
+    assert calls.seen == [(DEEP, PURPOSE_SUB_AGENT), (SMALL, PURPOSE_SUB_AGENT)]
 
 
 async def test_with_no_pick_the_sub_agent_runs_on_the_chat_model() -> None:
@@ -194,15 +204,16 @@ async def test_with_no_pick_the_sub_agent_runs_on_the_chat_model() -> None:
     assert calls.seen == [(CHAT, PURPOSE_SUB_AGENT)]
 
 
-def test_the_helper_falls_back_to_the_summary_model() -> None:
-    """With no helper model in the parts, the helper keeps the summary
-    model, so that older callers of ``CapabilityParts`` still work."""
+def test_the_helper_falls_back_to_the_side_model() -> None:
+    """With no helper model in the parts, the helper takes the side model
+    of its purpose, so that older callers of ``CapabilityParts`` still
+    work."""
     calls = _Calls()
     parts = CapabilityParts(
         flags=Capabilities(),
         effort=None,
-        side_model=lambda purpose: PurposeModel(calls.model(SUMMARY), purpose),
+        side_model=lambda purpose: PurposeModel(calls.model(SMALL), purpose),
     )
     model = caps.helper_agent(parts).model
     assert isinstance(model, PurposeModel)
-    assert model.model_name == SUMMARY
+    assert model.model_name == SMALL

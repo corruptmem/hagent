@@ -243,8 +243,8 @@ class GuardCheckError(RuntimeError):
 class GuardChecker:
     """The diff check of the guarded paths of each code agent.
 
-    ``model`` gives the judge model of an agent (the summary model of the
-    core, with the meter purpose ``guard_judge``). ``check_definition``
+    ``model`` gives the judge model of an agent (the installation setting
+    ``guard_judge_model``, with the meter purpose ``guard_judge``). ``check_definition``
     holds the definition checks of the app. ``after_accept`` runs after
     each accepted change.
     """
