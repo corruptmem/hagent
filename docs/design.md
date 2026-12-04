@@ -1246,9 +1246,8 @@ When a turn takes a held message, the message holds the chat queue again.
 A message that arrives after the budget is free, but before the turn of
 the held messages starts (at most one tick), can join that turn, as a
 message joins any turn that starts with it. A held message without the
-operator
-flag never refuses a flagged message: the chat queue bounds the held
-messages of each kind separately. The chat shows a held message as waiting
+operator flag never refuses a flagged message: the chat queue bounds the
+held messages of each kind separately. The chat shows a held message as waiting
 for the budget.
 
 Changes to rules, schedules and the definition take effect between
