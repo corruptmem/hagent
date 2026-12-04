@@ -1469,8 +1469,8 @@ class GoalState:
         text = self._prompt_state()
         if text and self.write_error is not None:
             text += (
-                " The app could not write the goal file at the start of this "
-                f"turn ({self.write_error}). The goal above holds in this "
+                " The app could not write the goal file "
+                f"({self.write_error}). The goal above holds in this "
                 "turn. The file keeps the older goal until a later write of "
                 "the goal succeeds. The operator sees the failure."
             )

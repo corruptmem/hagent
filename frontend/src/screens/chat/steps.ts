@@ -140,6 +140,10 @@ const NOTE_PHRASES: Record<string, [string, string]> = {
     "compacted before the cache expired",
     "compacted before the cache expired {n} times",
   ],
+  goal_write_failed: [
+    "could not save the goal",
+    "could not save the goal {n} times",
+  ],
 };
 
 /**
