@@ -156,9 +156,9 @@ class OutputSet(Tool):
         "characters. null sets the state unknown. Optional attributes maps "
         "an output key of values to at most 16 state attributes (names "
         "a-z, 0-9 and _, values text, number, bool or null, at most 2048 "
-        "bytes as JSON); HA shows them on the entity. The attributes are "
-        "part of the value: a write without them clears them. Send an "
-        "unchanged value with the same attributes to confirm it; a "
+        "bytes as JSON); HA shows them on the entity. They are part of the "
+        "value: a write without them clears them. Send the same value "
+        "and attributes again to confirm it; a "
         "confirmation does not count against the limit of 120 changed values "
         "in 60 s. Create outputs with self.create (kind output)."
     )

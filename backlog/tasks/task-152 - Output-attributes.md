@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-04 15:58'
-updated_date: '2026-12-04 16:12'
+updated_date: '2026-12-04 16:18'
 labels:
   - app
   - integration
@@ -56,4 +56,6 @@ Implemented on branch task-152.
 - Frontend: one short attribute line under the value in the table, card and history (Attributes.tsx).
 - Client and template lock regenerated.
 Tests: app touched tests 840 passed; integration tests 94 + tests_ha2611 20 passed; typecheck-integration and mypy clean; frontend outputs vitest 13 passed.
+
+Follow-up: reworded the output.set text so the generated client docstring keeps '[outputs] of agent.toml' on one line (test_code_declarations); added a frontend test for history attributes. Extra touched tests run: migration_1440, settings_reset, code_required_outputs, code_turn_tools, rules, peers, turns, code_declarations: all pass. Prompt identity and history entries use allowlists, so attributes do not reach agent-visible text.
 <!-- SECTION:NOTES:END -->

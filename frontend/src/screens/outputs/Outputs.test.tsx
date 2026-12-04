@@ -342,6 +342,31 @@ describe("Outputs tab", () => {
     expect(within(history).queryAllByLabelText("Attributes")).toHaveLength(0);
   });
 
+  it("shows the attributes of a write in the history", async () => {
+    const calls = reply([
+      output({ spec: { key: "flow", platform: "sensor" } }),
+    ]);
+    fakeApi((call: Call) => {
+      if (call.path.startsWith(`${BASE}/flow/history`))
+        return {
+          status: 200,
+          body: {
+            items: [write({ id: 5, attributes: { source: "model" } })],
+            next_before: null,
+          },
+        };
+      return calls(call);
+    });
+    renderApp(`/agents/${AGENT_ID}/outputs?output=flow`);
+    const history = await screen.findByRole("region", {
+      name: "History of Flow target",
+    });
+    const writes = await within(history).findByRole("list", { name: "Writes" });
+    expect(within(writes).getByLabelText("Attributes")).toHaveTextContent(
+      "source: model",
+    );
+  });
+
   it("shows cards at phone width", async () => {
     vi.stubGlobal("matchMedia", (query: string) => ({
       matches: query === "(max-width: 720px)",
