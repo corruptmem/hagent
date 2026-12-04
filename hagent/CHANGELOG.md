@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.44
+
+- Change: the HA integration gives agent outputs clean names. A managed device loses a leading name of its HA area, so the device "Utility Room Climate Fusion" in the area Utility Room shows as "Climate Fusion". An output loses a leading area name or device name, so "Utility Room Absolute Humidity" shows as "Absolute Humidity". New entities get IDs such as `sensor.utility_room_climate_fusion_absolute_humidity` in place of `sensor.utility_room_utility_room_climate_fusion_utility_room_absolute_humidity`. The match ignores case, takes whole words only, and never leaves an empty name (TASK-154).
+- Change: the integration renames each existing output entity once to its clean entity ID, and only while the entity ID is still the ID that HA made from the old names. An entity ID that the user changed stays. When another entity has the clean ID, the old ID stays. HA keeps the history of a renamed entity. The HA log names each rename at WARNING, with the old and the new ID. An automation or a dashboard that uses an old ID needs the new ID (TASK-154).
+- Change: the skill `hagent-outputs` and the API docs tell agents to keep the room out of a device name when HA has the area, and the room and the device name out of an output name. Agents do not rename existing devices or outputs only to clean their names (TASK-154).
+
 ## 0.5.43
 
 - New: each agent device in HA has the sensor "Last run duration": the duration of the last finished invocation of the agent (a handler run of a code agent or a pipeline run), in seconds. A code agent also has the sensor "Last turn duration" for its conversation (model) turns, so a slow model turn does not hide the time of the handler. Both sensors have the device class `duration` and the state class `measurement`, so HA keeps long-term statistics. The attributes give the kind (for example `schedule`, `event` or `chat`), the status, the end time, and the mean and the 95th percentile of the last 100 runs (TASK-153).
