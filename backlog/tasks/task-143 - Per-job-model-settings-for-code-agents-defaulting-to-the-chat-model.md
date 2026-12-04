@@ -1,11 +1,11 @@
 ---
 id: TASK-143
 title: 'Per-job model settings for code agents, defaulting to the chat model'
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-04 12:38'
-updated_date: '2026-12-04 12:56'
+updated_date: '2026-12-04 13:29'
 labels:
   - app
   - models
@@ -22,13 +22,13 @@ Code agents send several jobs to one shared summary model (models.summary): turn
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A code agent definition has one optional model setting for each job: turn compaction, chat compaction, advisor, judge, smart search, file understanding, goal verifier (names to fit the existing models table)
-- [ ] #2 An unset job runs on the chat model; models.summary no longer applies to code agents, and existing code agents move to the chat model for every job unless a job is set (migration or documented load rule)
-- [ ] #3 Each job model passes the same allowlist, price-limit, provider and reasoning checks as the summary model did, and its calls keep their own meter purpose
-- [ ] #4 Pipeline agents keep models.summary unchanged
-- [ ] #5 Ownership and validation of the new settings match models.summary today (who can edit them, the judge check of agent.toml core changes, bounds for sub-agents)
-- [ ] #6 The management UI and API show and edit the per-job models in the existing agent model settings; docs/api.md, docs/design.md and docs/design-code-first.md describe them
-- [ ] #7 Tests cover the default to the chat model, an explicit job model, the checks, and the migration of an agent with a summary model
+- [x] #1 A code agent definition has one optional model setting for each job: turn compaction, chat compaction, advisor, judge, smart search, file understanding, goal verifier (names to fit the existing models table)
+- [x] #2 An unset job runs on the chat model; models.summary no longer applies to code agents, and existing code agents move to the chat model for every job unless a job is set (migration or documented load rule)
+- [x] #3 Each job model passes the same allowlist, price-limit, provider and reasoning checks as the summary model did, and its calls keep their own meter purpose
+- [x] #4 Pipeline agents keep models.summary unchanged
+- [x] #5 Ownership and validation of the new settings match models.summary today (who can edit them, the judge check of agent.toml core changes, bounds for sub-agents)
+- [x] #6 The management UI and API show and edit the per-job models in the existing agent model settings; docs/api.md, docs/design.md and docs/design-code-first.md describe them
+- [x] #7 Tests cover the default to the chat model, an explicit job model, the checks, and the migration of an agent with a summary model
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -58,4 +58,12 @@ Migration 20261204124430_code_job_models sets models.summary to null in every ve
 Frontend: Definition tab shows models.jobs.* for code agents (Chat model when unset), hides models.summary for code and models.jobs for pipeline; help texts added.
 Docs: api.md, design.md 7.1/16, design-code-first.md 7.1, 11.2, 11.3, 19.1 and new 19.2. changes/TASK-143.md states the cost effect.
 Tests run (touched only): test_code_job_models, test_migration_code_job_models, test_allowed_models, test_sub_agent_models, test_code_context, test_code_conversation, test_agent_definition, test_guardrails, test_migrations, test_sub_agents, test_code_capabilities, test_retry_layers, test_frontend_fixture, test_changelog, test_code_cli, test_code_guard, test_agents_api, test_turns, test_code_files, test_agent_core, test_code_repos, test_chat, test_tools_no_writer, reasoning and tool_results tests: all pass. Frontend: tsc, eslint, prettier, vitest for definition view and help pass. Full check not run (lead runs it after merge).
+
+Lead: review approved with two text should-fixes, fixed in 09088049 (ask_model text, docstrings, regenerated client). Merge conflict in the template uv.lock resolved by regenerating the wheel hash.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Code agents have models.jobs (compaction, chat_compaction, advisor, judge, search, files, goal_verifier); each unset job uses the chat model; models.summary no longer applies to code agents and a migration clears it; checks, meter purposes, UI and docs updated. Verified by job-model and migration tests, 558 touched tests in review.
+<!-- SECTION:FINAL_SUMMARY:END -->
