@@ -1,11 +1,11 @@
 ---
 id: TASK-141
 title: State-change deliveries carry last_updated and last_reported
-status: In Progress
+status: Done
 assignee:
   - '@builder-141'
 created_date: '2026-12-04 12:28'
-updated_date: '2026-12-04 12:35'
+updated_date: '2026-12-04 12:42'
 labels:
   - app
   - scheduler
@@ -22,11 +22,11 @@ Event deliveries of state_changed to agents keep only state, attributes and last
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each old_state and new_state in a state_changed delivery has last_changed, last_updated and last_reported (last_reported falls back to last_updated when HA omits it, as in the state cache)
-- [ ] #2 A missing old_state or new_state stays null
-- [ ] #3 Rule, pipeline and backtest event paths that build the same payload give the same fields, or the task notes why they differ
-- [ ] #4 The hagent client types and docs (docs/api.md, docs/design.md, client docs) describe the new fields
-- [ ] #5 Tests cover the payload fields and the fallback
+- [x] #1 Each old_state and new_state in a state_changed delivery has last_changed, last_updated and last_reported (last_reported falls back to last_updated when HA omits it, as in the state cache)
+- [x] #2 A missing old_state or new_state stays null
+- [x] #3 Rule, pipeline and backtest event paths that build the same payload give the same fields, or the task notes why they differ
+- [x] #4 The hagent client types and docs (docs/api.md, docs/design.md, client docs) describe the new fields
+- [x] #5 Tests cover the payload fields and the fallback
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -54,4 +54,12 @@ Other paths (AC3):
 Ran touched tests only: test_scheduler, test_changelog, test_shadow_overlay, test_rule_simulation, test_backtest, test_rule_templates (all pass). ruff and mypy clean on touched files.
 
 Lead follow-up: OverlayEntry.apply now moves last_reported with last_updated. It takes the later of the live last_reported and the would-be write time, so an overlaid state never shows last_reported before last_updated. This applies to ha.get_state in shadow mode and to the latest map. Tests: test_get_state_shows_the_would_be_value checks last_reported; new test_the_overlay_keeps_a_later_live_report. docs/api.md shadow overlay bullet updated. test_shadow_overlay passes (58).
+
+Lead: independent review approved (one docs note added). Full check after merge: 4666 passed; 3 client-wheel lock failures fixed by updating the template lock hash, then 73/73 of those files pass.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+State-change deliveries now carry last_updated and last_reported for each old and new state (fallback to last_updated), the rule template states too, and the shadow overlay moves last_reported with last_updated. Verified by new scheduler, overlay and rule simulation tests, an independent review and the full check.
+<!-- SECTION:FINAL_SUMMARY:END -->
