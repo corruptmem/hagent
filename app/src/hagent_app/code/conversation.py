@@ -237,6 +237,7 @@ from hagent_app.code.goal import (
     ANSWER_REASONS,
     PURPOSE_GOAL_VERIFY,
     RESUMED_EVENT,
+    WRITE_FAILED_EVENT,
     GoalOperator,
     GoalState,
     judge_focus,
@@ -2155,11 +2156,15 @@ class ConversationRunner:
             decided=decided,
             plan=plan,
             answer=answer,
-            operator_link=self._goal_operator(agent, invocation_id),
+            operator_link=self._goal_operator(agent, invocation_id, turn_id),
         )
 
-    def _goal_operator(self, agent: Agent, invocation_id: str | None) -> GoalOperator:
-        """The link of the goal of ``agent`` to the operator (TASK-86)."""
+    def _goal_operator(
+        self, agent: Agent, invocation_id: str | None, turn_id: int
+    ) -> GoalOperator:
+        """The link of the goal of ``agent`` to the operator (TASK-86). A
+        failed goal write records the repository event
+        ``goal_write_failed`` of the turn ``turn_id`` (TASK-148)."""
         db = self.parts.db
         approvals = self.parts.approvals
         agent_id = agent.id
@@ -2187,7 +2192,15 @@ class ConversationRunner:
             if service is not None:
                 await service.withdraw(request_id, "the operator resumed the goal")
 
-        return GoalOperator(open_count, ask, withdraw)
+        async def report(error: str) -> None:
+            await self._repo_event(
+                agent_id,
+                WRITE_FAILED_EVENT,
+                brain.GOAL_FILE,
+                {"turn_id": turn_id, "error": error},
+            )
+
+        return GoalOperator(open_count, ask, withdraw, report)
 
     async def _save_plan(
         self, agent_id: str, tree: Path, plan: InMemoryPlanStore

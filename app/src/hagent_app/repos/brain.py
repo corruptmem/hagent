@@ -45,12 +45,14 @@ database. Nothing in this module writes them to the tree.
 from __future__ import annotations
 
 import contextlib
+import fnmatch
 import json
 import logging
 import os
 import secrets
 import shutil
 import stat
+import threading
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -73,6 +75,12 @@ GOAL_FILE = f"{BRAIN_DIR}/goal.json"
 MAX_GOAL_BYTES = 1024 * 1024
 # The temporary files of ``write_goal``.
 GOAL_TEMPS = ".goal-*.tmp"
+# The temporary file patterns of ``_write_json``, in the brain folder. The
+# brain commit (``files``) skips them.
+TEMP_PATTERNS: tuple[str, ...] = (PLAN_TEMPS, GOAL_TEMPS)
+# The most tries of one ``_write_json`` call when its temporary file is gone
+# before the rename (TASK-148).
+WRITE_TRIES = 3
 # The first parts of the brain paths, in lower case. The compare ignores
 # case, as the protected parts do.
 BRAIN_TOPS: frozenset[str] = frozenset({BRAIN_DIR})
@@ -258,6 +266,10 @@ def files(tree: Path, runs: Collection[str] | None = None) -> BrainFiles:
         names.sort()
         for name in sorted(entries):
             path = Path(folder, name).relative_to(tree).as_posix()
+            if is_temp(path):
+                # A write in progress, or the rest of a stopped one: never a
+                # brain file (TASK-148).
+                continue
             if len(found) >= MAX_FILES:
                 msg = f"the brain folder of {tree} holds more than {MAX_FILES} files"
                 raise BrainError(msg)
@@ -535,9 +547,37 @@ def append_chat(tree: Path, entries: Iterable[Mapping[str, Any]]) -> int:
     return len(lines)
 
 
+def is_temp(path: str) -> bool:
+    """True for the tree path of a temporary file of ``_write_json``: a file
+    directly in the brain folder whose name matches ``TEMP_PATTERNS``."""
+    folder, _, name = path.rpartition("/")
+    return folder == BRAIN_DIR and any(
+        fnmatch.fnmatchcase(name, pattern) for pattern in TEMP_PATTERNS
+    )
+
+
+# The write locks of the brain JSON files, by the absolute path of the file
+# (TASK-148). The writes run in threads. One lock for each file serialises
+# them, so that only a writer that holds the lock removes temporary files:
+# never the live temporary file of another writer.
+_WRITE_LOCKS: dict[str, threading.Lock] = {}
+_WRITE_LOCKS_GUARD = threading.Lock()
+
+
+def _write_lock(target: Path) -> threading.Lock:
+    key = os.path.abspath(target)  # noqa: PTH100 - no symlink resolve
+    with _WRITE_LOCKS_GUARD:
+        lock = _WRITE_LOCKS.get(key)
+        if lock is None:
+            lock = _WRITE_LOCKS[key] = threading.Lock()
+        return lock
+
+
 def _drop_temps(tree: Path, pattern: str) -> None:
     """Remove the temporary files ``pattern`` that a stop of the app left in
-    the brain folder (review N6), so that no brain commit holds them."""
+    the brain folder (review N6). Only a writer that holds the write lock of
+    the file calls it (TASK-148): a reader never removes a temporary file,
+    because it can be the live file of a write in progress."""
     folder = tree / BRAIN_DIR
     if not folder.is_dir() or folder.is_symlink():
         return
@@ -545,11 +585,6 @@ def _drop_temps(tree: Path, pattern: str) -> None:
         with contextlib.suppress(OSError):
             if stat.S_ISREG(os.lstat(temp).st_mode):
                 temp.unlink()
-
-
-def drop_plan_temps(tree: Path) -> None:
-    """Remove the temporary plan files of a stopped write."""
-    _drop_temps(tree, PLAN_TEMPS)
 
 
 def _read_json(tree: Path, path: str, limit: int) -> Any:
@@ -568,17 +603,41 @@ def _write_json(tree: Path, path: str, value: Any, temps: str) -> None:
     """Replace the brain file ``path`` with ``value`` as JSON. The write goes
     to a new file and then replaces the old one, so a stop of the app leaves
     the old or the new file. The folder belongs to the app (``ensure``).
-    Raise ``TreeError``."""
+
+    The write lock of the file serialises the writes (TASK-148). When the
+    temporary file is gone before the rename, the write tries again with a
+    new one, up to ``WRITE_TRIES`` tries. Raise ``TreeError``, or the
+    ``OSError`` of the last try."""
     text = json.dumps(value, ensure_ascii=False, indent=1)
     target = tree / path
-    try:
-        info = os.lstat(target)
-    except FileNotFoundError:
-        info = None
-    if info is not None and not stat.S_ISREG(info.st_mode):
-        msg = f"{path} is not a regular file"
-        raise TreeError(msg)
-    _drop_temps(tree, temps)
+    with _write_lock(target):
+        try:
+            info = os.lstat(target)
+        except FileNotFoundError:
+            info = None
+        if info is not None and not stat.S_ISREG(info.st_mode):
+            msg = f"{path} is not a regular file"
+            raise TreeError(msg)
+        _drop_temps(tree, temps)
+        for attempt in range(1, WRITE_TRIES + 1):
+            try:
+                _write_once(target, temps, text)
+            except FileNotFoundError:
+                if attempt == WRITE_TRIES:
+                    raise
+                _LOG.warning(
+                    "the temporary file of %s was gone before the rename; try %d of %d",
+                    path,
+                    attempt + 1,
+                    WRITE_TRIES,
+                )
+            else:
+                return
+
+
+def _write_once(target: Path, temps: str, text: str) -> None:
+    """One try of ``_write_json``: write a new temporary file and rename it
+    to ``target``."""
     temp = target.with_name(temps.replace("*", secrets.token_hex(4)))
     fd = os.open(
         temp,
@@ -601,8 +660,8 @@ def _write_json(tree: Path, path: str, value: Any, temps: str) -> None:
 
 def read_plan(tree: Path) -> list[dict[str, Any]]:
     """The steps of the plan file of ``tree``. A missing, refused or bad
-    file gives no steps. A step that is not a JSON object is skipped."""
-    drop_plan_temps(tree)
+    file gives no steps. A step that is not a JSON object is skipped. It
+    removes no temporary file (TASK-148)."""
     items = _read_json(tree, PLAN_FILE, MAX_PLAN_BYTES)
     if not isinstance(items, list):
         return []
@@ -617,8 +676,8 @@ def write_plan(tree: Path, items: Iterable[Mapping[str, Any]]) -> None:
 
 def read_goal(tree: Path) -> dict[str, Any] | None:
     """The goal file of ``tree`` as a JSON object, or ``None`` when it is
-    missing, refused or bad. It runs in a thread."""
-    _drop_temps(tree, GOAL_TEMPS)
+    missing, refused or bad. It runs in a thread. It removes no temporary
+    file (TASK-148)."""
     data = _read_json(tree, GOAL_FILE, MAX_GOAL_BYTES)
     return data if isinstance(data, dict) else None
 
@@ -681,6 +740,8 @@ __all__ = [
     "MAX_TREE_RUNS",
     "PLAN_FILE",
     "TARGET_TOTAL_BYTES",
+    "TEMP_PATTERNS",
+    "WRITE_TRIES",
     "BrainError",
     "BrainFiles",
     "RunSize",
@@ -695,6 +756,7 @@ __all__ = [
     "history_root",
     "is_brain_parts",
     "is_brain_path",
+    "is_temp",
     "lacking",
     "missing",
     "prune_plan",
