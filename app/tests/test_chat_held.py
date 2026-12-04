@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,7 @@ from hagent_app.providers.errors import BudgetExceededError
 from hagent_app.providers.meter import OperatorTurn
 from hagent_app.router import store as router_store
 from hagent_app.router.component import RouterComponent
+from hagent_app.router.config import RouterConfig
 from hagent_app.router.models import InvocationRequest
 from hagent_app.storage import Database
 from helpers.wait import wait_until
@@ -219,3 +221,68 @@ async def test_a_free_budget_keeps_one_chat_message_at_a_time(henv: Env) -> None
         [first.invocation_id],
         [second.invocation_id],
     ]
+
+
+async def _held(env: Env, ident: str) -> None:
+    """Wait until the budget holds the chat message ``ident``. The hold
+    callback runs when the reason is set, so the router lane is free."""
+
+    def held() -> bool:
+        state = env.waker.chat_state(ident)
+        return state is not None and state["reason"] == BUDGET_HELD
+
+    await wait_until(held)
+
+
+async def test_held_messages_still_count_toward_the_chat_queue(henv: Env) -> None:
+    """The pending wake keeps a bounded number of chat messages, so a held
+    message still takes a place in the chat queue. With the installation
+    budget spent, the message after a full queue gets ``queue_full``."""
+    env = henv
+    agent = await env.agent()
+
+    async def spent(_agent_id: str) -> Decimal | None:
+        return Decimal(0)
+
+    env.waker.parts.budget_left = spent
+    env.waker.parts.operator_left = spent
+    router = RouterComponent(turns=None)  # type: ignore[arg-type]
+    router.code = ChatCode(env.waker)
+    await router.start(_ctx(env.db, env.base))
+    size = RouterConfig().assist_queue_size
+    try:
+        handles = []
+        for n in range(size):
+            handles.append(await router.submit(_flagged(agent, f"message {n}")))
+            await _held(env, handles[-1].invocation_id)
+        refused = await router.submit(_flagged(agent, "one too many"))
+        result = await asyncio.wait_for(refused.result(), 5)
+        assert (result.status, result.error_code) == ("error", "queue_full")
+        assert env.starter.turns == []
+        pending = await env.pending(agent)
+        assert len(pending.chat) == size
+        assert all(not h.done() for h in handles)
+    finally:
+        await router.stop()
+
+
+async def test_a_budget_stop_marks_a_waiting_message_as_held(henv: Env) -> None:
+    """A message that waits for a running turn gets the budget reason when
+    the budget stops that turn."""
+    env = henv
+    agent = await env.agent()
+    env.starter.gate = asyncio.Event()
+    env.starter.outcome = TurnOutcome(ok=False, error="spent", held=True)
+    await env.waker.chat(agent.id, {"invocation_id": "inv-0", "text": "first"})
+    await wait_until(lambda: bool(env.starter.turns))
+    held: list[str] = []
+    await env.waker.send_chat(
+        agent.id, "inv-1", "hello", on_held=lambda: held.append("inv-1")
+    )
+    assert held == []
+    env.starter.gate.set()
+    await env.waker.idle()
+    assert held == ["inv-1"]
+    state = env.waker.chat_state("inv-1")
+    assert state is not None
+    assert (state["state"], state["reason"]) == ("pending", BUDGET_HELD)

@@ -1624,6 +1624,10 @@ class Waker:
             state.turn = None
             state.reloaded = False
             self._settle_chat(started, outcome, kept)
+            if outcome.held:
+                # The budget stopped the turn: each pending chat message
+                # waits for it too, and frees the chat queue (TASK-151).
+                self._mark_held(agent.id, BUDGET_HELD)
 
     def _settle_chat(self, started: _Started, outcome: TurnOutcome, kept: bool) -> None:
         """End or reopen the chat tickets of a turn that ended. ``kept``: a

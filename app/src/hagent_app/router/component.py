@@ -158,7 +158,10 @@ def _mode_refusal(mode: Mode, size: int, lane: _Lane) -> tuple[str, str] | None:
     """The refusal of the concurrency mode for a new invocation, or None."""
     if mode == "single" and lane.busy:
         return BUSY, "the agent is busy (mode single)"
-    if mode == "queued" and lane.busy and len(lane.waiting) >= size:
+    # A chat message that the budget holds still counts (TASK-151): the
+    # pending wake keeps a bounded number of chat messages.
+    held = lane.held
+    if mode == "queued" and (lane.busy or held) and len(lane.waiting) + held >= size:
         return QUEUE_FULL, f"the queue holds {size}"
     if mode == "parallel" and len(lane.active) >= size:
         return QUEUE_FULL, f"{size} invocations run"
@@ -435,6 +438,11 @@ class _Lane:
     @property
     def active(self) -> list[_Job]:
         return [j for j in self.running if j.cancel_reason is None and not j.released]
+
+    @property
+    def held(self) -> int:
+        """The running chat messages that the budget holds (TASK-151)."""
+        return sum(1 for j in self.running if j.released and j.cancel_reason is None)
 
     @property
     def busy(self) -> bool:

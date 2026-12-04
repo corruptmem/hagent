@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-04 14:37'
-updated_date: '2026-12-04 14:45'
+updated_date: '2026-12-04 14:52'
 labels:
   - app
   - bug
@@ -36,6 +36,8 @@ Live 2026-12-04: a code agent's chat invocation from before the 0.5.38 upgrade h
 3. Waker: unflagged pending messages get BUDGET_HELD when an operator turn starts or finds no flagged message; _held returns BUDGET_HELD for an unflagged message during an operator turn; a turn that the budget stops reopens its messages as held.
 4. Keep one chat message at a time while the budget is free (one turn per message, no shared reply).
 5. Tests in app/tests/test_chat_held.py (live case), design 9.6 text, changes/TASK-151.md.
+
+6. Held messages still count toward the chat queue size (_Lane.held in _mode_refusal), so the bounded pending wake (MAX_ITEMS 50) never drops a message without notice. A turn that the budget stops marks the other pending chat messages held.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -45,4 +47,6 @@ Cause: the router chat lane (conversation 'chat', mode queued) kept the first me
 Fix: release the lane only when the waker holds the message for the budget (on_held), at send time or later (operator turn starts, no flagged message, budget-stopped turn). Releasing on every hand-off was rejected: two messages in one turn get the same reply text in the timeline.
 Behaviour change: held messages that run when the budget is free run in one turn and get the same reply.
 Tests: test_chat_held.py (4 tests). The live-case test times out with on_held=None in the router. Touched suites (test_chat_held, test_code_chat, test_operator_turns, test_code_wakes, test_router, test_chat, test_changelog) pass; ruff and mypy pass. Full check not run (lead runs it after merge).
+
+Review follow-up: a released job was neither waiting nor active, so held messages had no bound; Wake.add_chat keeps the last 50 and would drop the oldest without notice. _mode_refusal now counts held jobs (waiting + held >= assist_queue_size, default 10). A turn stopped by the budget now calls _mark_held for the other pending messages. I did not spawn _after on a held turn: if budget_left reports free while the meter refuses, it could loop. Tests: 6 in test_chat_held.py, stable over 8 runs; touched suites pass.
 <!-- SECTION:NOTES:END -->
