@@ -471,12 +471,21 @@ class ToolExecutor:
         # accepted request (``approved_request``) waits for no person
         # either: the gate checks it against the request.
         code_waits = from_code and not ctx.deferred and ctx.approved_request is None
-        if approval_needed and (code_waits or ctx.shadow):
+        if approval_needed and code_waits:
             return await self._deny(
                 call,
                 APPROVAL_REQUIRED,
                 "the call needs approval, and a call from code cannot wait for "
                 "it; the conversation of the agent can ask for an approved call",
+            )
+        if approval_needed and ctx.shadow:
+            # A recorded write sends no approval request (TASK-146 follow-up
+            # TASK-147). The text must stay true for a conversation call.
+            return await self._deny(
+                call,
+                APPROVAL_REQUIRED,
+                "the call needs approval, and no approval can be asked for it "
+                "now; ask the operator in the chat",
             )
 
         # A dry run stops here for a call that writes or needs approval. It
