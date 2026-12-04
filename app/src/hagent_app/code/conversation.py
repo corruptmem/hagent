@@ -60,9 +60,9 @@ merged wake reasons. The runner runs one Pydantic AI agent run:
   context small: the clamp of a runaway part, the superseded file reads,
   ``ClearToolResults`` (also the arguments of the old tool calls, for
   example the content of a file write), then ``SummarizingCompaction``
-  with the summary model of the definition. The summary tier keeps a
-  recent tail of a quarter of the target in tokens, not a count of
-  messages.
+  with the ``compaction`` job model (the chat model when it is unset).
+  The summary tier keeps a recent tail of a quarter of the target in
+  tokens, not a count of messages.
 - **Update entries.** The change lines of each ``agent_toml_applied`` and
   ``agent_toml_apply_failed`` event (``code/declarations.py``) go into the
   next turn prompt as update entries, in the form of the history of

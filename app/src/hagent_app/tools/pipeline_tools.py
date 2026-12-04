@@ -388,7 +388,8 @@ class SelfAskModel(Tool):
     group = "self"
     description = (
         "Ask an allowed chat model one question and get its text answer. "
-        "The model is your fallback model, your summary model or a model of "
+        "The model is your chat (fallback) model, your summary model "
+        "(pipeline agents), a job model (code agents) or a model of "
         "your allowlist (self.get_pipeline shows core.guardrails.models). It "
         "gets no tools and no history: put what it needs in 'question'. The "
         "call counts towards your budget."

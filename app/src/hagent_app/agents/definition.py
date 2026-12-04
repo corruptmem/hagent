@@ -901,8 +901,8 @@ class Guardrails(_Model):
     """The limits of the core that the agent cannot change (design 7.1).
 
     - ``models``: the allowlist of models that handlers may use, with a
-      price limit for each. The fallback model and the summary model are
-      always allowed.
+      price limit for each. The fallback model, the summary model and the
+      job models are always allowed.
     - ``max_chain_depth``: the most handlers that one invocation passes.
     - ``max_model_calls``: the most model calls of handlers in one
       invocation. ``None`` (the default) sets no limit for one invocation:
