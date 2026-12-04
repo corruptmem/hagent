@@ -301,12 +301,21 @@ An `event` invocation of a `state_changed` subscription:
  "count": 2,
  "changes": [{"origin": "external", "own": false, "time": "...",
    "entity_id": "light.<room>",
-   "old_state": {"state": "off", "attributes": {}, "last_changed": "..."},
-   "new_state": {"state": "on", "attributes": {}, "last_changed": "..."}}]}
+   "old_state": {"state": "off", "attributes": {}, "last_changed": "...",
+                 "last_updated": "...", "last_reported": "..."},
+   "new_state": {"state": "on", "attributes": {}, "last_changed": "...",
+                 "last_updated": "...", "last_reported": "..."}}]}
 ```
 
 - `count` is the number of changes in the debounce period. `changes` holds
   the last `scheduler.max_changes_per_delivery` of them, in order.
+- `old_state` and `new_state` each have `state`, `attributes` and the three
+  times of a state read: `last_changed`, `last_updated` and
+  `last_reported` ("HA state times"). An attribute-only update moves
+  `last_updated`, but not `last_changed`. HA before 2024.3 sends no
+  `last_reported`. The delivery then gives `last_updated` in its place, as
+  the state cache does. `old_state` is null for a new entity. `new_state`
+  is null for a removed entity.
 - A subscription to another event type gives `events` in place of
   `changes`. Each entry has `origin`, `own`, `time` and `data`.
 

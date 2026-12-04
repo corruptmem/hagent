@@ -1395,6 +1395,8 @@ def _seen(state: TemplateState | None) -> dict[str, Any] | None:
         "state": state.state,
         "attributes": plain_data(state.attributes),
         "last_changed": state.last_changed.isoformat(),
+        "last_updated": state.last_updated.isoformat(),
+        "last_reported": state.last_reported.isoformat(),
     }
 
 

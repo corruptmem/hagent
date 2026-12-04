@@ -1,0 +1,1 @@
+- Change: a `state_changed` delivery gives `last_updated` and `last_reported` for `old_state` and `new_state`, next to `last_changed`. An agent can tell an attribute-only update from a value change, and can merge event times with state reads. When HA sends no `last_reported`, the delivery gives `last_updated` in its place, as the state cache does (TASK-141).

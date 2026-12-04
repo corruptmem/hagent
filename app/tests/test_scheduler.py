@@ -537,6 +537,74 @@ async def test_a_report_with_the_same_value_triggers_no_subscription(
         assert env.router.requests[0].data["count"] == 1
 
 
+async def test_a_delivered_state_has_the_three_times(
+    home: FakeHA, tmp_path: Path
+) -> None:
+    """Task-141: old_state and new_state carry the times of a state read."""
+    times = ("last_changed", "last_updated", "last_reported")
+    async with scheduler_env(home, tmp_path) as env:
+        agent = await env.agent(scheduling__debounce_seconds=0, **READ_HALL)
+        await env.create(agent, "subscription", {"entity_ids": ["light.hall"]})
+        # Give the entity a full HA state first, then take its times.
+        await home.set_state("light.hall", "off", {"brightness": 10})
+        await wait_until(lambda: len(env.router.requests) == 1, 4.0)
+        env.router.requests.clear()
+        before = dict(home.states["light.hall"])
+        await asyncio.sleep(0.01)
+        # An attribute-only update: last_changed stays, last_updated moves.
+        attributes = {**before["attributes"], "brightness": 99}
+        await home.set_state("light.hall", before["state"], attributes)
+        await wait_until(lambda: len(env.router.requests) == 1, 4.0)
+        change = env.router.requests[0].data["changes"][0]
+        old, new = change["old_state"], change["new_state"]
+        assert {k: old[k] for k in times} == {k: before[k] for k in times}
+        assert set(new) == {"state", "attributes", *times}
+        after = home.states["light.hall"]
+        assert {k: new[k] for k in times} == {k: after[k] for k in times}
+        assert new["last_changed"] == before["last_changed"]
+        assert new["last_updated"] > before["last_updated"]
+        # A removed entity has no new state.
+        await home.remove_state("light.hall")
+        await wait_until(lambda: len(env.router.requests) == 2, 4.0)
+        gone = env.router.requests[1].data["changes"][0]
+        assert gone["new_state"] is None
+        assert gone["old_state"]["last_reported"] == after["last_reported"]
+
+
+async def test_a_delivered_state_without_last_reported_uses_last_updated(
+    home: FakeHA, tmp_path: Path
+) -> None:
+    """HA before 2024.3 sends no last_reported, as in the state cache."""
+    async with scheduler_env(home, tmp_path) as env:
+        agent = await env.agent(scheduling__debounce_seconds=0, **READ_HALL)
+        await env.create(agent, "subscription", {"entity_ids": ["light.hall"]})
+        stamp = datetime.now(UTC).isoformat()
+        await home.fire_event(
+            "state_changed",
+            {
+                "entity_id": "light.hall",
+                "old_state": None,
+                "new_state": {
+                    "entity_id": "light.hall",
+                    "state": "on",
+                    "attributes": {},
+                    "last_changed": stamp,
+                    "last_updated": stamp,
+                },
+            },
+        )
+        await wait_until(lambda: len(env.router.requests) == 1, 4.0)
+        change = env.router.requests[0].data["changes"][0]
+        assert change["old_state"] is None
+        assert change["new_state"] == {
+            "state": "on",
+            "attributes": {},
+            "last_changed": stamp,
+            "last_updated": stamp,
+            "last_reported": stamp,
+        }
+
+
 async def test_a_longer_spec_debounce_wins(home: FakeHA, tmp_path: Path) -> None:
     async with scheduler_env(home, tmp_path) as env:
         agent = await env.agent(scheduling__debounce_seconds=0.1, **READ_HALL)

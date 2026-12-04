@@ -1592,12 +1592,22 @@ def _describe(item: store.Item) -> str:
 
 
 def _slim(state: Any) -> dict[str, Any] | None:
+    """The delivered form of one HA state, or ``None``.
+
+    It keeps the value, the attributes and the three times, as the state
+    reads give them. HA before 2024.3 sends no ``last_reported``. The state
+    then uses ``last_updated``, as ``State.from_ha`` does. The same is true
+    for a missing ``last_changed``.
+    """
     if not isinstance(state, Mapping):
         return None
+    last_updated = state.get("last_updated")
     return {
         "state": state.get("state"),
         "attributes": state.get("attributes") or {},
-        "last_changed": state.get("last_changed"),
+        "last_changed": state.get("last_changed") or last_updated,
+        "last_updated": last_updated,
+        "last_reported": state.get("last_reported") or last_updated,
     }
 
 
