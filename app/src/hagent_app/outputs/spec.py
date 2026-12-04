@@ -392,12 +392,16 @@ def same_write(
 ) -> bool:
     """True if two writes have the same value and the same attributes.
 
-    The check compares the JSON forms, not Python values: ``1 == True`` and
-    ``1 == 1.0`` are true in Python, but HA shows them differently.
+    The value check uses Python equality, so ``21`` after ``21.0`` is a
+    confirmation. ``check_value`` refuses a bool for a number and a number
+    for a binary_sensor, so ``1`` and ``True`` cannot both be valid values
+    of one output. The attribute check compares the JSON forms: an
+    attribute can be ``1``, ``1.0`` or ``true``, and HA shows them
+    differently.
     """
-    return _canonical(value) == _canonical(other) and _canonical(
-        attributes or {}
-    ) == _canonical(other_attributes or {})
+    return value == other and _canonical(attributes or {}) == _canonical(
+        other_attributes or {}
+    )
 
 
 def _canonical(value: Any) -> str:

@@ -60,6 +60,13 @@ from test_tool_executor import (
 INVOCATION = "inv-shadow"
 CONTROL_KITCHEN = {"level": "control", "scope": {"areas": ["kitchen"]}}
 ROOM_OUTPUT = {"key": "room", "name": "Room", "platform": "sensor"}
+TEMP_OUTPUT = {
+    "key": "temp",
+    "name": "Temperature",
+    "platform": "sensor",
+    "unit": "°C",
+    "state_class": "measurement",
+}
 OLD_BOOLEAN = {"id": "guest", "name": "Guest mode", "icon": None}
 ADMIN_UPDATE = {
     "command": {
@@ -666,6 +673,26 @@ async def test_a_recorded_output_write_keeps_its_attributes(h: Harness) -> None:
         '{"source": "a"}',
         '{"source": "b"}',
     ]
+
+
+async def test_a_recorded_write_compares_values_by_equality(h: Harness) -> None:
+    """Review of TASK-152: as in live mode, 21.0 then 21 with the same
+    attributes is a confirmation, and {"a": 1} then {"a": true} is a
+    change."""
+    assert h.outputs is not None
+    agent = await h.agent(kind="code", mode="shadow", tools__self=True)
+    await h.outputs.component.create(agent.id, "output", TEMP_OUTPUT)
+    ctx = ToolContext(agent, invocation_id=INVOCATION, record_own=True)
+
+    async def write(value: Any, attributes: dict[str, Any]) -> Any:
+        args = {"values": {"temp": value}, "attributes": {"temp": attributes}}
+        result = await h.executor.execute(ctx, "output.set", args)
+        assert result.ok, result.error
+        return (result.data["changed"], result.data["confirmed"])
+
+    assert await write(21.0, {"a": 1}) == (["temp"], [])
+    assert await write(21, {"a": 1}) == ([], ["temp"])
+    assert await write(21, {"a": True}) == (["temp"], [])
 
 
 async def test_a_refused_shadow_write_does_not_name_the_mode(h: Harness) -> None:

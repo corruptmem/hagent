@@ -56,7 +56,6 @@ from hagent_app.outputs.overview import LinkState
 from hagent_app.outputs.overview import overview as output_overview
 from hagent_app.outputs.spec import (
     KEY_PATTERN,
-    MAX_ATTRIBUTES_BYTES,
     MAX_DEVICES,
     OutputSpec,
     OutputValueError,
@@ -81,10 +80,10 @@ MAX_CHANGES_PER_WINDOW = 120
 RATE_WINDOW_SECONDS = 60.0
 # The room for the value of one output in the link form (review R2): a text
 # of 255 characters is at most 1530 bytes as JSON (``\\u`` escapes), and
-# ``value_at`` adds about 30 bytes. The attributes (TASK-152) add at most
-# MAX_ATTRIBUTES_BYTES in the encoding of the link, which the room holds
-# in full (the spec form below has an empty object).
-VALUE_ROOM_BYTES = 1600 + MAX_ATTRIBUTES_BYTES
+# ``value_at`` adds about 30 bytes. The room does not hold the attributes
+# (TASK-152): the size check counts them at their actual size, and a write
+# with attributes that do not fit fails (``_link_size``).
+VALUE_ROOM_BYTES = 1600
 
 
 def _now() -> str:
@@ -103,24 +102,65 @@ def _int_param(text: str | None, name: str, *, minimum: int) -> int | None:
     return value
 
 
+def _link_size(
+    rows: list[OutputRow], attributes: Mapping[str, Mapping[str, Any]] | None = None
+) -> int:
+    """The largest size of the outputs in the link, in bytes.
+
+    Each value counts at its largest size (``VALUE_ROOM_BYTES``). The
+    attributes count at their actual size. ``attributes`` replaces the
+    attributes of the outputs that it names.
+    """
+    new = attributes or {}
+    specs = [
+        {
+            **r.link(),
+            "value": None,
+            "attributes": dict(new[r.key]) if r.key in new else r.attributes,
+        }
+        for r in rows
+    ]
+    size = len(json.dumps(specs, ensure_ascii=False).encode())
+    return size + len(rows) * VALUE_ROOM_BYTES
+
+
 def _check_link_size(conn: sqlite3.Connection, agent_id: str) -> None:
     """Refuse a spec change that makes the outputs too large for the link.
 
     The link leaves out the outputs of an agent whose list has more than
     ``MAX_OUTPUTS_BYTES`` (review R2). This check counts each value at its
     largest size, so that no later value write can pass the link bound.
+    It counts the current attributes at their actual size. A write with
+    attributes has its own check (``set_values``). A write without
+    attributes only makes the attributes smaller, so it cannot fail.
     """
     from hagent_app.link.protocol import MAX_OUTPUTS_BYTES  # noqa: PLC0415 - cycle
 
-    rows = store.list_for(conn, agent_id)
-    specs = [{**r.link(), "value": None, "attributes": {}} for r in rows]
-    size = len(json.dumps(specs, ensure_ascii=False).encode())
-    size += len(rows) * VALUE_ROOM_BYTES
+    size = _link_size(store.list_for(conn, agent_id))
     if size > MAX_OUTPUTS_BYTES:
         raise StoreError(
             "outputs_too_large",
             f"your outputs can have up to {size} bytes in the HA link, more "
             f"than {MAX_OUTPUTS_BYTES}; delete outputs or shorten their options",
+        )
+
+
+def _check_attributes_size(
+    rows: list[OutputRow], attributes: Mapping[str, Mapping[str, Any]]
+) -> None:
+    """Refuse a write whose attributes make the outputs too large for the
+    link (TASK-152). A write without attributes never fails here."""
+    from hagent_app.link.protocol import MAX_OUTPUTS_BYTES  # noqa: PLC0415 - cycle
+
+    if not any(attributes.values()):
+        return
+    size = _link_size(rows, attributes)
+    if size > MAX_OUTPUTS_BYTES:
+        raise StoreError(
+            "outputs_too_large",
+            f"with these attributes your outputs can have up to {size} bytes "
+            f"in the HA link, more than {MAX_OUTPUTS_BYTES}; write fewer or "
+            "shorter attributes, or write the values without attributes",
         )
 
 
@@ -575,6 +615,9 @@ class OutputsComponent:
                         )
                     except OutputValueError as err:
                         raise StoreError("invalid_value", str(err)) from None
+                _check_attributes_size(
+                    list(rows.values()), {row.key: a for row, _, a in checked}
+                )
 
                 def same(row: OutputRow, value: Any, attrs: dict[str, Any]) -> bool:
                     # The attributes are part of the value (TASK-152): a

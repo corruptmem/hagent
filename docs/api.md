@@ -3480,7 +3480,7 @@ field `attributes`: an object, empty for none.
 | `self.update` | `kind: "output"`, `item_id`, `spec` | The output. An unchanged spec changes nothing and sends no snapshot. Errors: `not_owner`, `invalid_spec`, `fixed_field`, `unknown_device`, `outputs_too_large`. |
 | `self.delete` | `kind: "output"`, `item_id` | `{"deleted": "<item ID>"}`. HA removes the entity. Error: `not_owner`. |
 | `self.set_enabled` | `kind: "output"` | Always `not_supported`: an output has no on and off state. |
-| `output.set` | `values`: an object from key to value, 1 to 50 keys. Optional `attributes`: an object from a key of `values` to its attributes (see "Output attributes") | `{"changed": [keys], "confirmed": [keys], "at": "<time>"}`. Errors: `unknown_output`, `invalid_value`, `rate_limited`. |
+| `output.set` | `values`: an object from key to value, 1 to 50 keys. Optional `attributes`: an object from a key of `values` to its attributes (see "Output attributes") | `{"changed": [keys], "confirmed": [keys], "at": "<time>"}`. Errors: `unknown_output`, `invalid_value`, `rate_limited`, `outputs_too_large` (the attributes make the outputs too large for the HA link). |
 
 `output.set` belongs to the `self` group. The agent ID comes from the
 invocation, so a key resolves among the outputs of the calling agent only.

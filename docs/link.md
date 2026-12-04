@@ -213,8 +213,10 @@ the `outputs` list is larger than 1 MiB. When a `hello` is larger than
 fits. In both cases the snapshot has `outputs_withheld: true`, and the app
 logs one error when an agent goes into this state and one line when it
 comes out. A create or an update of an output that can pass the 1 MiB
-bound fails (`outputs_too_large`), so the bound only protects against
-bugs.
+bound fails (`outputs_too_large`). A value write with attributes that
+make the list pass the bound also fails (`outputs_too_large`). A value
+write without attributes cannot fail on size. So the bound only protects
+against bugs.
 - The entity offers no service. No HA user, automation or other agent can
   set its value. Other agents read it as a normal HA entity.
 

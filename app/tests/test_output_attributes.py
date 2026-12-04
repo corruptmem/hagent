@@ -117,11 +117,12 @@ def test_the_size_bound_counts_the_link_encoding() -> None:
         check_attributes("k", wide)
 
 
-def test_same_write_compares_json_not_python_equality() -> None:
+def test_same_write_compares_the_value_by_equality_and_the_attributes_as_json() -> None:
     assert same_write(1, {}, 1, None)
-    assert not same_write(True, {}, 1, {})
-    assert not same_write(1, {}, 1.0, {})
+    assert same_write(21, {}, 21.0, {})
+    assert same_write(21.0, {"a": 1}, 21, {"a": 1})
     assert not same_write("a", {"x": 1}, "a", {"x": True})
+    assert not same_write("a", {"x": 1}, "a", {"x": 1.0})
     assert not same_write("a", {"x": 1}, "a", {})
     assert same_write("a", {"x": 1, "y": 2}, "a", {"y": 2, "x": 1})
 
@@ -162,6 +163,7 @@ async def test_attributes_are_part_of_the_value(env: Env) -> None:
 
 
 async def test_a_switch_between_one_and_true_is_a_change(env: Env) -> None:
+    """An attribute compares as JSON: {"x": 1} then {"x": true} is a change."""
     agent = await env.agent()
     await _create(env, agent, ROOM)
     await _tool(env, agent, {"values": {"room": "a"}, "attributes": {"room": {"x": 1}}})
@@ -170,6 +172,69 @@ async def test_a_switch_between_one_and_true_is_a_change(env: Env) -> None:
     )
     assert result.data["changed"] == ["room"]
     assert (await _rows(env, agent))["room"]["attributes"] == {"x": True}
+
+
+async def test_a_whole_float_then_an_int_is_a_confirmation(env: Env) -> None:
+    """Review of TASK-152: the value compares by Python equality, as before
+    TASK-152, so 21.0 then 21 with the same attributes is a confirmation."""
+    agent = await env.agent()
+    await _create(env, agent, TEMP)
+    first = await _tool(
+        env, agent, {"values": {"temp": 21.0}, "attributes": {"temp": {"a": 1}}}
+    )
+    assert first.data["changed"] == ["temp"]
+    result = await _tool(
+        env, agent, {"values": {"temp": 21}, "attributes": {"temp": {"a": 1}}}
+    )
+    assert (result.data["changed"], result.data["confirmed"]) == ([], ["temp"])
+
+
+async def test_attributes_that_do_not_fit_the_link_fail_at_write(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of TASK-152: the value room holds no attributes. A write with
+    attributes that make the outputs too large for the link fails and
+    stores nothing. A write without attributes still passes."""
+    from hagent_app.link import protocol  # noqa: PLC0415 - patched below
+    from hagent_app.outputs import component  # noqa: PLC0415 - read below
+
+    agent = await env.agent()
+    await _create(env, agent, ROOM)
+    one = len(json.dumps(await env.outputs.link_outputs(agent.id)))
+    monkeypatch.setattr(
+        protocol, "MAX_OUTPUTS_BYTES", one + component.VALUE_ROOM_BYTES + 20
+    )
+    small = {"values": {"room": "Hall"}, "attributes": {"room": {"a": 1}}}
+    result = await _tool(env, agent, small)
+    assert result.ok, result.error
+    big = {"values": {"room": "Hall"}, "attributes": {"room": {"a": "x" * 200}}}
+    result = await _tool(env, agent, big)
+    assert result.error_code == "outputs_too_large"
+    assert (await _rows(env, agent))["room"]["attributes"] == {"a": 1}
+    monkeypatch.setattr(protocol, "MAX_OUTPUTS_BYTES", one + component.VALUE_ROOM_BYTES)
+    result = await _tool(env, agent, {"values": {"room": "x" * 255}})
+    assert result.ok, result.error
+    assert result.data["changed"] == ["room"]
+
+
+async def test_500_plain_outputs_fit_the_link(env: Env) -> None:
+    """Review of TASK-152: guardrails.max_outputs allows 500. At that bound,
+    plain outputs can still be created and updated."""
+    agent = await env.agent(guardrails__max_outputs=500)
+    have = len(await _rows(env, agent))
+    created = {}
+    for i in range(500 - have):
+        spec = {**ROOM, "key": f"room{i}", "name": f"Room {i}"}
+        created[i] = await env.outputs.create(agent.id, "output", spec)
+    assert len(await _rows(env, agent)) == 500
+    updated = await env.outputs.update(
+        agent.id, "output", created[0]["id"], {**ROOM, "key": "room0", "name": "R"}
+    )
+    assert updated["spec"]["name"] == "R"
+    result = await _tool(
+        env, agent, {"values": {"room0": "Hall"}, "attributes": {"room0": {"a": 1}}}
+    )
+    assert result.ok, result.error
 
 
 @pytest.mark.parametrize(
