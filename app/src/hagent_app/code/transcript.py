@@ -706,22 +706,32 @@ def cache_text(detail: Mapping[str, Any]) -> str:
     )
 
 
+def goal_write_text(detail: Mapping[str, Any]) -> str:
+    """The text of the note of one ``goal_write_failed`` event (TASK-148)."""
+    return (
+        "The app could not write the goal file "
+        f"({detail.get('error', 'unknown error')}). The goal change holds in "
+        "this turn only: the next turn reads the old goal file."
+    )
+
+
 _NOTE_TEXTS: Mapping[str, Callable[[Mapping[str, Any]], str]] = {
     REFUSAL_EVENT: refusal_text,
     CACHE_EVENT: cache_text,
+    goal_file.WRITE_FAILED_EVENT: goal_write_text,
 }
 
 
 def refusal_notes(
     conn: sqlite3.Connection, agent_id: str, turn_id: int
 ) -> list[dict[str, Any]]:
-    """The note parts of the ``refusal_recovery`` and ``cache_compaction``
-    events of one turn, in their order."""
+    """The note parts of the ``refusal_recovery``, ``cache_compaction`` and
+    ``goal_write_failed`` events of one turn, in their order."""
     rows = conn.execute(
         "SELECT kind, detail FROM code_repo_events WHERE agent_id = ? "
-        "AND kind IN (?, ?) AND json_valid(detail) "
+        "AND kind IN (?, ?, ?) AND json_valid(detail) "
         "AND json_extract(detail, '$.turn_id') = ? ORDER BY id",
-        (agent_id, REFUSAL_EVENT, CACHE_EVENT, turn_id),
+        (agent_id, REFUSAL_EVENT, CACHE_EVENT, goal_file.WRITE_FAILED_EVENT, turn_id),
     ).fetchall()
     notes: list[dict[str, Any]] = []
     for kind, raw in rows:

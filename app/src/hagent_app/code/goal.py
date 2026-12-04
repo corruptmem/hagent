@@ -487,6 +487,15 @@ STALL_QUESTION = (
 STALL_NO_GOAL = "(no goal distilled yet)."
 # The repository event of an operator action that ends an escalation.
 RESUMED_EVENT = "goal_resumed"
+# The repository event of a goal write that failed (TASK-148). The
+# transcript shows it as a note of the turn.
+WRITE_FAILED_EVENT = "goal_write_failed"
+# The text for the model when the goal write of a tool call failed.
+WRITE_FAILED = (
+    "The app could not write the goal file ({error}). The change holds in "
+    "this turn only: the next turn reads the old goal file. Call the tool "
+    "again; the operator sees the failure."
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -499,11 +508,14 @@ class GoalOperator:
       Return the request ID, or ``None`` when no operator can get it.
     - ``withdraw``: end an open question that the operator no longer needs
       to answer (the operator resumed the goal in another way).
+    - ``report``: record a failed goal write for the operator (TASK-148),
+      with the error text. ``None``: the failure is only logged.
     """
 
     open_requests: Callable[[], Awaitable[int]]
     ask: Callable[[str], Awaitable[str | None]]
     withdraw: Callable[[str], Awaitable[None]]
+    report: Callable[[str], Awaitable[None]] | None = None
 
 
 def escalated_at(goal: GoalFile) -> str | None:
@@ -631,6 +643,14 @@ class GoalState:
     carry: _Carry | None = None
     # A reason outside the goal woke the turn: an answer turn.
     answer: bool = False
+    # The error of the last goal write, or ``None`` after a good write
+    # (TASK-148).
+    write_error: str | None = None
+    # The operator got a report of a failed goal write in this turn.
+    write_reported: bool = False
+    # Serialises the saves of the turn, so that the newest goal is the last
+    # write (TASK-148): the goal tools can run in parallel.
+    _save_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
 
     @property
     def sha(self) -> str:
@@ -741,7 +761,9 @@ class GoalState:
             msg = "the content is not a valid goal file"
             raise ModelRetry(msg)
         self.goal = goal
-        await self.save()
+        if not await self.save():
+            msg = self._saved("", ok=False)
+            raise ModelRetry(msg)
         return "The app wrote the goal file."
 
     async def resume_on(self, decided: frozenset[str]) -> bool:
@@ -784,23 +806,52 @@ class GoalState:
         self.distil = self.has_operator and goal.status == "stale"
         return True
 
-    async def save(self) -> None:
+    async def save(self) -> bool:
         """Write the goal file. A file over ``MAX_GOAL_BYTES`` first loses
-        its oldest history events and verdicts. A failure is logged."""
-        goal = self.goal
-        if goal is None:
-            return
-        data = goal.model_dump(mode="json")
-        while not brain.goal_fits(data) and (goal.history or goal.verdicts):
-            if goal.history:
-                del goal.history[: max(1, len(goal.history) // 4)]
-            else:
-                del goal.verdicts[0]
+        its oldest history events and verdicts. Return False when the write
+        failed (TASK-148): ``write_error`` then holds the error, the turn
+        prompt tells the agent, and the operator gets one report for each
+        turn (``GoalOperator.report``)."""
+        async with self._save_lock:
+            goal = self.goal
+            if goal is None:
+                return True
             data = goal.model_dump(mode="json")
+            while not brain.goal_fits(data) and (goal.history or goal.verdicts):
+                if goal.history:
+                    del goal.history[: max(1, len(goal.history) // 4)]
+                else:
+                    del goal.verdicts[0]
+                data = goal.model_dump(mode="json")
+            try:
+                await asyncio.to_thread(brain.write_goal, self.tree, data)
+            except Exception as err:
+                _LOG.exception("the goal write failed")
+                self.write_error = f"{type(err).__name__}: {err}"[:MAX_DETAIL]
+            else:
+                self.write_error = None
+                return True
+        await self._report_write()
+        return False
+
+    def _saved(self, text: str, ok: bool) -> str:
+        """The text of a goal tool after its save: ``text``, or the
+        failure text when the save failed."""
+        if ok:
+            return text
+        return WRITE_FAILED.format(error=self.write_error or "unknown error")
+
+    async def _report_write(self) -> None:
+        """Report a failed goal write to the operator, once for each turn.
+        A failure of the report is logged."""
+        link = self.operator_link
+        if self.write_reported or link is None or link.report is None:
+            return
+        self.write_reported = True
         try:
-            await asyncio.to_thread(brain.write_goal, self.tree, data)
+            await link.report(self.write_error or "unknown error")
         except Exception:
-            _LOG.exception("the goal write failed")
+            _LOG.exception("cannot report the failed goal write")
 
     @staticmethod
     def _fits(goal: GoalFile) -> bool:
@@ -865,10 +916,11 @@ class GoalState:
         else:
             goal.event(at, self.turn, "wait_ended", milestone)
             text = "The milestone no longer waits."
-        await self.save()
-        return (
+        ok = await self.save()
+        return self._saved(
             f"{text} While each open milestone waits, a turn without progress "
-            "does not count toward an escalation."
+            "does not count toward an escalation.",
+            ok,
         )
 
     async def progress(self) -> bool:
@@ -990,9 +1042,11 @@ class GoalState:
         self.distil = False
         await self._prune_waits()
         self.changed = self.changed or fresh
-        await self.save()
+        ok = await self.save()
         listed = criteria_text(goal.criteria)
-        return f"The goal is set ({goal.status}). Done criteria:\n{listed}"
+        return self._saved(
+            f"The goal is set ({goal.status}). Done criteria:\n{listed}", ok
+        )
 
     async def claim_goal_done(self, summary: str, evidence: list[EvidenceInput]) -> str:
         """Record a claim that the goal is met."""
@@ -1029,11 +1083,12 @@ class GoalState:
             )
         goal.claim = claim
         goal.event(claim.at, self.turn, "claimed")
-        await self.save()
-        return (
+        ok = await self.save()
+        return self._saved(
             "The claim is recorded. The verifier checks it when you give the "
             "final text of the turn. A rejection comes back to you with the "
-            "reasons."
+            "reasons.",
+            ok,
         )
 
     def _placeholder(self) -> GoalFile:
@@ -1409,7 +1464,19 @@ class GoalState:
 
     def prompt_text(self) -> str:
         """The goal part of the turn prompt: the state that changes from
-        turn to turn, so the instructions stay the same."""
+        turn to turn, so the instructions stay the same. A failed goal write
+        at the turn start adds a note (TASK-148)."""
+        text = self._prompt_state()
+        if text and self.write_error is not None:
+            text += (
+                " The app could not write the goal file at the start of this "
+                f"turn ({self.write_error}). The goal above holds in this turn "
+                "only; the operator sees the failure."
+            )
+        return text
+
+    def _prompt_state(self) -> str:
+        """The goal state part of ``prompt_text``."""
         goal = self.goal
         if not self.has_operator:
             return ""
