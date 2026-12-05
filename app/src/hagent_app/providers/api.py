@@ -36,7 +36,8 @@ def catalogue_listing(
 
     - ``allowed``: the installation list of allowed models allows it;
     - ``price_known``: the meter has a price for it. When it is false (no
-      price, or a dynamic one), a call fails with ``price_unknown``, unless
+      price, or a dynamic one), a call fails with ``provider_error``
+      (``PriceUnknownError``), unless
       the setting ``unknown_price_reserve_usd`` is set."""
     entries = providers.catalogue.search(
         provider=provider, text=text, reasoning=reasoning

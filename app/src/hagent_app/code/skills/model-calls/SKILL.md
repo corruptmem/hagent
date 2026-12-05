@@ -158,7 +158,7 @@ for m in listing["models"]:
   `"allowed": false`. A call to such a model fails.
 - `"price_known": false` means that the app has no price for the model (no
   price, or one that changes per request). A call to it usually fails with
-  `provider_error` (`price_unknown`). Choose a model with
+  `provider_error` (`PriceUnknownError`). Choose a model with
   `"price_known": true`.
 - The call reads the catalogue of the app. It makes no model call and
   costs nothing.
