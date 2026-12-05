@@ -146,6 +146,7 @@ async def test_default_components_serve_the_api(
         "agents",
         "repos",
         "approvals",
+        "pins",
         "outputs",
         "inputs",
         "workspaces",
