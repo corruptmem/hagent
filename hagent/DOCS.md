@@ -17,21 +17,21 @@ the project: <https://github.com/corruptmem/hagent#installation>.
 
 1. Start the app. Open the web UI.
 2. On the Settings page, enter an API key for OpenAI or OpenRouter.
-3. On the Settings page, select the approvers. An approver is an HA user
-   who can accept or reject a tool call that needs approval. The app sends
-   approval notifications to the phones of the approver: the phones that
-   the HA Companion app registered, and that the `person` entity of the HA
-   user tracks. See "Approval notifications". To let an automation client
-   answer through the management API, select its HA user and mark it
-   **API only (no phone)**. An API-only approver gets no notification.
+3. Optional: on the Settings page, select who gets a notice when an agent
+   pins a question for you (**Pin notices**). The app sends the notice to
+   the phones of each selected HA user: the phones that the HA Companion
+   app registered, and that the `person` entity of the HA user tracks. See
+   "Pin notices".
 4. Install the hagent integration. HA then shows "hagent app found" under
    Settings > Devices & services. Select **Configure** to connect HA to the
    app.
 
-## Approval notifications
+## Pin notices
 
-The app sends an approval notification through the HA service
-`notify.mobile_app_<device name>` of each phone of an approver. HA names
+A **pin** is a chat message of an agent that waits for you. The app sends
+a pin notice through the HA service `notify.mobile_app_<device name>` of
+each phone of a selected user. The notice has no buttons. Open the chat
+of the agent to reply. HA names
 this service after the device name that the Companion app registered.
 
 When two phones have the same device name (for example an old phone that
@@ -43,12 +43,10 @@ see which one, so it sends nothing to that service. Do one of these:
 - Give one phone a new device name in the Companion app settings. A new
   name on the device page of HA does not change the service name.
 
-When a notification does not reach an approver, HA shows the repair issue
-"hagent approval notifications do not reach an approver", and the
-Approvals tab of the app lists the problems. The issue clears when the
-next check or send reaches each approver. The app checks when HA connects,
-when the approval settings change, and every 5 minutes while a problem
-stays.
+When a notice does not reach a phone, the app log names the problem.
+hagent has no approvals since TASK-159. An old repair issue
+"hagent approval notifications do not reach an approver" clears when the
+app connects to HA.
 
 ## Options
 

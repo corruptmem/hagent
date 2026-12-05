@@ -87,8 +87,8 @@ After the upgrade, the app sends one `hello` message:
   `result` message for it, and refuses `invoke` and `set_enabled` for it
   with the error code `agent_not_found`.
 - `approval_delivery` (revision 7) lists the approval delivery problems
-  (see "Approval delivery"). The app leaves the field out before it knows
-  them.
+  (see "Approval delivery"). Since TASK-159 the app always sends an empty
+  list.
 
 The `hello` list is complete. The integration removes the device of each
 agent that is not in the list. This step also removes an agent that the
@@ -446,7 +446,13 @@ the outputs, the app also leaves out `inputs` of the largest agents.
 
 ## Approval delivery
 
-An **approval delivery problem** (TASK-138) is a reason why an approval
+TASK-159 removed the approvals. The app now sends an empty
+`approval_delivery` list in each `hello` and sends no `approval_delivery`
+message. The empty list clears the repair issue of an older release. The
+integration keeps its handling, so an older app still works with it. The
+protocol revision stays 11. The rest of this section describes revision 7.
+
+An **approval delivery problem** (TASK-138) was a reason why an approval
 notification or a notice did not reach an approver. Examples: the approver
 has no notify target, a notify service matches two mobile_app devices with
 the same name, or HA refused the send. The app keeps the problems of the
@@ -739,20 +745,21 @@ marks the other caller data as data, not instructions (design section 19).
 This mark does not replace the rule above: a model can still follow text
 in the data.
 
-## Seam for approval notifications
+## Seam for phone notifications
 
-Task-16 sends approval notifications from the app, through
-`MobileAppNotifier`. The app cannot read the HA user or the webhook ID of a
+Task-16 sent approval notifications from the app, through
+`MobileAppNotifier`. TASK-159 removed the approvals. The pin notices
+(TASK-158) use the same phone lookup (`pins/phones.py`). The app cannot read the HA user or the webhook ID of a
 phone registration. A later version of the link can add a command from the
 app to the integration, for example `notify`, so that HA Core sends the
-notification to the registrations of an HA user. The app then sets
-`approvals.notifier` to a sender that uses this command. Version 1 has no
+notification to the registrations of an HA user. The pin notifier then
+uses this command. Version 1 has no
 command from the app to the integration.
 
 Such a command also removes the limit of two registrations with one device
 name (TASK-138). The legacy service `notify.mobile_app_<name>` goes to one
 of them only, and the app cannot see which one. So the app refuses that
-service and reports an approval delivery problem. The integration can read
+service and logs the problem. The integration can read
 the HA user and the webhook ID of each registration, and it can address
 one registration with `notify.mobile_app` and `target`.
 
@@ -778,7 +785,7 @@ knows. A new protocol number therefore stops every older integration.
 | 4 | Declared inputs of code agents: the snapshot field `inputs`, the command `input` and the error codes `unknown_input` and `invalid_value` (TASK-83). |
 | 5 | Spent budgets: the snapshot field `budgets` and its repair issues (TASK-131). |
 | 6 | Managed devices: the snapshot field `devices` and the output field `device` (TASK-137). |
-| 7 | Approval delivery problems: the `hello` field and the message `approval_delivery`, and their repair issue (TASK-138). |
+| 7 | Approval delivery problems: the `hello` field and the message `approval_delivery`, and their repair issue (TASK-138). Since TASK-159 the list is always empty. |
 | 8 | Shadow mode: the snapshot of a code agent in shadow mode holds its `outputs` and `devices` as in live mode (TASK-150). No new field. |
 | 9 | Output attributes: the output field `attributes` (TASK-152). |
 | 10 | Run durations: the snapshot fields `last_invocation` and `last_turn`, and at most one read of the durations for each agent in each 10 seconds (TASK-153). |

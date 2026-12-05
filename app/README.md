@@ -23,7 +23,6 @@ SIGINT.
 | `src/hagent_app/knowledge/` | Knowledge stores, documents, the search index, the embedding queue and the knowledge management API (task-11). See "Knowledge stores and search". |
 | `src/hagent_app/tools/` | The tool executor, the scope check, the HA registry snapshot, the audit log and the scope monitor (task-8). |
 | `src/hagent_app/settings/` | `SettingsComponent`: the settings store, the API keys and the settings API (task-20). See "Settings" below. |
-| `src/hagent_app/approvals/` | `ApprovalsComponent`: the approval gate of the tool executor, the notifier, the answer listener and the approvals API (task-16). See "Approvals" below. |
 | `src/hagent_app/turns/` | The agent turn (task-10) and the agent history in epochs (task-24). See "How to run an agent turn" below. |
 | `src/hagent_app/rules/` | The rule spec, the template sandbox, the rule store and the rule engine (task-13). See "Rules" below. |
 | `src/hagent_app/backtest/` | Invocation records, backtests, trials and the rule routes of the management API (task-14). See "Backtests and trials" below. |
@@ -154,8 +153,7 @@ the `start` of your component: `AgentReader(ctx.db)`. It has three methods:
 The definition is an `AgentDefinition` (`agents/definition.py`). The models
 are frozen and the lists are tuples. The tool executor (task-8) reads the
 scopes from `definition.tools`, the outputs from `definition.outputs`, the
-store attachments from `definition.knowledge` and the approval settings
-from `definition.approval`.
+and the store attachments from `definition.knowledge`.
 
 Agent tools must use only `AgentReader`. They must never receive
 `AgentService`, which writes definitions (design section 7). Only the
@@ -331,20 +329,15 @@ result = await executor.execute(ctx, "ha.call_service", arguments)
 agent ID and the scope from the snapshot, never from the arguments.
 `execute` never raises for a denial: it returns a `ToolResult` with
 `error_code`. With `dry_run`, the executor checks and records a change but
-does not make it, and it sends no approval request. The result says
-whether the call would need approval.
+does not make it.
 
 Steps of `execute`, in order:
 
 1. The definition must turn on the tool. The arguments must validate.
 2. `authorize` checks the scope and returns a prepared request.
-3. If the definition marks the call for approval, an `ApprovalGate` must
-   accept it. With no gate, the executor denies the call. Task-16 sets
-   `ToolsComponent.approval`. Service and entity approval applies only to
-   tools that write.
-4. For a call that changes HA, the executor writes an audit row with status
+3. For a call that changes HA, the executor writes an audit row with status
    `pending`. If that write fails, it does not call HA.
-5. `run` acts on the prepared request only. If the invocation is
+4. `run` acts on the prepared request only. If the invocation is
    cancelled, the executor still writes the final audit status.
 
 Rules of the HA check (`tools/scope.py`):
@@ -379,10 +372,11 @@ Rules of the HA check (`tools/scope.py`):
   must be in the scope.
 - Outputs are a short form of `control`, but not for indirect services and
   not for a service of another domain.
-- `admin` passes every call unchanged. For approval, the executor finds the
-  entities of an `admin` call: targets, entity and device IDs in the data,
-  and group members. If that scan cannot finish (for example a template in
-  the data), and `approval.entities` is set, the call needs approval.
+- `admin` passes every call unchanged. For the audit log, the executor
+  finds the entities of an `admin` call: targets, entity and device IDs in
+  the data, and group members, and saves their states before the call. If
+  that scan cannot finish (for example a template in the data), the audit
+  note says that the list can be short.
 - While the registry is stale, every check that needs it fails.
 - While the state cache is not loaded or not in sync, `ha.call_service`,
   `ha.get_state` and `ha.find_entities` fail (`states_unavailable`). The
@@ -436,66 +430,33 @@ catalogue is empty, the tool uses its word match.
 Tools must never receive `AgentService`. `tests/test_tools_no_writer.py`
 checks this.
 
-## Approvals
+## Approvals (removed)
 
-`ApprovalsComponent` (`approvals/`) supplies `ToolsComponent.approval`.
-`default_components()` sets it. The approvers, the notify-service
-overrides and the time limit come from the settings (task-20). When the
-user set no approval settings, the component reads the `approvals` option
-section. A settings change applies to the next request. The executor calls the gate for each call
-that the definition marks for approval (design section 8).
+TASK-159 removed the approvals package (`approvals/`), the change requests
+(`change_requests/`) and the guard judge. The scope of the definition
+decides each tool call. No call waits for a person. Fixed path rules
+check the guarded files of a code agent (`code/guard_service.py`).
 
-Terms:
-
-- **Approval request**: one held call, with a random 128-bit ID. The table
-  `approval_requests` holds it.
-- **Action event**: the `mobile_app_notification_action` event. The HA
-  Companion app fires it when a person taps an action button. Its
-  `context.user_id` is the HA user of the phone registration.
-
-Rules:
-
-- The gate returns `ApprovalOutcome`. The executor runs the call only for
-  an accepted outcome. Denial codes: `approval_rejected`,
-  `approval_timeout`, `approval_unavailable` and `approval_stale`. If the
-  invocation is cancelled during the wait, the executor records
-  `approval_cancelled` in the audit log.
-- After an accept, the gate loads the agent again. If the agent is deleted,
-  off, or has another definition version, the gate denies the call with
-  `approval_stale`. An `agents` change event also ends the pending
-  requests of that agent with status `cancelled`.
-- An answer counts only before `expires_at`, also when the wall clock
-  jumps.
+- The retired tools `operator.ask`, `operator.request_call`,
+  `manage.list_approvals` and `manage.get_approval` stay in the registry.
+  Each call fails with `tool_removed`.
 - The API trusts `X-Remote-User-Id` only from the Supervisor peer
-  (`172.30.32.2`), unless `approvals.dev_trust_user_header` is on.
+  (`172.30.32.2`, `http/users.py`). The pins use it for the user of a
+  reply.
 - No agent can subscribe to `call_service` events, at any level. Their
-  data holds the action IDs of approval notifications.
-- Only users in `approvals.approvers` can answer. An answer from another
-  user, from no user, or from the HA user of the app has no effect. The
-  table `approval_answers` records each answer and its outcome.
-- The app listens only to the action event. It ignores the `ios.*` events,
-  so that one tap never counts twice.
-- One conditional `UPDATE ... WHERE status = 'pending'` decides a request.
-  The first valid answer wins. A timeout, a cancel and the app stop use
-  the same statement.
-- If no notification reaches an approver, the request fails at once.
-- After a request ends, the app clears the notification on each target.
-- On start, the app expires each pending request.
-- A dry run sends no approval request. It stops before the approval hook
-  for each tool that needs approval, also for a read tool.
+  data holds the service data of every call.
+- The redaction of old approval action IDs and tags stays
+  (`scheduler/redact.py`), because old records can hold them.
+- The pin notices use the phone lookup of `pins/phones.py`: the `person`
+  entity of each user and its mobile app device trackers. It refuses a
+  service that does not exist, or a device name that more than one mobile
+  app device has.
 
-`Notifier` is the send interface. `MobileAppNotifier` is the app-side
-implementation. The app cannot read the HA user or the webhook ID of a
-phone registration, so it uses the `person` entity of the approver and its
-mobile app device trackers, or the `notify_services` setting. It refuses a
-service that does not exist, or a device name that more than one mobile app
-device has. Set `approvals.notifier` before start to use another sender,
-for example one in HA Core (task-17).
 ## Settings
 
 The `settings` package owns the settings that the user changes in the
 management UI (design section 7.2): API keys, budgets, price overrides,
-the genai-prices auto-update, decision models and approvers. Migration
+the genai-prices auto-update, decision models and pin notices. Migration
 `1000` adds the table `app_settings`. Each row is one setting as JSON.
 
 Terms:
@@ -504,14 +465,12 @@ Terms:
 - **Default**: the value from the app options. A setting with no stored
   value uses it, so an existing `options.json` keeps working.
 
-`SettingsComponent` must start before `ProvidersComponent` and
-`ApprovalsComponent`. Other areas use these parts:
+`SettingsComponent` must start before `ProvidersComponent`. Other areas use these parts:
 
 - `settings.keys`: the `KeySource` of the providers. It reads the key on
   each call.
 - `settings.providers_config(base)`: the `providers` option section with
   the stored values in place.
-- `settings.approvals()`: an `Approvals` object, or `None`.
 - `settings.subscribe(fn)`: `fn(names)` runs after each change, on the
   event loop. It must be fast.
 
@@ -937,17 +896,14 @@ At create and update time (`rules/checks.py`, the `SPEC_CHECKS` entry for
 - A `history` item names entities in the read scope.
 - An `action_response` service declares `"response": {"optional": false}`
   in HA (`not_response_only`), passes `check_service_call` with
-  `return_response`, and needs no approval.
+  `return_response`.
 - A `store_file` item names an attached store and a safe path.
-- Each write passes `check_service_call` with placeholder data values and
-  needs no approval (`approval_required`). Rules cannot wait for approval.
+- Each write passes `check_service_call` with placeholder data values.
 
 When the rule runs:
 
 - The write checks run again before any part of the rule runs.
-- Context items and writes run through `ToolExecutor.without_approval()`.
-  A call that needs approval is denied (`approval_unavailable`) and has an
-  audit row. Writes go through `ha.call_service`, so they have an audit row
+- Context items and writes run through the tool executor. Writes go through `ha.call_service`, so they have an audit row
   and reach `ToolEnv.calls`, the own-write observer of the scheduler.
 - The executor checks the rendered write data again.
 - A cached context item gets its scope check again before use. The check
@@ -1114,11 +1070,11 @@ steps and the replay rules. Points for maintainers:
   `RuleEngine._answer` with a fixed clock, recorded input states and
   `HistoryContext`. A change to the live steps needs the same change here.
   `test_the_dry_run_matches_the_live_rule` compares the two.
-- The evaluator uses `ToolExecutor.without_approval()` and a tool context
-  with `dry_run` set. It calls the executor only for reads
+- The evaluator uses the tool executor and a tool context with `dry_run`
+  set. It calls the executor only for reads
   (`ha.get_statistics`, `knowledge.read`). For each write, it runs the
-  `authorize` step of `ha.call_service` on the rendered data and the
-  approval check, as the executor does for a live write. It records the
+  `authorize` step of `ha.call_service` on the rendered data, as the
+  executor does for a live write. It records the
   write in the case and never sends it, so a backtest adds no audit row.
 - It never calls `RuleStore.record` and never uses the live result cache.
 - It never calls an `action_response` action again. It takes the response
@@ -1212,8 +1168,8 @@ so an invocation keeps it to the end.
   model (task-51.3). `run_handler` runs a model-call handler: a Pydantic
   AI run with the model, instructions, skills and tools of the handler,
   and the output tools `answer` and `decline`. Its tool calls go through
-  the executor that the caller gives (no approval gate in the rule stage,
-  a dry-run context in backtests and shadow runs). A live run records a
+  the executor that the caller gives (a dry-run context in backtests and
+  shadow runs). A live run records a
   turn row. `ask` and `decide` serve the two model tools. `RulesComponent`
   owns one instance, and `default_components` sets its model factory
   (`RetryingChatModels`), decision client, turn history and skill
@@ -1608,6 +1564,26 @@ Migration `20261205011418_code_pins` (TASK-158) has no revert file. An
 older release can read the database: it ignores the new tables and logs a
 warning for the setting `pin_notify`. But the migrated operator questions
 stay `cancelled`, so the older release does not show them again.
+
+Migration `20261205123517_remove_approvals` (TASK-159) has a revert file.
+The migration copies the tables `approval_requests`, `approval_answers`
+and `code_requests` to backup tables (`*_backup`), then drops them. It
+moves each pending stall question of a goal to a pin with the same ID. It
+writes one denied audit row (reason code `approvals_removed`) for each
+other pending request and change request. It moves the settings
+`approvals` and `guard_judge_model` to `settings_backup_task159`, and the
+approval rules of each definition to `approval_rules_backup`. The release
+before it does not start without the dropped tables. The revert file
+`src/hagent_app/storage/revert/20261205123517_remove_approvals.sql`
+builds the three tables again from the backups, with their constraints
+and indexes. It puts back the two settings and the approval rules where
+the row has none, drops the backup tables and removes the row of the
+migration. Run it with the same steps. Limits:
+
+- A request that the migration wrote to the audit log is pending again in
+  the old release.
+- A stall question that became a pin is pending again, and the pin stays.
+- A definition version that the new release wrote gets no approval rules.
 
 ## How to add configuration keys
 

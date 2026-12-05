@@ -1,5 +1,7 @@
 # Guard the agent definition with a tool call judge, not with read-only files
 
+> TASK-159 replaced the judge of this record: [Remove approvals, change requests and the guard judge](2026-12-05-remove-approvals-change-requests-and-the-guard-judge.md).
+
 ## Context and Problem Statement
 
 [Make agents code-first](2026-11-28-make-agents-code-first.md) split the

@@ -46,7 +46,7 @@ then applies to agent logic: files, tests, commits, diffs and history.
 | Error fingerprint | A short key that names one kind of failure. The app merges failures with the same fingerprint. |
 | Operator | The person who controls the agent: the user of the management UI. |
 | Protected file | A file of the agent repository that only the operator changes through the app. The agent reads it and cannot change it. |
-| Change request | A file that the agent writes to ask the operator for a change of a protected file. |
+| Change request | Before TASK-159: a file that the agent wrote to ask the operator for a change of a protected file. TASK-159 removed the change requests. |
 | Shadow mode | A mode in which the entry function runs on real invocations, and the app records each write to an external entity, but does not carry it out. The managed outputs and managed devices of the agent are its own entities, not external entities: the app sets them as in live mode (TASK-150). |
 | Live mode | The normal mode: the app carries out the writes. |
 | cgroup | A kernel group of processes that shares a CPU weight and limits. Docker gives each container its own cgroup. The **cgroup weights** of two containers set their CPU shares against each other. |
@@ -81,8 +81,7 @@ These requirements come from the user decision of 2026-11-28.
 - C7. The conversation runs only on its own schedule (once a day when
   the agent sets none), when the entry function raises, and when it
   returns an invalid result. Commit reminders (C9), messages of the
-  user (C12), an attention request of the function and a decision of
-  the operator on a change request also start turns. The app tells the agent the reason and asks
+  user (C12) and an attention request of the function also start turns. The app tells the agent the reason and asks
   it to fix the cause. The app merges error wake-ups and limits their
   rate.
 - C8. The agent runs the code of its working tree. There is no deploy
@@ -106,9 +105,11 @@ These requirements come from the user decision of 2026-11-28.
 - C16. Both kinds of agent run at the same time. Shadow mode lets a new
   code-first agent run beside an old pipeline agent before a switch.
 - C17. The guardrails and the other operator settings are also in the
-  agent repository, in protected files. The agent cannot change them.
-  It writes a change request, and the operator applies it. The app
-  enforces this. It does not rely on the agent.
+  agent repository. TASK-109 and TASK-159 changed this requirement: the
+  agent changes `[core]` of `agent.toml` and the dependencies in `env/`
+  directly. Fixed path rules of the app protect the operator section of
+  `AGENTS.md` and the files that the app writes. The app enforces these
+  rules. It does not rely on the agent.
 
 ## 4. Overview
 
@@ -121,7 +122,7 @@ These requirements come from the user decision of 2026-11-28.
 |    |                        |                          +------------------+
 |    |                        |                          | sandbox (bwrap)  |
 |    |                        +-- tool executor          |  worker:         |
-|    |                        |   (scope, approval,      |  import agent    |
+|    |                        |   (scope, budget,        |  import agent    |
 |    |                        |    audit, shadow)        |  handle(inv)     |
 |    |                        |                          |  /repo  (rw)     |
 |    |                        +-- meter, guard, budget   |  /code  (ro)     |
@@ -190,8 +191,8 @@ writes them to the tree: the audit log, the shadow writes, the invocation
 records, the cost meter, the error fingerprints, the fix attempts and the
 blocks.
 
-The agent can change the layout. A judge model checks each change of a
-guarded file (TASK-109, section 7). The agent can add `.gitignore` entries. The app adds
+The agent can change the layout. Fixed rules of the app check each change
+of a guarded file (TASK-109, TASK-159, section 7). The agent can add `.gitignore` entries. The app adds
 its own excludes to the git information file in the git directory, so the
 agent cannot remove them (for example `__pycache__/` and `/state/tmp/`).
 
@@ -224,7 +225,7 @@ Git refuses a repository whose owner is another user ("dubious
 ownership"), so each command also sets `safe.directory` to the one tree.
 `git.restore` writes its files as the outer UID.
 
-An operator commit does not read the tree. The app stores the approved
+An operator commit does not read the tree. The app stores the accepted
 bytes as blobs (`hash-object --no-filters`), builds the new tree in a
 temporary index in the git directory, and makes the commit with
 `commit-tree`. `update-ref` then moves `main` only if `main` still names
@@ -559,10 +560,12 @@ them.
 TASK-109 replaces the protected files of this section. `core.toml` is
 now the `[core]` table of `agent.toml`, and `OPERATOR.md` is the
 operator section of `AGENTS.md`. No file of the tree is read-only except
-the brain folder. A judge model checks each change of a guarded file,
-and the app applies an accepted `[core]` as a new definition version.
-The decision record `decisions/2026-12-02-guard-the-agent-definition-with-a-tool-call-judge.md`
-gives the rules. The rest of this section describes the earlier design.
+the brain folder. Fixed rules of the app check each change of a guarded
+file, and the app applies an accepted `[core]` as a new definition
+version. TASK-159 removed the judge model and the change requests. The
+decision record `decisions/2026-12-05-remove-approvals-change-requests-and-the-guard-judge.md` gives the rules, and
+`docs/api.md` ("List the guarded changes") lists them. Section 7.3 gives a
+short form. Sections 7.1 and 7.2 describe the earlier design.
 
 ### 7.1 What the operator owns and what the agent owns
 
@@ -573,7 +576,7 @@ gives the rules. The rest of this section describes the earlier design.
 | Limits: invocation wall time, CPU time and memory of the worker, tool calls per invocation, turns per day | Operator | `core.toml` |
 | Scopes: HA scope, tool groups, knowledge store attachments, peers | Operator | `core.toml` |
 | Outputs allowlist: the maximum number of outputs, and optional allowed key patterns and platforms | Operator | `core.toml` |
-| Approval rules | Operator | `core.toml` |
+| Approval rules (removed by TASK-159) | Operator | `core.toml` |
 | Concurrency mode, queue size, coalescing | Operator | `core.toml` |
 | On-failure result | Operator | `core.toml` |
 | Mode: `live` or `shadow` | Operator | the app database only (TASK-147): not in the agent repository |
@@ -655,91 +658,44 @@ protection uses the write layers of the protected files only:
 
 The operator can still change the history with git outside the app.
 
-### 7.3 Change requests
+### 7.3 Guarded files (TASK-159)
 
-The agent asks for a change with a file in `requests/`:
+TASK-66.9 gave the agent **change requests**: files in `requests/` that
+asked the operator for a change of the core, of `OPERATOR.md` or of the
+packages. TASK-109 made the agent edit `[core]` directly under a judge
+model. TASK-159 removed the change requests, the judge model and the
+approvals. The migration `20261205123517_remove_approvals` keeps a backup
+of the old requests and writes one denied audit row for each pending
+request.
 
-- `requests/core.toml`: a merge patch of the core in TOML, with a
-  `reason`. A field set to the empty table `{}` asks for the default.
-- `requests/OPERATOR.md`: the full new text of `OPERATOR.md`, with the
-  reason in a first line `Reason: ...`. The management UI shows the
-  diff to the current text.
-- `requests/packages.toml`: one `[[package]]` table for each package,
-  with `name`, a version specifier and a `reason`.
+The guarded paths are `agent.toml`, `AGENTS.md`, `env/**` and
+`.agents/skills/**`. The agent cannot change this list. The app checks
+each change of a guarded path before a file tool call, after each
+command, before each commit, at the start of each turn and before each
+reload. The rules (`code/guard_service.py`, `GuardChecker.deterministic`):
 
-At each commit, the app reads the request files. For each new or
-changed request it:
+- `agent.toml` stays and is valid TOML. A changed `[core]` is a valid
+  definition and passes the outside definition check of the management
+  API.
+- The operator section of `AGENTS.md` stays byte for byte, with both
+  markers. Only the operator changes it, through the management UI.
+- `env/uv.lock` does not change. In `env/pyproject.toml` only
+  `[project].dependencies` changes, and each entry passes the
+  requirement rules (section 8.3).
+- A private skill does not take the name of a library skill or an app
+  skill.
 
-1. validates the request with the same validation as the management API;
-2. stores it as a pending request, with the commit SHA;
-3. shows it in the management UI, with the diff of the effective setting
-   and the reason;
-4. notifies the operator through the approval notifier
-   (`docs/design.md` section 8).
+A rejected change goes back to the accepted bytes, and the result tells
+the agent why. An accepted `[core]` is a new definition version, and
+accepted dependencies go through the environment steps of section 8.3.
+The app records each change with its verdict and its **flags**: facts of
+the change that the app finds with no model, for example `reach` (a wider
+reach of the core). The flags do not decide. The operator reads them in
+the Code tab of the agent.
 
-The operator approves or rejects each request, and can edit it before
-approval. The app then writes the decision to
-`requests/decisions/<request ID>.toml`, removes the request file, and
-commits both with the author `operator`. The decision starts a turn with
-the wake reason `request_decision`, under the rate limits of section
-12. The turn shows each new decision in its state part (section 11.2). A request does not wait in a turn: the agent keeps
-working, and reads the answer later.
-
-An approved core request creates a new definition version, as a change
-in the management UI does. The app then renders `core.toml` or
-`OPERATOR.md` again. Section
-8.3 describes the package flow.
-
-**As built (TASK-66.9.1).** `hagent_app/change_requests/` holds the
-parsers, the service and the routes (`docs/api.md`, "Change requests of a
-code agent"). The management UI shows the requests in the Requests tab of
-a code agent.
-
-- **Read.** The intake runs after each agent commit
-  (`RepoService.after_commit`, called by `agent_git.commit`), and once on
-  `main` at app start. It reads the three request files from the new
-  commit with `ls-tree` and `cat-file`, never from the working tree. It
-  accepts a blob with the mode of a regular file and at most 256 KiB. A
-  symlink of the commit is invalid. The agent commit holds only bytes that
-  the app read with the rules of section 5.4, so a hostile symlink or hard
-  link in the tree cannot bring a file from outside the tree into a
-  request.
-- **Change detection.** A file with the same git object name as the last
-  request of its kind adds nothing. After a decision commit removed that
-  file, the same file is a new request. A changed file replaces the
-  pending request (status `superseded`). A removed file withdraws it
-  (status `withdrawn`).
-- **Invalid requests.** An invalid request gets the status `invalid`, with
-  its problems. The `git.commit` result names them, so the agent learns
-  at once. The app sends no notice and writes no decision file for it.
-- **Validation.** A core patch merges into the JSON data of the current
-  definition (`AgentDefinition.to_data`). The result must pass
-  `parse_definition` and the outside check of the agents service, as an
-  edit in the management UI does. A patch cannot change `kind`,
-  `instructions` or `operator_instructions`. A request to `OPERATOR.md`
-  loses a copy of the header that the app renders, so the instructions do
-  not grow at each approval.
-- **Notice.** The approval notifier sends a notice with no action buttons
-  to the current approvers. A failed notice does not fail the request.
-- **Approval.** The approval sends the definition version of the preview
-  (`base_version`). A newer version refuses it. The new definition goes
-  through `AgentService.update`, and the app runs the repository sync at
-  once, so `core.toml` or `OPERATOR.md` has an operator commit before the
-  decision commit.
-- **Decision commit.** The app writes the decision file to the tree and to
-  `main`, and removes the request file from both when it still holds the
-  decided content. A failed decision commit is logged, and the next intake
-  tries it again.
-- **No writer on the agent path.** The `git.commit` tool reaches the
-  intake through the commit hook. So `ChangeRequestService` (the intake,
-  the reads and the edits) holds only an `AgentReader` and the outside
-  definition check (`DefinitionChecker`). `RequestDecisions` (approve and
-  reject) holds the agents service, the wake service and the environment
-  service. Only the management routes reach it. The test
-  `test_tools_no_writer.py` proves that no agent tool reaches a definition
-  writer.
-- With the setting `code_agents` off, the intake reads nothing, and the
-  routes refuse with `code_agents_off`.
+The tests `app/tests/test_code_guard.py` show the enforcement: a change
+of the operator section, of `env/uv.lock` or of `env/pyproject.toml`
+outside the dependencies goes back, also when a command makes it.
 
 ## 8. Python environment
 
@@ -823,14 +779,14 @@ are pyarrow (170 MiB), polars (164 MiB), scipy (110 MiB) and pandas
   it. The sandbox runs `/usr/local/bin/python3.14 -I` and adds
   `/env/lib/python3.14/site-packages` with `site.addsitedir`.
 - Each build has its own folder `b-<digest prefix>-<token>`. The
-  **digest** is the SHA-256 of the two approved files. After a good build,
+  **digest** is the SHA-256 of the two accepted files. After a good build,
   the app moves the link `current` to the new folder with one atomic
   rename. The link `previous` keeps the build before it, so a worker that
   still runs on it keeps its files. The app also keeps each build that a
   live worker uses, so two builds in quick succession never remove the
   build of a running worker. The app removes the other builds. At
   start, it removes each folder that the two links do not name.
-- The app builds one environment at a time. It builds when the approved
+- The app builds one environment at a time. It builds when the accepted
   digest differs from the digest of the current build. After a failed
   build, it builds the same digest again only at the next app start. With
   `code_agents` off, it builds nothing.
@@ -838,66 +794,46 @@ are pyarrow (170 MiB), polars (164 MiB), scipy (110 MiB) and pandas
   repository events. A failed build names its step: `files`,
   `interpreter`, `uv`, `sync`, `verify` or `check`.
 
-The app database holds the approved `pyproject.toml` and `uv.lock`, as
-it holds the approved core. The app builds each environment only from
-this stored copy. The two files in the tree are a rendering, the same as
-`core.toml`, and the protection of section 7.2 applies to them.
+The app database holds the accepted `pyproject.toml` and `uv.lock`, as
+it holds the core. The app builds each environment only from this stored
+copy. The two files in the tree are a rendering. The rules of section 7.3
+apply to them.
 
-### 8.3 Package requests
+### 8.3 New packages (TASK-159)
 
-1. The agent writes `requests/packages.toml` and commits it.
-2. The operator approves the request (section 7.3).
-3. The app adds the package to its stored copy of `pyproject.toml`,
-   runs `uv lock --no-build` on that copy, and shows the change of the
-   lock: new packages and their versions. `--no-build` matters here too:
-   a resolution can build an sdist to read its metadata, and that runs
-   build code as root.
-4. The app builds the new environment in a new folder. Then it runs an
-   import check in the sandbox: a scratch run of the agent, with the new
-   folder bound read-only at `/env`, that imports each top-level module of
-   the direct dependencies. Only after the check passes does it switch
+Before TASK-159, the agent asked for a package with
+`requests/packages.toml`, and the app applied it as a package request
+(TASK-66.9.2). Now the agent changes `[project].dependencies` of
+`env/pyproject.toml` directly. The guard of section 7.3 accepts the
+change only when each new entry passes the requirement rules
+(`envs/requirements.py`): a package name and an optional PEP 440 version
+specifier, with no URL, marker or extra, and not `pip`, `uv` or
+`hagent`. Then the app runs these steps (`EnvService.apply_requirements`,
+under the build lock):
+
+1. The app merges the changed requirements into its stored copy of
+   `pyproject.toml`. Each other line stays, so no `[tool.uv]` table of
+   the agent reaches the stored files.
+2. The app runs `uv lock --no-build` on that copy, with
+   `--exclude-newer` set to the time 7 days ago (`EnvService.min_age`).
+   So each version that it picks is at least 7 days old. `--no-build`
+   matters: a resolution can build an sdist to read its metadata, and
+   that runs build code as root.
+3. The lock must hold wheels with a hash for each package from an index
+   (`envs/packages.lock_problems`). Else the step `guard` fails.
+4. The app builds the new environment in a new folder and runs an import
+   check in the sandbox: a scratch run of the agent, with the new folder
+   bound read-only at `/env`, that imports each top-level module of the
+   direct dependencies. Only after the check passes does it switch
    `current` to the new folder.
-5. The app stores the new approved files, renders them into
+5. The app stores the new accepted files, renders them into
    `env/pyproject.toml` and `env/uv.lock`, commits both with the author
    `operator`, and reloads the worker.
 
-A failed lock or a failed check rejects the request with the error text.
-The old environment stays. The operator can also change the environment
-directly in the management UI, with the same steps from step 3.
-
-**As built (TASK-66.9.2): package policy.** The operator decided
-(2026-12-01) that package requests are default-permissive: steps 1 to 5
-above run without approval when the guards hold. Core and `OPERATOR.md`
-requests keep approval (section 7.3).
-
-- **Guards.** `uv lock` gets `--exclude-newer` with the time 7 days ago
-  (`EnvService.min_age`), so each version that it picks is at least 7
-  days old. The lock must hold wheels with a hash for each package from
-  an index (`envs/packages.lock_problems`); else the step `guard` fails.
-  The build installs with `--no-build`. The parser drops a `[tool]` table
-  of the request file, so no `[tool.uv]` table of the agent reaches the
-  stored files. It refuses a URL, a marker, an extra, `pip` and `uv`.
-- **Flow.** The intake stores the request as `pending` and publishes the
-  change event. The change requests component then starts
-  `RequestDecisions.auto_apply`. The event keeps the intake free of the
-  definition writer (section 7.3 as built). The request is `applying`
-  while `EnvService.apply_requirements` runs under the build lock: the
-  merge, the lock, the guard, the lock diff (stored before the build), the
-  build with the import check, then `EnvStore.approve`. The approved files
-  change only after the check passes. The repository sync then commits
-  `env/` as `operator`, and the worker reloads.
-- **Notice.** The app logs each new package with a warning, and sends the
-  approvers a notice with the new packages after the change.
-- **Revoke.** `detail.previous` holds the requirement of each requested
-  name before the change. A revoke sets these again (it removes a new
-  package) and runs the same steps. A failed revoke leaves the request
-  `approved`, with the error.
-- An app stop cancels the steps. The next start rejects each request that
-  is still `applying` (a revoke goes back to `approved`), and applies each
-  package request that is still `pending`.
-- `uv lock --exclude-newer` also applies to the pins of the old lock. A
-  pin newer than the time limit can change. The lock diff shows it.
-- The UI to change the environment directly is not built.
+A failed step takes the change back, and the guard record names the
+error. The old environment stays. `uv lock --exclude-newer` also applies
+to the pins of the old lock: a pin newer than the time limit can change.
+The app logs each new package with a warning.
 
 ## 9. Invocation and worker
 
@@ -941,7 +877,7 @@ Pydantic discriminated union on `kind` (`EventInvocation`,
 | `call` | `hagent.invoke`, the AI Task entity, or Assist with code answers on (section 18). | The caller data, the inputs, and the expected result type or JSON schema. |
 | `peer` | A peer message (`docs/design.md` section 7.7). | The sender, the message and the depth. |
 | `input` | A change of a declared input in HA (section 6, TASK-83). | The input ID, the platform, the new value, the HA user who acted, the HA context ID and the time. |
-| `operator` | The decision of an operator request of the handler code (`operator.request_call`, TASK-86; `operator.ask` before TASK-158). | The request ID, the decision kind, the status, and the question and its answer or the tool call and its result. |
+| `operator` | The decision of an operator request of the handler code (`operator.request_call` before TASK-159; `operator.ask` before TASK-158). The app no longer starts this kind. | The request ID, the decision kind, the status, and the question and its answer or the tool call and its result. |
 | `test` | The conversation (`hagent invoke`) or the management UI. | One of the kinds above, marked as a test. |
 
 Each invocation also has `id`, `agent_id`, `now` (time zone aware, in the
@@ -1085,11 +1021,11 @@ Reload points:
 - the end of each turn;
 - the tool `code.reload`;
 - each commit;
-- an approved package or core change;
+- an accepted package or core change;
 - an app start.
 
 A **run folder** `run/<name>/` holds the run tree in `code/` and app
-copies of the approved protected files in `protected/`. The sandbox binds
+copies of the accepted protected files in `protected/`. The sandbox binds
 these copies read-only over `/repo`, never the files in the tree, because
 bwrap follows a symlink in a bind source. `core.toml` and `OPERATOR.md`
 get a file bind each. `protected/env/` gets one folder bind at
@@ -1104,7 +1040,7 @@ TASK-66.4 builds the reload points at an app start, at a change of the
 definition and at a new environment build. TASK-66.6 reads `agent.toml`
 at each start of a worker, so the first invocation and the start after a
 stop also read it (section 6). The conversation (TASK-66.8)
-and the change requests (TASK-66.9) add the other points.
+and the guard of the guarded files (TASK-109) add the other points.
 
 Thus the current code keeps running while a fix is in progress (C8).
 There is no deploy step and no test gate: the code at the end of a turn
@@ -1243,11 +1179,10 @@ decision 2026-12-01: a command runs in place.
   it away. The app checks that it is a real folder of root before the
   command.
 - No file of the tree has a read-only bind. A **guarded path** (section
-  7, TASK-109: `agent.toml`, `AGENTS.md`, `env/`, `.agents/skills/` and
-  the paths of the `[judge]` table) goes through the diff-then-judge check
-  before and after each command. The check before makes sure that a
-  command starts on the accepted bytes. The check after sends each change
-  of a command to the judge. The app writes the accepted bytes back over
+  7, TASK-109: `agent.toml`, `AGENTS.md`, `env/` and `.agents/skills/`)
+  goes through the diff check before and after each command. The check
+  before makes sure that a command starts on the accepted bytes. The check
+  after runs the fixed rules of section 7.3 on each change of a command. The app writes the accepted bytes back over
   a rejected change and records it. A failed check blocks the command.
 - The run tree and the live worker change only at the next reload point
   (section 9.3). A command never touches them.
@@ -1403,13 +1338,9 @@ tool call of an agent turn, through the current tool executor:
 - **Scope.** The executor runs the scope check of the tool for this
   agent, for HA and for knowledge stores. An out-of-scope call never
   reaches HA or the store.
-- **Approval.** A tool call that needs approval fails at once with
-  `approval_required`, because the function cannot wait for a person.
-  The approval gate never sees the call, so the approval queue never gets
-  it. The conversation can still ask for an approved call. The function
-  can file the call as an operator request with `operator.request_call`
-  (section 11.6, TASK-86): it does not wait, and the decision comes back
-  as an invocation of the kind `operator`.
+- **No approval.** TASK-159 removed the approvals. No call waits for a
+  person. `operator.request_call` and `operator.ask` stay in the client
+  library, and each call fails with `tool_removed`.
 - **Budget.** LLM and decision calls go through the meter and the guard
   of the invocation. The app must know the model, and the installation
   setting `allowed_models` must allow it (TASK-157). The cost counts
@@ -1478,18 +1409,16 @@ answer = llm.decide(
   app builds the wheel itself with fixed bytes
   (`python -m hagent_app.code.wheel`): stored entries, fixed time stamps
   and modes. The image build stops when the hash in the template lock is
-  not the hash of the wheel. Each agent keeps its own approved lock. The
-  wheel belongs to the app, so at each start the app writes the wheel
-  hash of the template into the `hagent` entry of each approved lock and
-  builds the environment again (TASK-93). The other pins do not change,
-  and the update needs no approval. A failed build keeps the old lock and
+  not the hash of the wheel. Each agent keeps its own lock. The wheel
+  belongs to the app, so at each start the app writes the wheel hash of
+  the template into the `hagent` entry of each lock and builds the
+  environment again (TASK-93). The other pins do not change. A failed build keeps the old lock and
   the old environment. The event `client_updated` tells the agent in its
   next turn prompt.
 
 `llm.ask` (text) and `llm.decide` (a decision model) are the two LLM functions. They are the `self.ask_model` and
 `self.decide` tools for code agents (group `llm`): on for each code
-agent, off for each pipeline agent, with the approval rules of the `self`
-group and of the `self` tool. `output.set` needs the `self` group, and the peer tools need the
+agent, off for each pipeline agent. `output.set` needs the `self` group, and the peer tools need the
 `peer` group, as for a turn.
 
 ### 10.4 Channel of a command (TASK-84)
@@ -1558,8 +1487,7 @@ the filter allows:
   `logs.errors` and `code.test_invoke`. The tools of `agent.toml` that the
   model does not see stay available, as for `python.run` before (C4).
 - **Rules.** Each call is a call from code (origin `code`): the scope
-  check, an audit row for each call, the budget, and `approval_required`
-  for a call that needs approval. The audit rows have the turn as their
+  check, an audit row for each call and the budget. The audit rows have the turn as their
   invocation ID. One command makes at most `worker.tool_calls` calls and
   `worker.model_calls` model calls. The calls run one at a time.
 - **Mode.** Without `live`, a call is a dry run: reads and LLM calls run,
@@ -1582,8 +1510,8 @@ the filter allows:
   sandbox (section 9.5). Each subcommand sends one call. The options come
   from `hagent/_commands.py`, which the generator of section 10.3 writes
   from the tool registry. An environment with an older client library has
-  no program: the script says so, and the operator approves the new lock
-  (TASK-66.9).
+  no program: the script says so. The app updates the client library at
+  its next start (TASK-93).
 - **Nested runs.** `hagent invoke` starts a one-off worker (section 11.4)
   while the command runs. The command uses the outer UID of the worker,
   and the one-off worker the outer UID `<agent ID>/test` (TASK-87). Each
@@ -1714,8 +1642,8 @@ The instructions of each turn have these parts, the most stable first,
 so that the provider prompt cache works:
 
 1. A fixed hagent preamble: the identity, the contract of section 9, a
-   short layout, the judge, the trust frames, the safety rules and the
-   work defaults. TASK-114 cut it to about 3,000 characters (see "Core
+   short layout, the guard of the guarded files, the trust frames, the
+   safety rules and the work defaults. TASK-114 cut it to about 3,000 characters (see "Core
    prompt and app skills" below).
 2. The operator instructions: the operator section of `AGENTS.md`
    (TASK-109), under the heading `# Operator instructions`, in a
@@ -1726,9 +1654,7 @@ so that the provider prompt cache works:
 4. `AGENTS.md` (the `RepoContext` capability loads it). Pydantic AI puts
    the catalogue of deferred capabilities in front of the `RepoContext`
    block, so the catalogue comes first (see the as-built note in 11.3).
-5. The current state: commit, dirty files, pending requests, new
-   request decisions, and a
-   short summary of the last 24 h (invocations, failures, cost).
+5. The current state: commit, dirty files, and a short summary of the last 24 h (invocations, failures, cost).
 6. The wake reasons of this turn. For an error: the fingerprint, the
    count, the first and the last time, the commit, the traceback of the
    latest case, and the IDs of up to 5 invocations. For an invalid
@@ -1745,7 +1671,7 @@ no, it is **build guidance**. It lives in the skill library
 to copy the guidance into a default `AGENTS.md` section.
 
 The preamble holds only what each turn needs: the identity, the
-contract, a short layout, the judge, the trust frames
+contract, a short layout, the guard, the trust frames
 (`hagent_operator`, `hagent_data`, `hagent_chat`), the safety rules,
 the commit rule and the work defaults. A test keeps it at most 3,100
 characters in both chat variants (`MAX_PREAMBLE_CHARS`). The how-to
@@ -1772,8 +1698,8 @@ capabilities that add caution changed three parts (section 19.1):
   operator can answer a pinned chat message (`self__pin`), and the
   verifier checks
   each claim. The preamble keeps the safety part: do not invent
-  credentials, and do not work around a scope check, an approval or the
-  judge.
+  credentials, and do not work around a scope check or the guard of the
+  guarded files.
 - harness `RefineOutput`: own instructions (`REFINE_INSTRUCTIONS`). The
   default asked for "anything unclear or unsupported", and the agents
   gave the same answer with more hedges. The new text asks for a fix of
@@ -1874,12 +1800,12 @@ the goal file:
 
 - A goal whose hash is not the hash of the current operator instructions
   becomes `stale`, and its claim goes.
-- An escalated goal becomes `active` again when the wake has a decision
-  of the operator on its stall question (`escalation_request`, TASK-86):
-  an answer or a Decline. The decision of another question, of a held
-  call or of a change request does not end it. An expiry is no decision
-  of the operator and does not end it either. A "Resume goal" also ends
-  it, and then the app withdraws the open stall question.
+- An escalated goal becomes `active` again when the operator replied to
+  its stall pin or unpinned it (`escalation_request`, TASK-159): the wake
+  has a chat message that names the pin, or the pin has a reply or an
+  unpin of the operator. A reply to another pin does not end it. An unpin
+  by the agent does not end it either. A "Resume goal" also ends it, and then the app
+  unpins the open stall pin.
 - A goal file that is present but not readable or not valid does not
   count as no goal. The app keeps its status, idle count and request count
   when it can read them. Else it counts the goal as escalated. The agent
@@ -1922,14 +1848,13 @@ At the final answer of a turn it decides in this order:
 7. No claim: accept when the turn made milestone progress (or set or
    accepted the goal), when each open milestone waits, when the turn
    judged a claim, or when the agent has an **open request** to the
-   operator (a question or a held call, filed in this turn or before,
-   TASK-86). Else reject. With the `planning` capability off there are no
+   operator (an open pin, made in this turn or before, TASK-158). Else reject. With the `planning` capability off there are no
    milestones: accept. The open-request rule lets the agent end a turn
    without a second question. A turn that ends only on it is still an idle
    turn, so a real stall still pauses the goal.
 
 An **answer turn** is a turn that a reason outside the goal woke: a chat
-message, a request decision, an error or an attention text. The verifier
+message, an error or an attention text. The verifier
 accepts its answer with no turn-end state, and it is no idle turn (lead
 decision, TASK-118). A claim of the turn is still judged. A goal
 follow-up and a scheduled turn keep the turn-end rule. A commit reminder
@@ -1972,17 +1897,16 @@ the idle count. A turn while each open milestone waits leaves the count as
 it is. When the idle
 count reaches `turns.goal_stall_turns` (default 6), the app pauses the
 goal (the **stall pause**): the status becomes `escalated`, with the
-reason and the event `escalated`. The app also asks the operator one
-free-text question about the stall (TASK-86). The goal file keeps its
-request ID (`escalation_request`). An escalated goal gets no follow-up
+reason and the event `escalated`. The app also posts one chat message
+about the stall and pins it (the **stall pin**, TASK-159). Before
+TASK-159 it was a question of the approvals (TASK-86). The goal file keeps
+the pin ID (`escalation_request`). An escalated goal gets no follow-up
 turn. The prompt of the next turns tells the agent to stop the goal work
-and not to ask again. An answer to the stall question or a Decline of
-it, a "Resume goal", or a change of the operator instructions ends the
-escalation. A Decline means "go on without an answer". A decision on
-another question, a held call or a change request does not end it, and
-an expiry of the stall question does not end it either. Without the approvals component
-the stall pause asks nothing, and only "Resume goal" or an instruction
-change ends it.
+and not to ask again. A reply of the operator to the stall pin, a "Resume
+goal", or a change of the operator instructions ends the escalation. An
+unpin of the operator ends it too. A reply to another pin and an unpin by
+the agent do not end it. Without the pins component the stall pause pins nothing, and
+only "Resume goal" or an instruction change ends it.
 
 The plan persists in the brain folder (`.hagent/plan.json`). Each turn
 with the `planning` capability loads it into the harness
@@ -2061,9 +1985,7 @@ holds the runner. The app binds it to the wake service at start.
   definition turns on, without the tools of `[tools].llm_hidden`. Each
   call goes through the tool executor. The runner reads the current
   definition before each call: a switch to shadow takes effect at the next
-  call. A call that needs approval goes to the approval gate, which files
-  an operator request and returns `approval_pending` at once (section
-  11.6). The turn does not wait for the decision.
+  call. No call waits for a person (TASK-159).
 - A turn that ends ok, or that made a tool call, ends with the reload
   point `turn_end`. A turn that failed before any tool call (a provider
   outage or a used-up budget) makes no reload point, so it is no fix
@@ -2509,7 +2431,7 @@ holds the runner. The app binds it to the wake service at start.
 - Each call goes through the tool executor
   (`app/src/hagent_app/tools/tree_tools.py`), with one executor tool for
   each harness tool: `tree.<name>` and `shell.run_command`. So each call
-  gets the scope check, the approval check, the audit log and the shadow
+  gets the scope check, the audit log and the shadow
   step. The path must stay in `/repo`. A write or an edit of a file that
   exists under `state/` needs `expected_hash` (section 9.6). Each write,
   edit, new folder, removal and command has an audit row with the path,
@@ -2519,10 +2441,7 @@ holds the runner. The app binds it to the wake service at start.
 - In shadow mode, each of these tools runs for real: the tree is the own
   repository of the agent (section 16), and a command has no channel.
 - Only code agents have these tools. They are not in the tool set of the
-  client library, so the code of an agent cannot call them. The approval
-  rules of the core cannot name them yet: the definition accepts only the
-  tool groups of the client library. A follow-up task adds the groups
-  `tree` and `shell` to the definition.
+  client library, so the code of an agent cannot call them.
 
 A command with the `hagent` program or the client library lets the agent
 use a tool that is hidden from the LLM (C4, section 10.4). It replaces
@@ -2635,8 +2554,7 @@ hagent tools of the core (section 19.1).
   a write to a private store of the agent from an earlier version, which a
   shadow agent makes for real (section 16). State files are in the copy of
   the tree, which goes away after the run. With `live`, the writes are
-  real, under the normal checks. A call that needs approval fails with
-  `approval_required`, as each call from code. A shadow agent stays in shadow mode: the context of the turn says
+  real, under the normal checks. A shadow agent stays in shadow mode: the context of the turn says
   `shadow`, and the current mode is read before each call.
 - The would-be writes of both tools go back to the conversation, not into
   `code_shadow_writes`: a run of the conversation is no invocation, and
@@ -2682,8 +2600,8 @@ starts inherit the value: a command (`run_command`) or a test run
 background tasks of the code component and of the code runtime do not
 inherit it. They set the value to `None` when they start. An example: the
 turn changes `agent.toml`, the `agents` event starts a reload, and the
-reload makes a guard judge call. That call pays from the budget of the
-agent, because it outlives the turn. The chat shows the
+reload makes a model call. That call pays from the budget of the agent,
+because it outlives the turn. The chat shows the
 running message with a note: the budget is spent, and the message runs
 because a person sent it.
 
@@ -2762,68 +2680,23 @@ as `code.test_invoke` does. It never reaches the warm worker or HA. At
 most 2 test invocations of one agent run at the same time, because each one
 starts a sandbox process.
 
-### 11.6 Operator requests (TASK-86)
+### 11.6 Operator requests (TASK-86, removed)
 
-An **operator request** is a question or a held tool call of a code agent
-that waits for the operator and does not block the agent. The app keeps
-it as an approval request in the mode `async` (`docs/api.md`,
-"Approvals"). The operator answers it in the Requests tab of the
-management UI: one tap on an option or on accept or reject, and an
-optional short text.
+TASK-86 gave code agents **operator requests**: a question or a held tool
+call that waited for the operator in the approvals and did not block the
+agent. The decision came back as a `request_decision` wake reason or as
+an invocation of the kind `operator`. TASK-158 replaced the questions
+with pins (section 11.7). TASK-159 removed the held calls and the rest of
+the approvals.
 
-The agent files a request in three ways:
-
-- A call of a turn that needs approval. The approval gate files the
-  request and the call returns the error `approval_pending` with the
-  request ID. The model goes on with its next request.
-- `operator.ask` (in a turn `operator__ask`): a question. TASK-158
-  removed this tool: a call fails with `tool_removed` and names
-  `self.pin`. A code agent now asks through a pinned chat message (see
-  section 11.7). The app still asks its own stall question of a goal as
-  an operator request.
-- `operator.request_call` (handler code only): one call of the code tool
-  set. A call that needs approval files a request. Each other call runs
-  at once.
-
-Each request has a key: a hash of the agent, the kind, the tool and the
-checked request or the question. While a request is open, the same
-request again gets the open request, not a second one. The turn prompt
-lists the open requests of the agent (`## Open requests to the
-operator`). So the agent does not ask again, and does not repeat a
-question in each final text.
-
-When a request leaves `pending`, the delivery gives the decision to the
-agent:
-
-1. After an accept, the app runs the stored call one time, through the
-   tool executor, with the scope check, the approval rules, shadow mode
-   and the audit log. The gate accepts only the call that the approver
-   saw. A run that an app stop interrupts gets the result
-   `approval_interrupted` and does not run again.
-2. A request of a turn becomes a `request_decision` wake reason (kind
-   `operator_approval` or `operator_question`). The wake service puts it
-   into a running turn before its next model request, or the reason
-   starts the next turn. The same database transaction marks the request
-   delivered, so the reason arrives one time.
-3. A request of the handler code starts an invocation with the source
-   and the kind `operator`, and `data.operator`.
-
-Shadow mode applies unchanged. A shadow agent asks questions for real: a
-question is an interaction with the operator, not a change of HA. A call
-of a shadow agent that needs approval files a request as in live mode
-(TASK-147). The request of a recorded write tells the approver that the
-app records the write only, and the accepted call is recorded and not
-carried out. An accepted call whose agent is in shadow at the run is
-recorded too. Section 16 gives the rules.
-
-A request survives the turn end and an app restart. At start, and then
-every 5 minutes, the app delivers each decided request that no agent got
-yet. A request expires
-after 30 days. An agent can have at most 50 open requests. This limit
-only stops a runaway: a new request past it fails with `request_limit`,
-and the app files no row and sends no notification. The goal uses operator requests too (section 11.2): an
-open request is a turn-end state, and the stall pause asks the operator
-one question.
+- `operator.ask` and `operator.request_call` stay in the registry and in
+  the client library. Each call fails with `tool_removed` and names what
+  to use instead. A turn does not get them.
+- The stall question of a goal is a stall pin (section 11.2).
+- The migration `20261205123517_remove_approvals` keeps a backup of each
+  old request. It moves a pending stall question to a pin with the same
+  ID, and writes one denied audit row with the reason code
+  `approvals_removed` for each other pending request.
 
 ### 11.7 Pins (TASK-158)
 
@@ -2854,10 +2727,10 @@ work of the agent and replies there.
   is `not_found`.
 
 Each new pin sends one HA notification to the targets of the setting
-`pin_notify`, through the phone notifier of the approvals. The
-notification holds the agent name and the pin title. **The title is
-model text.** This is a deliberate exception to the rule of section 11.6
-that a notification holds no text of the model: a notice with no title
+`pin_notify`, through the phone notifier of the pins (`pins/notify.py`,
+`pins/phones.py`). The notification holds the agent name and the pin
+title. **The title is model text.** This is a deliberate exception to the
+earlier rule that a notification holds no text of the model: a notice with no title
 cannot tell the operator what waits. The app cuts the title to one line
 of 120 characters. The notification has no actions, so model text never
 decides anything.
@@ -2869,9 +2742,9 @@ pins": the count, with the titles as an attribute.
 The migration of TASK-158 turned each pending question of a code agent
 into a pinned post and cancelled the question. It marked the question
 delivered, so the agent got no `request_decision` for it. A question
-about a paused goal stayed an open request: its answer ends the
-escalation, and a chat reply does not. The migration also copied the
-phone approvers into `pin_notify` one time.
+about a paused goal stayed an open request until TASK-159 moved it to a
+stall pin. The migration also copied the phone approvers into
+`pin_notify` one time.
 
 A post of handler code has no turn. The conversation page lists such
 posts in `posts`, and the chat shows each one between the turns in time
@@ -3129,7 +3002,7 @@ later.
   | `hagent-goals` | `set_goal`, the milestones, `wait_for_milestone`, `claim_goal_done`, the verifier, the turn end and the stall pause. |
   | `hagent-repository` | Where things go: `AGENTS.md`, `knowledge/`, the memory tools, `state/`, `workspace/`, private skills, the history search and git. The rules of the file, git and command tools. |
   | `hagent-outputs` | Outputs, their devices, required outputs and staleness. |
-  | `hagent-definition` | `agent.toml` and `[core]`, the judge, package requests and questions to the operator. |
+  | `hagent-definition` | `agent.toml` and `[core]`, the rules of the guarded files, packages and questions to the operator. |
 
   The text below gives the first form (TASK-84).
 - Until the shared repository exists
@@ -3153,8 +3026,10 @@ shared repository of the operator. The rules:
   attribution of each skill.
 - The definition field `library_skills` is the **selection** of a code
   agent: the names of the library skills that its turns load. It is in
-  `[core]` of `agent.toml`, so the judge checks each change of the agent.
-  The deterministic check refuses a name that the library does not have.
+  `[core]` of `agent.toml`, so the guard checks each change of the agent.
+  The definition check refuses a name that the library does not have. A
+  removed library skill sets no flag that blocks the change: the operator
+  sees the change in the Code tab.
   The operator changes the selection in the Definition tab.
 - A new code agent gets the installation setting
   `library_skills_default`. Unset, it is each skill of the library.
@@ -3168,9 +3043,8 @@ shared repository of the operator. The rules:
 - The library is read-only to the agent: it is outside the tree, the
   file tools see only the tree, and the sandbox does not bind it.
 - A private skill cannot take the name of a library or app skill: the
-  deterministic check of the guarded paths refuses it with no judge call
-  (`skills_library.shadowed_name`). A default judge question asks about a
-  skill that the agent removes from `core.library_skills`.
+  guard of the guarded paths refuses it
+  (`skills_library.shadowed_name`).
 - A create or a reset leaves out a name of the default set that the
   library does not have. The image build and the app start check the
   built-in default set (`skills_library.check_library`).
@@ -3242,38 +3116,20 @@ Some differences stay, because the app cannot hide them without a write:
   a value that HA would refuse, reads as the live HA value.
 - The git history of the agent repository and its `.hagent/` history
   from before TASK-147 can hold `mode = "shadow"` in `[core]`. The app
-  does not rewrite history. The current files do not hold the mode, and
-  the judge questions do not name it (TASK-147).
-- A judge question that the agent copied into its own `[judge]` table
-  stays as the agent wrote it. The default questions do not name the
-  mode.
+  does not rewrite history. The current files do not hold the mode
+  (TASK-147).
+- An old `[judge]` table of `agent.toml` has no effect since TASK-159. Its
+  questions stay in the file as the agent wrote them.
 
 The rules of shadow mode:
 
 - **Checks.** A write tool runs its `authorize` step, so the scope check
-  applies. A call from code that needs approval fails with
-  `approval_required`, as in live mode: this refusal comes before the
-  dry-run and shadow steps of the executor.
-- **Approval** (TASK-147). The executor gets `Tool.shadow_action` before
-  the approval. A `refuse` call fails at once, so no approver gets a
-  request that cannot run. Then a call that needs approval takes the
-  approval flow of live mode: a call of a turn waits for the approver,
-  and a call of a code turn or `operator.request_call` files an operator
-  request (`approval_pending`). For a `record` call, `Prepared.recorded_only`
-  marks the request. The request row gets `recorded` 1, and its summary
-  gets the line "Shadow mode: the app records this write and does not
-  carry it out." The approver sees it in the notification, the Requests
-  tab and the chat. The agent does not: the decision data and the prompt
-  hold no summary and no `recorded` field. After the accept, the app
-  records the write and returns the result of a live write. The run of an
-  accepted recorded request is a shadow call (`force_shadow`), also after
-  a switch to live mode, and the gate refuses it with `approval_stale`
-  when the call would not be recorded (fail closed). A recorded request
-  and a live request of the same call are two requests: the open-request
-  key holds `recorded`, so after a switch to live the call files a new
-  request. `output.set` runs for real (TASK-150), so its request is a
-  normal request. Migration
-  `20261204160511_approval_recorded_only` adds the column.
+  applies. Then the dry-run and shadow steps of the executor run.
+- **Approval** (TASK-147, removed by TASK-159). A call that needed
+  approval took the approval flow of live mode, and the request of a
+  recorded write said so to the approver. TASK-159 removed the approvals,
+  so no shadow write waits for a person. The executor still gets
+  `Tool.shadow_action` first: a `refuse` call fails at once.
 - **HA writes.** Then the executor records the call as a **would-be
   write** with its arguments, and returns the result of a live write.
   HA sees nothing.
@@ -3418,9 +3274,9 @@ is invisible to it.
   flag. With the flag off, the app refuses to create a code agent, and no
   behaviour changes. Each build step (section 22) works behind it.
 - Only a person changes `code_agents`. The flag opens a new execution
-  surface, so an agent cannot change it, also with the `manage` group and
-  an approval. `manage.change_settings` refuses the setting in its plan
-  step with `person_only_setting`, so no approval request starts. The
+  surface, so an agent cannot change it, also with the `manage` group.
+  `manage.change_settings` refuses the setting in its plan step with
+  `person_only_setting`. The
   settings service also refuses a change with the actor kind `agent`.
   The TASK-66.2 review (note N4) asked for this decision.
 - A conversion of a pipeline agent into a code agent is not in the first
@@ -3433,7 +3289,7 @@ is invisible to it.
 | Router, queue, concurrency, coalescing | Reused. |
 | Scheduler, subscriptions, own-write tracker | Reused. `agent.toml` is the source of the agent's schedules and subscriptions. The `self` scheduling tools are not offered to code agents: the file is the one way. |
 | Managed outputs | Reused. `agent.toml` defines them. `Result.outputs` and `output.set` set them. |
-| Tool executor, scopes, approvals, audit | Reused for every call from Python and from the conversation. |
+| Tool executor, scopes, audit | Reused for every call from Python and from the conversation. |
 | Meter, guard, budgets | Reused. |
 | Code sandbox | Reused, extended with the worker, the binds and the channel. |
 | Pipeline, rules, handlers, backtests, trials | Retired for code agents. Tests and shadow mode replace them. They stay for pipeline agents. |
@@ -3528,7 +3384,7 @@ turn from the flags. A pipeline agent ignores the table.
 | harness `CurrentTime` | yes | `capabilities.current_time` | The date and hour in the time zone of HA. A change of the hour is appended to the history, so the prompt cache stays valid. |
 | harness `Goal` | yes | `capabilities.goal` | The goal of the agent in the instructions, distilled from the operator instructions, with the goal tools `set_goal` and `claim_goal_done` (section 11.2, TASK-100). `headless=False` (TASK-114): no harness text "nobody is available ... claim success without evidence". The verifier checks a claim with the job model `goal_verify` (purpose `code_goal_verify`), and only it marks the goal done. Off: no goal and no goal tools; a turn ends at its final answer. |
 | harness `ReportToolErrors` | yes | `capabilities.report_tool_errors` | An exception of a tool goes to the model as a failed result with the tool name and the exception type. A budget stop still ends the turn: the next chat request goes through the same meter. |
-| Pydantic AI `HandleDeferredToolCalls` | yes | `capabilities.handle_deferred_tool_calls` | Refuses each deferred call (an approval or an external call), so the turn continues. The approval rules stay in the tool executor. |
+| Pydantic AI `HandleDeferredToolCalls` | yes | `capabilities.handle_deferred_tool_calls` | Refuses each deferred call (a harness approval request or an external call), so the turn continues. hagent has no approvals (TASK-159): the tool executor decides each call. |
 | harness `Planning` | yes | `capabilities.planning` | Plan tools for the turn. The plan stays in the tool results, so the prompt cache stays valid. The plan persists across turns in `.hagent/plan.json` (TASK-80.1) and holds the milestones of the goal (TASK-100). Own guidance (`PLANNING_GUIDANCE`, TASK-114): the plan holds the goal milestones, not the steps of one turn. It replaces the harness text "for multi-step work, call it first". |
 | harness `SmartSearch` | yes | `capabilities.smart_search` | Code search by description in the tree. It needs a workspace with commands and `rg`, so it is offered only with `run_command`. Its file listing is a sandbox run of `rg`, which counts toward `sandbox.runs_per_turn`. The job model `smart_search` judges up to 128 snippets for each search: one model call each (purpose `code_smart_search`). It covers the code search of TASK-66.10, not the search of the invocation records and of the turns. |
 | Pydantic AI `ToolSearch` | yes | `capabilities.tool_search` | Each request sends only the eager set (`EAGER_TOOLS` in `code/capabilities.py`, TASK-124) in full. The eager set holds the most used tools of 326 live turns and the tools that the turn contract needs (the goal tools, `load_capability`, the tool search). The tool search defers each other tool, also the direct core tools (`ha.*`, `knowledge.*`, `llm.*`, `output.set`), until the model searches for it. Native search where the provider has it, a local keyword search elsewhere. A found tool is the same function, so it goes through the tool executor. |
@@ -3557,8 +3413,8 @@ Rules:
 - **Tool paths.** Code mode, the sub-agents, the dynamic workflow, the
   background tools, the tool search and the deferred calls call the tools
   of the turn on another path. Each path calls the same tool functions,
-  so each call goes through `ToolExecutor.execute`: the scope check, the
-  approval check, shadow mode, the tool call count and the audit log.
+  so each call goes through `ToolExecutor.execute`: the scope check,
+  shadow mode, the tool call count and the audit log.
   `app/tests/test_code_capabilities.py` proves for each path that an HA
   write of a shadow agent is recorded and not sent.
 - **Budgets.** Each model call of a capability goes to a model of the
@@ -3613,14 +3469,13 @@ Rules:
 - **Checks.** A job model passes the same checks as each model: the
   installation setting `allowed_models` at save and at each call, the
   check that the app knows the model at each call (TASK-157), and the
-  judge of `[core]`. A job model is on the model menu of `delegate_task`.
+  definition check of `[core]`. A job model is on the model menu of `delegate_task`.
 - **Lazy build.** The turn builds a job model only when its capability
   runs. A job model of a capability that is off never stops a turn.
 - **Context limit.** Only the model of `compaction` gets the history, so
   only its window counts in the effective limit (section 11.3).
-- **Guard judge.** The judge of the guarded paths is not a job. Its model
-  is the installation setting `guard_judge_model`, so an agent cannot
-  choose its own judge.
+- **Guard.** TASK-159 removed the guard judge and its setting
+  `guard_judge_model`. Fixed rules check the guarded paths, with no model.
 - **Migration.** Migration `20261204124430_code_job_models` sets
   `models.summary` to null in each stored version of each code agent. So
   each job of an existing code agent runs on the chat model until the
@@ -3630,7 +3485,7 @@ hagent keeps its own code for the parts that the harness does not cover,
 or that must stay under the app's control: the scope check, the budget
 and the meter (the harness `SpendLimits` does not know the hagent price
 table and the shared installation budget), the HA link, the channel, git,
-the protected files and the change requests.
+and the guarded files.
 
 ## 20. Migration of the heating controller agent
 

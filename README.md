@@ -55,8 +55,8 @@ To update the app, run the script again, replace the `hagent` folder, raise
 2. On the Settings page, enter an API key for OpenAI or OpenRouter. The
    app stores the key in its database. Do not put keys in a file in the
    repository.
-3. On the Settings page, select the approvers. An approver is an HA user
-   who can accept or reject a tool call that needs approval.
+3. Optional: on the Settings page, select the HA users that get a notice
+   when an agent pins a question (**Pin notices**).
 4. Optional: on the Settings page, select an embedding model for vector
    search in knowledge stores.
 5. Connect the integration. When the app starts, it sends its address and
@@ -132,7 +132,8 @@ HA OS installation after the first install.
    shows a second `connected to HA` line some seconds after HA is up. The
    web UI shows HA entities again.
 3. **The user list (`config/auth/list` with `SUPERVISOR_TOKEN`).** On the
-   Settings page, open the approver picker. It lists the HA users. Or open
+   Settings page, open the user picker of the pin notices. It lists the HA
+   users. Or open
    `api/ha/users` (as for `api/integration` above): `source` must be
    `auth`. If `source` is `person`, HA refused the command for the
    Supervisor token. The picker then shows only users linked to a person.
@@ -140,10 +141,9 @@ HA OS installation after the first install.
    `the app acts as HA user <ID>`. Then let a test agent change a test
    helper (`input_boolean.<test>`). In Developer tools > Template, read
    `{{ states.input_boolean.<test>.context.user_id }}`. It must be the
-   same ID as in the log line. The approval gate ignores answers from this
-   user, so the two IDs must agree.
-5. **Approvals.** Start a tool call that needs approval. The approver gets
-   the notification. Accept it. The call runs.
+   same ID as in the log line.
+5. **Pin notices.** Select a user under Pin notices. Let a code agent pin
+   a question. The phone of that user gets the notice.
 6. **The integration (AC #2).** After the configuration step, the
    integration shows the binary sensor "App link" as on, and one device
    for each agent. Restart the app. The link connects again in less than
