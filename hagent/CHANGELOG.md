@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.49
+
+- The chat shows one pill for each turn. The pill names every source of the turn: the operator, a trigger, a commit reminder, a resume, an app update, a code error, an invalid result, attention, a warning or dropped wake-ups. The pill opens one card with a section for each source. A goal follow-up alone shows the plain pill "Resumed · goal follow-up".
+- An app update shows each change of `agent.toml` with an Added, Changed or Removed chip. Long lists fold behind "Show N …". The update events of the transcript have `items` and `commit` for this. A note of the file (a line with no change) shows as a row with a Note chip; the applied event has `notes` for this.
+- The notes of a turn (progress texts, course corrections of the reviewer, app reminders and stale-file notes) show inside the opened steps, in time order. The grey interim paragraphs are gone. The step count counts only the tool calls.
+- A stopped or failed turn shows a red box with one plain sentence and a Stopped chip. The raw error shows only in the trace.
+- The status next to Send shows the context and the spend of the agent today against its budget. A mouse over the button, a focus from the keyboard, a click or a tap opens a popover with the context, the used part of the budgets of the agent and of the installation, and the calls and tokens of today. A second click or tap closes it. The bar shows the reserved part of a budget as a lighter segment. The new route `GET /api/agents/{id}/usage/today` gives these numbers.
+- The UI bundles the fonts Inter and JetBrains Mono. The chat shows clock times as 24-hour HH:MM. A time on another day also names its day, for example "Mon 09:15" or "1 Dec 09:15". The inspect screens keep the seconds. The composer is as wide as the chat column, also on a phone.
+- The dark theme is lighter, with glass cards, soft colour glows and a faint grain. Only the top bar, the tab pill, the pin bar, the composer, the popovers and the menus blur the page behind them, so that a long chat scrolls smoothly. The glass style applies to every card of the app in the dark theme, not only to the chat. The light theme does not change.
+
 ## 0.5.48
 
 - Fixed: the reservation of a chat call counted the instructions of every earlier request of the history, although the provider gets them once. On a long code agent conversation a call that cost about USD 0.03 reserved about USD 17, so a turn stopped on its budget with much of the budget left. The reservation now counts the instructions once, and its input is at most the context window of the model (TASK-163).
