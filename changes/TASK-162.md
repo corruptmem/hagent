@@ -1,1 +1,0 @@
-- The chat text fades out above the message box. A mask fades the text itself, with no fill over the page background.

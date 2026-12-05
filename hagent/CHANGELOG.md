@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.52
+
+- The chat text fades out above the message box. A mask fades the text itself, with no fill over the page background.
+
 ## 0.5.51
 
 - The chat composer has no fill around its box any more. The fill showed as a dark strip behind the message box in the dark theme.
