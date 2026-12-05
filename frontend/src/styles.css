@@ -4785,6 +4785,7 @@ main.main-chat .chat-thread {
 .slash-item {
   display: flex;
   align-items: center;
+  justify-content: flex-start;
   gap: 10px;
   width: 100%;
   min-height: 44px;
@@ -4802,7 +4803,15 @@ main.main-chat .chat-thread {
   background: var(--hg-color-primary-tint);
 }
 
+.slash-item > .meta {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .slash-name {
+  flex: none;
   min-width: 110px;
   font-family: var(--hg-font-family-code);
   font-weight: var(--hg-font-weight-semibold);

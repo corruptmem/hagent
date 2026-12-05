@@ -1,14 +1,37 @@
-import { when } from "../inspect/format";
+import { clockTime, when } from "../inspect/format";
 
 // The trigger block of a `trigger` wake source (TASK-160): one fire of a
-// trigger with `deliver = "conversation"`. Repeated fires before the turn
-// merge into one block: the first due time, the sum of the counts and the
-// newest changes or events.
+// trigger with `deliver = "conversation"`. The scheduler builds it
+// (`trigger_block` in `scheduler/component.py`): the ID, the item ID, the
+// type, the delivery, the instructions, the note, the due time and the
+// missed count. An event trigger adds `count` and the newest `changes`
+// (state changes) or `events` (other HA events). Repeated fires before
+// the turn merge into one block: the first due time, the sum of the
+// counts and the newest changes or events.
+
+/** One state change of an event trigger on `state_changed`. */
+export interface TriggerChange {
+  origin?: string;
+  /** True when the agent itself made the change. */
+  own?: boolean;
+  time?: string | null;
+  entity_id?: string | null;
+  old_state?: { state?: unknown } | null;
+  new_state?: { state?: unknown } | null;
+}
+
+/** One HA event of an event trigger on another event type. */
+export interface TriggerEvent {
+  origin?: string;
+  own?: boolean;
+  time?: string | null;
+  data?: unknown;
+}
 
 export interface TriggerBlock {
   id: string;
   item_id?: string;
-  /** `time`, `state` or `event`. */
+  /** `time` or `event`. */
   type?: string;
   deliver?: string;
   instructions?: string;
@@ -16,10 +39,8 @@ export interface TriggerBlock {
   due_at?: string;
   missed_count?: number;
   count?: number;
-  /** State changes of the watched entities, newest last. */
-  changes?: unknown[];
-  /** HA events, newest last. */
-  events?: unknown[];
+  changes?: TriggerChange[];
+  events?: TriggerEvent[];
   [key: string]: unknown;
 }
 
@@ -35,17 +56,10 @@ const KNOWN = new Set([
   "count",
   "changes",
   "events",
-  "cron",
-  "every_seconds",
-  "at",
-  "entities",
-  "entity_ids",
-  "event_type",
 ]);
 
 const TYPE_WORD: Record<string, string> = {
   time: "Time trigger",
-  state: "State trigger",
   event: "Event trigger",
 };
 
@@ -60,32 +74,26 @@ export interface TriggerField {
   code?: boolean;
 }
 
-function scalar(value: unknown): string {
-  if (value == null) return "?";
-  if (typeof value === "object") {
-    const state = (value as { state?: unknown }).state;
-    return typeof state === "string" ? state : JSON.stringify(value);
-  }
+function stateText(state: TriggerChange["old_state"]): string {
+  const value = state?.state;
+  if (value == null) return "none";
   return typeof value === "string" ? value : JSON.stringify(value);
 }
 
-function line(value: unknown): string {
-  if (typeof value === "string") return value;
-  if (value && typeof value === "object") {
-    const v = value as Record<string, unknown>;
-    // A state change: entity: old → new.
-    const entity = v.entity_id;
-    if (typeof entity === "string" && ("new" in v || "to" in v)) {
-      const from = v.old ?? v.from;
-      const to = v.new ?? v.to;
-      return `${entity}: ${scalar(from)} → ${scalar(to)}`;
-    }
-  }
-  return JSON.stringify(value);
+function stamp(time: string | null | undefined): string {
+  return time ? `${clockTime(time)} ` : "";
 }
 
-function words(value: unknown): string {
-  return Array.isArray(value) ? value.map(String).join(", ") : String(value);
+/** One state change as "12:00:01 sensor.x: off → on (own)". */
+export function changeLine(c: TriggerChange): string {
+  const own = c.own ? " (own)" : "";
+  return `${stamp(c.time)}${c.entity_id ?? "?"}: ${stateText(c.old_state)} → ${stateText(c.new_state)}${own}`;
+}
+
+/** One event as its time and its data. */
+export function eventLine(e: TriggerEvent): string {
+  const own = e.own ? " (own)" : "";
+  return `${stamp(e.time)}${JSON.stringify(e.data ?? {})}${own}`;
 }
 
 /** The fields of the details of a trigger card, in a fixed order. */
@@ -93,33 +101,25 @@ export function triggerFields(t: TriggerBlock): TriggerField[] {
   const out: TriggerField[] = [{ label: "ID", value: t.id, code: true }];
   if (t.type) out.push({ label: "Type", value: t.type });
   if (t.deliver) out.push({ label: "Delivery", value: t.deliver });
-  if (typeof t.cron === "string")
-    out.push({ label: "Schedule", value: t.cron, code: true });
-  if (typeof t.every_seconds === "number")
-    out.push({
-      label: "Schedule",
-      value: `every ${String(t.every_seconds)} s`,
-    });
-  const watched = t.entities ?? t.entity_ids;
-  if (watched !== undefined)
-    out.push({ label: "Watched entities", value: words(watched), code: true });
-  if (typeof t.event_type === "string")
-    out.push({ label: "Event", value: t.event_type, code: true });
   if (t.due_at) out.push({ label: "Fire time", value: when(t.due_at) });
   if (t.missed_count && t.missed_count > 1)
     out.push({ label: "Fires merged", value: String(t.missed_count) });
   if (t.count !== undefined)
     out.push({ label: "Matches", value: String(t.count) });
   if (t.changes?.length)
-    out.push({ label: "Changes", list: t.changes.map(line) });
-  if (t.events?.length) out.push({ label: "Events", list: t.events.map(line) });
+    out.push({ label: "Changes", list: t.changes.map(changeLine) });
+  if (t.events?.length)
+    out.push({ label: "Events", list: t.events.map(eventLine) });
   if (t.instructions)
     out.push({ label: "Instructions", value: t.instructions });
   if (t.note) out.push({ label: "Note", value: t.note });
+  if (t.item_id && t.item_id !== t.id)
+    out.push({ label: "Item", value: t.item_id, code: true });
   const rest = Object.fromEntries(
     Object.entries(t).filter(([k]) => !KNOWN.has(k)),
   );
-  // The one raw JSON line of the UI: the data that came with the trigger.
+  // The one raw JSON line of the UI: other data that came with the
+  // trigger.
   if (Object.keys(rest).length > 0)
     out.push({ label: "Data", value: JSON.stringify(rest), code: true });
   return out;

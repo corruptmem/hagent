@@ -9,7 +9,12 @@ import {
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { Icon } from "../../components/ui";
 import { NOTES } from "../../help";
-import { exactCommand, matchCommands, type SlashCommand } from "./views";
+import {
+  exactCommand,
+  matchCommands,
+  slashWord,
+  type SlashCommand,
+} from "./views";
 
 /**
  * The sticky composer of the chat (TASK-161). A text that starts with "/"
@@ -52,6 +57,8 @@ export function ChatComposer({
 }) {
   const listId = useId();
   const [active, setActive] = useState(0);
+  // A "/word" that names no command of this agent.
+  const [unknown, setUnknown] = useState<string | null>(null);
   const slash = /^\/\S*$/.test(text);
   const found = slash ? matchCommands(text, kind) : [];
   const open = found.length > 0;
@@ -83,12 +90,23 @@ export function ChatComposer({
       if (pick) run(pick);
       return;
     }
+    const word = slashWord(text);
+    if (word) {
+      e.preventDefault();
+      setUnknown(word);
+      return;
+    }
     onSubmit(e);
   };
 
   return (
     <form className="composer" onSubmit={submit}>
       <ErrorMessage error={error} />
+      {unknown ? (
+        <p className="error" role="alert">
+          No command /{unknown}. Type / to see the commands.
+        </p>
+      ) : null}
       {open ? (
         <ul
           className="slash-palette"
@@ -156,6 +174,7 @@ export function ChatComposer({
           onChange={(e) => {
             setText(e.target.value);
             setActive(0);
+            setUnknown(null);
           }}
           onKeyDown={(e) => {
             if (open && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
@@ -201,7 +220,7 @@ export function ChatComposer({
             className="primary composer-send"
             aria-label="Send"
             title="Send"
-            disabled={disabled || !text.trim() || pending}
+            disabled={(disabled && !slashWord(text)) || !text.trim() || pending}
             aria-busy={pending}
           >
             <Icon name="send" size={16} />

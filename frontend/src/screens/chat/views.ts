@@ -26,6 +26,8 @@ export interface SlashCommand {
   action?: ChatAction;
   /** Only for this agent kind. */
   kind?: "code" | "pipeline";
+  /** Other names of the command, for example the name of an old tab. */
+  aliases?: string[];
 }
 
 export const COMMANDS: SlashCommand[] = [
@@ -47,6 +49,7 @@ export const COMMANDS: SlashCommand[] = [
     help: "Time and event triggers",
     group: "Look",
     view: "triggers",
+    aliases: ["schedules"],
   },
   {
     name: "definition",
@@ -151,7 +154,11 @@ export function matchCommands(
   const q = query.replace(/^\//, "").trim().toLowerCase();
   const own = kind === "code" ? "code" : "pipeline";
   return COMMANDS.filter((c) => !c.kind || c.kind === own).filter(
-    (c) => !q || c.name.startsWith(q) || c.help.toLowerCase().includes(q),
+    (c) =>
+      !q ||
+      c.name.startsWith(q) ||
+      (c.aliases ?? []).some((a) => a.startsWith(q)) ||
+      c.help.toLowerCase().includes(q),
   );
 }
 
@@ -160,7 +167,19 @@ export function exactCommand(
   text: string,
   kind: string | undefined,
 ): SlashCommand | null {
-  const name = /^\/([a-z]+)\s*$/.exec(text.trim())?.[1];
+  const name = slashWord(text);
   if (!name) return null;
-  return matchCommands("", kind).find((c) => c.name === name) ?? null;
+  return (
+    matchCommands("", kind).find(
+      (c) => c.name === name || (c.aliases ?? []).includes(name),
+    ) ?? null
+  );
+}
+
+/**
+ * The command word of a text that is only "/word", or null. Such a text
+ * never goes to the agent: it runs a command or shows "No command".
+ */
+export function slashWord(text: string): string | null {
+  return /^\/([a-z][a-z-]*)\s*$/.exec(text.trim())?.[1] ?? null;
 }

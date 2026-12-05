@@ -66,6 +66,65 @@ const notFound = (what: string): Reply => ({
   body: { error: { code: "not_found", message: `${what} does not exist.` } },
 });
 
+// The model catalogue of the model picker: two models of OpenRouter.
+function catalogueOf(provider: string | null) {
+  const model = (id: string, name: string, input: number) => ({
+    provider: "openrouter",
+    model: id,
+    name,
+    context_window: 200000,
+    prices: {
+      input,
+      output: input * 5,
+      cache_read: input / 10,
+      cache_write: null,
+    },
+    price_known: true,
+    reasoning: true,
+    reasoning_efforts: ["minimal", "low", "medium", "high"],
+    first_seen: null,
+    sources: ["openrouter"],
+    allowed: true,
+  });
+  const models =
+    provider === "openrouter"
+      ? [
+          model("vendor/model-large", "Model large", 3),
+          model("vendor/model-mini", "Model mini", 0.25),
+        ]
+      : [];
+  return {
+    sources: {
+      genai_prices: { snapshot: "2026-11-01" },
+      openrouter: { refreshed_at: null, error: null, error_at: null },
+    },
+    refresh_enabled: false,
+    total: models.length,
+    models,
+  };
+}
+
+// One open pin of each agent: a question of the agent to the operator.
+function pinOf(agentId: string) {
+  return {
+    id: "pin-1",
+    agent_id: agentId,
+    message_id: "turn-1",
+    title: "Keep the Saturday boost?",
+    pinned_at: "2026-11-30T10:00:00Z",
+    open: true,
+    unpinned_at: null,
+    unpinned_by: null,
+    message: {
+      text: "Saturday mornings now skip the boost. Keep that?",
+      at: "2026-11-30T10:00:00Z",
+      turn_id: 1,
+    },
+    reply_count: 0,
+    replies: [],
+  };
+}
+
 type Route = [RegExp, (m: RegExpMatchArray, q: URLSearchParams) => Reply];
 
 const dec = (s: string | undefined) => decodeURIComponent(s ?? "");
@@ -113,6 +172,12 @@ const GET: Route[] = [
         ],
       }),
   ],
+  [
+    /^api\/agents\/(\w+)\/pins$/,
+    (m) => ok({ agent_id: m[1], pins: [pinOf(m[1] ?? "")] }),
+  ],
+  [/^api\/pins$/, () => ok({ pins: [] })],
+  [/^api\/models\/catalogue$/, (_m, q) => ok(catalogueOf(q.get("provider")))],
   [
     /^api\/agents\/(\w+)\/chat\/timeline$/,
     (m, q) => ok(chatTimeline(m[1] ?? "", q.get("before"))),

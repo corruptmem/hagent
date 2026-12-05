@@ -4,9 +4,9 @@ import { clockTime, when } from "../inspect/format";
 import { triggerFields, triggerTitle, type TriggerBlock } from "./trigger";
 
 // The card of one trigger fire in a turn (TASK-160, TASK-161). The card
-// shows the ID, the type and the fire time. "Details" opens each field
-// that came with the fire: the delivery, the schedule or the watched
-// entities, the merged changes, the instructions and the rest of the data.
+// shows the ID, the type, the fire time and the instructions. "Details"
+// opens each field that came with the fire: the delivery, the merged
+// fires, the changes or events, the note and the other data.
 
 export function TriggerCard({
   trigger,
@@ -29,7 +29,7 @@ export function TriggerCard({
           <code>{trigger.id}</code>
         </span>
         {fired ? (
-          <span className="meta" title={when(fired)}>
+          <span className="meta" title={`Fire time: ${when(fired)}`}>
             {clockTime(fired)}
           </span>
         ) : null}

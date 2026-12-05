@@ -368,21 +368,36 @@ function source(kind: number, at: number, n: number): TranscriptSource {
         invocation_ids: [hexId(0xc001, n)],
       };
     case 3:
-      // A state trigger with the conversation delivery (TASK-160).
+      // An event trigger with the conversation delivery (TASK-160), in
+      // the shape of `trigger_block` and the delivered state changes.
       return {
         kind: "trigger",
         data: {
           id: "window_open",
-          type: "state",
+          item_id: hexId(0xf001, 1),
+          type: "event",
           deliver: "conversation",
           instructions: "A window opened. Check if the heating must pause.",
           due_at: iso(at - 2 * MINUTE),
           missed_count: 1,
           count: 2,
-          entities: ["binary_sensor.window_a", "binary_sensor.window_b"],
           changes: [
-            { entity_id: "binary_sensor.window_a", old: "off", new: "on" },
-            { entity_id: "binary_sensor.window_b", old: "off", new: "on" },
+            {
+              origin: "ha",
+              own: false,
+              time: iso(at - 3 * MINUTE),
+              entity_id: "binary_sensor.window_a",
+              old_state: { state: "off" },
+              new_state: { state: "on" },
+            },
+            {
+              origin: "ha",
+              own: false,
+              time: iso(at - 2 * MINUTE),
+              entity_id: "binary_sensor.window_b",
+              old_state: { state: "off" },
+              new_state: { state: "on" },
+            },
           ],
         },
       };

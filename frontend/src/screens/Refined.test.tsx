@@ -220,6 +220,26 @@ describe("slash commands", () => {
     expect(screen.queryByRole("dialog", { name: "Definition" })).toBeNull();
   });
 
+  it("never sends an unknown /word to the agent, and knows /schedules", async () => {
+    const { calls } = chatApi();
+    const { router } = renderApp(`/agents/${AGENT_ID}/chat`);
+    const box = await screen.findByLabelText("Message");
+    // /review is a command of pipeline agents only.
+    await userEvent.type(box, "/review{Control>}{Enter}{/Control}");
+    expect(
+      await screen.findByText(
+        "No command /review. Type / to see the commands.",
+      ),
+    ).toBeVisible();
+    expect(calls.some((c) => c.path === `${BASE}/chat/messages`)).toBe(false);
+    await userEvent.clear(box);
+    await userEvent.type(box, "/schedules{Enter}");
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({ view: "triggers" });
+    });
+    expect(calls.some((c) => c.path === `${BASE}/chat/messages`)).toBe(false);
+  });
+
   it("puts the agent in shadow mode at once and asks before live", async () => {
     const { calls } = chatApi({ agent: codeAgent({ mode: "live" }) });
     renderApp(`/agents/${AGENT_ID}/chat`);
@@ -277,15 +297,22 @@ describe("turn markers and the trigger card", () => {
           kind: "trigger",
           data: {
             id: "door_watch",
-            type: "state",
+            item_id: "e".repeat(32),
+            type: "event",
             deliver: "conversation",
             instructions: "Check what changed.",
             due_at: "2026-12-01T10:59:00+00:00",
             missed_count: 2,
             count: 3,
-            entities: ["sensor.example_one"],
             changes: [
-              { entity_id: "sensor.example_one", old: "off", new: "on" },
+              {
+                origin: "ha",
+                own: false,
+                time: "2026-12-01T10:58:00+00:00",
+                entity_id: "sensor.example_one",
+                old_state: { state: "off" },
+                new_state: { state: "on" },
+              },
             ],
             extra: { level: 2 },
           },
@@ -299,7 +326,7 @@ describe("turn markers and the trigger card", () => {
     expect(
       screen.getByText("Trigger", { selector: ".turn-marker" }),
     ).toBeVisible();
-    expect(card).toHaveTextContent("State trigger");
+    expect(card).toHaveTextContent("Event trigger");
     expect(card).toHaveTextContent("door_watch");
     expect(card).toHaveTextContent("Check what changed.");
     await userEvent.click(
@@ -307,6 +334,7 @@ describe("turn markers and the trigger card", () => {
     );
     expect(card).toHaveTextContent("conversation");
     expect(card).toHaveTextContent("sensor.example_one: off → on");
+    expect(card).toHaveTextContent("e".repeat(32));
     expect(card).toHaveTextContent('{"extra":{"level":2}}');
     expect(card).toHaveTextContent("Fires merged2");
   });
@@ -316,15 +344,14 @@ describe("turn markers and the trigger card", () => {
       id: "t1",
       type: "time",
       deliver: "conversation",
-      cron: "0 7 * * *",
       due_at: "2026-12-01T07:00:00+00:00",
+      missed_count: 1,
       instructions: "Plan the day.",
     }).map((f) => f.label);
     expect(labels).toEqual([
       "ID",
       "Type",
       "Delivery",
-      "Schedule",
       "Fire time",
       "Instructions",
     ]);
