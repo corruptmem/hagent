@@ -347,3 +347,33 @@ def test_resets_at_uses_the_zone_offset_across_a_clock_change() -> None:
     reset = Meter.resets_at(fake)  # type: ignore[arg-type]
     assert reset.utcoffset() == timedelta(0)
     assert reset == datetime(2026, 10, 26, 0, 0, tzinfo=UTC)
+
+
+async def test_a_refusal_names_the_budget_and_its_numbers(
+    providers_env: StartEnv,
+) -> None:
+    # TASK-163: the refusal gives the spend, the open reservations, the
+    # budget and the reservation that did not fit, so a stop with money
+    # left shows its cause.
+    env = await providers_env(
+        agent_daily_budget_usd=1.0, installation_daily_budget_usd=0.40
+    )
+    meter = env.component.meter
+    async with meter.call(_spec("a1"), MILLION_INPUT) as call:
+        call.complete(MILLION_INPUT)
+    held = await meter.reserve(_spec("a2"), 100_000_000_000, priced=True)
+    with pytest.raises(BudgetExceededError) as info:
+        await meter.reserve(_spec("a3"), 200_000_000_000, priced=True)
+    assert (info.value.scope, info.value.payer) == ("installation", None)
+    assert str(info.value) == (
+        "daily budget of the installation is spent: 0.15 USD spent and"
+        " 0.10 USD reserved of 0.40 USD; the call needs 0.20 USD"
+    )
+    with pytest.raises(BudgetExceededError) as info:
+        await meter.reserve(_spec("a1"), 900_000_000_000, priced=True)
+    assert (info.value.scope, info.value.payer) == ("agent", "a1")
+    assert str(info.value) == (
+        "daily budget of agent a1 is spent: 0.15 USD spent and"
+        " 0.00 USD reserved of 1.00 USD; the call needs 0.90 USD"
+    )
+    assert held.amount_pusd == 100_000_000_000

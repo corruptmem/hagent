@@ -47,7 +47,7 @@ import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -304,11 +304,28 @@ class Meter:
 
         Raise ``PriceUnknownError`` when no price is known and no
         ``unknown_price_reserve_usd`` is set.
+
+        With a prompt cache (``spec.cache``), a cold cache makes each
+        uncached input token a cache write. A cache write can cost more
+        than an uncached input token (for example 2.5x the input rate for
+        an OpenAI 12h lifetime). So the amount is the higher of two prices:
+        the uncached input as given, and the same input as cache writes
+        (TASK-163).
         """
         try:
             priced = self.prices.cost(
                 spec.price_provider, spec.model, usage, spec.cache
             )
+            if spec.cache is not None and usage.uncached_input_tokens > 0:
+                cold = replace(
+                    usage,
+                    cache_write_tokens=usage.cache_write_tokens
+                    + usage.uncached_input_tokens,
+                )
+                written = self.prices.cost(
+                    spec.price_provider, spec.model, cold, spec.cache
+                )
+                priced = max(priced, written, key=lambda p: p.usd)
         except PriceUnknownError:
             fallback = self._config.unknown_price_reserve_usd
             if fallback is None:
@@ -343,15 +360,22 @@ class Meter:
                 for payer, budget in budgets:
                     spent, held = _totals(conn, day, payer)
                     if spent + held + amount_pusd > budget:
-                        msg = (
-                            f"daily budget of agent {spec.agent_id} is spent"
+                        name = (
+                            f"daily budget of agent {spec.agent_id}"
                             if payer == spec.agent_id
-                            else f"daily budget of the parent agent {payer} is spent"
+                            else f"daily budget of the parent agent {payer}"
                         )
+                        msg = _refusal(name, budget, spent, held, amount_pusd)
                         return BudgetExceededError(msg, "agent", payer=payer)
                 spent, held = _totals(conn, day, None)
                 if spent + held + amount_pusd > install_budget:
-                    msg = "daily budget of the installation is spent"
+                    msg = _refusal(
+                        "daily budget of the installation",
+                        install_budget,
+                        spent,
+                        held,
+                        amount_pusd,
+                    )
                     return BudgetExceededError(msg, "installation")
                 cur = conn.execute(
                     "INSERT INTO budget_reservations"
@@ -602,6 +626,19 @@ _INSERT_CALL = (
     " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
     " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
+
+
+def _refusal(name: str, budget: int, spent: int, held: int, needed: int) -> str:
+    """The text of a refusal (TASK-163): the budget, its spend, its open
+    reservations and the reservation that did not fit, in USD."""
+
+    def usd(pusd: int) -> str:
+        return f"{from_pusd(pusd):.2f}"
+
+    return (
+        f"{name} is spent: {usd(spent)} USD spent and {usd(held)} USD"
+        f" reserved of {usd(budget)} USD; the call needs {usd(needed)} USD"
+    )
 
 
 def _payer_key(agent_id: str | None) -> str:

@@ -6,10 +6,18 @@ from collections.abc import Awaitable, Callable
 
 import pytest
 from hagent_app.providers import BudgetExceededError, MeteredModel
+from hagent_app.providers.chat import CHARS_PER_TOKEN
 from hagent_app.providers.reasoning import SummaryFallbackModel
 from helpers.fake_providers import Reply, fixture, route
 from helpers.providers_env import ProvidersEnv
 from pydantic_ai import Agent
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    UserPromptPart,
+)
 from pydantic_ai.models.openai import OpenAIResponsesModel
 from pydantic_ai.models.openrouter import OpenRouterModel
 
@@ -194,3 +202,62 @@ async def test_chat_records_reasoning_tokens(  # noqa: PLR0913, PLR0917 - parame
         # genai-prices: gpt-4o-mini costs USD 0.15 per million input tokens.
         assert row["input_rate_pusd"] == 150_000_000_000
         assert row["output_rate_pusd"] == 600_000_000_000
+
+
+def _history(requests: int, instructions: str) -> list[ModelMessage]:
+    """A history of ``requests`` answered requests. Each request keeps its
+    own copy of the instructions, as Pydantic AI stores them."""
+    history: list[ModelMessage] = []
+    for n in range(requests):
+        history.append(
+            ModelRequest(
+                parts=[UserPromptPart(f"Question {n}.")], instructions=instructions
+            )
+        )
+        history.append(ModelResponse(parts=[TextPart(f"Answer {n}.")]))
+    return history
+
+
+async def test_reservation_counts_the_sent_instructions_once(
+    providers_env: StartEnv,
+) -> None:
+    # TASK-163: the reservation counted the instructions of each earlier
+    # request, although the provider gets only the current ones. 40 copies
+    # of 30,000 characters reserved about USD 0.06 for a call of about
+    # USD 0.00001, and the installation budget of USD 0.01 refused it.
+    env = await providers_env(
+        agent_daily_budget_usd=1.0, installation_daily_budget_usd=0.01
+    )
+    model = env.component.chat_model("openai", "gpt-4o-mini", agent_id="a1")
+    rules = "Follow the house rules. " * 1250
+    history = _history(40, rules)
+    for instructions in ("Answer in one word.", rules):
+        env.fake.reply(route("openai", "/responses"), Reply("chat-openai"))
+        agent = Agent(model, instructions=instructions)
+        run = await agent.run("Name a primary colour.", message_history=history)
+        assert run.output == "Blue."
+    short, long = await env.calls()
+    # gpt-4o-mini: USD 0.15 per million input and 0.60 per million output.
+    # The current instructions count once: 30,000 characters are 10,000
+    # estimated tokens.
+    assert long["reserved_pusd"] - short["reserved_pusd"] >= 9_900 * 150_000
+    assert long["reserved_pusd"] >= 10_000 * 150_000 + 4096 * 600_000
+    # The history copies do not count: 40 copies would be 400,000 tokens
+    # (USD 0.06). The JSON of 80 short messages is about 13,000 tokens.
+    assert long["reserved_pusd"] < 10_000_000_000
+    assert await env.reservations() == 0
+
+
+async def test_reservation_input_is_at_most_the_context_window(
+    providers_env: StartEnv,
+) -> None:
+    env = await providers_env()
+    env.fake.reply(route("openai", "/responses"), Reply("chat-openai"))
+    model = env.component.chat_model("openai", "gpt-4o-mini", agent_id="a1")
+    window = model.context_window
+    assert window is not None
+    # A prompt of more estimated tokens than the window.
+    await Agent(model).run("x" * (window * CHARS_PER_TOKEN * 2))
+    [row] = await env.calls()
+    # gpt-4o-mini: USD 0.15 per million input and 0.60 per million output.
+    assert row["reserved_pusd"] == window * 150_000 + 4096 * 600_000

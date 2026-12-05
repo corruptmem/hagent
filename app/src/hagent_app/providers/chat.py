@@ -51,8 +51,19 @@ Cost of a stream that fails (``request_stream``):
   limit, an error after output): the meter charges the reservation,
   because the provider can bill tokens that it made.
 
-The reservation assumes an uncached prompt and the full output limit:
-``max_tokens`` from the model settings, or ``chat_max_output_tokens``.
+The reservation assumes a cold prompt cache and the full output limit:
+``max_tokens`` from the model settings, or ``chat_max_output_tokens``. A
+cold cache gives no cache read discount. With a prompt cache, the meter
+prices the input as cache writes when a cache write costs more than
+uncached input (``Meter.estimate``).
+
+The prompt is what the provider gets (TASK-163): the messages without the
+instructions that each earlier request of the history keeps, the
+instructions of the current request once (or the instructions that a
+compaction call gives in their place), and the tool and output tool
+definitions. The input is at most the context window of the model,
+because the provider refuses a larger request. The window comes from the
+catalogue, so a debug log line records each cap.
 
 ``cache`` is the prompt cache lifetime of the requests (``cache.py``).
 ``ProvidersComponent.chat_model`` puts the provider-specific cache settings
@@ -116,6 +127,7 @@ copy that goes to the provider is projected.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
@@ -176,6 +188,8 @@ from hagent_app.providers.prices import PriceTable, TokenUsage
 
 if TYPE_CHECKING:
     from hagent_app.providers.catalogue import ModelCatalogue
+
+_LOG = logging.getLogger(__name__)
 
 # A conservative estimate of characters per token, for the reservation.
 CHARS_PER_TOKEN = 3
@@ -478,14 +492,44 @@ class MeteredModel(WrapperModel):
         messages: Sequence[ModelMessage],
         model_settings: ModelSettings | None,
         params: ModelRequestParameters,
+        instructions: str | None = None,
     ) -> TokenUsage:
-        chars = len(ModelMessagesTypeAdapter.dump_json(list(messages)))
-        chars += len(to_json([t.__dict__ for t in params.function_tools]))
+        """The token usage to reserve for one call (module docstring).
+
+        ``instructions`` replaces the instructions of the request when it
+        is not ``None``: a compaction call can override them."""
+        # Each request of the history keeps its own copy of the
+        # instructions, but the provider gets only the instructions of the
+        # current request (TASK-163).
+        sent = [
+            replace(m, instructions=None)
+            if isinstance(m, ModelRequest) and m.instructions is not None
+            else m
+            for m in messages
+        ]
+        chars = len(ModelMessagesTypeAdapter.dump_json(sent))
+        if instructions is None:
+            chars += sum(len(t) for t in _sent_instructions(messages, params))
+        else:
+            chars += len(instructions)
+        tools = [*params.function_tools, *params.output_tools]
+        chars += len(to_json([t.__dict__ for t in tools]))
+        input_tokens = chars // CHARS_PER_TOKEN + 1
+        window = self.context_window
+        if window is not None and 0 < window < input_tokens:
+            # The provider refuses a larger request, so it never bills more.
+            # The window comes from the catalogue, so log the cap.
+            _LOG.debug(
+                "reservation input capped at the context window of %s:"
+                " %d estimated tokens, window %d",
+                self.wrapped.model_name,
+                input_tokens,
+                window,
+            )
+            input_tokens = window
         merged: dict[str, Any] = {**(self.settings or {}), **(model_settings or {})}
         max_tokens = merged.get("max_tokens") or self._max_output_tokens
-        return TokenUsage(
-            input_tokens=chars // CHARS_PER_TOKEN + 1, output_tokens=int(max_tokens)
-        )
+        return TokenUsage(input_tokens=input_tokens, output_tokens=int(max_tokens))
 
     async def request(
         self,
@@ -584,7 +628,10 @@ class MeteredModel(WrapperModel):
         messages = request_context.messages
         settings = request_context.model_settings
         estimate = self._estimate(
-            messages, settings, request_context.model_request_parameters
+            messages,
+            settings,
+            request_context.model_request_parameters,
+            instructions,
         )
         merged = merge_model_settings(self.wrapped.settings, settings) or {}
         limit = merged.get("request_timeout")
@@ -662,6 +709,24 @@ class StreamWatch:
 
     def _offset(self, value: float | None) -> float | None:
         return None if value is None else round(value - self.started, 3)
+
+
+def _sent_instructions(
+    messages: Sequence[ModelMessage], params: ModelRequestParameters
+) -> list[str]:
+    """The instruction texts that go to the provider with the request.
+
+    The parameters of the request carry them (``instruction_parts``). A
+    direct ``request`` call has none: then the newest request of the
+    history with instructions gives them. Pydantic AI looks at the last two
+    requests only, so this fallback counts at most what Pydantic AI
+    sends."""
+    if params.instruction_parts is not None:
+        return [part.content for part in params.instruction_parts]
+    for message in reversed(messages):
+        if isinstance(message, ModelRequest) and message.instructions is not None:
+            return [message.instructions]
+    return []
 
 
 def _part_text(part: Any) -> str:
