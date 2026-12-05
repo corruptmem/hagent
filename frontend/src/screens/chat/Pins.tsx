@@ -136,7 +136,7 @@ function BarPin({ pin }: { pin: Pin }) {
       {text ? <BarQuote text={text} /> : null}
       {missing ? (
         <p className="muted pin-missing" aria-live="polite">
-          {PIN_TEXT.notLoaded}
+          {text ? PIN_TEXT.notLoaded : PIN_TEXT.notShown}
         </p>
       ) : null}
     </li>

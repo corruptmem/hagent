@@ -1111,6 +1111,7 @@ export const PIN_TEXT = {
   pinned: "Pinned",
   jump: "Show the pinned message.",
   notLoaded: "The message is in older turns. The text is above.",
+  notShown: "The chat does not show the message.",
   more: "Show all",
   less: "Show less",
   post: "Message of the agent",

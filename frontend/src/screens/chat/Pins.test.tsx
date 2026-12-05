@@ -1,5 +1,5 @@
 /** The pins in the chat of a code agent and on the home screen (TASK-158). */
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Pin } from "../../api/pins";
@@ -11,6 +11,7 @@ import type {
 import type { Agent } from "../../api/types";
 import { AGENT_ID, fakeApi, makeAgent, type Call } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
+import { FakeWebSocket } from "../../test/setup";
 
 const BASE = `/api/agents/${AGENT_ID}`;
 const PIN_ID = "a".repeat(32);
@@ -237,6 +238,25 @@ describe("pins in the chat of a code agent", () => {
     const anchor = document.getElementById(`chat-message-${lone}`);
     expect(anchor).not.toBeNull();
     expect(anchor?.className).toBe("pinned-message");
+  });
+
+  it("shows a new post of handler code on a pins event", async () => {
+    const posts: TurnPost[] = [];
+    pinsApi([], [turn()], posts);
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    await screen.findByText("Waiting for your answer.");
+    posts.push({
+      message_id: `post-${"e".repeat(32)}`,
+      text: "Code asks.",
+      at: "2026-12-01T11:00:00+00:00",
+    });
+    const socket = FakeWebSocket.instances[0];
+    if (!socket) throw new Error("no socket");
+    act(() => {
+      socket.emit({ topic: "events", action: "ready", id: "" });
+      socket.emit({ topic: "pins", action: "pinned", id: AGENT_ID });
+    });
+    expect(await screen.findByText("Code asks.")).toBeInTheDocument();
   });
 
   it("shows a post of an agent with no turns", async () => {

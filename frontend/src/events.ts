@@ -161,6 +161,12 @@ export function useChangeEvents(): EventsStatus {
           // A code agent pinned or unpinned a chat message, or the operator
           // replied to a pin (TASK-158).
           void client.invalidateQueries({ queryKey: pinKeys.all });
+          // A pin of handler code posts a chat message with no turn: the
+          // newest page of the chat shows it.
+          if (event.action === "pinned")
+            void client.invalidateQueries({
+              queryKey: transcriptKeys.head(event.id),
+            });
         } else if (event.topic === "tools") {
           void client.invalidateQueries({ queryKey: keys.inspect });
         }

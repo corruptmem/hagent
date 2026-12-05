@@ -101,10 +101,10 @@ SELECT
     coalesce(
         nullif(
             trim(substr(
-                trim(replace(replace(replace(replace(replace(replace(
+                trim(replace(replace(replace(replace(replace(replace(replace(
                     json_extract(r.question, '$.question'),
                     char(9), ' '), char(10), ' '), char(13), ' '),
-                    '    ', ' '), '  ', ' '), '  ', ' ')),
+                    '        ', ' '), '    ', ' '), '  ', ' '), '  ', ' ')),
                 1, 120
             )),
             ''

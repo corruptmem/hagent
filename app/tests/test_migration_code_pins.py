@@ -166,7 +166,7 @@ def test_goal_stall_questions_stay(tmp_path: Path) -> None:
 
 def test_titles_are_one_clean_line(tmp_path: Path) -> None:
     conn, agent = _db(tmp_path)
-    messy = "  Which\troom\r\n\n   is   cold?  "
+    messy = "  Which\troom\r\n\n   is" + " " * 40 + "cold?  "
     _question(conn, agent, "7" * 32, "pending", {"question": messy, "options": []})
     _question(conn, agent, "8" * 32, "pending", {"question": " \n\t ", "options": []})
     conn.executescript(_data_part())
