@@ -40,8 +40,9 @@ if TYPE_CHECKING:
 
 _MIN_SECRET = 8
 
-# The review schedule of each agent, or of one agent (task-43).
-type WakeUps = Callable[[str | None], Awaitable[list[dict[str, Any]]]]
+# The next due time of each time trigger, of one agent or of all agents, by
+# item ID (TASK-160).
+type NextDue = Callable[[str | None], Awaitable[dict[str, str | None]]]
 
 
 def _scope_view(scope: ResolvedScope, known: list[str]) -> dict[str, Any]:
@@ -67,14 +68,14 @@ class InspectComponent:
         router: RouterComponent | None = None,
         secrets: Callable[[], Iterable[str]] | None = None,
         time_zone: Callable[[], tzinfo] | None = None,
-        wake_ups: WakeUps | None = None,
+        next_due: NextDue | None = None,
     ) -> None:
         self._events = events
         self._time_zone = time_zone or local_zone
         self._tools = tools
         self._secrets = secrets
-        # The minimum wake-up of each agent, from the scheduler (task-51.1).
-        self.wake_ups = wake_ups
+        # The next due times of the triggers, from the scheduler (TASK-160).
+        self.next_due = next_due
         self._ctx: AppContext | None = None
         self._agents: AgentReader | None = None
         if router is not None:

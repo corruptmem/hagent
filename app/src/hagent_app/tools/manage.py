@@ -125,8 +125,9 @@ class ManageReader(Protocol):
         """The trials of a rule, newest first."""
         ...
 
-    async def schedules(self, agent_id: str | None) -> dict[str, Any]:
-        """Schedules and subscriptions, with their last runs and events."""
+    async def triggers(self, agent_id: str | None) -> dict[str, Any]:
+        """The triggers, with their last runs and events and their next due
+        times (TASK-160)."""
         ...
 
     async def list_invocations(
@@ -619,7 +620,7 @@ class ListTrials(ManageTool):
         return page(await reader.list_trials(args.agent_id, args.rule_id), args.limit)
 
 
-# -------------------------------------------------------------- schedules
+# --------------------------------------------------------------- triggers
 
 
 class OptionalAgentArgs(Args):
@@ -628,20 +629,21 @@ class OptionalAgentArgs(Args):
     agent_id: HexId | None = None
 
 
-class ListSchedules(ManageTool):
-    """List schedules and subscriptions."""
+class ListTriggers(ManageTool):
+    """List the triggers (TASK-160)."""
 
-    name = "manage.list_schedules"
+    name = "manage.list_triggers"
     description = (
-        "List the schedules and subscriptions of every agent, or of one "
-        "agent, with their last runs and events."
+        "List the triggers of every agent, or of one agent: the type (time "
+        "or event), the spec, the delivery (code or conversation), the "
+        "instructions, the last run or event and the next due time."
     )
     args_model = OptionalAgentArgs
 
     async def read(
         self, reader: ManageReader, ctx: ToolContext, args: OptionalAgentArgs
     ) -> dict[str, Any]:
-        return await reader.schedules(args.agent_id)
+        return await reader.triggers(args.agent_id)
 
 
 # ------------------------------------------------------------ invocations
@@ -1060,7 +1062,7 @@ MANAGE_TOOLS: tuple[Tool, ...] = (
     ListBacktests(),
     GetBacktest(),
     ListTrials(),
-    ListSchedules(),
+    ListTriggers(),
     ListInvocations(),
     GetTrace(),
     SearchHistory(),

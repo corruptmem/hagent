@@ -5,7 +5,7 @@ route that makes the same change (``docs/api.md``):
 
 - agents: ``AgentService`` of the agents component, the definition parser
   and the new-agent defaults of the agents API;
-- rules, schedules and subscriptions: the agent state store of the
+- rules and triggers: the agent state store of the
   ``self`` tools (``SchedulerStateStore``), with the target agent ID;
 - knowledge stores and files: ``KnowledgeService``;
 - settings: ``parse_patch`` and ``apply_settings_change`` of the settings
@@ -256,7 +256,7 @@ class ManageWriterComponent:
     def _store(self) -> AgentStateStore:
         store = self._agent_state()
         if store is None:
-            msg = "the rules and schedules are not available"
+            msg = "the rules and triggers are not available"
             raise ToolUnavailableError(msg)
         return store
 
@@ -441,7 +441,7 @@ class ManageWriterComponent:
         else:
             return {"deleted": target}, target, None
 
-    # ------------------------------------- rules, schedules, subscriptions
+    # ---------------------------------------------- rules and triggers
 
     async def _item(self, agent: Agent, kind: ItemKind, item_id: str) -> dict[str, Any]:
         for item in await self._store().list_items(agent.id, kind):
@@ -884,7 +884,7 @@ class ManageWriterComponent:
         """Why the target changed since the plan step, or ``None``."""
         if plan.target_kind == "agent":
             return None if plan.target_id is None else await self._agent_stale(plan)
-        if plan.target_kind in {"rule", "schedule", "subscription"}:
+        if plan.target_kind in {"rule", "trigger", "schedule", "subscription"}:
             return await self._item_stale(plan)
         if plan.target_kind in {"store", "file"}:
             return None if plan.target_id is None else await self._store_stale(plan)
@@ -897,7 +897,7 @@ class ManageWriterComponent:
         target_id = plan.target_id
         if plan.target_kind == "agent":
             result, target_id, version = await self._apply_agent(plan)
-        elif plan.target_kind in {"rule", "schedule", "subscription"}:
+        elif plan.target_kind in {"rule", "trigger", "schedule", "subscription"}:
             # A rule change records a pipeline version of the owner, with
             # the calling agent as the author (task-51.1).
             with authored(f"agent:{record.actor_agent_id}"):

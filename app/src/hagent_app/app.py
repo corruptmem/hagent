@@ -335,15 +335,15 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     tools.agent_state = scheduler.state_store
     scheduler.state_store.rules = rules.agent_state
     scheduler.state_store.outputs = outputs
-    # The declared subscriptions and schedules of code agents (task-66.6).
+    # The declared triggers of code agents (task-66.6), and the conversation
+    # delivery of a trigger to a code agent (TASK-160).
     code.scheduler = scheduler
+    scheduler.conversation = code.wake_trigger
     tools.calls = scheduler.calls
     # The agent-owned pipeline (task-51.1): its routes, and the service of
-    # the self pipeline tools. It shows the live scheduler items and the
-    # minimum wake-up of the scheduler.
+    # the self pipeline tools. It shows the live triggers of the scheduler.
     pipeline = PipelineComponent(http.events)
     pipeline.prompt_settings = settings.prompt_text
-    pipeline.service.wake_up = scheduler.wake_up
     pipeline.service.items = scheduler.list_public
     tools.pipeline = pipeline.service
     http.add_routes(pipeline.routes())
@@ -432,7 +432,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         tools=tools,
         router=router,
         secrets=inspect_secrets,
-        wake_ups=scheduler.wake_ups,
+        next_due=scheduler.next_due,
     )
     http.add_routes(inspect_area.routes())
     # The chat screen: real chat turns through the router, a review and a
@@ -469,6 +469,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         history=turns.history,
         rules=rules.store,
     )
+    manage.next_due = scheduler.next_due
     tools.manage = manage
     # The write path of the manage change tools (task-31.2). Only those
     # tools use it, and the executor refuses them for an agent without the

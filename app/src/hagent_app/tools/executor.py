@@ -118,6 +118,10 @@ from hagent_app.tools.workspace_tools import WORKSPACE_TOOLS
 
 _LOG = logging.getLogger(__name__)
 
+# The tools that a later version renamed: a call of the old name fails with
+# ``renamed`` and names the new tool (TASK-160).
+RENAMED_TOOLS: dict[str, str] = {"manage.list_schedules": "manage.list_triggers"}
+
 
 def _author_of(tool: Tool) -> contextlib.AbstractContextManager[None]:
     """The pipeline author of a tool run: ``agent`` for a self tool."""
@@ -426,6 +430,11 @@ class ToolExecutor:
             origin=ctx.origin,
         )
         if tool is None:
+            new = RENAMED_TOOLS.get(name)
+            if new is not None:
+                return await self._deny(
+                    call, "renamed", f"the tool {name} is now {new}; call {new}"
+                )
             return await self._deny(call, "unknown_tool", f"no tool named {name!r}")
         if not tool.available(ctx.definition):
             return await self._deny(

@@ -1561,7 +1561,9 @@ class SchedulerComponent:
     ) -> None:
         """Deliver an event trigger to the conversation: the changes go
         with the trigger block (TASK-160)."""
-        changes = {k: data[k] for k in ("count", "changes", "events") if k in data}
+        changes: dict[str, Any] = {
+            k: data[k] for k in ("count", "changes", "events") if k in data
+        }
         now = self._clock()
         if agent.definition.kind == "code":
             block = trigger_block(item, now) | changes

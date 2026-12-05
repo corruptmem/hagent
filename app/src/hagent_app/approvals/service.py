@@ -103,7 +103,16 @@ TOPIC = "approvals"
 NAME_CHARS = re.compile(r"[^A-Za-z0-9 _-]")
 MAX_NAME_CHARS = 40
 DIFF_TARGET_KINDS = frozenset(
-    {"agent", "rule", "schedule", "subscription", "store", "file", "settings"}
+    {
+        "agent",
+        "rule",
+        "trigger",
+        "schedule",
+        "subscription",
+        "store",
+        "file",
+        "settings",
+    }
 )
 MAX_LISTED = 10
 # The days after which an asynchronous request expires: a runaway limit
