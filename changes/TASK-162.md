@@ -1,0 +1,7 @@
+- The chat shows one pill for each turn. The pill names every source of the turn: the operator, a trigger, a commit reminder, a resume, an app update, a code error, an invalid result, attention, a warning or dropped wake-ups. The pill opens one card with a section for each source. A goal follow-up alone shows the plain pill "Resumed · goal follow-up".
+- An app update shows each change of `agent.toml` with an Added, Changed or Removed chip. Long lists fold behind "Show N …". The update events of the transcript have `items` and `commit` for this.
+- The notes of a turn (progress texts, course corrections of the reviewer, app reminders and stale-file notes) show inside the opened steps, in time order. The grey interim paragraphs are gone. The step count counts only the tool calls.
+- A stopped or failed turn shows a red box with one plain sentence and a Stopped chip. The raw error shows only in the trace.
+- The status next to Send shows the context and the spend of the agent today against its budget. Hover, focus or a tap opens a popover with the context, the budgets of the agent and of the installation, and the calls and tokens of today. The new route `GET /api/agents/{id}/usage/today` gives these numbers.
+- The UI bundles the fonts Inter and JetBrains Mono. The chat shows clock times as 24-hour HH:MM. The composer is as wide as the chat column, also on a phone.
+- The dark theme is lighter, with glass cards, soft colour glows and a faint grain. The light theme does not change.

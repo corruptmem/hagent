@@ -104,6 +104,19 @@ function Section({
 }
 
 /** One row: the label above its value. */
+/** A text with its `code` spans as code elements. */
+function inlineCode(text: string): ReactNode[] {
+  return text
+    .split(/(`[^`]+`)/)
+    .map((part, i) =>
+      part.startsWith("`") && part.endsWith("`") && part.length > 2 ? (
+        <code key={i}>{part.slice(1, -1)}</code>
+      ) : (
+        part
+      ),
+    );
+}
+
 function Kv({ label, children }: { label: ReactNode; children: ReactNode }) {
   return (
     <div className="start-row">
@@ -383,12 +396,13 @@ function OldScheduleSection({ source }: { source: TranscriptSource }) {
         ) : null
       }
     >
-      {spec ? (
-        <Kv label="Schedule">
-          <code>{spec}</code>
-        </Kv>
-      ) : null}
-      <p className="meta">{TURN_TEXT.oldScheduleNote}</p>
+      <Kv label="Schedule">
+        {spec ? <code>{spec}</code> : null}
+        <span className="meta">
+          {spec ? " · " : ""}
+          {TURN_TEXT.oldScheduleNote}
+        </span>
+      </Kv>
     </Section>
   );
 }
@@ -449,7 +463,7 @@ function CommitSection({
     >
       {source.prompt ? (
         <Kv label="Prompt">
-          <p className="quote">{source.prompt}</p>
+          <p className="quote">{inlineCode(source.prompt)}</p>
         </Kv>
       ) : null}
       {data.dirty_since ? (
