@@ -14,16 +14,16 @@ still has its migrated review schedule item, in one transaction:
 
 1. It adds an active **model-call handler** at the first position. The
    handler uses the old review model, the old review prompt as its
-   instructions (the instructions of the wake trigger of TASK-160, else
-   the effective wake-up note), and every tool that the core turns
-   on (``tools: ["*"]``). It matches only the invocations of that schedule
-   item (``data.schedule.id``).
+   instructions (the old ``wake_up.note`` of the agent, which the TASK-160
+   migration kept in its backup, else the effective wake-up note), and
+   every tool that the core turns on (``tools: ["*"]``). It matches only
+   the invocations of that schedule item (``data.schedule.id``).
 2. It changes the schedule item into a time trigger with ``deliver =
-   "code"`` (TASK-160; before it: no ``review: true``), because a
-   conversation delivery never reaches the handlers, and a note that
-   names the handover. The cron expression stays, so the cadence stays. The item is
-   ``protected``: the agent cannot change its cadence, so it cannot make
-   the expensive model run more often (``SchedulerComponent.update_item``).
+   "code"`` and no review mark (TASK-160; before it: no ``review:
+   true``), and a note that names the handover. The cron expression
+   stays, so the cadence stays. The item is ``protected``: the agent
+   cannot change its cadence, so it cannot make the expensive model run
+   more often (``SchedulerComponent.update_item``).
 3. It records a pipeline version with the author ``migration``.
 
 The review cadence and the review model therefore both stay. If the handler
@@ -34,6 +34,7 @@ it, or reviews were off) gets no handler: the notice is only logged.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import sqlite3
@@ -90,7 +91,7 @@ def review_item(conn: sqlite3.Connection, agent_id: str) -> tuple[str, str] | No
         old = spec.get("review") is True and spec.get("type") == "cron"
         new = (
             spec.get("type") == "time"
-            and spec.get("deliver") == "conversation"
+            and (spec.get("deliver") == "conversation" or spec.get("review") is True)
             and isinstance(spec.get("cron"), str)
         )
         if old or new:
@@ -99,10 +100,23 @@ def review_item(conn: sqlite3.Connection, agent_id: str) -> tuple[str, str] | No
 
 
 def wake_instructions(conn: sqlite3.Connection, agent_id: str) -> str | None:
-    """The instructions that the TASK-160 migration took from the old
-    wake-up note, or ``None``: those of the migrated review item, else those
-    of the wake trigger. They hold the old review prompt, which the
-    definition no longer holds."""
+    """The old wake-up note of the agent (``wake_up.note``), which the
+    TASK-160 migration removed from the definition, or ``None``. It holds
+    the old review prompt. The source is the backup of the migration for
+    the current version, else the instructions of the migrated review item
+    or of the wake trigger."""
+    with contextlib.suppress(sqlite3.OperationalError):
+        # The backup table exists only after the migration.
+        found = conn.execute(
+            "SELECT json_extract(b.wake_up, '$.note')"
+            " FROM trigger_wake_up_backup AS b JOIN agents AS a"
+            " ON b.row_key = json_array(a.id, a.current_version)"
+            " WHERE b.tbl = 'agent_versions' AND a.id = ?"
+            " AND json_type(b.wake_up, '$.note') = 'text'",
+            (agent_id,),
+        ).fetchone()
+        if found is not None and isinstance(found[0], str):
+            return found[0]
     row = conn.execute(
         "SELECT json_extract(spec, '$.instructions') FROM scheduler_items"
         " WHERE agent_id = ? AND json_type(spec, '$.instructions') = 'text'"

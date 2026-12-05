@@ -243,14 +243,15 @@ def test_items_become_triggers(tmp_path: Path) -> None:
         "deliver": "code",
     }
     assert rows["a1"]["run_at"] == "2026-12-01T00:10:00+00:00"
-    # A review: true schedule used the wake-up note of its agent. The note
-    # goes into the instructions, so its review turns keep that text.
+    # A review: true schedule keeps code delivery and the review mark, so
+    # its invocations still reach the handlers with data.review. It gets no
+    # instructions: the fallback gets the effective wake-up note.
     assert rows["a2"]["spec"] == {
         "type": "time",
         "cron": "0 4 * * *",
         "note": "review",
-        "deliver": "conversation",
-        "instructions": "Check the heating rules.",
+        "deliver": "code",
+        "review": True,
     }
     assert rows["a3"]["spec"] == {
         "type": "event",
@@ -406,10 +407,10 @@ def test_a_long_note_is_cut_to_the_instructions_limit(tmp_path: Path) -> None:
     conn.commit()
     _apply(conn)
     rows = _rows(conn)
-    for item_id in (f"wakeup-{pipeline}", "a2"):
-        text = rows[item_id]["spec"]["instructions"]
-        assert text == long[:MAX_INSTRUCTIONS_CHARS]
-        TimeTriggerSpec.model_validate(rows[item_id]["spec"])
+    text = rows[f"wakeup-{pipeline}"]["spec"]["instructions"]
+    assert text == long[:MAX_INSTRUCTIONS_CHARS]
+    TimeTriggerSpec.model_validate(rows[f"wakeup-{pipeline}"]["spec"])
+    assert "instructions" not in rows["a2"]["spec"]
 
 
 def test_second_run_changes_nothing(tmp_path: Path) -> None:
@@ -425,6 +426,25 @@ def test_second_run_changes_nothing(tmp_path: Path) -> None:
     ).fetchone()[0]
     assert json.loads(wake)["min_interval_seconds"] == 43200
     assert pipeline
+
+
+def test_a_run_again_fixes_the_review_schedule_of_the_earlier_form(
+    tmp_path: Path,
+) -> None:
+    """An earlier form of the migration made a review schedule a
+    conversation trigger with the wake-up note as its instructions. A
+    further run gives it code delivery and the review mark back."""
+    conn, _, _, _ = _old_rows(tmp_path)
+    _apply(conn)
+    good = _rows(conn)
+    conn.execute(
+        "UPDATE scheduler_items SET spec = json_set(json_remove(spec, '$.review'),"
+        " '$.deliver', 'conversation', '$.instructions', 'Check the heating"
+        " rules.') WHERE id = 'a2'"
+    )
+    conn.commit()
+    _apply(conn)
+    assert _rows(conn) == good
 
 
 def test_manage_changes_take_the_trigger_kind(tmp_path: Path) -> None:
@@ -457,12 +477,25 @@ def test_revert_puts_the_old_rows_back(tmp_path: Path) -> None:
             "instructions": "Look at the rooms.",
         },
     )
+    # A code trigger with the review mark.
+    _item(
+        conn,
+        "n2",
+        plain,
+        "trigger",
+        {"type": "time", "cron": "0 7 * * *", "deliver": "code", "review": True},
+    )
     conn.commit()
     conn.executescript(REVERT.read_text())
     after = _rows(conn)
     assert after.pop("n1")["spec"] == {
         "type": "cron",
         "cron": "0 6 * * *",
+        "review": True,
+    }
+    assert after.pop("n2")["spec"] == {
+        "type": "cron",
+        "cron": "0 7 * * *",
         "review": True,
     }
     assert after == before

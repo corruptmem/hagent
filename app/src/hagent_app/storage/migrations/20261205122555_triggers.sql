@@ -16,14 +16,20 @@
 --    the JSON array of the primary key). INSERT OR IGNORE keeps the first
 --    copy when the file runs again.
 -- 2. Items. SQLite cannot change a CHECK constraint, so the table is built
---    again. A schedule spec loses type (timer, cron, interval) and review:
---    the time field (delay_seconds and at, cron, every_seconds) gives the
---    kind of time trigger, and review: true becomes deliver
---    'conversation'. A subscription spec loses event_type 'state_changed':
+--    again. A schedule spec loses type (timer, cron, interval): the time
+--    field (delay_seconds and at, cron, every_seconds) gives the kind of
+--    time trigger. Each schedule gets deliver 'code'. A schedule with
+--    review: true keeps review: true (the review mark): its invocations
+--    keep the source 'schedule', go through the handlers and carry
+--    data.review with the reason 'schedule', as before. A handler that
+--    matches data.review therefore still answers them. review: false
+--    goes. A subscription spec loses event_type 'state_changed':
 --    entity_ids gives a state change trigger. Another event type stays.
 --    Each other field stays (note, data, debounce_seconds,
 --    include_own_writes, protected). A row that is a trigger already stays
---    as it is, so the file can run again.
+--    as it is, so the file can run again. One exception: an earlier form
+--    of this file made a review schedule a conversation trigger. Step 7
+--    changes such a row back to code delivery with the review mark.
 -- 3. Declared IDs. A code agent had one declared ID space for each kind.
 --    Triggers share one space: a subscription whose declared ID is also
 --    the declared ID of a schedule of the same agent gets the suffix
@@ -37,19 +43,29 @@
 --    wake_up.min_interval_seconds gets a time trigger with every_seconds
 --    of that interval and deliver 'conversation'. Its instructions are
 --    wake_up.note when the core sets one; else the wake-up note of the
---    settings or the default applies, as before. Each item that was a
---    schedule with review: true gets the same instructions: its review
---    turns used that note too. wake_up.note held up to 20,000 characters,
---    and trigger instructions hold at most 4,000, so the text is cut to
---    4,000 characters. The ID is 'wakeup-' and
---    the agent ID, so the file adds it once. The trigger can pass the
---    maximum count of the agent: the limit applies to the next create.
+--    settings or the default applies, as before. wake_up.note held up to
+--    20,000 characters, and trigger instructions hold at most 4,000, so
+--    the text is cut to 4,000 characters. The ID is 'wakeup-' and the
+--    agent ID, so the file adds it once. A review schedule gets no
+--    instructions. Its invocation goes to the handlers. When it reaches
+--    the fallback, the router gives the fallback the effective wake-up
+--    note, as before. That note now comes from the settings or the
+--    default: step 5 removes wake_up.note from the definition. The
+--    trigger can pass the maximum count of the agent: the limit applies
+--    to the next create.
 --    The interval counts from the start of the app, not from the last
 --    fallback invocation.
 -- 5. Definitions. Each definition version and each built-in copy loses
 --    wake_up. The definition model drops the field on load too.
 -- 6. manage_changes accepts the target kind 'trigger'. Old rows keep
 --    'schedule' and 'subscription'.
+-- 7. A row that an earlier form of this file made of a review schedule
+--    (backup kind 'schedule' with review: true, now deliver
+--    'conversation') gets deliver 'code' and review: true. It loses the
+--    instructions that the earlier form copied from wake_up.note when the
+--    backup spec had none. Only a run of this file reaches such a row: a
+--    database that recorded the earlier form needs the revert file and
+--    then a new run.
 --
 -- scheduler_runs and scheduler_events need no change. A run row of a
 -- conversation delivery has the source 'review' (as the old wake-up rows,
@@ -111,13 +127,19 @@ SELECT
     s.agent_id,
     'trigger',
     CASE s.kind
-        WHEN 'schedule' THEN json_set(
-            json_remove(s.spec, '$.type', '$.review'),
-            '$.type', 'time',
-            '$.deliver',
-            CASE WHEN json_extract(s.spec, '$.review') = 1
-                THEN 'conversation' ELSE 'code' END
-        )
+        WHEN 'schedule' THEN CASE
+            WHEN json_extract(s.spec, '$.review') = 1 THEN json_set(
+                json_remove(s.spec, '$.type'),
+                '$.type', 'time',
+                '$.deliver', 'code',
+                '$.review', json('true')
+            )
+            ELSE json_set(
+                json_remove(s.spec, '$.type', '$.review'),
+                '$.type', 'time',
+                '$.deliver', 'code'
+            )
+        END
         WHEN 'subscription' THEN json_set(
             CASE WHEN COALESCE(json_extract(s.spec, '$.event_type'), 'state_changed')
                     = 'state_changed'
@@ -207,13 +229,7 @@ SET spec = json_set(
         WHERE a.id = scheduler_items.agent_id
     )
 )
-WHERE (
-        id = 'wakeup-' || agent_id
-        OR id IN (
-            SELECT b.id FROM trigger_items_backup AS b
-            WHERE b.kind = 'schedule' AND json_extract(b.spec, '$.review') = 1
-        )
-    )
+WHERE id = 'wakeup-' || agent_id
     AND json_extract(spec, '$.deliver') = 'conversation'
     AND json_type(spec, '$.instructions') IS NULL
     AND (
@@ -272,3 +288,24 @@ ALTER TABLE manage_changes_new RENAME TO manage_changes;
 
 CREATE INDEX manage_changes_target ON manage_changes (target_kind, target_id);
 CREATE INDEX manage_changes_actor ON manage_changes (actor_agent_id, changed_at);
+
+-- 7.: a review schedule of an earlier form of this file.
+
+UPDATE scheduler_items
+SET spec = json_set(
+    CASE
+        WHEN (
+            SELECT json_type(b.spec, '$.instructions')
+            FROM trigger_items_backup AS b WHERE b.id = scheduler_items.id
+        ) IS NULL THEN json_remove(spec, '$.instructions')
+        ELSE spec
+    END,
+    '$.deliver', 'code',
+    '$.review', json('true')
+)
+WHERE json_extract(spec, '$.type') = 'time'
+    AND json_extract(spec, '$.deliver') = 'conversation'
+    AND id IN (
+        SELECT b.id FROM trigger_items_backup AS b
+        WHERE b.kind = 'schedule' AND json_extract(b.spec, '$.review') = 1
+    );

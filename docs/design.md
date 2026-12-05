@@ -1931,6 +1931,11 @@ A **trigger** starts work for an agent at a time or on an HA event
 - `instructions` (optional, at most 4,000 characters): text that goes
   with the message of each fire.
 - `note`, `data`, `debounce_seconds` and `include_own_writes`: as before.
+- `review` (optional, a time trigger with `deliver = "code"` only): the
+  **review mark**. With `review: true`, the app marks each invocation of
+  the trigger as a review for handlers that match `data.review`: the data
+  gets `review` with the reason `schedule` (section 14). The source stays
+  `schedule`, and the handlers get the invocation.
 - `enabled`: a trigger that is turned off does not fire.
 
 **Delivery.**
@@ -2068,7 +2073,9 @@ event source.
 
 **Migration.** Migration `20261205122555_triggers` changes each stored
 schedule and subscription into a trigger. A schedule with `review: true`
-gets `deliver = "conversation"`. A subscription of a code agent whose ID
+gets `deliver = "code"` and keeps `review: true`, so its review handler
+still answers it. It gets no instructions: when it reaches the fallback,
+the fallback gets the effective wake-up note. A subscription of a code agent whose ID
 is also the ID of a schedule gets the suffix `_event`. The tables
 `trigger_items_backup` and `trigger_wake_up_backup` keep the old rows, and
 `storage/revert/20261205122555_triggers.sql` puts them back.
@@ -3232,6 +3239,7 @@ goes through the handler chain like any other invocation:
 | The runtime, after a change of instructions (section 13.1) | `system` | `instructions_changed` |
 | A person, on the chat screen | `system` | `manual` |
 | A time trigger with `deliver = "conversation"` (no handlers) | `review` | `trigger` |
+| A time trigger with `deliver = "code"` and `review: true` | `schedule` | `schedule` |
 
 - A handler can match a review, for example with `{{ data.review is
   defined }}` or `{{ data.review.reason == 'manual' }}`. A forked

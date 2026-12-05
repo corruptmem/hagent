@@ -41,6 +41,9 @@ A **trigger** starts work at a time or on an HA event. Each
 - `instructions` (optional): text that goes with the message of each
   fire. A conversation trigger reads it as its request.
 - `data` (optional) and `debounce_seconds` (event triggers).
+- `review = true` (optional, a time trigger with `deliver = "code"`
+  only): marks the invocation as a review for handlers that match
+  `data.review`.
 
 The **wake trigger** (ID `wake`) is a time trigger that delivers to the
 conversation: your regular turn to check and improve the code. Change its

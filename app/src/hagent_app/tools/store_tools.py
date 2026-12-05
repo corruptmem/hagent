@@ -724,13 +724,19 @@ class TimeTriggerSpec(_TriggerSpec):
     """A time trigger: set exactly one of ``cron`` (a 5-field cron
     expression in the local time zone), ``every_seconds`` (a fixed
     interval), ``delay_seconds`` or ``at`` (a one-off time: the trigger
-    fires once and then goes)."""
+    fires once and then goes).
+
+    ``review: true`` marks each invocation as a review for handlers that
+    match ``data.review`` (task-59): the data gets ``review`` with the
+    reason ``schedule``. It needs code delivery: a conversation delivery
+    is a review already."""
 
     type: Literal["time"]
     cron: ScheduleCron | None = None
     every_seconds: Annotated[int, Field(ge=1, le=MAX_TIMER_DELAY)] | None = None
     delay_seconds: Annotated[int, Field(ge=1, le=MAX_TIMER_DELAY)] | None = None
     at: AwareTime | None = None
+    review: bool | None = None
 
     @model_validator(mode="after")
     def _check_time(self) -> Self:
@@ -742,6 +748,9 @@ class TimeTriggerSpec(_TriggerSpec):
         ]
         if sum(given) != 1:
             msg = "set exactly one of cron, every_seconds, delay_seconds and at"
+            raise ValueError(msg)
+        if self.review and self.deliver != "code":
+            msg = "review applies to code delivery only"
             raise ValueError(msg)
         return self
 
@@ -774,9 +783,12 @@ class EventTriggerSpec(_TriggerSpec):
 
 def trigger_dump(model: _TriggerSpec) -> dict[str, Any]:
     """The stored form of a checked trigger spec. A state change trigger
-    always holds ``include_own_writes``, so that two forms of one trigger
+    always holds ``include_own_writes``, and a time trigger holds
+    ``review`` only when it is true, so that two forms of one trigger
     compare equal."""
     data = model.model_dump(exclude_none=True)
+    if data.get("review") is False:
+        del data["review"]
     if data.get("type") == "event" and "entity_ids" in data:
         data["include_own_writes"] = bool(data.get("include_own_writes"))
     return data
@@ -991,7 +1003,9 @@ class SelfCreate(Tool):
         "spec.deliver is code (the default: your handlers) or conversation "
         "(a turn of your conversation, without the handlers). "
         "spec.instructions is text that the invocation or the turn gets; "
-        "optional note and data. A rule is a handler of "
+        "optional note and data. A time trigger with code delivery can set "
+        "review: true: it marks the invocation as a review for handlers that "
+        "match data.review. A rule is a handler of "
         "your pipeline. Its action type sets the handler type: template or "
         "python (a rule handler), decision (a decision-model handler; "
         "action.model names an allowed decision model, else the pipeline "

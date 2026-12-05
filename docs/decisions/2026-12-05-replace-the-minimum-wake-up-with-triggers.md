@@ -44,7 +44,8 @@ minimum wake-up and the wake of a code agent.
 
 - A trigger has an ID, a type (`time` or `event`), the fields of its type,
   optional instructions, a delivery (default `code`), optional data, and
-  an enabled flag.
+  an enabled flag. A time trigger with code delivery can also set the
+  **review mark** (`review: true`). See "Amendment: the review mark".
 - A code delivery works as schedules and subscriptions did. The
   invocation keeps the source `schedule` or `event` and the old data
   blocks, and adds a `trigger` block with the instructions.
@@ -73,7 +74,7 @@ minimum wake-up and the wake of a code agent.
 
 **Migration.** Migration `20261205122555_triggers` changes each stored
 schedule and subscription into a trigger. A schedule with `review: true`
-becomes a conversation trigger. Each live pipeline agent with a minimum
+becomes a time trigger with code delivery and the review mark. Each live pipeline agent with a minimum
 wake-up gets the trigger `wakeup-<agent ID>` with the same interval and
 `wake_up.note` as its instructions. Backup tables keep the old rows, and
 a revert file puts them back.
@@ -91,7 +92,8 @@ a revert file puts them back.
 - **Keep `review: true` as a third delivery (code with a review flag).**
   The flag sent a fire through the handlers and to the fallback with the
   wake-up note when no handler answered. Conversation delivery covers the
-  purpose with one rule. Rejected.
+  purpose with one rule. Rejected as a delivery. The amendment below
+  keeps the flag as a field of a code delivery.
 
 ## Consequences
 
@@ -101,14 +103,42 @@ a revert file puts them back.
   not from the last fallback invocation. A busy fallback still gets its
   wake-up turns. An idle agent gets the same number of wake-up turns as
   before.
-- A migrated `review: true` schedule now skips the handlers. A model-call
-  handler that matched these fires no longer gets them. The handed-over
-  review schedules of migration 1300 deliver to the code, so their
-  handlers still get them.
+- A migrated `review: true` schedule keeps code delivery and the review
+  mark. A handler that matches `data.review` still gets its fires (see
+  the amendment).
 - A sub-agent has no wake-up bound against its parent any more. The
   scheduling limits of the core still bound its triggers.
 - A migrated wake-up trigger counts toward `scheduling.max_schedules`. An
   agent at the limit cannot create a new trigger until it deletes one.
+
+## Amendment: the review mark (2026-12-05)
+
+The first form of the migration made each schedule with `review: true` a
+conversation trigger. A check of live data before the deploy found a
+pipeline agent with such a schedule (`0 */2 * * *`) and an active forked
+model-call handler that matches `{{ data.review is defined }}`. The
+handler answered these fires. A conversation delivery skips the handlers,
+so the handler would never run again. Code delivery alone does not help
+either: without `data.review` the match fails.
+
+Decision:
+
+- A time trigger with `deliver = "code"` accepts `review: true`. Each
+  invocation then gets `data.review` with the reason `schedule` and the
+  mark of the scheduler in the caller data, as before TASK-160. The
+  source stays `schedule`, and the handlers get the invocation.
+- `review: true` with conversation delivery fails: a conversation
+  delivery is a review already. `review: false` is the same as no field.
+- The migration maps `review: true` to code delivery with the review
+  mark. It does not copy `wake_up.note` into those triggers. When no
+  handler answers, the fallback gets the effective wake-up note, as
+  before. That note now comes from the settings or the default, because
+  the definition has no `wake_up.note`.
+- The `self` and `manage` tools, `agent.toml` and the old-name alias
+  accept and keep the mark.
+
+The mark is a field of the code delivery, not a third delivery. The
+rejected alternative above stays rejected.
 
 ## More Information
 

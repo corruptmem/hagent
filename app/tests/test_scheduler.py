@@ -179,7 +179,11 @@ def _trigger(kind: str, spec: Mapping[str, Any]) -> dict[str, Any]:
         out.pop("type", None)
         review = out.pop("review", False)
         out["type"] = "time"
-        out.setdefault("deliver", "conversation" if review else "code")
+        out.setdefault("deliver", "code")
+        if review:
+            # The review mark stays (task-59): code delivery with
+            # data.review, so a review handler still matches.
+            out["review"] = True
     elif kind == "subscription":
         if out.get("event_type", "state_changed") == "state_changed":
             out.pop("event_type", None)
@@ -316,7 +320,9 @@ async def test_a_conversation_timer_fires_a_review_turn(
     async with scheduler_env(home, tmp_path) as env:
         agent = await env.agent(scheduling__min_interval_seconds=1, **READ_HALL)
         timer = await env.create(
-            agent, "schedule", {"type": "timer", "delay_seconds": 1, "review": True}
+            agent,
+            "schedule",
+            {"type": "timer", "delay_seconds": 1, "deliver": "conversation"},
         )
         await wait_until(lambda: len(env.router.requests) == 1, 5.0)
         request = env.router.requests[0]
@@ -324,6 +330,64 @@ async def test_a_conversation_timer_fires_a_review_turn(
         assert request.data["review"]["reason"] == "trigger"
         assert request.data["review"]["trigger"]["id"] == timer
         await wait_until(lambda: env.job(f"item:{timer}") is None)
+
+
+async def test_a_review_mark_keeps_the_schedule_source_and_data_review(
+    home: FakeHA, tmp_path: Path
+) -> None:
+    """A time trigger with code delivery and ``review: true`` fires as
+    before TASK-160 (task-59): the source ``schedule``, ``data.review``
+    with the reason ``schedule`` and the mark of the scheduler in the
+    caller data, so a handler that matches ``data.review`` answers it."""
+    async with scheduler_env(home, tmp_path) as env:
+        agent = await env.agent(scheduling__min_interval_seconds=1, **READ_HALL)
+        timer = await env.create(
+            agent, "schedule", {"type": "timer", "delay_seconds": 1, "review": True}
+        )
+        await wait_until(lambda: len(env.router.requests) == 1, 5.0)
+        request = env.router.requests[0]
+        assert request.source == "schedule"
+        assert request.data["review"] == {"reason": "schedule"}
+        assert request.caller == {
+            "schedule_id": timer,
+            "trigger_id": timer,
+            "review": "schedule",
+        }
+        assert request.review == "schedule"
+        assert request.data["trigger"]["review"] is True
+        assert request.data["trigger"]["deliver"] == "code"
+
+
+async def test_a_review_mark_needs_code_delivery(home: FakeHA, tmp_path: Path) -> None:
+    async with scheduler_env(home, tmp_path) as env:
+        agent = await env.agent(**READ_HALL)
+        refused = await env.call(
+            agent,
+            "self.create",
+            {
+                "kind": "trigger",
+                "spec": {
+                    "type": "time",
+                    "cron": "0 4 * * *",
+                    "deliver": "conversation",
+                    "review": True,
+                },
+            },
+        )
+        assert refused.error_code == "invalid_spec"
+        assert "review applies to code delivery only" in (refused.error or "")
+        # review: false is the same trigger as no review field.
+        made = await env.call(
+            agent,
+            "self.create",
+            {
+                "kind": "trigger",
+                "spec": {"type": "time", "cron": "0 4 * * *", "review": False},
+            },
+        )
+        assert made.ok, made.error
+        [listed] = (await env.call(agent, "self.list", {"kind": "trigger"})).data
+        assert "review" not in listed["spec"]
 
 
 # ------------------------------------------------------------- AC 2

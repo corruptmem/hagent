@@ -1427,6 +1427,82 @@ async def test_the_old_review_model_takes_over_its_review_schedule(
         assert len(pipeline["handlers"]) == 1
 
 
+async def test_a_review_schedule_still_reaches_its_review_handler(
+    fake_ha: FakeHA, tmp_path: Path
+) -> None:
+    """A schedule with ``review: true`` before TASK-160 keeps its review
+    handler through the trigger migration (20261205122555).
+
+    The migration makes it a time trigger with code delivery and the review
+    mark. A fire keeps the source ``schedule`` and carries ``data.review``,
+    so a handler that matches ``data.review is defined`` answers it, and
+    the fallback gets no turn.
+    """
+    from hagent_app.agents import store as agents_store  # noqa: PLC0415
+    from helpers.agents import old_agent  # noqa: PLC0415
+    from test_migration_triggers import _db_before, _item  # noqa: PLC0415
+
+    build = tmp_path / "build"
+    build.mkdir()
+    conn = _db_before(build)
+    old = old_agent(
+        conn,
+        agents_store.parse_definition(json.dumps(definition(tools__self=True))),
+    )
+    _item(
+        conn,
+        "rv1",
+        old.id,
+        "schedule",
+        {"type": "cron", "cron": "0 */2 * * *", "review": True},
+    )
+    conn.commit()
+    migrate(conn)
+    conn.commit()
+    conn.close()
+    (build / "db.sqlite").rename(tmp_path / DATABASE_FILE)
+    async with app_env(fake_ha, tmp_path) as env:
+        agent = await env.agents.get(old.id)
+        [item] = await env.rows("SELECT spec FROM scheduler_items WHERE id = 'rv1'")
+        assert json.loads(item["spec"]) == {
+            "type": "time",
+            "cron": "0 */2 * * *",
+            "deliver": "code",
+            "review": True,
+        }
+        handler = await env.add_handler(
+            agent,
+            {
+                "name": "review",
+                "match": "{{ data.review is defined }}",
+                "action": {"type": "template", "template": "reviewed"},
+            },
+        )
+        env.scheduler._clock = lambda: datetime(2026, 12, 6, 2, 0, tzinfo=UTC)
+        await env.scheduler.fire("item:rv1")
+        [done] = await _finished(env, agent, 1)
+        assert done["path"] == "rule"
+        [step] = json.loads(done["handler_chain"])
+        assert step["handler_id"] == handler
+        [row] = await env.rows(
+            "SELECT request FROM invocations WHERE id = ?", done["id"]
+        )
+        request = json.loads(row["request"])
+        assert request["data"]["review"] == {"reason": "schedule"}
+        assert request["caller"]["review"] == "schedule"
+        assert request["data"]["trigger"]["review"] is True
+        # The fallback got no turn: no invocation went to the conversation,
+        # and the fallback model got no call.
+        assert (
+            await env.rows(
+                "SELECT id FROM invocations WHERE agent_id = ? AND source = 'review'",
+                agent.id,
+            )
+            == []
+        )
+        assert env.scripts[FALLBACK["model"]].instructions == []
+
+
 async def _ended(env: Env, agent: Agent, source: str, count: int = 1) -> dict[str, Any]:
     """The last of ``count`` ended invocations of ``agent`` from ``source``."""
     for _ in range(200):
@@ -1470,8 +1546,11 @@ async def _ended_due(
             source,
         )
         for row in rows:
-            review = json.loads(row["request"])["data"].get("review") or {}
-            trigger = review.get("trigger") or {}
+            data = json.loads(row["request"])["data"]
+            # A conversation trigger holds its block in the review block,
+            # a code delivery in data.trigger.
+            review = data.get("review") or {}
+            trigger = review.get("trigger") or data.get("trigger") or {}
             if str(trigger.get("due_at", "")).startswith(due_prefix):
                 return row
         await asyncio.sleep(0.05)
@@ -1485,9 +1564,10 @@ async def test_reviews_after_the_upgrade_follow_the_convention(
 
     The database comes from migration 1300 and the handover, as the live
     installation has it. Since TASK-160, a migrated schedule with
-    ``review: true`` is a time trigger that delivers to the conversation:
-    it fires with the source ``review`` and the reason ``trigger``, skips
-    the handler chain, and the fallback gets the wake-up note. The
+    ``review: true`` is a time trigger with code delivery and the review
+    mark: it fires with the source ``schedule`` and ``data.review`` with
+    the reason ``schedule``, goes through the handler chain (empty here),
+    and the fallback gets the wake-up note. The
     handed-over protected schedule delivers to the code and still reaches
     its review handler (the test above). The wake trigger (the old minimum
     wake-up) skips every handler, also one that matches all, and holds the
@@ -1509,14 +1589,16 @@ async def test_reviews_after_the_upgrade_follow_the_convention(
             " AND id != 'wakeup-' || agent_id",
             same.id,
         )
-        assert json.loads(item["spec"])["deliver"] == "conversation"
+        spec = json.loads(item["spec"])
+        assert (spec["deliver"], spec["review"]) == ("code", True)
         fallback = env.scripts[FALLBACK["model"]]
         env.scheduler._clock = lambda: datetime(2026, 11, 24, 4, 0, tzinfo=UTC)
         await env.scheduler.fire(f"item:{item['id']}")
-        done = await _ended_due(env, same, "review", "2026-11-24T04:00")
+        done = await _ended_due(env, same, "schedule", "2026-11-24T04:00")
         request = json.loads(done["request"])
-        assert request["data"]["review"]["reason"] == "trigger"
-        assert request["data"]["review"]["trigger"]["id"] == item["id"]
+        assert request["data"]["review"] == {"reason": "schedule"}
+        assert request["caller"]["review"] == "schedule"
+        assert request["data"]["trigger"]["id"] == item["id"]
         assert done["path"] == "agent_turn"
         assert done["handler_chain"] in {None, "[]"}
         assert any(

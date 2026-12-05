@@ -220,13 +220,16 @@ class _Strict(BaseModel):
 class Trigger(_Strict):
     """One trigger (TASK-160). ``type`` is ``time`` (exactly one of
     ``cron``, ``every_seconds`` and ``at``) or ``event`` (exactly one of
-    ``entities`` and ``event_type``, with ``debounce_seconds``)."""
+    ``entities`` and ``event_type``, with ``debounce_seconds``). A time
+    trigger with code delivery can set ``review = true``: it marks the
+    invocation as a review for handlers that match ``data.review``."""
 
     id: DeclaredId
     type: Literal["time", "event"]
     cron: Cron | None = None
     every_seconds: int | None = None
     at: AwareTime | None = None
+    review: bool | None = None
     entities: (
         Annotated[
             list[EntityId], Field(min_length=1, max_length=50), AfterValidator(_unique)
@@ -257,6 +260,7 @@ class Trigger(_Strict):
     def _check_type(self) -> Self:
         time_fields = {"cron": self.cron, "every_seconds": self.every_seconds}
         time_fields["at"] = self.at
+        time_fields["review"] = self.review
         event_fields = {
             "entities": self.entities,
             "event_type": self.event_type,
@@ -271,6 +275,9 @@ class Trigger(_Strict):
             raise ValueError(msg)
         if self.event_type == "state_changed":
             msg = "for state changes set entities, not event_type"
+            raise ValueError(msg)
+        if self.review and self.deliver != "code":
+            msg = "review applies to code delivery only"
             raise ValueError(msg)
         return self
 
@@ -467,8 +474,9 @@ def _stored_triggers(data: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
 
 def legacy_spec(kind: str, spec: Mapping[str, Any]) -> dict[str, Any]:
     """The trigger spec of a stored schedule or subscription spec from
-    before TASK-160. A schedule with ``review: true`` delivers to the
-    conversation. ``protected`` (the review handover) stays."""
+    before TASK-160. A schedule with ``review: true`` keeps code delivery
+    and the review mark, so that its invocations still reach the handlers
+    with ``data.review``. ``protected`` (the review handover) stays."""
     old = dict(spec)
     if kind == "subscription":
         event_type = old.pop("event_type", "state_changed")
@@ -483,7 +491,8 @@ def legacy_spec(kind: str, spec: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "type": "time",
         **old,
-        "deliver": "conversation" if review else "code",
+        "deliver": "code",
+        **({"review": True} if review else {}),
     }
 
 

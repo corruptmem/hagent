@@ -276,7 +276,8 @@ and the stored built-in definition of the admin agent of earlier versions.
 TASK-160 changes the result of this migration again: each
 `wake_up.min_interval_seconds` becomes a conversation trigger, and each
 schedule item with `review: true` becomes a time trigger with
-`deliver = "conversation"` (see "Conversation triggers").
+`deliver = "code"` and `review: true` (the review mark, see "Event and
+schedule data"). Its review handler therefore still answers it.
 
 The table `review_next` and the tools `self.get_next_review` and
 `self.set_next_review` are gone. An agent whose instructions still name one
@@ -318,6 +319,7 @@ when the spec does not set it:
   (the effective debounce period: the spec value, at least the
   `scheduling.debounce_seconds` of the definition).
 - Each trigger: `data`, the spec data.
+- A time trigger with the review mark: `review: true`.
 
 `due_at` and `missed_count` belong to a time trigger. An event trigger
 has no `due_at` in a code delivery.
@@ -362,10 +364,16 @@ A `schedule` invocation:
  "data": {"...": "the data of the schedule item"}}
 ```
 
-Before TASK-160, a schedule item with `review: true` added
-`"review": {"reason": "schedule"}`. Migration `20261205122555_triggers`
-changes each such item into a time trigger with `deliver =
-"conversation"`. Old invocations keep the reason `schedule`.
+**Review mark.** A time trigger with `deliver = "code"` can set
+`review: true`. Then the app marks each invocation of the trigger as a
+review for handlers that match `data.review`. The invocation keeps the source
+`schedule` and goes through the handlers. The app adds
+`"review": {"reason": "schedule"}` to the caller data, as for a schedule
+with `review: true` before TASK-160. A trigger with `deliver =
+"conversation"` cannot set `review: true`: a conversation delivery is a
+review already. `review: false` is the same as no field. Migration
+`20261205122555_triggers` changes each schedule item with `review: true`
+into a time trigger with `deliver = "code"` and `review: true`.
 
 **Reviews (task-59).** A **review** is a convention, not a source. A
 review is an invocation whose caller data has `review.reason`. Only the
@@ -374,12 +382,12 @@ app writes this key, and only for these sources:
 | Trigger | Source | `review.reason` | Handlers |
 |---|---|---|---|
 | Trigger with `deliver = "conversation"` | `review` | `trigger` | Skipped: always the fallback |
+| Time trigger with `review: true` (code delivery) | `schedule` | `schedule` | Yes |
 | Change of instructions | `system` | `instructions_changed` | Yes |
 | "Run a review now" | `system` | `manual` | Yes |
 
 The link refuses the sources `review` and `system`. Invocations from
-before TASK-160 can also have the reasons `wake_up` (the minimum wake-up)
-and `schedule` (a schedule with `review: true`). The app drops a `data.review` key from the caller data of every other
+before TASK-160 can also have the reason `wake_up` (the minimum wake-up). The app drops a `data.review` key from the caller data of every other
 invocation, for example from `hagent.invoke`, an AI Task or a parent agent,
 as it does for `data.peer` and `data.fork`. So such a caller cannot make a
 review, and a handler guard `data.review is not defined` holds. When no handler answers a review, the fallback
@@ -498,7 +506,9 @@ each live pipeline agent with this field the trigger
 `wakeup-<agent ID>`: a time trigger with `every_seconds` of the interval
 and `deliver = "conversation"`, with `wake_up.note` as its instructions
 when the core set one (cut to 4,000 characters). A schedule with
-`review: true` gets the same instructions. A definition that still holds `wake_up` loads, and
+`review: true` gets no instructions: its invocation goes to the
+handlers, and the fallback gets the effective wake-up note of the
+settings or the default. A definition that still holds `wake_up` loads, and
 the app drops the field. The interval now counts from the start of the
 app and from each fire, not from the last fallback invocation.
 
@@ -977,7 +987,9 @@ initial = "eco"
   set `entities`. A time trigger sets exactly one of `cron` (5 fields,
   local time zone), `every_seconds` (1 to 31622400) and `at` (a time with
   a time zone). A time trigger has no event field, and an event trigger
-  has no time field. An output has the fields of the `self.create` output spec
+  has no time field. A time trigger with `deliver = "code"` can set
+  `review = true`, the review mark (see "Event and schedule data"). An
+  output has the fields of the `self.create` output spec
   without `key`, and the optional field `required` (see "Required
   outputs" below). An output `device` names a `[devices]` table of the
   same file (location `outputs.<key>.device`). A device has the fields of
@@ -6325,6 +6337,7 @@ TASK-160. The route `api/inspect/schedules` is gone (404).
 ```
 
 - `type` is `time` or `event`. `deliver` is `code` or `conversation`.
+  `spec.review` is `true` for a time trigger with the review mark.
   `instructions` is `null` when the trigger has none. `declared_id` is the
   ID in `agent.toml` of a code agent, else `null`.
 - `next_due_at` is the next run of an enabled time trigger, else `null`.

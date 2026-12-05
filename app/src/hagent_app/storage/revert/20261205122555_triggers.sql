@@ -11,8 +11,9 @@
 --    (trigger_items_backup) gets its old kind, spec and declared ID back,
 --    and keeps its current state (on or off, due time). A trigger that
 --    this release made gets the old form: a time trigger becomes a
---    schedule (type timer, cron or interval; deliver 'conversation'
---    becomes review: true), an event trigger a subscription. The
+--    schedule (type timer, cron or interval; deliver 'conversation' or
+--    the review mark becomes review: true), an event trigger a
+--    subscription. The
 --    instructions go. The wake-up triggers of the migration ('wakeup-'
 --    and the agent ID) go: step 2 puts the wake-up back.
 -- 2. puts back each wake_up value that the migration removed, where the
@@ -64,6 +65,7 @@ SELECT
                 END,
                 '$.review',
                 json(CASE WHEN json_extract(s.spec, '$.deliver') = 'conversation'
+                        OR json_extract(s.spec, '$.review') = 1
                     THEN 'true' ELSE 'false' END)
             )
         END
