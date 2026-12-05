@@ -105,9 +105,7 @@ def invocation_data(  # noqa: PLR0913 - one argument for each field
     or ``None``.
     """
     trigger = data.get("trigger")
-    instructions = (
-        trigger.get("instructions") if isinstance(trigger, Mapping) else None
-    )
+    instructions = trigger.get("instructions") if isinstance(trigger, Mapping) else None
     return {
         "id": invocation_id,
         "agent_id": agent_id,

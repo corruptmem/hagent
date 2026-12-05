@@ -1145,7 +1145,10 @@ async def test_review_m3_no_call_service_subscription(
         result = await h.call(
             agent,
             "self.create",
-            {"kind": "trigger", "spec": {"type": "event", "event_type": "call_service"}},
+            {
+                "kind": "trigger",
+                "spec": {"type": "event", "event_type": "call_service"},
+            },
         )
         assert result.error_code == "event_not_permitted"
         assert h.store_calls() == []

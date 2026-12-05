@@ -1547,7 +1547,6 @@ CASES = [
         "renamed",
         SELF_READ_HALL,
     ),
-
     Case(
         "self.create",
         {"kind": "trigger", "spec": {"type": "event", "event_type": "call_service"}},

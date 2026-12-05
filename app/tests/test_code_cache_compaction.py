@@ -198,7 +198,7 @@ async def test_an_idle_agent_gets_one_compaction(env: Env) -> None:
 
 
 async def test_a_turn_due_before_the_expiry_gets_no_compaction(env: Env) -> None:
-    """AC2: a pending wake, or a schedule that fires before the expiry,
+    """AC2: a pending wake, or a trigger that fires before the expiry,
     reads the warm cache itself: no compaction."""
     agent = await env.agent()
     compactor = Compactor()
@@ -209,14 +209,16 @@ async def test_a_turn_due_before_the_expiry_gets_no_compaction(env: Env) -> None
     await _check(env)
     assert compactor.runs == []
     await env.turn()
-    # A schedule that fires in 2 minutes, before the expiry in 3.
+    # A conversation trigger that fires in 2 minutes, before the expiry in
+    # 3 (TASK-160: the scheduler gives its next due time).
     env.clock.now = datetime(2026, 11, 1, 8, 58, tzinfo=UTC)
-    env.cron[agent.id] = "0 * * * *"
+    env.due[agent.id] = datetime(2026, 11, 1, 9, 0, tzinfo=UTC)
     compactor.plans = [_plan(env.clock.now)]
     await _check(env)
     assert compactor.runs == []
-    # An hourly schedule that fires after the expiry: the compaction runs.
+    # The next fire is after the expiry: the compaction runs.
     env.clock.now = datetime(2026, 11, 1, 9, 20, tzinfo=UTC)
+    env.due[agent.id] = datetime(2026, 11, 1, 10, 0, tzinfo=UTC)
     compactor.plans = [_plan(env.clock.now)]
     await _check(env)
     assert compactor.runs == [(agent.id, 1)]

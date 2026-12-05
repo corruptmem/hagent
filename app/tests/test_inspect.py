@@ -1038,7 +1038,7 @@ async def test_triggers_show_the_last_run_and_event(
     )
     asked: list[str | None] = []
 
-    async def next_due(agent_id: str | None) -> dict[str, str]:
+    async def next_due(agent_id: str | None) -> dict[str, str | None]:
         asked.append(agent_id)
         return {"s1": "2026-11-23T10:00:00+00:00"}
 
