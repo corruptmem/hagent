@@ -601,8 +601,8 @@ describe("chat of a code agent", () => {
                 cost_usd: 0.1,
               },
               {
-                purpose: "code_judge",
-                model: "judge-m",
+                purpose: "code_advisor",
+                model: "adv-m",
                 calls: 1,
                 cost_usd: 0.01,
               },
@@ -615,7 +615,7 @@ describe("chat of a code agent", () => {
     const steps = await screen.findByRole("list", { name: "Steps of turn 7" });
     const turns = screen.getByRole("list", { name: "Conversation turns" });
     expect(within(turns).getByText("main-model")).toHaveClass("turn-model");
-    expect(within(turns).getByText("Judge: judge-m")).toBeInTheDocument();
+    expect(within(turns).getByText("Advisor: adv-m")).toBeInTheDocument();
     // The closed line names the other model and the failed call.
     const line = within(steps).getByText("Ran 1 git command, edited 1 file");
     const summary = line.closest("summary");

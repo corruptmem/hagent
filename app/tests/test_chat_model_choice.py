@@ -283,7 +283,7 @@ async def test_a_message_with_another_choice_waits_for_the_next_turn(
 async def test_a_new_turn_takes_the_choice_of_the_oldest_message(wenv: Env) -> None:
     wenv.starter.gate = asyncio.Event()
     agent = await wenv.agent()
-    await wenv.waker.request_decision(agent.id, {"request_id": "r1"})
+    await wenv.waker.trigger(agent.id, {"id": "r1"})
     await wenv.waker.tick()
     await asyncio.sleep(0)
     # Both messages wait while the first turn runs.
@@ -337,7 +337,7 @@ async def test_the_operator_stop_ends_the_turn_and_puts_nothing_back(
     message ends with an error, and no reason waits for a new turn."""
     wenv.starter.gate = asyncio.Event()
     agent = await wenv.agent()
-    await wenv.waker.request_decision(agent.id, {"request_id": "r1"})
+    await wenv.waker.trigger(agent.id, {"id": "r1"})
     future = await wenv.waker.send_chat(agent.id, "inv-1", "one")
     await asyncio.sleep(0)
     assert wenv.waker.running(agent.id)

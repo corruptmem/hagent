@@ -614,7 +614,6 @@ function turnMarker(
 /** The name of each meter purpose of a side call of a turn. */
 const PURPOSE_LABEL: Record<string, string> = {
   code_sub_agent: "Sub-agent",
-  code_judge: "Judge",
   code_advisor: "Advisor",
   code_smart_search: "Smart search",
   code_file_understanding: "File reading",
@@ -624,7 +623,7 @@ const PURPOSE_LABEL: Record<string, string> = {
 
 /**
  * The model of the turn, and each call of the turn on another purpose
- * (a sub-agent, the judge, a compaction) with its model.
+ * (a sub-agent, the advisor, a compaction) with its model.
  */
 function TurnModels({ turn }: { turn: TranscriptTurn }) {
   const models = turn.models ?? [];
@@ -918,11 +917,7 @@ function SourceBubble({
         resume: "Resumed turn",
       }[source.kind];
       return (
-        <WakeBubble
-          label={label}
-          at={at}
-          kind="other"
-        >
+        <WakeBubble label={label} at={at} kind="other">
           <LazyDetails className="chat-tool" summary="Details">
             {() => <CodeBlock>{json(source.data)}</CodeBlock>}
           </LazyDetails>

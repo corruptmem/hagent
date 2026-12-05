@@ -5,7 +5,7 @@ import { triggersQuery } from "../../api/queries";
 import type { TriggerItem } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { AgentLink, AgentSelect, Json } from "./common";
-import { useAgentFilter } from "./scope";
+import { useAgentFilter, useScopedAgent } from "./scope";
 import { when } from "./format";
 import { instructionsPreview, specText } from "./triggerText";
 import { EmptyState, Loading, TableWrap } from "../../components/ui";
@@ -24,6 +24,8 @@ function lastActivity(item: TriggerItem): string {
 /** The triggers of the agents (TASK-160), and when each one last ran. */
 export function Triggers() {
   const [agentId, setAgentId] = useAgentFilter();
+  // The /triggers view of one agent has no agent column (TASK-161).
+  const scoped = useScopedAgent() !== null;
   const data = useQuery(triggersQuery(agentId));
   return (
     <section>
@@ -41,7 +43,7 @@ export function Triggers() {
           <table className="data" aria-label="Triggers">
             <thead>
               <tr>
-                <th>Agent</th>
+                {scoped ? null : <th>Agent</th>}
                 <th>ID</th>
                 <ExplainedHeader label="Type" term="trigger.type" />
                 <th>When</th>
@@ -55,9 +57,11 @@ export function Triggers() {
             <tbody>
               {data.data.items.map((item) => (
                 <tr key={item.id}>
-                  <td>
-                    <AgentLink agentId={item.agent_id} tab="triggers" />
-                  </td>
+                  {scoped ? null : (
+                    <td>
+                      <AgentLink agentId={item.agent_id} />
+                    </td>
+                  )}
                   <td>{item.declared_id ?? item.id.slice(0, 8)}</td>
                   <td>{item.type}</td>
                   <td>
