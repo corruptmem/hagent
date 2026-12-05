@@ -11,6 +11,8 @@ import {
   conversation,
   conversationTurn,
   goalView,
+  PINNED_TURN,
+  PIN_QUESTION,
 } from "./seed/chat";
 import {
   auditList,
@@ -66,6 +68,70 @@ const notFound = (what: string): Reply => ({
   body: { error: { code: "not_found", message: `${what} does not exist.` } },
 });
 
+// The model catalogue of the model picker: two models of OpenRouter.
+function catalogueOf(provider: string | null) {
+  const model = (id: string, name: string, input: number) => ({
+    provider: "openrouter",
+    model: id,
+    name,
+    context_window: 200000,
+    prices: {
+      input,
+      output: input * 5,
+      cache_read: input / 10,
+      cache_write: null,
+    },
+    price_known: true,
+    reasoning: true,
+    reasoning_efforts: ["minimal", "low", "medium", "high"],
+    first_seen: null,
+    sources: ["openrouter"],
+    allowed: true,
+  });
+  const models =
+    provider === "openrouter"
+      ? [
+          model("vendor/model-large", "Model large", 3),
+          model("vendor/model-mini", "Model mini", 0.25),
+        ]
+      : [];
+  return {
+    sources: {
+      genai_prices: { snapshot: "2026-11-01" },
+      openrouter: { refreshed_at: null, error: null, error_at: null },
+    },
+    refresh_enabled: false,
+    total: models.length,
+    models,
+  };
+}
+
+// Two open pins of each agent: a question of the agent to the operator.
+function pinOf(agentId: string, n: 1 | 2) {
+  const first = n === 1;
+  return {
+    id: `pin-${String(n)}`,
+    agent_id: agentId,
+    message_id: first ? `turn-${String(PINNED_TURN)}` : "turn-150",
+    title: first
+      ? "Hold or blend the hall sensor?"
+      : "Keep the Saturday boost?",
+    pinned_at: first ? "2026-11-30T11:22:00Z" : "2026-11-30T09:00:00Z",
+    open: true,
+    unpinned_at: null,
+    unpinned_by: null,
+    message: {
+      text: first
+        ? PIN_QUESTION
+        : "Saturday mornings now skip the boost. Keep that?",
+      at: first ? "2026-11-30T11:22:00Z" : "2026-11-30T09:00:00Z",
+      turn_id: first ? PINNED_TURN : 150,
+    },
+    reply_count: 0,
+    replies: [],
+  };
+}
+
 type Route = [RegExp, (m: RegExpMatchArray, q: URLSearchParams) => Reply];
 
 const dec = (s: string | undefined) => decodeURIComponent(s ?? "");
@@ -113,6 +179,16 @@ const GET: Route[] = [
         ],
       }),
   ],
+  [
+    /^api\/agents\/(\w+)\/pins$/,
+    (m) =>
+      ok({
+        agent_id: m[1],
+        pins: [pinOf(m[1] ?? "", 1), pinOf(m[1] ?? "", 2)],
+      }),
+  ],
+  [/^api\/pins$/, () => ok({ pins: [] })],
+  [/^api\/models\/catalogue$/, (_m, q) => ok(catalogueOf(q.get("provider")))],
   [
     /^api\/agents\/(\w+)\/chat\/timeline$/,
     (m, q) => ok(chatTimeline(m[1] ?? "", q.get("before"))),

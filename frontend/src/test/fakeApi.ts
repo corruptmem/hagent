@@ -166,6 +166,30 @@ export const MODEL_CATALOGUE: ModelCatalogue = {
   ],
 };
 
+const NO_COST = {
+  calls: 0,
+  cost_usd: 0,
+  embedding_cost_usd: 0,
+  input_tokens: 0,
+  cache_read_tokens: 0,
+  cache_write_tokens: 0,
+  output_tokens: 0,
+  uncached_input_tokens: 0,
+  reasoning_tokens: 0,
+};
+
+/** GET api/inspect/cost: no spend. */
+export const EMPTY_COST = {
+  since: "2026-12-01T00:00:00+00:00",
+  total: NO_COST,
+  by_agent: [],
+  by_day: [],
+  by_path: [],
+  by_type: [],
+  by_purpose: [],
+  by_day_agent: [],
+};
+
 /**
  * Replace `fetch` with a fake management API. `handler` answers first; the
  * default routes answer the rest. Every call is recorded in `calls`.
@@ -177,6 +201,10 @@ export function fakeApi(handler: Handler = () => undefined, base = "") {
     const key = `${call.method} ${call.path}`;
     if (key.startsWith("GET /api/models/catalogue?")) {
       return { status: 200, body: MODEL_CATALOGUE };
+    }
+    // The cost of the Report tab and the agent drop-down (TASK-161).
+    if (key.startsWith("GET /api/inspect/cost?")) {
+      return { status: 200, body: EMPTY_COST };
     }
     switch (key) {
       case "GET /api/agents":

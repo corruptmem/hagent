@@ -501,7 +501,7 @@ export function Trace({
     <section className={compact ? "trace compact" : "trace"}>
       {compact ? null : (
         <p>
-          <InspectListLink tab="invocations">All invocations</InspectListLink>
+          <InspectListLink tab="report">All runs</InspectListLink>
         </p>
       )}
       <div className="trace-head">

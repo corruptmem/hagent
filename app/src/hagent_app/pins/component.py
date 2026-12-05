@@ -45,6 +45,7 @@ from hagent_app.tools.stores import StoreError
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
     from hagent_app.chat.component import ChatComponent
+    from hagent_app.chat.model_choice import Choice
     from hagent_app.http.events import ChangeEvents
     from hagent_app.storage import Database
 
@@ -379,7 +380,7 @@ class PinsComponent:
             raise ApiError(404, "pin_not_found", "the agent has no pin with this ID")
         return found
 
-    async def reply(
+    async def reply(  # noqa: PLR0913 - keyword-only options
         self,
         agent_id: str,
         pin_id: str,
@@ -387,6 +388,7 @@ class PinsComponent:
         *,
         unpin: bool,
         user: str | None,
+        choice: Choice | None = None,
     ) -> dict[str, Any]:
         """Send a reply of the operator to a pin as a chat message. Store
         the reply only after the chat accepted the message."""
@@ -401,8 +403,11 @@ class PinsComponent:
             "quote": quote[: store.QUOTE_CHARS],
             "quote_cut": len(quote) > store.QUOTE_CHARS,
             "unpinned": unpin or not found["open"],
+            # The time of the pinned message, for the reply line (TASK-161).
+            "at": message.get("at"),
         }
-        sent = await self._chat.send(agent_id, text, reply_to=reply_to)
+        # ``choice``: the model choice of the reply (TASK-161).
+        sent = await self._chat.send(agent_id, text, reply_to=reply_to, choice=choice)
         now = _now()
         by = user or OPERATOR
 

@@ -1,5 +1,4 @@
 import { screen, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { Permissions } from "../../api/types";
 import { AGENT_ID, fakeApi } from "../../test/fakeApi";
@@ -47,12 +46,7 @@ describe("permissions", () => {
         ? { status: 200, body: permissions() }
         : undefined,
     );
-    renderApp("/inspect/permissions");
-    expect(
-      await screen.findByText("Select an agent to see its permissions."),
-    ).toBeInTheDocument();
-    await screen.findByRole("option", { name: "Test agent" });
-    await userEvent.selectOptions(screen.getByLabelText("Agent"), AGENT_ID);
+    renderApp(`/agents/${AGENT_ID}/chat?view=permissions`);
     const read = await screen.findByLabelText("Read scope entities");
     expect(read).toHaveTextContent("sensor.test_temperature");
     expect(screen.getByLabelText("Control scope entities")).toHaveTextContent(
@@ -85,9 +79,7 @@ describe("permissions", () => {
           }
         : undefined,
     );
-    renderApp("/inspect/permissions");
-    await screen.findByRole("option", { name: "Test agent" });
-    await userEvent.selectOptions(screen.getByLabelText("Agent"), AGENT_ID);
+    renderApp(`/agents/${AGENT_ID}/chat?view=permissions`);
     expect(
       await screen.findByText(/registries are not current/),
     ).toBeInTheDocument();

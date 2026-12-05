@@ -8,6 +8,8 @@ import type {
   ChatToolCall,
 } from "../../api/types";
 import { OPEN, STATUS } from "./entryInfo";
+import { TriggerCard } from "./TriggerCard";
+import { asTrigger } from "./trigger";
 import { SentMessages } from "./PeerMessages";
 import { peerTitle } from "./peerInfo";
 import { forkOrigin, forkTitle, shortTask, startedForks } from "./forkInfo";
@@ -190,7 +192,13 @@ function rowTitle(message: ChatMessage): string {
  * result, the tool calls, the cost and the trace link.
  */
 function SystemRow({ message }: { message: ChatMessage }) {
-  const title = peerTitle(message) ?? rowTitle(message);
+  // A conversation trigger of a pipeline agent (TASK-160) carries its
+  // trigger block: the row shows the trigger card (TASK-161).
+  const trigger =
+    message.review === "trigger" ? asTrigger(message.trigger) : null;
+  const title = trigger
+    ? trigger.id
+    : (peerTitle(message) ?? rowTitle(message));
   return (
     <Disclosure
       className={`chat-system status-${message.status}`}
@@ -207,6 +215,9 @@ function SystemRow({ message }: { message: ChatMessage }) {
     >
       {() => (
         <div className="chat-system-body">
+          {trigger ? (
+            <TriggerCard trigger={trigger} at={message.created_at} />
+          ) : null}
           {message.text ? (
             <div className="chat-request">
               <span className="muted">Request: </span>

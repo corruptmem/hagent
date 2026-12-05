@@ -95,7 +95,7 @@ afterEach(() => {
 describe("invocation activity log", () => {
   it("shows dense rows with the key facts and a link to the trace panel", async () => {
     window.localStorage.clear();
-    renderWith({ rows: makeLog(4) }, "/inspect/invocations");
+    renderWith({ rows: makeLog(4) }, `/agents/${AGENT_ID}/report`);
     const list = await screen.findByRole("list", { name: "Invocations" });
     const first = rows(list)[0];
     if (!first) throw new Error("no row");
@@ -109,9 +109,10 @@ describe("invocation activity log", () => {
     expect(
       within(first).getByText(/300 in · 600 cached · 40 out/),
     ).toBeInTheDocument();
+    // The agent view shows no agent link: the report is of one agent.
     expect(
-      within(first).getByRole("link", { name: "Test agent" }),
-    ).toHaveAttribute("href", `/agents/${AGENT_ID}/invocations`);
+      within(first).queryByRole("link", { name: "Test agent" }),
+    ).toBeNull();
     const second = rows(list)[1];
     if (!second) throw new Error("no row");
     expect(within(second).getByText("Agent turn")).toBeInTheDocument();
@@ -119,7 +120,7 @@ describe("invocation activity log", () => {
     const link = within(first).getAllByRole("link")[0];
     expect(link).toHaveAttribute(
       "href",
-      `/inspect/invocations?trace=${logId(1)}`,
+      `/agents/${AGENT_ID}/report?trace=${logId(1)}`,
     );
 
     // The token counts can be hidden; the browser keeps the choice.
@@ -144,14 +145,14 @@ describe("invocation activity log", () => {
       result_preview: null,
       coalesced_into: head.id,
     };
-    renderWith({ rows: log }, "/inspect/invocations");
+    renderWith({ rows: log }, `/agents/${AGENT_ID}/report`);
     const list = await screen.findByRole("list", { name: "Invocations" });
     const row = rows(list)[1];
     if (!row) throw new Error("no row");
     expect(within(row).getByText("coalesced")).toBeInTheDocument();
     expect(
       within(row).getByRole("link", { name: `into ${head.id.slice(0, 8)}` }),
-    ).toHaveAttribute("href", `/inspect/invocations?trace=${head.id}`);
+    ).toHaveAttribute("href", `/agents/${AGENT_ID}/report?trace=${head.id}`);
   });
 
   it("shows the cost of the turns that answered a chat message, and the reasons of a turn (TASK-71)", async () => {
@@ -195,7 +196,7 @@ describe("invocation activity log", () => {
         chat_invocation_ids: [chat.id],
       },
     };
-    renderWith({ rows: log }, "/inspect/invocations");
+    renderWith({ rows: log }, `/agents/${AGENT_ID}/report`);
     const list = await screen.findByRole("list", { name: "Invocations" });
     const [first, second] = rows(list);
     if (!first || !second) throw new Error("no row");
@@ -215,7 +216,7 @@ describe("invocation activity log", () => {
 
   it("shows the summary of the range and filters the list to a bucket", async () => {
     const api = fakeApi(logApi({ rows: makeLog(400, Date.now(), 120_000) }));
-    renderApp("/inspect/invocations");
+    renderApp(`/agents/${AGENT_ID}/report`);
     const summary = await screen.findByRole("region", {
       name: "Activity summary",
     });
@@ -262,10 +263,8 @@ describe("invocation activity log", () => {
 
   it("sends the filter chips, the date range and the history search", async () => {
     const api = fakeApi(logApi({ rows: makeLog(30) }));
-    renderApp("/inspect/invocations");
+    renderApp(`/agents/${AGENT_ID}/report`);
     await screen.findByRole("list", { name: "Invocations" });
-    await screen.findByRole("option", { name: "Test agent" });
-    await userEvent.selectOptions(screen.getByLabelText("Agent"), AGENT_ID);
     const source = screen.getByRole("group", { name: "Source" });
     await userEvent.click(
       await within(source).findByRole("button", { name: /^event/ }),
@@ -324,7 +323,7 @@ describe("invocation activity log", () => {
   it("stays small with 5000 invocations: virtual rows and pages on scroll", async () => {
     const state = { rows: makeLog(5000, Date.now(), 15_000) };
     const api = fakeApi(logApi(state));
-    renderApp("/inspect/invocations");
+    renderApp(`/agents/${AGENT_ID}/report`);
     const list = await screen.findByRole("list", { name: "Invocations" });
     expect(screen.getByText(/^100 invocations loaded/)).toBeInTheDocument();
     // Only the rows in view (600 px fallback height) and a margin render.
@@ -366,7 +365,7 @@ describe("invocation activity log", () => {
 
   it("loads the next page with the Load more button", async () => {
     const api = fakeApi(logApi({ rows: makeLog(150) }));
-    renderApp("/inspect/invocations");
+    renderApp(`/agents/${AGENT_ID}/report`);
     await screen.findByText(/^100 invocations loaded/);
     await userEvent.click(screen.getByRole("button", { name: "Load more" }));
     await screen.findByText(/^150 invocations loaded, the end of the list/);
@@ -376,7 +375,7 @@ describe("invocation activity log", () => {
   it("offers a button for new invocations when the list is scrolled", async () => {
     const state = { rows: makeLog(250) };
     const api = fakeApi(logApi(state));
-    renderApp("/inspect/invocations");
+    renderApp(`/agents/${AGENT_ID}/report`);
     const list = await screen.findByRole("list", { name: "Invocations" });
     scrollTo(list, 100 * ROW - 600);
     await screen.findByText(/^200 invocations loaded/);
@@ -405,7 +404,7 @@ describe("invocation activity log", () => {
   it("updates the list live while it shows the newest page", async () => {
     const state = { rows: makeLog(3) };
     fakeApi(logApi(state));
-    renderApp("/inspect/invocations");
+    renderApp(`/agents/${AGENT_ID}/report`);
     const list = await screen.findByRole("list", { name: "Invocations" });
     expect(rows(list)).toHaveLength(3);
     const newer = makeInvocation({
@@ -426,7 +425,7 @@ describe("invocation activity log", () => {
   it("shows a new conversation turn of a code agent live (TASK-71)", async () => {
     const state = { rows: makeLog(3) };
     fakeApi(logApi(state));
-    renderApp("/inspect/invocations");
+    renderApp(`/agents/${AGENT_ID}/report`);
     const list = await screen.findByRole("list", { name: "Invocations" });
     expect(rows(list)).toHaveLength(3);
     const turn = makeInvocation({
@@ -468,7 +467,7 @@ describe("invocation activity log", () => {
       }),
     };
     const api = fakeApi(logApi(state));
-    renderApp("/inspect/invocations");
+    renderApp(`/agents/${AGENT_ID}/report`);
     const list = await screen.findByRole("list", { name: "Invocations" });
     const first = rows(list)[0];
     if (!first) throw new Error("no row");
@@ -506,7 +505,7 @@ describe("review fixes of the activity log", () => {
     const api = fakeApi(
       logApi({ rows: rows3, now: () => appTime(Date.now() + ahead) }),
     );
-    renderApp("/inspect/invocations");
+    renderApp(`/agents/${AGENT_ID}/report`);
     const list = await screen.findByRole("list", { name: "Invocations" });
     // The rows "in the future" of the browser show.
     expect(rows(list)).toHaveLength(3);
@@ -526,7 +525,7 @@ describe("review fixes of the activity log", () => {
     // cannot end the wait early.
     timing.summaryMs = 60_000;
     const api = fakeApi(logApi({ rows: makeLog(3) }));
-    renderApp("/inspect/invocations");
+    renderApp(`/agents/${AGENT_ID}/report`);
     await screen.findByRole("region", { name: "Activity summary" });
     await waitFor(() => {
       expect(freshCalls(api.calls)).toHaveLength(1);
@@ -562,7 +561,7 @@ describe("review fixes of the activity log", () => {
   it("stops loading pages by itself after a failed page, and the button tries again", async () => {
     const state = { rows: makeLog(250), failPages: 1 };
     const api = fakeApi(logApi(state));
-    renderApp("/inspect/invocations");
+    renderApp(`/agents/${AGENT_ID}/report`);
     const list = await screen.findByRole("list", { name: "Invocations" });
     scrollTo(list, 100 * ROW - 600);
     expect(await screen.findByRole("alert")).toHaveTextContent("page failed");
@@ -577,7 +576,7 @@ describe("review fixes of the activity log", () => {
   });
 
   it("gives the focus back to the row when the panel closes", async () => {
-    renderWith({ rows: makeLog(5) }, "/inspect/invocations");
+    renderWith({ rows: makeLog(5) }, `/agents/${AGENT_ID}/report`);
     const list = await screen.findByRole("list", { name: "Invocations" });
     const row = rows(list)[2];
     const link = row ? within(row).getAllByRole("link")[0] : undefined;
@@ -594,7 +593,10 @@ describe("review fixes of the activity log", () => {
 
 describe("the trace side panel", () => {
   it("opens from a row, keeps tool calls and provider calls closed, and closes", async () => {
-    const { router } = renderWith({ rows: makeLog(5) }, "/inspect/invocations");
+    const { router } = renderWith(
+      { rows: makeLog(5) },
+      `/agents/${AGENT_ID}/report`,
+    );
     const list = await screen.findByRole("list", { name: "Invocations" });
     const row = rows(list)[1];
     if (!row) throw new Error("no row");
@@ -631,7 +633,7 @@ describe("the trace side panel", () => {
 
     expect(
       within(panel).getByRole("link", { name: "Open full page" }),
-    ).toHaveAttribute("href", `/inspect/invocations/${logId(2)}`);
+    ).toHaveAttribute("href", `/agents/${AGENT_ID}/invocations/${logId(2)}`);
     await userEvent.click(within(panel).getByRole("link", { name: "Close" }));
     await waitFor(() => {
       expect(screen.queryByRole("complementary")).toBeNull();
@@ -642,7 +644,7 @@ describe("the trace side panel", () => {
   it("opens from a deep link and closes on Escape", async () => {
     const { router } = renderWith(
       { rows: makeLog(5) },
-      `/agents/${AGENT_ID}/invocations?trace=${logId(3)}`,
+      `/agents/${AGENT_ID}/report?trace=${logId(3)}`,
     );
     const panel = await screen.findByRole("complementary", {
       name: "Invocation trace",
@@ -658,13 +660,14 @@ describe("the trace side panel", () => {
     await waitFor(() => {
       expect(screen.queryByRole("complementary")).toBeNull();
     });
-    expect(router.state.location.pathname).toBe(
-      `/agents/${AGENT_ID}/invocations`,
-    );
+    expect(router.state.location.pathname).toBe(`/agents/${AGENT_ID}/report`);
   });
 
   it("closes an open explanation on Escape before the panel", async () => {
-    renderWith({ rows: makeLog(5) }, `/inspect/invocations?trace=${logId(3)}`);
+    renderWith(
+      { rows: makeLog(5) },
+      `/agents/${AGENT_ID}/report?trace=${logId(3)}`,
+    );
     await screen.findByRole("complementary", { name: "Invocation trace" });
     const about = (
       await screen.findAllByRole("button", { name: "About Path" })
@@ -700,7 +703,7 @@ describe("the trace side panel", () => {
     });
     const { router } = renderWith(
       { rows: [turn, ...makeLog(2)] },
-      "/inspect/invocations",
+      `/agents/${AGENT_ID}/report`,
     );
     const list = await screen.findByRole("list", { name: "Invocations" });
     const row = rows(list)[0];
@@ -727,7 +730,7 @@ describe("the trace side panel", () => {
   it("opens the trace of a cache compaction run from a deep link", async () => {
     renderWith(
       { rows: makeLog(2) },
-      `/inspect/invocations?trace=code-${AGENT_ID}-7-cache`,
+      `/agents/${AGENT_ID}/report?trace=code-${AGENT_ID}-7-cache`,
     );
     expect(
       await screen.findByRole("complementary", { name: "Invocation trace" }),
@@ -735,7 +738,7 @@ describe("the trace side panel", () => {
   });
 
   it("ignores a trace parameter that is not an invocation ID", async () => {
-    renderWith({ rows: makeLog(2) }, "/inspect/invocations?trace=x");
+    renderWith({ rows: makeLog(2) }, `/agents/${AGENT_ID}/report?trace=x`);
     await screen.findByRole("list", { name: "Invocations" });
     expect(screen.queryByRole("complementary")).toBeNull();
   });
@@ -747,7 +750,10 @@ describe("the trace side panel", () => {
       addEventListener: () => undefined,
       removeEventListener: () => undefined,
     }));
-    renderWith({ rows: makeLog(5) }, `/inspect/invocations?trace=${logId(4)}`);
+    renderWith(
+      { rows: makeLog(5) },
+      `/agents/${AGENT_ID}/report?trace=${logId(4)}`,
+    );
     const panel = await screen.findByRole("complementary", {
       name: "Invocation trace",
     });
@@ -767,7 +773,7 @@ describe("the trace side panel", () => {
       addEventListener: () => undefined,
       removeEventListener: () => undefined,
     }));
-    renderWith({ rows: makeLog(3) }, "/inspect/invocations");
+    renderWith({ rows: makeLog(3) }, `/agents/${AGENT_ID}/report`);
     const list = await screen.findByRole("list", { name: "Invocations" });
     const item = within(list).getAllByRole("listitem")[0];
     expect(item).toHaveStyle({ height: "84px" });
@@ -777,7 +783,6 @@ describe("the trace side panel", () => {
     expect(lines).toHaveLength(2);
     // Line 1: the time, the agent, the result and the cost.
     expect(lines[0]?.querySelector("a.activity-time")).not.toBeNull();
-    expect(lines[0]?.querySelector(".activity-agent")).not.toBeNull();
     expect(lines[0]?.querySelector(".badge:not(.path-badge)")).not.toBeNull();
     expect(lines[0]?.querySelector(".activity-num.cost")).not.toBeNull();
     // Line 2: the source, the path and the duration.
@@ -789,7 +794,7 @@ describe("the trace side panel", () => {
   });
 
   it("keeps the one-line row at desktop width", async () => {
-    renderWith({ rows: makeLog(3) }, "/inspect/invocations");
+    renderWith({ rows: makeLog(3) }, `/agents/${AGENT_ID}/report`);
     const list = await screen.findByRole("list", { name: "Invocations" });
     const item = within(list).getAllByRole("listitem")[0];
     expect(item).toHaveStyle({ height: `${String(ROW)}px` });

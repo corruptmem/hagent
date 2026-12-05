@@ -28,6 +28,14 @@ const PATHS = {
   pin: "M9 3h6l-1 6 3 3H7l3-3zM12 12v9",
   spark:
     "M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M6 18l2.5-2.5M15.5 8.5L18 6",
+  // TASK-161: the top bar, the chat markers and the composer.
+  updown: "M8 10l4-4 4 4M8 14l4 4 4-4",
+  plus: "M12 5v14M5 12h14",
+  reply: "M9 14L4 9l5-5M4 9h11a5 5 0 0 1 5 5v5",
+  resume: "M4 12a8 8 0 1 0 3-6.2M4 4v4h4",
+  send: "M12 19V5M6 11l6-6 6 6",
+  down: "M6 9l6 6 6-6",
+  bolt: "M13 3L5 14h6l-1 7 8-11h-6z",
 } as const;
 
 export type IconName = keyof typeof PATHS;

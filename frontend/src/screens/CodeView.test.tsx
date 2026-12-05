@@ -196,23 +196,21 @@ function lineClass(diff: HTMLElement, text: string): string | undefined {
 }
 
 describe("code view: tabs", () => {
-  it("shows Workspace and no Code tab for a pipeline agent", async () => {
+  it("shows the workspace below the Code tab of a pipeline agent", async () => {
     withRepo({ agent: makeAgent() });
     renderApp(`/agents/${AGENT_ID}/workspace`);
+    const nav = await screen.findByRole("navigation", { name: "Pipeline" });
     expect(
-      await screen.findByRole("link", { name: "Workspace" }),
-    ).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Code" })).toBeNull();
+      within(nav).getByRole("link", { name: "Workspace" }),
+    ).toHaveAttribute("aria-current", "page");
   });
 
   it("replaces the workspace with the Code tab for a code agent", async () => {
     const { calls } = withRepo();
     const { router } = renderApp(`/agents/${AGENT_ID}/workspace`);
-    expect(await screen.findByRole("link", { name: "Code" })).toHaveClass(
-      "active",
-    );
-    expect(screen.queryByRole("link", { name: "Workspace" })).toBeNull();
     await screen.findByRole("table", { name: "Folder contents" });
+    expect(screen.getByRole("link", { name: "Code" })).toHaveClass("active");
+    expect(screen.queryByRole("link", { name: "Workspace" })).toBeNull();
     expect(router.state.location.pathname).toBe(`/agents/${AGENT_ID}/code`);
     // No request for the analysis workspace.
     expect(calls.some((c) => c.path.includes("/workspace"))).toBe(false);

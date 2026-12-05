@@ -40,8 +40,14 @@ class FakeChat:
     off: bool = False
 
     async def send(
-        self, agent_id: str, text: str, *, reply_to: dict[str, Any] | None = None
+        self,
+        agent_id: str,
+        text: str,
+        *,
+        reply_to: dict[str, Any] | None = None,
+        choice: Any = None,
     ) -> dict[str, Any]:
+        del choice
         if self.off:
             raise ApiError(409, "agent_off", "the agent is turned off")
         self.sent.append((agent_id, text, reply_to))
@@ -111,6 +117,7 @@ async def test_reply_and_unpin(tmp_path: Path) -> None:
         assert item["title"] == "Room order"
         assert item["reply_count"] == 0
         assert SECRET not in json.dumps(body)
+        message_at = item["message"]["at"]
 
         resp = await env.client.post(
             f"{base}/{pin_id}/reply",
@@ -131,6 +138,8 @@ async def test_reply_and_unpin(tmp_path: Path) -> None:
         assert reply_to["title"] == "Room order"
         assert reply_to["quote"].startswith("Which room?")
         assert reply_to["unpinned"] is True
+        # The time of the pinned message, for the reply line (TASK-161).
+        assert reply_to["at"] == message_at
         assert ("pins", "unpinned", agent.id) in env.events
 
         resp = await env.client.get("/api/pins")

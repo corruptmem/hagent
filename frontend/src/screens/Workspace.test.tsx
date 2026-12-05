@@ -259,8 +259,9 @@ describe("workspace explorer: navigation", () => {
     expect(
       await within(tree).findByRole("button", { name: "data" }),
     ).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Workspace" })).toHaveClass(
-      "active",
+    expect(screen.getByRole("link", { name: "Workspace" })).toHaveAttribute(
+      "aria-current",
+      "page",
     );
     expect(screen.queryByRole("note")).not.toBeInTheDocument();
   });

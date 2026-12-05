@@ -52,6 +52,7 @@ import type {
   StoreFolder,
   StoreFolderSort,
   Provider,
+  ReasoningEffort,
   SettingName,
   SettingValues,
   SettingsHistoryEntry,
@@ -612,12 +613,25 @@ export const api = {
         before ? `?before=${encodeURIComponent(before)}` : ""
       }`,
     ),
-  sendChatMessage: (agentId: string, text: string) =>
+  /** `choice`: the model and the effort of this message (TASK-161). */
+  sendChatMessage: (
+    agentId: string,
+    text: string,
+    choice?: MessageModel | null,
+  ) =>
     request<{ invocation_id: string; turn?: CodeTurnState }>(
       "POST",
       `${agentPath(agentId)}/chat/messages`,
-      { text },
+      { text, ...messageModelBody(choice) },
     ),
+  /** Stop the running turn of a code agent (TASK-161). */
+  stopTurn: (agentId: string) =>
+    request<{
+      agent_id: string;
+      stopped: boolean;
+      /** Why nothing stopped (docs/api.md). */
+      reason?: "idle" | "ending" | "compacting";
+    }>("POST", `${agentPath(agentId)}/conversation/stop`),
   chatReview: (agentId: string) =>
     request<{ invocation_id: string }>(
       "POST",
@@ -631,6 +645,30 @@ export const api = {
       `${agentPath(agentId)}/chat/epochs/${String(epoch)}`,
     ),
 };
+
+/**
+ * The model choice of one chat message (TASK-161): the model, or only the
+ * reasoning effort for the chat model of the definition.
+ */
+export interface MessageModel {
+  provider: Provider;
+  model: string;
+  reasoning_effort: ReasoningEffort | null;
+  /** True when the operator chose only the effort. */
+  effortOnly?: boolean;
+}
+
+/** The body fields of a model choice. */
+export function messageModelBody(
+  choice: MessageModel | null | undefined,
+): Record<string, unknown> {
+  if (!choice) return {};
+  const body: Record<string, unknown> = {};
+  if (!choice.effortOnly)
+    body.model = { provider: choice.provider, model: choice.model };
+  if (choice.reasoning_effort) body.reasoning_effort = choice.reasoning_effort;
+  return body;
+}
 
 /** A query string from the set values, or "". */
 function query(params: Record<string, string | undefined>): string {

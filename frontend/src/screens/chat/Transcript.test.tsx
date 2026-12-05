@@ -170,7 +170,10 @@ describe("chat of a code agent", () => {
     renderApp(`/agents/${AGENT_ID}/chat`);
     await screen.findByText("Fix the heating rule");
     const turns = screen.getByRole("list", { name: "Conversation turns" });
-    expect(within(turns).getByText("From operator")).toBeInTheDocument();
+    expect(within(turns).getByText(/^You ·/)).toBeInTheDocument();
+    expect(
+      within(turns).getByText("Responding to operator"),
+    ).toBeInTheDocument();
     expect(within(turns).getByText("Fix the heating rule")).toBeInTheDocument();
     // The failed invocation links to its trace.
     const link = within(turns).getByRole("link", {
@@ -184,9 +187,16 @@ describe("chat of a code agent", () => {
     // The reply is Markdown.
     expect(within(turns).getByText("the rule").tagName).toBe("STRONG");
     expect(paths(calls)).not.toContain(`${BASE}/chat/timeline`);
-    // The turn line shows the cost and links to the trace of the turn.
-    expect(within(turns).getByText(/2 model calls/)).toHaveTextContent("$0.12");
-    expect(within(turns).getByRole("link", { name: "Trace" })).toHaveAttribute(
+    // The steps bar shows the cost; its body links to the trace of the
+    // turn.
+    const steps = within(turns).getByRole("region", { name: "Steps" });
+    expect(steps).toHaveTextContent("$0.12");
+    await userEvent.click(
+      within(steps).getByRole("button", { name: /Worked/ }),
+    );
+    expect(
+      within(steps).getByRole("link", { name: "Open trace" }),
+    ).toHaveAttribute(
       "href",
       `/agents/${AGENT_ID}/invocations/code-${AGENT_ID}-7`,
     );
@@ -201,12 +211,17 @@ describe("chat of a code agent", () => {
       name: "Conversation turns",
     });
     expect(
-      await within(turns).findByRole("list", { name: "Steps of turn 3" }),
+      await within(turns).findByRole("article", { name: "Turn 3" }),
     ).toBeInTheDocument();
-    expect(within(turns).getByText(/^Turn 3,/)).toBeInTheDocument();
-    expect(within(turns).queryByText(/^Turn 7,/)).toBeNull();
+    expect(within(turns).queryByRole("article", { name: "Turn 7" })).toBeNull();
     // The trace link keeps the turn ID.
-    expect(within(turns).getByRole("link", { name: "Trace" })).toHaveAttribute(
+    const steps = within(turns).getByRole("region", { name: "Steps" });
+    await userEvent.click(
+      within(steps).getByRole("button", { name: /Worked/ }),
+    );
+    expect(
+      within(steps).getByRole("link", { name: "Open trace" }),
+    ).toHaveAttribute(
       "href",
       `/agents/${AGENT_ID}/invocations/code-${AGENT_ID}-7`,
     );
@@ -246,27 +261,29 @@ describe("chat of a code agent", () => {
     expect(within(turns).queryByText("agent.toml update")).toBeNull();
   });
 
-  it("shows the steps as one summary line that opens to each step", async () => {
+  it("shows the steps as one bar that opens to groups and calls", async () => {
     transcriptApi(codeAgent());
     renderApp(`/agents/${AGENT_ID}/chat`);
-    const steps = await screen.findByRole("list", { name: "Steps of turn 7" });
-    // TASK-104: the steps before the reply are one closed line.
-    const line = within(steps).getByText(
-      "Read 1 file, ran 1 sub-agent, got 1 background result, compacted the context",
-    );
-    const group = line.closest("details");
-    expect(group).not.toHaveAttribute("open");
-    await userEvent.click(line);
-    expect(group).toHaveAttribute("open");
-    expect(within(steps).getByText("Prompt as sent")).toBeInTheDocument();
-    expect(within(steps).getByText("Sub-agent")).toBeInTheDocument();
-    expect(within(steps).getByText("background")).toBeInTheDocument();
-    expect(within(steps).getByText("finished")).toBeInTheDocument();
-    expect(within(steps).getByText("Context compacted")).toBeInTheDocument();
-    // A tool call shows its friendly name, never the raw name.
+    const steps = await screen.findByRole("region", { name: "Steps" });
+    // TASK-161: one closed bar with the time, the step count and the cost.
+    const bar = within(steps).getByRole("button", { name: /Worked for 30 s/ });
+    expect(bar).toHaveAttribute("aria-expanded", "false");
+    expect(bar).toHaveTextContent("4 steps");
+    expect(
+      within(steps).queryByRole("list", { name: "Step groups" }),
+    ).toBeNull();
+    await userEvent.click(bar);
+    const groups = within(steps).getByRole("list", { name: "Step groups" });
+    expect(within(groups).getByText("Read code and notes")).toBeInTheDocument();
+    expect(within(groups).getByText("Asked helpers")).toBeInTheDocument();
+    // A tool call shows its friendly name, never the raw name, and no
+    // arguments until its group opens.
     expect(within(steps).queryByText(/read_file|delegate_task/)).toBeNull();
-    // A closed tool call shows its name, not its result.
-    expect(within(steps).queryByLabelText("Result")).not.toBeInTheDocument();
+    expect(within(steps).queryByLabelText("Arguments")).toBeNull();
+    expect(within(steps).getByText("Prompt as sent")).toBeInTheDocument();
+    await userEvent.click(
+      within(groups).getByRole("button", { name: /Read code and notes/ }),
+    );
     await userEvent.click(within(steps).getByText("Read file"));
     expect(within(steps).getByLabelText("Arguments")).toHaveTextContent(
       "src/agent.py",
@@ -283,40 +300,39 @@ describe("chat of a code agent", () => {
     });
   });
 
-  it("shows a reasoning summary as a Thinking step, else a plain label", async () => {
-    const parts: TranscriptPart[] = [
-      { kind: "thinking", index: 0, hidden: false, text: "I check the rule." },
-      { kind: "thinking", index: 1, hidden: true, text: "" },
-    ];
-    transcriptApi(codeAgent(), page({ turns: [turn({ parts })] }));
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    const steps = await screen.findByRole("list", { name: "Steps of turn 7" });
-    await userEvent.click(within(steps).getByText("Thought"));
-    const [summary, plain] = within(steps).getAllByText("Thinking");
-    expect(within(steps).getByText("I check the rule.")).toBeInTheDocument();
-    // The summary opens; the plain label has no disclosure and no click.
-    expect(summary?.closest("summary")).not.toBeNull();
-    expect(plain?.closest("summary, button")).toBeNull();
-    expect(plain?.closest("details")).toHaveClass("transcript-group");
-    expect(plain?.className).toBe(summary?.className);
-    expect(plain?.parentElement).toHaveClass("transcript-step-plain");
-    expect(within(steps).queryByText(/hidden by the provider/)).toBeNull();
-  });
-
-  it("shows an opened reasoning summary as safe Markdown", async () => {
+  it("shows thinking only in the calls of a group, as safe Markdown", async () => {
     const text = "I check **the rule**.\n\n- one\n- two <b>raw</b>";
     const parts: TranscriptPart[] = [
       { kind: "thinking", index: 0, hidden: false, text },
+      {
+        kind: "tool_call",
+        index: 1,
+        tool_call_id: "c1",
+        tool: "read_file",
+        category: "tool",
+        arguments: "{}",
+        status: "ok",
+        result: "",
+      },
     ];
     transcriptApi(codeAgent(), page({ turns: [turn({ parts })] }));
     renderApp(`/agents/${AGENT_ID}/chat`);
-    const steps = await screen.findByRole("list", { name: "Steps of turn 7" });
-    await userEvent.click(within(steps).getByText("Thought"));
+    const steps = await screen.findByRole("region", { name: "Steps" });
+    // Thinking is not a step.
+    expect(
+      within(steps).getByRole("button", { name: /Worked/ }),
+    ).toHaveTextContent("1 step");
+    await userEvent.click(
+      within(steps).getByRole("button", { name: /Worked/ }),
+    );
+    expect(within(steps).queryByText("Thinking")).toBeNull();
+    await userEvent.click(
+      within(steps).getByRole("button", { name: /Read code and notes/ }),
+    );
     await userEvent.click(within(steps).getByText("Thinking"));
     const strong = within(steps).getByText("the rule");
     expect(strong.tagName).toBe("STRONG");
     const body = strong.closest(".markdown");
-    expect(body).toHaveClass("transcript-thinking");
     expect(body?.querySelectorAll("li")).toHaveLength(2);
     // Raw HTML stays text.
     expect(body?.querySelector("b")).toBeNull();
@@ -393,7 +409,7 @@ describe("chat of a code agent", () => {
     );
     renderApp(`/agents/${AGENT_ID}/chat`);
     expect(await screen.findByText("Are you there?")).toBeInTheDocument();
-    expect(screen.getByText("Waiting for a turn")).toBeInTheDocument();
+    expect(screen.getByText(/waiting for a turn/)).toBeInTheDocument();
   });
 
   it("sends a message and shows it until a turn holds it", async () => {
@@ -500,21 +516,26 @@ describe("chat of a code agent", () => {
       e.getAttribute("data-wake-kind"),
       e.className,
     ]);
+    // The operator message comes first, then the other wake reasons.
     expect(kinds.map((k) => k[0])).toEqual([
+      "chat",
       "schedule",
       "attention",
       "agent_toml",
       "app_note",
       "other",
       "error",
-      "chat",
     ]);
     // Each wake reason is a bubble with a class of its kind; the operator
     // message keeps the plain operator bubble.
     for (const [kind, cls] of kinds) {
-      expect(cls).toContain("chat-bubble user");
-      if (kind === "chat") expect(cls).not.toContain("wake-");
-      else expect(cls).toContain(`wake-${String(kind)}`);
+      if (kind === "chat") {
+        expect(cls).toContain("op-message");
+        expect(cls).not.toContain("wake-");
+      } else {
+        expect(cls).toContain("chat-bubble user");
+        expect(cls).toContain(`wake-${String(kind)}`);
+      }
     }
   });
 
@@ -598,8 +619,8 @@ describe("chat of a code agent", () => {
                 cost_usd: 0.1,
               },
               {
-                purpose: "code_judge",
-                model: "judge-m",
+                purpose: "code_advisor",
+                model: "adv-m",
                 calls: 1,
                 cost_usd: 0.01,
               },
@@ -609,19 +630,24 @@ describe("chat of a code agent", () => {
       }),
     );
     renderApp(`/agents/${AGENT_ID}/chat`);
-    const steps = await screen.findByRole("list", { name: "Steps of turn 7" });
-    const turns = screen.getByRole("list", { name: "Conversation turns" });
-    expect(within(turns).getByText("main-model")).toHaveClass("turn-model");
-    expect(within(turns).getByText("Judge: judge-m")).toBeInTheDocument();
-    // The closed line names the other model and the failed call.
-    const line = within(steps).getByText("Ran 1 git command, edited 1 file");
-    const summary = line.closest("summary");
-    expect(summary).toHaveTextContent("1 failed");
-    expect(summary).toHaveTextContent("fallback-model");
-    await userEvent.click(line);
-    expect(within(steps).getByText("Show diff")).toBeInTheDocument();
+    const steps = await screen.findByRole("region", { name: "Steps" });
+    expect(within(steps).getByText("main-model")).toHaveClass("turn-model");
+    // The closed bar counts the failed call.
+    const bar = within(steps).getByRole("button", { name: /Worked/ });
+    expect(bar).toHaveTextContent("1 failed");
+    await userEvent.click(bar);
+    expect(within(steps).getByText(/Advisor: adv-m/)).toBeInTheDocument();
+    // The failed group opens by itself inside the open bar (S5); the
+    // other groups stay closed. The call on another model shows that
+    // model in the per-call view.
+    expect(
+      within(steps).getByRole("button", { name: /Edited code/ }),
+    ).toHaveAttribute("aria-expanded", "true");
+    expect(
+      within(steps).getByRole("button", { name: /Checked the repository/ }),
+    ).toHaveAttribute("aria-expanded", "false");
+    expect(within(steps).getByText("fallback-model")).toHaveClass("step-model");
     expect(within(steps).queryByText("git__diff")).toBeNull();
-    expect(within(steps).getAllByText("fallback-model")).toHaveLength(2);
   });
 
   it("polls only while a turn runs or a message waits", () => {
@@ -724,8 +750,5 @@ describe("chat of a pipeline agent", () => {
     expect(
       screen.queryByRole("list", { name: "Conversation turns" }),
     ).not.toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Run review now" }),
-    ).toBeInTheDocument();
   });
 });

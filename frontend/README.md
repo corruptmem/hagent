@@ -208,9 +208,9 @@ conventional chat (task-44).
   quotes and lists nest at most 10 levels, and a text over 64 KiB shows
   as plain text. The parse is memoised, and an error boundary shows
   plain text when a render fails.
-- The chat tab fills the window below the tab bar. The introduction is
-  one line, and "Run review now" and "Compact now" are small buttons in
-  the same row (task-56). At phone width the introduction hides.
+- The chat fills the window below the top bar, in one centred column.
+  The composer sticks to the bottom. While a turn runs, Stop shows next
+  to Send (`POST api/agents/{id}/conversation/stop`).
 - A bubble shows its tool calls first, then the reply, then a footer
   with the clock time, the cost, the trace link and the status. A
   finished turn ("Done") shows no status chip.
@@ -329,6 +329,11 @@ the HA frontend, but it follows the light or dark mode of HA.
 2. Outside HA, `prefers-color-scheme` selects the scheme.
 3. `haTheme.ts` copies no HA theme variable. Only the scheme comes from
    HA.
+4. The **theme setting** (TASK-161) is Light, Dark or System. Settings
+   shows it. The browser keeps it in `localStorage` (`hagent.theme`), so
+   each browser has its own setting. Light and Dark fix the scheme.
+   System follows steps 1 and 2. A blocked storage keeps the setting for
+   the page only.
 
 The UI loads no font file. `--hg-font-family` names Inter first and then
 the system fonts.
@@ -398,12 +403,13 @@ Classes for the other patterns:
 
 ### Layout rules
 
-- At 720 px wide or less (the **phone width**, `PHONE_QUERY`), the
-  sections of the side navigation become a fixed bar at the bottom of the
-  window, in reach of one thumb (TASK-106). The brand, the event status
-  and the Refresh icon are one row at the top. This row scrolls away with
-  the page. The page, the toasts and the chat height (`useFillHeight`)
-  leave room for the bar. A dialog and the trace sheet show above it.
+- The **top bar** (TASK-161) is the only navigation. It holds the logo
+  (a link to the agent list), the agent drop-down, the tabs of the agent
+  (Chat, Code, Report), the connection status and the settings gear.
+  There is no sidebar and no bottom bar.
+- At 720 px wide or less (the **phone width**, `PHONE_QUERY`), the tabs
+  of the agent move to a second row of the top bar. The connection
+  status shows only its dot.
 - At phone width, each control is a **touch target** of at least 44 by
   44 px. A touch target is the area that takes a tap. Buttons, text
   fields, selects, tabs and collapsible lines grow to 44 px. A small
@@ -417,17 +423,23 @@ Classes for the other patterns:
 - Run `harness/shots.mjs` after a layout change. At phone width it taps
   each control and reports each tap area under 44 px, and each element
   that the window cuts at the right edge.
-- The agent screen shows the location (Agents › agent › tab), the agent
-  kind ("Code agent" or "Pipeline agent") and the shadow mode in its header,
-  and one row of tabs. Every agent screen is two steps from the agent
-  list.
+- The agent drop-down shows each agent with its kind, its mode (Off,
+  Shadow or Live) and its cost today. It also links to the agent list
+  and to New agent.
 - The introduction of a screen (`Intro`) shows two lines and a "More"
   button. The whole text stays in the document for a screen reader.
-- The code-agent chat (`Transcript`) shows each turn as a block with a
-  rail: the steps as one-line rows (a check mark for a tool call that
-  ended "ok", else a status pill), the reply in full size, then the
-  footer. A message of the operator is a bubble on the right. Another
-  wake source is an event line.
+- The code-agent chat (`Transcript`) shows each turn as a block. A
+  marker above the turn says what started it: "Responding to operator",
+  "Trigger" or "Resumed". The steps between two texts are one summary
+  line. The line opens to the steps. A group with a running or a failed
+  step opens by itself. The reply shows in full size, then the footer.
+  A message of the operator is a bubble on the right.
+- A trigger fire is a **trigger card** (`TriggerCard`): the type, the
+  ID, the fire time and the instructions. "Details" shows each field
+  that came with the fire: the delivery, the schedule or the watched
+  entities, the merged fires, the changes or events, the note, and the
+  other data as one JSON line. That line is the only raw JSON of the
+  chat.
 - Numbers in a table cell or a figure use the `num` class: tabular
   figures, right-aligned in a table. Use `formatCount` (thousands
   separators), `formatTokens` (for example "15.3M"), `formatUsd`, `ago`
@@ -445,25 +457,31 @@ Classes for the other patterns:
 
 ## Screens
 
-| Path                           | Screen          | Content                                                                                                                                                                                                                                                                                             |
-| ------------------------------ | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `agents`                       | `AgentsList`    | The agents. Create, copy, turn on or off, delete.                                                                                                                                                                                                                                                   |
-| `agents/<id>`                  | `AgentShell`    | The read-only definition, the versions and the test panel of one agent, and its inspect tabs.                                                                                                                                                                                                       |
-| `agents/<id>/pipeline`         | `Pipeline`      | The agent-owned pipeline (task-51.6): the core in short with a link to the definition, the current version, the handlers in order with type, state, model and the statistics of the current version, the version history with the changes of each version, a rollback, and the automatic rollbacks. |
-| `agents/<id>/chat`             | `Chat`          | The chat with the agent: a virtual conversation, newest at the bottom (see "Chat screen"). Each message runs a real agent turn. "Run review now" and "Compact now".                                                                                                                                 |
-| `agents/<id>/workspace`        | `Workspace`     | The analysis workspace of the agent: its files with size and time, the used space and the quota. Delete one entry, or clear the workspace.                                                                                                                                                          |
-| `agents/<id>/<tab>`            | inspect screens | The inspect screens of one agent (see "Inspect tabs of an agent").                                                                                                                                                                                                                                  |
-| `knowledge`                    | `KnowledgeList` | The stores, their size and the agents that attach each store. Create a store.                                                                                                                                                                                                                       |
-| `knowledge/<id>`               | `StoreView`     | One store: its settings, its agents and its items in the shared file explorer (see "File explorer"). Upload, replace and delete documents. Create, edit and delete files. Read by part, page or section. See the history of a path, also of a deleted file, and restore a version.                  |
-| `inspect/invocations`          | `Invocations`   | The activity log: a summary chart of the range (stacked bars by path, totals), filter chips for source, path and result, a date range, the history search, and a virtual list with pages on scroll. `?trace=<id>` opens the trace in a side panel.                                                  |
-| `inspect/invocations/<id>`     | `Trace`         | One invocation: inputs, the rule spec or the agent turns with their model messages, each tool call with its scope decision, each compaction, the result and the cost.                                                                                                                               |
-| `inspect/rules`                | `Rules`         | The rules of one agent, in router order.                                                                                                                                                                                                                                                            |
-| `inspect/rules/<agent>/<rule>` | `RuleView`      | One rule: versions with statistics, backtests and trials. Turn off or on, delete, and roll back.                                                                                                                                                                                                    |
-| `inspect/triggers`             | `Triggers`      | The time and event triggers: type, time or event, delivery, the start of the instructions, last run and next due time. `inspect/schedules` goes here.                                                                                                                                               |
-| `inspect/permissions`          | `Permissions`   | The effective scopes of one agent as entity IDs, its tools, and its denied calls.                                                                                                                                                                                                                   |
-| `inspect/changes`              | `Changes`       | The audit log of changes to HA, with the previous version of each admin change.                                                                                                                                                                                                                     |
-| `inspect/cost`                 | `Cost`          | Cost by agent, day, path and call type, with cached tokens and embedding cost.                                                                                                                                                                                                                      |
-| `settings`                     | `Settings`      | API keys, the embedding model, budgets, pin notices, price overrides, the genai-prices auto-update, decision models, the prompt cache lifetime settings, and the code sandbox status and default limits. Modified marks, reset actions and the settings history with Undo.                          |
+| Path                                                                     | Screen                       | Content                                                                                                                                                                                                                              |
+| ------------------------------------------------------------------------ | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `agents`                                                                 | `AgentsList`                 | The agents and the open pins. Create, copy, turn on or off, delete.                                                                                                                                                                  |
+| `agents/<id>`                                                            | (redirect)                   | Opens the chat of the agent.                                                                                                                                                                                                         |
+| `agents/<id>/chat`                                                       | `Chat`                       | The chat with the agent (see "Chat screen" and "Slash commands"). `?view=<name>` opens a slash-command view.                                                                                                                         |
+| `agents/<id>/code`                                                       | `CodeView`, `Pipeline`       | The repository of a code agent (see "Code view"). The pipeline of a pipeline agent.                                                                                                                                                  |
+| `agents/<id>/report`                                                     | `Report`                     | The totals of the last 24 hours, the cost of each day (7 or 30 days) and the runs. `?trace=<id>` opens a trace in a side panel.                                                                                                      |
+| `agents/<id>/invocations/<id>`                                           | `Trace`                      | One invocation: inputs, the rule spec or the agent turns with their model messages, each tool call with its scope decision, each compaction, the result and the cost.                                                                |
+| `agents/<id>/pipeline`, `versions`, `rules`, `rules/<rule>`, `workspace` | pipeline screens             | The screens of a pipeline agent. A code agent opens its definition view.                                                                                                                                                             |
+| `knowledge`, `knowledge/<id>`                                            | `KnowledgeList`, `StoreView` | The stores and one store in the shared file explorer (see "File explorer"). The `/knowledge` view of the chat shows the list too.                                                                                                    |
+| `skills`, `skills/<id>`                                                  | `SkillsList`, `SkillView`    | The skills. The `/skills` view of the chat shows the list too.                                                                                                                                                                       |
+| `settings`                                                               | `Settings`                   | The theme of this browser, API keys, the embedding model, budgets, pin notices, price overrides, decision models, the prompt cache lifetimes and the code sandbox. Modified marks, reset actions and the settings history with Undo. |
+
+The routes of the removed tabs (TASK-161) redirect:
+
+| Old route                                   | New place               |
+| ------------------------------------------- | ----------------------- |
+| `agents/<id>/goal`                          | `chat?view=goal`        |
+| `agents/<id>/outputs`, `changes`            | `chat?view=outputs`     |
+| `agents/<id>/schedules`, `triggers`         | `chat?view=triggers`    |
+| `agents/<id>/permissions`                   | `chat?view=permissions` |
+| `agents/<id>/definition`                    | `chat?view=definition`  |
+| `agents/<id>/invocations`, `cost`           | `report`                |
+| `agents/<id>/test`, `requests`, `approvals` | `chat`                  |
+| `inspect`, `inspect/...`                    | `agents`                |
 
 ### Pipeline tab
 
@@ -501,38 +519,110 @@ edits it. The **pipeline** is the part that the agent owns (ADR
 
 ### Agent view navigation
 
-The agent view (`AgentShell`) has a location line ("Agents › <agent> ›
-<tab>") and one tab bar with four labelled groups
-(`src/screens/agentTabs.ts`):
+An agent has three tabs in the top bar: Chat, Code and Report
+(TASK-161). The slash commands of the chat replace the other tabs (see
+"Slash commands").
 
-| Group      | Tabs                                          |
-| ---------- | --------------------------------------------- |
-| Talk       | Chat, Goal, Workspace (Code for a code agent) |
-| Activity   | Invocations, Changes to HA, Cost              |
-| Automation | Pipeline, Rules, Triggers                     |
-| Setup      | Definition, Versions, Permissions, Test       |
+- The Code tab of a pipeline agent shows its pipeline.
+- A code agent has no Pipeline, Rules or Versions screen (`PipelineOnly`,
+  TASK-66.13.2). For a code agent, these routes open the definition and
+  send no request of the screen.
+- The definition view of a code agent hides each field of
+  `RETIRED_FOR_CODE` (`src/definitionKinds.ts`): the code runtime does
+  not read them. A field that the code runtime starts to read must leave
+  the list. A pipeline agent shows every field.
 
-Every screen of an agent is therefore two steps from the agent list: the
-agent, then the tab. The agent name in the list opens the chat.
+### Slash commands
 
-A code agent has the Code tab in place of Workspace
-(`agentTabGroups`). Only a code agent has the Goal tab
-(`CODE_ONLY_TABS`, TASK-145). The tab shows the goal, its done criteria,
-its status, the last verdict and the milestones. The chat of a code agent
-shows one goal line with a link to the tab. The `goal` route of a
-pipeline agent opens the definition and makes no goal request. The `workspace` route of a code agent goes to the
-`code` route and makes no workspace request.
+A **slash command** is a command that the operator types in the chat
+composer after "/" (TASK-161). `src/screens/chat/views.ts` lists them. A
+command never goes to the agent.
 
-A code agent has no Pipeline, Rules or Versions tab (`PIPELINE_ONLY_TABS`,
-TASK-66.13.2, design-code-first section 18). `PipelineOnly` wraps these
-routes: for a code agent, it opens the definition and sends no request of
-the screen. The chat of a code agent has no "Run review now" and no
-"Compact now".
+- Type "/" to open the palette. The palette groups the commands (Look,
+  Configure, Mode, Context). The arrow keys move, Enter or Tab runs,
+  Escape clears.
+- A **view** command opens a view. `/goal`, `/outputs` and `/triggers`
+  open inline above the chat. `/definition`, `/permissions`,
+  `/knowledge` and `/skills` open in a sheet. The route keeps the view in
+  `?view=`. The views use the screen components of the old tabs.
+- An **action** command runs at once: `/shadow`, `/enable` and, for a
+  pipeline agent, `/review`. `/live`, `/disable` and `/compact` ask
+  first. One status line shows the result.
+- `/goal`, `/shadow` and `/live` are for code agents only. `/review` is
+  for pipeline agents only.
 
-The definition view of a code agent hides each field of
-`RETIRED_FOR_CODE` (`src/definitionKinds.ts`): the code runtime does not
-read them. A field that the code runtime starts to read must leave the
-list. A pipeline agent shows every field.
+### Model picker
+
+The composer of a code agent has a **model chip** (TASK-161). The chip
+shows the model and the reasoning effort of the next messages.
+
+- The picker lists "Agent default" first, then the efforts of the chosen
+  model, then a search over the model catalogue of both providers. It
+  lists only allowed models with a known price.
+- The browser keeps the choice for each agent (`hagent.model.<agent ID>`
+  in `localStorage`) until the operator picks "Agent default".
+- An effort with no model applies to the chat model of the definition.
+- The app checks each choice (`docs/api.md`, "Model and effort of one
+  message"). The transcript shows the model of a message under its
+  bubble.
+
+### Turns of a code agent
+
+The chat of a code agent (`src/screens/chat/Transcript.tsx`) follows the
+design boards Refined-Chat, Refined-States and Refined-Triggers
+(TASK-161). A **step** is one tool call, tool result, compaction or note
+of a turn. Thinking is not a step: it shows only in the calls of a group
+and in the trace.
+
+- A **marker** is a centred pill on a divider line. It says what started
+  the turn: "Responding to operator", "Trigger `id`" or "Resumed".
+- The trigger marker opens the **trigger card** (`TriggerCard.tsx`): the
+  type and the delivery, the schedule or the watched entities, the fire
+  time with the due and next due time, the merged changes, the
+  instructions and the data. "Edit in /triggers" opens the triggers
+  view.
+- The texts of the agent show as paragraphs. Under them, one **steps
+  bar** (`TurnSteps.tsx`) shows the work time, the step count, the
+  failed steps, the model and the cost. The bar is closed by default.
+- Open, the bar shows **groups**: runs of consecutive steps of one kind
+  (`stepGroups.ts`), with a friendly name, a count, a status mark and a
+  duration. A group shows detail lines only when it has them: the files
+  with their added and removed lines, the failed test and its
+  assertion, the running command. A click on a group shows its calls
+  with their arguments and results. "Open trace" links to the trace.
+- A `run_command` result that ends with a non-zero `[exit code: N]` is a
+  failed step.
+- The durations come from the step times of the transcript (`at` and
+  `ended_at` of a part, `docs/api.md`). A turn stored before these
+  fields shows no durations.
+- While a turn runs, the bar shows a spinner, the current step, the step
+  count, the cost so far and Stop.
+- A quiet line under the turn shows the agent name and the start and end
+  time.
+- A message of the operator is a card bubble with "You · time" under
+  it. The line names the model only when it is not the agent default.
+
+### Pins in the chat
+
+- The **pinned bar** shows one open pin at a time: "Waiting for you",
+  its age, "1 of N", the title, Reply and Unpin. The title scrolls to
+  the pinned message. When the chat does not show the message, the bar
+  shows its text.
+- A pinned message has an accent ring, the badge "Pinned · Waiting for
+  you", and Reply and Unpin under it.
+- Reply puts the composer in reply mode. The reply strip says "Replying
+  to pin · title" and has Cancel. "Unpin after sending" is in the
+  composer toolbar and is on by default.
+- A sent reply has a reply line above its bubble: "Reply to pin" and the
+  pin with its title, author and time. It scrolls to the pin. The line
+  under the bubble says "pin closed" when the reply closed the pin.
+
+### Composer
+
+The composer is one rounded box: the text on top, the toolbar under it.
+The toolbar has "/" (the command palette), the model chip, the context
+ring with its percentage, and the round send button. Ctrl+Enter
+(Cmd+Enter on a Mac) sends; the placeholder and the send tooltip say so.
 
 ### Code view
 
@@ -577,25 +667,16 @@ and queries (`docs/api.md`, "Repository of a code agent").
 - Above 200 changed files, Uncommitted changes shows the file names and a
   note (`too_many_files`), and no diff.
 
-### Inspect tabs of an agent
+### Inspect screens of an agent
 
-The agent view has a tab for each inspect screen: `invocations`, `rules`,
-`schedules`, `permissions`, `changes` and `cost`. The detail routes are
-`invocations/<id>` and `rules/<rule>`, below `agents/<id>/`.
-
-- The tabs use the screen components of the inspect area. They do not copy
-  them.
-- `AgentShell` gives the agent ID to the tabs through a React context
-  (`InspectAgentScope` in `src/screens/inspect/common.tsx`). A screen reads
-  it with `useScopedAgent` or `useAgentFilter` (`scope.ts`).
-- In the agent view, a screen shows only the data of that agent. It has no
-  agent filter. Its other filters stay.
-- The link components (`InvocationLink`, `RuleLink`,
-  `InspectListLink`) open the agent route in the agent view and the
-  inspect route in the inspect area. Use them for each link between
-  inspect screens.
-- In the inspect area, `AgentLink` makes the agent name in a row a link to
-  the same tab of that agent. A deleted agent shows only its text.
+The Report tab, the trace, the rules and the triggers view use the screen
+components in `src/screens/inspect/`. `AgentShell` gives the agent ID to
+them through a React context (`InspectAgentScope` in
+`src/screens/inspect/common.tsx`). A screen reads it with
+`useScopedAgent` or `useAgentFilter` (`scope.ts`). It then shows only the
+data of that agent and has no agent filter. The link components
+(`InvocationLink`, `RuleLink`, `InspectListLink`) open the routes of the
+agent.
 
 ## Packaging
 

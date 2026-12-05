@@ -23,7 +23,7 @@ import {
   RuleLink,
   RuleScript,
 } from "./common";
-import { useAgentFilter, useOpenList } from "./scope";
+import { useAgentFilter, useOpenRules } from "./scope";
 import { ago, formatRate, formatUsd, when } from "./format";
 import {
   Dialog,
@@ -280,7 +280,7 @@ export function RuleView({
   ruleId: string;
 }) {
   const client = useQueryClient();
-  const openList = useOpenList();
+  const openRules = useOpenRules();
   const rule = useQuery(ruleQuery(agentId, ruleId));
   const backtests = useQuery(backtestsQuery(agentId, ruleId));
   const trials = useQuery(trialsQuery(agentId, ruleId));
@@ -300,7 +300,7 @@ export function RuleView({
     mutationFn: () => api.deleteRule(agentId, ruleId),
     onSuccess: async () => {
       await refresh();
-      await openList("rules");
+      await openRules();
     },
   });
 

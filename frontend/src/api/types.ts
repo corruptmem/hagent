@@ -1552,6 +1552,11 @@ export interface ChatMessage {
    */
   review?: string | null;
   /**
+   * The trigger block of a review with the reason "trigger" (TASK-161):
+   * the trigger card of the row. Null for other invocations.
+   */
+  trigger?: unknown;
+  /**
    * The turn of a chat message of a code agent that has not ended
    * (TASK-68): "pending" waits for a turn (with the reason), "running" is
    * in the running turn.

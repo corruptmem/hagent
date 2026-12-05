@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { ApiError, api } from "../api/client";
+import { ThemeSetting } from "./settings/ThemeSetting";
 import {
   cacheLifetimesQuery,
   haUsersQuery,
@@ -89,6 +90,7 @@ export function Settings() {
         ) : null}
       </PageHeader>
       <Intro id="settings" />
+      <ThemeSetting />
       <ErrorMessage error={settings.error} />
       {settings.data && resetAll ? (
         <ResetAllDialog

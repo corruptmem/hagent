@@ -249,6 +249,12 @@ from hagent_app.code.history import (
     is_refusal,
 )
 from hagent_app.code.memory_store import TreeMemoryStore
+from hagent_app.code.message_model import (
+    message_model,
+    wake_model,
+    with_chat_model,
+)
+from hagent_app.code.message_model import usable as message_model_usable
 from hagent_app.code.precompaction import EVENT as CACHE_EVENT
 from hagent_app.code.precompaction import (
     META_CACHE,
@@ -349,6 +355,8 @@ TURN_END = "turn_end"
 # The run metadata keys.
 META_TURN = "hagent_turn_id"
 META_CURSOR = "hagent_event_cursor"
+# The chat model of the run (JSON: provider, model, reasoning_effort).
+META_MODEL = "hagent_chat_model"
 # The repository events whose change lines become update entries. The app
 # note ``client_updated`` (TASK-93) tells the agent about a new client wheel.
 UPDATE_KINDS = (APPLIED, APPLY_FAILED, CLIENT_UPDATED)
@@ -1375,6 +1383,10 @@ class ConversationParts:
       ``None``: the turn then has no diff check.
     - ``pins``: the pins of the agents (TASK-158), or ``None``: the stall
       pause of a goal then asks the operator nothing (TASK-159).
+    - ``model_usable``: true when the app knows a model (provider, model)
+      and the installation list of allowed models allows it. A turn checks
+      the model choice of its chat messages with it (TASK-161). ``None``
+      takes each choice; the provider still checks each call.
     """
 
     db: Database
@@ -1401,6 +1413,10 @@ class ConversationParts:
     # The lifetime table of the providers, for the cost model of the cache
     # expiry compaction (TASK-99).
     cache_table: Callable[[], CacheTable] = CacheTable
+    model_usable: Callable[[str, str], bool] | None = None
+    # The reasoning efforts that the catalogue lists for a model, or an
+    # empty list when it lists none (TASK-161).
+    model_efforts: Callable[[str, str], Sequence[str]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1446,6 +1462,19 @@ class _Expiry:
     turn_id: int
     last_answer: datetime
     context: int
+    model: dict[str, Any] | None = None
+
+
+def _run_model(metadata: Mapping[str, str]) -> dict[str, Any] | None:
+    """The chat model that a run recorded (``META_MODEL``), or ``None``
+    for an older run."""
+    text = metadata.get(META_MODEL)
+    if not text:
+        return None
+    try:
+        return message_model({"model": json.loads(text)})
+    except ValueError:
+        return None
 
 
 def _context_of(messages: Sequence[ModelMessage]) -> int | None:
@@ -1712,6 +1741,9 @@ class ConversationRunner:
                 _LOG.exception("code agent %s: the cache expiry check failed", agent.id)
         if found is None:
             return None
+        choice = self._turn_model(agent, found.model)
+        if choice is not None:
+            agent = with_chat_model(agent, choice)
         model = self._chat_model(agent)
         metered = _metered(model)
         if metered is None or metered.cache is None:
@@ -1724,7 +1756,22 @@ class ConversationRunner:
         reads_cache = native and supports_native_compaction(model)
         if priced is None or not decide(priced, reads_cache=reads_cache):
             return None
-        return Plan(found.turn_id, due, expires, found.context, priced)
+        return Plan(found.turn_id, due, expires, found.context, priced, choice)
+
+    def _turn_model(
+        self, agent: Agent, model: dict[str, Any] | None
+    ) -> dict[str, Any] | None:
+        """The chat model of a complete turn for its cache expiry
+        compaction, when it is not the chat model of the definition and the
+        app still allows it, else ``None`` (TASK-161). The compaction reads
+        the cache of the model that wrote it."""
+        if model is None or model == agent.definition.models.chat.model_dump(
+            mode="json", include={"provider", "model", "reasoning_effort"}
+        ):
+            return None
+        if not message_model_usable(model, self.parts.model_usable, None):
+            return None
+        return model
 
     async def _priced(
         self, agent_id: str, metered: MeteredModel, found: _Expiry, limit: int
@@ -1785,7 +1832,9 @@ class ConversationRunner:
             last = last_answer_at(messages)
             context = _context_of(messages)
             if last is not None and context is not None:
-                found = _Expiry(_turn_of(newest), last, context)
+                found = _Expiry(
+                    _turn_of(newest), last, context, _run_model(newest.metadata)
+                )
         self._expiry[agent_id] = (key, found)
         return found
 
@@ -1805,6 +1854,8 @@ class ConversationRunner:
         The meter records the calls under that run ID with the purpose
         ``code_compaction``; the daily budget applies."""
         rid = run_id(agent.id, plan.turn_id) + RUN_SUFFIX
+        if plan.model is not None:
+            agent = with_chat_model(agent, plan.model)
         clear_context()
         start_invocation(agent.id, agent.definition)
         purpose = current_purpose.set(PURPOSE_COMPACTION)
@@ -1944,6 +1995,7 @@ class ConversationRunner:
         guard = await self._guard_start(agent, turn_id)
         # An accepted core of the check is a new definition version.
         agent = agent if guard is None else guard.agent
+        agent = self._message_model(agent, wake)
         skills = turn_skills(
             await self._accepted_parts(agent.id, guard),
             library=agent.definition.library_skills,
@@ -2076,6 +2128,44 @@ class ConversationRunner:
             goal=goal_open,
             progress=progress,
         )
+
+    def _message_model(self, agent: Agent, wake: Wake) -> Agent:
+        """``agent`` with the model choice of the chat messages of the turn
+        as its chat model (TASK-161, ``message_model.py``). A choice that
+        the app no longer knows or allows falls back to the definition. An
+        effort that the catalogue of the model no longer lists falls back
+        to the default effort."""
+        choice = wake_model(wake)
+        if choice is None:
+            return agent
+        usable = self.parts.model_usable
+        if not message_model_usable(choice, usable, None):
+            _LOG.warning(
+                "code agent %s: the model %s/%s of a chat message is not "
+                "usable now, so the turn uses the chat model of the definition",
+                agent.id,
+                choice["provider"],
+                choice["model"],
+            )
+            return agent
+        effort = choice["reasoning_effort"]
+        efforts = self.parts.model_efforts
+        listed = (
+            ()
+            if efforts is None
+            else tuple(efforts(choice["provider"], choice["model"]))
+        )
+        if effort is not None and listed and effort not in listed:
+            _LOG.warning(
+                "code agent %s: the model %s/%s no longer takes the effort %s, "
+                "so the turn uses the default effort",
+                agent.id,
+                choice["provider"],
+                choice["model"],
+                effort,
+            )
+            choice = {**choice, "reasoning_effort": None}
+        return with_chat_model(agent, choice)
 
     async def _unresolved(
         self,
@@ -2437,7 +2527,15 @@ class ConversationRunner:
         guard: GuardHooks | None = None,
     ) -> ModelAgent[None, str]:
         definition = agent.definition
-        metadata = {META_TURN: str(turn_id), META_CURSOR: str(cursor)}
+        metadata = {
+            META_TURN: str(turn_id),
+            META_CURSOR: str(cursor),
+            META_MODEL: json.dumps(
+                definition.models.chat.model_dump(
+                    mode="json", include={"provider", "model", "reasoning_effort"}
+                )
+            ),
+        }
         if cache_compaction:
             metadata[META_CACHE] = "1"
         flags = definition.capabilities

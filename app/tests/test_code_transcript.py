@@ -57,6 +57,7 @@ from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
     ModelResponse,
+    RetryPromptPart,
     TextPart,
     ThinkingPart,
     ToolCallPart,
@@ -136,6 +137,53 @@ def test_the_parts_keep_the_order_and_pair_each_result_with_its_call() -> None:
     assert parts[4]["category"] == "sub_agent"
     assert parts[4]["status"] == "failed"
     assert parts[5]["final"] is True
+
+
+def test_each_step_has_the_time_of_its_response_and_of_its_result() -> None:
+    """TASK-161: a response part has ``at``, the time of its response. A
+    tool call with a result has ``ended_at``, the time of the result. The
+    chat shows the duration of a group of steps from them."""
+    start = datetime(2026, 12, 5, 10, 0, tzinfo=UTC)
+    messages: list[ModelMessage] = [
+        _req(UserPromptPart("chat")),
+        ModelResponse(
+            parts=[
+                ThinkingPart("I look."),
+                ToolCallPart("read_file", {"path": "a"}, tool_call_id="c1"),
+                ToolCallPart("run_command", {"command": "x"}, tool_call_id="c2"),
+            ],
+            timestamp=start,
+            run_id="r2",
+        ),
+        _req(
+            ToolReturnPart(
+                "read_file",
+                "x",
+                tool_call_id="c1",
+                timestamp=start + timedelta(seconds=2),
+            ),
+            RetryPromptPart(
+                "bad",
+                tool_name="run_command",
+                tool_call_id="c2",
+                timestamp=start + timedelta(seconds=5),
+            ),
+        ),
+        ModelResponse(
+            parts=[TextPart("Done.")],
+            timestamp=start + timedelta(seconds=9),
+            run_id="r2",
+        ),
+    ]
+    parts = build_parts(messages)
+    assert "at" not in parts[0]
+    assert parts[1]["at"] == start.isoformat()
+    read, run = parts[2], parts[3]
+    assert read["at"] == start.isoformat()
+    assert read["ended_at"] == (start + timedelta(seconds=2)).isoformat()
+    assert run["status"] == "retried"
+    assert run["ended_at"] == (start + timedelta(seconds=5)).isoformat()
+    assert parts[4]["at"] == (start + timedelta(seconds=9)).isoformat()
 
 
 def test_each_response_part_names_its_model() -> None:
@@ -611,6 +659,8 @@ async def test_a_running_turn_shows_its_open_tool_call(api: Api) -> None:
     assert turn["history"] == "ok"
     assert "RUNNING_PROMPT" in turn["parts"][0]["text"]
     assert turn["parts"][1]["status"] == "running"
+    # The start of the running call is the time of its start event.
+    assert turn["parts"][1]["at"].startswith(str(datetime.now(UTC).year))
 
 
 async def test_the_updates_of_agent_toml_are_a_source(api: Api) -> None:
@@ -1196,3 +1246,29 @@ async def test_the_goal_route_maps_each_turn_id_to_its_number(api: Api) -> None:
     assert data["turn_numbers"] == {str(first): 1, str(second): 2}
     data = await api.get(_path(other, "/goal"))
     assert data["turn_numbers"] == {}
+
+
+def test_a_reply_source_has_the_pin_time_and_whether_it_closed_the_pin() -> None:
+    """TASK-161: the reply line of the chat shows the time of the pinned
+    message and "pin closed". A reply stored before has neither."""
+    new, old = wake_sources(
+        {
+            "chat": [
+                {
+                    "text": "A",
+                    "reply_to": {
+                        "pin_id": "p1",
+                        "title": "T",
+                        "quote": "Q?",
+                        "at": "2026-12-05T10:00:00+00:00",
+                        "unpinned": True,
+                    },
+                },
+                {"text": "B", "reply_to": {"pin_id": "p1", "title": "T"}},
+            ]
+        }
+    )
+    assert new["reply_to"]["at"] == "2026-12-05T10:00:00+00:00"
+    assert new["reply_to"]["unpinned"] is True
+    assert old["reply_to"]["at"] is None
+    assert old["reply_to"]["unpinned"] is False

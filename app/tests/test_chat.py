@@ -541,6 +541,40 @@ async def test_run_review_now_queues_a_review_invocation(env: Env) -> None:
     assert item["review"] == "manual"
 
 
+async def test_the_timeline_gives_the_trigger_block_of_a_trigger_review(
+    env: Env,
+) -> None:
+    """TASK-161 review S4: a pipeline agent gets a conversation trigger as a
+    review. The timeline row carries the trigger block for the card."""
+    agent = await env.agent()
+    block = {"id": "wake", "type": "time", "deliver": "conversation"}
+    handle = await env.router.submit(
+        InvocationRequest(
+            agent.id,
+            "review",
+            data={"review": {"reason": "trigger", "trigger": block}},
+            caller={"review": "trigger", "trigger_id": "wake"},
+        )
+    )
+    ident = handle.invocation_id
+    await _finished(env, ident)
+    status, timeline = await env.get(env.url(agent.id, "/timeline"))
+    assert status == 200
+    [item] = [i for i in timeline["entries"] if i.get("invocation_id") == ident]
+    assert item["review"] == "trigger"
+    assert item["trigger"] == block
+    status, body = await env.post(env.url(agent.id, "/review"))
+    assert status == 202, body
+    await _finished(env, body["invocation_id"])
+    status, timeline = await env.get(env.url(agent.id, "/timeline"))
+    [manual] = [
+        i
+        for i in timeline["entries"]
+        if i.get("invocation_id") == body["invocation_id"]
+    ]
+    assert manual["trigger"] is None
+
+
 async def test_a_manual_review_that_no_handler_answers_reaches_the_fallback(
     env: Env,
 ) -> None:

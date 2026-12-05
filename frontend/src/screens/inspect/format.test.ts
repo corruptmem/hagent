@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { agentTabOf } from "../agentTabs";
 import { ago, dayLabel, formatCount, formatTokens } from "./format";
 
 describe("number and time formats (task-56)", () => {
@@ -25,20 +24,5 @@ describe("number and time formats (task-56)", () => {
     yesterday.setDate(now.getDate() - 1);
     expect(dayLabel(now.toISOString(), now)).toBe("Today");
     expect(dayLabel(yesterday.toISOString(), now)).toBe("Yesterday");
-  });
-});
-
-describe("agent tabs", () => {
-  it("finds the group and the label of each agent screen", () => {
-    const id = "a".repeat(32);
-    expect(agentTabOf(`/agents/${id}`, id)).toEqual({
-      group: "Setup",
-      label: "Definition",
-    });
-    expect(
-      agentTabOf(`/agents/${id}/invocations/${"b".repeat(32)}`, id),
-    ).toEqual({ group: "Activity", label: "Invocations" });
-    expect(agentTabOf(`/agents/${id}/chat`, id)?.label).toBe("Chat");
-    expect(agentTabOf("/knowledge", id)).toBeNull();
   });
 });

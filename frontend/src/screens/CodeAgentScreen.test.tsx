@@ -1,4 +1,5 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { Agent } from "../api/types";
 import { AGENT_ID, fakeApi, makeAgent } from "../test/fakeApi";
@@ -53,43 +54,23 @@ async function tabLabels(): Promise<string[]> {
 }
 
 describe("code agent screen: tabs", () => {
-  it("has no pipeline, rules, versions or workspace tab, and has Goal and Requests", async () => {
+  it("has Chat, Code and Report for a code agent", async () => {
     withAgent(codeAgent());
-    renderApp(`/agents/${AGENT_ID}`);
+    renderApp(`/agents/${AGENT_ID}/chat?view=definition`);
     await screen.findByRole("button", { name: "Show raw" });
-    await screen.findByRole("link", { name: "Code" });
-    expect(await tabLabels()).toEqual([
-      "Chat",
-      "Goal",
-      "Code",
-      "Invocations",
-      "Outputs",
-      "Cost",
-      "Triggers",
-      "Definition",
-      "Permissions",
-      "Test",
-    ]);
+    expect(await tabLabels()).toEqual(["Chat", "Code", "Report"]);
   });
 
-  it("keeps every tab for a pipeline agent", async () => {
+  it("has the same tabs for a pipeline agent, and its Code tab shows the pipeline screens", async () => {
     withAgent(makeAgent());
-    renderApp(`/agents/${AGENT_ID}`);
-    await screen.findByRole("button", { name: "Show raw" });
-    expect(await tabLabels()).toEqual([
-      "Chat",
-      "Workspace",
-      "Invocations",
-      "Outputs",
-      "Cost",
-      "Pipeline",
-      "Rules",
-      "Triggers",
-      "Definition",
-      "Versions",
-      "Permissions",
-      "Test",
-    ]);
+    renderApp(`/agents/${AGENT_ID}/code`);
+    expect(await tabLabels()).toEqual(["Chat", "Code", "Report"]);
+    const nav = await screen.findByRole("navigation", { name: "Pipeline" });
+    expect(
+      within(nav)
+        .getAllByRole("link")
+        .map((l) => l.textContent),
+    ).toEqual(["Pipeline", "Rules", "Versions", "Workspace"]);
   });
 
   it.each(["pipeline", "rules", "rules/r1", "versions"])(
@@ -98,7 +79,8 @@ describe("code agent screen: tabs", () => {
       const { calls } = withAgent(codeAgent());
       const { router } = renderApp(`/agents/${AGENT_ID}/${tab}`);
       await screen.findByRole("button", { name: "Show raw" });
-      expect(router.state.location.pathname).toBe(`/agents/${AGENT_ID}`);
+      expect(router.state.location.pathname).toBe(`/agents/${AGENT_ID}/chat`);
+      expect(router.state.location.search).toEqual({ view: "definition" });
       const base = `/api/agents/${AGENT_ID}/`;
       const sent = calls
         .map((c) => c.path)
@@ -113,23 +95,22 @@ describe("code agent screen: tabs", () => {
     },
   );
 
-  it("shows no review or compaction action in the chat of a code agent", async () => {
+  it("offers no /review to a code agent and /review to a pipeline agent", async () => {
     withAgent(codeAgent());
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    await screen.findByRole("link", { name: "Chat" });
-    await waitFor(() => {
-      expect(
-        screen.queryByRole("button", { name: "Run review now" }),
-      ).toBeNull();
-    });
-    expect(screen.queryByRole("button", { name: "Compact now" })).toBeNull();
-  });
-
-  it("keeps the review and compaction actions for a pipeline agent", async () => {
+    const view = renderApp(`/agents/${AGENT_ID}/chat`);
+    const box = await screen.findByLabelText("Message");
+    await userEvent.type(box, "/");
+    const palette = screen.getByRole("listbox", { name: "Commands" });
+    expect(within(palette).queryByText("/review")).toBeNull();
+    expect(within(palette).getByText("/compact")).toBeInTheDocument();
+    view.unmount();
     withAgent(makeAgent());
     renderApp(`/agents/${AGENT_ID}/chat`);
+    await userEvent.type(await screen.findByLabelText("Message"), "/");
     expect(
-      await screen.findByRole("button", { name: "Run review now" }),
+      within(screen.getByRole("listbox", { name: "Commands" })).getByText(
+        "/review",
+      ),
     ).toBeInTheDocument();
   });
 });

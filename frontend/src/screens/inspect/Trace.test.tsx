@@ -21,7 +21,7 @@ describe("invocation trace", () => {
         ? { status: 200, body: makeTrace() }
         : undefined,
     );
-    renderApp(`/inspect/invocations/${INV_ID}`);
+    renderApp(`/agents/${AGENT_ID}/invocations/${INV_ID}`);
     expect(await screen.findByLabelText("Request")).toHaveTextContent(
       "test room",
     );
@@ -79,7 +79,7 @@ describe("invocation trace", () => {
         ? { status: 200, body: trace }
         : undefined,
     );
-    renderApp(`/inspect/invocations/${INV_ID}`);
+    renderApp(`/agents/${AGENT_ID}/invocations/${INV_ID}`);
     const totals = await screen.findByRole("table", {
       name: "Cost by token type",
     });
@@ -142,7 +142,7 @@ describe("invocation trace", () => {
         ? { status: 200, body: trace }
         : undefined,
     );
-    renderApp(`/inspect/invocations/${INV_ID}`);
+    renderApp(`/agents/${AGENT_ID}/invocations/${INV_ID}`);
     const table = await screen.findByRole("table", { name: "Provider calls" });
     const headers = within(table)
       .getAllByRole("columnheader")
@@ -180,7 +180,7 @@ describe("invocation trace", () => {
         ? { status: 200, body: trace }
         : undefined,
     );
-    renderApp(`/inspect/invocations/${INV_ID}`);
+    renderApp(`/agents/${AGENT_ID}/invocations/${INV_ID}`);
     const table = await screen.findByRole("table", { name: "Provider calls" });
     const headers = within(table)
       .getAllByRole("columnheader")
@@ -219,7 +219,7 @@ describe("invocation trace", () => {
         ? { status: 200, body: trace }
         : undefined,
     );
-    renderApp(`/inspect/invocations/${INV_ID}`);
+    renderApp(`/agents/${AGENT_ID}/invocations/${INV_ID}`);
     expect((await screen.findByText("req_inv_1")).tagName).toBe("CODE");
     const table = await screen.findByRole("table", { name: "Provider calls" });
     expect(within(table).getByText("req_call_1").tagName).toBe("CODE");
@@ -247,7 +247,7 @@ describe("invocation trace", () => {
         ? { status: 200, body: trace }
         : undefined,
     );
-    renderApp(`/inspect/invocations/${INV_ID}`);
+    renderApp(`/agents/${AGENT_ID}/invocations/${INV_ID}`);
     const table = await screen.findByRole("table", { name: "Provider calls" });
     const headers = within(table)
       .getAllByRole("columnheader")
@@ -323,7 +323,7 @@ describe("invocation trace", () => {
         ? { status: 200, body: trace }
         : undefined,
     );
-    renderApp(`/inspect/invocations/${INV_ID}`);
+    renderApp(`/agents/${AGENT_ID}/invocations/${INV_ID}`);
     const table = await screen.findByRole("table", { name: "Provider calls" });
     const [hung, silent, compaction, single] = within(table)
       .getAllByRole("row")
@@ -364,7 +364,7 @@ describe("invocation trace", () => {
         ? { status: 200, body: trace }
         : undefined,
     );
-    renderApp(`/inspect/invocations/${INV_ID}`);
+    renderApp(`/agents/${AGENT_ID}/invocations/${INV_ID}`);
     const code = await screen.findByLabelText("Argument code");
     expect(code.textContent).toBe("a = 1\nprint(a)");
     const [rest, cut] = screen.getAllByLabelText("Arguments");
@@ -463,7 +463,7 @@ describe("invocation trace", () => {
           };
         return undefined;
       });
-      renderApp(`/inspect/invocations/${turnInv}`);
+      renderApp(`/agents/${AGENT_ID}/invocations/${turnInv}`);
       const code = await screen.findByLabelText("Argument code");
       expect(code.textContent).toBe("import os\nprint(os.sep)");
       expect(screen.getByText("ok (preview)")).toBeInTheDocument();
@@ -482,7 +482,7 @@ describe("invocation trace", () => {
           };
         return undefined;
       });
-      renderApp(`/inspect/invocations/${turnInv}`);
+      renderApp(`/agents/${AGENT_ID}/invocations/${turnInv}`);
       expect(await screen.findByText(/code agents off/)).toBeInTheDocument();
       expect(screen.getByLabelText("Arguments").textContent).toBe(
         fullArgs.slice(0, 20),
@@ -508,7 +508,7 @@ describe("invocation trace", () => {
         ? { status: 200, body: trace }
         : undefined,
     );
-    renderApp(`/inspect/invocations/${runId}`);
+    renderApp(`/agents/${AGENT_ID}/invocations/${runId}`);
     expect(
       await screen.findByRole("heading", {
         name: /cache compaction after turn 7/,
@@ -518,7 +518,10 @@ describe("invocation trace", () => {
       within(screen.getByLabelText("Compacted turn")).getByRole("link", {
         name: "turn 7",
       }),
-    ).toHaveAttribute("href", `/inspect/invocations/code-${AGENT_ID}-7`);
+    ).toHaveAttribute(
+      "href",
+      `/agents/${AGENT_ID}/invocations/code-${AGENT_ID}-7`,
+    );
   });
 
   it("shows the spec of the rule version that answered", async () => {
@@ -539,7 +542,7 @@ describe("invocation trace", () => {
       }
       return undefined;
     });
-    renderApp(`/inspect/invocations/${INV_ID}`);
+    renderApp(`/agents/${AGENT_ID}/invocations/${INV_ID}`);
     expect(await screen.findByLabelText("Rule spec")).toHaveTextContent(
       "warm room",
     );
@@ -576,7 +579,7 @@ describe("invocation trace", () => {
       }
       return undefined;
     });
-    renderApp(`/inspect/invocations/${INV_ID}`);
+    renderApp(`/agents/${AGENT_ID}/invocations/${INV_ID}`);
     expect(await screen.findByLabelText("Rule outcome")).toHaveTextContent(
       "python: the script timed out (wall_time limit)",
     );
@@ -611,7 +614,7 @@ describe("invocation trace", () => {
           ? { status: 200, body: head }
           : undefined,
     );
-    renderApp(`/inspect/invocations/${MERGED}`);
+    renderApp(`/agents/${AGENT_ID}/invocations/${MERGED}`);
     const figures = await screen.findByLabelText("Invocation", {
       selector: "dl",
     });
@@ -619,13 +622,16 @@ describe("invocation trace", () => {
     const into = within(figures).getByRole("link", {
       name: "invocation dddddddd",
     });
-    expect(into).toHaveAttribute("href", `/inspect/invocations/${HEAD}`);
+    expect(into).toHaveAttribute(
+      "href",
+      `/agents/${AGENT_ID}/invocations/${HEAD}`,
+    );
 
     await userEvent.click(into);
     const list = await screen.findByLabelText("Merged invocations");
     expect(
       within(list).getByRole("link", { name: "eeeeeeee" }),
-    ).toHaveAttribute("href", `/inspect/invocations/${MERGED}`);
+    ).toHaveAttribute("href", `/agents/${AGENT_ID}/invocations/${MERGED}`);
     expect(list).toHaveTextContent("answered 51 merged invocations");
     expect(list).toHaveTextContent("and 50 more.");
   });
@@ -641,7 +647,7 @@ describe("invocation trace", () => {
           }
         : undefined,
     );
-    renderApp(`/inspect/invocations/${INV_ID}`);
+    renderApp(`/agents/${AGENT_ID}/invocations/${INV_ID}`);
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "invocation_not_found",
     );
@@ -790,7 +796,7 @@ describe("invocation trace", () => {
     it("shows the chain in the side panel too", async () => {
       chainApi();
       const { router } = renderApp(
-        `/agents/${AGENT_ID}/invocations?trace=${PANEL_ID}`,
+        `/agents/${AGENT_ID}/report?trace=${PANEL_ID}`,
       );
       const panel = await screen.findByRole("complementary", {
         name: "Invocation trace",
@@ -820,7 +826,7 @@ describe("invocation trace", () => {
         }
         return undefined;
       });
-      renderApp(`/inspect/invocations/${INV_ID}`);
+      renderApp(`/agents/${AGENT_ID}/invocations/${INV_ID}`);
       expect(
         await screen.findByText(/A handler answered the invocation\./),
       ).toBeInTheDocument();
@@ -859,11 +865,11 @@ describe("conversation turns of code agents (TASK-71)", () => {
         ? { status: 200, body: trace }
         : undefined,
     );
-    renderApp(`/inspect/invocations/${INV_ID}`);
+    renderApp(`/agents/${AGENT_ID}/invocations/${INV_ID}`);
     const link = await screen.findByRole("link", { name: "turn 7" });
     expect(link).toHaveAttribute(
       "href",
-      expect.stringContaining(`/inspect/invocations/${TURN_ID}`),
+      expect.stringContaining(`/agents/${AGENT_ID}/invocations/${TURN_ID}`),
     );
     expect(screen.getByRole("link", { name: "turn 6" })).toBeInTheDocument();
     expect(screen.getByText("$0.0042 in 3 model calls")).toBeInTheDocument();
@@ -890,7 +896,7 @@ describe("conversation turns of code agents (TASK-71)", () => {
         ? { status: 200, body: trace }
         : undefined,
     );
-    renderApp(`/inspect/invocations/${TURN_ID}`);
+    renderApp(`/agents/${AGENT_ID}/invocations/${TURN_ID}`);
     expect(
       await screen.findByRole("heading", {
         name: /conversation turn 7 \(schedule, chat\)/,
@@ -972,7 +978,7 @@ describe("conversation turns of code agents (TASK-71)", () => {
         ? { status: 200, body: trace }
         : undefined,
     );
-    renderApp(`/inspect/invocations/${TURN_ID}`);
+    renderApp(`/agents/${AGENT_ID}/invocations/${TURN_ID}`);
     const calls = await screen.findByRole("table", { name: "Tool calls" });
     expect(screen.getByLabelText("Full tool calls")).toHaveTextContent(
       `.hagent/history/${TURN_ID} at commit 0123456789ab`,

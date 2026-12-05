@@ -10,15 +10,12 @@ import {
 import { PageHeader } from "./components/ui";
 import { AgentShell, Shell } from "./screens/Shell";
 import { AgentsList } from "./screens/AgentsList";
-import { DefinitionView } from "./screens/definition/DefinitionView";
 import { NewAgent } from "./screens/definition/NewAgent";
-import { TestPanel } from "./screens/TestPanel";
 import { Chat } from "./screens/Chat";
 import { Workspace } from "./screens/Workspace";
 import { CodeView, type CodeSection } from "./screens/CodeView";
-import { GoalTab } from "./screens/chat/GoalTab";
-import { Outputs } from "./screens/outputs/Outputs";
 import { PipelineOnly } from "./screens/PipelineOnly";
+import { api } from "./api/client";
 import { agentQuery } from "./api/queries";
 import { Loading } from "./components/ui";
 import { Versions } from "./screens/Versions";
@@ -28,15 +25,11 @@ import { KnowledgeList } from "./screens/knowledge/KnowledgeList";
 import { StoreView } from "./screens/knowledge/StoreView";
 import { SkillView } from "./screens/skills/SkillView";
 import { SkillsList } from "./screens/skills/SkillsList";
-import { InspectShell } from "./screens/inspect/common";
-import { Invocations } from "./screens/inspect/Invocations";
 import { Trace } from "./screens/inspect/Trace";
 import { RuleView, Rules } from "./screens/inspect/Rules";
-import { Triggers } from "./screens/inspect/Triggers";
-import { Permissions } from "./screens/inspect/Permissions";
-import { Changes } from "./screens/inspect/Changes";
-import { Cost } from "./screens/inspect/Cost";
 import { isInvocationId } from "./api/invocationId";
+import { Report } from "./screens/report/Report";
+import { chatSearch, type ChatView } from "./screens/chat/views";
 
 interface RouterContext {
   queryClient: QueryClient;
@@ -79,14 +72,50 @@ const agentRoute = createRoute({
   component: AgentShell,
 });
 
-const agentDefinitionRoute = createRoute({
+// The agent opens on its chat (TASK-161). The definition is the
+// /definition view of the chat.
+const agentIndexRoute = createRoute({
   getParentRoute: () => agentRoute,
   path: "/",
-  component: function AgentDefinitionPage() {
-    const { agentId } = agentDefinitionRoute.useParams();
-    return <DefinitionView agentId={agentId} />;
+  beforeLoad: ({ params }) => {
+    // eslint-disable-next-line @typescript-eslint/only-throw-error
+    throw redirect({
+      to: "/agents/$agentId/chat",
+      params: { agentId: params.agentId },
+    });
   },
 });
+
+/**
+ * A route of a removed tab (TASK-161). It opens the chat of the agent,
+ * with the slash-command view that replaced the tab, or the report.
+ */
+function movedRoute(path: string, view: ChatView | "report" | null) {
+  return createRoute({
+    getParentRoute: () => agentRoute,
+    path,
+    beforeLoad: ({ params, search }) => {
+      if (view === "report") {
+        // eslint-disable-next-line @typescript-eslint/only-throw-error
+        throw redirect({
+          to: "/agents/$agentId/report",
+          params: { agentId: params.agentId },
+        });
+      }
+      const output = (search as { output?: unknown }).output;
+      // eslint-disable-next-line @typescript-eslint/only-throw-error
+      throw redirect({
+        to: "/agents/$agentId/chat",
+        params: { agentId: params.agentId },
+        search: !view
+          ? {}
+          : view === "outputs" && typeof output === "string"
+            ? { view, output }
+            : { view },
+      });
+    },
+  });
+}
 
 const agentVersionsRoute = createRoute({
   getParentRoute: () => agentRoute,
@@ -116,22 +145,37 @@ const agentPipelineRoute = createRoute({
   },
 });
 
-const agentTestRoute = createRoute({
-  getParentRoute: () => agentRoute,
-  path: "/test",
-  component: function AgentTestPage() {
-    const { agentId } = agentTestRoute.useParams();
-    return <TestPanel agentId={agentId} />;
-  },
-});
-
 // The chat with the agent. Each agent has one chat.
+// `?view=<name>` opens a slash-command view (TASK-161).
 const agentChatRoute = createRoute({
   getParentRoute: () => agentRoute,
   path: "/chat",
+  validateSearch: chatSearch,
   component: function AgentChatPage() {
     const { agentId } = agentChatRoute.useParams();
-    return <Chat agentId={agentId} />;
+    const { view, output } = agentChatRoute.useSearch();
+    const navigate = agentChatRoute.useNavigate();
+    return (
+      <Chat
+        key={agentId}
+        agentId={agentId}
+        view={view ?? null}
+        output={output ?? null}
+        onView={(next) => {
+          void navigate({
+            search: next ? { view: next } : {},
+            replace: true,
+          });
+        }}
+        onOutput={(next) => {
+          void navigate({
+            search: next
+              ? { view: "outputs", output: next }
+              : { view: "outputs" },
+          });
+        }}
+      />
+    );
   },
 });
 
@@ -161,17 +205,19 @@ const agentWorkspaceRoute = createRoute({
       );
     }
     return (
-      <Workspace
-        agentId={agentId}
-        path={searchText(search.path) ?? ""}
-        file={searchText(search.file) ?? null}
-        onOpen={(place) => {
-          const next: { path?: string; file?: string } = {};
-          if (place.path) next.path = place.path;
-          if (place.file) next.file = place.file;
-          void navigate({ search: next });
-        }}
-      />
+      <PipelineOnly>
+        <Workspace
+          agentId={agentId}
+          path={searchText(search.path) ?? ""}
+          file={searchText(search.file) ?? null}
+          onOpen={(place) => {
+            const next: { path?: string; file?: string } = {};
+            if (place.path) next.path = place.path;
+            if (place.file) next.file = place.file;
+            void navigate({ search: next });
+          }}
+        />
+      </PipelineOnly>
     );
   },
 });
@@ -215,6 +261,15 @@ const agentCodeRoute = createRoute({
     const { agentId } = agentCodeRoute.useParams();
     const search = agentCodeRoute.useSearch();
     const navigate = agentCodeRoute.useNavigate();
+    const agent = useQuery(agentQuery(agentId));
+    // A pipeline agent has no repository: its Code tab is its pipeline.
+    if (agent.isPending) return <Loading />;
+    if (agent.data && agent.data.definition.kind !== "code")
+      return (
+        <PipelineOnly>
+          <Pipeline agentId={agentId} />
+        </PipelineOnly>
+      );
     return (
       <CodeView
         agentId={agentId}
@@ -237,16 +292,6 @@ const agentCodeRoute = createRoute({
   },
 });
 
-// The goal and the milestones of a code agent (TASK-145).
-const agentGoalRoute = createRoute({
-  getParentRoute: () => agentRoute,
-  path: "/goal",
-  component: function AgentGoalPage() {
-    const { agentId } = agentGoalRoute.useParams();
-    return <GoalTab agentId={agentId} />;
-  },
-});
-
 /** `?trace=<invocation ID>` opens the trace in the side panel. */
 function traceSearch(search: Record<string, unknown>): {
   trace?: string | undefined;
@@ -257,16 +302,16 @@ function traceSearch(search: Record<string, unknown>): {
   return { trace: isInvocationId(trace) ? trace : undefined };
 }
 
-// The inspect screens as tabs of the agent view. `AgentShell` gives them
-// the agent, so they show only its data and link inside the agent view.
-
-const agentInvocationsRoute = createRoute({
+// The report of the agent (TASK-161): invocations and cost in one tab.
+// `?trace=<id>` opens a trace in the side panel.
+const agentReportRoute = createRoute({
   getParentRoute: () => agentRoute,
-  path: "/invocations",
+  path: "/report",
   validateSearch: traceSearch,
-  component: function AgentInvocationsPage() {
-    const { trace } = agentInvocationsRoute.useSearch();
-    return <Invocations traceId={trace} />;
+  component: function AgentReportPage() {
+    const { agentId } = agentReportRoute.useParams();
+    const { trace } = agentReportRoute.useSearch();
+    return <Report agentId={agentId} traceId={trace} />;
   },
 });
 
@@ -304,78 +349,21 @@ const agentRuleRoute = createRoute({
   },
 });
 
-const agentTriggersRoute = createRoute({
-  getParentRoute: () => agentRoute,
-  path: "/triggers",
-  component: Triggers,
-});
-
-// The Triggers tab replaced the Schedules tab (TASK-160). Old links go to
-// the Triggers tab.
-const agentSchedulesRoute = createRoute({
-  getParentRoute: () => agentRoute,
-  path: "/schedules",
-  beforeLoad: ({ params }) => {
-    // eslint-disable-next-line @typescript-eslint/only-throw-error
-    throw redirect({
-      to: "/agents/$agentId/triggers",
-      params: { agentId: params.agentId },
-    });
-  },
-});
-
-const agentPermissionsRoute = createRoute({
-  getParentRoute: () => agentRoute,
-  path: "/permissions",
-  component: Permissions,
-});
-
-// The Outputs tab (TASK-111). `?output=<key>` opens the history of one
-// output.
-const agentOutputsRoute = createRoute({
-  getParentRoute: () => agentRoute,
-  path: "/outputs",
-  validateSearch: (search: Record<string, unknown>): { output?: string } => {
-    const value = search.output;
-    return typeof value === "string" && /^[a-z][a-z0-9_]{0,47}$/.test(value)
-      ? { output: value }
-      : {};
-  },
-  component: function AgentOutputsPage() {
-    const { agentId } = agentOutputsRoute.useParams();
-    const search = agentOutputsRoute.useSearch();
-    const navigate = agentOutputsRoute.useNavigate();
-    return (
-      <Outputs
-        agentId={agentId}
-        selected={search.output ?? null}
-        onSelect={(output) => {
-          void navigate({ search: output ? { output } : {} });
-        }}
-      />
-    );
-  },
-});
-
-// The Outputs tab replaced the "Changes to HA" tab of an agent (TASK-111).
-// Old links go to the Outputs tab.
-const agentChangesRoute = createRoute({
-  getParentRoute: () => agentRoute,
-  path: "/changes",
-  beforeLoad: ({ params }) => {
-    // eslint-disable-next-line @typescript-eslint/only-throw-error
-    throw redirect({
-      to: "/agents/$agentId/outputs",
-      params: { agentId: params.agentId },
-    });
-  },
-});
-
-const agentCostRoute = createRoute({
-  getParentRoute: () => agentRoute,
-  path: "/cost",
-  component: Cost,
-});
+const agentMovedRoutes = [
+  movedRoute("/goal", "goal"),
+  movedRoute("/outputs", "outputs"),
+  movedRoute("/changes", "outputs"),
+  movedRoute("/schedules", "triggers"),
+  movedRoute("/triggers", "triggers"),
+  movedRoute("/permissions", "permissions"),
+  movedRoute("/definition", "definition"),
+  movedRoute("/test", null),
+  movedRoute("/requests", null),
+  movedRoute("/approvals", null),
+  movedRoute("/approvals/$approvalId", null),
+  movedRoute("/invocations", "report"),
+  movedRoute("/cost", "report"),
+];
 
 const skillsRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -448,86 +436,56 @@ const settingsRoute = createRoute({
   component: Settings,
 });
 
+// The inspect area is gone (TASK-161). Old links open the agent list.
 const inspectRoute = createRoute({
   getParentRoute: () => rootRoute,
-  path: "/inspect",
-  component: InspectShell,
+  path: "/inspect/$",
+  beforeLoad: () => {
+    // eslint-disable-next-line @typescript-eslint/only-throw-error
+    throw redirect({ to: "/agents" });
+  },
+});
+
+// An old rule link opens the rule of the agent (review nit 5).
+const inspectRuleRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/inspect/rules/$agentId/$ruleId",
+  beforeLoad: ({ params }) => {
+    // eslint-disable-next-line @typescript-eslint/only-throw-error
+    throw redirect({
+      to: "/agents/$agentId/rules/$ruleId",
+      params: { agentId: params.agentId, ruleId: params.ruleId },
+    });
+  },
+});
+
+// An old trace link opens the trace in the agent of the invocation, else
+// the agent list (review nit 5).
+const inspectTraceRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/inspect/invocations/$invocationId",
+  beforeLoad: async ({ params }) => {
+    const agentId = await api
+      .trace(params.invocationId)
+      .then((t) => t.invocation.agent_id)
+      .catch(() => null);
+    // eslint-disable-next-line @typescript-eslint/only-throw-error
+    throw agentId
+      ? redirect({
+          to: "/agents/$agentId/invocations/$invocationId",
+          params: { agentId, invocationId: params.invocationId },
+        })
+      : redirect({ to: "/agents" });
+  },
 });
 
 const inspectIndexRoute = createRoute({
-  getParentRoute: () => inspectRoute,
-  path: "/",
+  getParentRoute: () => rootRoute,
+  path: "/inspect",
   beforeLoad: () => {
     // eslint-disable-next-line @typescript-eslint/only-throw-error
-    throw redirect({ to: "/inspect/invocations" });
+    throw redirect({ to: "/agents" });
   },
-});
-
-const invocationsRoute = createRoute({
-  getParentRoute: () => inspectRoute,
-  path: "/invocations",
-  validateSearch: traceSearch,
-  component: function InvocationsPage() {
-    const { trace } = invocationsRoute.useSearch();
-    return <Invocations traceId={trace} />;
-  },
-});
-
-const traceRoute = createRoute({
-  getParentRoute: () => inspectRoute,
-  path: "/invocations/$invocationId",
-  component: function TracePage() {
-    const { invocationId } = traceRoute.useParams();
-    return <Trace key={invocationId} invocationId={invocationId} />;
-  },
-});
-
-const rulesRoute = createRoute({
-  getParentRoute: () => inspectRoute,
-  path: "/rules",
-  component: Rules,
-});
-
-const ruleRoute = createRoute({
-  getParentRoute: () => inspectRoute,
-  path: "/rules/$agentId/$ruleId",
-  component: function RulePage() {
-    const { agentId, ruleId } = ruleRoute.useParams();
-    return <RuleView key={ruleId} agentId={agentId} ruleId={ruleId} />;
-  },
-});
-
-const triggersRoute = createRoute({
-  getParentRoute: () => inspectRoute,
-  path: "/triggers",
-  component: Triggers,
-});
-
-const schedulesRoute = createRoute({
-  getParentRoute: () => inspectRoute,
-  path: "/schedules",
-  beforeLoad: () => {
-    // eslint-disable-next-line @typescript-eslint/only-throw-error
-    throw redirect({ to: "/inspect/triggers" });
-  },
-});
-
-const permissionsRoute = createRoute({
-  getParentRoute: () => inspectRoute,
-  path: "/permissions",
-  component: Permissions,
-});
-
-const changesRoute = createRoute({
-  getParentRoute: () => inspectRoute,
-  path: "/changes",
-  component: Changes,
-});
-
-const costRoute = createRoute({
-  getParentRoute: () => inspectRoute,
-  path: "/cost",
-  component: Cost,
 });
 
 export const routeTree = rootRoute.addChildren([
@@ -535,41 +493,26 @@ export const routeTree = rootRoute.addChildren([
   agentsRoute,
   newAgentRoute,
   agentRoute.addChildren([
-    agentDefinitionRoute,
+    agentIndexRoute,
     agentVersionsRoute,
     agentPipelineRoute,
-    agentTestRoute,
     agentChatRoute,
     agentWorkspaceRoute,
     agentCodeRoute,
-    agentGoalRoute,
-    agentInvocationsRoute,
+    agentReportRoute,
     agentTraceRoute,
     agentRulesRoute,
     agentRuleRoute,
-    agentTriggersRoute,
-    agentSchedulesRoute,
-    agentPermissionsRoute,
-    agentOutputsRoute,
-    agentChangesRoute,
-    agentCostRoute,
+    ...agentMovedRoutes,
   ]),
   knowledgeRoute,
   storeRoute,
   skillsRoute,
   skillRoute,
-  inspectRoute.addChildren([
-    inspectIndexRoute,
-    invocationsRoute,
-    traceRoute,
-    rulesRoute,
-    ruleRoute,
-    triggersRoute,
-    schedulesRoute,
-    permissionsRoute,
-    changesRoute,
-    costRoute,
-  ]),
+  inspectIndexRoute,
+  inspectRuleRoute,
+  inspectTraceRoute,
+  inspectRoute,
   settingsRoute,
 ]);
 

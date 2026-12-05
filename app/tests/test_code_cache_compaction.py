@@ -38,6 +38,7 @@ from hagent_app.code.precompaction import (
 )
 from hagent_app.code.transcript import TranscriptReader, refusal_notes
 from hagent_app.code.waker import TurnOutcome
+from hagent_app.code.wakes import Wake
 from hagent_app.providers.cache import CacheTable
 from hagent_app.providers.chat import MeteredModel
 from hagent_app.providers.config import ConfigKeySource, ProvidersConfig
@@ -469,6 +470,47 @@ async def test_the_runner_compacts_once_with_the_request_of_the_turn(
         if isinstance(m, ModelResponse)
         for p in m.parts
     )
+
+
+async def test_the_compaction_uses_the_model_of_a_chosen_turn(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-161: a turn that ran on the model choice of a chat message
+    warmed the cache of that model. The plan and the compaction use that
+    model, not the chat model of the definition."""
+    _install(rig, monkeypatch)
+    agent = await rig.agent(capabilities=_caps(cache_expiry_compaction=True))
+    choice = {"provider": "openai", "model": "big-model", "reasoning_effort": "high"}
+    wake = Wake()
+    wake.add_chat(
+        {"invocation_id": "inv-1", "text": "hi", "at": "2026-12-05T10:00:00"}
+        | {"model": choice}
+    )
+    outcome = await rig.turn(agent, wake)
+    assert outcome.ok, outcome.error
+    await _clock_at(rig, agent, timedelta(minutes=28))
+    plan = await rig.runner.cache_plan(agent)
+    assert plan is not None
+    assert plan.model == choice
+    rig.script.refs.clear()
+    assert await rig.runner.compact_before_expiry(agent, plan) == "compacted"
+    models = {model for model, _ in rig.script.refs}
+    assert "big-model" in models
+    assert agent.definition.models.chat.model not in models
+
+
+async def test_a_turn_on_the_definition_model_plans_with_no_choice(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A turn with no choice: the plan uses the chat model of the
+    definition."""
+    _install(rig, monkeypatch)
+    agent = await rig.agent(capabilities=_caps(cache_expiry_compaction=True))
+    assert (await rig.turn(agent)).ok
+    await _clock_at(rig, agent, timedelta(minutes=28))
+    plan = await rig.runner.cache_plan(agent)
+    assert plan is not None
+    assert plan.model is None
 
 
 async def test_the_setting_turns_the_compaction_off(

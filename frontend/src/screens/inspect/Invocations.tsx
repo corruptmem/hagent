@@ -117,13 +117,11 @@ function TraceRowLink({
     search: { trace: invocationId },
   };
   return agentId ? (
-    <Link to="/agents/$agentId/invocations" params={{ agentId }} {...props}>
+    <Link to="/agents/$agentId/report" params={{ agentId }} {...props}>
       {children}
     </Link>
   ) : (
-    <Link to="/inspect/invocations" {...props}>
-      {children}
-    </Link>
+    <>{children}</>
   );
 }
 
@@ -142,7 +140,7 @@ function CloseLink() {
   const agentId = useScopedAgent();
   return agentId ? (
     <Link
-      to="/agents/$agentId/invocations"
+      to="/agents/$agentId/report"
       params={{ agentId }}
       search={{}}
       resetScroll={false}
@@ -150,16 +148,7 @@ function CloseLink() {
     >
       Close
     </Link>
-  ) : (
-    <Link
-      to="/inspect/invocations"
-      search={{}}
-      resetScroll={false}
-      className="button"
-    >
-      Close
-    </Link>
-  );
+  ) : null;
 }
 
 /**
@@ -193,18 +182,13 @@ function TracePanel({
       ) {
         return;
       }
-      void (agentId
-        ? navigate({
-            to: "/agents/$agentId/invocations",
-            params: { agentId },
-            search: {},
-            resetScroll: false,
-          })
-        : navigate({
-            to: "/inspect/invocations",
-            search: {},
-            resetScroll: false,
-          }));
+      if (agentId)
+        void navigate({
+          to: "/agents/$agentId/report",
+          params: { agentId },
+          search: {},
+          resetScroll: false,
+        });
     };
     document.addEventListener("keydown", onKey);
     return () => {
@@ -697,7 +681,7 @@ export function Invocations({
                 );
                 const agent = scoped ? null : (
                   <span className="activity-agent">
-                    <AgentLink agentId={inv.agent_id} tab="invocations" />
+                    <AgentLink agentId={inv.agent_id} />
                   </span>
                 );
                 const source = (
