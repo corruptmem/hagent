@@ -1,11 +1,11 @@
 ---
 id: TASK-158
 title: 'Pinned chat messages: asynchronous operator replies'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-05 01:09'
-updated_date: '2026-12-05 01:57'
+updated_date: '2026-12-05 02:52'
 labels: []
 dependencies: []
 ordinal: 201000
@@ -21,8 +21,8 @@ Replace operator questions with pins. A code agent pins a chat message that need
 <!-- AC:BEGIN -->
 - [x] #1 Agents pin and unpin their own chat messages (or post and pin in one call) through a self tool and the client library, with a short title
 - [x] #2 The chat shows pinned messages in a pinned bar; the operator replies to a pinned message in place, and can reply and unpin in one action; the agent wakes with the reply and the message it answers
-- [ ] #3 API routes list pins per agent and across all agents, reply to a pin and unpin; an HA notification without model text tells the operator about a new pin; a per-agent HA sensor counts open pins
-- [x] #4 Open operator questions migrate to pins; operator.ask is removed with a clear error that points to the pin tool; docs and skill texts updated
+- [x] #3 Open operator questions migrate to pins; operator.ask is removed with a clear error that points to the pin tool; docs and skill texts updated
+- [x] #4 API routes list pins per agent and across all agents, reply to a pin and unpin; an HA notification (agent name and the redacted pin title, rate-limited) tells the operator about a new pin; a per-agent HA sensor counts open pins
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -47,3 +47,9 @@ AC #3 is not checked: the brief asks for the agent name and the pin title in the
 
 Decisions: message IDs post-<hex> / turn-<id>; a reply goes through ChatComponent.send with reply_to, rendered in a <hagent_data kind="pin"> frame; link revision 11 field 'pins'; operator.ask kept as a registry tombstone (tool_removed); migrated questions marked delivered, so no request_decision burst; pin_notify copied once from phone approvers. The goal stall question still uses the approval service (TASK-159).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Pinned chat messages: self.pin/unpin/list_pins, pinned bar with message text, replies with reply_to, posts without a turn in the transcript, overview list and badges, rate-limited redacted pin notices, Open pins sensor (link revision 11), operator.ask migrated and retired (goal-stall questions stay for TASK-159). Independent review: B1, S1, S2 and nits fixed; full mise run check passed.
+<!-- SECTION:FINAL_SUMMARY:END -->
