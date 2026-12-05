@@ -915,14 +915,21 @@ def wake_text(wake: Wake) -> str:
         parts.append(head + "\n\n" + _block(_json(warning.to_data()), "warning"))
     if wake.commit_reminder is not None:
         parts.append(
-            "### commit_reminder\n\nThe tree has changes that no commit holds. "
-            "Commit them, revert them, or add `.gitignore` entries.\n\n"
+            f"### commit_reminder\n\n{COMMIT_REMINDER_TEXT}\n\n"
             + _block(_json(wake.commit_reminder), "commit_reminder")
         )
     if wake.resume is not None:
         parts.append(_resume_text(wake.resume))
     parts.extend(_chat_text(message) for message in wake.chat)
     return "\n\n".join(parts)
+
+
+# The request of a commit reminder in the prompt. The chat shows it too
+# (TASK-162).
+COMMIT_REMINDER_TEXT = (
+    "The tree has changes that no commit holds. "
+    "Commit them, revert them, or add `.gitignore` entries."
+)
 
 
 def _chat_text(message: Mapping[str, Any]) -> str:

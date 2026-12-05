@@ -1,5 +1,5 @@
 """The model catalogue routes of the management API (``docs/api.md``,
-"Models", TASK-156).
+"Models", TASK-156), and the use of an agent today (TASK-162).
 
 The ``IngressGuard`` middleware checks every request first, as for every
 other management route.
@@ -122,3 +122,24 @@ class CatalogueApi:
                 catalogue.error or "the refresh failed",
             )
         return json_response({"sources": self._providers.catalogue.sources_data()})
+
+
+class UsageApi:
+    """``GET api/agents/{id}/usage/today``: the budgets of an agent and of
+    the installation, and the calls and tokens of the agent today
+    (TASK-162, ``docs/api.md`` "Use of an agent today")."""
+
+    def __init__(self, providers: ProvidersComponent) -> None:
+        self._providers = providers
+
+    def routes(self) -> list[web.RouteDef]:
+        """The route table."""
+        return [web.get("/api/agents/{agent_id:[a-f0-9]{32}}/usage/today", self.today)]
+
+    async def today(self, request: web.Request) -> web.Response:
+        """GET: the budgets and the use of today."""
+        agent_id = request.match_info["agent_id"]
+        data = await self._providers.meter.usage_today(agent_id)
+        if data is None:
+            raise ApiError(404, "agent_not_found", f"no agent with ID {agent_id!r}")
+        return json_response(data)

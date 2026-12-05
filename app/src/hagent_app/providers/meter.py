@@ -297,6 +297,53 @@ class Meter:
         )
         return BudgetState(day, from_pusd(spent), from_pusd(reserved), budget)
 
+    async def usage_today(self, agent_id: str) -> dict[str, Any] | None:
+        """Today's budgets and use of one agent (TASK-162), or ``None`` for
+        an unknown or deleted agent.
+
+        The budgets are those of ``budget_state``: the agent with its
+        sub-agents, and the installation. The use sums the provider calls
+        of the same agents on the same budget day, so both agree.
+        """
+        day = self.today()
+
+        def run(conn: sqlite3.Connection) -> dict[str, int] | None:
+            live = conn.execute(
+                "SELECT 1 FROM agents WHERE id = ? AND deleted_at IS NULL",
+                (agent_id,),
+            ).fetchone()
+            if live is None:
+                return None
+            sums = ", ".join(f"COALESCE(SUM({k}), 0)" for k in _USE_TOKENS)
+            row = conn.execute(
+                f"SELECT COUNT(*), {sums} FROM provider_calls WHERE budget_day = ? AND {_SUBTREE}",  # noqa: S608, E501 - fixed clauses
+                (day, agent_id),
+            ).fetchone()
+            keys = ("model_calls", *_USE_TOKENS)
+            return {k: int(v or 0) for k, v in zip(keys, row, strict=True)}
+
+        usage = await self._db.run(run)
+        if usage is None:
+            return None
+        agent = await self.budget_state(agent_id)
+        installation = await self.budget_state(None)
+
+        def budget(state: BudgetState) -> dict[str, float]:
+            return {
+                "spent_usd": float(state.spent_usd),
+                "reserved_usd": float(state.reserved_usd),
+                "budget_usd": float(state.budget_usd),
+            }
+
+        return {
+            "agent_id": agent_id,
+            "day": day,
+            "resets_at": self.resets_at().isoformat(),
+            "agent": budget(agent),
+            "installation": budget(installation),
+            "usage": usage,
+        }
+
     # Reservations
 
     def estimate(self, spec: CallSpec, usage: TokenUsage) -> tuple[int, bool]:
@@ -647,6 +694,10 @@ _SUBTREE = (
     " UNION SELECT a.id FROM agents a JOIN tree t ON a.parent_agent_id = t.id)"
     " SELECT id FROM tree)"
 )
+
+
+# The token columns of the use of today (TASK-162).
+_USE_TOKENS = ("input_tokens", "cache_read_tokens", "output_tokens", "reasoning_tokens")
 
 
 def _totals(

@@ -28,6 +28,7 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents.models import Agent
 from hagent_app.code import records, wake_store
+from hagent_app.code.conversation import COMMIT_REMINDER_TEXT
 from hagent_app.code.declarations import APPLIED
 from hagent_app.code.history import (
     conversation_id,
@@ -379,6 +380,18 @@ def test_the_wake_sources_name_each_reason() -> None:
     )
     assert len(sources[3]["text"]) <= 4000
     assert sources[4]["text"] == "hello"
+
+
+def test_a_commit_reminder_source_has_the_text_of_the_prompt() -> None:
+    """TASK-162: the chat shows the request that the agent got."""
+    wake = Wake()
+    data = {"dirty_since": "2026-11-29T06:00:00+00:00", "count": 1,
+            "files": [" M state/a.json"]}  # fmt: skip
+    wake.add_commit_reminder(data)
+    [source] = wake_sources(wake.to_data())
+    assert source["kind"] == "commit_reminder"
+    assert source["data"] == data
+    assert source["prompt"] == COMMIT_REMINDER_TEXT
 
 
 # ------------------------------------------------------------ the routes
