@@ -1593,6 +1593,9 @@ FILTER_TOOLS = {
     "self.pipeline_history": "test_pipeline_tools_use_the_invocation_agent",
     "self.diff_pipeline": "test_pipeline_tools_use_the_invocation_agent",
     "self.rollback_pipeline": "test_pipeline_tools_use_the_invocation_agent",
+    # TASK-157: it takes any decision model; the app checks the model at
+    # each call. Its scope is the invocation agent.
+    "self.set_pipeline_settings": "test_pipeline_tools_use_the_invocation_agent",
     "skill.list": "test_skill_list_uses_the_invocation_agent",
     "self.list_models": "test_list_models_reads_the_catalogue_with_no_model_call",
     "self.list_sub_agents": "test_sub_agent_list_uses_the_invocation_agent",
@@ -1611,8 +1614,10 @@ CODE_ONLY_TOOLS = {
 }
 # Tools whose model scope the providers component checks before each
 # request (TASK-157): an unknown model or a model out of allowed_models.
-# test_model_scope.py proves that such a call never reaches the provider.
-MODEL_SCOPE_TOOLS = {"self.ask_model", "self.set_pipeline_settings"}
+# test_handlers.py (test_ask_model_and_decide_call_allowed_models_and_count_cost)
+# and test_guardrails.py (test_a_refused_chat_model_is_never_built) prove
+# that such a call never reaches the provider.
+MODEL_SCOPE_TOOLS = {"self.ask_model"}
 # Tools whose whole scope is their group: "tool_off" is their scope denial.
 GROUP_SCOPE_TOOLS = {tool.name for tool in MANAGE_TOOLS + MANAGE_CHANGE_TOOLS}
 

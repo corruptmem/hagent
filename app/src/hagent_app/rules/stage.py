@@ -1075,11 +1075,17 @@ class RuleEngine:
                 break
             except asyncio.CancelledError:
                 raise
-            except (GuardrailError, ModelUnknownError, ModelNotAllowedError) as err:
-                # A guardrail of the core refused the call, or the app does
-                # not know or allow the model: a rule failure with the
-                # reason, not a decline (task-51.4, TASK-157).
+            except GuardrailError as err:
+                # A guardrail of the core refused the call: a rule failure
+                # with the reason, not a decline (task-51.4).
                 raise RuleFailure(str(err)) from err
+            except ModelUnknownError as err:
+                # The app does not know the model (TASK-157). The message
+                # starts with the code.
+                raise RuleFailure(str(err)) from err
+            except ModelNotAllowedError as err:
+                reason = f"model_not_allowed: {err}"
+                raise RuleFailure(reason) from err
             except Exception as err:
                 if attempt < self._retry.attempts and retryable(err):
                     await self._sleep(self._retry.delay(attempt))

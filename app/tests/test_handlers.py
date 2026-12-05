@@ -687,6 +687,53 @@ async def test_a_decision_handler_uses_its_own_allowed_model(env: Env) -> None:
     assert step["type"] == "decision"
 
 
+@pytest.mark.parametrize(
+    ("model", "allowed", "code"),
+    [
+        ({"provider": "openai", "model": "gpt-no-such-model"}, ["*"], "model_unknown"),
+        (DECIDER, ["openrouter/*", "openai/gpt-5-mini"], "model_not_allowed"),
+    ],
+)
+async def test_a_decision_handler_with_a_refused_model_never_calls_it(
+    env: Env, model: dict[str, str], allowed: list[str], code: str
+) -> None:
+    """TASK-157: the decision request fails before the decision client; the
+    handler fails and the fallback answers."""
+    agent = await env.agent()
+    spec = {
+        "name": "warm?",
+        "match": "{{ source == 'invoke' }}",
+        "action": {
+            "type": "decision",
+            "model": model,
+            "questions": [{"type": "yes_no", "name": "warm", "text": "Is it warm?"}],
+        },
+        "result": "{{ 'yes' if answers.warm.probability > 0.5 else 'no' }}",
+    }
+    await env.add_handler(agent, spec)
+    env.allowed[:] = allowed
+    result = await env.invoke(agent)
+    assert result.path == "agent_turn"
+    assert result.result == FALLBACK_ANSWER
+    [step] = list(result.handler_chain)
+    assert step["outcome"] == "failed"
+    assert code in step["reason"]
+    assert env.decisions.requests == []
+
+
+async def test_list_models_reads_the_app_catalogue(env: Env) -> None:
+    """TASK-157: the tool of the real app reads the catalogue of the
+    providers component. It makes no model call."""
+    agent = await env.agent()
+    data = await env.ok(agent, "self.list_models", {"provider": "openai", "limit": 3})
+    assert 0 < len(data["models"]) <= 3
+    assert data["total"] >= len(data["models"])
+    assert all(m["provider"] == "openai" for m in data["models"])
+    assert all("allowed" in m for m in data["models"])
+    assert "genai_prices" in data["sources"]
+    assert await env.rows("SELECT id FROM provider_calls") == []
+
+
 async def _two_handlers(env: Env, agent: Agent, **action: Any) -> tuple[str, str]:
     """A model-call handler first, then a template handler that matches all."""
     model = await env.add_handler(agent, _model_spec(**action))

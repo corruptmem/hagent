@@ -36,6 +36,7 @@ from typing import Any
 import aiohttp
 import pytest
 from hagent_app.agents import AgentsComponent
+from hagent_app.agents import store as agents_store
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.app import App, AppContext
 from hagent_app.code.goal import operator_sha
@@ -1099,6 +1100,24 @@ async def test_commit_refuses_a_repository_with_another_branch(api: Api) -> None
 
 
 # ------------------------------------------------------------ rendering
+
+
+def test_an_old_core_with_a_model_allowlist_still_loads() -> None:
+    """TASK-157: an agent.toml of the release before still has
+    ``guardrails.models`` in ``[core]``. The production parse path loads it
+    and drops the field."""
+    defn = AgentDefinition.from_json(json.dumps(definition(kind="code")))
+    old = core_data(defn)
+    old["guardrails"]["models"] = [
+        {"provider": "openai", "model": "gpt-6-luna", "max_input_usd_per_mtok": 2}
+    ]
+    text = toml_document({"core": old}).encode()
+    table = core_of(text)
+    assert table is not None
+    assert table["guardrails"]["models"][0]["model"] == "gpt-6-luna"
+    loaded = agents_store.parse_definition(json.dumps(definition_data(defn, table)))
+    assert loaded == defn
+    assert "models" not in core_data(loaded)["guardrails"]
 
 
 def test_core_round_trips_hostile_text() -> None:

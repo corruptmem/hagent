@@ -186,3 +186,17 @@ async def test_llm_decide_never_sends_a_refused_model(
     [result] = await _invocation(env, agent, "inv-1", body)
     assert result.error_code == code, result.error
     assert env.decisions.requests == []
+
+
+async def test_llm_list_models_reads_the_app_catalogue(env: Env) -> None:
+    """TASK-157: ``hagent.llm.list_models`` from code, with no model call."""
+    agent = await _agent(env)
+
+    async def body(calls: CodeCalls) -> list[ToolResult]:
+        return [await calls.run("llm.list_models", {"text": "gpt", "limit": 2})]
+
+    [result] = await _invocation(env, agent, "inv-1", body)
+    assert result.ok, (result.error_code, result.error)
+    assert 0 < len(result.data["models"]) <= 2
+    assert all("allowed" in m for m in result.data["models"])
+    assert await env.rows("SELECT id FROM provider_calls") == []
