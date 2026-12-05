@@ -1,11 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { triggersQuery } from "../../api/queries";
 import { Icon } from "../../components/ui";
 import { clockTime, when } from "../inspect/format";
 import {
   dataText,
-  fireTime,
   deliverWord,
   originText,
   scheduleText,
@@ -15,12 +14,11 @@ import {
   type TriggerBlock,
 } from "./trigger";
 
-// The trigger marker of a turn and its card (TASK-160, TASK-161, design
-// board Refined-Triggers). The marker is a pill on a divider line: the
-// type icon, "Trigger <id>" and the fire time. Its chevron opens the card
-// under it: the type and the delivery, the schedule or the watched
-// entities, the fire time with the due and the next due time, the merged
-// changes, the instructions and the data.
+// The trigger card of the pipeline chat (TASK-160, TASK-161, design board
+// Refined-Triggers): the type and the delivery, the schedule or the
+// watched entities, the fire time with the due and the next due time, the
+// merged changes, the instructions and the data. The code-agent chat shows
+// a trigger fire in the card of the turn start (TurnStart.tsx, TASK-162).
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -201,59 +199,5 @@ export function TriggerCard({
         ) : null}
       </dl>
     </section>
-  );
-}
-
-/** The marker pill of a trigger fire, and its card when open. */
-export function TriggerMarker({
-  trigger,
-  at,
-  agentId,
-  onEdit,
-}: {
-  trigger: TriggerBlock;
-  at: string | null;
-  agentId: string;
-  onEdit?: (() => void) | null;
-}) {
-  const [open, setOpen] = useState(false);
-  // The fire time: the due time of a time trigger, else the newest change
-  // or event. The turn start only when the block has neither (review nit
-  // 7: merged fires all start one turn).
-  const fired = fireTime(trigger) ?? at;
-  return (
-    <>
-      <div className="turn-marker">
-        <button
-          type="button"
-          className="marker-pill"
-          aria-expanded={open}
-          title="Show what came with this trigger"
-          onClick={() => {
-            setOpen(!open);
-          }}
-        >
-          <Icon name={trigger.type === "event" ? "bolt" : "clock"} size={12} />
-          Trigger <code>{trigger.id}</code>
-          {fired ? (
-            <>
-              <span className="dot" aria-hidden="true" />
-              <span title={when(fired)}>{clockTime(fired)}</span>
-            </>
-          ) : null}
-          <span className="chevron" aria-hidden="true">
-            <Icon name="chevron" size={10} />
-          </span>
-        </button>
-      </div>
-      {open ? (
-        <TriggerCard
-          trigger={trigger}
-          at={at}
-          agentId={agentId}
-          onEdit={onEdit ?? null}
-        />
-      ) : null}
-    </>
   );
 }

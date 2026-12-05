@@ -31,7 +31,6 @@ import {
   type TranscriptPart,
   type TranscriptSource,
   type TranscriptTurn,
-  type TranscriptUpdate,
   type TurnPost,
 } from "../../api/transcript";
 import { ErrorMessage } from "../../components/ErrorMessage";
@@ -45,15 +44,14 @@ import {
   StatusChip,
   statusTone,
   Icon,
-  type IconName,
 } from "../../components/ui";
 import type { Tone } from "../../components/ui/StatusChip";
 import { useFillHeight } from "../../components/ui/useFillHeight";
-import { NOTES, PIN_TEXT } from "../../help";
+import { NOTES, PIN_TEXT, TURN_TEXT } from "../../help";
 import { toolName } from "../../toolNames";
 import { InvocationLink } from "../inspect/common";
 import { clockTime, when } from "../inspect/format";
-import { ContextGauge } from "./ContextGauge";
+import { StatusPopover } from "./StatusPopover";
 import { newestReading } from "./contextInfo";
 import { ChatComposer } from "./ChatComposer";
 import { ModelPicker } from "./ModelPicker";
@@ -68,10 +66,10 @@ import {
   UnpinAfter,
 } from "./Pins";
 import { PinContext, useUnpin, type ReplyTarget } from "./pinInfo";
-import { TriggerCard, TriggerMarker } from "./TriggerCard";
+import { stopText } from "./stopInfo";
+import { TurnStartView } from "./TurnStart";
 import { TurnSteps } from "./TurnSteps";
 import { stepModel } from "./stepGroups";
-import { asTrigger } from "./trigger";
 
 /**
  * The chat of a code agent as a coding agent transcript (TASK-72). The
@@ -187,10 +185,24 @@ export function Transcript({
   const agent = useQuery(agentQuery(agentId));
   const defaultModel = agent.data?.definition.models.chat.model ?? null;
   const agentName = agent.data?.name ?? "Agent";
-  const ctx = useMemo(
-    () => ({ agentId, agentName, defaultModel, onCommand }),
-    [agentId, agentName, defaultModel, onCommand],
+  const commitHours =
+    agent.data?.definition.turns.commit_reminder_hours ?? null;
+  const numbers = useMemo(
+    () => new Map(turns.map((t) => [t.id, t.number ?? t.id])),
+    [turns],
   );
+  const ctx = useMemo(
+    () => ({
+      agentId,
+      agentName,
+      defaultModel,
+      onCommand,
+      commitHours,
+      turnNumber: (id: number) => numbers.get(id) ?? null,
+    }),
+    [agentId, agentName, defaultModel, onCommand, commitHours, numbers],
+  );
+  const compactCommand = exactCommand("/compact", "code");
   const stop = useMutation({
     mutationFn: () => api.stopTurn(agentId),
     onSettled: () => {
@@ -370,11 +382,19 @@ export function Transcript({
           </>
         }
         gauge={
-          <ContextGauge
+          <StatusPopover
+            agentId={agentId}
             reading={newestReading(
               turns,
               head.data?.conversation_start ?? null,
             )}
+            onCompact={
+              compactCommand
+                ? () => {
+                    onCommand(compactCommand);
+                  }
+                : null
+            }
           />
         }
       />
@@ -516,32 +536,10 @@ interface TurnContext {
    * names its model. */
   defaultModel: string | null;
   onCommand: (command: SlashCommand) => void;
-}
-
-/** A marker pill on a divider line above a turn (TASK-161). */
-function Marker({
-  icon,
-  text,
-  at,
-}: {
-  icon: IconName;
-  text: string;
-  at: string | null;
-}) {
-  return (
-    <div className="turn-marker">
-      <span className="marker-pill">
-        <Icon name={icon} size={12} />
-        {text}
-        {at ? (
-          <>
-            <span className="dot" aria-hidden="true" />
-            <span title={when(at)}>{clockTime(at)}</span>
-          </>
-        ) : null}
-      </span>
-    </div>
-  );
+  /** The number of a loaded turn, by turn ID. */
+  turnNumber: (id: number) => number | null;
+  /** `turns.commit_reminder_hours` of the definition, when known. */
+  commitHours: number | null;
 }
 
 /**
@@ -563,7 +561,8 @@ function TurnView({
 }) {
   const { agentId } = ctx;
   const final = turn.parts.some((p) => p.kind === "text" && p.final);
-  const texts = turn.parts.filter((p) => p.kind === "text");
+  // The progress texts show inside the steps (TASK-162).
+  const texts = turn.parts.filter((p) => p.kind === "text" && p.final);
   const history =
     turn.history === "missing"
       ? ["No step history", NOTES.transcriptMissing]
@@ -571,12 +570,18 @@ function TurnView({
         ? ["Steps unreadable", NOTES.transcriptUnreadable]
         : null;
   const chats = turn.sources.filter((s) => s.kind === "chat");
-  const triggers = turn.sources.filter((s) => s.kind === "trigger");
-  const resumed = turn.sources.some((s) => s.kind === "resume");
-  const others = turn.sources.filter(
-    (s) => s.kind !== "chat" && s.kind !== "trigger" && s.kind !== "resume",
-  );
   const triggersView = exactCommand("/triggers", "code");
+  const start = {
+    agentId,
+    onTriggers: triggersView
+      ? () => {
+          ctx.onCommand(triggersView);
+        }
+      : null,
+    turnNumber: ctx.turnNumber,
+    commitHours: ctx.commitHours,
+  };
+  const stopped = stopText(turn.status, turn.error);
   const renderPart = (part: TranscriptPart) => (
     <>
       <PartView agentId={agentId} turn={turn} part={part} />
@@ -584,53 +589,14 @@ function TurnView({
     </>
   );
   return (
-    <div className="chat-message transcript-turn">
+    <div
+      className="chat-message transcript-turn"
+      id={`turn-${String(turn.id)}`}
+    >
       {chats.map((source, i) => (
         <SourceBubble key={`chat-${String(i)}`} ctx={ctx} source={source} />
       ))}
-      {chats.length > 0 ? (
-        <Marker
-          icon="reply"
-          text="Responding to operator"
-          at={turn.started_at}
-        />
-      ) : null}
-      {triggers.map((source, i) => {
-        const trigger = asTrigger(source.data);
-        return trigger ? (
-          <TriggerMarker
-            key={`trigger-${String(i)}`}
-            trigger={trigger}
-            at={turn.started_at}
-            agentId={agentId}
-            onEdit={
-              triggersView
-                ? () => {
-                    ctx.onCommand(triggersView);
-                  }
-                : null
-            }
-          />
-        ) : (
-          <Marker
-            key={`trigger-${String(i)}`}
-            icon="clock"
-            text="Trigger"
-            at={turn.started_at}
-          />
-        );
-      })}
-      {resumed && chats.length === 0 && triggers.length === 0 ? (
-        <Marker icon="resume" text="Resumed" at={turn.started_at} />
-      ) : null}
-      {others.map((source, i) => (
-        <SourceBubble
-          key={`other-${String(i)}`}
-          ctx={ctx}
-          source={source}
-          at={turn.started_at}
-        />
-      ))}
+      <TurnStartView ctx={start} turn={turn} />
       {/* The final text of the turn is a chat message that a pin can name
           (TASK-158). */}
       <PinnedMessage
@@ -675,8 +641,17 @@ function TurnView({
               ) : null}
             </div>
           ) : null}
-          {turn.error ? (
-            <p className="error">The turn ended with an error: {turn.error}</p>
+          {stopped ? (
+            <div className="stop-box" role="note">
+              <Icon name="error" size={14} />
+              <p>
+                <strong>
+                  {TURN_TEXT.stopped} at{" "}
+                  {clockTime(turn.ended_at ?? turn.started_at)}.
+                </strong>{" "}
+                <span className="stop-text">{stopped}</span>
+              </p>
+            </div>
           ) : null}
           {turn.error ? <RequestId id={turn.request_id} /> : null}
           <TurnSteps
@@ -684,6 +659,7 @@ function TurnView({
             renderPart={renderPart}
             onStop={onStop}
             stopping={stopping}
+            stopped={stopped ? TURN_TEXT.stopped : null}
           />
           {turnFoot(ctx, turn, true)}
         </article>
@@ -732,80 +708,6 @@ function turnFoot(
       </span>
     </p>
   );
-}
-
-/** The kind of a wake bubble: it picks the colour. */
-type WakeKind =
-  | "chat"
-  | "schedule"
-  | "error"
-  | "attention"
-  | "agent_toml"
-  | "app_note"
-  | "other";
-
-const WAKE_ICON: Record<WakeKind, IconName | null> = {
-  chat: null,
-  schedule: "clock",
-  error: "cross",
-  attention: "spark",
-  agent_toml: "code",
-  app_note: "code",
-  other: "spark",
-};
-
-/**
- * The bubble of one wake source, on the user side. A message of the
- * operator keeps the operator bubble. Each other kind has its own colour
- * and icon (TASK-104).
- */
-function WakeBubble({
-  label,
-  at,
-  kind,
-  children,
-}: {
-  label: ReactNode;
-  at: string | null;
-  kind: WakeKind;
-  children?: ReactNode;
-}) {
-  const icon = WAKE_ICON[kind];
-  return (
-    <div
-      className={
-        kind === "chat"
-          ? "chat-bubble user transcript-wake"
-          : `chat-bubble user transcript-wake wake wake-${kind}`
-      }
-      data-wake-kind={kind}
-    >
-      <div className="chat-meta transcript-wake-label">
-        {icon ? <Icon name={icon} size={14} /> : null}
-        <strong>{label}</strong>
-        {at ? <span title={when(at)}>{clockTime(at)}</span> : null}
-      </div>
-      {children}
-    </div>
-  );
-}
-
-function Invocations({ ids }: { ids: string[] }) {
-  return (
-    <ul className="transcript-invocations" aria-label="Invocations">
-      {ids.map((id) => (
-        <li key={id}>
-          <InvocationLink invocationId={id}>
-            <code>{id.slice(0, 12)}</code>
-          </InvocationLink>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-function json(data: unknown): string {
-  return JSON.stringify(data, null, 2);
 }
 
 /** The model of an operator message, when it is not the agent default. */
@@ -858,166 +760,17 @@ function OperatorBubble({
   );
 }
 
-/** The bubble of one wake source. */
+/** The bubble of a chat source: the message of the operator. */
 function SourceBubble({
   ctx,
   source,
-  at = null,
 }: {
   ctx: TurnContext;
   source: TranscriptSource;
-  at?: string | null;
 }) {
-  switch (source.kind) {
-    case "chat":
-      return <OperatorBubble ctx={ctx} source={source} />;
-    case "trigger":
-      return <WakeBubble label="Trigger" at={at} kind="schedule" />;
-    case "error":
-    case "invalid_result": {
-      const what = source.kind === "error" ? "error" : "invalid result";
-      const first = source.invocation_ids[0];
-      return (
-        <WakeBubble
-          at={source.last_at}
-          kind="error"
-          label={
-            first ? (
-              <>
-                From code invocation{" "}
-                <InvocationLink invocationId={first}>
-                  <code>{first.slice(0, 12)}</code>
-                </InvocationLink>
-              </>
-            ) : (
-              `From the code: ${source.source ?? "invocation"}`
-            )
-          }
-        >
-          <p>
-            {source.count ?? 1} {source.count === 1 ? what : `${what}s`}:{" "}
-            <code>{source.fingerprint}</code>
-          </p>
-          {source.invocation_ids.length > 1 ? (
-            <Invocations ids={source.invocation_ids} />
-          ) : null}
-          {source.case ? (
-            <LazyDetails className="chat-tool" summary="Details">
-              {() => <CodeBlock>{source.case}</CodeBlock>}
-            </LazyDetails>
-          ) : null}
-        </WakeBubble>
-      );
-    }
-    case "attention":
-      return (
-        <WakeBubble
-          label="Attention request"
-          at={source.last_at}
-          kind="attention"
-        >
-          <span className="chat-user-text">{source.text}</span>
-          {source.invocation_ids.length > 0 ? (
-            <Invocations ids={source.invocation_ids} />
-          ) : null}
-        </WakeBubble>
-      );
-    case "warning":
-      return (
-        <WakeBubble
-          label="Warning logged by the code"
-          at={source.last_at}
-          kind="attention"
-        >
-          <p>
-            {source.count ?? 1} {source.count === 1 ? "warning" : "warnings"}:{" "}
-            <code>{source.fingerprint}</code>
-          </p>
-          {source.invocation_ids.length > 1 ? (
-            <Invocations ids={source.invocation_ids} />
-          ) : null}
-          {source.text ? (
-            <LazyDetails className="chat-tool" summary="Details">
-              {() => <CodeBlock>{source.text}</CodeBlock>}
-            </LazyDetails>
-          ) : null}
-        </WakeBubble>
-      );
-    case "schedule": {
-      // A wake of a schedule before TASK-160: the card when the data has
-      // the trigger fields.
-      const trigger = asTrigger(source.data);
-      if (trigger)
-        return (
-          <TriggerCard
-            trigger={{ type: "time", ...trigger }}
-            at={at}
-            agentId={ctx.agentId}
-          />
-        );
-      return (
-        <WakeBubble label="Scheduled wake" at={at} kind="schedule">
-          <LazyDetails className="chat-tool" summary="Details">
-            {() => <CodeBlock>{json(source.data)}</CodeBlock>}
-          </LazyDetails>
-        </WakeBubble>
-      );
-    }
-    case "commit_reminder":
-    case "resume": {
-      const label = {
-        commit_reminder: "Commit reminder",
-        resume: "Resumed turn",
-      }[source.kind];
-      return (
-        <WakeBubble label={label} at={at} kind="other">
-          <LazyDetails className="chat-tool" summary="Details">
-            {() => <CodeBlock>{json(source.data)}</CodeBlock>}
-          </LazyDetails>
-        </WakeBubble>
-      );
-    }
-    case "agent_toml":
-      return (
-        <WakeBubble
-          kind={
-            source.events.every((e) => e.kind === CLIENT_UPDATED)
-              ? "app_note"
-              : "agent_toml"
-          }
-          label={updateLabel(source.events)}
-          at={source.events.at(-1)?.at ?? at ?? null}
-        >
-          {source.events.map((e) => (
-            <div key={e.id}>
-              {e.kind === CLIENT_UPDATED ? (
-                <p className="muted">App note</p>
-              ) : null}
-              {e.error ? <p className="error">{e.error}</p> : null}
-              {e.lines.length > 0 ? (
-                <CodeBlock>{e.lines.join("\n")}</CodeBlock>
-              ) : null}
-            </div>
-          ))}
-        </WakeBubble>
-      );
-    case "dropped":
-      return (
-        <WakeBubble label="More reasons" at={at} kind="other">
-          <p>{source.count} more failures or texts did not fit.</p>
-        </WakeBubble>
-      );
-  }
-}
-
-/** The update entry of a new client wheel (TASK-93): an app note. */
-const CLIENT_UPDATED = "client_updated";
-
-/** The label of the update entries of a prompt. */
-function updateLabel(events: TranscriptUpdate[]): string {
-  if (events.every((e) => e.kind === CLIENT_UPDATED)) return "App note";
-  if (events.some((e) => e.kind === CLIENT_UPDATED)) return "Updates";
-  return "agent.toml update";
+  return source.kind === "chat" ? (
+    <OperatorBubble ctx={ctx} source={source} />
+  ) : null;
 }
 
 const STATUS_TONE: Record<string, Tone> = {

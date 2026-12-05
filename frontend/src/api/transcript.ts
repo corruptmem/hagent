@@ -59,14 +59,17 @@ export type TranscriptSource =
       last_at: string | null;
       invocation_ids: string[];
     }
-  | {
-      kind: "schedule" | "commit_reminder" | "resume";
-      data: unknown;
-      /** The request text of a commit reminder in the prompt (TASK-162). */
-      prompt?: string;
-    }
+  | ReasonSource
   | { kind: "agent_toml"; events: TranscriptUpdate[] }
   | { kind: "dropped"; count: number };
+
+/** A wake reason with its data as in "Show the wake state". */
+export interface ReasonSource {
+  kind: "schedule" | "commit_reminder" | "resume";
+  data: unknown;
+  /** The request text of a commit reminder in the prompt (TASK-162). */
+  prompt?: string;
+}
 
 /** The pin of a reply of the operator (TASK-158). Agent text. */
 export interface ReplyRef {

@@ -171,19 +171,25 @@ describe("chat of a code agent", () => {
     await screen.findByText("Fix the heating rule");
     const turns = screen.getByRole("list", { name: "Conversation turns" });
     expect(within(turns).getByText(/^You ·/)).toBeInTheDocument();
-    expect(
-      within(turns).getByText("Responding to operator"),
-    ).toBeInTheDocument();
     expect(within(turns).getByText("Fix the heating rule")).toBeInTheDocument();
-    // The failed invocation links to its trace.
-    const link = within(turns).getByRole("link", {
-      name: FAILED.slice(0, 12),
+    // TASK-162: one pill names each source; it opens the card.
+    const pill = within(turns).getByRole("button", {
+      name: /Responding to operator.*Code error/,
     });
+    expect(pill).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(pill);
+    const card = within(turns).getByRole("region", {
+      name: "What started this turn",
+    });
+    expect(
+      within(card).getByRole("region", { name: "Code error" }),
+    ).toHaveTextContent("exception:KeyError:src/agent.py:handle");
+    // The failed invocation links to its trace.
+    const link = within(card).getByRole("link", { name: FAILED.slice(0, 8) });
     expect(link).toHaveAttribute(
       "href",
       `/agents/${AGENT_ID}/invocations/${FAILED}`,
     );
-    expect(within(turns).getByText(/From code invocation/)).toBeInTheDocument();
     // The reply is Markdown.
     expect(within(turns).getByText("the rule").tagName).toBe("STRONG");
     expect(paths(calls)).not.toContain(`${BASE}/chat/timeline`);
@@ -227,7 +233,7 @@ describe("chat of a code agent", () => {
     );
   });
 
-  it("shows a new client wheel as an app note", async () => {
+  it("shows a new client wheel as an app update", async () => {
     const note = "- env/uv.lock: the app updated the hagent client library";
     transcriptApi(
       codeAgent(),
@@ -256,9 +262,13 @@ describe("chat of a code agent", () => {
     const turns = await screen.findByRole("list", {
       name: "Conversation turns",
     });
-    expect(await within(turns).findByText(note)).toBeInTheDocument();
-    expect(within(turns).getAllByText("App note").length).toBeGreaterThan(0);
-    expect(within(turns).queryByText("agent.toml update")).toBeNull();
+    await userEvent.click(
+      await within(turns).findByRole("button", { name: /App update/ }),
+    );
+    const card = within(turns).getByRole("region", { name: "App update" });
+    expect(card).toHaveTextContent("client updated");
+    expect(card).toHaveTextContent(/hagent client library in env\/uv.lock/);
+    expect(within(turns).queryByText(note)).toBeNull();
   });
 
   it("shows the steps as one bar that opens to groups and calls", async () => {
@@ -268,7 +278,8 @@ describe("chat of a code agent", () => {
     // TASK-161: one closed bar with the time, the step count and the cost.
     const bar = within(steps).getByRole("button", { name: /Worked for 30 s/ });
     expect(bar).toHaveAttribute("aria-expanded", "false");
-    expect(bar).toHaveTextContent("4 steps");
+    // TASK-162: the step count counts the tool calls only.
+    expect(bar).toHaveTextContent("2 steps");
     expect(
       within(steps).queryByRole("list", { name: "Step groups" }),
     ).toBeNull();
@@ -369,9 +380,11 @@ describe("chat of a code agent", () => {
       }),
     );
     renderApp(`/agents/${AGENT_ID}/chat`);
+    // TASK-162: plain words, never the raw error.
     expect(
-      await screen.findByText(/The turn ended with an error: ModelHTTPError/),
+      await screen.findByText(/The turn ended with an error. The trace/),
     ).toBeInTheDocument();
+    expect(screen.queryByText(/ModelHTTPError/)).toBeNull();
     expect(screen.getByText("req_refused_1").tagName).toBe("CODE");
     await user.click(
       screen.getByRole("button", { name: "Copy provider request id" }),
@@ -392,7 +405,12 @@ describe("chat of a code agent", () => {
     );
     renderApp(`/agents/${AGENT_ID}/chat`);
     expect(
-      await screen.findByText(/The turn ended with an error: limit/),
+      await screen.findByText(/The turn reached a run limit of the app/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/limit: 30/)).toBeNull();
+    // The step bar has the Stopped chip.
+    expect(
+      screen.getByRole("button", { name: /Worked.*Stopped/ }),
     ).toBeInTheDocument();
     expect(screen.queryByText(/Provider request ID/)).toBeNull();
   });
@@ -460,7 +478,7 @@ describe("chat of a code agent", () => {
     expect(long).toEqual([]);
   });
 
-  it("shows each wake reason as a bubble with the colour of its kind", async () => {
+  it("names each source in one pill and shows a section for each", async () => {
     const at = "2026-11-29T09:59:00+00:00";
     transcriptApi(
       codeAgent(),
@@ -468,7 +486,7 @@ describe("chat of a code agent", () => {
         turns: [
           turn({
             sources: [
-              { kind: "schedule", data: { at } },
+              { kind: "schedule", data: { at, cron: "0 * * * *" } },
               {
                 kind: "attention",
                 text: "Look at me",
@@ -483,24 +501,34 @@ describe("chat of a code agent", () => {
                     id: 1,
                     kind: "agent_toml_applied",
                     at,
-                    lines: ["x"],
+                    lines: ["- trigger added: wake (cron 0 * * * *)"],
                     error: null,
+                    items: [
+                      {
+                        op: "added",
+                        kind: "trigger",
+                        name: "wake",
+                        trigger_type: "time",
+                        detail: "cron 0 * * * *",
+                      },
+                    ],
                   },
                 ],
               },
               {
-                kind: "agent_toml",
-                events: [
-                  {
-                    id: 2,
-                    kind: "client_updated",
-                    at,
-                    lines: ["y"],
-                    error: null,
-                  },
-                ],
+                kind: "commit_reminder",
+                data: { dirty_since: at, count: 1, files: ["?? notes/a.md"] },
+                prompt: "Commit them.",
               },
-              { kind: "commit_reminder", data: null },
+              {
+                kind: "warning",
+                fingerprint: "log:agent:WARNING:a.py:f",
+                text: "slow sensor",
+                count: 3,
+                first_at: at,
+                last_at: at,
+                invocation_ids: [],
+              },
               ...turn().sources,
             ],
           }),
@@ -511,36 +539,101 @@ describe("chat of a code agent", () => {
     const turns = await screen.findByRole("list", {
       name: "Conversation turns",
     });
-    await within(turns).findByText("Look at me");
-    const kinds = [...turns.querySelectorAll("[data-wake-kind]")].map((e) => [
-      e.getAttribute("data-wake-kind"),
-      e.className,
+    const pill = await within(turns).findByRole("button", {
+      name: /Responding to operator/,
+    });
+    // The old schedule goes to the card only.
+    expect(pill.textContent).toBe(
+      "Responding to operatorCommit reminderApp updateCode errorAttentionWarning10:00",
+    );
+    await userEvent.click(pill);
+    const card = within(turns).getByRole("region", {
+      name: "What started this turn",
+    });
+    const names = [...card.querySelectorAll("section")].map((e) =>
+      e.getAttribute("aria-label"),
+    );
+    expect(names).toEqual([
+      "Commit reminder",
+      "Schedule from before triggers",
+      "App update",
+      "Code error",
+      "Attention from code",
+      "Warning from code",
     ]);
-    // The operator message comes first, then the other wake reasons.
-    expect(kinds.map((k) => k[0])).toEqual([
-      "chat",
-      "schedule",
-      "attention",
-      "agent_toml",
-      "app_note",
-      "other",
-      "error",
-    ]);
-    // Each wake reason is a bubble with a class of its kind; the operator
-    // message keeps the plain operator bubble.
-    for (const [kind, cls] of kinds) {
-      if (kind === "chat") {
-        expect(cls).toContain("op-message");
-        expect(cls).not.toContain("wake-");
-      } else {
-        expect(cls).toContain("chat-bubble user");
-        expect(cls).toContain(`wake-${String(kind)}`);
-      }
-    }
+    const update = within(card).getByRole("region", { name: "App update" });
+    expect(update).toHaveTextContent("Addedtime triggerwakecron 0 * * * *");
+    const commit = within(card).getByRole("region", {
+      name: "Commit reminder",
+    });
+    expect(commit).toHaveTextContent("Commit them.");
+    expect(commit).toHaveTextContent("Newnotes/a.md");
+    expect(within(card).getByText("Look at me")).toBeVisible();
+    expect(within(card).getByText("slow sensor")).toBeVisible();
+    // No raw JSON of a source shows.
+    expect(card.textContent).not.toContain("{");
   });
 
-  it("shows a warning of the code with its count and fingerprint", async () => {
-    const at = "2026-11-29T09:59:00+00:00";
+  it("shows the context and the budget next to Send, and a popover", async () => {
+    const usage = {
+      agent_id: AGENT_ID,
+      day: "2026-11-29",
+      resets_at: "2026-11-30T00:00:00+00:00",
+      agent: { spent_usd: 26.5, reserved_usd: 0.2, budget_usd: 50 },
+      installation: { spent_usd: 53.21, reserved_usd: 0, budget_usd: 120 },
+      usage: {
+        model_calls: 962,
+        input_tokens: 83_200_000,
+        cache_read_tokens: 74_048_000,
+        output_tokens: 154_000,
+        reasoning_tokens: 31_000,
+      },
+    };
+    const context = {
+      used_tokens: 154_000,
+      limit_tokens: 260_000,
+      fraction: 0.5923,
+      resolved: true,
+    };
+    const { calls } = transcriptApi(
+      codeAgent(),
+      page({ turns: [turn({ context })] }),
+      (call) =>
+        call.path === `${BASE}/usage/today`
+          ? { status: 200, body: usage }
+          : undefined,
+    );
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const button = await screen.findByRole("button", {
+      name: "Status and usage: context 59%, budget $26.70 of $50",
+    });
+    expect(button).toHaveTextContent("59%$26.70 / $50");
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    expect(paths(calls)).toContain(`${BASE}/usage/today`);
+    // A tap opens the popover; Escape closes it.
+    await userEvent.click(button);
+    const pop = screen.getByRole("dialog", { name: "Status and usage" });
+    expect(
+      within(pop).getByRole("region", { name: "Context" }),
+    ).toHaveTextContent("154k of 260k tokens · 59%");
+    const budget = within(pop).getByRole("region", { name: "Budget" });
+    expect(budget).toHaveTextContent("Agent$26.70 of $50");
+    expect(budget).toHaveTextContent("Installation$53.21 of $120");
+    expect(
+      within(budget).getByRole("link", { name: "Change" }),
+    ).toHaveAttribute("href", "/settings");
+    const agent = within(pop).getByRole("region", { name: "Agent" });
+    expect(agent).toHaveTextContent("Model calls962");
+    expect(agent).toHaveTextContent("Input tokens83.2M · 89% from cache");
+    expect(agent).toHaveTextContent("Output tokens154k");
+    expect(agent).toHaveTextContent("Reasoning tokens31k");
+    await userEvent.keyboard("{Escape}");
+    expect(
+      screen.queryByRole("dialog", { name: "Status and usage" }),
+    ).toBeNull();
+  });
+
+  it("shows a goal follow-up alone as a plain pill with no card", async () => {
     transcriptApi(
       codeAgent(),
       page({
@@ -548,13 +641,8 @@ describe("chat of a code agent", () => {
           turn({
             sources: [
               {
-                kind: "warning",
-                fingerprint: "log:agent:WARNING:a.py:f",
-                text: "slow sensor",
-                count: 3,
-                first_at: at,
-                last_at: at,
-                invocation_ids: [],
+                kind: "resume",
+                data: { turn_id: 6, cause: "goal", at: "x", attempt: 1 },
               },
             ],
           }),
@@ -565,11 +653,10 @@ describe("chat of a code agent", () => {
     const turns = await screen.findByRole("list", {
       name: "Conversation turns",
     });
-    await within(turns).findByText("Warning logged by the code");
-    expect(within(turns).getByText("log:agent:WARNING:a.py:f")).toBeVisible();
-    expect(turns.querySelector("[data-wake-kind]")?.className).toContain(
-      "wake-attention",
-    );
+    expect(
+      await within(turns).findByText(/goal follow-up/),
+    ).toBeInTheDocument();
+    expect(within(turns).queryByRole("button", { name: /Resumed/ })).toBeNull();
   });
 
   it("shows the model of the turn and marks a step on another model", async () => {

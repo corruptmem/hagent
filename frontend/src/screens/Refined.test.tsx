@@ -361,16 +361,21 @@ describe("turn markers and the trigger card", () => {
     chatApi({ turns: [turn(), trigger] });
     renderApp(`/agents/${AGENT_ID}/chat`);
     expect(await screen.findByText("Responding to operator")).toBeVisible();
-    // The marker is a pill; the card opens under it.
+    // The marker is a pill; the card opens under it (TASK-162: one card
+    // for all sources of the turn, a section for each).
     const marker = screen.getByRole("button", { name: /Trigger door_watch/ });
     expect(marker).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByTestId("trigger-card")).toBeNull();
+    expect(
+      screen.queryByRole("region", { name: "Trigger door_watch" }),
+    ).toBeNull();
     await userEvent.click(marker);
-    const card = screen.getByTestId("trigger-card");
+    const card = screen.getByRole("region", { name: "Trigger door_watch" });
     expect(card).toHaveTextContent("Event");
-    expect(card).toHaveTextContent("Delivered to conversation");
+    expect(card).toHaveTextContent("To conversation");
     expect(card).toHaveTextContent("State of 2 entities · debounce 30 s");
-    expect(card).toHaveTextContent("3 changes merged");
+    expect(card).toHaveTextContent("3 changes in the 30 s debounce window");
+    // The watched entities fold behind a link.
+    expect(card).not.toHaveTextContent("sensor.example_twosensor");
     const changes = within(card).getAllByRole("listitem");
     expect(changes[0]).toHaveTextContent("sensor.example_one");
     expect(changes[0]).toHaveTextContent("off → on");
@@ -430,15 +435,17 @@ describe("turn markers and the trigger card", () => {
     });
     renderApp(`/agents/${AGENT_ID}/chat`);
     const pill = await screen.findByRole("button", { name: /Trigger wake/ });
-    // The pill shows the fire time (the due time), not the turn start
-    // (review nit 7).
-    expect(pill).toHaveTextContent(clockTime("2026-12-01T09:59:00+00:00"));
-    expect(pill).not.toHaveTextContent(clockTime("2026-12-01T10:00:00+00:00"));
+    // TASK-162: the pill shows the fire time (the start of the turn); the
+    // due time goes in the card.
+    expect(pill).toHaveTextContent(clockTime("2026-12-01T10:00:00+00:00"));
+    expect(pill).not.toHaveTextContent(clockTime("2026-12-01T09:59:00+00:00"));
     await userEvent.click(pill);
-    const card = screen.getByTestId("trigger-card");
+    const card = screen.getByRole("region", { name: "Trigger wake" });
     expect(card).toHaveTextContent("Time");
     expect(card).toHaveTextContent("every_seconds = 3600 every 1 h");
-    expect(card).toHaveTextContent("· due");
+    expect(card).toHaveTextContent(
+      `Due${clockTime("2026-12-01T09:59:00+00:00")}`,
+    );
     await waitFor(() => {
       expect(card).toHaveTextContent("· next");
     });
@@ -506,12 +513,15 @@ describe("turn steps", () => {
     expect(bar).toHaveTextContent("1 failed");
     expect(bar).toHaveTextContent("main-model");
     expect(bar).toHaveTextContent("$1.68");
-    // Both texts of the agent show; the raw arguments do not.
-    expect(screen.getByText("I fix it now.")).toBeVisible();
+    // The final text shows; the progress text shows only inside the
+    // steps (TASK-162); the raw arguments do not show.
+    expect(screen.queryByText("I fix it now.")).toBeNull();
     expect(screen.getByText("One test fails.")).toBeVisible();
     expect(screen.queryByText(/"pattern"/)).toBeNull();
     await userEvent.click(bar);
     const groups = within(steps).getByRole("list", { name: "Step groups" });
+    expect(within(groups).getByText("I fix it now.")).toBeVisible();
+    expect(within(groups).getByText("Progress note")).toBeVisible();
     const rows = within(groups).getAllByRole("button");
     expect(rows.map((r) => r.textContent)).toEqual([
       "Read code and notes×2 · 0:02",

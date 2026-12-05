@@ -50,9 +50,10 @@ export function ago(value: string, now: number = Date.now()): string {
   return formatDate(value, "date");
 }
 
-/** The local time of day of an ISO time, for example "14:05". */
+/** The local time of day of an ISO time on a 24-hour clock, with no
+ * seconds: "14:05", "09:30" (TASK-162). */
 export function clockTime(value: string): string {
-  return formatDate(value, "time");
+  return formatDate(value, "clock");
 }
 
 /** The local calendar day of an ISO time, as a key. */
