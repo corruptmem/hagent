@@ -9,14 +9,15 @@ Scope rules:
   the invocation, never from the arguments. Rule statistics need a rule
   that the agent owns. ``memory.read_turn`` needs a turn that the agent
   owns.
-- ``self``: the scope is the agent's own rules, schedules and
-  subscriptions. A change needs an item that the agent owns. Each spec kind
-  has a strict model: unknown keys fail. A state subscription must name
-  entities in the read scope. Other event types need the ``admin`` level,
-  because events carry data about entities outside the scope. No level can
-  subscribe to ``call_service``: its data holds the action IDs of approval
-  notifications. Schedule specs are a timer or a cron schedule; the
-  scheduler store also checks the definition limits (task-15). Rule specs
+- ``self``: the scope is the agent's own rules, triggers, outputs and
+  devices. A change needs an item that the agent owns. Each spec kind
+  has a strict model: unknown keys fail. An event trigger on state changes
+  must name entities in the read scope. Other event types need the
+  ``admin`` level, because events carry data about entities outside the
+  scope. No level can subscribe to ``call_service``: its data holds the
+  action IDs of approval notifications. A time trigger is a cron
+  expression, an interval or a one-off time; the scheduler store also
+  checks the definition limits (task-15, TASK-160). Rule specs
   have a strict model and scope checks (``rules/checks.py``, task-13).
   The pipeline tools are in ``tools/pipeline_tools.py`` (task-51.1).
 """
@@ -27,7 +28,7 @@ import json
 import re
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     AfterValidator,
@@ -132,7 +133,7 @@ def _history(env: ToolEnv) -> HistoryStore:
 
 def _agent_state(env: ToolEnv) -> AgentStateStore:
     if env.agent_state is None:
-        msg = "rules, schedules and subscriptions are not available yet"
+        msg = "rules and triggers are not available yet"
         raise ToolUnavailableError(msg)
     return env.agent_state
 
@@ -628,7 +629,9 @@ class ExportInvocations(Tool):
 
 # -------------------------------------------------------------------- self
 
-Kind = Literal["rule", "schedule", "subscription", "output", "device"]
+Kind = Literal["rule", "trigger", "output", "device", "schedule", "subscription"]
+# The kinds before TASK-160. A call with one fails with ``renamed``.
+OLD_KINDS = frozenset({"schedule", "subscription"})
 Spec = dict[str, JsonValue]
 
 
@@ -638,64 +641,33 @@ class _SpecModel(BaseModel):
 
 Debounce = Annotated[float, Field(ge=0, le=86400)]
 
-
-class StateSubscriptionSpec(_SpecModel):
-    """A subscription to state changes of entities in the read scope."""
-
-    event_type: Literal["state_changed"] = "state_changed"
-    entity_ids: EntityIds
-    debounce_seconds: Debounce | None = None
-    include_own_writes: bool = False
-
-
 # Event types that no agent can subscribe to, at any level. A call_service
 # event carries the full service data of every call, also the action IDs of
 # the app's approval notifications. An agent that saw them could send its
 # own notification with a real accept action (task-16 review, M3).
 DENIED_EVENT_TYPES = frozenset({"call_service"})
 
-
-class EventSubscriptionSpec(_SpecModel):
-    """A subscription to another HA event type (``admin`` only)."""
-
-    event_type: Annotated[str, StringConstraints(pattern=r"^[a-z0-9_]{1,64}$")]
-    debounce_seconds: Debounce | None = None
-
-
 type SpecCheck = Callable[[ToolContext, ToolEnv, Spec], dict[str, Any]]
 
-
-def _subscription_spec(ctx: ToolContext, env: ToolEnv, spec: Spec) -> dict[str, Any]:
-    event_type = spec.get("event_type", "state_changed")
-    model: type[_SpecModel]
-    if event_type in DENIED_EVENT_TYPES:
-        raise ScopeDeniedError(
-            "event_not_permitted",
-            f"no agent can subscribe to {event_type} events",
-        )
-    if event_type == "state_changed":
-        model = StateSubscriptionSpec
-    elif ctx.definition.tools.ha.level != "admin":
-        raise ScopeDeniedError(
-            "event_not_permitted",
-            "only state subscriptions are permitted below the admin level",
-        )
-    else:
-        model = EventSubscriptionSpec
-    try:
-        checked = model.model_validate(spec)
-    except ValidationError as err:
-        raise ScopeDeniedError("invalid_spec", _spec_message(err)) from err
-    if isinstance(checked, StateSubscriptionSpec):
-        check_read(scope_of(ctx, env), checked.entity_ids)
-    return checked.model_dump(exclude_none=True)
-
-
-# ------------------------------------------------------------- schedules
+# ------------------------------------------------------------- triggers
+#
+# A trigger (TASK-160) starts an invocation of its agent. Its type is
+# ``time`` (a cron expression, an interval or a one-off time) or ``event``
+# (HA state changes of named entities, or an HA event type). ``deliver``
+# says where the invocation goes: ``code`` (the handle() function of a code
+# agent, the handlers of a pipeline agent) or ``conversation`` (an LLM turn
+# of the agent). ``instructions`` travels with the invocation.
 
 MAX_TIMER_DELAY = 366 * 86_400
-MAX_SCHEDULE_DATA_CHARS = 4000
+MAX_TRIGGER_DATA_CHARS = 4000
+MAX_INSTRUCTIONS_CHARS = 4000
 Note = Annotated[str, StringConstraints(max_length=500)]
+Instructions = Annotated[
+    str, StringConstraints(min_length=1, max_length=MAX_INSTRUCTIONS_CHARS)
+]
+type Delivery = Literal["code", "conversation"]
+DELIVERIES: tuple[Delivery, ...] = ("code", "conversation")
+EventType = Annotated[str, StringConstraints(pattern=r"^[a-z0-9_]{1,64}$")]
 
 
 def _aware_iso(value: str) -> str:
@@ -722,84 +694,143 @@ AwareTime = Annotated[str, StringConstraints(max_length=40), AfterValidator(_awa
 ScheduleCron = Annotated[Cron, AfterValidator(_cron_days)]
 
 
-class _ScheduleSpec(_SpecModel):
-    review: bool = False
+class _TriggerSpec(_SpecModel):
+    """The fields of each trigger.
+
+    - ``instructions``: text for the receiver. A code delivery gets it as
+      ``instructions`` of the invocation; a conversation delivery puts it
+      into the wake message of the turn.
+    - ``deliver``: ``code`` (the default) or ``conversation``.
+    - ``note``: a short label. ``data``: JSON data for the code.
+    """
+
+    instructions: Instructions | None = None
+    deliver: Delivery = "code"
     note: Note | None = None
     data: dict[str, JsonValue] | None = None
 
     @model_validator(mode="after")
-    def _check_data(self) -> _ScheduleSpec:
+    def _check_data(self) -> Self:
         if self.data is not None:
             size = len(json.dumps(self.data, ensure_ascii=False))
-            if size > MAX_SCHEDULE_DATA_CHARS:
-                msg = f"data must be at most {MAX_SCHEDULE_DATA_CHARS} characters"
+            if size > MAX_TRIGGER_DATA_CHARS:
+                msg = f"data must be at most {MAX_TRIGGER_DATA_CHARS} characters"
                 raise ValueError(msg)
         return self
 
 
-class TimerScheduleSpec(_ScheduleSpec):
-    """A timer: one invocation after ``delay_seconds``, or at ``at``.
+class TimeTriggerSpec(_TriggerSpec):
+    """A time trigger: set exactly one of ``cron`` (a 5-field cron
+    expression in the local time zone), ``every_seconds`` (a fixed
+    interval), ``delay_seconds`` or ``at`` (a one-off time: the trigger
+    fires once and then goes)."""
 
-    ``review`` makes the invocation a review (design section 14): the
-    caller data gets ``review`` with the reason ``schedule``, and the
-    fallback gets the wake-up note. The source stays ``schedule``, so the
-    handlers see the invocation first (task-59).
-    ``note`` and ``data`` go to the invocation as caller data.
-    """
-
-    type: Literal["timer"]
+    type: Literal["time"]
+    cron: ScheduleCron | None = None
+    every_seconds: Annotated[int, Field(ge=1, le=MAX_TIMER_DELAY)] | None = None
     delay_seconds: Annotated[int, Field(ge=1, le=MAX_TIMER_DELAY)] | None = None
     at: AwareTime | None = None
 
     @model_validator(mode="after")
-    def _check_time(self) -> TimerScheduleSpec:
-        if (self.delay_seconds is None) == (self.at is None):
-            msg = "set exactly one of delay_seconds and at"
+    def _check_time(self) -> Self:
+        given = [
+            self.cron is not None,
+            self.every_seconds is not None,
+            self.delay_seconds is not None,
+            self.at is not None,
+        ]
+        if sum(given) != 1:
+            msg = "set exactly one of cron, every_seconds, delay_seconds and at"
             raise ValueError(msg)
         return self
 
 
-class CronScheduleSpec(_ScheduleSpec):
-    """A cron schedule: a 5-field cron expression in the local time zone."""
+class EventTriggerSpec(_TriggerSpec):
+    """An event trigger: set exactly one of ``entity_ids`` (state changes of
+    these exact entities, in the read scope) and ``event_type`` (another HA
+    event type, ``admin`` level only). ``include_own_writes`` applies to
+    state changes only."""
 
-    type: Literal["cron"]
-    cron: ScheduleCron
+    type: Literal["event"]
+    entity_ids: EntityIds | None = None
+    event_type: EventType | None = None
+    debounce_seconds: Debounce | None = None
+    include_own_writes: bool | None = None
+
+    @model_validator(mode="after")
+    def _check_event(self) -> Self:
+        if (self.entity_ids is None) == (self.event_type is None):
+            msg = "set exactly one of entity_ids and event_type"
+            raise ValueError(msg)
+        if self.event_type == "state_changed":
+            msg = "for state changes set entity_ids, not event_type"
+            raise ValueError(msg)
+        if self.event_type is not None and self.include_own_writes is not None:
+            msg = "include_own_writes applies to entity_ids only"
+            raise ValueError(msg)
+        return self
 
 
-class IntervalScheduleSpec(_ScheduleSpec):
-    """A fixed interval: one invocation each ``every_seconds``.
+def trigger_dump(model: _TriggerSpec) -> dict[str, Any]:
+    """The stored form of a checked trigger spec. A state change trigger
+    always holds ``include_own_writes``, so that two forms of one trigger
+    compare equal."""
+    data = model.model_dump(exclude_none=True)
+    if data.get("type") == "event" and "entity_ids" in data:
+        data["include_own_writes"] = bool(data.get("include_own_writes"))
+    return data
 
-    Only the agent.toml of a code agent declares one (task-66.6). The self
-    tools refuse it, so pipeline agents keep timers and cron schedules.
-    """
 
-    type: Literal["interval"]
-    every_seconds: Annotated[int, Field(ge=1, le=MAX_TIMER_DELAY)]
+def time_kind(spec: Mapping[str, Any]) -> Literal["timer", "cron", "interval"]:
+    """The kind of a time trigger: a one-off ``timer``, ``cron`` or
+    ``interval``."""
+    if "cron" in spec:
+        return "cron"
+    if "every_seconds" in spec:
+        return "interval"
+    return "timer"
 
 
-def _schedule_spec(ctx: ToolContext, env: ToolEnv, spec: Spec) -> dict[str, Any]:
-    """Check a schedule spec. The store checks the time limits again."""
+def event_type_of(spec: Mapping[str, Any]) -> str:
+    """The HA event type of an event trigger."""
+    return str(spec.get("event_type") or "state_changed")
+
+
+def _trigger_spec(ctx: ToolContext, env: ToolEnv, spec: Spec) -> dict[str, Any]:
+    """Check a trigger spec. The scheduler checks the time limits again."""
     kind = spec.get("type")
-    model: type[_ScheduleSpec]
-    if kind == "timer":
-        model = TimerScheduleSpec
-    elif kind == "cron":
-        model = CronScheduleSpec
+    model: type[_TriggerSpec]
+    if kind == "time":
+        model = TimeTriggerSpec
+    elif kind == "event":
+        model = EventTriggerSpec
+        event_type = spec.get("event_type")
+        if event_type in DENIED_EVENT_TYPES:
+            raise ScopeDeniedError(
+                "event_not_permitted",
+                f"no agent can subscribe to {event_type} events",
+            )
+        if event_type is not None and ctx.definition.tools.ha.level != "admin":
+            raise ScopeDeniedError(
+                "event_not_permitted",
+                "only state changes (entity_ids) are permitted below the admin level",
+            )
     else:
-        raise ScopeDeniedError("invalid_spec", 'spec.type: must be "timer" or "cron"')
+        raise ScopeDeniedError("invalid_spec", 'spec.type: must be "time" or "event"')
     try:
         checked = model.model_validate(spec)
     except ValidationError as err:
         raise ScopeDeniedError("invalid_spec", _spec_message(err)) from err
-    minimum = ctx.definition.scheduling.min_interval_seconds
-    if isinstance(checked, TimerScheduleSpec) and (
-        checked.delay_seconds is not None and checked.delay_seconds < minimum
-    ):
-        raise ScopeDeniedError(
-            "min_interval",
-            f"a timer must be at least {minimum} seconds in the future",
-        )
-    return checked.model_dump(exclude_none=True)
+    if isinstance(checked, EventTriggerSpec) and checked.entity_ids is not None:
+        check_read(scope_of(ctx, env), checked.entity_ids)
+    if isinstance(checked, TimeTriggerSpec) and checked.delay_seconds is not None:
+        minimum = ctx.definition.scheduling.min_interval_seconds
+        if checked.delay_seconds < minimum:
+            raise ScopeDeniedError(
+                "min_interval",
+                f"a one-off trigger must be at least {minimum} seconds in the future",
+            )
+    return trigger_dump(checked)
 
 
 def _spec_message(err: ValidationError) -> str:
@@ -847,10 +878,9 @@ def _device_spec(ctx: ToolContext, env: ToolEnv, spec: Spec) -> dict[str, Any]:
 
 # The seam for the spec kinds. A kind without an entry is not supported yet.
 # Rules (task-13): rules/checks.py, checked again before each rule run.
-# The scheduler runs the subscription check again before each delivery.
+# The scheduler runs the trigger check again before each event delivery.
 SPEC_CHECKS: dict[StateKind, SpecCheck] = {
-    "subscription": _subscription_spec,
-    "schedule": _schedule_spec,
+    "trigger": _trigger_spec,
     "rule": _rule_spec,
     "output": _output_spec,
     "device": _device_spec,
@@ -876,7 +906,18 @@ async def check_spec_skills(
     await check_output_keys(ctx, env, spec)
 
 
+def require_current_kind(kind: str) -> None:
+    """Refuse a kind that TASK-160 renamed. The error names the new kind."""
+    if kind in OLD_KINDS:
+        raise ScopeDeniedError(
+            "renamed",
+            f"the kind {kind} is now the kind trigger: a time trigger "
+            '(type "time") or an event trigger (type "event")',
+        )
+
+
 def _require_supported(kind: StateKind) -> SpecCheck:
+    require_current_kind(kind)
     check = SPEC_CHECKS.get(kind)
     if check is None:
         raise ScopeDeniedError(
@@ -889,6 +930,7 @@ def _require_supported(kind: StateKind) -> SpecCheck:
 async def _check_owner(
     ctx: ToolContext, env: ToolEnv, kind: StateKind, item_id: str
 ) -> None:
+    require_current_kind(kind)
     owner = await _agent_state(env).owner(kind, item_id)
     if owner != ctx.agent.id:
         raise ScopeDeniedError("not_owner", f"the {kind} does not belong to the agent")
@@ -901,19 +943,21 @@ class SelfListArgs(Args):
 
 
 class SelfList(Tool):
-    """List the agent's rules, schedules or subscriptions."""
+    """List the agent's rules, triggers, outputs or devices."""
 
     name = "self.list"
     group = "self"
     description = (
-        "List your rules, schedules, subscriptions, managed outputs (kind "
-        "output, with their current values) or managed devices (kind device)."
+        "List your rules, triggers (kind trigger, with the next due time), "
+        "managed outputs (kind output, with their current values) or managed "
+        "devices (kind device)."
     )
     args_model = SelfListArgs
 
     async def authorize(
         self, ctx: ToolContext, env: ToolEnv, args: SelfListArgs
     ) -> Prepared:
+        require_current_kind(args.kind)
         return Prepared(args.model_dump(), args.kind)
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
@@ -928,18 +972,25 @@ class SelfCreateArgs(Args):
 
 
 # The kinds that agent.toml owns for a code agent.
-_DECLARED_KINDS: frozenset[str] = frozenset(
-    {"schedule", "subscription", "output", "device"}
-)
+_DECLARED_KINDS: frozenset[str] = frozenset({"trigger", "output", "device"})
 
 
 class SelfCreate(Tool):
-    """Create a rule, a schedule or a subscription for the agent."""
+    """Create a rule, a trigger, an output or a device for the agent."""
 
     name = "self.create"
     group = "self"
     description = (
-        "Create a rule, a schedule or a subscription. A rule is a handler of "
+        "Create a rule, a trigger, a managed output or a managed device. A "
+        "trigger (kind trigger) starts an invocation of you. spec.type is "
+        "time (exactly one of cron, every_seconds, delay_seconds or at: a "
+        "one-off time with a UTC offset) or event (entity_ids: state changes "
+        "of these entities, or event_type: another HA event type, admin "
+        "only; optional debounce_seconds and include_own_writes). "
+        "spec.deliver is code (the default: your handlers) or conversation "
+        "(a turn of your conversation, without the handlers). "
+        "spec.instructions is text that the invocation or the turn gets; "
+        "optional note and data. A rule is a handler of "
         "your pipeline. Its action type sets the handler type: template or "
         "python (a rule handler), decision (a decision-model handler; "
         "action.model names an allowed decision model, else the pipeline "
@@ -970,6 +1021,7 @@ class SelfCreate(Tool):
     async def authorize(
         self, ctx: ToolContext, env: ToolEnv, args: SelfCreateArgs
     ) -> Prepared:
+        require_current_kind(args.kind)
         if ctx.agent.definition.kind == "code" and args.kind in _DECLARED_KINDS:
             # agent.toml owns these items: the next reload deletes an item
             # that the file does not declare (design-code-first 6).
@@ -997,12 +1049,12 @@ class SelfUpdateArgs(Args):
 
 
 class SelfUpdate(Tool):
-    """Change one of the agent's rules, schedules or subscriptions."""
+    """Change one of the agent's rules, triggers, outputs or devices."""
 
     name = "self.update"
     group = "self"
     description = (
-        "Change one of your rules, schedules, subscriptions, managed outputs "
+        "Change one of your rules, triggers, managed outputs "
         "or managed devices. The key and the platform of an output and the "
         "key of a device cannot change. Change the device of an output to "
         "move it."
@@ -1040,7 +1092,7 @@ class SelfEnable(Tool):
 
     name = "self.set_enabled"
     group = "self"
-    description = "Turn one of your rules, schedules or subscriptions on or off."
+    description = "Turn one of your rules or triggers on or off."
     args_model = SelfEnableArgs
     writes = True
 
@@ -1071,7 +1123,7 @@ class SelfDelete(Tool):
     name = "self.delete"
     group = "self"
     description = (
-        "Delete one of your rules, schedules, subscriptions, managed outputs "
+        "Delete one of your rules, triggers, managed outputs "
         "or managed devices. HA removes the entity of a deleted output. A "
         "device that outputs still use cannot be deleted (device_in_use): "
         "move or delete the outputs first."

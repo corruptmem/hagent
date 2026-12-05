@@ -6,14 +6,17 @@ conversation turn only for them:
 - **Intake.** The runtime reports each invocation record (``record``), each
   reload point that did not start (``failure``), each invalid
   ``agent.toml`` and each restored protected file. The change requests
-  report each decision (``request_decision``, TASK-66.9), and the chat each
-  message (``chat``). No invocation starts a turn: an intake only merges a
-  reason into the pending wake of the agent (``wakes.Wake``). A turn
-  starts at the next ``tick``, so a burst of failures merges into one turn.
+  report each decision (``request_decision``, TASK-66.9), the chat each
+  message (``chat``), and the scheduler each fire of a trigger with
+  ``deliver = "conversation"`` (``trigger``, TASK-160). No invocation
+  starts a turn: an intake only merges a reason into the pending wake of
+  the agent (``wakes.Wake``). A turn starts at the next ``tick``, so a
+  burst of failures merges into one turn.
   Only a chat message starts a turn at once: a person waits.
-- **Timers.** ``tick`` checks the pending wakes against the pacing.
-  ``check_schedules`` adds the ``schedule`` reason for the ``[wake]`` cron
-  of ``agent.toml``, or 24 hours after the last turn. ``check_dirty`` adds
+- **Timers.** ``tick`` checks the pending wakes against the pacing. The
+  service has no wake schedule of its own: a conversation trigger of the
+  agent is the only timed cause of a turn (TASK-160). ``check_attempts``
+  closes the fix attempts that stayed quiet. ``check_dirty`` adds
   the ``commit_reminder`` reason for a tree that stays dirty for the
   reminder interval. ``check_stale_outputs`` adds one ``error`` reason for
   each new set of stale required outputs (TASK-126, see
@@ -138,7 +141,6 @@ from hagent_app.code.wake_store import FingerprintRow
 from hagent_app.code.wakes import DAY, Failure, Wake, WarningEntry, admit
 from hagent_app.providers.errors import provider_request_id
 from hagent_app.providers.meter import OperatorTurn, current_operator
-from hagent_app.scheduler.cron import cron_trigger
 from hagent_app.storage.database import transaction
 
 if TYPE_CHECKING:
@@ -165,8 +167,6 @@ class _NoMergeError(Exception):
 TICK_SECONDS = 30.0
 SCHEDULE_CHECK_SECONDS = 60.0
 DIRTY_CHECK_SECONDS = 15 * 60.0
-# With no [wake] schedule, a turn starts this long after the last turn.
-DEFAULT_WAKE = timedelta(hours=24)
 # The most changed paths that a commit reminder shows.
 MAX_REMINDER_FILES = 50
 # The change event topic of the wake state of an agent.
@@ -338,8 +338,9 @@ class WakeParts:
 
     - ``enabled``: the setting ``code_agents``.
     - ``repos``: the repository service, for the dirty check.
-    - ``wake_cron``: the ``[wake]`` cron of the last valid ``agent.toml``
-      of an agent, or ``None``.
+    - ``next_conversation``: the next due time of the conversation
+      triggers of an agent, or ``None`` (TASK-160). The cache expiry check
+      uses it.
     - ``budget_left``: the rest of the daily budget of an agent in USD, or
       ``None`` when the app cannot tell. 0 or less while a budget that the
       agent pays from is spent (TASK-131). With it, no turn starts while
@@ -358,7 +359,7 @@ class WakeParts:
     db: Database
     enabled: Callable[[], bool]
     repos: Callable[[], RepoService | None] = lambda: None
-    wake_cron: Callable[[str], Awaitable[str | None]] | None = None
+    next_conversation: Callable[[str], Awaitable[datetime | None]] | None = None
     time_zone: Callable[[], tzinfo] = lambda: UTC
     events: ChangeEvents | None = None
     budget_left: Callable[[str], Awaitable[Decimal | None]] | None = None
@@ -436,22 +437,6 @@ def _minutes(seconds: float) -> str:
     if minutes < _SHOW_MINUTES:
         return f"{minutes} min"
     return f"{minutes // 60} h"
-
-
-def next_fire(cron: str, zone: tzinfo, after: datetime) -> datetime | None:
-    """The first fire of ``cron`` strictly after ``after``, the time of the
-    last schedule check (TASK-128).
-
-    APScheduler rounds its start time up to a whole second. Before, the
-    check started at ``after`` plus one second. A check at 10:59:59.4 then
-    started at 11:00:00.4, which rounds up to 11:00:01, and the 11:00 fire
-    was lost. Cron fires fall on whole seconds, so a start one microsecond
-    after ``after`` skips no fire. A check at 11:00:00.000000 already
-    counted the 11:00 fire, and the next check does not count it again."""
-    fire: datetime | None = cron_trigger(cron, zone).get_next_fire_time(
-        None, after + timedelta(microseconds=1)
-    )
-    return fire
 
 
 def stale_text(stale: Sequence[StaleOutput], now: datetime) -> str:
@@ -1068,6 +1053,12 @@ class Waker:
         if merged:
             self._kick(agent_id)
         return merged
+
+    async def trigger(self, agent_id: str, block: Mapping[str, Any]) -> None:
+        """Merge one fire of a trigger with ``deliver = "conversation"``
+        (TASK-160). The scheduler applied the limits of the core already.
+        The next ``tick`` starts the turn."""
+        await self._merge(agent_id, lambda wake: wake.add_trigger(dict(block)))
 
     async def chat(self, agent_id: str, message: Mapping[str, Any]) -> None:
         """Merge one chat message as it is, with no ticket. A turn starts
@@ -1876,69 +1867,21 @@ class Waker:
         for agent_id in agents:
             await self.maybe_start(agent_id)
 
-    async def check_schedules(self) -> None:
-        """Add the ``schedule`` reason for each due wake schedule."""
+    async def check_attempts(self) -> None:
+        """Close the fix attempts of each agent that stayed quiet."""
         if not self.enabled():
             return
         for agent in await self._code_agents():
             try:
                 await self.close_quiet_attempts(agent)
-                await self._check_schedule(agent)
             except Exception:
-                _LOG.exception(
-                    "code agent %s: the wake schedule check failed", agent.id
-                )
-
-    async def _check_schedule(self, agent: Agent) -> None:
-        cron = None
-        if self.parts.wake_cron is not None:
-            cron = await self.parts.wake_cron(agent.id)
-        now = self.parts.now()
-        last_turn = await self.parts.db.run(
-            lambda c: wake_store.last_turn_at(c, agent.id)
-        )
-        zone = self.parts.time_zone()
-
-        def check(conn: sqlite3.Connection) -> None:
-            with transaction(conn):
-                row = wake_store.load(conn, agent.id)
-                checked = row.schedule_checked_at
-                row.schedule_checked_at = now.isoformat()
-                due: dict[str, Any] | None = None
-                if cron is not None:
-                    if checked is not None:
-                        fire = next_fire(cron, zone, datetime.fromisoformat(checked))
-                        if fire is not None and fire <= now:
-                            due = {"at": fire.astimezone(UTC).isoformat(), "cron": cron}
-                        _LOG.debug(
-                            "code agent %s: wake cron %r checked at %s: next fire "
-                            "after %s is %s: %s",
-                            agent.id,
-                            cron,
-                            now.isoformat(),
-                            checked,
-                            None if fire is None else fire.isoformat(),
-                            "due" if due is not None else "not due",
-                        )
-                else:
-                    base = datetime.fromisoformat(last_turn or agent.created_at)
-                    if now - base >= DEFAULT_WAKE:
-                        due = {
-                            "at": (base + DEFAULT_WAKE).isoformat(),
-                            "every_hours": int(DEFAULT_WAKE.total_seconds() // 3600),
-                        }
-                if due is not None:
-                    row.wake.add_schedule(due)
-                wake_store.save(conn, agent.id, row, now.isoformat())
-
-        async with self._state(agent.id).lock:
-            await self.parts.db.run(check)
+                _LOG.exception("code agent %s: the attempt check failed", agent.id)
 
     async def check_cache_expiry(self) -> None:
         """Start a cache expiry compaction for each agent that has one due
         (TASK-99). Only an idle agent gets one: no turn runs, the pending
-        wake is empty, the daily budget is not spent, and no ``[wake]``
-        schedule (or the default wake) fires before the cache expires. The
+        wake is empty, the daily budget is not spent, and no conversation
+        trigger fires before the cache expires (TASK-160). The
         compaction holds the turn slot of the agent, like a turn: a reason
         that arrives meanwhile starts its turn after the compaction."""
         compactor = self.compactor
@@ -1958,27 +1901,13 @@ class Waker:
         return row.wake.empty()
 
     async def _wake_before(self, agent: Agent, at: datetime) -> bool:
-        """True when the wake schedule of the agent fires at or before
+        """True when a conversation trigger of the agent fires at or before
         ``at``: then the turn reads the warm cache, and a compaction would
         stack with it."""
-        cron = None
-        if self.parts.wake_cron is not None:
-            cron = await self.parts.wake_cron(agent.id)
-        now = self.parts.now()
-        if cron is not None:
-            row = await self.parts.db.run(lambda c: wake_store.load(c, agent.id))
-            checked = row.schedule_checked_at
-            zone = self.parts.time_zone()
-            if checked is not None:
-                fire = next_fire(cron, zone, datetime.fromisoformat(checked))
-            else:
-                fire = cron_trigger(cron, zone).get_next_fire_time(None, now)
-            return fire is not None and fire <= at
-        last_turn = await self.parts.db.run(
-            lambda c: wake_store.last_turn_at(c, agent.id)
-        )
-        base = datetime.fromisoformat(last_turn or agent.created_at)
-        return base + DEFAULT_WAKE <= at
+        if self.parts.next_conversation is None:
+            return False
+        fire = await self.parts.next_conversation(agent.id)
+        return fire is not None and fire <= at
 
     async def _check_expiry(self, agent: Agent, compactor: CacheCompactor) -> None:
         if not await self._idle(agent.id) or not await self._budget_ok(agent.id):

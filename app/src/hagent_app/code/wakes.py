@@ -54,7 +54,7 @@ from typing import Any, Literal
 from hagent_app.code.contract import fingerprint_part
 
 type ReasonKind = Literal[
-    "schedule",
+    "trigger",
     "error",
     "invalid_result",
     "attention",
@@ -65,7 +65,7 @@ type ReasonKind = Literal[
     "resume",
 ]
 REASONS: tuple[ReasonKind, ...] = (
-    "schedule",
+    "trigger",
     "error",
     "invalid_result",
     "attention",
@@ -90,8 +90,12 @@ MAX_RESULT_CHARS = 4000
 # The most entries of each kind in one pending wake. More distinct
 # fingerprints or texts merge into the counter ``dropped``.
 MAX_ENTRIES = 50
-# The most request decisions and chat messages in one pending wake.
+# The most request decisions, chat messages and triggers in one pending
+# wake.
 MAX_ITEMS = 50
+# The most changes or events that the entry of one event trigger keeps: the
+# newest ones (TASK-160).
+MAX_TRIGGER_CHANGES = 10
 DAY = timedelta(hours=24)
 # The fixed pacing of the issues turns (TASK-82.4).
 ISSUE_INTERVAL = timedelta(minutes=10)
@@ -388,7 +392,12 @@ class WarningEntry:
 class Wake:
     """The pending wake of one agent: the merged wake reasons.
 
-    - ``schedule``: the time and the cause of the due schedule, or ``None``.
+    - ``triggers``: the trigger blocks of the triggers with ``deliver =
+      "conversation"`` that fired (TASK-160), by trigger ID: the type, the
+      instructions, the first due time and the count of fires, and for an
+      event trigger the newest changes. A wake stored before TASK-160 can
+      hold the old ``schedule`` reason: it reads as the trigger
+      ``schedule``.
     - ``failures``: one entry for each fingerprint (``error`` and
       ``invalid_result``).
     - ``attention``: one entry for each text.
@@ -402,7 +411,7 @@ class Wake:
       (``MAX_ENTRIES``).
     """
 
-    schedule: dict[str, Any] | None = None
+    triggers: dict[str, dict[str, Any]] = field(default_factory=dict)
     failures: dict[str, FailureEntry] = field(default_factory=dict)
     attention: dict[str, AttentionEntry] = field(default_factory=dict)
     warnings: dict[str, WarningEntry] = field(default_factory=dict)
@@ -447,10 +456,29 @@ class Wake:
         else:
             self.warnings[entry.fingerprint] = WarningEntry.from_data(entry.to_data())
 
-    def add_schedule(self, data: dict[str, Any]) -> None:
-        """Set the due schedule. A second one keeps the first time."""
-        if self.schedule is None:
-            self.schedule = dict(data)
+    def add_trigger(self, data: Mapping[str, Any]) -> None:
+        """Merge one fire of a conversation trigger by its ID. A second
+        fire keeps the first due time, adds its count and keeps the newest
+        changes."""
+        key = str(data.get("id", "trigger"))
+        mine = self.triggers.get(key)
+        if mine is None:
+            if len(self.triggers) >= MAX_ITEMS:
+                self.dropped += 1
+                return
+            self.triggers[key] = _clip_changes(dict(data))
+            return
+        merged = {**mine, **{k: v for k, v in data.items() if k != "due_at"}}
+        merged["due_at"] = mine.get("due_at", data.get("due_at"))
+        merged["missed_count"] = int(mine.get("missed_count", 1)) + int(
+            data.get("missed_count", 1)
+        )
+        for name in ("changes", "events"):
+            if name in mine or name in data:
+                merged[name] = [*(mine.get(name) or ()), *(data.get(name) or ())]
+        if "count" in mine or "count" in data:
+            merged["count"] = int(mine.get("count", 0)) + int(data.get("count", 0))
+        self.triggers[key] = _clip_changes(merged)
 
     def add_commit_reminder(self, data: dict[str, Any]) -> None:
         """Set the dirty state. A newer state replaces the old one."""
@@ -471,8 +499,8 @@ class Wake:
     def merge(self, other: Wake) -> None:
         """Merge the reasons of ``other`` into this wake (TASK-80.3: the
         reasons that reach a running turn join the wake of the turn)."""
-        if self.schedule is None and other.schedule is not None:
-            self.schedule = dict(other.schedule)
+        for trigger in other.triggers.values():
+            self.add_trigger(trigger)
         for fingerprint, entry in other.failures.items():
             mine = self.failures.get(fingerprint)
             if mine is not None:
@@ -548,8 +576,8 @@ class Wake:
     def kinds(self) -> list[ReasonKind]:
         """The wake reason kinds of this wake, in the order of ``REASONS``."""
         found: set[str] = set()
-        if self.schedule is not None:
-            found.add("schedule")
+        if self.triggers:
+            found.add("trigger")
         found.update(e.kind for e in self.failures.values())
         if self.attention:
             found.add("attention")
@@ -585,7 +613,7 @@ class Wake:
         dropped items goes with the turn when it takes a failure.
         """
         turn = Wake(
-            schedule=self.schedule,
+            triggers=self.triggers,
             commit_reminder=self.commit_reminder,
             request_decisions=self.request_decisions,
             chat=self.chat,
@@ -617,8 +645,8 @@ class Wake:
     def to_data(self) -> dict[str, Any]:
         """The JSON form. An empty wake gives ``{}``."""
         data: dict[str, Any] = {}
-        if self.schedule is not None:
-            data["schedule"] = self.schedule
+        if self.triggers:
+            data["triggers"] = list(self.triggers.values())
         if self.failures:
             data["failures"] = [e.to_data() for e in self.failures.values()]
         if self.attention:
@@ -643,8 +671,15 @@ class Wake:
         failures = [FailureEntry.from_data(e) for e in data.get("failures", [])]
         attention = [AttentionEntry.from_data(e) for e in data.get("attention", [])]
         warnings = [WarningEntry.from_data(e) for e in data.get("warnings", [])]
+        triggers = {
+            str(t.get("id", "trigger")): dict(t) for t in data.get("triggers", [])
+        }
+        old = data.get("schedule")
+        if isinstance(old, Mapping):
+            # The ``schedule`` reason of a wake stored before TASK-160.
+            triggers.setdefault("schedule", {"id": "schedule", **old})
         return cls(
-            schedule=data.get("schedule"),
+            triggers=triggers,
             failures={e.fingerprint: e for e in failures},
             attention={e.text: e for e in attention},
             warnings={e.fingerprint: e for e in warnings},
@@ -654,6 +689,15 @@ class Wake:
             resume=data.get("resume"),
             dropped=int(data.get("dropped", 0)),
         )
+
+
+def _clip_changes(data: dict[str, Any]) -> dict[str, Any]:
+    """Keep the newest ``MAX_TRIGGER_CHANGES`` changes or events."""
+    for name in ("changes", "events"):
+        items = data.get(name)
+        if isinstance(items, list) and len(items) > MAX_TRIGGER_CHANGES:
+            data[name] = items[-MAX_TRIGGER_CHANGES:]
+    return data
 
 
 # --------------------------------------------------------------- policy
@@ -728,7 +772,7 @@ def admit(
     A failure or an attention request is due when its fingerprint has no
     delivery or its backoff is over. Due items go into a turn only when no
     issues turn started in ``ISSUE_INTERVAL``. The other reasons
-    (schedule, commit reminder, request decision, chat, resume) start a turn
+    (trigger, commit reminder, request decision, chat, resume) start a turn
     alone, and the warnings join any turn. A turn of warnings alone starts
     at most once in ``WARNING_TURN_EVERY``.
     """

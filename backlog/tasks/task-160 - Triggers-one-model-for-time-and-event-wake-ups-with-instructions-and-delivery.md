@@ -3,9 +3,11 @@ id: TASK-160
 title: >-
   Triggers: one model for time and event wake-ups, with instructions and
   delivery
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@builder'
 created_date: '2026-12-05 12:08'
+updated_date: '2026-12-05 12:13'
 labels:
   - scheduler
   - code
@@ -28,3 +30,16 @@ Operator decision (2026-12-05). Schedules and subscriptions become one concept: 
 - [ ] #5 The self scheduling tools, the API routes, the UI and the HA-facing names use triggers; the scheduling limits (minimum interval, maximum count, debounce, scope check) apply to all triggers and the scope tests still hold
 - [ ] #6 docs/design.md, docs/design-code-first.md, docs/api.md, the ADRs, the skill texts and the client are updated
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. One TriggerSpec (store_tools) for self tools and agent.toml.
+2. agent.toml [[triggers]] parser + sync; old [[schedules]]/[[subscriptions]]/[wake] read as alias with a note, same declared IDs.
+3. Scheduler: one item kind trigger; deliver code keeps sources schedule/event plus trigger fields; deliver conversation goes to the waker (code agent) or the review/fallback path (pipeline agent).
+4. Waker/wakes: trigger reason map replaces schedule reason, DEFAULT_WAKE and wake_cron; cache expiry uses next conversation trigger.
+5. Remove core wake_up (tolerant before-validator), prompts read trigger instructions.
+6. DB migrations with backup tables: scheduler_items to trigger specs, wake_up to triggers.
+7. One-time agent repo rewrite of agent.toml.
+8. Tools, API, docs/api.md, client, frontend, integration strings, skills, docs, ADRs, changelog.
+<!-- SECTION:PLAN:END -->

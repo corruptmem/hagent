@@ -1,7 +1,6 @@
-"""The scheduler: timers, cron schedules, reviews and subscriptions (task-15).
+"""The scheduler: time triggers and event triggers (task-15, TASK-160).
 
-See ``app/README.md`` (section "Schedules and subscriptions") and design
-sections 12 and 14.
+See ``app/README.md`` (section "Triggers") and design section 12.
 """
 
 from hagent_app.scheduler.component import (

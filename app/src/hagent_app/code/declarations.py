@@ -7,18 +7,19 @@ At each reload point the code runtime makes a new run tree. Then it:
    the copy refused, or a missing file, is not valid: the event names the
    reason only.
 2. checks the form (``agent_toml.parse``) and then the core: the scope
-   check of each subscription (the check of the ``self`` tools), the
-   scheduling limits (count, minimum interval), the outputs limit and the
-   outputs allowlist, the fixed platform of an output, the minimum wake
-   interval, the tool names of ``[tools].llm_hidden``, and the declared
+   check of each event trigger (the check of the ``self`` tools), the
+   scheduling limits (count, minimum interval) of each trigger, the
+   outputs limit and the outputs allowlist, the fixed platform of an
+   output, the tool names of ``[tools].llm_hidden``, and the declared
    inputs (TASK-83): they count against the outputs limit together with
    the outputs, pass the outputs allowlist, and their link form has at
    most ``MAX_OUTPUTS_BYTES``.
 3. starts the worker with the entry function of the valid file. When the
    file is not valid, it uses the entry function of the last valid version.
 4. after the worker is ready, applies the difference (``apply``): it
-   deletes, then changes, then creates the subscriptions, schedules and
-   managed outputs that differ. Managed devices (TASK-137) wrap the
+   deletes, then changes, then creates the triggers and the managed
+   outputs that differ. A one-off time trigger whose time has passed gets
+   no item: it fired, or it can no longer fire. Managed devices (TASK-137) wrap the
    outputs: first it deletes each stray device that no output names, then
    it creates and changes the devices, then it syncs the outputs, and last
    it deletes the other stray devices. So an output never names a device
@@ -60,7 +61,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, tzinfo
 from typing import TYPE_CHECKING, Any, Protocol
 
-from hagent_app.agents.definition import MIN_WAKE_UP_INTERVAL
 from hagent_app.code import records
 from hagent_app.code.agent_toml import (
     DEFAULT_ENTRY,
@@ -75,7 +75,6 @@ from hagent_app.code.agent_toml import (
 )
 from hagent_app.code.contract import AGENT_TOML_FINGERPRINT
 from hagent_app.inputs.component import link_size
-from hagent_app.scheduler.cron import cron_trigger, min_gap_seconds
 from hagent_app.tools.base import ToolContext
 from hagent_app.tools.scope import ScopeDeniedError
 from hagent_app.tools.store_tools import SPEC_CHECKS
@@ -97,6 +96,8 @@ INVALID = "agent_toml_invalid"
 APPLY_FAILED = "agent_toml_apply_failed"
 SHADOWED = "library_shadowed"
 FINGERPRINT = AGENT_TOML_FINGERPRINT
+# The scheduler kind of each declared trigger (TASK-160).
+TRIGGER = "trigger"
 # A failed scope read is no verdict on the file: the check waits.
 # The most characters of the messages of one event.
 MAX_ERROR_CHARS = 4000
@@ -111,6 +112,8 @@ class Scheduler(Protocol):
     def check_schedule(self, agent: Agent, spec: Mapping[str, Any]) -> None: ...
 
     async def agent_items(self, agent_id: str) -> list[Item]: ...
+
+    async def next_conversation(self, agent_id: str) -> datetime | None: ...
 
     async def create_item(
         self,
@@ -295,16 +298,30 @@ def _capped(messages: tuple[Message, ...]) -> list[dict[str, str]]:
 
 
 def _describe(kind: str, spec: Mapping[str, Any]) -> str:
-    if kind == "subscription":
-        entities = ", ".join(spec.get("entity_ids") or ())
-        return f"{spec.get('event_type', 'state_changed')} {entities}".strip()
     if kind in {"output", "input"}:
         return f"{spec.get('platform')} {spec.get('name')!r}"
     if kind == "device":
         return repr(spec.get("name"))
-    if spec.get("type") == "interval":
-        return f"every {spec.get('every_seconds')} s"
-    return f"cron {spec.get('cron')}"
+    if spec.get("type") == "event":
+        entities = ", ".join(spec.get("entity_ids") or ())
+        text = f"event {spec.get('event_type', 'state_changed')} {entities}".strip()
+    elif "every_seconds" in spec:
+        text = f"every {spec.get('every_seconds')} s"
+    elif "at" in spec:
+        text = f"once at {spec.get('at')}"
+    else:
+        text = f"cron {spec.get('cron')}"
+    if spec.get("deliver") == "conversation":
+        text += ", to the conversation"
+    return text
+
+
+def _passed(spec: Mapping[str, Any], now: datetime) -> bool:
+    """True for a one-off time trigger whose time has passed."""
+    at = spec.get("at")
+    if spec.get("type") != "time" or not isinstance(at, str):
+        return False
+    return datetime.fromisoformat(at) <= now
 
 
 class DeclarationSync:
@@ -388,30 +405,29 @@ class DeclarationSync:
         definition = agent.definition
         ctx = ToolContext(agent)
         found: list[Message] = []
-        total = len(decl.subscriptions) + len(decl.schedules)
+        total = len(decl.triggers)
         limit = definition.scheduling.max_schedules
         if total > limit:
             found.append(
                 _msg(
-                    "subscriptions",
-                    f"{total} subscriptions and schedules; the core permits at "
-                    f"most {limit} (scheduling.max_schedules)",
+                    "triggers",
+                    f"{total} triggers; the core permits at most {limit} "
+                    "(scheduling.max_schedules)",
                 )
             )
-        for item_id, spec in decl.subscriptions.items():
+        now = datetime.now(UTC)
+        for item_id, spec in decl.triggers.items():
             try:
-                SPEC_CHECKS["subscription"](ctx, env, dict(spec))
+                if spec.get("type") == "event":
+                    SPEC_CHECKS["trigger"](ctx, env, dict(spec))
+                elif not _passed(spec, now):
+                    scheduler.check_schedule(agent, spec)
             except ScopeDeniedError as err:
                 if err.code in _NOT_READY:
                     return None
-                found.append(
-                    _msg(f"subscriptions.{item_id}", f"{err.code}: {err.message}")
-                )
-        for item_id, spec in decl.schedules.items():
-            try:
-                scheduler.check_schedule(agent, spec)
+                found.append(_msg(f"triggers.{item_id}", f"{err.code}: {err.message}"))
             except StoreError as err:
-                found.append(_msg(f"schedules.{item_id}", f"{err.code}: {err.message}"))
+                found.append(_msg(f"triggers.{item_id}", f"{err.code}: {err.message}"))
         guardrails = definition.guardrails
         if len(decl.outputs) > guardrails.max_outputs:
             found.append(
@@ -453,8 +469,6 @@ class DeclarationSync:
                         "use a new key",
                     )
                 )
-        if decl.wake_cron is not None:
-            found += self._check_wake(decl.wake_cron)
         names = self._tool_names(agent)
         if names is None:
             return None
@@ -467,22 +481,6 @@ class DeclarationSync:
                 )
             )
         return tuple(found[:MAX_MESSAGES])
-
-    def _check_wake(self, cron: str) -> list[Message]:
-        now = datetime.now(UTC)
-        trigger = cron_trigger(cron, self._time_zone())
-        if trigger.get_next_fire_time(None, now) is None:
-            return [_msg("wake.cron", "the cron expression never fires")]
-        gap = min_gap_seconds(trigger, now)
-        if gap is not None and gap < MIN_WAKE_UP_INTERVAL:
-            return [
-                _msg(
-                    "wake.cron",
-                    f"the wake schedule fires {gap:.0f} seconds apart; the "
-                    f"minimum is {MIN_WAKE_UP_INTERVAL} seconds",
-                )
-            ]
-        return []
 
     # ------------------------------------------------------------ record
 
@@ -629,13 +627,13 @@ class DeclarationSync:
         # 1. Deletes.
         for item in diff.stray:
             await scheduler.delete_item(agent.id, item.kind, item.id)
-            lines.append(f"- {item.kind} removed: {item.declared_id or item.id}")
+            lines.append(f"- trigger removed: {item.declared_id or item.id}")
         for out_key, row in rows.items():
             if out_key not in decl.outputs:
                 await outputs.delete(agent.id, "output", row.id)
                 lines.append(f"- output removed: {out_key}")
         # 2. Changes.
-        await self._changes(agent, diff, scheduler, lines)
+        await self._changes(agent, diff, decl, scheduler, lines)
         for out_key, spec in decl.outputs.items():
             found = rows.get(out_key)
             if found is not None and dict(spec) != found.spec:
@@ -643,10 +641,15 @@ class DeclarationSync:
                 text = _describe("output", spec)
                 lines.append(f"- output changed: {out_key} ({text})")
         # 3. Creates.
-        for (kind, item_id), spec in diff.wanted.items():
-            if (kind, item_id) not in diff.current:
-                await scheduler.create_item(agent.id, kind, spec, declared_id=item_id)
-                lines.append(f"- {kind} added: {item_id} ({_describe(kind, spec)})")
+        for item_id, spec in diff.wanted.items():
+            if item_id not in diff.current:
+                await scheduler.create_item(
+                    agent.id, TRIGGER, spec, declared_id=item_id
+                )
+                text = _describe(TRIGGER, spec)
+                lines.append(f"- trigger added: {item_id} ({text})")
+                if item_id in decl.disabled_triggers:
+                    await _set_enabled(agent, scheduler, item_id, False, lines)
         for out_key, spec in decl.outputs.items():
             if out_key not in rows:
                 await outputs.create(agent.id, "output", spec)
@@ -661,16 +664,34 @@ class DeclarationSync:
 
     @staticmethod
     async def _changes(
-        agent: Agent, diff: _Diff, scheduler: Scheduler, lines: list[str]
+        agent: Agent,
+        diff: _Diff,
+        decl: Declarations,
+        scheduler: Scheduler,
+        lines: list[str],
     ) -> None:
-        for (kind, item_id), item in diff.current.items():
-            spec = diff.wanted[kind, item_id]
+        for item_id, item in diff.current.items():
+            spec = diff.wanted[item_id]
             if dict(spec) != item.spec:
-                await scheduler.update_item(agent.id, kind, item.id, spec)
-                lines.append(f"- {kind} changed: {item_id} ({_describe(kind, spec)})")
-            if not item.enabled:
-                await scheduler.set_item_enabled(agent.id, kind, item.id, True)
-                lines.append(f"- {kind} turned on: {item_id}")
+                await scheduler.update_item(agent.id, TRIGGER, item.id, spec)
+                text = _describe(TRIGGER, spec)
+                lines.append(f"- trigger changed: {item_id} ({text})")
+            enabled = item_id not in decl.disabled_triggers
+            if item.enabled != enabled:
+                await scheduler.set_item_enabled(agent.id, TRIGGER, item.id, enabled)
+                state = "on" if enabled else "off"
+                lines.append(f"- trigger turned {state}: {item_id}")
+
+
+async def _set_enabled(
+    agent: Agent, scheduler: Scheduler, item_id: str, enabled: bool, lines: list[str]
+) -> None:
+    """Turn a new trigger off (``enabled = false``)."""
+    for item in await scheduler.agent_items(agent.id):
+        if item.declared_id == item_id:
+            await scheduler.set_item_enabled(agent.id, TRIGGER, item.id, enabled)
+            lines.append(f"- trigger turned off: {item_id}")
+            return
 
 
 def _check_devices(ctx: ToolContext, env: ToolEnv, decl: Declarations) -> list[Message]:
@@ -766,28 +787,28 @@ def _input_lines(
 
 @dataclass(frozen=True, slots=True)
 class _Diff:
-    """The scheduler items of one agent against its declarations.
+    """The triggers of one agent against its declarations.
 
-    ``wanted`` maps (kind, declared ID) to the spec. ``current`` holds the
-    item of each declared ID that has one. ``stray`` holds each other item:
-    an item that the self tools made, or that the file no longer declares.
+    ``wanted`` maps each declared ID to the spec. A one-off trigger whose
+    time has passed is not wanted: it fired, or it can no longer fire.
+    ``current`` holds the item of each declared ID that has one. ``stray``
+    holds each other item: an item that the self tools made, or that the
+    file no longer declares.
     agent.toml owns every item of a code agent.
     """
 
-    wanted: dict[tuple[str, str], Mapping[str, Any]]
-    current: dict[tuple[str, str], Item]
+    wanted: dict[str, Mapping[str, Any]]
+    current: dict[str, Item]
     stray: list[Item]
 
     @classmethod
     def of(cls, decl: Declarations, items: list[Item]) -> _Diff:
-        wanted: dict[tuple[str, str], Mapping[str, Any]] = {
-            **{("subscription", k): v for k, v in decl.subscriptions.items()},
-            **{("schedule", k): v for k, v in decl.schedules.items()},
-        }
-        current: dict[tuple[str, str], Item] = {}
+        now = datetime.now(UTC)
+        wanted = {k: v for k, v in decl.triggers.items() if not _passed(v, now)}
+        current: dict[str, Item] = {}
         stray: list[Item] = []
         for item in items:
-            key = (item.kind, item.declared_id or "")
+            key = item.declared_id or ""
             if item.declared_id is None or key not in wanted or key in current:
                 stray.append(item)
             else:

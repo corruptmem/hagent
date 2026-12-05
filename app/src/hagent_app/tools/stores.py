@@ -1,7 +1,7 @@
 """The store interfaces that the knowledge, memory and self tools use.
 
 Other tasks build the stores: task-11 the knowledge stores, task-10 the
-history, task-13 to task-15 the rules, schedules and subscriptions. The
+history, task-13 to task-15 the rules and the triggers (TASK-160). The
 tools depend only on these protocols, so that each store plugs in later.
 
 The executor checks the scope before it calls a store. It passes the agent
@@ -18,7 +18,9 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 if TYPE_CHECKING:
     from hagent_app.tools.base import ShadowEntry, ToolContext
 
-type StateKind = Literal["rule", "schedule", "subscription", "output", "device"]
+type StateKind = Literal[
+    "rule", "trigger", "output", "device", "schedule", "subscription"
+]
 type WriteMode = Literal["create", "append", "replace"]
 # A check that runs in the same database call as a write, before it. It
 # raises ``StoreError`` with the code ``stale`` when the state that a change
@@ -164,7 +166,7 @@ class HistoryStore(Protocol):
 
 
 class AgentStateStore(Protocol):
-    """Rules, schedules and subscriptions: the agent state (design section 7)."""
+    """Rules, triggers, outputs and devices: the agent state (design section 7)."""
 
     async def owner(self, kind: StateKind, item_id: str) -> str | None:
         """The ID of the agent that owns the item, or ``None``."""

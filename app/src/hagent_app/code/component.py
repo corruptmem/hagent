@@ -233,6 +233,15 @@ class CodeComponent:
         """The running runtime, or ``None`` before start."""
         return self._runtime
 
+    async def wake_trigger(self, agent: Agent, block: dict[str, Any]) -> None:
+        """The conversation delivery of a trigger (TASK-160): a ``trigger``
+        wake reason. The scheduler calls it."""
+        waker = self._waker
+        if waker is None:
+            msg = "the wake service does not run"
+            raise RuntimeError(msg)
+        await waker.trigger(agent.id, block)
+
     @property
     def waker(self) -> Waker | None:
         """The wake service, or ``None`` before start."""
@@ -483,7 +492,7 @@ class CodeComponent:
         await self._prepare_histories(ctx, waker.starter)
         tick, schedule, dirty = self._wake_seconds
         self._track(self._every(tick, waker.tick, "the wake check"))
-        self._track(self._every(schedule, waker.check_schedules, "the wake schedules"))
+        self._track(self._every(schedule, waker.check_attempts, "the attempt check"))
         self._track(self._every(dirty, waker.check_dirty, "the commit reminders"))
         self._track(
             self._every(schedule, waker.check_stale_outputs, "the stale output check")
@@ -501,9 +510,11 @@ class CodeComponent:
             stale_outputs,
         )
 
-        async def wake_cron(agent_id: str) -> str | None:
-            found = await ctx.db.run(lambda c: get_last_valid(c, agent_id))
-            return None if found is None else found.wake_cron
+        async def next_conversation(agent_id: str) -> datetime | None:
+            scheduler = self.scheduler
+            if scheduler is None:
+                return None
+            return await scheduler.next_conversation(agent_id)
 
         async def stale(agent: Agent, now: datetime) -> list[StaleOutput]:
             """The stale required outputs of the last valid ``agent.toml``
@@ -532,7 +543,7 @@ class CodeComponent:
                 db=ctx.db,
                 enabled=self._code_agents,
                 repos=lambda: self._repos.service if self._repos is not None else None,
-                wake_cron=wake_cron,
+                next_conversation=next_conversation,
                 time_zone=lambda: self._time_zone,
                 events=self._events,
                 budget_left=self.budget_left,
