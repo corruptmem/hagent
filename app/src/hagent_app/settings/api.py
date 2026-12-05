@@ -139,6 +139,7 @@ def settings_view(component: SettingsComponent) -> dict[str, Any]:
             "allowed_models": list(DEFAULT_ALLOWED_MODELS),
             "guard_judge_model": dict(DEFAULT_GUARD_JUDGE_MODEL),
             "library_skills_default": list(DEFAULT_LIBRARY_SKILLS),
+            "pin_notify": {"users": [], "services": []},
             "default_cache_lifetime": base.default_cache_lifetime,
             "cache_lifetime_overrides": dict(base.cache_lifetime_overrides),
         },

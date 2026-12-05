@@ -4105,6 +4105,128 @@ a.agent-name:hover {
   text-decoration: none;
 }
 
+/* ------------------------------------------------- Pins (TASK-158) */
+
+/* The open pins above the chat of a code agent, and on the home screen. */
+.pinned-bar,
+.pinned-list {
+  margin-bottom: var(--hg-space-2);
+  padding: var(--hg-space-2) var(--hg-space-3);
+  border: 1px solid var(--hg-color-warning);
+  border-radius: var(--hg-radius-m);
+  background: var(--hg-color-warning-tint);
+}
+
+.pinned-bar ul,
+.pinned-list ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pinned-bar li,
+.pinned-list li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hg-space-1) var(--hg-space-2);
+  align-items: center;
+  padding: var(--hg-space-1) 0;
+}
+
+.pinned-bar .pin-title {
+  font-weight: var(--hg-font-weight-semibold);
+  text-align: left;
+}
+
+/* A long title or text with no spaces (a URL, an entity ID) wraps at
+   phone width. */
+.pinned-bar .pin-title,
+.pinned-list a,
+.pin-mark strong,
+.pin-reply-strip span,
+.pin-bar-quote,
+.pin-quote span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The message text of a pin in the pinned bar: a full row under the
+   title. */
+.pinned-bar .pin-bar-quote,
+.pinned-bar .pin-missing {
+  flex-basis: 100%;
+  margin: 0;
+  padding-left: var(--hg-space-2);
+  font-size: var(--hg-font-size-s);
+  white-space: pre-wrap;
+}
+
+.pinned-bar .pin-bar-quote {
+  border-left: 3px solid var(--hg-color-warning);
+}
+
+.pin-bar-quote > button {
+  margin-left: var(--hg-space-1);
+}
+
+.pinned-list h2 {
+  margin: 0 0 var(--hg-space-1);
+  font-size: var(--hg-font-size-m);
+}
+
+.pin-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--hg-space-1);
+}
+
+.pinned-message > .pin-mark {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hg-space-1) var(--hg-space-2);
+  align-items: center;
+  margin: var(--hg-space-1) 0;
+}
+
+.pinned-message .chat-post,
+.pinned-message > .transcript-agent {
+  border-left: 3px solid var(--hg-color-warning);
+}
+
+.chat-post {
+  padding-left: var(--hg-space-2);
+}
+
+.pin-flash {
+  outline: 2px solid var(--hg-color-focus);
+}
+
+/* The quoted pin of a reply of the operator. */
+.pin-quote {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hg-space-1);
+  margin: 0 0 var(--hg-space-1);
+  padding-left: var(--hg-space-2);
+  border-left: 3px solid var(--hg-color-warning);
+  font-size: var(--hg-font-size-s);
+}
+
+.pin-quote > button {
+  text-align: left;
+}
+
+.pin-reply-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hg-space-2);
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--hg-space-1) var(--hg-space-2);
+  background: var(--hg-color-warning-tint);
+  color: var(--hg-color-warning-text);
+}
+
 /* ------------------------------------------- Touch targets at phone width */
 
 /*

@@ -1084,6 +1084,7 @@ class Waker:
         text: str,
         *,
         operator: bool = False,
+        reply_to: Mapping[str, Any] | None = None,
         on_held: Callable[[], None] | None = None,
         on_taken: Callable[[], None] | None = None,
     ) -> asyncio.Future[ChatReply]:
@@ -1101,7 +1102,11 @@ class Waker:
         keeps its place in the pending wake, and a later flagged message
         can start an operator turn. ``on_taken`` runs each time a turn
         takes the held message. The router then holds its chat queue again,
-        so no unheld message joins that turn."""
+        so no unheld message joins that turn.
+
+        ``reply_to`` marks a reply of the operator to a pin (TASK-158): the
+        message keeps it, so the turn input names the pin and quotes the
+        pinned message."""
         if not self.enabled():
             raise ChatRefusedError(
                 "code_runtime_missing",
@@ -1130,6 +1135,8 @@ class Waker:
         }
         if operator:
             message["operator"] = True
+        if reply_to is not None:
+            message["reply_to"] = dict(reply_to)
         now = self._iso()
 
         def merge(conn: sqlite3.Connection) -> tuple[int, str | None] | None:

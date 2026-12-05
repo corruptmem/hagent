@@ -53,6 +53,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from aiohttp import web
 
 from hagent_app.agents.service import AgentReader
+from hagent_app.chat.queries import REPLY_TO
 from hagent_app.code.api import CodeApi
 from hagent_app.code.guard_apply import GuardApplier
 from hagent_app.code.guard_model import judge_model
@@ -104,6 +105,13 @@ if TYPE_CHECKING:
     from hagent_app.turns.summaries import ModelFactory
 
 _LOG = logging.getLogger(__name__)
+
+
+def _reply_to(value: object) -> dict[str, Any] | None:
+    """The pin reference of a chat message (TASK-158), or ``None``."""
+    return dict(value) if isinstance(value, Mapping) else None
+
+
 IDLE_CHECK_SECONDS = 15.0
 # The longest wait for HA to finish its boot before the first starts.
 RUNNING_WAIT_SECONDS = 600.0
@@ -275,6 +283,7 @@ class CodeComponent:
             invocation_id,
             request.text or "",
             operator=request.operator,
+            reply_to=_reply_to(request.caller.get(REPLY_TO)),
             on_held=on_held,
             on_taken=on_taken,
         )

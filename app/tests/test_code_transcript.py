@@ -47,6 +47,7 @@ from hagent_app.code.transcript import (
 from hagent_app.code.wakes import Failure, Wake, WarningEntry
 from hagent_app.envs.service import CLIENT_LINE
 from hagent_app.http import HttpServer
+from hagent_app.pins import store as pin_store
 from hagent_app.repos import brain
 from pydantic_ai import Tool
 from pydantic_ai.capabilities import Toolset
@@ -474,6 +475,68 @@ async def test_pages_go_back_from_the_newest_turn(api: Api) -> None:
     await api.get(_path(agent, "?limit=0"), 400)
     await api.get(_path(agent, "?limit=31"), 400)
     await api.get(_path(agent, "?before=x"), 400)
+
+
+async def _post(api: Api, agent: Agent, text: str, at: datetime) -> str:
+    """Store a post of the agent with no turn (handler code)."""
+    return await api.rig.h.db.run(
+        lambda c: pin_store.add_post(
+            c,
+            agent.id,
+            text,
+            origin="code",
+            turn_id=None,
+            invocation_id=None,
+            at=at.isoformat(),
+        )
+    )
+
+
+async def _started(api: Api, turn_id: int) -> datetime:
+    row = await api.rig.h.db.run(
+        lambda c: c.execute(
+            "SELECT started_at FROM code_turns WHERE id = ?", (turn_id,)
+        ).fetchone()
+    )
+    return datetime.fromisoformat(row[0])
+
+
+async def test_posts_with_no_turn_show_on_the_page_of_their_time(api: Api) -> None:
+    agent = await api.rig.agent()
+    # An agent with no turns shows its posts (a migrated question).
+    lone = await _post(api, agent, f"Only post {SECRET}", datetime.now(UTC))
+    data = await api.get(_path(agent))
+    assert data["turns"] == []
+    assert [(p["message_id"], p["text"]) for p in data["posts"]] == [
+        (lone, "Only post [redacted]")
+    ]
+    ids = [await api.turn(agent, _chat(f"m{n}")) for n in range(3)]
+    starts = [await _started(api, t) for t in ids]
+    tick = timedelta(microseconds=1)
+    early = await _post(api, agent, "before m1", starts[1] - tick)
+    middle = await _post(api, agent, "after m1", starts[1] + tick)
+    late = await _post(api, agent, "after m2", starts[2] + tick)
+    head = await api.get(_path(agent, "?limit=2"))
+    assert [t["id"] for t in head["turns"]] == ids[1:]
+    assert [p["message_id"] for p in head["posts"]] == [middle, late]
+    older = await api.get(_path(agent, f"?limit=2&before={ids[1]}"))
+    assert [t["id"] for t in older["turns"]] == ids[:1]
+    assert [p["message_id"] for p in older["posts"]] == [lone, early]
+    # A post of a turn shows in its turn, not on the page.
+    await api.rig.h.db.run(
+        lambda c: pin_store.add_post(
+            c,
+            agent.id,
+            "in m2",
+            origin="turn",
+            turn_id=ids[2],
+            invocation_id=None,
+            at=(starts[2] + tick).isoformat(),
+        )
+    )
+    head = await api.get(_path(agent, "?limit=2"))
+    assert [p["text"] for p in head["posts"]] == ["after m1", "after m2"]
+    assert [p["text"] for p in head["turns"][-1]["posts"]] == ["in m2"]
 
 
 async def test_a_turn_with_no_run_in_the_tree_keeps_its_row(api: Api) -> None:

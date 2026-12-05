@@ -120,6 +120,7 @@ function settings(): SettingsResponse {
     guard_judge_model: null,
     allowed_models: null,
     library_skills_default: null,
+    pin_notify: null,
   };
   return {
     keys: {
@@ -189,6 +190,7 @@ function settings(): SettingsResponse {
       guard_judge_model: { provider: "openai", model: "gpt-6-luna" },
       allowed_models: ["*"],
       library_skills_default: ["agent-notes", "systematic-debugging"],
+      pin_notify: { users: [], services: [] },
     },
     built_in_decision_models: [{ provider: "openai", model: "gpt-6-luna" }],
   };

@@ -901,14 +901,14 @@ async def test_assist_is_refused_for_an_agent_without_assist(env: Env) -> None:
 ROOM_SPEC = {"key": "room", "name": "Room", "platform": "sensor"}
 
 
-async def test_hello_keeps_protocol_1_and_adds_revision_10(env: Env) -> None:
+async def test_hello_keeps_protocol_1_and_adds_revision_11(env: Env) -> None:
     """An integration of revision 1 checks ``protocol == 1`` only, and
     ignores the new fields: it still connects."""
     agent = await env.agent(name="Heating")
     await env.outputs.create(agent.id, "output", ROOM_SPEC)
     ws = await env.connect()
     hello = await receive_type(ws, "hello")
-    assert (hello["protocol"], hello["revision"]) == (1, 10)
+    assert (hello["protocol"], hello["revision"]) == (1, 11)
     [snapshot] = hello["agents"]
     [output] = snapshot["outputs"]
     assert (output["key"], output["platform"], output["value"]) == (
@@ -1061,6 +1061,45 @@ async def test_a_blocked_code_agent_has_the_status_error(env: Env) -> None:
         snap = await receive_type(ws, "agent")
     assert snap["agent"]["status"] == "error"
     assert snap["agent"]["blocked"] == ["limit:wall:event"]
+    await ws.close()
+
+
+async def test_the_open_pins_are_in_the_snapshot(env: Env) -> None:
+    """TASK-158: the snapshot of a code agent has ``pins`` (revision 11), the
+    count and the titles of its open pins. An event of the topic ``pins``
+    sends the new snapshot. A pipeline agent has no field, and a read that
+    fails leaves the field out."""
+    env.agents._code_agents = lambda: True
+    agent = await env.agent(name="Coder", kind="code")
+    pipeline = await env.agent(name="Heating")
+    titles: list[str] = []
+
+    async def source(_agent_id: str) -> dict[str, Any]:
+        return {"open": len(titles), "titles": list(titles)}
+
+    env.link.pins = source
+    ws = await env.connect()
+    by_id = {a["id"]: a for a in (await receive_type(ws, "hello"))["agents"]}
+    assert by_id[agent.id]["pins"] == {"open": 0, "titles": []}
+    assert "pins" not in by_id[pipeline.id]
+    titles.append("Room order")
+    env.events.publish("pins", "pinned", agent.id)
+    snap = await receive_type(ws, "agent")
+    while snap["agent"]["id"] != agent.id:
+        snap = await receive_type(ws, "agent")
+    assert snap["agent"]["pins"] == {"open": 1, "titles": ["Room order"]}
+
+    async def broken(_agent_id: str) -> dict[str, Any]:
+        raise RuntimeError
+
+    # A failed read leaves the field out and keeps the rest of the snapshot.
+    env.link.pins = broken
+    env.events.publish("pins", "pinned", agent.id)
+    snap = await receive_type(ws, "agent")
+    while snap["agent"]["id"] != agent.id:
+        snap = await receive_type(ws, "agent")
+    assert "pins" not in snap["agent"]
+    assert snap["agent"]["blocked"] == []
     await ws.close()
 
 

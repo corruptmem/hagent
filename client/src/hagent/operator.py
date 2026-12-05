@@ -22,14 +22,8 @@ def ask(
     multi_select: bool | Unset = UNSET,
     allow_text: bool | Unset = UNSET,
 ) -> Any:
-    """Ask the operator a short question, when you need a decision or a fact that only
-    the operator has. Give no options for a free-text answer, or 2 to 6 options (a short
-    label each, and an optional description); the operator can add a short text to a
-    choice unless allow_text is false. It does not wait: you get the request_id at once.
-    The answer arrives later as a request_decision wake reason (kind operator_question).
-    Go on with the work that does not need the answer. Do not ask again while the
-    question is open, and do not repeat it in each final text: the operator sees it in
-    the Requests tab.
+    """Removed. Do not call it: each call fails. To ask the operator, post the question
+    in the chat and pin it with self.pin.
     """
     return call("operator.ask", _models.OperatorAsk, locals())
 

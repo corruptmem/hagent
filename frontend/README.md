@@ -157,6 +157,16 @@ To test the build with the app, run `npm run build`. The app serves
   that fixture equal to the tools of a code turn.
 - The chat of a code agent has no intro, no long notes and no button for a
   new conversation. A note is a short label with a tooltip.
+- The pins of a code agent (TASK-158, `src/api/pins.ts`,
+  `src/screens/chat/Pins.tsx`): the chat shows the open pins in a bar
+  above the turns, and marks each pinned message. Reply, Reply and unpin,
+  and Unpin act through the pin routes only. A reply goes through
+  `api/agents/{id}/pins/{pin_id}/reply`, never through the chat route, so
+  the app adds `reply_to`. The app takes the HA user from the Ingress
+  header. The titles and the pinned messages are agent text: show them
+  as plain text, except a post, which shows as Markdown as a reply does.
+  The `pins` change events reload the pin queries. The agents list shows
+  the open pins of all agents (`PinnedList`) and a badge on each agent.
 - The chat loads the newest timeline page (the **head page**) with a key
   below `inspect`, so the `invocations` change events update it. The
   `approvals` events update it too. While a message is queued, running

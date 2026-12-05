@@ -741,6 +741,14 @@ export interface ApprovalSettings {
   timeout_seconds: number;
 }
 
+/** Who gets a notice of a new pin of a code agent (TASK-158). */
+export interface PinNotifySettings {
+  /** HA user IDs: the app sends to the mobile app phones of each person. */
+  users: string[];
+  /** Notify services, without the `notify.` prefix. */
+  services: string[];
+}
+
 export interface SettingValues {
   installation_daily_budget_usd: number | null;
   agent_daily_budget_usd: number | null;
@@ -776,6 +784,8 @@ export interface SettingValues {
   /** The library skills of a new code agent (TASK-115), or null for the
    * built-in default set. */
   library_skills_default: string[] | null;
+  /** The notices of new pins (TASK-158). An older app has no field. */
+  pin_notify?: PinNotifySettings | null;
 }
 
 /** One skill of the read-only skill library of the app (TASK-115). */

@@ -1659,7 +1659,17 @@ NOT_SCOPE_CODES = {"tool_off", "invalid_arguments", "unknown_tool"}
 # Tools of code agents only (task-66.5). For a pipeline agent they are off
 # (test_the_llm_tools_are_off_for_pipeline_agents). test_code_calls.py runs
 # their scope cases from code (the self.ask_model and self.decide cases).
-CODE_ONLY_TOOLS = {"llm.ask", "llm.decide", "operator.ask", "operator.request_call"}
+CODE_ONLY_TOOLS = {
+    "llm.ask",
+    "llm.decide",
+    "operator.ask",
+    "operator.request_call",
+    # TASK-158: the pin tools. Their queries filter by the invocation agent;
+    # test_pin_tools.py has the scope cases.
+    "self.pin",
+    "self.unpin",
+    "self.list_pins",
+}
 # Tools whose whole scope is their group: "tool_off" is their scope denial.
 GROUP_SCOPE_TOOLS = {tool.name for tool in MANAGE_TOOLS + MANAGE_CHANGE_TOOLS}
 

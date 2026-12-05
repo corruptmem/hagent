@@ -116,6 +116,11 @@ class ApprovalsComponent:
         """The routes for ``HttpServer.add_routes``."""
         return self._api.routes()
 
+    def trust_any_peer(self) -> bool:
+        """True when the API trusts the user header from every allowed peer
+        (``dev_trust_user_header``, development only)."""
+        return self._trust_any_peer
+
     def service_or_none(self) -> ApprovalService | None:
         """The running service, or ``None``."""
         return self._service

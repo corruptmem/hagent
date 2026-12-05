@@ -1,7 +1,7 @@
 # hagent integration link
 
 This document is the contract between the hagent app and the hagent
-integration. It describes the link protocol, version 1, revision 10.
+integration. It describes the link protocol, version 1, revision 11.
 Design sections 6, 9.2, 9.3, 11 and 15 set the behaviour that the link
 carries.
 
@@ -70,7 +70,7 @@ secret in one of two ways:
 After the upgrade, the app sends one `hello` message:
 
 ```json
-{"type": "hello", "protocol": 1, "revision": 10, "installation_id": "<ID>",
+{"type": "hello", "protocol": 1, "revision": 11, "installation_id": "<ID>",
  "agents": [<agent snapshot>, ...], "approval_delivery": ["<problem>", ...]}
 ```
 
@@ -116,6 +116,7 @@ user deleted while the link was down.
 | `budgets` | Revision 5. The spent daily budgets that stop the model calls of the agent (TASK-131): the budget of the agent itself, the budget of each parent agent that pays for its calls (a sub-agent), and the budget of the installation. An empty list when every budget is free. The app leaves the field out when it cannot read the budgets. See "Spent budgets". |
 | `last_invocation` | Revision 10. The duration of the last finished invocation of the agent, or `null` before the first one (see "Run durations"). The app leaves the field out when it cannot read it. |
 | `last_turn` | Revision 10. Code agents only. The duration of the last finished conversation turn of the agent, or `null` before the first one (see "Run durations"). The app leaves the field out when it cannot read it. A pipeline agent has no `last_turn`. |
+| `pins` | Revision 11. Code agents only. The open pins of the agent: `{"open": <count>, "titles": [...]}`, the titles oldest first (see "Open pins"). The app leaves the field out when it cannot read it. A pipeline agent has no `pins`. |
 | `blocked` | Revision 3. Code agents only. The blocked fingerprints of the agent: the failure classes that three issues turns did not fix (TASK-82.4, `docs/api.md`, "Wake reasons of a code agent"). The agent still works on them. An empty list when none is blocked. A pipeline agent has no `blocked`. |
 
 The app sets `status` in this order:
@@ -176,6 +177,28 @@ other fields are attributes. The state is unknown when the field is
 `null` or not in the snapshot. An app before revision 10 sends neither
 field, so both sensors show unknown. An integration before revision 10
 ignores both fields.
+
+## Open pins
+
+Revision 11 (TASK-158). A code agent **pins** a chat message when it
+needs a response from the operator (`docs/api.md`, "Pins"). A pin is
+**open** until the operator or the agent unpins it. An agent has at most
+20 open pins.
+
+The snapshot field `pins` holds `open`, the count of open pins, and
+`titles`, the titles of the open pins, oldest first. A title has at most
+120 characters on one line. The titles are text of the agent model.
+
+The app sends the snapshot of the agent again after each change of its
+pins: a pin, an unpin, and a reply of the operator.
+
+The integration shows the field as the sensor "Open pins" of the agent
+device. It adds the sensor only for a code agent (a snapshot with
+`blocked`), as the turn sensor. The state is `open`, with the state class
+`measurement`. The attribute `titles` holds at most 20 titles, each cut
+to 255 characters. The state is unknown when the field is not in the
+snapshot. An app before revision 11 sends no field, so the sensor shows
+unknown. An integration before revision 11 ignores the field.
 
 ## Spent budgets
 
@@ -759,3 +782,4 @@ knows. A new protocol number therefore stops every older integration.
 | 8 | Shadow mode: the snapshot of a code agent in shadow mode holds its `outputs` and `devices` as in live mode (TASK-150). No new field. |
 | 9 | Output attributes: the output field `attributes` (TASK-152). |
 | 10 | Run durations: the snapshot fields `last_invocation` and `last_turn`, and at most one read of the durations for each agent in each 10 seconds (TASK-153). |
+| 11 | Open pins of code agents: the snapshot field `pins` (TASK-158). |

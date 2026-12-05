@@ -145,8 +145,24 @@ COMMANDS: tuple[Command, ...] = (
     Command(
         ("operator", "ask"),
         "operator.ask",
-        "hagent operator ask --question 'Which room first?' --options "
-        '\'[{"label": "Kitchen"}, {"label": "Hall"}]\' --live',
+        "hagent operator ask --question 'Which room first?' --live",
+        summary="Removed (TASK-158): each call fails. Use hagent self pin.",
+    ),
+    Command(
+        ("self", "pin"),
+        "self.pin",
+        "hagent self pin --text 'Which room first: kitchen or hall?' "
+        "--title 'Room order' --live",
+    ),
+    Command(
+        ("self", "unpin"),
+        "self.unpin",
+        "hagent self unpin --pin-id PIN_ID --live",
+    ),
+    Command(
+        ("self", "list-pins"),
+        "self.list_pins",
+        "hagent self list-pins",
     ),
     Command(
         ("operator", "request-call"),
@@ -191,7 +207,8 @@ GROUPS = {
     "llm": "Ask a chat model or a decision model.",
     "output": "Set the values of an output of the agent.",
     "peer": "List the peer agents and send them a message.",
-    "operator": "Ask the operator a question or for an approved call.",
+    "operator": "Ask the operator for an approved call.",
+    "self": "Pin a chat message for the operator, and list or unpin your pins.",
     "logs": "Read the invocation records of the agent code.",
 }
 LIVE_RULE = (

@@ -29,6 +29,7 @@ from aiohttp import web
 from hagent_app.agents.definition import ModelRef
 from hagent_app.agents.prompts import PromptName
 from hagent_app.approvals.config import ApprovalsConfig
+from hagent_app.pins.notify import PinTargets
 from hagent_app.providers.allowed_models import DEFAULT_ALLOWED_MODELS, model_allowed
 from hagent_app.providers.config import ProvidersConfig
 from hagent_app.settings.api import SettingsApi
@@ -281,6 +282,18 @@ class SettingsComponent:
         if isinstance(value, list) and value:
             return tuple(str(v) for v in value)
         return DEFAULT_ALLOWED_MODELS
+
+    def pin_targets(self) -> PinTargets:
+        """The ``pin_notify`` setting (TASK-158): the targets of the notice
+        of a new pin. No stored value (also before start): no target."""
+        service = self._service
+        value = None if service is None else service.stored("pin_notify")
+        if not isinstance(value, dict):
+            return PinTargets()
+        return PinTargets(
+            users=tuple(str(u) for u in value.get("users") or ()),
+            services=tuple(str(s) for s in value.get("services") or ()),
+        )
 
     def library_skills_default(self) -> tuple[str, ...]:
         """The ``library_skills_default`` setting (TASK-115): the stored

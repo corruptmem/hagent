@@ -30,6 +30,9 @@ CHAT_SOURCE = "chat"
 # all chat messages as one conversation. Rows from before task-33 keep
 # their old IDs, and still show as chat turns.
 CHAT_CONVERSATION = "chat"
+# The key of the pin reference of a reply of the operator in the caller data
+# of a chat message and in the chat message of a wake (TASK-158).
+REPLY_TO = "reply_to"
 # The chat shows at most this many characters of a tool result. The trace
 # shows the full result.
 TOOL_RESULT_CHARS = 2000

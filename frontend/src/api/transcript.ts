@@ -17,6 +17,8 @@ export type TranscriptSource =
       text: string | null;
       at: string | null;
       invocation_id: string | null;
+      /** The pin that the message replies to (TASK-158). */
+      reply_to?: ReplyRef;
     }
   | {
       kind: "error" | "invalid_result";
@@ -52,6 +54,22 @@ export type TranscriptSource =
     }
   | { kind: "agent_toml"; events: TranscriptUpdate[] }
   | { kind: "dropped"; count: number };
+
+/** The pin of a reply of the operator (TASK-158). Agent text. */
+export interface ReplyRef {
+  pin_id: string | null;
+  message_id: string | null;
+  title: string | null;
+  /** The start of the pinned message. */
+  quote: string | null;
+}
+
+/** A chat message that the agent posted with `self.pin` (TASK-158). */
+export interface TurnPost {
+  message_id: string;
+  text: string;
+  at: string;
+}
 
 /** One agent.toml update entry of the prompt of a turn. */
 export interface TranscriptUpdate {
@@ -170,6 +188,10 @@ export interface TranscriptTurn {
   /** The provider request ID of the error that ended the turn (TASK-91). */
   request_id?: string | null;
   reply: string | null;
+  /** The message ID of the reply (`turn-<id>`) for a pin (TASK-158). */
+  reply_message_id?: string | null;
+  /** The chat messages that the turn posted with `self.pin`. */
+  posts?: TurnPost[];
   /** The length of the full reply, and true when `reply` is cut. */
   reply_size?: number | null;
   reply_cut?: boolean;
@@ -194,6 +216,11 @@ export interface Conversation {
   running: boolean;
   pending_chat: PendingChat[];
   turns: TranscriptTurn[];
+  /**
+   * The chat messages of the agent with no turn (handler code, migrated
+   * questions) in the time span of the page, oldest first (TASK-158).
+   */
+  posts?: TurnPost[];
   next_before: number | null;
   /** The turn after which the current conversation starts (TASK-88). */
   conversation_start: number | null;

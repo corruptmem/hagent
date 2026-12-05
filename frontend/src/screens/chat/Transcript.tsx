@@ -14,6 +14,7 @@ import {
   type SyntheticEvent,
 } from "react";
 import { api } from "../../api/client";
+import { agentPinsQuery, pinKeys, pinsApi } from "../../api/pins";
 import { traceQuery } from "../../api/queries";
 import {
   POLL_MS,
@@ -31,6 +32,7 @@ import {
   type TranscriptTurn,
   type TranscriptUpdate,
   type TurnModel,
+  type TurnPost,
 } from "../../api/transcript";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { Markdown } from "../../components/Markdown";
@@ -47,7 +49,7 @@ import {
 } from "../../components/ui";
 import type { Tone } from "../../components/ui/StatusChip";
 import { useFillHeight } from "../../components/ui/useFillHeight";
-import { NOTES } from "../../help";
+import { NOTES, PIN_TEXT } from "../../help";
 import { toolName } from "../../toolNames";
 import { InvocationLink } from "../inspect/common";
 import { clockTime, formatUsd, when } from "../inspect/format";
@@ -55,6 +57,14 @@ import { ContextGauge } from "./ContextGauge";
 import { newestReading } from "./contextInfo";
 import { stepModel, summarize, turnItems, TURN_PURPOSE } from "./steps";
 import { Composer } from "./Thread";
+import {
+  PinnedBar,
+  PinnedMessage,
+  PinProvider,
+  ReplyQuote,
+  ReplyStrip,
+} from "./Pins";
+import { useUnpin, type ReplyTarget } from "./pinInfo";
 
 /**
  * The chat of a code agent as a coding agent transcript (TASK-72). The
@@ -115,6 +125,16 @@ export function Transcript({
       .filter((t) => !ids.has(t.id));
     return [...old, ...newest];
   }, [head.data, older.data, polled]);
+  // The chat messages of the agent with no turn (TASK-158), between the
+  // turns in time order.
+  const rows = useMemo(
+    () =>
+      timeline(turns, [
+        ...(older.data?.pages ?? []).flatMap((p) => p.posts ?? []),
+        ...(head.data?.posts ?? []),
+      ]),
+    [turns, head.data, older.data],
+  );
   const hasOlder =
     olderStart == null ? head.data?.next_before != null : older.hasNextPage;
   const loadOlder = () => {
@@ -136,24 +156,51 @@ export function Transcript({
     : false;
   if (sent && answered) setSent(null);
   const waits = sent ? pending.some((p) => p.invocation_id === sent.id) : false;
+  // The open pins of the agent (TASK-158), and the pin of the next reply.
+  const pins = useQuery(agentPinsQuery(agentId));
+  const [replyTo, setReplyTo] = useState<ReplyTarget | null>(null);
+  const unpin = useUnpin(agentId);
+  const pinContext = useMemo(
+    () => ({
+      byMessage: new Map((pins.data?.pins ?? []).map((p) => [p.message_id, p])),
+      reply: (target: ReplyTarget) => {
+        setReplyTo(target);
+        boxRef.current?.focus();
+      },
+      unpin: unpin.mutate,
+    }),
+    [pins.data, unpin.mutate],
+  );
   const send = useMutation({
-    mutationFn: (message: string) => api.sendChatMessage(agentId, message),
-    onSuccess: (result, message) => {
+    mutationFn: async ({
+      message,
+      target,
+    }: {
+      message: string;
+      target: ReplyTarget | null;
+    }) =>
+      target
+        ? pinsApi.reply(agentId, target.pin.id, message, target.unpin)
+        : api.sendChatMessage(agentId, message),
+    onSuccess: (result, { message, target }) => {
       setText("");
+      setReplyTo(null);
       setSent({ id: result.invocation_id, text: message });
       void client.invalidateQueries({ queryKey: transcriptKeys.all });
+      if (target) void client.invalidateQueries({ queryKey: pinKeys.all });
     },
   });
   const submit = (e: SyntheticEvent) => {
     e.preventDefault();
     if (!text.trim() || send.isPending || disabled) return;
-    send.mutate(text);
+    send.mutate({ message: text, target: replyTo });
   };
 
   // Stay at the bottom while the view is there.
   const atEnd = useRef(true);
   const size = JSON.stringify([
     turns.map((t) => [t.id, t.parts.length, t.status]),
+    rows.length,
     pending.length,
     sent?.id,
   ]);
@@ -169,7 +216,7 @@ export function Transcript({
 
   const empty =
     head.data &&
-    turns.length === 0 &&
+    rows.length === 0 &&
     pending.length === 0 &&
     !sent &&
     !send.isPending;
@@ -183,56 +230,76 @@ export function Transcript({
       {head.isPending ? <Loading /> : null}
       <ErrorMessage error={head.error ?? older.error} />
       {empty ? <EmptyState>No messages yet.</EmptyState> : null}
-      <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
-        <div className="chat-older">
-          {older.isFetching ? (
-            <Loading inline text="Loading older turns…" />
-          ) : hasOlder ? (
-            <button
-              type="button"
-              className="link"
-              title={NOTES.transcriptOlder}
-              onClick={loadOlder}
-            >
-              Load older turns
-            </button>
-          ) : head.data && turns.length > 0 ? (
-            <span className="muted">
-              This is the start of the conversation.
-            </span>
-          ) : null}
-        </div>
-        <ol className="transcript-turns" aria-label="Conversation turns">
-          {turns.map((turn) => (
-            <li key={turn.id}>
-              <TurnView agentId={agentId} turn={turn} />
-              {turn.id === head.data?.conversation_start ? (
-                <p className="transcript-divider" role="separator">
-                  New conversation
-                </p>
-              ) : null}
-            </li>
-          ))}
-          {pending
-            .filter((p) => !turns.some((t) => hasChat(t, p.invocation_id)))
-            .map((p) => (
-              <li key={p.invocation_id ?? p.at ?? p.text}>
-                <PendingBubble message={p} />
+      <PinProvider value={pinContext}>
+        <PinnedBar pins={pins.data?.pins ?? []} error={pins.error} />
+        <ErrorMessage error={unpin.error} />
+        <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
+          <div className="chat-older">
+            {older.isFetching ? (
+              <Loading inline text="Loading older turns…" />
+            ) : hasOlder ? (
+              <button
+                type="button"
+                className="link"
+                title={NOTES.transcriptOlder}
+                onClick={loadOlder}
+              >
+                Load older turns
+              </button>
+            ) : head.data && rows.length > 0 ? (
+              <span className="muted">
+                This is the start of the conversation.
+              </span>
+            ) : null}
+          </div>
+          <ol className="transcript-turns" aria-label="Conversation turns">
+            {rows.map((row) =>
+              row.kind === "post" ? (
+                <li key={row.post.message_id}>
+                  <PostView post={row.post} />
+                </li>
+              ) : (
+                <li key={row.turn.id}>
+                  <TurnView agentId={agentId} turn={row.turn} />
+                  {row.turn.id === head.data?.conversation_start ? (
+                    <p className="transcript-divider" role="separator">
+                      New conversation
+                    </p>
+                  ) : null}
+                </li>
+              ),
+            )}
+            {pending
+              .filter((p) => !turns.some((t) => hasChat(t, p.invocation_id)))
+              .map((p) => (
+                <li key={p.invocation_id ?? p.at ?? p.text}>
+                  <PendingBubble message={p} />
+                </li>
+              ))}
+            {send.isPending || (sent && !waits) ? (
+              <li>
+                <SentBubble
+                  text={
+                    send.isPending ? send.variables.message : (sent?.text ?? "")
+                  }
+                  invocationId={send.isPending ? null : (sent?.id ?? null)}
+                />
               </li>
-            ))}
-          {send.isPending || (sent && !waits) ? (
-            <li>
-              <SentBubble
-                text={send.isPending ? send.variables : (sent?.text ?? "")}
-                invocationId={send.isPending ? null : (sent?.id ?? null)}
-              />
-            </li>
-          ) : null}
-        </ol>
-      </div>
+            ) : null}
+          </ol>
+        </div>
+      </PinProvider>
       <ContextGauge
         reading={newestReading(turns, head.data?.conversation_start ?? null)}
       />
+      {replyTo ? (
+        <ReplyStrip
+          target={replyTo}
+          onCancel={() => {
+            setReplyTo(null);
+          }}
+        />
+      ) : null}
       <Composer
         boxRef={boxRef}
         text={text}
@@ -243,6 +310,59 @@ export function Transcript({
         onSubmit={submit}
       />
     </section>
+  );
+}
+
+type Row =
+  { kind: "turn"; turn: TranscriptTurn } | { kind: "post"; post: TurnPost };
+
+/**
+ * The turns and the posts with no turn in time order: each post goes
+ * before the first turn that started after it. A post shows once.
+ */
+function timeline(turns: TranscriptTurn[], posts: TurnPost[]): Row[] {
+  const seen = new Set<string>();
+  const sorted = posts
+    .filter((p) => {
+      if (seen.has(p.message_id)) return false;
+      seen.add(p.message_id);
+      return true;
+    })
+    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  const rows: Row[] = [];
+  let next = 0;
+  for (const turn of turns) {
+    const start = Date.parse(turn.started_at);
+    for (const post of sorted.slice(next)) {
+      if (Date.parse(post.at) >= start) break;
+      rows.push({ kind: "post", post });
+      next += 1;
+    }
+    rows.push({ kind: "turn", turn });
+  }
+  for (const post of sorted.slice(next)) rows.push({ kind: "post", post });
+  return rows;
+}
+
+/** A chat message of the agent with no turn: handler code or a migrated
+ * question. */
+function PostView({ post }: { post: TurnPost }) {
+  return (
+    <div className="chat-message transcript-turn">
+      <PinnedMessage messageId={post.message_id}>
+        <div className="chat-bubble agent transcript-agent">
+          <span className="visually-hidden">Agent: </span>
+          <div className="chat-reply chat-post">
+            <Markdown text={post.text} />
+          </div>
+          <div className="chat-meta chat-foot">
+            <span title={when(post.at)}>
+              {PIN_TEXT.post}, {clockTime(post.at)}
+            </span>
+          </div>
+        </div>
+      </PinnedMessage>
+    </div>
   );
 }
 
@@ -340,77 +460,90 @@ function TurnView({
       {turn.sources.map((source, i) => (
         <SourceBubble key={i} source={source} at={turn.started_at} />
       ))}
-      <div
-        className={`chat-bubble agent transcript-agent status-${turn.status}`}
+      {/* The final text of the turn is a chat message that a pin can name
+          (TASK-158). */}
+      <PinnedMessage
+        messageId={turn.status === "ok" ? turn.reply_message_id : null}
       >
-        <span className="visually-hidden">Agent: </span>
-        {turn.start_lost ? (
-          <p className="muted" title={NOTES.transcriptStartLost}>
-            Start compacted
-          </p>
-        ) : null}
-        {history ? (
-          <p className="muted" title={history[1]}>
-            {history[0]}
-          </p>
-        ) : null}
-        <ol
-          className="transcript-items"
-          aria-label={`Steps of turn ${turnLabel(turn)}`}
+        <div
+          className={`chat-bubble agent transcript-agent status-${turn.status}`}
         >
-          {items.map((item) =>
-            item.kind === "text" ? (
-              <li key={`text-${String(item.part.index)}`}>
-                <PartView agentId={agentId} turn={turn} part={item.part} />
-                <ModelTag part={item.part} turn={turn} />
-              </li>
-            ) : (
-              <li key={`steps-${String(item.key)}`}>
-                <StepGroup agentId={agentId} turn={turn} parts={item.parts} />
-              </li>
-            ),
-          )}
-        </ol>
-        {!final && turn.reply ? (
-          <div className="chat-reply">
-            <Markdown text={turn.reply} />
-            {turn.reply_cut ? (
-              <p className="muted">
-                {NOTES.transcriptReplyCut} (
-                {String(turn.reply_size ?? turn.reply.length)} characters)
-              </p>
+          <span className="visually-hidden">Agent: </span>
+          {turn.start_lost ? (
+            <p className="muted" title={NOTES.transcriptStartLost}>
+              Start compacted
+            </p>
+          ) : null}
+          {history ? (
+            <p className="muted" title={history[1]}>
+              {history[0]}
+            </p>
+          ) : null}
+          <ol
+            className="transcript-items"
+            aria-label={`Steps of turn ${turnLabel(turn)}`}
+          >
+            {items.map((item) =>
+              item.kind === "text" ? (
+                <li key={`text-${String(item.part.index)}`}>
+                  <PartView agentId={agentId} turn={turn} part={item.part} />
+                  <ModelTag part={item.part} turn={turn} />
+                </li>
+              ) : (
+                <li key={`steps-${String(item.key)}`}>
+                  <StepGroup agentId={agentId} turn={turn} parts={item.parts} />
+                </li>
+              ),
+            )}
+          </ol>
+          {(turn.posts ?? []).map((post) => (
+            <PinnedMessage key={post.message_id} messageId={post.message_id}>
+              <div className="chat-reply chat-post">
+                <Markdown text={post.text} />
+              </div>
+            </PinnedMessage>
+          ))}
+          {!final && turn.reply ? (
+            <div className="chat-reply">
+              <Markdown text={turn.reply} />
+              {turn.reply_cut ? (
+                <p className="muted">
+                  {NOTES.transcriptReplyCut} (
+                  {String(turn.reply_size ?? turn.reply.length)} characters)
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+          {turn.error ? (
+            <p className="error">The turn ended with an error: {turn.error}</p>
+          ) : null}
+          {turn.error ? <RequestId id={turn.request_id} /> : null}
+          <div className="chat-meta chat-foot">
+            {turn.status === "ok" ? null : (
+              <StatusChip tone={statusTone(turn.status)}>
+                {turn.status === "running" ? "Running" : turn.status}
+              </StatusChip>
+            )}
+            {turn.status === "running" ? (
+              <span className="spinner" aria-hidden="true" />
             ) : null}
-          </div>
-        ) : null}
-        {turn.error ? (
-          <p className="error">The turn ended with an error: {turn.error}</p>
-        ) : null}
-        {turn.error ? <RequestId id={turn.request_id} /> : null}
-        <div className="chat-meta chat-foot">
-          {turn.status === "ok" ? null : (
-            <StatusChip tone={statusTone(turn.status)}>
-              {turn.status === "running" ? "Running" : turn.status}
-            </StatusChip>
-          )}
-          {turn.status === "running" ? (
-            <span className="spinner" aria-hidden="true" />
-          ) : null}
-          <span title={when(turn.started_at)}>
-            Turn {turnLabel(turn)}, {clockTime(turn.started_at)}
-          </span>
-          <TurnModels turn={turn} />
-          {turn.cost ? (
-            <span
-              title={`${turn.cost.input_tokens.toLocaleString()} input tokens, ${turn.cost.output_tokens.toLocaleString()} output tokens`}
-            >
-              {formatUsd(turn.cost.cost_usd)}, {String(turn.cost.model_calls)}{" "}
-              model call
-              {turn.cost.model_calls === 1 ? "" : "s"}
+            <span title={when(turn.started_at)}>
+              Turn {turnLabel(turn)}, {clockTime(turn.started_at)}
             </span>
-          ) : null}
-          <InvocationLink invocationId={turn.run_id}>Trace</InvocationLink>
+            <TurnModels turn={turn} />
+            {turn.cost ? (
+              <span
+                title={`${turn.cost.input_tokens.toLocaleString()} input tokens, ${turn.cost.output_tokens.toLocaleString()} output tokens`}
+              >
+                {formatUsd(turn.cost.cost_usd)}, {String(turn.cost.model_calls)}{" "}
+                model call
+                {turn.cost.model_calls === 1 ? "" : "s"}
+              </span>
+            ) : null}
+            <InvocationLink invocationId={turn.run_id}>Trace</InvocationLink>
+          </div>
         </div>
-      </div>
+      </PinnedMessage>
     </div>
   );
 }
@@ -609,6 +742,7 @@ function SourceBubble({
     case "chat":
       return (
         <WakeBubble label="From operator" at={source.at} kind="chat">
+          {source.reply_to ? <ReplyQuote reply={source.reply_to} /> : null}
           <span className="chat-user-text">{source.text}</span>
         </WakeBubble>
       );

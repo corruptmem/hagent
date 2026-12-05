@@ -774,6 +774,16 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     help: "Optional, for each approver. A list of notify services, separated by commas. It replaces the phones of the person of this user. Empty: the app uses the mobile app phones of the person.",
     example: "notify.mobile_app_<device>",
   },
+  "pin_notify.users": {
+    label: "",
+    name: "Pin notices to users",
+    help: "The HA users who get a phone notification when a code agent pins a chat message for the operator. The app sends to the mobile app phones of the person of each user. The notification holds the agent name and the pin title. The title is text of the agent model.",
+  },
+  "pin_notify.services": {
+    label: "Pin notices to notify services",
+    help: "Optional. A list of notify services, separated by commas. Each gets the same notification as the users. The title in it is text of the agent model.",
+    example: "notify.mobile_app_<device>",
+  },
   "approvals.timeout_seconds": {
     label: "Time limit (seconds)",
     help: "An agent turn waits up to this time for an answer. Then the call counts as rejected. 1 to 3600.",
@@ -894,6 +904,11 @@ export const SETTINGS_SECTIONS = {
       "The HA users who can accept or reject tool calls that need approval. An agent definition marks the tools, services and entities that need approval.",
     fromOptions:
       "No approvers are set here: the app uses the approvals app option.",
+  },
+  pinNotify: {
+    title: "Pin notices",
+    intro:
+      "A code agent pins a chat message when it needs a response from you. These people and services get a notification for each new pin.",
   },
   codeAgents: {
     title: "Code agents",
@@ -1086,6 +1101,33 @@ export const OPERATOR_TEXT = {
       ? "1 request waits for you"
       : `${String(count)} requests wait for you`,
   marker: (count: number) => `${String(count)} waiting`,
+};
+
+/** The pins of code agents (TASK-158). Titles and messages are agent text. */
+export const PIN_TEXT = {
+  bar: "Pinned messages",
+  list: "Pinned",
+  none: "No agent waits for a response.",
+  pinned: "Pinned",
+  jump: "Show the pinned message.",
+  notLoaded: "The message is in older turns. The text is above.",
+  notShown: "The chat does not show the message.",
+  more: "Show all",
+  less: "Show less",
+  post: "Message of the agent",
+  action: (action: string, title: string) => `${action}: ${title}`,
+  reply: "Reply",
+  replyUnpin: "Reply and unpin",
+  unpin: "Unpin",
+  cancel: "Cancel",
+  replyTo: (title: string) => `Reply to: ${title}`,
+  replying: (title: string) => `Reply to the pin "${title}".`,
+  replyingUnpin: (title: string) => `Reply to the pin "${title}" and unpin it.`,
+  marker: (count: number) => `${String(count)} pinned`,
+  waiting: (count: number) =>
+    count === 1
+      ? "1 pinned message waits for you"
+      : `${String(count)} pinned messages wait for you`,
 };
 
 export const REQUEST_TEXT = {

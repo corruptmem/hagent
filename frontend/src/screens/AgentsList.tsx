@@ -13,6 +13,8 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { ApiError, api } from "../api/client";
 import { agentsQuery, approvalsQuery, costQuery, keys } from "../api/queries";
+import { openPinsQuery, pinCounts } from "../api/pins";
+import { PinnedList } from "./PinnedList";
 import { ago, formatCount, formatUsd, when } from "./inspect/format";
 import type { AgentSummary, DeleteChoice } from "../api/types";
 import { ErrorMessage } from "../components/ErrorMessage";
@@ -25,7 +27,7 @@ import {
   StatusChip,
   TableWrap,
 } from "../components/ui";
-import { NOTES, OPERATOR_TEXT, SUB_AGENTS } from "../help";
+import { NOTES, OPERATOR_TEXT, PIN_TEXT, SUB_AGENTS } from "../help";
 
 const features = tableFeatures({
   rowSortingFeature,
@@ -140,6 +142,22 @@ function WaitingMarker({ agentId, count }: { agentId: string; count: number }) {
   );
 }
 
+/** The badge of an agent with open pins (TASK-158): a link to its chat. */
+function PinMarker({ agentId, count }: { agentId: string; count: number }) {
+  if (count === 0) return null;
+  return (
+    <Link
+      to="/agents/$agentId/chat"
+      params={{ agentId }}
+      search={{}}
+      className="waiting-marker"
+      aria-label={PIN_TEXT.waiting(count)}
+    >
+      <StatusChip tone="warning">{PIN_TEXT.marker(count)}</StatusChip>
+    </Link>
+  );
+}
+
 /** The agents list: create, copy, turn on or off, and delete.
  *
  * The table lists the agents that the user or the app created. Each row
@@ -206,6 +224,9 @@ export function AgentsList() {
     }
     return counts;
   }, [pending.data]);
+  // The open pins per agent (TASK-158). The list works without them.
+  const openPins = useQuery(openPinsQuery());
+  const pinned = useMemo(() => pinCounts(openPins.data?.pins), [openPins.data]);
   const topLevel = useMemo(() => {
     const ids = new Set((agents.data ?? []).map((a) => a.id));
     return (agents.data ?? []).filter(
@@ -258,6 +279,10 @@ export function AgentsList() {
               <WaitingMarker
                 agentId={info.row.original.id}
                 count={waiting.get(info.row.original.id) ?? 0}
+              />
+              <PinMarker
+                agentId={info.row.original.id}
+                count={pinned.get(info.row.original.id) ?? 0}
               />
               <SubAgentTree agent={info.row.original} tree={children} />
             </>
@@ -324,7 +349,7 @@ export function AgentsList() {
           ),
         }),
       ]),
-    [toggle, copy, children, today, waiting],
+    [toggle, copy, children, today, waiting, pinned],
   );
 
   const table = useTable({
@@ -343,6 +368,7 @@ export function AgentsList() {
       </PageHeader>
       <Intro id="agents" />
       <ErrorMessage error={agents.error ?? actionError} />
+      <PinnedList />
       {deleting ? (
         <Dialog
           label="Delete agent"

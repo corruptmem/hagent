@@ -287,6 +287,7 @@ from hagent_app.code.tree_workspace import (
 from hagent_app.code.waker import TurnOutcome
 from hagent_app.envs.store import CLIENT_UPDATED
 from hagent_app.guardrails.runtime import clear_context, start_invocation
+from hagent_app.pins import store as pin_store
 from hagent_app.providers.cache import CacheTable
 from hagent_app.providers.chat import MeteredModel
 from hagent_app.providers.errors import (
@@ -453,8 +454,10 @@ the judge.
 home: run `hagent invoke` first, a test invocation that sends no write to \
 HA, and use `--live` only for a needed HA write. Prefer a working change \
 and a test to a note about a limit. \
-Ask the operator with `operator__ask` only for what only the operator \
-can give, ask once, and go on with the other work.
+When you need a fact or a decision from the operator, post it in the chat \
+and pin it with a short title (`self__pin`). Keep working; the reply \
+arrives as a chat message that names the pin. Unpin it yourself if you \
+resolve it another way.
 - Fix the cause of an error, not the symptom. The code at the end of a \
 turn runs, committed or not, so keep it running.
 - Commit when the work is done. Commit the durable files in `state/`, \
@@ -887,18 +890,44 @@ def wake_text(wake: Wake) -> str:
     )
     if wake.resume is not None:
         parts.append(_resume_text(wake.resume))
-    for message in wake.chat:
-        # The text of the operator in the chat of the management UI. It is
-        # a request of a person, so it is not in a data frame. Its own frame
-        # escapes framing tags and marks its end (review B1).
-        text = message.get("text")
-        body = text if isinstance(text, str) else _json(message)
-        at = message.get("at")
-        head = "### chat: a message of the operator in the chat"
-        if isinstance(at, str):
-            head += f", sent {at}"
-        parts.append(head + "\n\n" + wrap(CHAT, body))
+    parts.extend(_chat_text(message) for message in wake.chat)
     return "\n\n".join(parts)
+
+
+def _chat_text(message: Mapping[str, Any]) -> str:
+    """The ``### chat`` part of one chat message of the operator."""
+    # The text of the operator in the chat of the management UI. It is a
+    # request of a person, so it is not in a data frame. Its own frame
+    # escapes framing tags and marks its end (review B1).
+    text = message.get("text")
+    body = text if isinstance(text, str) else _json(message)
+    at = message.get("at")
+    reply_to = message.get("reply_to")
+    if isinstance(reply_to, Mapping):
+        head = f"### chat: a reply of the operator to your pin {reply_to.get('pin_id')}"
+    else:
+        head = "### chat: a message of the operator in the chat"
+    if isinstance(at, str):
+        head += f", sent {at}"
+    if isinstance(reply_to, Mapping):
+        # The title and the quoted message are text of the agent, so they go
+        # in a data frame, outside the frame of the operator.
+        head += "\n\n" + _block(_json(_pin_ref(reply_to)), "pin")
+    return head + "\n\n" + wrap(CHAT, body)
+
+
+def _pin_ref(reply_to: Mapping[str, Any]) -> dict[str, Any]:
+    """The pin of a reply of the operator, for the wake reason (TASK-158):
+    the pin, its title, the pinned message and whether the operator
+    unpinned it with the reply."""
+    return {
+        "pin_id": reply_to.get("pin_id"),
+        "message_id": reply_to.get("message_id"),
+        "title": reply_to.get("title"),
+        "pinned_message": reply_to.get("quote"),
+        "pinned_message_cut": bool(reply_to.get("quote_cut")),
+        "unpinned": bool(reply_to.get("unpinned")),
+    }
 
 
 def _resume_text(resume: Mapping[str, Any]) -> str:
@@ -995,6 +1024,37 @@ def open_requests_text(items: Sequence[Mapping[str, Any]]) -> str:
     if len(items) > MAX_OPEN_REQUESTS:
         text += "\n\nMore requests wait. Do not file more."
     return text
+
+
+OPEN_PINS_HEAD = (
+    "## Your open pins\n\n"
+    "These chat messages of yours are pinned: they wait for a response of "
+    "the operator. Do not pin the same matter again, and do not repeat it in "
+    "the final text of each turn. A reply arrives as a `chat` wake reason "
+    "that names the pin. Unpin a pin with `self__unpin` when you resolve it "
+    "another way."
+)
+
+
+def open_pins(conn: sqlite3.Connection, agent_id: str) -> list[dict[str, Any]]:
+    """The open pins of an agent, oldest first (TASK-158)."""
+    return [
+        {
+            "pin_id": p["id"],
+            "message_id": p["message_id"],
+            "title": p["title"],
+            "pinned_at": p["pinned_at"],
+            "replies": p["reply_count"],
+        }
+        for p in reversed(pin_store.list_pins(conn, agent_id, open_only=True))
+    ]
+
+
+def open_pins_text(items: Sequence[Mapping[str, Any]]) -> str:
+    """The ``## Your open pins`` part of the turn prompt, or an empty text."""
+    if not items:
+        return ""
+    return OPEN_PINS_HEAD + "\n\n" + _block(_json(list(items)), "open_pins")
 
 
 def inbox_text(wake: Wake) -> str:
@@ -1247,8 +1307,10 @@ class ConversationTools:
 
 
 # The code tools that a turn does not get: a call of the turn files its
-# approval by itself (TASK-86).
-HANDLER_ONLY_TOOLS = frozenset({"operator.request_call"})
+# approval by itself (TASK-86). operator.ask is retired (TASK-158): the
+# handler code keeps the function for a clear error, the model never sees
+# it.
+HANDLER_ONLY_TOOLS = frozenset({"operator.request_call", "operator.ask"})
 
 
 def allowed_tools(
@@ -1868,10 +1930,13 @@ class ConversationRunner:
     async def _open_requests(self, agent_id: str) -> str:
         """The open requests of the agent to the operator for the turn
         prompt, after two line breaks, or an empty text (TASK-86)."""
-        text = open_requests_text(
-            await self.parts.db.run(lambda c: open_requests(c, agent_id))
-        )
-        return "\n\n" + text if text else ""
+        texts = [
+            open_requests_text(
+                await self.parts.db.run(lambda c: open_requests(c, agent_id))
+            ),
+            open_pins_text(await self.parts.db.run(lambda c: open_pins(c, agent_id))),
+        ]
+        return "".join("\n\n" + text for text in texts if text)
 
     async def _call_cost(self, invocation_id: str) -> float:
         """The cost in USD of the provider calls of ``invocation_id``."""
@@ -2170,7 +2235,12 @@ class ConversationRunner:
         agent_id = agent.id
 
         async def open_count() -> int:
-            return len(await db.run(lambda c: open_requests(c, agent_id)))
+            # An open pin waits for the operator too (TASK-158).
+            return await db.run(
+                lambda c: (
+                    len(open_requests(c, agent_id)) + pin_store.open_count(c, agent_id)
+                )
+            )
 
         async def ask(question: str) -> str | None:
             service = approvals()
@@ -2332,6 +2402,14 @@ class ConversationRunner:
                     "replied_at": at,
                 }
             )
+            reply_to = m.get("reply_to")
+            if isinstance(reply_to, Mapping):
+                # A reply of the operator to a pin (TASK-158).
+                entries[-1]["reply_to"] = {
+                    "pin_id": reply_to.get("pin_id"),
+                    "message_id": reply_to.get("message_id"),
+                    "title": reply_to.get("title"),
+                }
         brain.append_chat(tree, entries)
 
     async def _needs_reload(

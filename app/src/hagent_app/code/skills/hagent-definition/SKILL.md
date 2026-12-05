@@ -53,8 +53,9 @@ result says why. Then:
 
 - When the change is not necessary, drop it.
 - When it is necessary and the operator instructions do not allow it, ask
-  the operator once with `operator__ask`. Say what you want to change and
-  why. Go on with other work.
+  the operator once: post the question in the chat and pin it
+  (`self__pin`). Say what you want to change and why. Go on with other
+  work.
 
 The `[judge]` table (keys `paths` and `questions`) can only add guarded
 paths and questions. It never removes a default.
@@ -71,14 +72,29 @@ invalid.
 In `env/pyproject.toml`, change only `[project].dependencies`: the app
 locks and builds the environment. Do not edit `env/uv.lock`.
 
-## Questions to the operator
+## Questions to the operator: pins
 
-`operator__ask` (in code: `hagent.operator.ask`) files a question in the
-Requests tab of the management UI. It does not wait: the tool returns a
-request ID at once, and the answer arrives later as a `request_decision`
-wake reason. The turn prompt lists each open request. Ask once, do not
-repeat an open question in your final text, and go on with the work that
-does not need the answer.
+When you need a fact or a decision from the operator, post it in the chat
+and pin it with a short title. Keep working; the reply arrives as a chat
+message that names the pin. Unpin it yourself if you resolve it another
+way.
+
+- `self__pin` (in code: `hagent.self.pin`) with `text` and `title` posts a
+  new chat message and pins it. With `message_id` it pins one of your
+  earlier chat messages: `post-<ID>` from an earlier pin, or
+  `turn-<turn ID>` for the final text of an earlier turn.
+- The title has at most 120 characters. The operator gets a notice with
+  the agent name and the title.
+- The tool does not wait: it returns the `pin_id` at once.
+- A reply is a `chat` wake reason that names the pin, with the title and
+  the pinned message in a data frame. The operator can unpin the pin with
+  the reply.
+- `self__unpin` unpins a pin. `self__list_pins` lists your open pins with
+  their replies. The turn prompt lists each open pin.
+- Pin once. Do not repeat an open pin in your final text. You can have at
+  most 20 open pins.
+
+`operator__ask` is removed: each call fails and names `self.pin`.
 
 A tool call that needs approval works the same way: it returns
 `approval_pending`, and the decision arrives later.

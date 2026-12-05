@@ -59,7 +59,7 @@ def test_the_generated_modules_match_the_tool_registry() -> None:
 
 def test_each_code_tool_has_one_function() -> None:
     found = set()
-    for group in ("ha", "knowledge", "llm", "operator", "output", "peer"):
+    for group in ("ha", "knowledge", "llm", "operator", "output", "peer", "self"):
         module = getattr(hagent, group)
         found |= {f"{group}.{name}" for name in module.__all__}
     assert found == CODE_TOOL_NAMES

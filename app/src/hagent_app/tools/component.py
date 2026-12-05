@@ -30,6 +30,7 @@ from hagent_app.tools.stores import (
     OperatorAccess,
     OutputAccess,
     PeerAccess,
+    PinAccess,
     PipelineStore,
     SkillAccess,
     SubAgentAccess,
@@ -83,6 +84,8 @@ class ToolsComponent:
         self.peers: PeerAccess | None = None
         # The requests to the operator (TASK-86).
         self.operator: OperatorAccess | None = None
+        # The pins of chat messages (TASK-158).
+        self.pins: PinAccess | None = None
         # The forks of ``self.fork`` (task-58): the router.
         self.forks: ForkAccess | None = None
         # The managed outputs of ``output.set`` (task-64).
@@ -136,6 +139,7 @@ class ToolsComponent:
             sub_agents=self.sub_agents,
             peers=self.peers,
             operator=self.operator,
+            pins=self.pins,
             forks=self.forks,
             outputs=self.outputs,
             shadow=shadow_log,

@@ -130,6 +130,7 @@ from hagent_app.code.precompaction import META_CACHE, RUN_SUFFIX
 from hagent_app.code.refusal import EVENT as REFUSAL_EVENT
 from hagent_app.code.wake_store import load as load_wake
 from hagent_app.http.errors import ApiError, json_response
+from hagent_app.pins import store as pin_store
 from hagent_app.providers.prices import from_pusd
 from hagent_app.repos import brain
 
@@ -537,6 +538,33 @@ def _cap(value: Any, limit: int = MAX_WAKE_CHARS) -> Any:
     return value[:limit] if isinstance(value, str) else value
 
 
+def _chat_source(message: Mapping[str, Any]) -> dict[str, Any]:
+    """One chat message of the operator as a source. A reply to a pin
+    (TASK-158) also has ``reply_to``."""
+    source = {
+        "kind": "chat",
+        "text": _cap(message.get("text"), MAX_REPLY_CHARS),
+        "at": message.get("at"),
+        "invocation_id": message.get("invocation_id"),
+    }
+    reply_to = _reply_ref(message.get("reply_to"))
+    if reply_to is not None:
+        source["reply_to"] = reply_to
+    return source
+
+
+def _reply_ref(value: object) -> dict[str, Any] | None:
+    """The pin of a reply of the operator for the transcript (TASK-158)."""
+    if not isinstance(value, Mapping):
+        return None
+    return {
+        "pin_id": value.get("pin_id"),
+        "message_id": value.get("message_id"),
+        "title": value.get("title"),
+        "quote": _cap(value.get("quote"), MAX_REPLY_CHARS),
+    }
+
+
 def wake_sources(wake: Mapping[str, Any]) -> list[dict[str, Any]]:
     """The wake reasons of a turn as a list of sources, chat messages last.
     The caller redacts ``wake`` first: this function cuts texts."""
@@ -585,15 +613,7 @@ def wake_sources(wake: Mapping[str, Any]) -> list[dict[str, Any]]:
         {"kind": "request_decision", "data": decision}
         for decision in wake.get("request_decisions") or []
     )
-    sources.extend(
-        {
-            "kind": "chat",
-            "text": _cap(message.get("text"), MAX_REPLY_CHARS),
-            "at": message.get("at"),
-            "invocation_id": message.get("invocation_id"),
-        }
-        for message in wake.get("chat") or []
-    )
+    sources.extend(_chat_source(message) for message in wake.get("chat") or [])
     if wake.get("resume") is not None:
         sources.append({"kind": "resume", "data": wake["resume"]})
     if wake.get("dropped"):
@@ -1191,6 +1211,10 @@ class TranscriptReader:
 
         return await self._db.run(read)
 
+    def redacted(self, value: Any) -> Any:
+        """``value`` with each secret replaced."""
+        return redact(value, self._forms)
+
     async def turn(self, row: dict[str, Any], *, full: bool = False) -> dict[str, Any]:
         """The API form of one turn. With ``full``, the parts keep their
         full texts (for ``part``). Each text is redacted before a cut."""
@@ -1205,6 +1229,10 @@ class TranscriptReader:
         models = await self._db.run(lambda c: turn_models(c, ident))
         turn_id = int(row["id"])
         notes = await self._db.run(lambda c: refusal_notes(c, self._agent_id, turn_id))
+        # The chat messages that the agent posted in the turn (TASK-158).
+        posts = await self._db.run(
+            lambda c: pin_store.posts_of_turns(c, self._agent_id, [turn_id])
+        )
         parts = list(read.parts)
         for note in notes:
             parts.append({**note, "index": len(parts)})
@@ -1224,10 +1252,42 @@ class TranscriptReader:
             "reply": reply,
             "reply_size": size,
             "reply_cut": size is not None and size > MAX_REPLY_CHARS,
+            # The message ID of the reply, for a pin (TASK-158).
+            "reply_message_id": f"{pin_store.TURN_PREFIX}{turn_id}",
+            "posts": redact(posts.get(turn_id, []), self._forms),
         }
 
 
 # ------------------------------------------------------------ the routes
+
+_Page = tuple[
+    list[dict[str, Any]],
+    bool,
+    list[dict[str, Any]],
+    int | None,
+    bool,
+    list[dict[str, Any]],
+]
+
+
+def _posts_of_page(
+    conn: sqlite3.Connection,
+    agent_id: str,
+    rows: list[dict[str, Any]],
+    *,
+    more: bool,
+    before: int | None,
+) -> list[dict[str, Any]]:
+    """The posts with no turn in the time span of one page of turns. The
+    span starts at the start of the oldest turn of the page (no start when
+    the page holds the oldest turn), and it ends at the start of the turn
+    ``before`` (no end for the newest page). So each post is on one page."""
+    after = str(rows[0]["started_at"]) if more and rows else None
+    until = None
+    if before is not None:
+        newer = turn_row(conn, agent_id, before)
+        until = str(newer["started_at"]) if newer is not None else None
+    return pin_store.posts_without_turn(conn, agent_id, after, until)
 
 
 def _real_folders(root: Path) -> bool:
@@ -1421,15 +1481,14 @@ class TranscriptApi:
         db = self._db()
         assert db is not None  # noqa: S101 - checked in _reader
 
-        def read(
-            conn: sqlite3.Connection,
-        ) -> tuple[list[dict[str, Any]], bool, list[dict[str, Any]], int | None, bool]:
+        def read(conn: sqlite3.Connection) -> _Page:
             rows, more = turn_rows(conn, agent_id, before, limit)
             pending = load_wake(conn, agent_id).wake.chat
             start = conversation_start(conn, agent_id)
-            return rows, more, pending, start, refusal_hint(conn, agent_id)
+            posts = _posts_of_page(conn, agent_id, rows, more=more, before=before)
+            return rows, more, pending, start, refusal_hint(conn, agent_id), posts
 
-        rows, more, pending, start, hint = await db.run(read)
+        rows, more, pending, start, hint, posts = await db.run(read)
         turns = [await reader.turn(row) for row in rows]
         waker = self._waker()
         return await self._json(
@@ -1445,6 +1504,9 @@ class TranscriptApi:
                     for m in pending
                 ],
                 "turns": turns,
+                # The chat messages of the agent with no turn (TASK-158),
+                # in the time span of the page.
+                "posts": reader.redacted(posts),
                 "next_before": turns[0]["id"] if more and turns else None,
                 "conversation_start": start,
                 "new_conversation_hint": hint,

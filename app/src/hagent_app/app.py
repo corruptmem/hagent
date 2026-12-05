@@ -24,6 +24,7 @@ from hagent_app.agents import AgentsComponent
 from hagent_app.approvals import ApprovalsComponent
 from hagent_app.approvals.delivery import DeliveryComponent
 from hagent_app.approvals.desk import OperatorDesk
+from hagent_app.approvals.notifier import Notifier
 from hagent_app.backup import BackupComponent
 from hagent_app.backup.snapshot import (
     database_files,
@@ -110,6 +111,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         ManageWriterComponent,
     )
     from hagent_app.outputs import OutputsComponent  # noqa: PLC0415 - import cycle
+    from hagent_app.pins.component import (  # noqa: PLC0415 - import cycle
+        PinsComponent,
+    )
     from hagent_app.pipeline.component import (  # noqa: PLC0415 - import cycle
         PipelineComponent,
     )
@@ -427,6 +431,20 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     code.secrets = inspect_secrets
     chat.code_state = code.chat_state
     http.add_routes(chat.routes())
+    # The pins of chat messages of code agents (TASK-158): the self pin
+    # tools, the reply routes, the notice of a new pin and the HA sensor.
+    pins = PinsComponent(chat, http.events, trust_any_peer=approvals.trust_any_peer)
+    tools.pins = pins
+    link.pins = pins.link_pins
+
+    def phone_notifier() -> Notifier | None:
+        # The phone path of the approvals area, for now (TASK-159 moves it).
+        service = approvals.service_or_none()
+        return None if service is None else service.notifier
+
+    pins.targets = settings.pin_targets
+    pins.phones = phone_notifier
+    http.add_routes(pins.routes())
     catalog = CatalogComponent()
     http.add_routes(catalog.routes())
     # The read view of the manage tools (task-31). It uses the service code
@@ -464,6 +482,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         agents,
         repos,
         approvals,
+        pins,
         outputs,
         inputs,
         workspaces,

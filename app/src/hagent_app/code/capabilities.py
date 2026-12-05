@@ -181,8 +181,9 @@ EAGER_TOOLS = frozenset(
         "set_goal",
         "claim_goal_done",
         "wait_for_milestone",
-        # TASK-86: the question to the operator.
-        "operator__ask",
+        # TASK-158: the pins of chat messages for the operator.
+        "self__pin",
+        "self__unpin",
         "load_capability",
         "tool_search",
         # The context tools (TASK-121): the prompt asks for them at a break
@@ -514,8 +515,9 @@ def goal_capability(parts: CapabilityParts) -> Goal[None]:
 
     ``headless=False`` (TASK-114): the harness text of a headless goal says
     that nobody can answer and adds "do not ... claim success without
-    evidence". The operator can answer (``operator__ask``), the verifier
-    checks each claim, and the preamble holds the safety rules."""
+    evidence". The operator can answer a pinned chat message (``self__pin``),
+    the verifier checks each claim, and the preamble holds the safety
+    rules."""
     if not parts.goal.strip():
         return Goal(goal=GOAL, headless=False)
     return Goal(goal=parts.goal, verify=parts.verify, headless=False)

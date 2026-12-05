@@ -110,6 +110,8 @@ type CostSource = Callable[[str], Awaitable[tuple[Decimal, Decimal]]]
 type BlockedSource = Callable[[str], Awaitable[tuple[str, ...]]]
 # The spent daily budgets of an agent as JSON objects (TASK-131).
 type BudgetSource = Callable[[str], Awaitable[list[dict[str, Any]]]]
+# The open pins of a code agent (TASK-158): ``{"open", "titles"}``.
+type PinSource = Callable[[str], Awaitable[dict[str, Any]]]
 # The approval delivery problems (TASK-138), or ``None`` while the app does
 # not know them yet.
 type DeliverySource = Callable[[], tuple[str, ...] | None]
@@ -196,6 +198,8 @@ class LinkComponent:
         self._events = events
         # The approval delivery problems (TASK-138).
         self._delivery = delivery
+        # The open pins of code agents (TASK-158): ``PinsComponent``.
+        self.pins: PinSource | None = None
         # The spent daily budgets of an agent (TASK-131).
         self._budgets = budgets
         # The declared inputs of code agents (TASK-83): ``InputsComponent``.
@@ -653,6 +657,7 @@ class LinkComponent:
             budgets=budgets,
             devices=devices,
             durations=durations,
+            pins=await self._pins_of(agent),
         )
         if outputs is not None:
             self._fit_outputs(snapshot, outputs)
@@ -691,6 +696,17 @@ class LinkComponent:
             # A failed read is not cached: the next snapshot tries again.
             self._durations[agent.id] = (now, dict(found))
         return found
+
+    async def _pins_of(self, agent: Agent) -> dict[str, Any] | None:
+        """The open pins of a code agent (revision 11, TASK-158), or
+        ``None``: the field then stays out of the snapshot."""
+        if self.pins is None or agent.definition.kind != "code":
+            return None
+        try:
+            return await self.pins(agent.id)
+        except Exception:
+            _LOG.warning("no pin data for agent %s", agent.id, exc_info=True)
+            return None
 
     async def _blocked_of(self, agent: Agent) -> tuple[str, ...]:
         if self._blocked is None or agent.definition.kind != "code":
@@ -784,7 +800,8 @@ class LinkComponent:
         # ``code_wakes`` (TASK-66.8.1): a fingerprint of a code agent was
         # blocked or cleared.
         # ``inputs`` (TASK-83): a declared input or its value changed.
-        if event.topic in {"agents", "outputs", "code_wakes", "inputs"}:
+        # ``pins`` (TASK-158): a pin of a code agent opened or closed.
+        if event.topic in {"agents", "outputs", "code_wakes", "inputs", "pins"}:
             if event.topic == "agents":
                 # A new kind can add or drop ``last_turn``.
                 self._durations.pop(event.id, None)

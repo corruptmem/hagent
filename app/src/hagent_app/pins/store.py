@@ -1,0 +1,362 @@
+"""The SQL of the pins of code agents (TASK-158).
+
+Terms:
+
+- **Chat message of the agent**: a message that a code agent wrote in its
+  chat. There are two kinds. A **post** is a message that the agent posted
+  with ``self.pin`` (a row of ``code_chat_posts``). A **turn reply** is the
+  final text of a conversation turn that ended ok (``code_turns.reply``).
+- **Message ID**: the ID of a chat message of the agent. ``post-<32 hex>``
+  names a post. ``turn-<turn ID>`` names a turn reply.
+- **Pin**: a mark on one chat message of the agent. It says that the
+  message needs a response from the operator. A pin is **open** until the
+  operator or the agent unpins it. A message has at most one open pin.
+- **Reply**: a chat message of the operator that answers a pin.
+
+Each function takes the agent ID, and each statement filters by it. So a
+pin, a post or a turn of another agent is ``not_found``, as a missing ID
+is.
+"""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+import uuid
+from dataclasses import dataclass
+from typing import Any
+
+# The most open pins of one agent. It only stops a runaway agent.
+MAX_OPEN_PINS = 20
+MAX_TITLE_CHARS = 120
+MAX_POST_CHARS = 8000
+# The most replies of one pin in a list. The newest replies stay.
+MAX_LIST_REPLIES = 20
+# The most characters of a quoted message in a list or a wake reason.
+QUOTE_CHARS = 2000
+POST_PREFIX = "post-"
+TURN_PREFIX = "turn-"
+AGENT_UNPIN = "agent"
+_POST_ID = re.compile(r"post-[0-9a-f]{32}")
+_TURN_ID = re.compile(r"turn-[0-9]{1,18}")
+PIN_ID = re.compile(r"[0-9a-f]{32}")
+
+
+class PinError(Exception):
+    """A refused pin action, with a stable code."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+@dataclass(frozen=True, slots=True)
+class Message:
+    """One chat message of the agent."""
+
+    id: str
+    text: str
+    at: str | None
+    turn_id: int | None
+
+
+def new_id() -> str:
+    """A new random ID (32 hex characters)."""
+    return uuid.uuid4().hex
+
+
+def clean_title(title: str) -> str:
+    """The title on one line, without outer spaces. Raise ``PinError``."""
+    flat = " ".join(title.split())
+    if not flat:
+        raise PinError("invalid_arguments", "the title is empty")
+    if len(flat) > MAX_TITLE_CHARS:
+        raise PinError(
+            "invalid_arguments",
+            f"the title has more than {MAX_TITLE_CHARS} characters",
+        )
+    return flat
+
+
+def valid_message_id(message_id: str) -> bool:
+    """True when ``message_id`` has the form of a message ID."""
+    return bool(_POST_ID.fullmatch(message_id) or _TURN_ID.fullmatch(message_id))
+
+
+def add_post(  # noqa: PLR0913 - one column each
+    conn: sqlite3.Connection,
+    agent_id: str,
+    text: str,
+    *,
+    origin: str,
+    turn_id: int | None,
+    invocation_id: str | None,
+    at: str,
+) -> str:
+    """Store one post of the agent. Return its message ID."""
+    ident = new_id()
+    conn.execute(
+        "INSERT INTO code_chat_posts (id, agent_id, turn_id, invocation_id, "
+        "origin, text, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (ident, agent_id, turn_id, invocation_id, origin, text, at),
+    )
+    return POST_PREFIX + ident
+
+
+def message(conn: sqlite3.Connection, agent_id: str, message_id: str) -> Message | None:
+    """One chat message of the agent, or ``None``."""
+    if _POST_ID.fullmatch(message_id):
+        row = conn.execute(
+            "SELECT text, created_at, turn_id FROM code_chat_posts "
+            "WHERE id = ? AND agent_id = ?",
+            (message_id.removeprefix(POST_PREFIX), agent_id),
+        ).fetchone()
+        if row is None:
+            return None
+        return Message(message_id, row[0], row[1], row[2])
+    if _TURN_ID.fullmatch(message_id):
+        turn = int(message_id.removeprefix(TURN_PREFIX))
+        row = conn.execute(
+            "SELECT reply, ended_at FROM code_turns "
+            "WHERE id = ? AND agent_id = ? AND status = 'ok'",
+            (turn, agent_id),
+        ).fetchone()
+        if row is None or not row[0]:
+            return None
+        return Message(message_id, row[0], row[1], turn)
+    return None
+
+
+def open_count(conn: sqlite3.Connection, agent_id: str) -> int:
+    """The number of open pins of the agent."""
+    row = conn.execute(
+        "SELECT COUNT(*) FROM code_pins WHERE agent_id = ? AND unpinned_at IS NULL",
+        (agent_id,),
+    ).fetchone()
+    return int(row[0])
+
+
+def open_pin_of(conn: sqlite3.Connection, agent_id: str, message_id: str) -> str | None:
+    """The ID of the open pin of a message, or ``None``."""
+    row = conn.execute(
+        "SELECT id FROM code_pins WHERE agent_id = ? AND message_id = ? "
+        "AND unpinned_at IS NULL",
+        (agent_id, message_id),
+    ).fetchone()
+    return None if row is None else str(row[0])
+
+
+def pin(
+    conn: sqlite3.Connection, agent_id: str, message_id: str, title: str, at: str
+) -> tuple[str, bool]:
+    """Pin one chat message of the agent. Return the pin ID and True for a
+    new pin. An open pin of the message stays, with its title: the result
+    is its ID and False. Raise ``PinError``: ``not_found`` or
+    ``pin_limit``."""
+    if message(conn, agent_id, message_id) is None:
+        raise PinError(
+            "not_found", f"you have no chat message with the ID {message_id!r}"
+        )
+    found = open_pin_of(conn, agent_id, message_id)
+    if found is not None:
+        return found, False
+    count = open_count(conn, agent_id)
+    if count >= MAX_OPEN_PINS:
+        raise PinError(
+            "pin_limit",
+            f"you have {count} open pins; the limit is {MAX_OPEN_PINS}. Unpin "
+            "a resolved pin with self.unpin first",
+        )
+    ident = new_id()
+    conn.execute(
+        "INSERT INTO code_pins (id, agent_id, message_id, title, pinned_at) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (ident, agent_id, message_id, title, at),
+    )
+    return ident, True
+
+
+def get(conn: sqlite3.Connection, agent_id: str, pin_id: str) -> dict[str, Any] | None:
+    """One pin of the agent with its message and replies, or ``None``."""
+    row = conn.execute(
+        "SELECT * FROM code_pins WHERE id = ? AND agent_id = ?", (pin_id, agent_id)
+    ).fetchone()
+    return None if row is None else _pin(conn, row, all_replies=True)
+
+
+def unpin(
+    conn: sqlite3.Connection, agent_id: str, pin_id: str, by: str, at: str
+) -> bool:
+    """Unpin an open pin of the agent. Return False when it was not open.
+    Raise ``PinError`` ``not_found`` for a pin that the agent does not
+    have."""
+    row = conn.execute(
+        "SELECT unpinned_at FROM code_pins WHERE id = ? AND agent_id = ?",
+        (pin_id, agent_id),
+    ).fetchone()
+    if row is None:
+        raise PinError("not_found", f"no pin with the ID {pin_id!r}")
+    if row[0] is not None:
+        return False
+    conn.execute(
+        "UPDATE code_pins SET unpinned_at = ?, unpinned_by = ? "
+        "WHERE id = ? AND agent_id = ? AND unpinned_at IS NULL",
+        (at, by, pin_id, agent_id),
+    )
+    return True
+
+
+def add_reply(  # noqa: PLR0913 - one column each
+    conn: sqlite3.Connection,
+    agent_id: str,
+    pin_id: str,
+    *,
+    invocation_id: str,
+    user_id: str | None,
+    text: str,
+    at: str,
+) -> None:
+    """Store one reply of the operator to a pin of the agent."""
+    found = conn.execute(
+        "SELECT 1 FROM code_pins WHERE id = ? AND agent_id = ?", (pin_id, agent_id)
+    ).fetchone()
+    if found is None:
+        raise PinError("not_found", f"no pin with the ID {pin_id!r}")
+    conn.execute(
+        "INSERT INTO code_pin_replies (pin_id, invocation_id, user_id, text, "
+        "created_at) VALUES (?, ?, ?, ?, ?)",
+        (pin_id, invocation_id, user_id, text, at),
+    )
+
+
+def list_pins(
+    conn: sqlite3.Connection, agent_id: str, *, open_only: bool, limit: int = 100
+) -> list[dict[str, Any]]:
+    """The pins of the agent, newest first."""
+    where = "agent_id = ?" + (" AND unpinned_at IS NULL" if open_only else "")
+    rows = conn.execute(
+        f"SELECT * FROM code_pins WHERE {where} "  # noqa: S608 - fixed text
+        "ORDER BY pinned_at DESC, id LIMIT ?",
+        (agent_id, limit),
+    ).fetchall()
+    return [_pin(conn, row, all_replies=False) for row in rows]
+
+
+def open_pins_all(conn: sqlite3.Connection, limit: int = 500) -> list[dict[str, Any]]:
+    """The open pins of all agents that exist, newest first, with the agent
+    name."""
+    rows = conn.execute(
+        "SELECT p.*, a.name AS agent_name FROM code_pins AS p "
+        "JOIN agents AS a ON a.id = p.agent_id "
+        "WHERE p.unpinned_at IS NULL AND a.deleted_at IS NULL "
+        "ORDER BY p.pinned_at DESC, p.id LIMIT ?",
+        (limit,),
+    ).fetchall()
+    found = []
+    for row in rows:
+        item = _pin(conn, row, all_replies=False)
+        item["agent_name"] = row["agent_name"]
+        found.append(item)
+    return found
+
+
+def open_titles(conn: sqlite3.Connection, agent_id: str) -> list[str]:
+    """The titles of the open pins of the agent, oldest first."""
+    return [
+        str(r[0])
+        for r in conn.execute(
+            "SELECT title FROM code_pins WHERE agent_id = ? AND unpinned_at IS NULL "
+            "ORDER BY pinned_at, id",
+            (agent_id,),
+        )
+    ]
+
+
+def posts_of_turns(
+    conn: sqlite3.Connection, agent_id: str, turn_ids: list[int]
+) -> dict[int, list[dict[str, Any]]]:
+    """The posts of the agent in each turn of ``turn_ids``, oldest first."""
+    if not turn_ids:
+        return {}
+    marks = ",".join("?" * len(turn_ids))
+    rows = conn.execute(
+        "SELECT id, turn_id, text, created_at FROM code_chat_posts "  # noqa: S608
+        f"WHERE agent_id = ? AND turn_id IN ({marks}) ORDER BY created_at, id",
+        (agent_id, *turn_ids),
+    ).fetchall()
+    found: dict[int, list[dict[str, Any]]] = {}
+    for row in rows:
+        found.setdefault(int(row["turn_id"]), []).append(
+            {
+                "message_id": POST_PREFIX + row["id"],
+                "text": row["text"],
+                "at": row["created_at"],
+            }
+        )
+    return found
+
+
+def posts_without_turn(
+    conn: sqlite3.Connection,
+    agent_id: str,
+    after: str | None,
+    until: str | None,
+) -> list[dict[str, Any]]:
+    """The posts of the agent with no turn (handler code, migration), oldest
+    first: each one at or after ``after`` and before ``until``. ``None``
+    gives no bound."""
+    rows = conn.execute(
+        "SELECT id, text, created_at FROM code_chat_posts "
+        "WHERE agent_id = ? AND turn_id IS NULL "
+        "AND (? IS NULL OR created_at >= ?) AND (? IS NULL OR created_at < ?) "
+        "ORDER BY created_at, id",
+        (agent_id, after, after, until, until),
+    ).fetchall()
+    return [
+        {
+            "message_id": POST_PREFIX + row["id"],
+            "text": row["text"],
+            "at": row["created_at"],
+        }
+        for row in rows
+    ]
+
+
+def _pin(
+    conn: sqlite3.Connection, row: sqlite3.Row, *, all_replies: bool
+) -> dict[str, Any]:
+    """The JSON form of one pin row."""
+    agent_id = row["agent_id"]
+    found = message(conn, agent_id, row["message_id"])
+    replies = conn.execute(
+        "SELECT invocation_id, user_id, text, created_at FROM code_pin_replies "
+        "WHERE pin_id = ? ORDER BY id DESC LIMIT ?",
+        (row["id"], -1 if all_replies else MAX_LIST_REPLIES),
+    ).fetchall()
+    count = conn.execute(
+        "SELECT COUNT(*) FROM code_pin_replies WHERE pin_id = ?", (row["id"],)
+    ).fetchone()[0]
+    return {
+        "id": row["id"],
+        "agent_id": agent_id,
+        "message_id": row["message_id"],
+        "title": row["title"],
+        "pinned_at": row["pinned_at"],
+        "open": row["unpinned_at"] is None,
+        "unpinned_at": row["unpinned_at"],
+        "unpinned_by": row["unpinned_by"],
+        "message": None
+        if found is None
+        else {"text": found.text, "at": found.at, "turn_id": found.turn_id},
+        "reply_count": int(count),
+        "replies": [
+            {
+                "invocation_id": r["invocation_id"],
+                "user_id": r["user_id"],
+                "text": r["text"],
+                "at": r["created_at"],
+            }
+            for r in reversed(replies)
+        ],
+    }

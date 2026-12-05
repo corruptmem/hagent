@@ -24,6 +24,8 @@ const PATHS = {
     "M4 7h16M10 11v6M14 11v6M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13M9 7V4h6v3",
   cross: "M6 6l12 12M18 6L6 18",
   clock: "M12 7v5l3 2M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z",
+  // A push pin (TASK-158).
+  pin: "M9 3h6l-1 6 3 3H7l3-3zM12 12v9",
   spark:
     "M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M6 18l2.5-2.5M15.5 8.5L18 6",
 } as const;

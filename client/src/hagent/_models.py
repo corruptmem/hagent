@@ -162,3 +162,21 @@ class PeerSend(_Args):
 
     to: str
     text: str
+
+
+class SelfListPins(_Args):
+    """The arguments of ``self.list_pins``."""
+
+
+class SelfPin(_Args):
+    """The arguments of ``self.pin``."""
+
+    title: str
+    text: str | None = None
+    message_id: str | None = None
+
+
+class SelfUnpin(_Args):
+    """The arguments of ``self.unpin``."""
+
+    pin_id: str

@@ -20,6 +20,7 @@ import {
   type DecisionModelRef,
   type EmbeddingModel,
   type HaUser,
+  type PinNotifySettings,
   type ModelRef,
   type PriceOverride,
   type PromptName,
@@ -126,6 +127,10 @@ export function Settings() {
               key={JSON.stringify(settings.data.settings.approvals)}
               data={settings.data}
             />
+            <PinNotify
+              key={JSON.stringify(settings.data.settings.pin_notify)}
+              data={settings.data}
+            />
             <Prices
               key={JSON.stringify([
                 settings.data.settings.price_overrides,
@@ -191,6 +196,7 @@ const SETTING_NAMES: readonly SettingName[] = [
   "allowed_models",
   "guard_judge_model",
   "library_skills_default",
+  "pin_notify",
 ];
 
 /**
@@ -260,6 +266,12 @@ function formatSetting(path: string, value: unknown): string | undefined {
   }
   if (path === "allowed_models" && Array.isArray(value))
     return (value as string[]).join(", ");
+  if (path === "pin_notify.users" && Array.isArray(value))
+    return value.length ? count(value.length, "user", "users") : "none";
+  if (path === "pin_notify.services" && Array.isArray(value))
+    return value.length
+      ? (value as string[]).map((s) => `notify.${s}`).join(", ")
+      : "none";
   if (path === "library_skills_default" && Array.isArray(value))
     return value.length ? count(value.length, "skill", "skills") : "none";
   if (path === "decision_models" && Array.isArray(value))
@@ -1317,6 +1329,102 @@ function Approvals({ data }: { data: SettingsResponse }) {
         }}
       >
         Save approvers
+      </button>
+    </FormSection>
+  );
+}
+
+// ------------------------------------------------------------- pin notices
+
+/** Who gets a notice of a new pin of a code agent (TASK-158). */
+function PinNotify({ data }: { data: SettingsResponse }) {
+  const patch = usePatch();
+  const users = useQuery(haUsersQuery());
+  const stored = data.settings.pin_notify ?? data.defaults.pin_notify;
+  const [checked, setChecked] = useState<string[]>(stored?.users ?? []);
+  const [services, setServices] = useState(
+    (stored?.services ?? []).map((s) => `notify.${s}`).join(", "),
+  );
+  const known = users.data?.users ?? [];
+  const knownIds = new Set(known.map((u) => u.id));
+  const unknown = checked.filter((id) => !knownIds.has(id));
+  const value: PinNotifySettings = {
+    users: checked,
+    services: splitList(services),
+  };
+  const toggle = (id: string, on: boolean) => {
+    setChecked(on ? [...checked, id] : checked.filter((c) => c !== id));
+  };
+  return (
+    <FormSection
+      legend={SECTION.pinNotify.title}
+      help={SECTION.pinNotify.intro}
+      paths={["pin_notify"]}
+    >
+      <Field path="pin_notify.users" {...fieldProps(text("pin_notify.users"))}>
+        <ul
+          className="attached"
+          aria-label="HA users for pin notices"
+          data-path="pin_notify.users"
+        >
+          {known.map((user) => (
+            <li key={user.id}>
+              <label className="checkbox">
+                <input
+                  type="checkbox"
+                  aria-describedby={helpId("pin_notify.users")}
+                  checked={checked.includes(user.id)}
+                  onChange={(e) => {
+                    toggle(user.id, e.target.checked);
+                  }}
+                />
+                {userLabel(user)}
+              </label>
+            </li>
+          ))}
+          {unknown.map((id) => (
+            <li key={id}>
+              <label className="checkbox">
+                <input
+                  type="checkbox"
+                  aria-describedby={helpId("pin_notify.users")}
+                  checked
+                  onChange={() => {
+                    toggle(id, false);
+                  }}
+                />
+                <code>{id}</code>
+              </label>
+            </li>
+          ))}
+        </ul>
+      </Field>
+      <Field
+        path="pin_notify.services"
+        {...fieldProps(text("pin_notify.services"))}
+      >
+        <input
+          id="pin_notify.services"
+          data-path="pin_notify.services"
+          aria-describedby={helpId("pin_notify.services")}
+          placeholder={NOTES.notifyPlaceholder}
+          value={services}
+          onChange={(e) => {
+            setServices(e.target.value);
+          }}
+        />
+      </Field>
+      <SettingsError error={patch.error} />
+      <button
+        type="button"
+        className="primary"
+        disabled={patch.isPending}
+        aria-busy={patch.isPending}
+        onClick={() => {
+          patch.mutate({ pin_notify: value });
+        }}
+      >
+        Save pin notices
       </button>
     </FormSection>
   );

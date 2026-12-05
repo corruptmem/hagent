@@ -1604,6 +1604,11 @@ accepted async request that the app did not deliver yet. Then it puts the
 old unique key of the open requests back, removes the column and removes
 the row of the migration. Run it with the same steps.
 
+Migration `20261205011418_code_pins` (TASK-158) has no revert file. An
+older release can read the database: it ignores the new tables and logs a
+warning for the setting `pin_notify`. But the migrated operator questions
+stay `cancelled`, so the older release does not show them again.
+
 ## How to add configuration keys
 
 The Supervisor writes the app options to `/data/options.json`. The core keys

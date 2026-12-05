@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { keys } from "./api/queries";
 import { guardedKey } from "./api/guarded";
+import { pinKeys } from "./api/pins";
 import { requestKeys } from "./api/requests";
 import { transcriptKeys } from "./api/transcript";
 import { wsUrl } from "./base";
@@ -156,6 +157,16 @@ export function useChangeEvents(): EventsStatus {
           const agent = event.data?.agent_id;
           if (typeof agent === "string")
             void client.invalidateQueries({ queryKey: requestKeys.all(agent) });
+        } else if (event.topic === "pins") {
+          // A code agent pinned or unpinned a chat message, or the operator
+          // replied to a pin (TASK-158).
+          void client.invalidateQueries({ queryKey: pinKeys.all });
+          // A pin of handler code posts a chat message with no turn: the
+          // newest page of the chat shows it.
+          if (event.action === "pinned")
+            void client.invalidateQueries({
+              queryKey: transcriptKeys.head(event.id),
+            });
         } else if (event.topic === "tools") {
           void client.invalidateQueries({ queryKey: keys.inspect });
         }

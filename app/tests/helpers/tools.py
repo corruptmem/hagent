@@ -8,7 +8,7 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from hagent_app.agents import Agent, AgentService
 from hagent_app.agents.definition import AgentDefinition, DecisionModelRef
@@ -19,6 +19,7 @@ from hagent_app.ha import HAClient, StateCache
 from hagent_app.http import ChangeEvents
 from hagent_app.outputs import OutputsComponent
 from hagent_app.peers.service import PeerService
+from hagent_app.pins.component import PinsComponent
 from hagent_app.pipeline import store as pipeline_store
 from hagent_app.router.models import InvocationRequest, InvocationResult
 from hagent_app.sandbox.service import (
@@ -36,6 +37,9 @@ from hagent_app.tools.manage import ManageReader
 from hagent_app.tools.shadow import ShadowLog
 from hagent_app.tools.stores import StateKind
 from hagent_app.workspace import Workspaces
+
+if TYPE_CHECKING:
+    from hagent_app.chat.component import ChatComponent
 
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
@@ -543,12 +547,6 @@ class SpyOperator:
         # A real ``OperatorDesk``: a test of the approval service sets it.
         self.desk: Any = None
 
-    async def ask(self, ctx: Any, question: dict[str, Any]) -> dict[str, Any]:
-        self.calls.append(("operator_ask", ctx.agent.id, question["question"]))
-        if self.desk is not None:
-            return await self.desk.ask(ctx, question)  # type: ignore[no-any-return]
-        return {"request_id": "f" * 32, "status": "pending"}
-
     async def request_call(
         self, ctx: Any, tool: str, arguments: dict[str, Any]
     ) -> dict[str, Any]:
@@ -665,6 +663,13 @@ class FakeModels:
         )
 
 
+class _NoChat:
+    """The chat of the pins in the harness: no secrets, no sends."""
+
+    def secrets(self) -> list[str]:
+        return []
+
+
 @dataclass
 class Harness:
     """Everything that a tool test needs."""
@@ -692,6 +697,8 @@ class Harness:
     forks: FakeForks = field(default_factory=FakeForks)
     outputs: SpyOutputs | None = None
     operator: SpyOperator = field(default_factory=SpyOperator)
+    # The real pins (TASK-158) on the database of the harness.
+    pins: PinsComponent | None = None
 
     def workspace_files(self) -> list[str]:
         """Every file and link below the workspaces folder (all agents)."""
@@ -837,6 +844,8 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
             forks = FakeForks()
             operator = SpyOperator()
             outputs = SpyOutputs(db)
+            pins = PinsComponent(cast("ChatComponent", _NoChat()))
+            pins.bind(db)
             env = ToolEnv(
                 ha=client,
                 states=states,
@@ -855,6 +864,7 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 forks=forks,
                 outputs=outputs,
                 operator=operator,
+                pins=pins,
                 shadow=ShadowLog(db),
                 shadow_overlay=ShadowLog(db),
             )
@@ -885,6 +895,7 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
                 forks,
                 outputs,
                 operator,
+                pins,
             )
         finally:
             await registry.stop()

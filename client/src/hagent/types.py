@@ -153,7 +153,8 @@ class PeerInvocation(_Base):
 
 class OperatorInvocation(_Base):
     """The decision of the operator on a request of the handler code
-    (``operator.ask`` or ``operator.request_call``). ``data.operator`` holds
+    (``operator.request_call``; ``operator.ask`` before TASK-158).
+    ``data.operator`` holds
     the request ID, the kind (``operator_question`` or ``operator_approval``),
     the status, and the question and its answer or the tool call and its
     result."""

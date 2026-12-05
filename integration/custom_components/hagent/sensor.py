@@ -1,5 +1,6 @@
 """The status, last-result, cost-today and run duration sensors of each
-agent, and the managed output sensors (task-64)."""
+agent, the open pins sensor of a code agent (TASK-158), and the managed
+output sensors (task-64)."""
 
 from __future__ import annotations
 
@@ -15,7 +16,14 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import LAST_INVOCATION, LAST_TURN, OUTPUTS_WITHHELD, STATE_MAX_CHARS
+from .const import (
+    LAST_INVOCATION,
+    LAST_TURN,
+    MAX_PIN_TITLES,
+    OUTPUTS_WITHHELD,
+    PINS,
+    STATE_MAX_CHARS,
+)
 from .entity import (
     HagentAgentEntity,
     HagentConfigEntry,
@@ -46,12 +54,16 @@ async def async_setup_entry(
         ]
 
     def turn_factory(runtime: HagentRuntime, agent_id: str) -> list[Entity]:
-        return [AgentDurationSensor(runtime, agent_id, LAST_TURN)]
+        return [
+            AgentDurationSensor(runtime, agent_id, LAST_TURN),
+            AgentPinsSensor(runtime, agent_id),
+        ]
 
     setup_agent_platform(hass, entry, async_add_entities, "sensor", factory)
-    # Only a code agent has conversation turns. The snapshot of a code agent
-    # holds ``blocked`` from revision 3 on, so an app before revision 10
-    # also gives the turn sensor, with the state unknown (TASK-153).
+    # Only a code agent has conversation turns and pins. The snapshot of a
+    # code agent holds ``blocked`` from revision 3 on, so an app before
+    # revision 10 (11 for the pins) also gives these sensors, with the state
+    # unknown (TASK-153, TASK-158).
     setup_agent_platform(
         hass,
         entry,
@@ -189,6 +201,42 @@ class AgentDurationSensor(HagentAgentEntity, SensorEntity):
                 "p95_s",
             )
             if name in run
+        }
+
+
+class AgentPinsSensor(HagentAgentEntity, SensorEntity):
+    """The open pins of a code agent (TASK-158): chat messages that wait for
+    a response of the operator. The state is the count. The attribute
+    ``titles`` lists the titles, oldest first. The titles are text of the
+    agent. The state is unknown with an app before link revision 11."""
+
+    _attr_translation_key = "open_pins"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, runtime: HagentRuntime, agent_id: str) -> None:
+        super().__init__(runtime, agent_id, "open_pins")
+
+    @property
+    def _pins(self) -> dict[str, Any]:
+        pins = self.agent.get(PINS)
+        return pins if isinstance(pins, dict) else {}
+
+    @property
+    def native_value(self) -> int | None:
+        """The number of open pins."""
+        value = self._pins.get("open")
+        if isinstance(value, bool) or not isinstance(value, int):
+            return None
+        return value
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """The titles of the open pins."""
+        titles = self._pins.get("titles")
+        if not isinstance(titles, list):
+            return {}
+        return {
+            "titles": [short(str(t), STATE_MAX_CHARS) for t in titles[:MAX_PIN_TITLES]]
         }
 
 

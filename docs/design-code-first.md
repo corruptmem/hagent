@@ -941,7 +941,7 @@ Pydantic discriminated union on `kind` (`EventInvocation`,
 | `call` | `hagent.invoke`, the AI Task entity, or Assist with code answers on (section 18). | The caller data, the inputs, and the expected result type or JSON schema. |
 | `peer` | A peer message (`docs/design.md` section 7.7). | The sender, the message and the depth. |
 | `input` | A change of a declared input in HA (section 6, TASK-83). | The input ID, the platform, the new value, the HA user who acted, the HA context ID and the time. |
-| `operator` | The decision of an operator request of the handler code (`operator.ask` or `operator.request_call`, TASK-86). | The request ID, the decision kind, the status, and the question and its answer or the tool call and its result. |
+| `operator` | The decision of an operator request of the handler code (`operator.request_call`, TASK-86; `operator.ask` before TASK-158). | The request ID, the decision kind, the status, and the question and its answer or the tool call and its result. |
 | `test` | The conversation (`hagent invoke`) or the management UI. | One of the kinds above, marked as a test. |
 
 Each invocation also has `id`, `agent_id`, `now` (time zone aware, in the
@@ -1759,15 +1759,17 @@ cautious. The preamble says: be decisive; change the code, test it,
 commit it; a commit acts on the home, so run `hagent invoke` first (a test
 invocation that sends no write to HA) and use `--live` only for a needed
 HA write; prefer a working change and a
-test to a note about a limit; ask the operator with `operator__ask` only
-for what only the operator can give, ask once, and go on with other work.
+test to a note about a limit; ask the operator (a pinned chat message,
+`self__pin`, TASK-158) only for what only the operator can give, ask
+once, and go on with other work.
 The skill `hagent-repository` adds: state a limit once, briefly, in
 `knowledge/`, not in `AGENTS.md` or in each reply. The review of the
 capabilities that add caution changed three parts (section 19.1):
 
 - harness `Goal`: `headless=False`. The headless text says that nobody
   can answer, and adds "do not ... claim success without evidence". The
-  operator can answer through `operator__ask`, and the verifier checks
+  operator can answer a pinned chat message (`self__pin`), and the
+  verifier checks
   each claim. The preamble keeps the safety part: do not invent
   credentials, and do not work around a scope check, an approval or the
   judge.
@@ -1856,9 +1858,9 @@ the state does not permit.
   stale or escalated.
 
 TASK-86 removed the tool `report_blocked`. When the agent needs a decision
-or a fact that only the operator has, it asks with `operator__ask` (see
-"Operator requests" below) and goes on with the other work. A question
-does not pause the goal. Old goal files can still hold a `blocked` entry
+or a fact that only the operator has, it posts the question in the chat
+and pins it with `self__pin` (see "Pins" below, TASK-158) and goes on
+with the other work. An open pin does not pause the goal. Old goal files can still hold a `blocked` entry
 of the old tool. The app reads it and clears it at the next milestone
 progress.
 
@@ -1933,8 +1935,8 @@ follow-up and a scheduled turn keep the turn-end rule. A commit reminder
 alone does not make an answer turn.
 
 Each rejection names the ways out: complete a milestone,
-`wait_for_milestone`, `claim_goal_done` or a question with
-`operator__ask` (TASK-118, TASK-86).
+`wait_for_milestone`, `claim_goal_done` or a pinned question with
+`self__pin` (TASK-118, TASK-86, TASK-158).
 The verifier reads no retry count, so no count of rejections ends a turn
 ok. The output retries (50) are a runaway limit only. A model that
 varies its answer and never reaches a turn-end state ends there. A model
@@ -2773,11 +2775,11 @@ The agent files a request in three ways:
 - A call of a turn that needs approval. The approval gate files the
   request and the call returns the error `approval_pending` with the
   request ID. The model goes on with its next request.
-- `operator.ask` (in a turn `operator__ask`): a question. It is free
-  text, or 2 to 6 options with an optional text, single or multiple
-  choice. The tool returns the request ID at once. The notification of a
-  question holds no text of the model and no actions, so text of the
-  model never reaches a phone notification.
+- `operator.ask` (in a turn `operator__ask`): a question. TASK-158
+  removed this tool: a call fails with `tool_removed` and names
+  `self.pin`. A code agent now asks through a pinned chat message (see
+  section 11.7). The app still asks its own stall question of a goal as
+  an operator request.
 - `operator.request_call` (handler code only): one call of the code tool
   set. A call that needs approval files a request. Each other call runs
   at once.
@@ -2821,6 +2823,62 @@ only stops a runaway: a new request past it fails with `request_limit`,
 and the app files no row and sends no notification. The goal uses operator requests too (section 11.2): an
 open request is a turn-end state, and the stall pause asks the operator
 one question.
+
+### 11.7 Pins (TASK-158)
+
+A **pin** marks one chat message of a code agent that needs a response
+from the operator. The pin replaces the questions of `operator.ask`. A
+question in the chat keeps its context: the operator sees it next to the
+work of the agent and replies there.
+
+- The agent pins a new post (`self.pin` with `text`) or an earlier chat
+  message (`message_id`: `post-<ID>` or `turn-<turn ID>`). Each pin has a
+  short title, at most 120 characters.
+- Nothing waits. The tool returns the pin ID at once. The agent goes on
+  with its work.
+- The operator replies to the pinned message, replies and unpins it, or
+  unpins it. A reply is a normal chat message with `reply_to`. The turn
+  prompt shows the title and the quote of the pinned message in a data
+  frame (`<hagent_data kind="pin">`), apart from the text of the
+  operator. So agent text never sits in the operator frame.
+- The agent unpins a pin itself (`self.unpin`) when it resolves the
+  matter in another way.
+- The turn prompt lists the open pins (`## Your open pins`). An open pin
+  is a turn-end state of the goal, as an open request is.
+- An agent has at most 20 open pins. This limit only stops a runaway.
+- The app keeps the pins in its database (`code_pins`, `code_chat_posts`,
+  `code_pin_replies`), not in the repository of the agent: they are
+  operations records (section 3).
+- The scope is the invocation agent. A pin or a message of another agent
+  is `not_found`.
+
+Each new pin sends one HA notification to the targets of the setting
+`pin_notify`, through the phone notifier of the approvals. The
+notification holds the agent name and the pin title. **The title is
+model text.** This is a deliberate exception to the rule of section 11.6
+that a notification holds no text of the model: a notice with no title
+cannot tell the operator what waits. The app cuts the title to one line
+of 120 characters. The notification has no actions, so model text never
+decides anything.
+
+The link (`docs/link.md`, revision 11) gives each code agent the
+snapshot field `pins`. The integration shows it as the sensor "Open
+pins": the count, with the titles as an attribute.
+
+The migration of TASK-158 turned each pending question of a code agent
+into a pinned post and cancelled the question. It marked the question
+delivered, so the agent got no `request_decision` for it. A question
+about a paused goal stayed an open request: its answer ends the
+escalation, and a chat reply does not. The migration also copied the
+phone approvers into `pin_notify` one time.
+
+A post of handler code has no turn. The conversation page lists such
+posts in `posts`, and the chat shows each one between the turns in time
+order. The pinned bar shows the message text of each open pin, so the
+operator can read a pin when its message is in an older page.
+
+A runaway guard limits the pin notices to 10 for each agent in one hour.
+The pin itself works above the limit.
 
 The research note of TASK-86 compares this design with the deferred-tool
 features of Pydantic AI and the harness. `BackgroundTools` and
