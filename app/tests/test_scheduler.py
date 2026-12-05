@@ -1159,6 +1159,89 @@ async def test_a_conversation_trigger_of_a_code_agent_wakes_it(
         assert [(r["source"], r["status"]) for r in runs] == [("review", "submitted")]
 
 
+async def test_a_conversation_event_trigger_waits_for_the_minimum_interval(
+    home: FakeHA, tmp_path: Path
+) -> None:
+    """TASK-160: the minimum interval applies to a conversation delivery of
+    an event trigger. A fire that comes too soon is held (one ``deferred``
+    run); later events join it, and one turn gets them all when the slot
+    is free. Each delivered fire records a run."""
+    async with scheduler_env(home, tmp_path) as env:
+        agent = await env.agent(
+            scheduling__debounce_seconds=0,
+            scheduling__min_interval_seconds=1,
+            **READ_HALL,
+        )
+        item = await env.create(
+            agent,
+            "trigger",
+            {
+                "type": "event",
+                "entity_ids": ["light.hall"],
+                "deliver": "conversation",
+                "data": {"room": "hall"},
+            },
+        )
+        await home.set_state("light.hall", "on")
+        await wait_until(lambda: len(env.router.of("review")) == 1, 4.0)
+        first = env.router.of("review")[0].data["review"]["trigger"]
+        assert first["entity_ids"] == ["light.hall"]
+        assert first["debounce_seconds"] == 0
+        assert first["data"] == {"room": "hall"}
+        await home.set_state("light.hall", "off")
+        await home.set_state("light.hall", "on")
+        for _ in range(40):
+            if any(r["status"] == "deferred" for r in await env.runs(agent)):
+                break
+            await asyncio.sleep(0.05)
+        assert len(env.router.of("review")) == 1
+        await wait_until(lambda: len(env.router.of("review")) == 2, 6.0)
+        second = env.router.of("review")[1].data["review"]["trigger"]
+        assert second["count"] == 2
+        assert [c["new_state"]["state"] for c in second["changes"]] == ["off", "on"]
+        runs = await env.runs(agent)
+        assert [(r["status"], r["item_id"]) for r in runs] == [
+            ("submitted", item),
+            ("deferred", item),
+            ("submitted", item),
+        ]
+        rows = await env.events(agent)
+        assert [r["outcome"] for r in rows] == ["delivered"] * 3
+
+
+async def test_a_failed_conversation_wake_records_its_real_status(
+    home: FakeHA, tmp_path: Path
+) -> None:
+    """TASK-160: an event trigger whose wake fails is ``dropped`` with the
+    error code, not ``delivered``."""
+
+    async def sink(agent: Agent, block: dict[str, Any]) -> None:
+        raise RuntimeError
+
+    async with scheduler_env(home, tmp_path) as env:
+        env.scheduler.conversation = sink
+        agent = await env.agent(
+            kind="code", scheduling__debounce_seconds=0, **READ_HALL
+        )
+        await env.scheduler.create_item(
+            agent.id,
+            "trigger",
+            {"type": "event", "entity_ids": ["light.hall"], "deliver": "conversation"},
+            declared_id="hall",
+        )
+        await home.set_state("light.hall", "on")
+        for _ in range(40):
+            if await env.events(agent):
+                break
+            await asyncio.sleep(0.1)
+        [row] = await env.events(agent)
+        assert (row["outcome"], row["detail"]) == ("dropped", "RuntimeError")
+        runs = await env.runs(agent)
+        assert [(r["status"], r["result_code"]) for r in runs] == [
+            ("skipped_unavailable", "RuntimeError")
+        ]
+
+
 async def test_a_conversation_trigger_of_a_turned_off_agent_is_skipped(
     home: FakeHA, tmp_path: Path
 ) -> None:
@@ -1184,19 +1267,21 @@ async def test_a_conversation_trigger_of_a_turned_off_agent_is_skipped(
 
 
 @pytest.mark.parametrize(
-    ("stopped", "fires"),
+    "stopped",
     [
         # The due time at 1 h is 5 minutes late: inside the grace period.
-        (timedelta(hours=1, minutes=5), True),
+        timedelta(hours=1, minutes=5),
         # The due time at 1 h is 30 minutes late: outside it.
-        (timedelta(hours=1, minutes=30), False),
+        timedelta(hours=1, minutes=30),
+        # Three due times missed, the last 2 h late.
+        timedelta(hours=5),
     ],
 )
-async def test_the_missed_run_policy_applies_to_a_conversation_trigger(
-    home: FakeHA, tmp_path: Path, stopped: timedelta, fires: bool
+async def test_an_overdue_conversation_trigger_fires_once_late(
+    home: FakeHA, tmp_path: Path, stopped: timedelta
 ) -> None:
-    """A conversation delivery has the missed-run policy of section 12: one
-    run when the last due time is less than 10 minutes late, else a skip.
+    """A conversation trigger that was due while the app was stopped fires
+    once at the start, whatever the delay, with the missed due times merged.
     (The minimum wake-up before TASK-160 always fired when overdue.)"""
     clock = Clock()
     async with scheduler_env(home, tmp_path, clock=clock) as env:
@@ -1208,16 +1293,30 @@ async def test_the_missed_run_policy_applies_to_a_conversation_trigger(
         )
     clock.offset = stopped
     router, runs, _, _ = await _restart_with(home, tmp_path, clock)
-    if fires:
-        assert [r.source for r in router.requests] == ["review"]
-        assert router.requests[0].caller == {
-            "review": "trigger",
-            "trigger_id": item,
-        }
-        assert [(r["source"], r["item_id"]) for r in runs] == [("review", item)]
-    else:
-        assert router.requests == []
-        assert [(r["status"], r["item_id"]) for r in runs] == [("skipped_missed", item)]
+    assert [r.source for r in router.requests] == ["review"]
+    assert router.requests[0].caller == {"review": "trigger", "trigger_id": item}
+    block = router.requests[0].data["review"]["trigger"]
+    assert block["missed_count"] == int(stopped.total_seconds() // 3600)
+    assert block["every_seconds"] == 3600
+    assert [(r["source"], r["item_id"], r["status"]) for r in runs] == [
+        ("review", item, "submitted")
+    ]
+
+
+async def test_an_overdue_code_trigger_keeps_the_grace_period(
+    home: FakeHA, tmp_path: Path
+) -> None:
+    """A code delivery that is 30 minutes late at the start is skipped."""
+    clock = Clock()
+    async with scheduler_env(home, tmp_path, clock=clock) as env:
+        agent = await env.agent(**READ_HALL)
+        item = await env.create(
+            agent, "trigger", {"type": "time", "every_seconds": 3600}
+        )
+    clock.offset = timedelta(hours=1, minutes=30)
+    router, runs, _, _ = await _restart_with(home, tmp_path, clock)
+    assert router.requests == []
+    assert [(r["status"], r["item_id"]) for r in runs] == [("skipped_missed", item)]
 
 
 async def test_an_old_wake_up_job_is_dropped(home: FakeHA, tmp_path: Path) -> None:

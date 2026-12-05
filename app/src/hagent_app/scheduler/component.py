@@ -133,22 +133,65 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-def trigger_block(
-    item: store.Item, due: datetime | None = None, count: int = 1
+# The fields of a trigger spec that the trigger block repeats, so that a
+# receiver (and the trigger card of the chat) sees the time or the event
+# without another request.
+_TIME_FIELDS = ("cron", "every_seconds")
+_EVENT_FIELDS = ("entity_ids", "event_type")
+
+
+def spec_block(
+    item_id: str,
+    declared_id: str | None,
+    spec: Mapping[str, Any],
+    *,
+    run_at: str | None = None,
+    debounce: float | None = None,
 ) -> dict[str, Any]:
-    """The trigger block of a delivery: the ID (the declared ID of a code
-    agent), the type, the delivery, the instructions and the due time."""
-    spec = item.spec
+    """The trigger block of a spec: the ID (the declared ID of a code
+    agent), the type, the delivery, the instructions, the note, the time
+    (``cron``, ``every_seconds``, or ``at`` for a one-off) or the event
+    (``entity_ids`` or ``event_type``, and the effective
+    ``debounce_seconds``), and the spec ``data``."""
     block: dict[str, Any] = {
-        "id": item.declared_id or item.id,
-        "item_id": item.id,
+        "id": declared_id or item_id,
+        "item_id": item_id,
         "type": spec["type"],
         "deliver": spec.get("deliver", "code"),
     }
-    if spec.get("instructions"):
-        block["instructions"] = spec["instructions"]
-    if spec.get("note"):
-        block["note"] = spec["note"]
+    for key in ("instructions", "note"):
+        if spec.get(key):
+            block[key] = spec[key]
+    for key in _TIME_FIELDS if spec["type"] == "time" else _EVENT_FIELDS:
+        if key in spec:
+            block[key] = spec[key]
+    if spec["type"] == "time" and not any(k in spec for k in _TIME_FIELDS):
+        at = run_at or spec.get("at")
+        if at is not None:
+            block["at"] = at
+    if spec["type"] == "event":
+        block["debounce_seconds"] = (
+            debounce if debounce is not None else spec.get("debounce_seconds")
+        )
+        if block["debounce_seconds"] is None:
+            del block["debounce_seconds"]
+    if "data" in spec:
+        block["data"] = spec["data"]
+    return block
+
+
+def trigger_block(
+    item: store.Item,
+    due: datetime | None = None,
+    count: int = 1,
+    *,
+    debounce: float | None = None,
+) -> dict[str, Any]:
+    """The trigger block of a delivery (``spec_block``) with the due time
+    and the count of merged due times."""
+    block = spec_block(
+        item.id, item.declared_id, item.spec, run_at=item.run_at, debounce=debounce
+    )
     if due is not None:
         block["due_at"] = _iso(due)
         block["missed_count"] = count
@@ -186,13 +229,18 @@ def _schedule_request(
 
 
 def _review_request(
-    item: store.Item, due: datetime, count: int, extra: Mapping[str, Any] | None
+    item: store.Item,
+    due: datetime,
+    count: int,
+    extra: Mapping[str, Any] | None,
+    *,
+    debounce: float | None = None,
 ) -> InvocationRequest:
     """The conversation delivery of a trigger to a pipeline agent: the
     source ``review`` with the reason ``trigger`` skips the handlers. The
     instructions are the request text; without them the effective wake-up
     note applies (``agents/prompts.py``)."""
-    block = trigger_block(item, due, count)
+    block = trigger_block(item, due, count, debounce=debounce)
     if extra:
         block.update(extra)
     data: dict[str, Any] = {REVIEW_KEY: {"reason": TRIGGER_REVIEW, "trigger": block}}
@@ -251,6 +299,10 @@ class _Sub:
     declared_id: str | None = None
     pending: list[Classified[Payload]] = field(default_factory=list)
     timer: asyncio.TimerHandle | None = None
+    # A conversation delivery waits for the minimum interval (TASK-160):
+    # the buffer is held, and ``extra`` counts the changes that it dropped.
+    held: bool = False
+    extra: int = 0
 
 
 class _CallObserver:
@@ -648,17 +700,21 @@ class SchedulerComponent:
         A job that was due while the app was stopped runs once if its last
         due time is less than ``missed_run_grace_seconds`` late. Otherwise
         the component records a skip. Several missed due times of one job
-        count as one run.
+        count as one run. A conversation trigger runs once whatever the
+        delay (TASK-160): a late turn is better than a lost wake-up, and the
+        turn merges the missed due times.
         """
         now = self._clock()
         grace = self._config.missed_run_grace_seconds
+        items = {i.id: i for i in await self._db.run(store.list_items)}
         for job in self._jobs.get_jobs():
             due: datetime | None = job.next_run_time
             if due is None or due > now:
                 continue
             latest, upcoming, count = self._missed(job, due, now)
             late = (now - latest).total_seconds()
-            if late < grace:
+            item = items.get(job.id.partition(":")[2])
+            if late < grace or (item is not None and _to_conversation(item)):
                 await self.fire(job.id, due=latest, missed_count=count)
             else:
                 await self._skip_missed(job.id, latest, count)
@@ -807,10 +863,11 @@ class SchedulerComponent:
         block: dict[str, Any],
         due: datetime,
         count: int,
-    ) -> None:
+    ) -> tuple[str, str | None]:
         """Give a trigger to the conversation of a code agent: a
-        ``trigger`` wake reason. The run counts as submitted, so the
-        minimum interval applies to it as to a code delivery."""
+        ``trigger`` wake reason. Return the status of the run row and the
+        error code. The run counts as submitted, so the minimum interval
+        applies to it as to a code delivery."""
         at = _iso(self._clock())
         status = "submitted"
         code: str | None = None
@@ -823,8 +880,6 @@ class SchedulerComponent:
         except Exception as err:
             _LOG.warning("cannot wake agent %s for a trigger: %s", agent.id, err)
             status, code = "skipped_unavailable", type(err).__name__
-        if _is_event(item):
-            return
         await self._db.run(
             lambda c: store.insert_run(
                 c,
@@ -838,6 +893,7 @@ class SchedulerComponent:
                 result_code=code,
             )
         )
+        return status, code
 
     async def _wait_for_slot(self, agent: Agent) -> float | None:
         """The seconds until the agent may have its next schedule run.
@@ -955,7 +1011,9 @@ class SchedulerComponent:
         source: str,
         due: datetime,
         count: int,
-    ) -> None:
+    ) -> tuple[Handle | None, str | None]:
+        """Submit one run and record its row. Return the handle, or
+        ``None`` and the error code."""
         at = _iso(self._clock())
         try:
             handle: Handle = await self._router.submit(request)
@@ -975,7 +1033,7 @@ class SchedulerComponent:
                     result_code=code,
                 )
             )
-            return
+            return None, code
         run_id = await self._db.run(
             lambda c: store.insert_run(
                 c,
@@ -990,6 +1048,7 @@ class SchedulerComponent:
             )
         )
         self._spawn(self._await_result(handle, run_id))
+        return handle, None
 
     async def _skip_agent_off(
         self,
@@ -1454,6 +1513,7 @@ class SchedulerComponent:
                     ignored.append(self._row(sub, classified, "own_write"))
                     continue
                 sub.pending.append(classified)
+                self._trim(sub)
                 if sub.timer is None:
                     delay = self._debounce(sub.agent_id, sub.spec)
                     sub.timer = loop.call_later(delay, self._flush, sub.item_id)
@@ -1465,8 +1525,9 @@ class SchedulerComponent:
         if sub is None:
             return
         changes, sub.pending, sub.timer = sub.pending, [], None
+        extra, sub.extra, sub.held = sub.extra, 0, False
         if changes:
-            self._spawn(self._deliver(sub, changes))
+            self._spawn(self._deliver(sub, changes, extra))
 
     @staticmethod
     def _row(
@@ -1512,7 +1573,9 @@ class SchedulerComponent:
             return err.code
         return None
 
-    async def _deliver(self, sub: _Sub, changes: list[Classified[Payload]]) -> None:
+    async def _deliver(
+        self, sub: _Sub, changes: list[Classified[Payload]], extra: int = 0
+    ) -> None:
         agent = await self._reader.get(sub.agent_id)
 
         async def record(
@@ -1531,14 +1594,19 @@ class SchedulerComponent:
         if denial is not None:
             await record("denied", denial)
             return
-        data = redact(self._payload(sub, changes))
         item = await self._db.run(lambda c: store.get_item(c, sub.item_id))
         if item is None or not item.enabled:
             await record("dropped", "trigger_gone")
             return
         if _to_conversation(item):
+            wait = await self._wait_for_slot(agent)
+            if wait is not None:
+                await self._hold_event(item, changes, extra, wait)
+                return
+            data = redact(self._payload(sub, changes, extra))
             await self._deliver_event_turn(agent, item, data, record)
             return
+        data = redact(self._payload(sub, changes))
         request = InvocationRequest(
             agent.id,
             "event",
@@ -1565,20 +1633,82 @@ class SchedulerComponent:
             k: data[k] for k in ("count", "changes", "events") if k in data
         }
         now = self._clock()
+        debounce = self._debounce(agent.id, item.spec)
         if agent.definition.kind == "code":
-            block = trigger_block(item, now) | changes
-            await self._wake(agent, item, block, now, 1)
-            await record("delivered")
+            block = trigger_block(item, now, debounce=debounce) | changes
+            status, code = await self._wake(agent, item, block, now, 1)
+            if status == "submitted":
+                await record("delivered")
+            else:
+                await record("dropped", code)
             return
-        request = _review_request(item, now, 1, changes)
-        try:
-            handle: Handle = await self._router.submit(request)
-        except Exception as err:
-            await record("dropped", type(err).__name__)
+        request = _review_request(item, now, 1, changes, debounce=debounce)
+        handle, code = await self._submit(request, item.id, WAKE_UP_SOURCE, now, 1)
+        if handle is None:
+            await record("dropped", code)
             return
         await record("delivered", invocation_id=handle.invocation_id)
 
-    def _payload(self, sub: _Sub, changes: list[Classified[Payload]]) -> dict[str, Any]:
+    async def _hold_event(
+        self,
+        item: store.Item,
+        changes: list[Classified[Payload]],
+        extra: int,
+        wait: float,
+    ) -> None:
+        """Keep the changes of a conversation event trigger that comes
+        before the minimum interval of its agent (TASK-160).
+
+        The changes go back to the front of the buffer of the trigger, and
+        one timer flushes the buffer when the slot is free. Further events
+        join the buffer, so the agent gets one turn for all of them. The
+        buffer keeps the newest ``max_changes_per_delivery`` changes (a
+        delivery shows no more) and counts the others in ``count``. The
+        first hold of a buffer records a ``deferred`` run. A hold lives in
+        memory: a restart drops it.
+        """
+        sub = self._subs.get(item.id)
+        if sub is None:
+            return
+        # Two deliveries of the trigger can hold in either order: keep the
+        # order of arrival.
+        sub.pending = sorted([*changes, *sub.pending], key=lambda c: c.payload[1])
+        sub.extra += extra
+        self._trim(sub)
+        if sub.timer is not None:
+            sub.timer.cancel()
+        loop = asyncio.get_running_loop()
+        sub.timer = loop.call_later(
+            wait + DEFER_MARGIN_SECONDS, self._flush, sub.item_id
+        )
+        if sub.held:
+            return
+        sub.held = True
+        now = self._clock()
+        await self._db.run(
+            lambda c: store.insert_run(
+                c,
+                agent_id=item.agent_id,
+                item_id=item.id,
+                source=WAKE_UP_SOURCE,
+                due_at=_iso(now),
+                at=_iso(now),
+                status="deferred",
+                missed_count=1,
+            )
+        )
+        _LOG.info("event trigger %s comes too soon; it waits %.0f s", item.id, wait)
+
+    def _trim(self, sub: _Sub) -> None:
+        """Keep the newest changes of a held buffer; count the others."""
+        keep = self._config.max_changes_per_delivery
+        if sub.held and len(sub.pending) > keep:
+            sub.extra += len(sub.pending) - keep
+            sub.pending = sub.pending[-keep:]
+
+    def _payload(
+        self, sub: _Sub, changes: list[Classified[Payload]], extra: int = 0
+    ) -> dict[str, Any]:
         shown = changes[-self._config.max_changes_per_delivery :]
         items: list[dict[str, Any]] = []
         for classified in shown:
@@ -1600,23 +1730,14 @@ class SchedulerComponent:
         if sub.declared_id is not None:
             # A code agent matches on the ID of its agent.toml.
             subscription |= {"id": sub.declared_id, "item_id": sub.item_id}
-        trigger: dict[str, Any] = {
-            "id": sub.declared_id or sub.item_id,
-            "item_id": sub.item_id,
-            "type": "event",
-            "deliver": sub.spec.get("deliver", "code"),
-        }
-        if sub.spec.get("instructions"):
-            trigger["instructions"] = sub.spec["instructions"]
-        if sub.spec.get("note"):
-            trigger["note"] = sub.spec["note"]
-        if "data" in sub.spec:
-            trigger["data"] = sub.spec["data"]
+        trigger = spec_block(
+            sub.item_id, sub.declared_id, sub.spec, debounce=sub.debounce
+        )
         return {
             # ``subscription`` is the block of the versions before TASK-160.
             "subscription": subscription,
             "trigger": trigger,
-            "count": len(changes),
+            "count": len(changes) + extra,
             "changes" if sub.event_type == "state_changed" else "events": items,
         }
 
