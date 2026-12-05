@@ -269,14 +269,11 @@ async def snapshot(  # noqa: PLR0912 - one branch for each kind of entry
 @dataclass(frozen=True, slots=True)
 class Commit:
     """The outcome of ``commit``: the new SHA (``None``: nothing to commit),
-    the counts of the written and removed files, and the change requests."""
+    and the counts of the written and removed files."""
 
     sha: str | None
     files: int
     removed: int
-    # The entries of the change requests that the commit added, changed or
-    # withdrew (TASK-66.9).
-    requests: tuple[dict[str, Any], ...] = ()
 
 
 def author_of(agent: Agent) -> Identity:
@@ -315,8 +312,8 @@ async def commit(
         names = ", ".join(item.path for item in report.restored)
         msg = (
             f"the protected files {names} differ from the approved content. "
-            "The app wrote the approved content back. Write a change request "
-            "in requests/ to ask for a change, and commit again."
+            "The app wrote the approved content back. Only the operator "
+            "changes them. Commit again."
         )
         raise AgentGitError(msg, "protected_file")
     git = repos.git(agent.id)
@@ -351,16 +348,10 @@ async def commit(
         )
     # The agents list shows the time of this commit as its change time
     # (TASK-85). The commits of the app and of the operator do not come here.
-    # Record it before the change requests, so that a slow intake cannot
-    # delay the record.
     if sha is not None:
         agent_id, new = agent.id, sha
         await repos.database.run(lambda conn: record_code_commit(conn, agent_id, new))
-    requests: list[dict[str, Any]] = []
-    if sha is not None and repos.after_commit is not None:
-        # The change requests of the commit (design-code-first 7.3).
-        requests = await repos.after_commit(agent.id, sha)
-    return Commit(sha, len(snap.files), len(snap.removed), tuple(requests))
+    return Commit(sha, len(snap.files), len(snap.removed))
 
 
 async def _with_accepted(git: Git, snap: Snapshot, view: AcceptedView) -> None:

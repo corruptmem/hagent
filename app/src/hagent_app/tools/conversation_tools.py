@@ -484,10 +484,6 @@ class GitCommit(_TurnTool):
             "removed": result.removed,
             "reload": reload,
         }
-        if result.requests:
-            # Each change request of the commit: pending (the operator
-            # decides it), invalid (with its problems) or withdrawn.
-            out["requests"] = list(result.requests)
         return out
 
 
@@ -525,8 +521,8 @@ class GitRestore(_TurnTool):
             if agent_git.is_protected(path):
                 raise ScopeDeniedError(
                     "protected_file",
-                    f"{path} is a protected file of the operator. Write a change "
-                    "request in requests/ to ask for a change.",
+                    f"{path} is a protected file of the operator. Only the "
+                    "operator changes it.",
                 )
         names = list(args.expected_hashes)
         hashes = dict(zip(_paths(names), args.expected_hashes.values(), strict=True))

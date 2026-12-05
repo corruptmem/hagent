@@ -35,7 +35,6 @@ from hagent_app.agents import store as agent_store
 from hagent_app.agents.definition import Capabilities
 from hagent_app.agents.models import Agent
 from hagent_app.approvals.service import Filed
-from hagent_app.change_requests.service import RequestRow, decision_wake
 from hagent_app.code import records, turn_rows, wake_store
 from hagent_app.code.agent_toml import Declarations
 from hagent_app.code.calls import CodeCalls
@@ -2406,12 +2405,6 @@ async def test_a_stalled_goal_escalates_to_the_operator(rig: Rig) -> None:
     before = len(_retries(rig.script.requests[start][0]))
     assert len(_retries(rig.script.requests[-1][0])) == before
     assert "escalated" in str(_tool_returns(rig.script.requests[-1][0])[-1].content)
-    # A decision of a change request does not end the escalation.
-    wake = Wake()
-    wake.add_request_decision(_decision("r0", "packages"))
-    rig.script.reply = _steps()
-    await rig.turn(agent, wake)
-    assert _goal_file(rig, agent)["status"] == "escalated"
     # The operator resumes the goal: a goal_resumed event after the
     # escalation ends it at the next turn.
     later = "9999-01-01T00:00:00+00:00"
@@ -2473,18 +2466,6 @@ async def test_a_decision_that_joins_a_chat_turn_ends_the_escalation(
     assert "Status: active" in _prompt_text(second).split(INBOX_HEAD, 1)[1]
 
 
-async def test_a_package_decision_that_joins_a_turn_keeps_the_escalation(
-    rig: Rig,
-) -> None:
-    agent = await rig.agent(capabilities=GOAL_CAPABILITIES)
-    _write_goal(rig, agent, status="escalated", escalation_request=STALL)
-    rig.runner.parts.inbox = _late(_decision("r1", "packages"))
-    rig.script.reply = _steps(("read_plan", {}))
-    outcome = await rig.turn(agent, _chat("hello"))
-    assert outcome.ok, outcome.error
-    assert _goal_file(rig, agent)["status"] == "escalated"
-
-
 STALL = "s" * 32
 
 
@@ -2533,33 +2514,6 @@ def _late(decision: dict[str, Any]) -> Callable[[str, int], Awaitable[Wake | Non
         return late if len(calls) == 1 else None
 
     return inbox
-
-
-def _decision(request_id: str, kind: str) -> dict[str, Any]:
-    """The ``request_decision`` wake data of a decided request."""
-    row = RequestRow.from_row(
-        (
-            request_id,
-            "a",
-            kind,
-            "rejected",
-            "c",
-            "b",
-            "t",
-            None,
-            "r",
-            1,
-            None,
-            "wait",
-            None,
-            "{}",
-            "t",
-            "t",
-            "t",
-            None,
-        )
-    )
-    return decision_wake(row)
 
 
 async def test_a_goal_revised_at_each_turn_still_escalates(rig: Rig) -> None:

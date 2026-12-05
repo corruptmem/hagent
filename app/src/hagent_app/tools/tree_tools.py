@@ -281,8 +281,8 @@ class _TreeTool(_HarnessTool):
         if not parts or protected_part(parts):
             raise ScopeDeniedError(
                 "protected_file",
-                f"{path} is a protected file of the operator. Write a change "
-                "request in requests/ to ask for a change.",
+                f"{path} is a protected file of the operator. Only the "
+                "operator changes it.",
             )
         if (
             self.needs_hash
