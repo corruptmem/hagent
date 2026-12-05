@@ -234,6 +234,11 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         providers.model_known(provider, model)
         and providers.model_allowed(provider, model)
     )
+    code.model_efforts = lambda provider, model: (
+        ()
+        if (entry := providers.catalogue.get(provider, model)) is None
+        else entry.reasoning_efforts
+    )
     code.definitions = AcceptedDefinitionWriter(agents.service, lambda: repos.service)
     http.add_routes(code.routes())
     knowledge = KnowledgeComponent(
@@ -422,11 +427,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     chat.model_check = ModelChoiceCheck(
         known=providers.model_known,
         allowed=providers.model_allowed,
-        efforts=lambda provider, model: (
-            ()
-            if (entry := providers.catalogue.get(provider, model)) is None
-            else entry.reasoning_efforts
-        ),
+        efforts=code.model_efforts,
     )
     http.add_routes(chat.routes())
     # The pins of chat messages of code agents (TASK-158): the self pin

@@ -44,7 +44,7 @@ import contextvars
 import logging
 import os
 import sqlite3
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime, tzinfo
 from decimal import Decimal
 from pathlib import Path
@@ -167,6 +167,8 @@ class CodeComponent:
         # True when the app knows a model and allows it (TASK-161): the
         # check of the model choice of a chat message at the turn start.
         self.model_usable: Callable[[str, str], bool] | None = None
+        # The reasoning efforts that the catalogue lists for a model.
+        self.model_efforts: Callable[[str, str], Sequence[str]] | None = None
         self._sandbox = sandbox
         self._repos = repos
         self._envs = envs
@@ -619,6 +621,7 @@ class CodeComponent:
                 guard=lambda: self.guard_checker(ctx),
                 pins=self.pins,
                 model_usable=self.model_usable,
+                model_efforts=self.model_efforts,
             )
         )
 

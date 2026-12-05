@@ -477,3 +477,48 @@ async def test_the_stop_route(wenv: Env) -> None:
         assert await resp.json() == {"agent_id": agent.id, "stopped": True}
         reply = await asyncio.wait_for(future, 5)
         assert reply.error == OPERATOR_STOPPED
+
+
+# ------------------------------------------------------- the effort
+
+
+async def test_a_choice_of_the_default_model_keeps_the_definition_effort(
+    rig: Rig,
+) -> None:
+    """Review nit 1: the operator picks the agent's own model and no effort.
+    The turn keeps the effort of the definition, which the chip shows."""
+    agent = await rig.agent(
+        models={
+            "chat": {
+                "provider": "openai",
+                "model": "gpt-5-mini",
+                "reasoning_effort": "low",
+            }
+        }
+    )
+    same = {"provider": "openai", "model": "gpt-5-mini", "reasoning_effort": None}
+    assert with_chat_model(agent, same).definition.models.chat.reasoning_effort == (
+        "low"
+    )
+    # Another model with no effort sends no effort.
+    other = {"provider": "openai", "model": "big-model", "reasoning_effort": None}
+    assert with_chat_model(agent, other).definition.models.chat.reasoning_effort is (
+        None
+    )
+
+
+async def test_an_effort_that_the_model_dropped_falls_back(rig: Rig) -> None:
+    """Review nit 3: the turn checks the effort again at its start. An
+    effort that the catalogue no longer lists falls back to the default
+    effort."""
+    rig.runner.parts.model_efforts = lambda _p, _m: ("low", "medium")
+    agent = await rig.agent()
+    wake = Wake()
+    wake.add_chat(_message("inv-1", "2026-12-05T10:00:00", CHOICE))
+    changed = rig.runner._message_model(agent, wake)
+    assert changed.definition.models.chat.model == "big-model"
+    assert changed.definition.models.chat.reasoning_effort is None
+    # A listed effort stays.
+    rig.runner.parts.model_efforts = lambda _p, _m: ("low", "high")
+    changed = rig.runner._message_model(agent, wake)
+    assert changed.definition.models.chat.reasoning_effort == "high"

@@ -92,9 +92,19 @@ def to_ref(model: Mapping[str, Any]) -> ModelRef:
 
 
 def with_chat_model(agent: Agent, model: Mapping[str, Any]) -> Agent:
-    """A copy of ``agent`` whose chat model is the choice ``model``."""
+    """A copy of ``agent`` whose chat model is the choice ``model``. A
+    choice of the chat model of the definition with no effort keeps the
+    effort of the definition: the chip of the chat shows that effort."""
     definition = agent.definition
-    models = definition.models.model_copy(update={"chat": to_ref(model)})
+    ref = to_ref(model)
+    chat = definition.models.chat
+    if (
+        ref.reasoning_effort is None
+        and ref.provider == chat.provider
+        and ref.model == chat.model
+    ):
+        ref = chat
+    models = definition.models.model_copy(update={"chat": ref})
     return dataclasses.replace(
         agent, definition=definition.model_copy(update={"models": models})
     )

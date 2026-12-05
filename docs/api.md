@@ -2937,7 +2937,12 @@ A message to a code agent can name its model and its reasoning effort
   `openrouter`. `model` is 1 to 200 characters. `null` or no field uses
   the chat model of the definition (`models.chat`).
 - `reasoning_effort`: `minimal`, `low`, `medium`, `high` or `null`. With
-  no `model`, the effort applies to the chat model of the definition.
+  no `model`, the effort applies to the chat model of the definition. The
+  app stores that model with the message when it accepts the message. If
+  the definition changes its chat model while the message waits, the turn
+  still uses the stored model.
+- A choice of the chat model of the definition with no effort keeps the
+  effort of the definition.
 
 The app checks the choice before it accepts the message:
 
@@ -2964,9 +2969,12 @@ One turn runs on one model:
   turn. Another message waits for the next turn.
 - The turn checks the choice again when it starts. A choice that is no
   longer known or allowed falls back to the chat model of the definition.
-  The app logs a warning.
+  An effort that the catalogue no longer lists for the model falls back
+  to the default effort. The app logs a warning.
 
-A different model does not use the prompt cache of the agent model.
+A different model does not use the prompt cache of the agent model. The
+cache expiry compaction after a turn uses the model of that turn, because
+that model holds the cache.
 
 #### Stop the running turn
 

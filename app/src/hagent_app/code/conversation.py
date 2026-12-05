@@ -1414,6 +1414,9 @@ class ConversationParts:
     # expiry compaction (TASK-99).
     cache_table: Callable[[], CacheTable] = CacheTable
     model_usable: Callable[[str, str], bool] | None = None
+    # The reasoning efforts that the catalogue lists for a model, or an
+    # empty list when it lists none (TASK-161).
+    model_efforts: Callable[[str, str], Sequence[str]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2129,7 +2132,9 @@ class ConversationRunner:
     def _message_model(self, agent: Agent, wake: Wake) -> Agent:
         """``agent`` with the model choice of the chat messages of the turn
         as its chat model (TASK-161, ``message_model.py``). A choice that
-        the app no longer knows or allows falls back to the definition."""
+        the app no longer knows or allows falls back to the definition. An
+        effort that the catalogue of the model no longer lists falls back
+        to the default effort."""
         choice = wake_model(wake)
         if choice is None:
             return agent
@@ -2143,6 +2148,23 @@ class ConversationRunner:
                 choice["model"],
             )
             return agent
+        effort = choice["reasoning_effort"]
+        efforts = self.parts.model_efforts
+        listed = (
+            ()
+            if efforts is None
+            else tuple(efforts(choice["provider"], choice["model"]))
+        )
+        if effort is not None and listed and effort not in listed:
+            _LOG.warning(
+                "code agent %s: the model %s/%s no longer takes the effort %s, "
+                "so the turn uses the default effort",
+                agent.id,
+                choice["provider"],
+                choice["model"],
+                effort,
+            )
+            choice = {**choice, "reasoning_effort": None}
         return with_chat_model(agent, choice)
 
     async def _unresolved(
