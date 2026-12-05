@@ -155,10 +155,10 @@ async def test_each_rule_change_records_a_version_with_reason_and_author(
         {"type": "rule", "rule_id": b, "version": 1, "state": "shadow"},
         {"type": "rule", "rule_id": a, "version": 2, "state": "shadow"},
     ]
-    # The live scheduler items and the wake-up come with it, not versioned.
-    assert current["schedules"] == []
-    assert current["subscriptions"] == []
-    assert current["wake_up"]["min_interval_seconds"] is None
+    # The live triggers come with it, not versioned. TASK-160 removed the
+    # minimum wake-up of the core.
+    assert current["triggers"] == []
+    assert "wake_up" not in current
     # The agent snapshot of the next invocation holds the new version.
     snapshot = await env.agents.get(agent.id)
     assert snapshot.pipeline_version == 6

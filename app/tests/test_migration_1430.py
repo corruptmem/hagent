@@ -5,7 +5,9 @@ a subscription of the self tools. Then it applies migration 1430 and checks
 that each item stays with its values and has no declared ID, that the
 store reads and writes a declared ID, that one agent cannot hold two items
 of one kind with the same declared ID, and that the table of the last valid
-version works.
+version works. The checks of 1430 run on the schema before migration
+20261205122555 (TASK-160); the end applies it too: a schedule and a
+subscription with one declared ID become two triggers with two IDs.
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from pathlib import Path
+from typing import Any
 
 import pytest
 from hagent_app.agents import store
@@ -32,14 +35,25 @@ DEFINITION = {
 }
 
 
-def _db_at_1420(path: Path) -> sqlite3.Connection:
-    early = path.parent / "early"
-    early.mkdir()
+TRIGGERS = 20261205122555
+# The kinds of the items before TASK-160 (the store types name only
+# ``trigger`` now).
+SCHEDULE: Any = "schedule"
+SUBSCRIPTION: Any = "subscription"
+
+
+def _source(path: Path, name: str, last: int) -> Path:
+    folder = path.parent / name
+    folder.mkdir()
     for item in default_source().iterdir():
-        if item.name.endswith(".sql") and int(item.name[:4]) <= 1420:
-            (early / item.name).write_text(item.read_text())
+        if item.name.endswith(".sql") and int(item.name.split("_")[0]) <= last:
+            (folder / item.name).write_text(item.read_text())
+    return folder
+
+
+def _db_at_1420(path: Path) -> sqlite3.Connection:
     conn = connect(path)
-    migrate(conn, early)
+    migrate(conn, _source(path, "early", 1420))
     return conn
 
 
@@ -60,7 +74,7 @@ def test_the_items_stay_and_take_a_declared_id(tmp_path: Path) -> None:
     before = [
         tuple(r) for r in conn.execute("SELECT * FROM scheduler_items ORDER BY id")
     ]
-    migrate(conn, default_source())
+    migrate(conn, _source(path, "before_triggers", TRIGGERS - 1))
     rows = conn.execute("SELECT * FROM scheduler_items ORDER BY id").fetchall()
     assert [tuple(r)[:-1] for r in rows] == before
     assert [r["declared_id"] for r in rows] == [None, None]
@@ -70,7 +84,7 @@ def test_the_items_stay_and_take_a_declared_id(tmp_path: Path) -> None:
     tick = sched_store.insert_item(
         conn,
         agent_id=agent.id,
-        kind="schedule",
+        kind=SCHEDULE,
         spec={"type": "interval", "every_seconds": 300},
         run_at=None,
         limit=20,
@@ -86,7 +100,7 @@ def test_the_items_stay_and_take_a_declared_id(tmp_path: Path) -> None:
         sched_store.insert_item(
             conn,
             agent_id=agent.id,
-            kind="schedule",
+            kind=SCHEDULE,
             spec={"type": "interval", "every_seconds": 600},
             run_at=None,
             limit=20,
@@ -97,7 +111,7 @@ def test_the_items_stay_and_take_a_declared_id(tmp_path: Path) -> None:
     sched_store.insert_item(
         conn,
         agent_id=agent.id,
-        kind="subscription",
+        kind=SUBSCRIPTION,
         spec={"entity_ids": ["sensor.a"]},
         run_at=None,
         limit=20,
@@ -114,4 +128,16 @@ def test_the_items_stay_and_take_a_declared_id(tmp_path: Path) -> None:
         (agent.id, decl.sha256, json.dumps(decl.to_data()), NOW),
     )
     assert get_last_valid(conn, agent.id) == decl
+    conn.commit()
+
+    # TASK-160: one ID space for the triggers of an agent.
+    migrate(conn, default_source())
+    declared = {
+        r["declared_id"]: r["kind"]
+        for r in conn.execute(
+            "SELECT declared_id, kind FROM scheduler_items WHERE declared_id"
+            " IS NOT NULL"
+        )
+    }
+    assert declared == {"tick": "trigger", "tick_event": "trigger"}
     conn.close()

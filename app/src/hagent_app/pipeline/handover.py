@@ -13,8 +13,9 @@ before the notice is logged and deleted. For each agent of the notice that
 still has its migrated review schedule item, in one transaction:
 
 1. It adds an active **model-call handler** at the first position. The
-   handler uses the old review model, the effective wake-up note (the old
-   review prompt) as its instructions, and every tool that the core turns
+   handler uses the old review model, the old review prompt as its
+   instructions (the instructions of the wake trigger of TASK-160, else
+   the effective wake-up note), and every tool that the core turns
    on (``tools: ["*"]``). It matches only the invocations of that schedule
    item (``data.schedule.id``).
 2. It changes the schedule item into a time trigger with ``deliver =
@@ -97,6 +98,18 @@ def review_item(conn: sqlite3.Connection, agent_id: str) -> tuple[str, str] | No
     return None
 
 
+def wake_instructions(conn: sqlite3.Connection, agent_id: str) -> str | None:
+    """The instructions of the wake trigger that the TASK-160 migration made
+    of the minimum wake-up, or ``None``. They hold the old review prompt
+    (the wake-up note), which the definition no longer holds."""
+    row = conn.execute(
+        "SELECT json_extract(spec, '$.instructions') FROM scheduler_items"
+        " WHERE id = 'wakeup-' || agent_id AND agent_id = ?",
+        (agent_id,),
+    ).fetchone()
+    return row[0] if row is not None and isinstance(row[0], str) else None
+
+
 def handler_spec(
     agent: Agent, model: str, item_id: str, instructions: str
 ) -> dict[str, Any] | None:
@@ -145,7 +158,12 @@ async def hand_over_reviews(
         agent = await db.run(lambda c, a=agent_id: find_agent(c, a))  # type: ignore[misc]
         if agent is None:
             continue
-        text = effective_prompt(agent.definition, "review_prompt", prompt_settings).text
+        text = (
+            await db.run(
+                lambda c, a=agent_id: wake_instructions(c, a)  # type: ignore[misc]
+            )
+            or effective_prompt(agent.definition, "review_prompt", prompt_settings).text
+        )
 
         def build(
             item_id: str, agent: Agent = agent, model: str = model, text: str = text

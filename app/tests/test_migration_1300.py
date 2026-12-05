@@ -35,7 +35,7 @@ from hagent_app.pipeline.component import take_review_model_notice
 from hagent_app.scheduler.cron import cron_trigger
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
-from hagent_app.tools.store_tools import CronScheduleSpec
+from hagent_app.tools.store_tools import TimeTriggerSpec
 
 OLD = json.loads(
     (
@@ -275,7 +275,7 @@ def test_every_stored_definition_is_a_valid_core(
         "SELECT builtin_definition FROM agents WHERE id = ?", ("c" * 32,)
     ).fetchone()[0]
     core = AgentDefinition.from_json(builtin)
-    assert core.wake_up.min_interval_seconds is None
+    assert "wake_up" not in json.loads(builtin)
     assert core.on_failure.mode == "fixed"
     assert core.on_failure.value == {"target": 18}
     # Unchanged fields stay.
@@ -286,26 +286,57 @@ def test_every_stored_definition_is_a_valid_core(
     assert current.skills == ()
 
 
-def test_the_review_settings_map_to_the_minimum_wake_up(
+def _wake_triggers(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
+    return {
+        agent_id: json.loads(spec)
+        for agent_id, spec in conn.execute(
+            "SELECT agent_id, spec FROM scheduler_items"
+            " WHERE id = 'wakeup-' || agent_id"
+        )
+    }
+
+
+def test_the_review_settings_map_to_a_wake_trigger(
     migrated: sqlite3.Connection,
 ) -> None:
+    """Migration 1300 mapped the review settings to the minimum wake-up.
+    Migration 20261205122555 (TASK-160) makes the wake-up of the current
+    version of each live agent a conversation trigger."""
+    wakes = _wake_triggers(migrated)
     # Mode cron (the default daily review): a daily wake-up, and the
-    # review prompt becomes the wake-up note.
-    heating = _definition(migrated, "a" * 32, 3)
-    assert heating.wake_up.min_interval_seconds == 86_400
-    assert heating.wake_up.note == "Check the heating rules."
-    # An old version with no max interval key still maps.
-    assert _definition(migrated, "a" * 32, 1).wake_up.min_interval_seconds == 86_400
+    # review prompt becomes the instructions.
+    assert wakes["a" * 32] == {
+        "type": "time",
+        "every_seconds": 86_400,
+        "deliver": "conversation",
+        "instructions": "Check the heating rules.",
+        "note": "The minimum wake-up of the core (TASK-160).",
+    }
     # Mode flexible: the maximum interval keeps the old guarantee.
     lights = _definition(migrated, "b" * 32, 1)
     assert [(r.name, r.version) for r in lights.skills] == [("light-review", 2)]
     assert lights.tools.skill is True
-    assert lights.wake_up.min_interval_seconds == 172_800
-    assert lights.wake_up.note is None
-    # Reviews off: no wake-up.
-    assert _definition(migrated, "c" * 32, 1).wake_up.min_interval_seconds is None
-    # A deleted agent with reviews on: converted too (it gets no schedule).
-    assert _definition(migrated, "d" * 32, 1).wake_up.min_interval_seconds == 86_400
+    assert wakes["b" * 32]["every_seconds"] == 172_800
+    assert "instructions" not in wakes["b" * 32]
+    # Reviews off: no wake-up. A deleted agent: no trigger.
+    assert "c" * 32 not in wakes
+    assert "d" * 32 not in wakes
+    # The backup keeps each old wake_up, also of an old version.
+    backup = {
+        key: json.loads(value)
+        for key, value in migrated.execute(
+            "SELECT row_key, wake_up FROM trigger_wake_up_backup"
+            " WHERE tbl = 'agent_versions'"
+        )
+    }
+    assert (
+        backup[json.dumps(["a" * 32, 1], separators=(",", ":"))]["min_interval_seconds"]
+        == 86_400
+    )
+    assert (
+        backup[json.dumps(["d" * 32, 1], separators=(",", ":"))]["min_interval_seconds"]
+        == 86_400
+    )
     tables = {
         r[0]
         for r in migrated.execute("SELECT name FROM sqlite_master WHERE type='table'")
@@ -375,8 +406,9 @@ def _review_items(conn: sqlite3.Connection) -> dict[str, list[dict[str, Any]]]:
     items: dict[str, list[dict[str, Any]]] = {}
     for agent_id, kind, spec, enabled, run_at in conn.execute(
         "SELECT agent_id, kind, spec, enabled, run_at FROM scheduler_items"
+        " WHERE id != 'wakeup-' || agent_id"
     ):
-        assert (kind, enabled, run_at) == ("schedule", 1, None)
+        assert (kind, enabled, run_at) == ("trigger", 1, None)
         items.setdefault(agent_id, []).append(json.loads(spec))
     return items
 
@@ -385,7 +417,9 @@ def test_the_old_review_loop_becomes_a_review_schedule(
     migrated: sqlite3.Connection,
 ) -> None:
     """Each live agent with reviews on keeps its cadence as a cron schedule
-    with review: true (no self group needed); the wake-up stays too."""
+    with review: true (no self group needed); the wake-up stays too. Since
+    TASK-160 the schedule is a time trigger that delivers to the
+    conversation."""
     items = _review_items(migrated)
     crons = {agent_id: [i["cron"] for i in found] for agent_id, found in items.items()}
     assert crons == {
@@ -403,16 +437,17 @@ def test_the_old_review_loop_becomes_a_review_schedule(
     # Reviews off (c) and the deleted agent (d) get no item.
     for found in items.values():
         [spec] = found
-        assert spec["type"] == "cron"
-        assert spec["review"] is True
+        assert spec["type"] == "time"
+        assert spec["deliver"] == "conversation"
         # The spec passes the check of the self tools, and the scheduler
         # can build its trigger.
-        assert CronScheduleSpec.model_validate(spec).review is True
+        assert TimeTriggerSpec.model_validate(spec).deliver == "conversation"
         cron_trigger(spec["cron"], UTC)
-    # The review turns get the old review prompt as the wake-up note.
-    heating = _definition(migrated, "a" * 32, 3)
-    assert heating.wake_up.note == "Check the heating rules."
-    assert heating.wake_up.min_interval_seconds == 86_400
+    # The review turns get the old review prompt as instructions of the
+    # wake trigger.
+    assert _wake_triggers(migrated)["a" * 32]["instructions"] == (
+        "Check the heating rules."
+    )
 
 
 def test_invocations_get_the_pipeline_columns(migrated: sqlite3.Connection) -> None:

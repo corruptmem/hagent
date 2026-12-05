@@ -1382,11 +1382,15 @@ async def test_the_old_review_model_takes_over_its_review_schedule(
         history = (await env.ok(heating, "self.pipeline_history", {}))["versions"]
         assert history[0]["author"] == "migration"
         assert "x/review" in history[0]["reason"]
+        # The migrated review trigger; the wake trigger of TASK-160 is apart.
         [item] = await env.rows(
-            "SELECT id, spec FROM scheduler_items WHERE agent_id = ?", heating.id
+            "SELECT id, spec FROM scheduler_items WHERE agent_id = ?"
+            " AND id != 'wakeup-' || agent_id",
+            heating.id,
         )
         spec = json.loads(item["spec"])
         assert spec["cron"] == "0 4 * * *"
+        assert (spec["type"], spec["deliver"]) == ("time", "code")
         assert "review" not in spec
         [stored] = await env.rows(
             "SELECT v.spec FROM rule_versions v WHERE v.rule_id = ?", handler["id"]
@@ -1493,7 +1497,8 @@ async def _ended_due(
         )
         for row in rows:
             review = json.loads(row["request"])["data"].get("review") or {}
-            if str(review.get("due_at", "")).startswith(due_prefix):
+            trigger = review.get("trigger") or {}
+            if str(trigger.get("due_at", "")).startswith(due_prefix):
                 return row
         await asyncio.sleep(0.05)
     raise AssertionError(due_prefix)
@@ -1505,11 +1510,14 @@ async def test_reviews_after_the_upgrade_follow_the_convention(
     """Task-59 AC3: the agents of the live database keep their reviews.
 
     The database comes from migration 1300 and the handover, as the live
-    installation has it. A migrated schedule with ``review: true`` now
-    fires with the source ``schedule`` and ``data.review``. It passes the
-    handler chain, and the fallback gets the wake-up note. The handed-over
-    protected schedule still reaches its review handler (the test above).
-    The minimum wake-up skips every handler, also one that matches all.
+    installation has it. Since TASK-160, a migrated schedule with
+    ``review: true`` is a time trigger that delivers to the conversation:
+    it fires with the source ``review`` and the reason ``trigger``, skips
+    the handler chain, and the fallback gets the wake-up note. The
+    handed-over protected schedule delivers to the code and still reaches
+    its review handler (the test above). The wake trigger (the old minimum
+    wake-up) skips every handler, also one that matches all, and holds the
+    old review prompt as its instructions.
 
     The test sets a fake scheduler clock, but APScheduler uses the real
     clock. A wake-up job at a fake date in the past would fire by itself at
@@ -1523,21 +1531,22 @@ async def test_reviews_after_the_upgrade_follow_the_convention(
         same = await env.agents.get("e" * 32)
         assert same is not None
         [item] = await env.rows(
-            "SELECT id, spec FROM scheduler_items WHERE agent_id = ?", same.id
+            "SELECT id, spec FROM scheduler_items WHERE agent_id = ?"
+            " AND id != 'wakeup-' || agent_id",
+            same.id,
         )
-        # The stored spec is unchanged: no migration rewrites it.
-        assert json.loads(item["spec"])["review"] is True
+        assert json.loads(item["spec"])["deliver"] == "conversation"
         fallback = env.scripts[FALLBACK["model"]]
         env.scheduler._clock = lambda: datetime(2026, 11, 24, 4, 0, tzinfo=UTC)
         await env.scheduler.fire(f"item:{item['id']}")
-        done = await _ended(env, same, "schedule")
+        done = await _ended_due(env, same, "review", "2026-11-24T04:00")
         request = json.loads(done["request"])
-        assert request["data"]["review"] == {"reason": "schedule"}
-        assert request["data"]["schedule"]["id"] == item["id"]
+        assert request["data"]["review"]["reason"] == "trigger"
+        assert request["data"]["review"]["trigger"]["id"] == item["id"]
         assert done["path"] == "agent_turn"
         assert done["handler_chain"] in {None, "[]"}
         assert any(
-            item["id"] in p and "This is a wake-up turn" in p for p in fallback.prompts
+            item["id"] in p and "This is a review turn" in p for p in fallback.prompts
         )
         [call] = await env.rows(
             "SELECT purpose FROM provider_calls WHERE invocation_id = ?", done["id"]
@@ -1560,9 +1569,9 @@ async def test_reviews_after_the_upgrade_follow_the_convention(
         # the manual fire below is not coalesced into it.
         await _idle(env, heating)
         env.scheduler._clock = lambda: datetime(2030, 1, 1, tzinfo=UTC)
-        await env.scheduler.fire(f"wake:{heating.id}")
+        await env.scheduler.fire(f"item:wakeup-{heating.id}")
         wake = await _ended_due(env, heating, "review", "2030-01-01")
-        assert json.loads(wake["request"])["data"]["review"]["reason"] == "wake_up"
+        assert json.loads(wake["request"])["data"]["review"]["reason"] == "trigger"
         assert wake["path"] == "agent_turn"
         assert wake["handler_chain"] in {None, "[]"}
         assert any(

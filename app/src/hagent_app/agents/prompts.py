@@ -60,7 +60,7 @@ current instructions. Find what is wrong, missing, out of date or not used.
 4. Change, add or remove rules, triggers and store files where necessary. \
 Do not make a change that the evidence does not support.
 5. Return a short report: what you checked, what you changed and why, and \
-the open items for the next wake-up."""
+the open items for the next review."""
 
 DEFAULT_SUMMARY_INSTRUCTIONS = """\
 You compact the history of a home automation agent. The history holds the \
