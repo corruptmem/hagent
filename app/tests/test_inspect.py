@@ -984,27 +984,36 @@ async def test_permissions_of_an_unknown_agent(
     assert (status, body["error"]["code"]) == (404, "agent_not_found")
 
 
-# ------------------------------------------------- schedules and subscriptions
+# ---------------------------------------------------------------- triggers
 
 
-async def test_schedules_show_the_last_run_and_event(
+async def test_triggers_show_the_last_run_and_event(
     env: Env, api: TestClient[Any, Any]
 ) -> None:
     agent = await env.h.agent()
     other = await env.h.agent(name="Other")
     now = datetime.now(UTC).isoformat()
-    for item_id, owner, kind in (
-        ("s1", agent, "schedule"),
-        ("b1", agent, "subscription"),
-        ("s2", other, "schedule"),
+    for item_id, owner, spec in (
+        (
+            "s1",
+            agent,
+            {
+                "type": "time",
+                "cron": "0 * * * *",
+                "deliver": "conversation",
+                "instructions": "Look at the rules.",
+                "note": ACTION_ID,
+            },
+        ),
+        ("b1", agent, {"type": "event", "entity_ids": ["light.hall"]}),
+        ("s2", other, {"type": "time", "cron": "0 * * * *", "deliver": "code"}),
     ):
         await env.sql(
             "INSERT INTO scheduler_items (id, agent_id, kind, spec, created_at,"
-            " updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+            " updated_at) VALUES (?, ?, 'trigger', ?, ?, ?)",
             item_id,
             owner.id,
-            kind,
-            json.dumps({"cron": "0 * * * *", "note": ACTION_ID}),
+            json.dumps(spec),
             now,
             now,
         )
@@ -1014,19 +1023,12 @@ async def test_schedules_show_the_last_run_and_event(
     ):
         await env.sql(
             "INSERT INTO scheduler_runs (agent_id, item_id, source, due_at, at,"
-            " status) VALUES (?, 's1', 'schedule', ?, ?, ?)",
+            " status) VALUES (?, 's1', 'review', ?, ?, ?)",
             agent.id,
             at,
             at,
             run_status,
         )
-    await env.sql(
-        "INSERT INTO scheduler_runs (agent_id, item_id, source, due_at, at, status)"
-        " VALUES (?, NULL, 'review', ?, ?, 'submitted')",
-        agent.id,
-        now,
-        now,
-    )
     await env.sql(
         "INSERT INTO scheduler_events (subscription_id, agent_id, event_type,"
         " entity_id, origin, received_at, outcome) VALUES ('b1', ?, 'state_changed',"
@@ -1034,44 +1036,33 @@ async def test_schedules_show_the_last_run_and_event(
         agent.id,
         now,
     )
+    asked: list[str | None] = []
 
-    status, body = await _get(api, f"/api/inspect/schedules?agent_id={agent.id}")
+    async def next_due(agent_id: str | None) -> dict[str, str]:
+        asked.append(agent_id)
+        return {"s1": "2026-11-23T10:00:00+00:00"}
+
+    env.inspect.next_due = next_due
+    status, body = await _get(api, f"/api/inspect/triggers?agent_id={agent.id}")
     assert status == 200
+    assert asked == [agent.id]
     items = {i["id"]: i for i in body["items"]}
     assert set(items) == {"s1", "b1"}
     assert items["s1"]["last_run"]["status"] == "refused"
+    assert (items["s1"]["type"], items["s1"]["deliver"]) == ("time", "conversation")
+    assert items["s1"]["instructions"] == "Look at the rules."
+    assert items["s1"]["next_due_at"] == "2026-11-23T10:00:00+00:00"
     assert items["b1"]["last_event"]["outcome"] == "delivered"
-    assert [r["agent_id"] for r in body["reviews"]] == [agent.id]
+    assert (items["b1"]["type"], items["b1"]["deliver"]) == ("event", "code")
+    assert items["b1"]["next_due_at"] is None
+    assert [r["status"] for r in body["runs"]] == ["refused", "submitted"]
     assert ACTION_ID not in json.dumps(body)
 
-    _, body = await _get(api, "/api/inspect/schedules")
+    _, body = await _get(api, "/api/inspect/triggers")
     assert {i["id"] for i in body["items"]} == {"s1", "b1", "s2"}
-
-
-async def test_schedules_show_the_minimum_wake_up(
-    env: Env, api: TestClient[Any, Any]
-) -> None:
-    """Task-51.1: the scheduler gives the minimum wake-up of each agent."""
-    asked: list[str | None] = []
-
-    async def wake_ups(agent_id: str | None) -> list[dict[str, Any]]:
-        asked.append(agent_id)
-        return [
-            {
-                "agent_id": _hex("a"),
-                "min_interval_seconds": 3600,
-                "last_fallback_at": "2026-11-23T09:00:00+00:00",
-                "next_wake_up_at": "2026-11-23T10:00:00+00:00",
-            }
-        ]
-
-    env.inspect.wake_ups = wake_ups
-    status, body = await _get(api, f"/api/inspect/schedules?agent_id={_hex('a')}")
-    assert status == 200
-    assert asked == [_hex("a")]
-    [wake] = body["wake_ups"]
-    assert wake["next_wake_up_at"] == "2026-11-23T10:00:00+00:00"
-    assert "review_schedules" not in body
+    # The old route is gone.
+    status, _ = await _get(api, "/api/inspect/schedules")
+    assert status == 404
 
 
 # ---------------------------------------------------------------- cost
@@ -1400,7 +1391,7 @@ async def test_no_route_returns_a_secret(env: Env, api: TestClient[Any, Any]) ->
         "/api/inspect/invocations/summary",
         f"/api/inspect/invocations/{_hex('1')}",
         "/api/inspect/audit",
-        "/api/inspect/schedules",
+        "/api/inspect/triggers",
         "/api/inspect/cost",
         f"/api/inspect/agents/{agent.id}/permissions",
     ]

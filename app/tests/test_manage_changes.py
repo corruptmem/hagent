@@ -602,7 +602,7 @@ async def test_item_spec_must_pass_the_scope_of_the_target(running: Running) -> 
     """The check uses the definition of the target agent, not of the caller."""
     admin = await running.admin(tools__ha={"level": "read", "scope": {"all": True}})
     blind = await running.agent(name="Blind", tools__ha__level="none")
-    spec = {"entity_ids": ["light.kitchen"]}
+    spec = {"type": "event", "entity_ids": ["light.kitchen"]}
     denied = await running.call(
         admin,
         "manage.create_agent_item",
@@ -611,9 +611,7 @@ async def test_item_spec_must_pass_the_scope_of_the_target(running: Running) -> 
     assert denied.ok is False
     # The admin can read the entity, the target cannot.
     assert denied.error_code == "level"
-    assert (
-        await running.scheduler.state_store.list_items(blind.id, "subscription") == []
-    )
+    assert await running.scheduler.state_store.list_items(blind.id, "trigger") == []
     # A control: the same spec passes for a target with read access.
     seeing = await running.agent(
         name="Seeing", tools__ha={"level": "read", "scope": {"all": True}}
@@ -626,7 +624,7 @@ async def test_item_spec_must_pass_the_scope_of_the_target(running: Running) -> 
     assert allowed.ok, allowed.error
     # A timer below the minimum interval of the target.
     slow = await running.agent(name="Slow", scheduling__min_interval_seconds=3600)
-    timer = {"type": "timer", "delay_seconds": 60}
+    timer = {"type": "time", "delay_seconds": 60}
     result = await running.call(
         admin,
         "manage.create_agent_item",
@@ -647,10 +645,16 @@ async def test_item_spec_must_pass_the_scope_of_the_target(running: Running) -> 
     assert missing.error_code == "not_found"
 
 
-async def test_schedule_life_cycle(running: Running) -> None:
+async def test_trigger_life_cycle(running: Running) -> None:
     admin = await running.admin()
     other = await running.agent(name="Other")
-    spec = {"type": "cron", "cron": "0 6 * * *", "note": "morning"}
+    spec = {
+        "type": "time",
+        "cron": "0 6 * * *",
+        "note": "morning",
+        "deliver": "conversation",
+        "instructions": "Read the morning state.",
+    }
     created = await running.call(
         admin,
         "manage.create_agent_item",
@@ -669,15 +673,23 @@ async def test_schedule_life_cycle(running: Running) -> None:
         },
     )
     assert off.ok, off.error
-    [item] = await running.scheduler.state_store.list_items(other.id, "schedule")
+    [item] = await running.scheduler.state_store.list_items(other.id, "trigger")
     assert item["enabled"] is False
+    assert item["deliver"] == "conversation"
     deleted = await running.call(
         admin,
         "manage.delete_agent_item",
         {"agent_id": other.id, "kind": "trigger", "item_id": item_id},
     )
     assert deleted.ok, deleted.error
-    assert await running.scheduler.state_store.list_items(other.id, "schedule") == []
+    assert await running.scheduler.state_store.list_items(other.id, "trigger") == []
+    # An old kind fails with an error that names the new kind.
+    old = await running.call(
+        admin,
+        "manage.create_agent_item",
+        {"agent_id": other.id, "kind": "schedule", "spec": spec},
+    )
+    assert old.error_code == "renamed"
 
 
 # ------------------------------------------------------------ knowledge

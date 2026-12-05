@@ -180,7 +180,7 @@ READ_METHODS = {
     "list_backtests",
     "get_backtest",
     "list_trials",
-    "schedules",
+    "triggers",
     "list_invocations",
     "trace",
     "search_history",
@@ -331,7 +331,7 @@ async def test_inspect_and_rule_tools_return_lists(running: Running) -> None:
         result = await running.call(admin, tool, args)
         assert result.ok, (tool, result.error)
         assert result.data == {"items": []}, tool
-    result = await running.call(admin, "manage.list_schedules", {})
+    result = await running.call(admin, "manage.list_triggers", {})
     assert result.ok, result.error
     assert set(result.data) >= {"items", "runs", "events"}
     result = await running.call(admin, "manage.cost_report", {"days": 7})

@@ -17,8 +17,7 @@ provider or a live HA instance. They prove:
   it cannot start a fork;
 - a model-call handler with ``fork: true`` answers at once and runs its
   model call in a fork;
-- a fork never resumes in a lane after a restart, and never moves the
-  minimum wake-up.
+- a fork never resumes in a lane after a restart.
 """
 
 from __future__ import annotations
@@ -42,7 +41,6 @@ from hagent_app.router.config import RouterConfig
 from hagent_app.router.forks import ForkError, fork_request
 from hagent_app.router.models import InvocationRequest, InvocationResult
 from hagent_app.rules.spec import RuleSpec
-from hagent_app.scheduler import store as scheduler_store
 from hagent_app.tools import ToolContext
 from hagent_app.turns.prompt import FORK_TASK_NOTE
 from helpers.agents import definition
@@ -824,17 +822,6 @@ async def test_a_fork_never_resumes_in_a_lane_after_a_restart(
     marker = (await _entries(env, agent))[-1]
     assert marker["text"].startswith(f"### Fork {'f' * 32}")
     assert "Status: error (app_restart)" in marker["text"]
-
-
-async def test_a_fork_does_not_move_the_minimum_wake_up(env: Env) -> None:
-    agent = await env.agent()
-    request = fork_request(agent.id, FORK_TASK, origin="tool", started_by=None)
-    result = InvocationResult(
-        "a" * 32, agent.id, "ok", path="agent_turn", source="fork"
-    )
-    await env.db.run(lambda c: router_store.insert_finished(c, request, result))
-    times = await env.db.run(scheduler_store.last_fallback_times)
-    assert agent.id not in times
 
 
 async def test_a_fork_changes_the_pipeline_through_the_versioned_path(
