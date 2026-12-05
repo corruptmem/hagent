@@ -762,7 +762,6 @@ const SETTING_DEFAULTS: SettingValues = {
   price_overrides: {},
   genai_prices_auto_update: true,
   decision_models: [],
-  approvals: { approvers: [], notify_services: {}, timeout_seconds: 600 },
   review_prompt:
     "Review the last day. Improve the rules where the agent answered the same question many times.",
   summary_instructions: "Summarise the conversation in at most 200 words.",
@@ -792,7 +791,6 @@ const SETTING_DEFAULTS: SettingValues = {
     model: "anthropic/claude-opus-5.5",
   },
   allowed_models: ["*"],
-  guard_judge_model: { provider: "openai", model: "gpt-6-luna" },
   library_skills_default: [
     "agent-notes",
     "systematic-debugging",
@@ -819,11 +817,6 @@ export const SETTINGS: SettingsResponse = {
     ...SETTING_DEFAULTS,
     installation_daily_budget_usd: 8,
     code_agents: true,
-    approvals: {
-      approvers: ["user-1", "user-2"],
-      notify_services: { "user-1": ["notify.mobile_app_phone_a"] },
-      timeout_seconds: 600,
-    },
     decision_models: [{ provider: "openrouter", model: "vendor/model-mini" }],
   },
   defaults: SETTING_DEFAULTS,

@@ -4,10 +4,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Permissions } from "../../api/types";
 import { AGENT_ID, fakeApi, type Call } from "../../test/fakeApi";
 import {
-  APPROVAL_ID,
   INV_ID,
   RULE_ID,
-  makeApproval,
   makeAudit,
   makeInvocation,
   makeRule,
@@ -42,7 +40,6 @@ const PERMISSIONS: Permissions = {
   },
   tools: [{ name: "ha.get_state", group: "ha" }],
   knowledge: [],
-  approval: { tools: [], services: [], entities: [] },
   denied: [],
 };
 
@@ -111,10 +108,6 @@ function inspectReply(
         by_purpose: [],
         by_day_agent: [],
       });
-    case "/api/approvals":
-      return ok({ approvals: [makeApproval()], can_answer: false });
-    case `/api/approvals/${APPROVAL_ID}`:
-      return ok({ ...makeApproval(), answers: [], can_answer: false });
     default:
       return undefined;
   }
@@ -165,11 +158,6 @@ const TABS: {
     request: (c) => hasAgentFilter(c, "/api/inspect/cost"),
     filter: "Days",
   },
-  {
-    tab: "approvals",
-    request: (c) => hasAgentFilter(c, "/api/approvals"),
-    filter: "Status",
-  },
 ];
 
 describe("inspect tabs on the agent view", () => {
@@ -219,7 +207,7 @@ describe("inspect tabs on the agent view", () => {
     const at = (t: string) => `/agents/${AGENT_ID}${t ? `/${t}` : ""}`;
     expect(groups).toEqual([
       ["Talk", ["chat", "workspace"].map(at)],
-      ["Activity", ["invocations", "approvals", "outputs", "cost"].map(at)],
+      ["Activity", ["invocations", "outputs", "cost"].map(at)],
       ["Automation", ["pipeline", "rules", "schedules"].map(at)],
       ["Setup", ["", "versions", "permissions", "test"].map(at)],
     ]);
@@ -284,21 +272,12 @@ describe("inspect tabs on the agent view", () => {
     });
   });
 
-  it("opens a rule and an approval inside the agent view", async () => {
+  it("opens a rule inside the agent view", async () => {
     fakeApi(inspectReply);
     renderApp(`/agents/${AGENT_ID}/rules`);
     expect(
       await screen.findByRole("link", { name: "warm room" }),
     ).toHaveAttribute("href", `/agents/${AGENT_ID}/rules/${RULE_ID}`);
-
-    fakeApi(inspectReply);
-    renderApp(`/agents/${AGENT_ID}/approvals/${APPROVAL_ID}`);
-    expect(
-      await screen.findByRole("link", { name: "All approval requests" }),
-    ).toHaveAttribute("href", `/agents/${AGENT_ID}/approvals`);
-    expect(
-      screen.getByRole("link", { name: "Open the invocation" }),
-    ).toHaveAttribute("href", `/agents/${AGENT_ID}/invocations/${INV_ID}`);
   });
 
   it("loads a rule tab URL directly", async () => {
@@ -333,8 +312,8 @@ describe("the agent tab bar at phone width", () => {
       },
     );
     fakeApi(inspectReply);
-    renderApp(`/agents/${AGENT_ID}/approvals`);
-    await screen.findByRole("table", { name: "Approval requests" });
+    renderApp(`/agents/${AGENT_ID}/rules`);
+    await screen.findByRole("link", { name: "warm room" });
     expect(scrolled).toContain(800 - (375 - 100) / 2);
   });
 });
@@ -343,7 +322,6 @@ describe("the inspect area for all agents", () => {
   it.each([
     ["invocations", "Invocations"],
     ["changes", "Audit log"],
-    ["approvals", "Approval requests"],
     ["cost", "Cost by agent"],
   ])("the %s rows link the agent to its agent tab", async (tab, tableName) => {
     const api = fakeApi(inspectReply);
@@ -356,11 +334,8 @@ describe("the inspect area for all agents", () => {
     expect(
       await within(table).findByRole("link", { name: "Test agent" }),
     ).toHaveAttribute("href", `/agents/${AGENT_ID}/${tab}`);
-    // The agent filter stays (approvals has none), and no request
-    // carries an agent.
-    expect(screen.queryByRole("combobox", { name: "Agent" }) !== null).toBe(
-      tab !== "approvals",
-    );
+    // The agent filter stays, and no request carries an agent.
+    expect(screen.getByRole("combobox", { name: "Agent" })).toBeVisible();
     expect(api.calls.some((c) => c.path.includes("agent_id="))).toBe(false);
     expect(
       screen.getByText(INTROS[tab as keyof typeof INTROS].all),

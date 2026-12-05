@@ -3,7 +3,6 @@ import { useEffect, useState } from "react";
 import { keys } from "./api/queries";
 import { guardedKey } from "./api/guarded";
 import { pinKeys } from "./api/pins";
-import { requestKeys } from "./api/requests";
 import { transcriptKeys } from "./api/transcript";
 import { wsUrl } from "./base";
 
@@ -120,12 +119,6 @@ export function useChangeEvents(): EventsStatus {
           ) {
             pipelineRefresh(agent, true);
           }
-        } else if (event.topic === "approvals") {
-          void client.invalidateQueries({ queryKey: keys.approvals });
-          // The chat shows the approval cards of its turns, also on its
-          // older pages, which no other event refetches.
-          void client.invalidateQueries({ queryKey: keys.chat });
-          void client.invalidateQueries({ queryKey: keys.chatHistory });
         } else if (event.topic === "outputs") {
           // A managed output of the agent changed (task-64).
           void client.invalidateQueries({
@@ -145,18 +138,12 @@ export function useChangeEvents(): EventsStatus {
             event.action === "cache_compaction_ended"
           )
             void client.invalidateQueries({ queryKey: keys.inspect });
-          // The judge records the changes of the guarded paths in a turn
+          // The app records the changes of the guarded paths in a turn
           // (TASK-109).
           if (event.action === "turn_ended")
             void client.invalidateQueries({
               queryKey: guardedKey(event.id),
             });
-        } else if (event.topic === "code_requests") {
-          // A change request of a code agent was added or decided
-          // (TASK-66.9.1).
-          const agent = event.data?.agent_id;
-          if (typeof agent === "string")
-            void client.invalidateQueries({ queryKey: requestKeys.all(agent) });
         } else if (event.topic === "pins") {
           // A code agent pinned or unpinned a chat message, or the operator
           // replied to a pin (TASK-158).

@@ -27,7 +27,6 @@ function message(change: Partial<ChatMessage> = {}): ChatMessage {
     turn_id: "8".repeat(32),
     stop_reason: null,
     tool_calls: [],
-    approvals: [],
     cost_usd: 0.001,
     peer: null,
     fork: null,

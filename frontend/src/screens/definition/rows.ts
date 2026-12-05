@@ -53,7 +53,6 @@ export const SECTIONS: Section[] = [
     title: SECTION.knowledge,
     prefixes: ["knowledge", "retrieval", "skills"],
   },
-  { id: "approval", title: SECTION.approval, prefixes: ["approval"] },
   {
     id: "limits",
     title: SECTION.limits,

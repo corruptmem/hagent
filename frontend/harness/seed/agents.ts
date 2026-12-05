@@ -150,11 +150,6 @@ const seeds: AgentSeed[] = [
       instructions:
         "Answer voice requests. Ask before you unlock a door or open the garage.",
       assist: { enabled: true },
-      approval: {
-        tools: [],
-        services: ["lock.unlock", "cover.open_cover"],
-        entities: [],
-      },
       tools: {
         ...DEFAULTS.tools,
         ha: { level: "control", scope: ALL, services: [] },

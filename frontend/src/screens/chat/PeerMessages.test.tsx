@@ -30,7 +30,6 @@ function message(change: Partial<ChatMessage> = {}): ChatMessage {
     turn_id: "8".repeat(32),
     stop_reason: null,
     tool_calls: [],
-    approvals: [],
     cost_usd: 0.001,
     peer: null,
     ...change,
@@ -56,7 +55,7 @@ describe("peer messages in the timeline", () => {
     });
     expect(peerTitle(received)).toBe("From Occupancy: Room 2 is empty.");
     expect(peerTitle(message())).toBeNull();
-    withClient(<EntryView agentId={RECEIVER} entry={received} />);
+    withClient(<EntryView entry={received} />);
     expect(
       screen.getByText("From Occupancy: Room 2 is empty."),
     ).toBeInTheDocument();
@@ -108,7 +107,7 @@ describe("peer messages in the timeline", () => {
       "Heating",
       "Heating",
     ]);
-    withClient(<EntryView agentId={SENDER} entry={sent} />);
+    withClient(<EntryView entry={sent} />);
     const list = screen.getByRole("list", { name: "Messages to peer agents" });
     const rows = within(list).getAllByRole("listitem");
     expect(rows).toHaveLength(2);

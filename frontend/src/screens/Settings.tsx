@@ -14,7 +14,6 @@ import {
 } from "../api/queries";
 import {
   PROVIDERS,
-  type ApprovalSettings,
   type CacheLifetime,
   type CacheLifetimeEntry,
   type DecisionModelRef,
@@ -124,10 +123,6 @@ export function Settings() {
               data={settings.data}
             />
             <CodeAgents data={settings.data} />
-            <Approvals
-              key={JSON.stringify(settings.data.settings.approvals)}
-              data={settings.data}
-            />
             <PinNotify
               key={JSON.stringify(settings.data.settings.pin_notify)}
               data={settings.data}
@@ -177,7 +172,6 @@ const SETTING_NAMES: readonly SettingName[] = [
   "price_overrides",
   "genai_prices_auto_update",
   "decision_models",
-  "approvals",
   "review_prompt",
   "summary_instructions",
   "default_cache_lifetime",
@@ -195,7 +189,6 @@ const SETTING_NAMES: readonly SettingName[] = [
   "repo_git_warning_mb",
   "refusal_fallback_model",
   "allowed_models",
-  "guard_judge_model",
   "library_skills_default",
   "pin_notify",
 ];
@@ -239,11 +232,6 @@ function formatSetting(path: string, value: unknown): string | undefined {
     return "the built-in text";
   if (path === "embedding")
     return value ? undefined : "none (keyword search only)";
-  if (
-    (path === "approvals.approvers" || path === "approvals.api_approvers") &&
-    Array.isArray(value)
-  )
-    return value.length ? count(value.length, "user", "users") : "none";
   if (path === "price_overrides" && value && typeof value === "object")
     return Object.keys(value).length
       ? count(Object.keys(value).length, "override", "overrides")
@@ -254,10 +242,6 @@ function formatSetting(path: string, value: unknown): string | undefined {
     return Object.keys(value).length
       ? count(Object.keys(value).length, "override", "overrides")
       : "the built-in table";
-  if (path === "guard_judge_model" && value && typeof value === "object") {
-    const m = value as DecisionModelRef;
-    return `${m.provider}:${m.model}`;
-  }
   if (path === "refusal_fallback_model") {
     if (value === "off") return "off";
     if (value && typeof value === "object") {
@@ -279,14 +263,6 @@ function formatSetting(path: string, value: unknown): string | undefined {
     return value.length
       ? (value as ModelRef[]).map((m) => `${m.provider}:${m.model}`).join(", ")
       : "built-in list only";
-  if (
-    path === "approvals.notify_services" &&
-    value &&
-    typeof value === "object"
-  )
-    return Object.keys(value).length
-      ? count(Object.keys(value).length, "approver list", "approver lists")
-      : "the phones of each approver";
   return undefined;
 }
 
@@ -1107,7 +1083,7 @@ function SandboxSettings({ data }: { data: SettingsResponse }) {
   );
 }
 
-// -------------------------------------------------------------- approvals
+// ------------------------------------------------------------ user lists
 
 function splitList(text: string): string[] {
   return text
@@ -1121,218 +1097,6 @@ function userLabel(user: HaUser): string {
     Boolean,
   );
   return parts.length ? `${user.name} (${parts.join(", ")})` : user.name;
-}
-
-function Approvals({ data }: { data: SettingsResponse }) {
-  const patch = usePatch();
-  const users = useQuery(haUsersQuery());
-  const stored = data.settings.approvals;
-  // Rows from before TASK-144 have no api_approvers.
-  const [checked, setChecked] = useState<string[]>([
-    ...(stored?.approvers ?? []),
-    ...(stored?.api_approvers ?? []),
-  ]);
-  const [apiOnly, setApiOnly] = useState<string[]>(stored?.api_approvers ?? []);
-  const [others, setOthers] = useState("");
-  const [timeout, setTimeoutText] = useState(
-    String(stored?.timeout_seconds ?? 300),
-  );
-  const [services, setServices] = useState<Record<string, string>>(
-    Object.fromEntries(
-      Object.entries(stored?.notify_services ?? {}).map(([k, v]) => [
-        k,
-        v.map((s) => `notify.${s}`).join(", "),
-      ]),
-    ),
-  );
-  const known = users.data?.users ?? [];
-  const knownIds = new Set(known.map((u) => u.id));
-  const ids = [...new Set([...checked, ...splitList(others)])];
-  const names = new Map(known.map((u) => [u.id, u.name]));
-  const phoneIds = ids.filter((id) => !apiOnly.includes(id));
-  const value: ApprovalSettings = {
-    approvers: phoneIds,
-    api_approvers: ids.filter((id) => apiOnly.includes(id)),
-    timeout_seconds: Number(timeout),
-    notify_services: Object.fromEntries(
-      phoneIds
-        .map((id) => [id, splitList(services[id] ?? "")] as const)
-        .filter(([, list]) => list.length > 0),
-    ),
-  };
-  const toggle = (id: string, on: boolean) => {
-    setChecked(on ? [...checked, id] : checked.filter((c) => c !== id));
-    if (!on) {
-      setOthers(
-        splitList(others)
-          .filter((c) => c !== id)
-          .join("\n"),
-      );
-    }
-  };
-  // Approvers that the HA user list does not show (for example a user that
-  // HA refused to list) stay visible as IDs.
-  const unknown = checked.filter((id) => !knownIds.has(id));
-  return (
-    <FormSection
-      legend={SECTION.approvals.title}
-      help={SECTION.approvals.intro}
-      paths={["approvals"]}
-    >
-      {stored === null ? (
-        <p className="help">{SECTION.approvals.fromOptions}</p>
-      ) : null}
-      <Field
-        path="approvals.approvers"
-        {...fieldProps(text("approvals.approvers"))}
-      >
-        {known.length > 0 ? (
-          <ul
-            className="attached"
-            aria-label="HA users"
-            data-path="approvals.approvers"
-          >
-            {known.map((user) => (
-              <li key={user.id}>
-                <label className="checkbox">
-                  <input
-                    type="checkbox"
-                    aria-describedby={helpId("approvals.approvers")}
-                    checked={ids.includes(user.id)}
-                    onChange={(e) => {
-                      toggle(user.id, e.target.checked);
-                    }}
-                  />
-                  {userLabel(user)}
-                </label>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="muted">
-            The app cannot list the HA users
-            {users.data?.reason ? ` (${users.data.reason})` : ""}. Enter the
-            user IDs below.
-          </p>
-        )}
-        {unknown.length > 0 ? (
-          <p className="muted">
-            Approvers not in the list:{" "}
-            {unknown.map((id) => (
-              <span key={id} className="chip">
-                <code>{id}</code>
-                <button
-                  type="button"
-                  aria-label={`Remove ${id}`}
-                  onClick={() => {
-                    toggle(id, false);
-                  }}
-                >
-                  ×
-                </button>
-              </span>
-            ))}
-          </p>
-        ) : null}
-      </Field>
-      <div className="field">
-        <label htmlFor="approvers">{text("approvals.other").label}</label>
-        <textarea
-          id="approvers"
-          data-path="approvals.other"
-          aria-describedby={helpId("approvals.other")}
-          rows={2}
-          value={others}
-          onChange={(e) => {
-            setOthers(e.target.value);
-          }}
-        />
-        <HelpText path="approvals.other" text={text("approvals.other")} />
-      </div>
-      {ids.length > 0 ? (
-        <Field
-          path="approvals.api_approvers"
-          {...fieldProps(text("approvals.api_approvers"))}
-        >
-          <ul
-            className="attached"
-            aria-label="API-only approvers"
-            data-path="approvals.api_approvers"
-          >
-            {ids.map((id) => (
-              <li key={id}>
-                <label className="checkbox">
-                  <input
-                    type="checkbox"
-                    aria-describedby={helpId("approvals.api_approvers")}
-                    checked={apiOnly.includes(id)}
-                    onChange={(e) => {
-                      setApiOnly(
-                        e.target.checked
-                          ? [...apiOnly, id]
-                          : apiOnly.filter((a) => a !== id),
-                      );
-                    }}
-                  />
-                  {names.get(id) ?? <code>{id}</code>}: API only (no phone)
-                </label>
-              </li>
-            ))}
-          </ul>
-        </Field>
-      ) : null}
-      <Field
-        path="approvals.notify_services"
-        {...fieldProps(text("approvals.notify_services"))}
-      >
-        {phoneIds.map((id) => (
-          <div className="field" key={id}>
-            <label htmlFor={`notify-${id}`}>
-              Notify services for {names.get(id) ?? <code>{id}</code>}
-            </label>
-            <input
-              id={`notify-${id}`}
-              data-path="approvals.notify_services"
-              aria-describedby={helpId("approvals.notify_services")}
-              placeholder={NOTES.notifyPlaceholder}
-              value={services[id] ?? ""}
-              onChange={(e) => {
-                setServices({ ...services, [id]: e.target.value });
-              }}
-            />
-          </div>
-        ))}
-      </Field>
-      <Field
-        path="approvals.timeout_seconds"
-        {...fieldProps(text("approvals.timeout_seconds"))}
-      >
-        <input
-          id="approvals.timeout_seconds"
-          aria-describedby={helpId("approvals.timeout_seconds")}
-          type="number"
-          min={1}
-          max={3600}
-          value={timeout}
-          onChange={(e) => {
-            setTimeoutText(e.target.value);
-          }}
-        />
-      </Field>
-      <SettingsError error={patch.error} />
-      <button
-        type="button"
-        className="primary"
-        disabled={patch.isPending}
-        aria-busy={patch.isPending}
-        onClick={() => {
-          patch.mutate({ approvals: value });
-        }}
-      >
-        Save approvers
-      </button>
-    </FormSection>
-  );
 }
 
 // ------------------------------------------------------------- pin notices
@@ -1650,23 +1414,6 @@ function CodeAgents({ data }: { data: SettingsResponse }) {
   const [allowed, setAllowed] = useState(
     (data.settings.allowed_models ?? []).join("\n"),
   );
-  const judgeDefault = data.defaults.guard_judge_model ?? null;
-  const judge = data.settings.guard_judge_model ?? judgeDefault;
-  const [judgeProvider, setJudgeProvider] = useState<Provider>(
-    judge?.provider ?? "openai",
-  );
-  const [judgeModel, setJudgeModel] = useState(judge?.model ?? "");
-  /** The stored value of the judge model: null for the default. */
-  function judgeValue(): DecisionModelRef | null {
-    const chosen = { provider: judgeProvider, model: judgeModel.trim() };
-    if (
-      !chosen.model ||
-      (judgeDefault?.provider === chosen.provider &&
-        judgeDefault.model === chosen.model)
-    )
-      return null;
-    return chosen;
-  }
   /** The stored value of the allowed models: null for the default. */
   function allowedValue(): string[] | null {
     const lines = allowed
@@ -1718,7 +1465,6 @@ function CodeAgents({ data }: { data: SettingsResponse }) {
         "repo_git_warning_mb",
         "refusal_fallback_model",
         "allowed_models",
-        "guard_judge_model",
         "library_skills_default",
       ]}
     >
@@ -1812,37 +1558,6 @@ function CodeAgents({ data }: { data: SettingsResponse }) {
           />
         </div>
       </Field>
-      <Field
-        path="guard_judge_model"
-        {...fieldProps(text("guard_judge_model"))}
-      >
-        <div className="row" data-path="guard_judge_model">
-          <select
-            aria-label="Judge model provider"
-            aria-describedby={helpId("guard_judge_model")}
-            value={judgeProvider}
-            onChange={(e) => {
-              setJudgeProvider(e.target.value as Provider);
-            }}
-          >
-            {PROVIDERS.map((p) => (
-              <option key={p} value={p}>
-                {PROVIDER_NAMES[p]}
-              </option>
-            ))}
-          </select>
-          <input
-            aria-label="Judge model"
-            aria-describedby={helpId("guard_judge_model")}
-            list="judge-models"
-            value={judgeModel}
-            onChange={(e) => {
-              setJudgeModel(e.target.value);
-            }}
-          />
-          <ModelSuggestions id="judge-models" provider={judgeProvider} />
-        </div>
-      </Field>
       <Field path="allowed_models" {...fieldProps(text("allowed_models"))}>
         <textarea
           id="allowed_models"
@@ -1894,7 +1609,6 @@ function CodeAgents({ data }: { data: SettingsResponse }) {
             repo_git_warning_mb: gitWarning.trim() ? Number(gitWarning) : null,
             refusal_fallback_model: fallbackValue(),
             allowed_models: allowedValue(),
-            guard_judge_model: judgeValue(),
             library_skills_default: skillsValue(),
           });
         }}

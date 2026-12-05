@@ -353,7 +353,7 @@ def changes_since(conn: sqlite3.Connection, agent_id: str, since: str) -> int:
 
     A version counts its handler changes (column ``changes``, migration
     1330). Versions of other agents (``agent:<other ID>``, through the ``manage``
-    tools, each under approval), the user, the app and the migration do not
+    tools), the user, the app and the migration do not
     count.
     """
     row = conn.execute(

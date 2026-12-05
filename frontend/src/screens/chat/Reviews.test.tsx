@@ -7,8 +7,6 @@ import type { ChatMessage } from "../../api/types";
 import { requestReview, reviewWords } from "../inspect/reviewText";
 import { EntryView } from "./Entries";
 
-const AGENT = "1".repeat(32);
-
 function message(change: Partial<ChatMessage> = {}): ChatMessage {
   return {
     type: "turn",
@@ -26,7 +24,6 @@ function message(change: Partial<ChatMessage> = {}): ChatMessage {
     turn_id: "8".repeat(32),
     stop_reason: null,
     tool_calls: [],
-    approvals: [],
     cost_usd: 0.001,
     peer: null,
     review: null,
@@ -66,10 +63,7 @@ describe("review labels", () => {
 
   it("labels an old review row with its real reason", () => {
     withClient(
-      <EntryView
-        agentId={AGENT}
-        entry={message({ review: "instructions_changed" })}
-      />,
+      <EntryView entry={message({ review: "instructions_changed" })} />,
     );
     expect(
       screen.getByText("Review (instructions changed)"),
@@ -77,16 +71,12 @@ describe("review labels", () => {
   });
 
   it("labels the wake-up and the app source", () => {
-    withClient(
-      <EntryView agentId={AGENT} entry={message({ review: "wake_up" })} />,
-    );
+    withClient(<EntryView entry={message({ review: "wake_up" })} />);
     expect(screen.getByText("Wake-up")).toBeInTheDocument();
   });
 
   it("labels a system row without a reason as the app", () => {
-    withClient(
-      <EntryView agentId={AGENT} entry={message({ source: "system" })} />,
-    );
+    withClient(<EntryView entry={message({ source: "system" })} />);
     expect(screen.getByText("App")).toBeInTheDocument();
   });
 });

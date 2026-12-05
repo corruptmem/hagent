@@ -18,14 +18,16 @@ import { EmptyState, ErrorMessage, Loading, TableWrap } from "../components/ui";
 import { useScrollFocus } from "../components/ui/useScrollFocus";
 import { useHighlight } from "../components/code/useHighlight";
 import { NOTES } from "../help";
+import { GuardedChanges } from "./GuardedChanges";
 
-/** The three parts of the Code view. */
-export type CodeSection = "files" | "commits" | "changes";
+/** The parts of the Code view. */
+export type CodeSection = "files" | "commits" | "changes" | "guarded";
 
 const CODE_SECTIONS: [CodeSection, string][] = [
   ["files", "Files"],
   ["commits", "Commits"],
   ["changes", "Uncommitted changes"],
+  ["guarded", "Guarded changes"],
 ];
 
 /** The place of the Code view. The route keeps it in the URL search. */
@@ -38,8 +40,10 @@ export interface CodePlace {
 
 /**
  * The repository of a code agent, read-only (TASK-66.13.1): the files of
- * the working tree, the commits of `main` with their diffs, and the
- * uncommitted changes. The view never writes to the repository.
+ * the working tree, the commits of `main` with their diffs, the
+ * uncommitted changes, and the changes of the guarded files with their
+ * verdicts (TASK-109; TASK-159 moved them here from the Requests tab). The
+ * view never writes to the repository.
  */
 export function CodeView({
   agentId,
@@ -81,6 +85,7 @@ export function CodeView({
         />
       ) : null}
       {place.view === "changes" ? <Changes agentId={agentId} /> : null}
+      {place.view === "guarded" ? <GuardedChanges agentId={agentId} /> : null}
       <Storage agentId={agentId} />
     </section>
   );

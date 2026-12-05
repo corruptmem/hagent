@@ -81,11 +81,6 @@
       "result_count": 5,
       "token_limit": 1000
     },
-    "approval": {
-      "tools": [],
-      "services": [],
-      "entities": []
-    },
     "assist": {
       "enabled": false
     },

@@ -12,7 +12,7 @@ import {
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { ApiError, api } from "../api/client";
-import { agentsQuery, approvalsQuery, costQuery, keys } from "../api/queries";
+import { agentsQuery, costQuery, keys } from "../api/queries";
 import { openPinsQuery, pinCounts } from "../api/pins";
 import { PinnedList } from "./PinnedList";
 import { ago, formatCount, formatUsd, when } from "./inspect/format";
@@ -27,7 +27,7 @@ import {
   StatusChip,
   TableWrap,
 } from "../components/ui";
-import { NOTES, OPERATOR_TEXT, PIN_TEXT, SUB_AGENTS } from "../help";
+import { NOTES, PIN_TEXT, SUB_AGENTS } from "../help";
 
 const features = tableFeatures({
   rowSortingFeature,
@@ -125,23 +125,6 @@ function AgentChips({ agent }: { agent: AgentSummary }) {
   );
 }
 
-/** The attention marker of an agent with requests that wait for the
- * operator (TASK-86): a link to its Requests tab. */
-function WaitingMarker({ agentId, count }: { agentId: string; count: number }) {
-  if (count === 0) return null;
-  return (
-    <Link
-      to="/agents/$agentId/requests"
-      params={{ agentId }}
-      search={{}}
-      className="waiting-marker"
-      aria-label={OPERATOR_TEXT.waiting(count)}
-    >
-      <StatusChip tone="warning">{OPERATOR_TEXT.marker(count)}</StatusChip>
-    </Link>
-  );
-}
-
 /** The badge of an agent with open pins (TASK-158): a link to its chat. */
 function PinMarker({ agentId, count }: { agentId: string; count: number }) {
   if (count === 0) return null;
@@ -214,16 +197,6 @@ export function AgentsList() {
       ),
     [cost.data],
   );
-  // The requests that wait for the operator, per agent (TASK-86): the
-  // attention marker of each row. The list works without it.
-  const pending = useQuery(approvalsQuery("pending"));
-  const waiting = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const item of pending.data?.approvals ?? []) {
-      counts.set(item.agent_id, (counts.get(item.agent_id) ?? 0) + 1);
-    }
-    return counts;
-  }, [pending.data]);
   // The open pins per agent (TASK-158). The list works without them.
   const openPins = useQuery(openPinsQuery());
   const pinned = useMemo(() => pinCounts(openPins.data?.pins), [openPins.data]);
@@ -276,10 +249,6 @@ export function AgentsList() {
                 </>
               ) : null}
               <AgentChips agent={info.row.original} />
-              <WaitingMarker
-                agentId={info.row.original.id}
-                count={waiting.get(info.row.original.id) ?? 0}
-              />
               <PinMarker
                 agentId={info.row.original.id}
                 count={pinned.get(info.row.original.id) ?? 0}
@@ -349,7 +318,7 @@ export function AgentsList() {
           ),
         }),
       ]),
-    [toggle, copy, children, today, waiting, pinned],
+    [toggle, copy, children, today, pinned],
   );
 
   const table = useTable({

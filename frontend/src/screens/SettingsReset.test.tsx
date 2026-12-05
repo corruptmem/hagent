@@ -10,7 +10,6 @@ import { fakeApi, type Call } from "../test/fakeApi";
 import { renderApp } from "../test/render";
 
 const ok = (body: unknown) => ({ status: 200, body });
-const USER = "c".repeat(32);
 
 const EMPTY: SettingValues = {
   installation_daily_budget_usd: null,
@@ -18,7 +17,6 @@ const EMPTY: SettingValues = {
   price_overrides: null,
   genai_prices_auto_update: null,
   decision_models: null,
-  approvals: null,
   review_prompt: null,
   summary_instructions: null,
   default_cache_lifetime: null,
@@ -35,7 +33,6 @@ const EMPTY: SettingValues = {
   max_workers: null,
   repo_git_warning_mb: null,
   refusal_fallback_model: null,
-  guard_judge_model: null,
   allowed_models: null,
   library_skills_default: null,
 };
@@ -46,7 +43,6 @@ const DEFAULTS: SettingValues = {
   price_overrides: {},
   genai_prices_auto_update: false,
   decision_models: [],
-  approvals: { approvers: [], notify_services: {}, timeout_seconds: 300 },
   review_prompt: "Built-in review prompt.",
   summary_instructions: "Built-in summary instructions.",
   default_cache_lifetime: null,
@@ -74,7 +70,6 @@ const DEFAULTS: SettingValues = {
     provider: "openrouter",
     model: "anthropic/claude-opus-5.5",
   },
-  guard_judge_model: { provider: "openai", model: "gpt-6-luna" },
   allowed_models: ["*"],
   library_skills_default: ["agent-notes", "systematic-debugging"],
 };
@@ -101,7 +96,15 @@ function makeSettings(
 
 const CHANGED = {
   installation_daily_budget_usd: 3,
-  approvals: { approvers: [USER], notify_services: {}, timeout_seconds: 60 },
+  sandbox_limits: {
+    cpu_seconds: 90,
+    wall_seconds: 120,
+    memory_mb: 1024,
+    processes: 8,
+    run_memory_mb: 4096,
+    output_kb: 32,
+    runs_per_turn: 10,
+  },
 };
 
 function settingsApi(
@@ -152,10 +155,11 @@ describe("settings defaults", () => {
     expect(screen.getByText(/^Default: 5\.$/)).toBeInTheDocument();
     expect(screen.getByText(/^Default: 0\.5\.$/)).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "Reset Approvers to default" }),
+      screen.getByRole("button", {
+        name: "Reset Default CPU time (seconds) to default",
+      }),
     ).toBeInTheDocument();
-    expect(screen.getByText(/Default: 300\./)).toBeInTheDocument();
-    expect(screen.getByText(/^Default: none\.$/)).toBeInTheDocument();
+    expect(screen.getByText(/^Default: 30\.$/)).toBeInTheDocument();
   });
 
   it("does not mark a stored value that equals its default", async () => {
@@ -167,7 +171,7 @@ describe("settings defaults", () => {
   it("resets one setting after a confirmation", async () => {
     const api = settingsApi(makeSettings(CHANGED), (call) =>
       call.method === "POST" && call.path === "/api/settings/reset"
-        ? ok(makeSettings({ approvals: CHANGED.approvals }))
+        ? ok(makeSettings({ sandbox_limits: CHANGED.sandbox_limits }))
         : undefined,
     );
     await openSettings();
@@ -197,10 +201,10 @@ describe("settings defaults", () => {
     await openSettings();
     await userEvent.click(
       screen.getByRole("button", {
-        name: "Reset Time limit (seconds) to default",
+        name: "Reset Default CPU time (seconds) to default",
       }),
     );
-    expect(dialog()).toHaveTextContent("approvals.timeout_seconds: 60 → 300");
+    expect(dialog()).toHaveTextContent("sandbox_limits.cpu_seconds: 90 → 30");
     await userEvent.click(
       within(dialog()).getByRole("button", { name: "Reset" }),
     );
@@ -209,11 +213,7 @@ describe("settings defaults", () => {
         method: "PATCH",
         path: "/api/settings",
         body: {
-          approvals: {
-            approvers: [USER],
-            notify_services: {},
-            timeout_seconds: 300,
-          },
+          sandbox_limits: { ...CHANGED.sandbox_limits, cpu_seconds: 30 },
         },
       });
     });

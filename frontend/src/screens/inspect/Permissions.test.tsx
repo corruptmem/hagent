@@ -27,7 +27,6 @@ function permissions(change: Partial<Permissions> = {}): Permissions {
       { name: "ha.get_state", group: "ha" },
     ],
     knowledge: [],
-    approval: { tools: [], services: ["light.turn_on"], entities: [] },
     denied: [
       makeAudit({
         decision: "denied",

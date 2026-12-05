@@ -13,8 +13,6 @@ import type { ChatMessage } from "../../api/types";
 import { EntryView } from "./Entries";
 import { OPEN, STATUS } from "./entryInfo";
 
-const AGENT = "1".repeat(32);
-
 function message(change: Partial<ChatMessage> = {}): ChatMessage {
   return {
     type: "turn",
@@ -32,7 +30,6 @@ function message(change: Partial<ChatMessage> = {}): ChatMessage {
     turn_id: null,
     stop_reason: null,
     tool_calls: [],
-    approvals: [],
     cost_usd: 0,
     peer: null,
     review: null,
@@ -62,7 +59,6 @@ describe("pending chat message of a code agent", () => {
     const reason = "another turn of the agent runs; the message waits";
     await withClient(
       <EntryView
-        agentId={AGENT}
         entry={message({
           code_turn: { state: "pending", reason, turn_id: null },
         })}
@@ -74,7 +70,7 @@ describe("pending chat message of a code agent", () => {
   });
 
   it("shows a default text without a reason", async () => {
-    await withClient(<EntryView agentId={AGENT} entry={message()} />);
+    await withClient(<EntryView entry={message()} />);
     expect(
       screen.getByText("The message waits for a turn."),
     ).toBeInTheDocument();
@@ -92,7 +88,6 @@ describe("operator turn while the agent budget is spent (TASK-142)", () => {
       "the daily budget of the agent is spent; your message runs because a person sent it, and its cost still counts toward the budget";
     await withClient(
       <EntryView
-        agentId={AGENT}
         entry={message({
           status: "running",
           code_turn: { state: "running", reason, turn_id: 4 },
@@ -105,7 +100,6 @@ describe("operator turn while the agent budget is spent (TASK-142)", () => {
   it("shows no reason for a running turn without one", async () => {
     await withClient(
       <EntryView
-        agentId={AGENT}
         entry={message({
           status: "running",
           code_turn: { state: "running", reason: null, turn_id: 4 },

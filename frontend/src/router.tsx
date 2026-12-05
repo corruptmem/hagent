@@ -16,7 +16,6 @@ import { TestPanel } from "./screens/TestPanel";
 import { Chat } from "./screens/Chat";
 import { Workspace } from "./screens/Workspace";
 import { CodeView, type CodeSection } from "./screens/CodeView";
-import { Requests } from "./screens/Requests";
 import { GoalTab } from "./screens/chat/GoalTab";
 import { Outputs } from "./screens/outputs/Outputs";
 import { PipelineOnly } from "./screens/PipelineOnly";
@@ -37,7 +36,6 @@ import { Schedules } from "./screens/inspect/Schedules";
 import { Permissions } from "./screens/inspect/Permissions";
 import { Changes } from "./screens/inspect/Changes";
 import { Cost } from "./screens/inspect/Cost";
-import { ApprovalView, Approvals } from "./screens/inspect/Approvals";
 import { isInvocationId } from "./api/invocationId";
 
 interface RouterContext {
@@ -193,7 +191,8 @@ function codeSearch(search: Record<string, unknown>): {
     commit?: string;
   } = {};
   const view = search.view;
-  if (view === "commits" || view === "changes") result.view = view;
+  if (view === "commits" || view === "changes" || view === "guarded")
+    result.view = view;
   const place = placeSearch(search);
   if (place.path) result.path = place.path;
   if (place.file) result.file = place.file;
@@ -245,33 +244,6 @@ const agentGoalRoute = createRoute({
   component: function AgentGoalPage() {
     const { agentId } = agentGoalRoute.useParams();
     return <GoalTab agentId={agentId} />;
-  },
-});
-
-// The change requests of a code agent (TASK-66.9.1). `?request=<ID>`
-// opens one request.
-const agentRequestsRoute = createRoute({
-  getParentRoute: () => agentRoute,
-  path: "/requests",
-  validateSearch: (search: Record<string, unknown>): { request?: string } => {
-    const value = search.request;
-    return typeof value === "string" && /^[0-9a-f]{32}$/.test(value)
-      ? { request: value }
-      : {};
-  },
-  component: function AgentRequestsPage() {
-    const { agentId } = agentRequestsRoute.useParams();
-    const search = agentRequestsRoute.useSearch();
-    const navigate = agentRequestsRoute.useNavigate();
-    return (
-      <Requests
-        agentId={agentId}
-        selected={search.request ?? null}
-        onSelect={(request) => {
-          void navigate({ search: request ? { request } : {} });
-        }}
-      />
-    );
   },
 });
 
@@ -389,21 +361,6 @@ const agentCostRoute = createRoute({
   getParentRoute: () => agentRoute,
   path: "/cost",
   component: Cost,
-});
-
-const agentApprovalsRoute = createRoute({
-  getParentRoute: () => agentRoute,
-  path: "/approvals",
-  component: Approvals,
-});
-
-const agentApprovalRoute = createRoute({
-  getParentRoute: () => agentRoute,
-  path: "/approvals/$approvalId",
-  component: function AgentApprovalPage() {
-    const { approvalId } = agentApprovalRoute.useParams();
-    return <ApprovalView key={approvalId} approvalId={approvalId} />;
-  },
 });
 
 const skillsRoute = createRoute({
@@ -550,21 +507,6 @@ const costRoute = createRoute({
   component: Cost,
 });
 
-const approvalsRoute = createRoute({
-  getParentRoute: () => inspectRoute,
-  path: "/approvals",
-  component: Approvals,
-});
-
-const approvalRoute = createRoute({
-  getParentRoute: () => inspectRoute,
-  path: "/approvals/$approvalId",
-  component: function ApprovalPage() {
-    const { approvalId } = approvalRoute.useParams();
-    return <ApprovalView key={approvalId} approvalId={approvalId} />;
-  },
-});
-
 export const routeTree = rootRoute.addChildren([
   indexRoute,
   agentsRoute,
@@ -578,7 +520,6 @@ export const routeTree = rootRoute.addChildren([
     agentWorkspaceRoute,
     agentCodeRoute,
     agentGoalRoute,
-    agentRequestsRoute,
     agentInvocationsRoute,
     agentTraceRoute,
     agentRulesRoute,
@@ -588,8 +529,6 @@ export const routeTree = rootRoute.addChildren([
     agentOutputsRoute,
     agentChangesRoute,
     agentCostRoute,
-    agentApprovalsRoute,
-    agentApprovalRoute,
   ]),
   knowledgeRoute,
   storeRoute,
@@ -605,8 +544,6 @@ export const routeTree = rootRoute.addChildren([
     permissionsRoute,
     changesRoute,
     costRoute,
-    approvalsRoute,
-    approvalRoute,
   ]),
   settingsRoute,
 ]);
