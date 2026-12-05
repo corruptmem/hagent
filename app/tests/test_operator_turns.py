@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 from hagent_app.agents.models import Agent
 from hagent_app.code import CodeComponent
+from hagent_app.code.message_model import wake_model
 from hagent_app.code.runtime import CodeRuntime
 from hagent_app.code.waker import (
     OPERATOR_RUNS,
@@ -287,6 +288,29 @@ async def test_an_unflagged_chat_message_waits_for_a_spent_budget(env: Env) -> N
     assert starter.operators == [OperatorTurn(agent.id)]
     pending = await env.pending(agent)
     assert [m["invocation_id"] for m in pending.chat] == ["inv-1", "inv-old"]
+
+
+async def test_an_operator_turn_takes_the_model_of_the_oldest_flagged_message(
+    env: Env,
+) -> None:
+    """TASK-161 review S2: an older unflagged message with no model choice
+    does not set the model of an operator turn. The flagged message with
+    a choice starts its turn on its model and does not wait."""
+    agent = await env.agent()
+    meter, starter = _bind(env, agent_daily_budget_usd=0.10)
+    with pytest.raises(BudgetExceededError):
+        await _spend(meter, agent.id)
+    await env.waker.send_chat(agent.id, "inv-1", "no flag")
+    await env.waker.idle()
+    env.clock.advance(seconds=1)
+    choice = {"provider": "openai", "model": "big-model", "reasoning_effort": None}
+    await env.waker.send_chat(agent.id, "inv-2", "flagged", operator=True, model=choice)
+    await env.waker.idle()
+    [(_, wake, _)] = starter.turns
+    assert [m["invocation_id"] for m in wake.chat] == ["inv-2"]
+    assert wake_model(wake) == choice
+    pending = await env.pending(agent)
+    assert [m["invocation_id"] for m in pending.chat] == ["inv-1"]
 
 
 async def test_the_installation_budget_holds_a_chat_message(env: Env) -> None:

@@ -1414,8 +1414,13 @@ class Waker:
                 if row.wake.empty() or not _still_on(conn, agent_id):
                     return None
                 # A new turn takes the model of the oldest chat message;
-                # the messages with another model wait (TASK-161).
-                with _held_models(conn, agent_id, row, now, first_model(row.wake)):
+                # the messages with another model wait (TASK-161). An
+                # operator turn takes flagged messages only, so its model
+                # is the model of the oldest flagged message.
+                target = first_model(
+                    Wake(chat=row.wake.operator_chat()) if operator else row.wake
+                )
+                with _held_models(conn, agent_id, row, now, target):
                     if operator:
                         turn = _take_chat(conn, agent_id, row, now)
                     else:

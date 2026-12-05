@@ -47,7 +47,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from hagent_app.providers.cache import FORM_LIFETIMES, LIFETIME_SECONDS, CacheUse
 from hagent_app.providers.prices import TokenUsage
@@ -193,6 +193,9 @@ class Plan:
     """A cache expiry compaction that is due for one agent.
 
     ``turn_id`` is the turn whose history the compaction compacts.
+    ``model`` is the model choice of that turn (TASK-161), or ``None`` for
+    the chat model of the definition: the compaction reads the cache of
+    the model that wrote it.
     """
 
     turn_id: int
@@ -200,3 +203,4 @@ class Plan:
     expires: datetime
     context: int
     costs: Costs
+    model: dict[str, Any] | None = None
