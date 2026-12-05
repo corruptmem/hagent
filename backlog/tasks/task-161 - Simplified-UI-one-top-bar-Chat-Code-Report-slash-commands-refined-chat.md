@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-05 12:29'
-updated_date: '2026-12-05 13:45'
+updated_date: '2026-12-05 15:31'
 labels:
   - frontend
   - ui
@@ -54,4 +54,6 @@ Operator decision (2026-12-05). Rebuild the management UI to the approved design
 Commits 6ae57e4d (message model), 8818d482 (operator stop), c526c19e (UI). npm run check: 543 tests pass. Back-end touched tests pass (b161 slot). A message with a different model waits for the next turn instead of switching a running turn. Blocked on TASK-160 for the /triggers list (shows schedules for now) and on TASK-159 for the request_decision source and the Test back end overlap.
 
 82753d9b: trigger card reads the real trigger_block of the triggers branch; unknown /word never reaches the agent; /schedules alias; 44 px targets at phone width. Test back end kept: router.test is the dry-run path of 6 safety tests; hagent invoke uses code.test_invoke. Merge after TASK-159 or with it.
+
+Part 2 (161b): rebased onto impl2 (TASK-159/160). /triggers and the trigger card use the TASK-160 trigger block. Chat matches the boards Refined-Chat/States/Triggers: steps bar with groups (stepGroups.ts, TurnSteps.tsx), markers, trigger card, calm pinned bar, pinned message ring, reply line, composer toolbar with context ring. Back end gives part at/ended_at and reply_to at/unpinned. Commits d34874d7, 0d89850e, ccbe268c, 0e56d42d. Open: steps bar stays closed for failed turns (old criterion said failures open); durations only for turns stored after this change.
 <!-- SECTION:NOTES:END -->
