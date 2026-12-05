@@ -2,10 +2,11 @@
 
 In mode ``queued``, the router merges waiting invocations of one agent that
 have the same **merge key** (design section 9.6). The merge key is the
-source and the subscription ID (``event``) or the schedule ID
-(``schedule``). So parts of one subscription merge, and two subscriptions
-never merge. This module holds the merge key and the pure merge of the
-caller data. The router decides when to merge.
+source and the trigger ID (``event`` or ``schedule``). So parts of one
+trigger merge, and two triggers never merge. The data keys keep the names
+before TASK-160 (``subscription`` and ``schedule``). This module holds the
+merge key and the pure merge of the caller data. The router decides when to
+merge.
 
 Terms:
 

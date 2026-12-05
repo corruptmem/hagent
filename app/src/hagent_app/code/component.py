@@ -23,7 +23,8 @@ invocation of a code agent as before (``code_runtime_missing``). With it on:
   outputs (``code/declarations.py``).
 - The wake service (``code/waker.py``) collects the wake reasons of each
   agent. Three timers drive it: the pending wakes against the rate limits,
-  the ``[wake]`` schedules, and the commit reminders. The conversation
+  the cache checks, and the commit reminders. The scheduler delivers the
+  conversation triggers of ``agent.toml`` to it (TASK-160). The conversation
   runner (``code/conversation.py``) binds to ``waker.starter`` at start,
   when the app gives the component its model factory (``models``). With
   the flag off, each timer does nothing, so no turn runs and the runner
@@ -182,7 +183,7 @@ class CodeComponent:
         self._tasks: set[asyncio.Task[Any]] = set()
         self._time_zone: tzinfo = UTC
         self._ctx: AppContext | None = None
-        # The scheduler of the declared subscriptions and schedules. The app
+        # The scheduler of the declared triggers. The app
         # builds it after this component, so it binds here later.
         self.scheduler: Scheduler | None = None
         # The chat models of the conversation turns (TASK-66.8.2), and the

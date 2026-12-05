@@ -1939,9 +1939,9 @@ class RouterComponent:
 
         A review invocation (``InvocationRequest.review``) with no text gets
         the effective wake-up note of the agent as its request text (design
-        section 14). This covers the minimum wake-up, schedules with
-        ``review: true``, the manual review and the review after a change of
-        instructions. The schedule data and the reason stay in the data.
+        section 14). This covers a conversation trigger without instructions
+        (TASK-160), the manual review and the review after a change of
+        instructions. The trigger data and the reason stay in the data.
         """
         data = request.turn_data
         if request.review is not None and request.text is None:

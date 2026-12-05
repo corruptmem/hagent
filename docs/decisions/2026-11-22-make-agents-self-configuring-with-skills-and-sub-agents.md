@@ -197,3 +197,6 @@ load a skill.
   adds a second agent kind. For code agents it replaces the pipeline,
   rules and fallback of this decision. The core stays with the user.
   Pipeline agents keep this decision.
+- 2026-12-05: [Replace the minimum wake-up with triggers](2026-12-05-replace-the-minimum-wake-up-with-triggers.md)
+  removes the minimum wake-up interval from the core. A wake-up is now a
+  time trigger that delivers to the conversation, and the agent owns it.

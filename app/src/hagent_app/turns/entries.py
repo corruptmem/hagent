@@ -7,7 +7,7 @@ turn of the epoch starts with the same bytes.
 - A **turn entry** names the turn, its source and, for Assist or chat, its
   conversation. It holds the request, the inputs, the caller data, the
   tools that the turn called, the status and the result.
-- An **update entry** lists the changes of rules, schedules, subscriptions,
+- An **update entry** lists the changes of rules, triggers,
   store files and main files since the last entry.
 - A **summary entry** starts an epoch. It holds the summary of the previous
   epoch.
@@ -22,7 +22,7 @@ from typing import Any
 
 from hagent_app.knowledge.context import data_block
 from hagent_app.turns.models import EpochReason, TurnRecord
-from hagent_app.turns.prompt import MAIN_FILE, BaseParts, clip, dumps
+from hagent_app.turns.prompt import MAIN_FILE, STATE_KINDS, BaseParts, clip, dumps
 
 _FILE_LIST_MAX = 20
 _ERROR_MAX = 500
@@ -104,7 +104,7 @@ def update_lines(old: Mapping[str, Any], parts: BaseParts, limit: int) -> list[s
     new = parts.state()
     lines: list[str] = []
     old_items: Mapping[str, Mapping[str, str]] = old.get("items") or {}
-    for kind in ("rule", "schedule", "subscription", "output", "device"):
+    for kind in STATE_KINDS:
         if kind in parts.unread:
             # A failed read is no change: the state stays as it was.
             continue

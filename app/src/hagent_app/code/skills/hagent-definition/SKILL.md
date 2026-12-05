@@ -13,9 +13,8 @@ change that the judge accepts.
 
 The file holds your declarations and the `[core]` table:
 
-- **Declarations:** `entry` (the entry function), `invocation`, `[wake]`
-  (the schedule of your turns), `[[subscriptions]]` (HA state or event
-  triggers), `[[schedules]]` (`every_seconds` or `cron`), `[outputs.*]`,
+- **Declarations:** `entry` (the entry function), `invocation`,
+  `[[triggers]]`, `[outputs.*]`,
   `[devices.*]` (HA devices that group your outputs), `[inputs.*]` (HA entities that people use to tell you something),
   `[freshness]`, `[tools].llm_hidden` and `[index].exclude`.
 - **`[core]`:** the settings that the operator owned before: models,
@@ -27,6 +26,27 @@ A file that is not valid changes nothing: the last valid version stays in
 force, and the next turn prompt shows the errors. Each applied change
 shows as an update entry in the next turn prompt. An accepted `[core]`
 becomes a new definition version.
+
+## Triggers
+
+A **trigger** starts work at a time or on an HA event. Each
+`[[triggers]]` table has:
+
+- `id`: unique in the file.
+- `type`: `time` (one of `cron`, `every_seconds` or `at`) or `event`
+  (`entities` for state changes, or `event_type` for another HA event).
+- `deliver`: `code` (the default: `handle()` runs, and
+  `invocation.trigger` names the trigger) or `conversation` (a turn of
+  your model; `handle()` does not run).
+- `instructions` (optional): text that goes with the message of each
+  fire. A conversation trigger reads it as its request.
+- `data` (optional) and `debounce_seconds` (event triggers).
+
+The **wake trigger** (ID `wake`) is a time trigger that delivers to the
+conversation: your regular turn to check and improve the code. Change its
+time or instructions, or delete it. `[[schedules]]`, `[[subscriptions]]`
+and `[wake]` are old names: the app reads them as triggers and writes the
+file again with `[[triggers]]`.
 
 ## The judge
 

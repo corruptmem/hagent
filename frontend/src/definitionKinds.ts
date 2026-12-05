@@ -2,7 +2,7 @@
  * The definition fields that a code agent does not use (TASK-66.13.2,
  * design-code-first section 18). The code runtime does not read them:
  * pipeline parts (rollback, pipeline change limit, epochs and tool results,
- * retrieval into the prompt, the minimum wake-up), sub-agents, the private
+ * retrieval into the prompt), sub-agents, the private
  * memory, the analysis workspace and the skill library. The definition
  * view hides them for a code agent. Each entry is a dotted path or the
  * prefix of one. A code agent has no summary model: it sets a model for

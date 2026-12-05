@@ -28,7 +28,7 @@ SIGINT.
 | `src/hagent_app/rules/` | The rule spec, the template sandbox, the rule store and the rule engine (task-13). See "Rules" below. |
 | `src/hagent_app/backtest/` | Invocation records, backtests, trials and the rule routes of the management API (task-14). See "Backtests and trials" below. |
 | `src/hagent_app/router/` | The router, the persistent invocation queue, the fallback, chat retries and the test invocation route (task-12). See "How to invoke an agent" below. |
-| `src/hagent_app/scheduler/` | `SchedulerComponent`: timers, cron schedules, reviews, event subscriptions and own-write filtering (task-15). See "Schedules and subscriptions" below. |
+| `src/hagent_app/scheduler/` | `SchedulerComponent`: time and event triggers, their delivery to the code or the conversation, and own-write filtering (task-15, TASK-160). See "Triggers" below. |
 | `src/hagent_app/inspection/` | `InspectComponent`: the read-only inspect routes (invocations, traces, history search, audit log, permissions, schedules, cost) and the `invocations` change events (task-19). See "Inspect routes" below. |
 | `src/hagent_app/subagents/` | `SubAgentsComponent` and `SubAgentService`: sub-agents that a parent agent creates, changes, deletes and messages, and the skill lineage (task-51.5, design section 7.6). The bounds check of a sub-agent core is in `agents/bounds.py`. |
 | `src/hagent_app/outputs/` | `OutputsComponent`: managed outputs, the HA entities that an agent defines (task-64, ADR 2026-11-26). It holds the kind `output` of the `self` tools, the values of `output.set` and rule writes, and the routes `api/agents/{id}/outputs`. The tool is in `tools/output_tools.py`. |
@@ -391,9 +391,8 @@ Rules of the HA check (`tools/scope.py`):
   audit row. The log keeps the traceback.
 
 Rules of the `self` tools: each spec kind has a strict model, and unknown
-keys fail (`invalid_spec`). A state subscription must name entities in the
-read scope. A schedule spec is a timer or a cron schedule (see "Schedules
-and subscriptions"). A rule spec has the checks in "Rules" below.
+keys fail (`invalid_spec`). A state change trigger must name entities in
+the read scope. A trigger spec has the forms in "Triggers". A rule spec has the checks in "Rules" below.
 
 The admin tools accept only the WebSocket commands in `tools/admin.py`.
 Each change command has a reader for the previous version, which the audit
@@ -535,13 +534,13 @@ The `turns` package runs agent turns (design sections 9.5, 11, 13.1 and
 Terms:
 
 - **Base prompt**: the tool definitions and the instructions part: the
-  instructions of the definition, the stores and the rules, schedules and
+  instructions of the definition, the stores and the rules, triggers and
   scopes. The runtime renders it once for each epoch.
 - **History entry**: one entry of the agent history: a turn, an update, an
   epoch summary or a carried conversation message. Its text never changes.
 - **Epoch**: one base prompt plus the history entries that follow it.
-- **Update entry**: a short entry that lists changes of rules, schedules,
-  subscriptions, store files and main files during an epoch.
+- **Update entry**: a short entry that lists changes of rules, triggers,
+  store files and main files during an epoch.
 
 ### Entry point for the router
 
@@ -1253,46 +1252,56 @@ design section 7.5).
   detection in a background task. It is the `fallback_notices` hook of
   the router, and it serves `GET api/agents/{id}/pipeline/rollbacks`.
 
-## Schedules and subscriptions
+## Triggers
 
-The `scheduler` package runs the invocations that agents schedule for
-themselves, and the minimum wake-up of each core (design sections 12
-and 14). `SchedulerComponent` starts after the router. It submits each
-invocation through `RouterComponent.submit`.
+The `scheduler` package runs the triggers of the agents (design sections
+12 and 14, TASK-160). `SchedulerComponent` starts after the router. It
+submits each invocation through `RouterComponent.submit`.
 
 Terms:
 
-- **Schedule**: a timer or a cron schedule that an agent creates with
-  `self.create`. It invokes the agent with the source `schedule`, or
-  `review` if the spec sets `review: true`.
-- **Minimum wake-up**: `wake_up.min_interval_seconds` of the core. If the
-  fallback had no invocation for the interval, the scheduler invokes it
-  with the source `review` and the reason `wake_up`.
-- **Fallback invocation**: an invocation with the path `agent_turn` or
-  `fallback` that is not a dry run.
-- **Subscription**: a filter on HA state changes or events. A match invokes
-  the agent with the source `event`.
-- **Job**: one APScheduler entry: `item:<item ID>` for a schedule,
-  `wake:<agent ID>` for a minimum wake-up.
+- **Trigger**: an item of `scheduler_items` with the kind `trigger`. Its
+  spec has `type` (`time` or `event`) and `deliver` (`code` or
+  `conversation`).
+- **Time trigger**: `cron`, `every_seconds`, `delay_seconds` or `at`.
+- **Event trigger**: `entity_ids` (state changes) or `event_type`
+  (another HA event type).
+- **Code delivery**: an invocation with the source `schedule` (time) or
+  `event`. The data has the block `trigger`, and the old blocks
+  `schedule` or `subscription`.
+- **Conversation delivery**: a turn of the model without the code. A
+  pipeline agent gets an invocation with the source `review` and the
+  reason `trigger` (`_review_request`). A code agent gets a wake with the
+  reason `trigger` (`scheduler.conversation`, bound to
+  `CodeComponent.wake_trigger`).
+- **Job**: one APScheduler entry: `item:<item ID>` for a time trigger.
 - **Own write**: a state change that a service call of the subscriber
   caused.
 
-### Schedule specs
+### Trigger specs
 
 ```json
-{"type": "timer", "delay_seconds": 900, "note": "check the boiler"}
-{"type": "timer", "at": "2026-12-01T06:30:00+00:00", "review": true}
-{"type": "cron", "cron": "30 6 * * 1-5", "data": {"room": "office"}}
+{"type": "time", "delay_seconds": 900, "note": "check the boiler"}
+{"type": "time", "at": "2026-12-01T06:30:00+00:00", "deliver": "conversation"}
+{"type": "time", "cron": "30 6 * * 1-5", "data": {"room": "office"}}
+{"type": "time", "every_seconds": 86400, "deliver": "conversation",
+ "instructions": "Check the rules against the last day of history."}
+{"type": "event", "entity_ids": ["sensor.room_a_temperature"],
+ "debounce_seconds": 30}
 ```
 
-- A timer takes exactly one of `delay_seconds` and `at`. `at` needs a UTC
-  offset. A timer runs once. The app then deletes it.
-- A cron schedule uses the standard 5-field form, in the time zone of the
-  app. Day of week `0` and `7` are Sunday. A spec cannot set both the day
-  of the month and the day of the week.
+- A time trigger takes exactly one of `cron`, `every_seconds`,
+  `delay_seconds` and `at`. `at` needs a UTC offset. `delay_seconds` and
+  `at` run once. The app then deletes the item.
+- A cron expression uses the standard 5-field form, in the time zone of
+  the app. Day of week `0` and `7` are Sunday. A spec cannot set both the
+  day of the month and the day of the week.
 - `note` and `data` go to the invocation in `data.schedule.note` and
-  `data.data`. `data.schedule` also holds the item ID, the due time and
-  `missed_count`.
+  `data.data`. `data.trigger` holds the ID, the type, the delivery, the
+  instructions, the due time and `missed_count`.
+- The kinds `schedule` and `subscription` fail with `renamed`
+  (`require_current_kind`). Migration `20261205122555_triggers` changed
+  the stored items; `trigger_items_backup` keeps the old rows.
 
 ### Library choice
 
@@ -1314,7 +1323,7 @@ ignores its imports.
 
 The definition sets the limits (`scheduling`):
 
-- `max_schedules` counts schedules and subscriptions together. The count
+- `max_schedules` counts the triggers. The count
   and the insert run in one transaction.
 - `min_interval_seconds`: a timer must be at least this far ahead. The
   smallest gap between the fire times of a cron schedule must be at least
@@ -1322,8 +1331,8 @@ The definition sets the limits (`scheduling`):
   this after its last submitted schedule run waits in memory until the
   interval has passed (`SchedulerComponent._defer`, task-51.3), then runs
   with its due time. A further run of an item that already waits is
-  skipped (`skipped_min_interval`). The minimum wake-up does not count.
-- `debounce_seconds` is a floor for the debounce of each subscription.
+  skipped (`skipped_min_interval`). The rule applies to both deliveries.
+- `debounce_seconds` is a floor for the debounce of each event trigger.
   The first match starts the debounce period. The app delivers all
   matches of the period in one invocation (`count`, and the last
   `max_changes_per_delivery` changes).
@@ -1343,35 +1352,16 @@ stopped, it takes the last missed due time:
 Then the job moves to its next future due time. `scheduler_runs` also
 records each submitted run and its result.
 
-A wake-up job is never late at the catch-up: the reconcile puts it at now
-or later, and the catch-up fires it. A wake-up job that APScheduler misses
-at runtime is skipped, and the next wake-up is an interval later.
+The policy applies to both deliveries. A time trigger of a turned-off
+agent records one `skipped_agent_off` run and submits nothing
+(`_fire_item`, TASK-78). `_fire_item` also drops a waiting run of the
+item, so that `_release` ends.
 
-### Minimum wake-up
+The old job `wake:<agent ID>` of the minimum wake-up (removed by
+TASK-160) is dropped from the job store at start. Its old runs in
+`scheduler_runs` have no `item_id`.
 
-- The wake-up job is a date job at the last fallback invocation plus the
-  interval, never in the past. An agent with no fallback invocation counts
-  from its creation time.
-- `SchedulerComponent` adds a result listener to the router at start. A
-  result with the path `agent_turn` or `fallback` (not a dry run) moves
-  the job of its agent. A rule answer does not.
-- `_fire_wake` checks again: a fallback invocation within the interval
-  moves the job. Otherwise it submits a `review` invocation with
-  `data.review.reason` `wake_up`, and counts the fire as a fallback
-  invocation.
-- A turned-off agent gets no invocation from `_fire_item` or
-  `_fire_wake` (TASK-78). Each fire records one `skipped_agent_off` run
-  and submits nothing to the router. `_fire_item` also drops a waiting run
-  of the item, so that `_release` ends. `_fire_wake` moves the job first,
-  so the skip counts as a wake-up.
-- On start, `store.last_fallback_times` reads the last fallback invocation
-  of each agent from `invocations`, and the last wake-up run from
-  `scheduler_runs`. The reconcile puts an overdue job at now, so the
-  catch-up fires it at once.
-- `wake_up` and `wake_ups` give the wake-up of an agent to
-  `self.get_pipeline` and `GET api/inspect/schedules`.
-
-### Subscriptions and own writes
+### Event triggers and own writes
 
 - The component holds one HA event subscription for each event type in use.
   It never subscribes to `call_service`, also not for a row that bypassed
@@ -1381,10 +1371,10 @@ at runtime is skipped, and the next wake-up is an interval later.
   `call_finished` after it, also when the call fails. `OwnWriteTracker`
   then links each state change to the agent whose call caused it.
 - A change counts as an own write only for the agent that made the call.
-  By default, a subscription ignores own writes. With
+  By default, an event trigger ignores own writes. With
   `include_own_writes: true`, it receives them.
 - Before each delivery, the component reads the agent again. It drops the
-  delivery if the agent is deleted or off. It runs the subscription spec
+  delivery if the agent is deleted or off. It runs the trigger spec
   check again against the current scope, so a narrowed scope stops the
   delivery (`denied`).
 - Each delivered change has `origin` (`agent` or `external`) and `own`.
@@ -1397,15 +1387,14 @@ at runtime is skipped, and the next wake-up is an interval later.
 
 ### Agent state store
 
-`SchedulerStateStore` is `ToolsComponent.agent_state`. It handles the kinds
-`schedule` and `subscription`. `default_components()` sets
+`SchedulerStateStore` is `ToolsComponent.agent_state`. It handles the kind
+`trigger`. `default_components()` sets
 `scheduler.state_store.rules` to `RulesComponent.agent_state`, which
 handles the kind `rule`, and `scheduler.state_store.outputs` to
 `OutputsComponent`, which handles the kind `output` (task-64).
 
-The component follows `agents` change events. A change of the minimum
-wake-up moves or removes the wake-up job. A deleted agent loses its jobs,
-schedules and subscriptions.
+The component follows `agents` change events. A deleted agent loses its
+jobs and triggers.
 
 ### Options
 

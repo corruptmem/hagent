@@ -138,3 +138,10 @@ match `data.schedule.id`, so they work as before.
   (change of instructions) and 14 (minimum wake-up and review).
 - `docs/api.md`, "Event and schedule data" and "Minimum wake-up".
 - Task-59.
+
+**Update 2026-12-05.** [Replace the minimum wake-up with triggers](2026-12-05-replace-the-minimum-wake-up-with-triggers.md)
+removes the minimum wake-up. A time or event trigger with
+`deliver = "conversation"` takes its place: it keeps the source `review`
+with the reason `trigger` and skips the handlers. `review: true` on a
+schedule is gone: the migration makes each such schedule a conversation
+trigger. The other reviews stay as this record describes.

@@ -107,7 +107,7 @@
     },
     "agent_budget_spent": {
       "title": "hagent agent {agent} has spent its daily budget",
-      "description": "The agent {agent} spent {spent} USD of its daily budget of {budget} USD. Its own turns (events, schedules, wakes, resumes and fix attempts) make no model calls until the budget is free again. Chat messages and compactions that a person starts in the hagent app still run, and their cost counts toward the budget. This is a notification only. The budget resets at {resets}, or when you raise the budget of the agent in the hagent app. The issue then clears."
+      "description": "The agent {agent} spent {spent} USD of its daily budget of {budget} USD. Its own turns (triggers, resumes and fix attempts) make no model calls until the budget is free again. Chat messages and compactions that a person starts in the hagent app still run, and their cost counts toward the budget. This is a notification only. The budget resets at {resets}, or when you raise the budget of the agent in the hagent app. The issue then clears."
     },
     "installation_budget_spent": {
       "title": "hagent has spent the daily budget of the installation",

@@ -159,6 +159,17 @@ def test_the_layout_of_a_new_repository_is_valid_and_typed() -> None:
     decl = parse(files["agent.toml"])
     assert isinstance(decl, Declarations)
     assert decl.invocation == "typed"
+    # TASK-160: a new repository has the wake trigger, with the same text
+    # as the rewrite of an old file.
+    assert decl.triggers == {
+        "wake": {
+            "type": "time",
+            "every_seconds": 86400,
+            "deliver": "conversation",
+            "instructions": WAKE_INSTRUCTIONS,
+        }
+    }
+    assert decl.notes == ()
 
 
 @pytest.mark.parametrize(

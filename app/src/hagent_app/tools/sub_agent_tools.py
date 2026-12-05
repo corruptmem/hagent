@@ -222,7 +222,7 @@ CORE_HELP = (
     "'core' is an optional JSON merge patch of other core fields (the agent "
     "definition format: tools, inputs, outputs, knowledge, guardrails, "
     "budget, approval, result, concurrency, on_failure, scheduling, "
-    "wake_up, ...). A value of null removes a field, so it takes its "
+    "...). A value of null removes a field, so it takes its "
     "default; a limit that you set (max_model_calls, budget.daily_usd, "
     "workspace.quota_mb, the sandbox limits) then takes your value. The core "
     "must stay inside yours: the app refuses a tool "
@@ -239,7 +239,7 @@ class SelfCreateSubAgent(SubAgentTool):
         "Create a sub-agent with its fallback instructions, model and skills. "
         "Without 'model', it uses your fallback model. It starts with a copy "
         "of your core, narrowed: no manage group, no Assist, no inputs, no "
-        "outputs, no wake-up, your private store not attached (it gets its "
+        "outputs, your private store not attached (it gets its "
         "own), and a nesting depth one less than yours. "
         + CORE_HELP
         + " Talk to it with self.message_sub_agent, or call it from a "

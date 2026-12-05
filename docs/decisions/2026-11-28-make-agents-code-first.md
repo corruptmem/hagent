@@ -126,3 +126,8 @@ Tradeoffs:
   stays with the user. Pipeline agents keep ADR 2026-11-22 unchanged.
 - Revisit when the shadow comparison of the first migrated agent shows
   worse control or higher cost than the pipeline agent.
+
+**Update 2026-12-05.** [Replace the minimum wake-up with triggers](2026-12-05-replace-the-minimum-wake-up-with-triggers.md)
+replaces the subscriptions, schedules and wake schedule of `agent.toml`
+with `[[triggers]]`. The wake schedule is a time trigger that delivers to
+the conversation.

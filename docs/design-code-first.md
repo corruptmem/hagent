@@ -406,18 +406,22 @@ the file at each reload point (section 9.3), not at each save.
 entry = "agent:handle"          # module:function in src/
 invocation = "typed"            # typed hagent.Invocation; default "dict"
 
-[wake]
-cron = "0 5 * * *"              # own conversation schedule (C7)
-# no [wake] section: one turn each 24 h
+[[triggers]]
+id = "wake"
+type = "time"
+every_seconds = 86400           # or cron = "0 5 * * *"
+deliver = "conversation"        # a turn of the model (C7); handle() does not run
+instructions = "Check and improve the code. Report what you changed."
 
-[[subscriptions]]
+[[triggers]]
 id = "rooms"
-kind = "state"                  # state | event
+type = "event"
 entities = ["sensor.room_a_temperature", "sensor.room_b_temperature"]
-debounce_seconds = 30
+debounce_seconds = 30           # deliver = "code" is the default
 
-[[schedules]]
+[[triggers]]
 id = "tick"
+type = "time"
 every_seconds = 300             # or cron = "..."
 data = { purpose = "control step" }
 
@@ -445,15 +449,29 @@ name = "Too cold"
 
 The schema reuses the current spec models where they exist:
 
-- A subscription and a schedule use the spec models of the `self`
-  scheduling tools (`docs/design.md` section 12). The scheduling limits
-  of the core apply: minimum interval, maximum count and debounce.
-  `kind` and `entities` map to `event_type` and `entity_ids` of the spec.
-  `entities` holds exact entity IDs, because the scheduler matches each
-  ID exactly. A subscription passes the scope check of the `self` tools.
-- `every_seconds` is the schedule type `interval`. Only `agent.toml`
-  declares it: a timer fires once, so a sync would make it again at each
-  reload. The `self` tools keep timers and cron schedules.
+- A trigger (`docs/design.md` section 12, TASK-160) uses the trigger
+  spec models of the `self` tools. `type` is `time` or `event`. The
+  scheduling limits of the core apply: minimum interval, maximum count
+  and debounce. `entities` maps to `entity_ids` of the spec, and holds
+  exact entity IDs, because the scheduler matches each ID exactly. An
+  event trigger passes the scope check of the `self` tools.
+- `deliver` is `code` (the default: `handle()` gets the invocation, with
+  `invocation.trigger` and `invocation.instructions`) or `conversation`
+  (a turn of the model with the instructions as its request; `handle()`
+  does not run). `instructions` holds at most 4,000 characters.
+- A time trigger has `cron`, `every_seconds` or `at`. A one-run delay
+  (`delay_seconds`) is not allowed here: it fires once, so a sync would
+  make it again at each reload.
+- **Old names.** Before TASK-160, the file had `[[schedules]]`,
+  `[[subscriptions]]` (with `kind = "state"` or `"event"`) and `[wake]`.
+  The parser reads them as triggers with the same IDs, and adds a note to
+  the `agent_toml_applied` event. A file with schedules or subscriptions
+  and no `[wake]` had a default wake of 24 hours: it gets the wake
+  trigger (`every_seconds = 86400`, delivery `conversation`). An event
+  trigger whose ID is also the ID of a schedule gets the suffix `_event`.
+  At the next repository sync, the app writes the file again with
+  `[[triggers]]` tables (`repos/trigger_rewrite.py`), as an app write in
+  the app commit of the sync.
 - An output uses the managed output spec (ADR 2026-11-26). The key and
   the platform stay fixed. `guardrails.max_outputs` and the outputs
   allowlist of the core apply (`guardrails.output_keys`,
@@ -501,16 +519,15 @@ run tree (section 9.3), so the read rules of section 5.4 apply, and the
 file matches the code of the new worker. The worker starts with the entry
 function of the valid file. After the new worker imported the entry
 function, the app computes the difference to the current stores and
-applies it: it deletes, then changes, then creates subscriptions,
-schedules and managed outputs. A swap at a limit thus never passes the
+applies it: it deletes, then changes, then creates triggers and managed
+outputs. A swap at a limit thus never passes the
 limit in between, and a reload with no change writes nothing. A failed
 import changes nothing: the old code and the old declarations stay
 together.
 
-The file owns each subscription, schedule, output and device of a code
-agent. The first sync deletes each item that has no declared ID.
-`self.create` refuses the kinds `subscription`, `schedule`, `output` and
-`device` for a code agent (error `declared_in_agent_toml`), so the conversation cannot make
+The file owns each trigger, output and device of a code agent. The first
+sync deletes each item that has no declared ID. `self.create` refuses the
+kinds `trigger`, `output` and `device` for a code agent (error `declared_in_agent_toml`), so the conversation cannot make
 an item that the next reload deletes. The text of `hagent.output.set`
 names `[outputs]` of `agent.toml`. The scheduler item keeps the ID of the
 file (`declared_id`), and the invocation shows that ID. The app stores the checked file as the last
@@ -550,9 +567,8 @@ instructions with a goal tool (section 11.2). An old `[goal]` table is
 ignored. The file stays valid, and the `agent_toml_applied` event of a
 new file hash carries the note `note: the [goal] table is ignored ...`.
 
-`[wake]`, `[tools].llm_hidden` and `[index].exclude` are checked and
-stored only. The conversation (TASK-66.8) and the index (TASK-66.10) use
-them.
+`[tools].llm_hidden` and `[index].exclude` are checked and stored only.
+The conversation (TASK-66.8) and the index (TASK-66.10) use them.
 
 ## 7. Operator settings and protected files
 
@@ -581,7 +597,7 @@ gives the rules. The rest of this section describes the earlier design.
 | Remote URL and push on or off | Operator | `core.toml` (the secret stays in the secret store) |
 | Python environment | Operator | `env/pyproject.toml`, `env/uv.lock` |
 | Entry function name | Agent | `agent.toml` |
-| Subscriptions, schedules, own wake schedule | Agent | `agent.toml` |
+| Triggers (also the wake trigger) | Agent | `agent.toml` |
 | Output definitions | Agent | `agent.toml`, inside the outputs allowlist |
 | Tools hidden from the LLM | Agent | `agent.toml` |
 | Index excludes | Agent | `agent.toml` |
@@ -1598,7 +1614,7 @@ these wake reasons:
 
 | Wake reason | Cause |
 |---|---|
-| `schedule` | The `[wake]` schedule of `agent.toml`. With no schedule: 24 h after the last turn. |
+| `trigger` | A time or event trigger of `agent.toml` with `deliver = "conversation"`, for example the wake trigger (section 6). Its instructions are the request of the turn. A stored `schedule` reason of the releases before TASK-160 reads as `trigger`. |
 | `error` | An exception, a limit, an import failure, an invalid `agent.toml`, or a restored protected file. |
 | `invalid_result` | A result that is not valid (section 9.1). |
 | `attention` | A `Result.attention` text. |
@@ -2371,8 +2387,8 @@ holds the runner. The app binds it to the wake service at start.
     minute (`Waker.check_cache_expiry`).
   - **Rules.** Only an idle agent gets a compaction: no turn runs, the
     pending wake is empty, the daily budget is not spent (a compaction is
-    never an operator turn, TASK-142), and the `[wake]`
-    schedule (or the 24 h default wake) does not fire before the expiry.
+    never an operator turn, TASK-142), and no conversation trigger
+    (TASK-160) is due before the expiry.
     A turn due before the expiry reads the warm cache itself. The
     compaction holds the turn slot of the agent, so no turn starts during
     it. A reason that arrives meanwhile starts its turn after it. A stop
@@ -3443,7 +3459,7 @@ is invisible to it.
 | Analysis workspace | Replaced by `workspace/` in the tree. |
 | Memory, workspace and sandbox tools | Not offered to code agents. `logs.*` and `search` replace the memory tools. The file tools and `run_command` replace the workspace and sandbox tools. |
 | Forks | Not offered to code agents in the first version. A turn is rare, so no off-thread work is needed. |
-| Reviews as a convention | Replaced by the `[wake]` schedule. |
+| Reviews as a convention | Replaced by a conversation trigger (the wake trigger, TASK-160). |
 | Sub-agents | Not offered to code agents in the first version. |
 | Peer messages | Reused, as the invocation kind `peer` and the client function `peers.send`. |
 | Epochs, own compaction, history entries, carried reasoning | Replaced by the harness parts of section 19. Carried reasoning comes from the provider layer and stays where the provider supports it. |

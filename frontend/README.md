@@ -468,7 +468,7 @@ Classes for the other patterns:
 | `inspect/invocations/<id>`     | `Trace`                     | One invocation: inputs, the rule spec or the agent turns with their model messages, each tool call with its scope decision, each compaction, the result and the cost.                                                                                                                               |
 | `inspect/rules`                | `Rules`                     | The rules of one agent, in router order.                                                                                                                                                                                                                                                            |
 | `inspect/rules/<agent>/<rule>` | `RuleView`                  | One rule: versions with statistics, backtests and trials. Turn off or on, delete, and roll back.                                                                                                                                                                                                    |
-| `inspect/schedules`            | `Schedules`                 | Schedules and subscriptions, their last run or event, and the last review of each agent.                                                                                                                                                                                                            |
+| `inspect/triggers`             | `Triggers`                  | The time and event triggers: type, time or event, delivery, the start of the instructions, last run and next due time. `inspect/schedules` goes here.                                                                                                                                               |
 | `inspect/permissions`          | `Permissions`               | The effective scopes of one agent as entity IDs, its tools, and its denied calls.                                                                                                                                                                                                                   |
 | `inspect/changes`              | `Changes`                   | The audit log of changes to HA, with the previous version of each admin change.                                                                                                                                                                                                                     |
 | `inspect/cost`                 | `Cost`                      | Cost by agent, day, path and call type, with cached tokens and embedding cost.                                                                                                                                                                                                                      |
@@ -519,7 +519,7 @@ The agent view (`AgentShell`) has a location line ("Agents › <agent> ›
 | ---------- | --------------------------------------------- |
 | Talk       | Chat, Goal, Workspace (Code for a code agent) |
 | Activity   | Invocations, Approvals, Changes to HA, Cost   |
-| Automation | Pipeline, Rules, Schedules                    |
+| Automation | Pipeline, Rules, Triggers                     |
 | Setup      | Definition, Versions, Permissions, Test       |
 
 Every screen of an agent is therefore two steps from the agent list: the

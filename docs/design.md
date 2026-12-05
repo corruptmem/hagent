@@ -49,11 +49,11 @@ rules that the agent writes itself.
 | App | A container that the HA Supervisor runs next to HA Core. HA called apps "add-ons" before release 2026.2. |
 | Integration | Python code that HA Core loads. It adds entities, actions and configuration screens to HA. |
 | Agent definition | The configuration of one agent, owned by the user (section 7). The definition is the **core** of the agent: the agent cannot change it. |
-| Core | The user-owned part of an agent: the fallback, the guardrails and the minimum wake-up (section 7.1, ADR 2026-11-22). |
+| Core | The user-owned part of an agent: the fallback and the guardrails (section 7.1, ADR 2026-11-22). |
 | Guardrails | The limits in the core: budgets, HA and knowledge scopes, approval rules, the models that handlers may use, and the limits on recursion. |
 | Pipeline | The agent-owned part of an agent: the ordered handlers and their settings, as one versioned configuration (section 7.4). |
 | Handler | One step of the pipeline. A handler can answer an invocation, decline it, or fail. Each rule is a rule handler. |
-| Agent state | The data that an agent creates and changes itself: the pipeline, schedules, subscriptions and history (section 7). |
+| Agent state | The data that an agent creates and changes itself: the pipeline, triggers and history (section 7). |
 | Knowledge store | A named collection of notes and uploaded documents. One or more agents can attach it (section 13.4). |
 | Invocation | One call to an agent. |
 | Agent turn | An invocation that the LLM handles, with instructions, knowledge, tools and history. |
@@ -63,7 +63,8 @@ rules that the agent writes itself.
 | Version | An unchanging copy of a rule or an agent definition. A change creates a new version (section 10.6). |
 | Fallback | The model, instructions and skills of the core. An invocation that no handler answers goes to the fallback, as an agent turn (section 9.4). |
 | On-failure result | The result that an agent gives when the fallback cannot run an agent turn (section 9.7). The response path of this result is `fallback`. |
-| Minimum wake-up | An interval in the core. If the fallback had no invocation for this interval, the app invokes it (section 14). |
+| Trigger | A time or an HA event that starts work for an agent. It delivers to the code or to the conversation, with optional instructions (section 12). |
+| Wake-up | A time trigger that delivers to the conversation: a regular turn to check and improve the agent (section 14). It replaced the minimum wake-up of the core (TASK-160). |
 | Decision model | A model that returns typed answers with probabilities, not text. Examples: the OpenAI Decisions API, and Jev on OpenRouter. |
 | Embedding model | A model that converts text into a vector, a list of numbers that represents its meaning (section 13.3). |
 
@@ -207,7 +208,7 @@ on that group.
 | Knowledge store content: files and documents | Shared | Files: agents with `read_write` access, and the user. Documents: the user only. |
 | Shared skills (section 13.7) | The user | The user, in the management UI: write, import, update, promote and delete. Agents only read them. |
 | Agent skills (section 13.7) | The agent | The agent, through `skill.write`. The agent and its sub-agents read them. The user can promote or delete them. |
-| Agent state: the pipeline, schedules, subscriptions and managed outputs | The agent | The agent, through its tools. A managed output is an HA entity that the agent defines (section 11). Only the agent sets its value. The user can delete it. Each rule change creates a new rule version and a new pipeline version (section 7.4). The user can also turn off, delete or roll back rules, schedules and the pipeline. An agent with the `manage` group can change the rules, schedules and subscriptions of any agent. |
+| Agent state: the pipeline, triggers and managed outputs | The agent | The agent, through its tools. A managed output is an HA entity that the agent defines (section 11). Only the agent sets its value. The user can delete it. Each rule change creates a new rule version and a new pipeline version (section 7.4). The user can also turn off, delete or roll back rules, triggers and the pipeline. An agent with the `manage` group can change the rules and triggers of any agent. |
 | History | The runtime | The runtime records it. Agents and the user only read it. Retention deletes old records (section 13). |
 
 An agent can read its own definition. Only the `manage` change tools
@@ -248,9 +249,7 @@ API keys. An agent with the `manage` group can change the other settings.
 | Budget | A daily cost limit, USD 0.50 by default, and limits for one agent turn: maximum tool calls (default 20) and maximum tokens (section 17). |
 | Concurrency | How the agent handles an invocation that arrives while another runs: `queued` (default), `single`, `restart` or `parallel` (section 9.6). |
 | On failure | What the agent returns when the fallback cannot run an agent turn: `last_result` (default), `fixed` with a value, `no_change`, or `error` (section 9.7). |
-| Scheduling limits | Minimum interval, maximum schedules and subscriptions, and debounce (section 12). |
-| Minimum wake-up | Optional. The interval after which the app invokes the fallback if it had no invocation (section 14). Not set: off. The app supplies no global value. |
-| Wake-up note | Optional. The request text of each wake-up turn of this agent, and of each review that no handler answers (section 14). It replaces the review prompt. |
+| Scheduling limits | Minimum interval, maximum triggers, and debounce (section 12). |
 | Summary instructions | Optional. The instructions of the summary model for this agent (section 13.1). |
 | Workspace quota | Optional. The most data that the analysis workspace of the agent can hold. Not set: the default quota of the settings (section 13.5). |
 | Large tool results | Automatic summaries on (default) or off, and an optional threshold in characters. Not set: the default threshold of the settings (section 13.6). Early collapse of tool results inside a turn on (default) or off, and the number of newest results that stay in full (default 1). |
@@ -258,14 +257,18 @@ API keys. An agent with the `manage` group can change the other settings.
 | Skills | Optional. Up to 20 fallback skills by name and an optional version: the skills of the fallback, part of the core. The runtime loads them into each turn (section 13.7). |
 | Peers | Optional. The peer agents that the agent may send messages to (`peers.send_to`) and accept messages from (`peers.accept_from`), as agent IDs, with the message chain depth (default 3) and the messages per hour from one sender to one receiver (default 12) (section 7.7). |
 
-**Prompt levels.** The wake-up note and the summary instructions each have
-three levels. The agent definition is the first level. The installation
-settings (section 7.2) are the second level. The built-in default of the app
-is the third level. The first level that sets a text supplies the
-**effective text**. A cleared field falls back to the next level. This
-follows the pattern of the daily budget. A change of either prompt in the
-definition creates a new definition version. The management API shows the
-effective text of each prompt and the level that supplied it.
+**Prompt levels.** The summary instructions have three levels. The agent
+definition is the first level. The installation settings (section 7.2) are
+the second level. The built-in default of the app is the third level. The
+first level that sets a text supplies the **effective text**. A cleared
+field falls back to the next level. This follows the pattern of the daily
+budget. A change of the prompt in the definition creates a new definition
+version. The management API shows the effective text of each prompt and
+the level that supplied it.
+
+The **wake-up note** (section 14) has two levels: the settings and the
+built-in default. Since TASK-160, the agent level is the instructions of a
+conversation trigger.
 
 When the user creates an agent, hagent also creates its private knowledge
 store (section 13.4). When the user deletes an agent, the management UI asks
@@ -282,10 +285,9 @@ The management UI is a web application in the app. It has four areas.
   devices, areas and labels.
 - Turn tool groups on and off, attach knowledge stores, and mark tools for
   approval.
-- Choose models, and set the budget, guardrails, limits, retrieval and the
-  minimum wake-up.
-- Set, clear and read the wake-up note and the summary instructions of the
-  agent. A field that is not set shows the text of the next level.
+- Choose models, and set the budget, guardrails, limits and retrieval.
+- Set, clear and read the summary instructions of the agent. A field that
+  is not set shows the text of the next level.
 - Run a test invocation with sample data, without changes to HA.
 - Chat with the agent (section 9.1). The chat screen also starts a review
   now and a compaction now (sections 13.1 and 14).
@@ -316,7 +318,8 @@ The management UI is a web application in the app. It has four areas.
 - Rules: each rule with its versions, templates, context, statistics per
   version, backtest results and trial agreement. The user can turn a rule
   off, delete it or roll it back to an earlier version.
-- Schedules and subscriptions: what is active, and when each one last ran.
+- Triggers: the type, the time or event, the delivery, the start of the
+  instructions, whether it is active, the last run and the next due time.
 - Permissions: the effective scope of each tool, resolved to entity IDs, and
   a log of denied calls.
 - Changes to HA: the changes to HA from the audit log, with the previous
@@ -427,8 +430,8 @@ rolls back the pipeline in the management API. A change takes effect from
 the next invocation: an invocation keeps the pipeline version that was
 current when it started, and the invocation record stores that version.
 
-Schedules and subscriptions are agent-owned too. They stay live scheduler
-state without versions, because timers come and go with each use. The
+Triggers are agent-owned too. They stay live scheduler state without
+versions, because one-run triggers come and go with each use. The
 pipeline view lists them.
 
 ### 7.5 Guardrails at runtime and automatic rollback
@@ -481,8 +484,7 @@ invocations whose outcome the pipeline caused:
 - reviews (section 14) count in the failure and fallback rates. The mean
   cost leaves out the reviews that the agent cannot choose (source
   `system`: a change of instructions or a manual review). Such a turn is
-  expensive and irregular, so it would cause false cost rollbacks. A
-  schedule with `review: true` counts fully: the agent chooses it;
+  expensive and irregular, so it would cause false cost rollbacks;
 - not invocations that did not run;
 - not invocations whose fallback reason is a spent budget, an unreachable
   provider, an unavailable runtime, or an app stop or restart.
@@ -551,7 +553,7 @@ write transaction of each create and copy (`sub_agent_limit`).
 | Inputs and outputs | Inputs that the ancestor reads, and outputs of the ancestor. |
 | Knowledge | Only stores attached to the ancestor, with at most the same access. The private store of the sub-agent is its own. |
 | Limits | The guardrail limits, the daily budget, the turn limits, the sandbox limits, the workspace quota, the queue size and the schedule limits (most schedules) are not higher. The schedule interval and the debounce are not shorter. A workspace quota is empty when the ancestor uses the quota of the settings. |
-| Runs | No `parallel` concurrency below an ancestor that does not run in parallel. No minimum wake-up below an ancestor without one; else an interval that is not shorter. |
+| Runs | No `parallel` concurrency below an ancestor that does not run in parallel. |
 | Rollback | The automatic rollback is on when the ancestor's is on, and its limits are not looser. The window is free. |
 | Approval | Each approval rule of the ancestor that can apply to the sub-agent applies to it. |
 
@@ -608,7 +610,7 @@ handler that waits for a sub-agent and stops cancels that invocation too.
 | Tool | Effect |
 |---|---|
 | `self.list_sub_agents` | Lists the live sub-agents of the caller. |
-| `self.create_sub_agent` | Creates a sub-agent with fallback instructions, a model and skills. Its core starts as a copy of the caller's core, narrowed: no `manage`, no `peer` group and no peer lists, no Assist, no inputs, no outputs, no wake-up, the depth one less, and the caller's private store not attached. A `core` merge patch changes other core fields. |
+| `self.create_sub_agent` | Creates a sub-agent with fallback instructions, a model and skills. Its core starts as a copy of the caller's core, narrowed: no `manage`, no `peer` group and no peer lists, no Assist, no inputs, no outputs, the depth one less, and the caller's private store not attached. A `core` merge patch changes other core fields. |
 | `self.update_sub_agent` | Changes the name, instructions, model, skills, other core fields or the on/off state of a sub-agent. |
 | `self.delete_sub_agent` | Deletes a sub-agent and its sub-agents. The private store stays by default. |
 | `self.message_sub_agent` | Sends a message: an invocation with the source `parent`. It can wait for the result. |
@@ -743,9 +745,9 @@ The definition turns on tool groups. hagent supplies nine groups.
 - Create, change, reorder, turn on, turn off and delete rules.
 - Run backtests, activate rule versions and roll rules back (sections 10.6
   and 10.7).
-- Set, list and cancel timers and cron schedules, including extra reviews.
-- Subscribe to and unsubscribe from HA events and state changes, with a
-  filter.
+- Create, list, change and delete triggers (section 12): time triggers
+  and event triggers with a filter, which deliver to the code or to the
+  conversation.
 - Start a fork with `self.fork` (section 9.8). The fork runs as the agent.
   A test invocation starts no fork.
 - Create, change and delete managed outputs (kind `output`) and managed
@@ -775,7 +777,7 @@ tools for:
 
 - agent definitions, their versions and the diff between two versions;
 - rules with their statistics, backtests and trials;
-- schedules and subscriptions;
+- triggers;
 - invocations and their traces;
 - the history of any agent (search, and one turn in full);
 - knowledge stores, their items, and search;
@@ -802,8 +804,8 @@ tools clip long text.
 **`manage` change tools** (task-31.2) change the management data:
 
 - agents: create, edit, copy, turn on or off, delete;
-- the rules, schedules and subscriptions of any agent: create, edit, turn
-  on or off, delete;
+- the rules and triggers of any agent: create, edit, turn on or off,
+  delete;
 - knowledge stores: create and edit; files: create and change the whole
   text;
 - the installation settings, except API keys.
@@ -821,8 +823,8 @@ management API. It returns the validation error to the agent. Terms:
 
 The scope check of a change tool runs in two steps. First, the group: the
 executor refuses each tool for a definition without `manage`, before the
-tool reads or writes. Second, the target: a rule, schedule or subscription
-spec must pass the spec check of the `self` tools against the definition of
+tool reads or writes. Second, the target: a rule or trigger spec must
+pass the spec check of the `self` tools against the definition of
 the target agent, not of the calling agent. Then the tool makes the change
 plan. It only reads. A change tool refuses text that holds the cut marker
 of a read tool, so that clipped text never goes back into a definition or
@@ -1020,7 +1022,8 @@ An invocation comes from one of six sources:
    entity (section 9.3).
 3. A timer or cron schedule that the agent set.
 4. An HA event or state change that the agent subscribed to.
-5. The minimum wake-up of the core (section 14), with the source `review`.
+5. A time trigger that delivers to the conversation (sections 12 and 14),
+   with the source `review`.
 6. A person, through Assist, if the definition allows it.
 
 A parent agent adds the source `parent` for its sub-agents (section 7.6).
@@ -1141,12 +1144,11 @@ The router handles each invocation in this sequence:
    handler, its outcome and its reason) and the version of the rule that
    answered or that declined or failed last (section 10.6).
 
-Wake-up (source `review`), Assist, chat, test and fork invocations skip
-the handlers and always go to the fallback. A review is a convention, not
-a source (section 14): every other review goes through the handler chain
-like any other invocation. The fallback is the one special handler, and the
-minimum wake-up is the one special trigger (ADR 2026-11-24 "Make reviews a
-convention").
+Conversation trigger (source `review`), Assist, chat, test and fork
+invocations skip the handlers and always go to the fallback. A review is a
+convention, not a source (section 14): every other review goes through the
+handler chain like any other invocation. The fallback is the one special
+handler (ADR 2026-11-24 "Make reviews a convention").
 
 ### 9.5 Agent turn
 
@@ -1164,7 +1166,7 @@ parts come first, so that the provider prompt cache works (section 13.2):
    that the definition names (section 13.7).
 3. The attached knowledge stores, with descriptions and access, the index of
    their contents, and the injected main files (section 13.4).
-4. A short description of the agent's rules, schedules and scopes.
+4. A short description of the agent's rules, triggers and scopes.
 5. The history of the current epoch: the entries of all sources, in order
    (section 13.1).
 6. Automatic recall results, only if the definition turns recall on
@@ -1174,8 +1176,8 @@ parts come first, so that the provider prompt cache works (section 13.2):
 
 Parts 1 to 4 are the **base prompt**. The runtime renders parts 2 to 4 once,
 at the start of an epoch, and sends the same text for each turn of the
-epoch. Parts 3 and 4 therefore show the stores, rules, schedules and
-subscriptions as they were at the start of the epoch. Later changes are in
+epoch. Parts 3 and 4 therefore show the stores, rules and triggers as
+they were at the start of the epoch. Later changes are in
 part 5 as update entries (section 13.1).
 
 The model then calls tools in a loop until it returns a result. The runtime
@@ -1186,7 +1188,7 @@ tokens. The runtime then returns the on-failure result.
 ### 9.6 Concurrency
 
 Invocations for one agent can arrive at the same time, for example from an
-automation, a subscription and the review. Each agent has one queue. The
+automation, an event trigger and the review. Each agent has one queue. The
 concurrency mode in the definition sets what happens when an invocation
 arrives while another one runs. The modes have the same names and meanings
 as HA automation modes:
@@ -1201,8 +1203,7 @@ as HA automation modes:
 **Coalesced invocations (task-57).** An agent that subscribes to noisy
 entities can get more events than it can answer. In mode `queued`, the
 router therefore merges waiting invocations of one agent with the same
-**merge key**: the source and the subscription ID (`event`) or the
-schedule ID (`schedule`).
+**merge key**: the source and the trigger ID (`event` or `schedule`).
 
 - A new invocation merges into the waiting invocation with its merge key.
   It takes no queue slot, so each merge key holds at most one waiting
@@ -1219,16 +1220,14 @@ schedule ID (`schedule`).
   a cancelled head ends `cancelled`. A part of a head that the app stop
   interrupts stays queued, and runs after the next start.
 
-The merge key keeps the source, the subscription and the schedule of
-every part, so a rule that matches on one of them still matches. The
+The merge key keeps the source and the trigger of every part, so a rule that matches on one of them still matches. The
 definition sets the mergeable sources (`concurrency.coalesce_sources`,
 `event` and `schedule` by default), the limit of merged changes, and can
 turn the merge off (`concurrency.coalesce`). Chat, Assist,
 `hagent.invoke`, AI Task, wake-up, peer, parent and test invocations carry
 a request that a person or another agent waits for, so they never merge.
 A review (an invocation with `data.review`, section 14) never merges
-either, also the fire of a schedule with `review: true`: each review runs
-on its own.
+either: each review runs on its own.
 Follow-ups and approvals never merge either. A merge never crosses agents.
 The other modes never merge: `single` refuses, `restart` keeps only the
 newest, and `parallel` runs each one.
@@ -1254,7 +1253,7 @@ operator flag never refuses a flagged message: the chat queue bounds the
 held messages of each kind separately. The chat shows a held message as waiting
 for the budget.
 
-Changes to rules, schedules and the definition take effect between
+Changes to rules, triggers and the definition take effect between
 invocations, never during one. An invocation uses the versions that were
 active when it started.
 
@@ -1395,8 +1394,7 @@ Rules:
   the status `error`. After a restart, a fork that did not end gets the
   status `error` with the reason `app_restart` and a marker. It never
   resumes.
-- **Listeners.** A fork does not move the minimum wake-up (section 14),
-  does not count in the status sensor, and sends no `hagent_result`
+- **Listeners.** A fork does not count in the status sensor, and sends no `hagent_result`
   event.
 
 ## 10. Rules
@@ -1950,39 +1948,76 @@ with their prices. It is read only and costs nothing.
   If it fails, the runtime asks the model once to correct it, then reports an
   error.
 
-## 12. Self-scheduling
+## 12. Triggers
 
-An agent with the `self` tools can create timers, cron schedules and event
-subscriptions. Each one creates an invocation with its own source name, and
-the router handles it like any other invocation. Rules can answer scheduled
-invocations too. Schedules and subscriptions belong to the agent, as the
-pipeline does (section 7.4). They have no versions: the pipeline view lists
-them as live state.
+A **trigger** starts work for an agent at a time or on an HA event
+(TASK-160). It has these fields:
 
-The definition sets limits:
+- `id`: the ID of the trigger.
+- `type`: `time` or `event`. A **time trigger** has one of `cron` (a cron
+  expression), `every_seconds` (an interval; code agents and the `self`
+  tools), `delay_seconds` or `at` (one run). An **event trigger** has
+  `entity_ids` (state changes of these entities) or `event_type` (another
+  HA event type).
+- `deliver`: `code` (the default) or `conversation`. See below.
+- `instructions` (optional, at most 4,000 characters): text that goes
+  with the message of each fire.
+- `note`, `data`, `debounce_seconds` and `include_own_writes`: as before.
+- `enabled`: a trigger that is turned off does not fire.
 
-- The minimum interval between scheduled invocations. The default is 60
-  seconds. A schedule run that comes sooner after the last schedule run of
-  the agent waits until the interval has passed (task-51.3). Two
-  schedules that fire in the same minute therefore both run. The rules:
-  - At most one run of each schedule waits. A further fire of the same
-    schedule joins it: the waiting run keeps the earliest due time and
-    counts each due time (`missed_count`). So a runaway schedule stays
+**Delivery.**
+
+- `code`: the trigger starts an invocation of the code. For a pipeline
+  agent, the handlers get it, then the fallback. For a code agent,
+  `handle()` gets it. The source is `schedule` (time) or `event`. The
+  invocation data keeps the blocks `schedule` or `subscription` of the
+  releases before TASK-160, and adds `trigger` (ID, type, delivery,
+  instructions). The client library gives the trigger as
+  `invocation.trigger` and the instructions as `invocation.instructions`.
+- `conversation`: the trigger starts a turn of the agent model. The code
+  does not run. For a pipeline agent, the fallback gets an invocation with
+  the source `review` and `review.reason` `trigger`, without the handler
+  chain (section 14). For a code agent, the wake service starts a turn
+  with the wake reason `trigger`. The request text is the instructions of
+  the trigger. A trigger without instructions uses the wake-up note
+  (section 14).
+
+Each trigger creates an invocation, and the router handles it like any
+other invocation. Triggers belong to the agent, as the pipeline does
+(section 7.4). They have no versions: the pipeline view lists them as live
+state. The `self` tools (`self.create`, `self.update`, `self.delete`,
+`self.list` with the kind `trigger`) change the triggers of the agent
+itself. The `manage` tools (`manage.list_triggers` and the item tools with
+the kind `trigger`) change the triggers of another agent. The kinds
+`schedule` and `subscription` and the tool `manage.list_schedules` are old
+names: a call with one of them fails with the code `renamed`, and the
+error names the new kind or tool.
+
+The definition sets limits. They apply to both deliveries:
+
+- The minimum interval between time trigger runs. The default is 60
+  seconds. A run that comes sooner after the last run of the agent waits
+  until the interval has passed (task-51.3). Two triggers that fire in
+  the same minute therefore both run. The rules:
+  - At most one run of each trigger waits. A further fire of the same
+    trigger joins it: the waiting run keeps the earliest due time and
+    counts each due time (`missed_count`). So a runaway trigger stays
     limited.
   - When the slot is free, the waiting run of the agent with the earliest
     due time runs first. It goes through the normal fire path, so a
-    schedule that was deleted or turned off in the meantime does not run.
-  - A run whose schedule has its next regular due time before the slot is
+    trigger that was deleted or turned off in the meantime does not run.
+  - A run whose trigger has its next regular due time before the slot is
     free does not wait: it is skipped (`skipped_min_interval`), and the
     regular run takes its place.
-  - The waiting run keeps the schedule ID, its due time, its note and its
+  - The waiting run keeps the trigger ID, its due time, its note and its
     data. `scheduler_runs` records the wait as `deferred` (migration
-    1320), and the run itself as `submitted`. A waiting timer stays until
-    its run fires.
+    1320), and the run itself as `submitted`. A waiting one-run trigger
+    stays until its run fires.
   - A waiting run lives in memory: a restart drops it, and the missed-run
-    policy applies to the schedule.
-- The maximum number of schedules and subscriptions. The default is 20.
-- A debounce period for each subscription, so that a sensor that changes
+    policy applies to the trigger.
+- The maximum number of triggers (`scheduling.max_schedules`). The
+  default is 20.
+- A debounce period for each event trigger, so that a sensor that changes
   often cannot cause many invocations.
 
 **Own writes.** An HA context is a record with an ID that HA attaches to a
@@ -2001,7 +2036,7 @@ still unmatched after a short hold period is external. The runtime keeps the
 ID of a finished call for a TTL (time to live), because one call can cause
 several state changes or none.
 
-By default, a subscription ignores state changes that the agent caused
+By default, an event trigger ignores state changes that the agent caused
 itself. An agent therefore cannot start itself through its own outputs.
 The runtime also marks each state change in history as `agent` or
 `external`, so that an agent can tell a person's change from its own.
@@ -2017,7 +2052,7 @@ Limits:
   agent's write runs with a new context. That context has `parent_id` set
   to the agent's context ID (`components/automation/entity.py`). The
   runtime treats such changes as `external` for now. A later decision can
-  make subscriptions follow `parent_id`. Task-2 read this from source and
+  make event triggers follow `parent_id`. Task-2 read this from source and
   did not test it live.
 - The context also carries a `user_id`. All agents share the app's HA user,
   so the `user_id` can tell hagent from a person, but not one agent from
@@ -2029,29 +2064,34 @@ Task-2 verified the `call_service` behaviour against HA Core 2026.11.1 and
 the HA Core `dev` source (commit `fa470750`). `spikes/task-2/` holds the
 probe and its result.
 
-A code agent declares its schedules and subscriptions in `agent.toml`
-instead (`docs/design-code-first.md` section 6). Its schedules can also be
-of the type `interval` (`every_seconds`). The `self` tools refuse that
-type.
+A code agent declares its triggers in `agent.toml` instead
+(`docs/design-code-first.md` section 6).
 
-**Missed schedules.** If the app was stopped when a schedule was due, the
-schedule runs once when the app starts, if it is less than 10 minutes late.
-Otherwise the runtime skips it and records the skip.
+**Missed runs.** If the app was stopped when a time trigger was due, the
+trigger runs once when the app starts, if it is less than 10 minutes late.
+Otherwise the runtime skips it and records the skip. This policy applies to
+both deliveries.
 
-**Turned-off agents.** When a schedule or the minimum wake-up of a
-turned-off agent is due, the runtime does not invoke the agent. It records
-one run with the status `skipped_agent_off` (migration 1500). The skip
-uses up a timer. The skip counts as a wake-up, so the next wake-up
-comes one interval later. A run that waits for the minimum interval is
-also skipped when the agent is off at its time. When the agent is on again,
-the next due run fires normally. Event deliveries to a turned-off agent
-drop with `agent_unavailable`.
+**Turned-off agents.** When a time trigger of a turned-off agent is due,
+the runtime does not invoke the agent. It records one run with the status
+`skipped_agent_off` (migration 1500). The skip uses up a one-run trigger.
+A run that waits for the minimum interval is also skipped when the agent is
+off at its time. When the agent is on again, the next due run fires
+normally. Event deliveries to a turned-off agent drop with
+`agent_unavailable`.
 
-APScheduler runs timers and cron schedules. APScheduler is a Python library
-for scheduled jobs. It keeps jobs in SQLite through its SQLAlchemy job store,
-and restores them when the app starts. hagent runs event subscriptions
+APScheduler runs the time triggers. APScheduler is a Python library for
+scheduled jobs. It keeps jobs in SQLite through its SQLAlchemy job store,
+and restores them when the app starts. hagent runs the event triggers
 itself, from the HA WebSocket event stream, because APScheduler has no HA
 event source.
+
+**Migration.** Migration `20261205122555_triggers` changes each stored
+schedule and subscription into a trigger. A schedule with `review: true`
+gets `deliver = "conversation"`. A subscription of a code agent whose ID
+is also the ID of a schedule gets the suffix `_event`. The tables
+`trigger_items_backup` and `trigger_wake_up_backup` keep the old rows, and
+`storage/revert/20261205122555_triggers.sql` puts them back.
 
 ## 13. Knowledge and history
 
@@ -2150,7 +2190,7 @@ the new epoch, so no entry is lost. The trace of the turn that starts an
 epoch shows the epoch change, its reason and the summary.
 
 **Update entries.** Parts that change often do not start a new epoch.
-Changes to rules, schedules, subscriptions, managed outputs, store files,
+Changes to rules, triggers, managed outputs, store files,
 the store index and main files go into the history as short update
 entries. At the start
 of each turn, the runtime compares the current state with the state of the
@@ -3152,70 +3192,66 @@ only to a shared skill that the operator wrote. Promote moves an agent
 skill to the shared library with its history. It fails if the shared
 library already has the name. Delete removes a skill and all its versions.
 
-## 14. Minimum wake-up and review
+## 14. Wake-ups and review
 
-The **minimum wake-up** replaces the review schedule (ADR 2026-11-22). The
-core sets one interval, `wake_up.min_interval_seconds`, for each agent. Not
-set (the default): no wake-up. The app supplies no global value.
+A **wake-up** is a regular turn of the agent model that checks and improves
+the agent. Since TASK-160, a wake-up is a time trigger with
+`deliver = "conversation"` (section 12). The core has no wake-up field, and
+the app has no default wake-up for a pipeline agent. A new code agent
+repository holds the wake trigger: an interval of 86,400 seconds, with
+instructions that tell the agent to check and improve its code. The agent
+or the operator can change the time or the instructions of a wake-up, or
+delete it, as any other trigger.
 
-A **fallback invocation** is an invocation with the path `agent_turn` or
-`fallback` that is not a dry run, from any source. An invocation that a
-handler answers is not a fallback invocation.
+**History.** Before TASK-160, the core set a **minimum wake-up**
+(`wake_up.min_interval_seconds`, ADR 2026-11-22). The scheduler invoked
+the fallback when the agent had no fallback invocation for the interval.
+A code agent had `[wake]` in `agent.toml`, or a default wake 24 hours after
+its last turn. Migration `20261205122555_triggers` gives each live
+pipeline agent with a minimum wake-up the trigger `wakeup-<agent ID>`: a
+time trigger with `every_seconds` of the old interval and
+`deliver = "conversation"`. Its instructions are the old `wake_up.note`,
+when the core set one. Each stored definition loses `wake_up`. Two
+differences follow:
 
-- The scheduler keeps one date job for each agent with an interval. The job
-  is due at the last fallback invocation plus the interval. An agent with
-  no fallback invocation counts from its creation time.
-- When the router finishes a fallback invocation, it tells the scheduler
-  through its result listener. The scheduler moves the job to that time
-  plus the interval.
-- When the job fires and the fallback had a fallback invocation within the
-  interval, the scheduler moves the job and invokes nothing.
-- Otherwise the scheduler invokes the fallback once, with the source
-  `review`. The caller data holds `review.reason` `wake_up`, the interval,
-  the last fallback time, the due time and the missed count. The fire
-  itself counts as a fallback invocation, so a refused wake-up (for
-  example, the agent is off) does not fire again at once.
-- On start, the scheduler reads the last fallback invocation of each agent
-  from `invocations`, and the last wake-up run from `scheduler_runs`. An
-  overdue wake-up fires at once, not under the missed-run policy of
-  section 12: the wake-up is a minimum, so a late one is still useful.
-- A change of the interval moves the job. An interval of `null` removes it.
+- The interval counts from the start of the app and from each fire, not
+  from the last fallback invocation. A busy fallback therefore still gets
+  its wake-up turns.
+- The migrated trigger counts towards `scheduling.max_schedules`. The
+  limit applies to the next create.
 
-Thus the fallback runs at least once in each interval while the app runs,
-also when handlers answer every other invocation.
+For a code agent, the app reads `[[schedules]]`, `[[subscriptions]]` and
+`[wake]` as triggers, and writes `agent.toml` again with `[[triggers]]` at
+the next repository sync. A file with schedules or subscriptions and no
+`[wake]` gets the wake trigger, so the default wake of 24 hours stays.
 
-**The wake-up does not pass through the handlers.** The minimum wake-up is
-the one special trigger (ADR 2026-11-24 "Make reviews a convention"). It
-keeps the source `review`, and the router sends it to the fallback without
-the handler chain. Its purpose is to reach the fallback when handlers
-answer everything else. A handler that answered it would defeat this
-purpose, and the next wake-up would come one interval later with no
-fallback turn in between. The fallback (the core model, instructions and
-skills) is the one special handler: it answers each invocation that no
-other handler answers.
+**A conversation trigger does not pass through the handlers.** For a
+pipeline agent, a conversation delivery keeps the source `review`, and the
+router sends it to the fallback without the handler chain (ADR 2026-11-24
+"Make reviews a convention"). Its purpose is to reach the fallback when
+handlers answer everything else. The fallback (the core model,
+instructions and skills) is the one special handler: it answers each
+invocation that no other handler answers. A time trigger with
+`deliver = "code"` goes through the handlers like any other invocation.
 
 **Reviews are a convention.** A **review** is an invocation whose caller
 data has `review.reason`. Only the app writes this key: it drops a
 `data.review` key that a caller of another source sends, as it does for
-`data.peer` and `data.fork`. A schedule invocation is a review only when
-the scheduler set the key from `review: true`. Each review
-other than the wake-up goes through the handler chain like any other
-invocation:
+`data.peer` and `data.fork`. Each review other than a conversation trigger
+goes through the handler chain like any other invocation:
 
 | Trigger | Source | `review.reason` |
 |---|---|---|
 | The runtime, after a change of instructions (section 13.1) | `system` | `instructions_changed` |
 | A person, on the chat screen | `system` | `manual` |
-| A timer or cron schedule with `review: true` | `schedule` | `schedule` |
+| A time trigger with `deliver = "conversation"` (no handlers) | `review` | `trigger` |
 
 - A handler can match a review, for example with `{{ data.review is
   defined }}` or `{{ data.review.reason == 'manual' }}`. A forked
   model-call handler (section 10.10) can thus answer a review off the
   main thread.
 - A handler that must not answer reviews adds `and data.review is not
-  defined` to its match. A handler that matches every schedule
-  invocation (`{{ source == 'schedule' }}`) also matches the fires of a
-  schedule with `review: true`.
+  defined` to its match.
 - When no handler answers a review, the fallback answers it on the main
   thread. A review turn can move long work off the main thread with
   `self.fork` (section 9.8).
@@ -3227,20 +3263,17 @@ invocation:
 - A fork that a review turn starts with `self.fork` has the purpose
   `turn`, not `review`.
 - A review never merges with another invocation (section 9.6).
-- `review: true` on a schedule is plain schedule data. It adds
-  `data.review` and nothing more: the source stays `schedule`, and the
-  scheduler treats the schedule as any other.
-- A review that a handler answers is not a fallback invocation, so it does
-  not move the wake-up job. A review that the fallback answers is one.
 - Invocations from before task-59 keep the source `review` for every
   review. The router still sends a queued one of them to the fallback.
 
-**Wake-up note.** Each wake-up turn, and each review that reaches the
-fallback with no request text, receives the effective wake-up note as the
-request text of the invocation. The caller data keeps
-the schedule data and the reason. The effective text comes from the
-definition (`wake_up.note`), else from the settings (`review_prompt`), else
-from the built-in default (section 7.1). The built-in default tells the
+**Wake-up note.** The instructions of a conversation trigger are the
+request text of its turn. Each conversation trigger without instructions,
+and each review that reaches the fallback with no request text, receives
+the effective wake-up note as the request text. The caller data keeps the
+trigger data and the reason. The effective text comes from the settings
+(`review_prompt`), else from the built-in default (section 7.1). Before
+TASK-160, the definition could also set it (`wake_up.note`): the migration
+moved each such note into the instructions of the wake-up trigger. The built-in default tells the
 agent to read its rule statistics and recent history, check its pipeline,
 schedules and store files against its current instructions, change them
 where necessary, and return a short report. It names no home and no use
@@ -3262,8 +3295,11 @@ every tool of the core (`tools: ["*"]`). The handler matches only that
 schedule (`data.schedule.id`). The schedule loses `review: true`, and
 keeps its cron expression. (Before task-59, `review: true` kept an
 invocation away from the handlers. Now it only adds `data.review`, so the
-handed-over schedule and its handler work as before.) The
-pipeline version has the author `migration`. The cadence and the model of
+handed-over schedule and its handler work as before.) Since TASK-160,
+the handed-over item is a time trigger with `deliver = "code"`, so its
+fires still reach the handler. The handler instructions are the old
+`wake_up.note` of the core when it set one, else the effective wake-up
+note. The pipeline version has the author `migration`. The cadence and the model of
 the old review therefore stay. The reasoning effort of the old review
 model is not kept: the old allowlist entry had none.
 
@@ -3284,11 +3320,10 @@ minutes can review its pipeline every 6 hours on a stronger model:
 
 1. The app knows the stronger model, and `allowed_models` allows it
    (`self.list_models` lists the models).
-2. The agent creates a cron schedule with a note, for example `{"type":
-   "cron", "cron": "5 */6 * * *", "note": "deep review"}`. The source of
-   its invocations is `schedule`. With `review: true`, the invocation also
-   gets `data.review`, and the fallback gets the wake-up note when the
-   handler declines.
+2. The agent creates a time trigger with a note, for example `{"type":
+   "time", "cron": "5 */6 * * *", "note": "deep review"}`. The delivery
+   is `code` (the default), so the source of its invocations is
+   `schedule` and the handlers get them.
 3. The agent adds a model-call handler with `self.change_pipeline`. Its
    match is `{{ source == 'schedule' and data.schedule.note == 'deep
    review' }}`. Its model is the stronger model. Its tools are, for
@@ -3306,7 +3341,7 @@ Each review run then changes the pipeline as the agent (author `agent`),
 and its cost counts towards the agent budget. A handler that the review
 adds starts as a draft.
 
-Two crons of one agent that fire in the same minute both run: the second
+Two time triggers of one agent that fire in the same minute both run: the second
 waits for `scheduling.min_interval_seconds` (section 12). A review cron
 such as `0 */6 * * *` next to `*/15 * * * *` therefore keeps every review
 run, about a minute late.
@@ -3328,7 +3363,10 @@ when no handler does. No migration changes the stored item: the flag
 keeps its stored form and only its effect changed. The migration makes the item, so it works
 without the `self` group. The agent owns it and can change or delete it. The table
 `review_next`, the flexible review mode and the tools
-`self.get_next_review` and `self.set_next_review` are gone.
+`self.get_next_review` and `self.set_next_review` are gone. Since
+TASK-160, migration `20261205122555_triggers` changes this item into a
+time trigger with `deliver = "conversation"`: its fires go to the fallback
+without the handlers, with the wake-up note as the request text.
 
 ## 15. Assist exposure
 
@@ -3953,7 +3991,7 @@ primitives. None of this logic is part of hagent.
 | Rule quality | Agreement templates, backtests against history before activation, and trials whose agent turns write nothing. |
 | Versions | Rules and definitions have unchanging versions, statistics per version, and rollback. |
 | Rule context | Rules can collect history statistics, data-only action responses, store files and invocation summaries. |
-| Own writes | Recognised by HA context IDs, and ignored by subscriptions by default. |
+| Own writes | Recognised by HA context IDs, and ignored by event triggers by default. |
 | Timeout | `on_timeout: cancel` by default for agents with outputs. |
 | Approval of rules | No user approval before a rule goes live. |
 | First version scope | All features in this document. No phased release. |

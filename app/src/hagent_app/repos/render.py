@@ -342,24 +342,41 @@ def with_operator(data: bytes, text: str | None) -> bytes:
 
 # ---------------------------------------------------------------- layout
 
-_AGENT_TOML = b"""\
+_AGENT_TOML = b'''\
 # agent.toml: the declarations of this agent (design-code-first 6).
 # The agent owns this file. The app reads it at each reload point.
 entry = "agent:handle"
 # The entry function gets the typed hagent.Invocation.
 invocation = "typed"
 
-# [wake]
-# cron = "0 5 * * *"          # own conversation schedule; default: each 24 h
+# Triggers. type: time (cron, every_seconds or at) or event (entities or
+# event_type). deliver: code (handle() runs, the default) or conversation
+# (a turn of your model; handle() does not run). instructions go with the
+# message of each fire.
 #
-# [[subscriptions]]
+# The wake trigger: a regular turn to check and improve the code. Change
+# its time or its instructions, or delete it.
+[[triggers]]
+id = "wake"
+type = "time"
+every_seconds = 86400         # or cron = "0 5 * * *"
+deliver = "conversation"
+instructions = """\\
+This is your regular wake-up turn. Check that your code still serves the \\
+operator instructions: read your recent invocations, errors, warnings and \\
+outputs. Fix the causes of problems, improve the code where the evidence \\
+supports it, test it and commit it. Keep your notes in knowledge/ up to \\
+date. End with a short report of what you checked and what you changed."""
+
+# [[triggers]]
 # id = "rooms"
-# kind = "state"              # state | event
+# type = "event"
 # entities = ["sensor.room_a_temperature"]
 # debounce_seconds = 30
 #
-# [[schedules]]
+# [[triggers]]
 # id = "tick"
+# type = "time"
 # every_seconds = 300         # or cron = "*/5 * * * *"
 # data = { purpose = "control step" }
 #
@@ -368,7 +385,7 @@ invocation = "typed"
 # name = "Flow target"
 # unit = "\xc2\xb0C"
 # device_class = "temperature"
-"""
+'''
 
 _ENTRY = b'''\
 """The entry function of this agent.
