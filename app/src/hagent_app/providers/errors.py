@@ -61,17 +61,13 @@ class BudgetExceededError(ProviderError):
 
     ``scope`` is ``"agent"`` or ``"installation"``. ``payer`` is the agent
     whose budget refused (the agent or an ancestor), or ``None`` for the
-    installation. ``request`` is the refused chat request
-    (``chat.RefusedRequest``) when a chat model made the call, else
-    ``None``: the budget check of a held agent estimates its next call from
-    it (TASK-164).
+    installation.
     """
 
     def __init__(self, message: str, scope: str, payer: str | None = None) -> None:
         super().__init__(message)
         self.scope = scope
         self.payer = payer
-        self.request: Any = None
 
 
 def request_id_of(headers: Any) -> str | None:

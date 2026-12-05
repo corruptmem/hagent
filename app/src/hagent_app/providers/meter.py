@@ -45,7 +45,8 @@ counts as spent (``spent_budgets``), and the waker starts no turn. Every
 ``HOLD_CHECK_INTERVAL`` the waker checks each hold with rest: it estimates
 the next call of each held agent, and ``settle_hold`` deletes the hold when
 the largest estimate fits the rest, or stores the new estimate and time.
-An app start deletes all holds.
+``settle_hold`` is a compare and set on ``held_at``, so a refusal during
+the check is not lost. An app start deletes all holds.
 """
 
 from __future__ import annotations
@@ -513,11 +514,11 @@ class Meter:
             return to_pusd(self.installation_budget_usd())
         return to_pusd(await self.agent_budget_usd(payer))
 
-    async def due_holds(self) -> list[str | None]:
-        """The payers whose hold of today is due for a budget check
-        (TASK-164): the hold is ``HOLD_CHECK_INTERVAL`` old or older, and
-        the rest of the budget is more than 0. A budget with no rest stays
-        spent with no check. A hold time that the app cannot read is due."""
+    async def due_holds(self) -> list[DueHold]:
+        """The holds of today that are due for a budget check (TASK-164):
+        the hold is ``HOLD_CHECK_INTERVAL`` old or older, and the rest of
+        the budget is more than 0. A budget with no rest stays spent with no
+        check. A hold time that the app cannot read is due."""
         day = self.today()
         now = self._clock()
         rows = await self._db.run(
@@ -526,43 +527,57 @@ class Meter:
                 (day,),
             ).fetchall()
         )
-        due = [_payer_of(key) for key, held_at in rows if _hold_due(held_at, now)]
-        budgets = [(p, await self._budget_of(p)) for p in due]
+        due = [
+            DueHold(_payer_of(key), str(held_at))
+            for key, held_at in rows
+            if _hold_due(held_at, now)
+        ]
+        budgets = [(h, await self._budget_of(h.payer)) for h in due]
 
-        def run(conn: sqlite3.Connection) -> list[str | None]:
-            found: list[str | None] = []
-            for payer, budget in budgets:
-                spent, held = _totals(conn, day, payer)
+        def run(conn: sqlite3.Connection) -> list[DueHold]:
+            found: list[DueHold] = []
+            for hold, budget in budgets:
+                spent, held = _totals(conn, day, hold.payer)
                 if budget - spent - held > 0:
-                    found.append(payer)
+                    found.append(hold)
             return found
 
         return await self._db.run(run)
 
-    async def settle_hold(self, payer: str | None, needed_pusd: int | None) -> bool:
-        """The budget check of the hold of ``payer`` (TASK-164).
-        ``needed_pusd`` is the largest estimate of the next call of the
-        agents that the hold stops, or ``None`` when the app has no
-        estimate. Delete the hold when there is no estimate or when the
-        estimate fits the rest, and return True. Else store the estimate
-        and the time of the check, and return False."""
+    async def settle_hold(self, hold: DueHold, needed_pusd: int | None) -> bool | None:
+        """The budget check of ``hold`` (TASK-164, from ``due_holds``).
+        ``needed_pusd`` is the largest known estimate of the next call of
+        the agents that the hold stops, or ``None`` for a plain expiry.
+        Delete the hold when there is no estimate or when the estimate fits
+        the rest, and return True. Else store the estimate and the time of
+        the check, and return False.
+
+        Compare and set: the meter changes the hold only while its
+        ``held_at`` is still the time that ``due_holds`` read. A refusal
+        after that read sets a newer hold, and the check then changes
+        nothing and returns ``None``."""
         day = self.today()
         now = self._clock().isoformat()
-        budget = await self._budget_of(payer)
-        key = _payer_key(payer)
+        budget = await self._budget_of(hold.payer)
+        key = _payer_key(hold.payer)
+        args = (key, day, hold.held_at)
 
-        def run(conn: sqlite3.Connection) -> bool:
+        def run(conn: sqlite3.Connection) -> bool | None:
             with transaction(conn):
-                spent, held = _totals(conn, day, payer)
+                spent, held = _totals(conn, day, hold.payer)
                 if needed_pusd is None or spent + held + needed_pusd <= budget:
-                    conn.execute("DELETE FROM budget_holds WHERE payer = ?", (key,))
-                    return True
-                conn.execute(
+                    cur = conn.execute(
+                        "DELETE FROM budget_holds"
+                        " WHERE payer = ? AND budget_day = ? AND held_at = ?",
+                        args,
+                    )
+                    return True if cur.rowcount else None
+                cur = conn.execute(
                     "UPDATE budget_holds SET needed_pusd = ?, held_at = ?"
-                    " WHERE payer = ? AND budget_day = ?",
-                    (needed_pusd, now, key, day),
+                    " WHERE payer = ? AND budget_day = ? AND held_at = ?",
+                    (needed_pusd, now, *args),
                 )
-                return False
+                return False if cur.rowcount else None
 
         return await self._db.run(run)
 
@@ -763,6 +778,15 @@ def _payer_key(agent_id: str | None) -> str:
     """The ``budget_holds.payer`` of an agent budget, or of the installation
     (``None``)."""
     return "installation" if agent_id is None else f"agent:{agent_id}"
+
+
+@dataclass(frozen=True, slots=True)
+class DueHold:
+    """A hold that is due for a budget check (TASK-164): the payer (an
+    agent ID, or ``None`` for the installation) and ``held_at`` as stored."""
+
+    payer: str | None
+    held_at: str
 
 
 def _payer_of(key: str) -> str | None:

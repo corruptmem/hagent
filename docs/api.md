@@ -1406,10 +1406,13 @@ and the next check (every 30 seconds) tries again. A budget is spent while
 its rest is 0 or less. After a refusal of a model call, it stays spent
 while its rest is smaller than the refused call (TASK-131). Each 30
 minutes, a budget check estimates the next call of the agent with no turn
-and no provider call. When the estimate fits the rest, the check ends the
-hold, and the next check of the wake starts the turn. Else the hold stays,
-with no turn row and no chat message. An app start deletes all refusals
-(TASK-164). A turn that
+and no provider call, with the model that the next turn uses (the model of
+the oldest chat message, else the model of the agent). When the estimate
+fits the rest, the check ends the hold, and the next check of the wake
+starts the turn. Else the hold stays, with no turn row and no chat message.
+After an app start, an agent has no estimate until its first turn: a hold
+that only such agents wait on ends at its check. An app start deletes all
+refusals (TASK-164). A turn that
 the budget stops during the run fails with an `error` that starts with
 `budget: `. It puts its chat messages back without a count toward the
 limit of failed turns. No other turn row starts while the budget stays

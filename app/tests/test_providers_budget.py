@@ -365,7 +365,7 @@ async def test_a_refusal_holds_a_budget_until_a_budget_check(
     clock.now += HOLD_CHECK_INTERVAL - timedelta(seconds=1)
     assert await meter.due_holds() == []
     clock.now += timedelta(seconds=1)
-    assert await meter.due_holds() == ["a1"]
+    assert [h.payer for h in await meter.due_holds()] == ["a1"]
     clock.now += timedelta(hours=3)
     [spent] = await meter.spent_budgets("a1")
     assert spent.needed_usd == Decimal("0.15")
@@ -385,7 +385,8 @@ async def test_a_budget_check_clears_a_hold_when_the_estimate_fits(
     small = TokenUsage(input_tokens=100_000)
     amount, _ = meter.estimate(_spec("a1"), small)
     clock.now += HOLD_CHECK_INTERVAL
-    assert await meter.settle_hold("a1", amount)
+    [hold] = await meter.due_holds()
+    assert await meter.settle_hold(hold, amount)
     assert await meter.spent_budgets("a1") == []
     assert await meter.due_holds() == []
     async with meter.call(_spec("a1"), small) as call:
@@ -406,7 +407,8 @@ async def test_a_budget_check_keeps_a_hold_with_the_new_estimate(
     await _refuse(meter, TokenUsage(input_tokens=2_000_000))
     clock.now += HOLD_CHECK_INTERVAL
     amount, _ = meter.estimate(_spec("a1"), MILLION_INPUT)
-    assert not await meter.settle_hold("a1", amount)
+    [hold] = await meter.due_holds()
+    assert await meter.settle_hold(hold, amount) is False
     [spent] = await meter.spent_budgets("a1")
     assert spent.needed_usd == Decimal("0.15")
 
@@ -416,7 +418,10 @@ async def test_a_budget_check_keeps_a_hold_with_the_new_estimate(
     assert await env.db.run(held_at) == clock.now.isoformat()
     assert await meter.due_holds() == []
     clock.now += HOLD_CHECK_INTERVAL
-    assert await meter.due_holds() == ["a1"]
+    assert [h.payer for h in await meter.due_holds()] == ["a1"]
+    # The old read of the hold no longer matches: the check changes nothing.
+    assert await meter.settle_hold(hold, None) is None
+    assert len(await meter.spent_budgets("a1")) == 1
 
 
 async def test_a_budget_check_with_no_estimate_ends_the_hold(
@@ -430,8 +435,31 @@ async def test_a_budget_check_with_no_estimate_ends_the_hold(
         call.complete(MILLION_INPUT)
     await _refuse(meter, MILLION_INPUT)
     clock.now += HOLD_CHECK_INTERVAL
-    assert await meter.settle_hold("a1", None)
+    [hold] = await meter.due_holds()
+    assert await meter.settle_hold(hold, None)
     assert await meter.spent_budgets("a1") == []
+
+
+async def test_a_budget_check_does_not_overwrite_a_newer_refusal(
+    providers_env: StartEnv,
+) -> None:
+    """Review N1: a refusal between the read of the due holds and the
+    check sets a newer hold. The check (compare and set on ``held_at``)
+    changes nothing, in both outcomes."""
+    clock = Clock()
+    env = await providers_env(clock=clock, agent_daily_budget_usd=0.20)
+    meter = env.component.meter
+    async with meter.call(_spec("a1"), MILLION_INPUT) as call:
+        call.complete(MILLION_INPUT)
+    await _refuse(meter, MILLION_INPUT)
+    clock.now += HOLD_CHECK_INTERVAL
+    [hold] = await meter.due_holds()
+    clock.now += timedelta(seconds=1)
+    await _refuse(meter, TokenUsage(input_tokens=2_000_000))
+    assert await meter.settle_hold(hold, 1) is None
+    assert await meter.settle_hold(hold, 10**15) is None
+    [spent] = await meter.spent_budgets("a1")
+    assert spent.needed_usd == Decimal("0.30")
 
 
 async def test_a_budget_with_no_rest_gets_no_budget_check(

@@ -13,12 +13,13 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
 import pytest
+from hagent_app.agents.definition import ModelRef
 from hagent_app.agents.models import Agent
 from hagent_app.code.compaction_steps import STEPS_FILE
 from hagent_app.code.context import AUTO_COMPACTION_FRACTION, FALLBACK_CONTEXT_WINDOW
@@ -40,7 +41,7 @@ from hagent_app.code.transcript import TranscriptReader, refusal_notes
 from hagent_app.code.waker import TurnOutcome
 from hagent_app.code.wakes import Wake
 from hagent_app.providers.cache import CacheTable
-from hagent_app.providers.chat import MeteredModel
+from hagent_app.providers.chat import MeteredModel, RequestShape
 from hagent_app.providers.config import ConfigKeySource, ProvidersConfig
 from hagent_app.providers.meter import Meter
 from hagent_app.providers.prices import PriceTable
@@ -666,35 +667,167 @@ async def test_a_new_conversation_drops_the_cached_plan(
 # ------------------------------------------- budget check (TASK-164)
 
 
-async def test_a_refused_turn_gives_the_estimate_of_the_next_call(
-    rig: Rig, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """TASK-164: the meter refuses the first request of a turn. The runner
-    keeps the refused request, and its estimate of the next call is the
-    refused amount: the history is the same. A turn that ends ok forgets
-    it, so the check then has no estimate."""
+def _budgeted(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The models of ``_install`` with the daily budget ``budget[0]`` for
+    the agent of each model. Each model has the name, and so the price, of
+    its reference (TASK-164, review S2)."""
     _install(rig, monkeypatch)
     model_for = rig.runner.parts.model_for
+    budget = [10.0]
 
-    def small_budget(ref: Any, agent_id: str, /, **kw: Any) -> Any:
-        built = model_for(ref, agent_id, **kw)
-        assert isinstance(built, MeteredModel)
-        built.meter.set_agent_budgets({agent_id: budget[0]})
-        return built
+    def built(ref: Any, agent_id: str, /, **kw: Any) -> Any:
+        model = model_for(ref, agent_id, **kw)
+        assert isinstance(model, MeteredModel)
+        assert isinstance(model.wrapped, FunctionModel)
+        model.wrapped._model_name = ref.model
+        model.meter.set_agent_budgets({agent_id: budget[0]})
+        return model
 
-    budget = [0.000_001]
-    rig.runner.parts.model_for = small_budget
+    rig.runner.parts.model_for = built
+    return budget
+
+
+_LUNA_MODELS = {"chat": {"provider": LUNA[0], "model": LUNA[1]}}
+_MINI = {"provider": "openai", "model": "gpt-4o-mini", "reasoning_effort": None}
+
+
+def _needed(conn: Any) -> int:
+    return int(conn.execute("SELECT needed_pusd FROM budget_holds").fetchone()[0])
+
+
+def _kept(rig: Rig, agent: Agent, kind: str = "turn") -> RequestShape:
+    found = getattr(rig.runner._shapes[agent.id], kind)
+    assert found is not None
+    shape = found.shape
+    assert isinstance(shape, RequestShape)
+    return shape
+
+
+async def _next_messages(rig: Rig, agent: Agent) -> list[ModelMessage]:
+    """The history of the next turn, then the turn prompt of the kept
+    turn request."""
+    history = list((await rig.runner.history(agent.id)).messages)
+    prompt = _kept(rig, agent).prompt()
+    assert prompt is not None
+    return [*history, prompt]
+
+
+def _model(rig: Rig, agent: Agent, model: dict[str, Any]) -> MeteredModel:
+    built = rig.runner.parts.model_for(
+        ModelRef.model_validate(model),
+        agent.id,
+        cache_lifetime=agent.definition.models.cache_lifetime,
+    )
+    assert isinstance(built, MeteredModel)
+    return built
+
+
+async def test_each_turn_keeps_the_shape_of_its_first_request(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-164, review B1 and S3: the meter refuses the first request of
+    a turn. The runner keeps its shape, and the estimate of the next call
+    is the refused amount: the history is the same. A turn that ends ok
+    (also an operator turn: it runs the same turn) keeps its own shape, so
+    the estimate stays known. An agent with no turn since the app start
+    has no estimate."""
+    budget = _budgeted(rig, monkeypatch)
+    budget[0] = 0.000_001
     agent = await rig.agent()
+    other = await rig.agent(name="other")
     outcome = await rig.turn(agent)
     assert outcome.held, outcome.error
     estimate = await rig.runner.next_call_pusd(agent)
     assert estimate is not None
-
-    def needed(conn: Any) -> int:
-        return int(conn.execute("SELECT needed_pusd FROM budget_holds").fetchone()[0])
-
-    assert estimate == await rig.h.db.run(needed)
+    assert estimate == await rig.h.db.run(_needed)
+    assert await rig.runner.next_call_pusd(other) is None
     budget[0] = 10.0
     outcome = await rig.turn(agent)
     assert outcome.ok, outcome.error
+    after = await rig.runner.next_call_pusd(agent)
+    assert after is not None
+    assert after == _kept(rig, agent).pusd(await _next_messages(rig, agent))
+    # A deleted agent: the runner forgets the shapes.
+    rig.runner.forget(agent.id)
     assert await rig.runner.next_call_pusd(agent) is None
+
+
+async def test_the_estimate_prices_the_model_of_the_next_turn(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review S2: the next turn uses the model of its chat message, or the
+    model of the definition. The estimate reprices the kept request with
+    that model, in both directions."""
+    _budgeted(rig, monkeypatch)
+    agent = await rig.agent(models=_LUNA_MODELS)
+    assert (await rig.turn(agent)).ok
+    messages = await _next_messages(rig, agent)
+    own = await rig.runner.next_call_pusd(agent)
+    assert own == _kept(rig, agent).pusd(messages)
+    mini = await rig.runner.next_call_pusd(agent, _MINI)
+    assert mini == _kept(rig, agent).pusd(messages, _model(rig, agent, _MINI))
+    assert mini != own
+    # A turn on the model of a chat message, then a check for a turn on
+    # the model of the definition.
+    wake = Wake()
+    wake.add_chat({"text": "hello", "model": _MINI})
+    assert (await rig.turn(agent, wake)).ok
+    shape = _kept(rig, agent)
+    assert shape.model.wrapped.model_name == _MINI["model"]
+    messages = await _next_messages(rig, agent)
+    luna = {"provider": LUNA[0], "model": LUNA[1], "reasoning_effort": None}
+    back = await rig.runner.next_call_pusd(agent)
+    assert back == shape.pusd(messages, _model(rig, agent, luna))
+    assert back != shape.pusd(messages)
+    assert await rig.runner.next_call_pusd(agent, _MINI) == shape.pusd(messages)
+
+
+async def test_a_definition_change_drops_the_shape(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review S2: a change of the model, the settings, the tools or the
+    instructions of the definition drops the kept shapes. A change of the
+    budget does not."""
+    _budgeted(rig, monkeypatch)
+    agent = await rig.agent(models=_LUNA_MODELS)
+    assert (await rig.turn(agent)).ok
+    budget = agent.definition.model_copy(
+        update={"budget": agent.definition.budget.model_copy()}
+    )
+    assert (
+        await rig.runner.next_call_pusd(replace(agent, definition=budget)) is not None
+    )
+    changed = agent.definition.model_copy(update={"operator_instructions": "Other."})
+    assert await rig.runner.next_call_pusd(replace(agent, definition=changed)) is None
+    assert await rig.runner.next_call_pusd(agent) is None
+
+
+async def test_a_refused_compaction_summary_gives_an_estimate(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review S1: the history is above the limit, so the next turn starts
+    with a compaction call, and the meter refuses it. The runner keeps the
+    compaction shape (the first request of the turn) and the turn shape of
+    the turn before. The estimate is the compaction call, then the turn
+    request with the compacted history (input capped at the limit): the
+    meter settles the compaction call before the turn request reserves."""
+    budget = _budgeted(rig, monkeypatch)
+    agent = await rig.agent(models=_LUNA_MODELS, capabilities=_caps())
+    large = RequestUsage(input_tokens=TARGET * 2, output_tokens=100)
+    monkeypatch.setattr(function_model, "_estimate_usage", lambda *_a, **_k: large)
+    assert (await rig.turn(agent)).ok
+    turn = _kept(rig, agent)
+    budget[0] = 0.000_001
+    outcome = await rig.turn(agent)
+    assert outcome.held, outcome.error
+    summary = _kept(rig, agent, "summary")
+    assert summary.purpose == "code_compaction"
+    assert _kept(rig, agent) is turn
+    history = list((await rig.runner.history(agent.id)).messages)
+    messages = await _next_messages(rig, agent)
+    limit = rig.runner._limit(agent, rig.runner._chat_model(agent))
+    estimate = await rig.runner.next_call_pusd(agent)
+    assert estimate == summary.pusd(history) + turn.pusd(
+        messages, max_input_tokens=limit
+    )
+    assert estimate > await rig.h.db.run(_needed)

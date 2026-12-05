@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-05 23:09'
-updated_date: '2026-12-05 23:33'
+updated_date: '2026-12-05 23:52'
 labels: []
 dependencies: []
 type: bug
@@ -37,6 +37,8 @@ A code agent that a daily budget stopped does not start again while its budget h
 6. Docs: design.md, api.md, docstrings; changes/TASK-164.md.
 
 Second version (operator decision): no refused retry turn. 7. A silent budget check every HOLD_CHECK_INTERVAL (30 min): estimate the next call of each held code agent with no turn and no provider call; clear the hold when it fits, else store the new estimate. 8. The hold stays in spent_budgets until a check clears it (no repair-issue flap). 9. Plain expiry only where no estimate exists.
+
+Third version (review of f6a9e3d1, lead decisions): 10. Keep the request shapes of the newest turn of each code agent from every turn that sends a request (ok, refused, operator), and a first-request compaction summary shape (B1, S1, S3). 11. Price with the model of the next turn (first_model of the pending wake, else the definition); drop the shapes on a definition change of model, settings, tools or instructions and on a delete (S2). 12. Largest known estimate per hold; an agent with no shape does not end a hold that a known estimate keeps; only unknown agents: plain expiry; held agents with no pending wake: keep as is (N2). 13. settle_hold compare and set on held_at (N1). 14. 10 % margin in the waker (N5). 15. Include system prompt parts in the stand-in prompt (N4).
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -51,4 +53,6 @@ Second version: HOLD_TTL is now HOLD_CHECK_INTERVAL. spent_budgets no longer ign
 Estimate: MeteredModel.reservation gives (CallSpec, TokenUsage) for every request and for the check; a refusal attaches RefusedRequest (model, messages, settings, params, purpose) to BudgetExceededError. ConversationRunner keeps it in memory for a refused turn request (purpose code_turn) and forgets it after any other turn end. The check prices the same request with the current history plus the newest user prompt of the refused request. Meter.reserve and the check share the fit helper _refused.
 Plain expiry at the check: no pending code agent pays from the hold (pipeline or sub-agent refusals), or no refused turn request is known (the refused call was a compaction or sub-agent call).
 Tests: test_providers_chat (refusal carries its request; same estimate), test_providers_budget (hold stays until a check, clear, keep with new estimate, no-estimate expiry, no check without rest, start clears), test_code_wakes (live case, still does not fit with chat and MAX_REQUEUES+3 checks, ancestor, installation with two agents, no estimate, no held agent, restart), test_code_cache_compaction (runner capture and estimate equal the refused amount). The TASK-131 and TASK-142 tests use their original times again.
+
+Third version: RefusedRequest and BudgetExceededError.request removed. MeteredModel._call gives a RequestShape (model, messages, settings, params, compaction instructions, purpose) to the recorder of chat.current_shapes before it reserves. ConversationRunner.__call__ sets a _TurnShapes recorder: first code_turn request of the turn, and a code_compaction request only when it is the first request. _keep_shapes keeps the newest shapes per agent with the key of the definition parts (models, capabilities, tools, instructions, operator_instructions, skills, library_skills); a turn that gives no shape keeps the older one. next_call_pusd(agent, model): drops on a key change; reprices with the chat model of the next turn when the ref differs; above the compaction limit (estimate_context_tokens of the harness against _limit) the estimate is summary call + turn request with input capped at the limit. forget() on an agent delete (component). Waker.check_holds walks the enabled code agents: busy keeps; known estimates (with NEXT_CALL_MARGIN_PERCENT = 10) decide by the largest; only unknown pending agents: expiry; only idle agents: keep as is; no code agent: expiry. Meter.due_holds returns DueHold (payer, held_at); settle_hold(hold, needed) is a compare and set and returns None when a newer refusal changed the hold. N4: the code agent sends its instructions and the capability instructions through instruction_parts; SystemPromptParts appear only in the history (legacy reminders and code mode), and the stand-in prompt keeps them too. Tests: test_code_wakes (fake estimator knows an agent only after a turn or seen(); B1, N1 race, N2, no code agent, model choice passed), test_code_cache_compaction (real runner: refused and ok turn shapes, agent with no turn gives None, forget, S2 both ways, definition change, S1 refused native compaction summary), test_providers_budget (compare and set), test_providers_chat (recorder). 398 touched tests pass.
 <!-- SECTION:NOTES:END -->

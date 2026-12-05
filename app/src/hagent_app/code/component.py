@@ -897,6 +897,8 @@ class CodeComponent:
             return
         if waker is not None and event.action == "deleted":
             self._track(waker.stop_turn(event.id, "deleted"))
+            if waker.estimator is not None:
+                waker.estimator.forget(event.id)
         elif waker is not None and event.data.get("enabled") is False:
             self._track(waker.stop_turn(event.id, "disabled"))
         if event.action == "deleted":
