@@ -1,1 +1,0 @@
-- Agents can use `gpt-6.2-sol` with the 30-minute and 12-hour prompt cache lifetimes.
