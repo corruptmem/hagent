@@ -85,8 +85,9 @@ import { toolName, type ToolGroup } from "../../toolNames";
 // The steps of a turn as groups (TASK-161, design board Refined-Chat): one
 // group for each run of consecutive steps of one kind, with a friendly
 // name, a count, a status, a duration and a few detail lines. The UI
-// builds the groups from the parts alone. A text of the model and a
-// thinking part are not steps: they do not end a group and do not count.
+// builds the groups from the parts alone. A thinking part and the final
+// text are not steps: they do not end a group and do not count. A progress
+// text and a note of the app show between the groups (TASK-162).
 
 /** The kind of a group. Each kind has a past and a present name. */
 export type StepKind =
@@ -107,7 +108,6 @@ export type StepKind =
   | "pin"
   | "manage"
   | "pipeline"
-  | "note"
   | "other";
 
 /** The past and the present name of each kind. */
@@ -129,7 +129,6 @@ export const KIND_NAMES: Record<StepKind, [string, string]> = {
   pin: ["Pinned for you", "Pinning for you"],
   manage: ["Used the management tools", "Using the management tools"],
   pipeline: ["Changed its pipeline", "Changing its pipeline"],
-  note: ["Notes", "Notes"],
   other: ["Other steps", "Running a step"],
 };
 
@@ -182,11 +181,13 @@ export interface StepGroup {
   kind: StepKind;
   /** The name: past tense, or present tense while a step runs. */
   label: string;
-  /** The steps of the group (tool calls, results, compactions, notes). */
+  /** The steps of the group (tool calls, background results,
+   * compactions). */
   parts: TranscriptPart[];
   /** The steps with the thinking between them, for the per-call view. A
    * thinking part is not a step: it does not count. */
   calls: TranscriptPart[];
+  /** The steps of the group, without the background results. */
   count: number;
   failed: number;
   running: boolean;
@@ -196,9 +197,47 @@ export interface StepGroup {
   details: StepDetail[];
 }
 
+/**
+ * The kind of a note inside the steps (TASK-162):
+ * - `progress`: a text of the model before its last tool call;
+ * - `judge`: a course correction of the reviewer
+ *   (`trajectory_judge.feedback`);
+ * - `reminder`: a reminder of the app (`system_reminders.reminder`), one
+ *   note for each text with the count of its repeats;
+ * - `stale`: the files that changed after the agent read them
+ *   (`report_stale_files.stale_files`);
+ * - `app`: another note of the app (refusal recovery, compaction before
+ *   the cache expires, a failed goal write, an unknown name).
+ */
+export type NoteKind = "progress" | "judge" | "reminder" | "stale" | "app";
+
+/** One note inside the steps of a turn. */
+export interface StepNote {
+  /** The index of the part: a stable key. */
+  key: number;
+  kind: NoteKind;
+  /** The note name of the part, or null for a progress text. */
+  name: string | null;
+  text: string;
+  /** How often the turn got this text (a reminder), else 1. */
+  count: number;
+  at: string | null;
+  /** The files of a stale-file note. */
+  paths: string[];
+  part: TranscriptPart;
+}
+
+/** One row of the open steps: a group or a note, in time order. */
+export type StepItem =
+  { type: "group"; group: StepGroup } | { type: "note"; note: StepNote };
+
 /** The summary of all steps of a turn. */
 export interface StepsSummary {
   groups: StepGroup[];
+  /** The groups and the notes in time order. */
+  items: StepItem[];
+  /** The tool calls of the turn. A background result, a compaction and a
+   * note do not count. */
   steps: number;
   failed: number;
   /** The running group, if a step runs. */
@@ -292,7 +331,6 @@ export function stepKind(part: TranscriptPart): StepKind | null {
     case "compaction":
       return "context";
     case "note":
-      return "note";
     case "text":
     case "thinking":
     case "prompt":
@@ -433,7 +471,7 @@ function group(
     label: running ? present : past,
     parts,
     calls,
-    count: parts.length,
+    count: parts.filter((p) => p.kind !== "background_result").length,
     failed: parts.filter(stepFailed).length,
     running,
     seconds: seconds(parts, now),
@@ -441,26 +479,97 @@ function group(
   };
 }
 
+/** The note names that the steps never show: the boilerplate of the
+ * reviewer around its feedback. */
+const HIDDEN_NOTES = new Set(["trajectory_judge.steering"]);
+
+/** The note kind of each known note name. */
+const NOTE_KIND: Record<string, NoteKind> = {
+  "trajectory_judge.feedback": "judge",
+  "system_reminders.reminder": "reminder",
+  "report_stale_files.stale_files": "stale",
+};
+
+/** The file paths of a stale-file note: the list lines "- `path`". */
+export function stalePaths(text: string): string[] {
+  const out: string[] = [];
+  for (const line of text.split("\n")) {
+    const found = /^\s*-\s+`([^`]+)`\s*$/.exec(line);
+    if (found?.[1]) out.push(found[1]);
+  }
+  return out;
+}
+
+/** The note of a part, or null when the part is no note or is hidden. */
+function noteOf(part: TranscriptPart): StepNote | null {
+  const at = "at" in part ? (part.at ?? null) : null;
+  if (part.kind === "text") {
+    if (part.final || !part.text.trim()) return null;
+    const base = { key: part.index, name: null, count: 1, at, paths: [] };
+    return { ...base, kind: "progress", text: part.text, part };
+  }
+  if (part.kind !== "note" || HIDDEN_NOTES.has(part.name)) return null;
+  const kind = NOTE_KIND[part.name] ?? "app";
+  return {
+    key: part.index,
+    kind,
+    name: part.name,
+    text: part.text,
+    count: 1,
+    at,
+    paths: kind === "stale" ? stalePaths(part.text) : [],
+    part,
+  };
+}
+
 /**
- * The groups of the steps of a turn. `now` is the end of a running step.
+ * The groups of the steps of a turn and the notes between them (TASK-162).
+ * `now` is the end of a running step. A note ends the group before it. A
+ * reminder shows once, at its last place, with the count of its repeats:
+ * its earlier places do not end a group.
  */
 export function stepGroups(
   parts: TranscriptPart[],
   now: number = Date.now(),
 ): StepsSummary {
+  const notes = new Map<number, StepNote>();
+  const reminders = new Map<string, StepNote>();
+  for (const part of parts) {
+    const note = noteOf(part);
+    if (!note) continue;
+    if (note.kind === "reminder") {
+      const was = reminders.get(note.text);
+      if (was) notes.delete(was.key);
+      note.count = (was?.count ?? 0) + 1;
+      reminders.set(note.text, note);
+    }
+    notes.set(note.key, note);
+  }
   const groups: StepGroup[] = [];
+  const items: StepItem[] = [];
   let kind: StepKind | null = null;
   let run: TranscriptPart[] = [];
   let calls: TranscriptPart[] = [];
   let thinking: TranscriptPart[] = [];
   const close = () => {
-    if (kind && run.length > 0) groups.push(group(kind, run, calls, now));
+    if (kind && run.length > 0) {
+      const g = group(kind, run, calls, now);
+      groups.push(g);
+      items.push({ type: "group", group: g });
+    }
     run = [];
     calls = [];
   };
   for (const part of parts) {
     if (part.kind === "thinking") {
       thinking.push(part);
+      continue;
+    }
+    const note = notes.get(part.index);
+    if (note && note.part === part) {
+      close();
+      kind = null;
+      items.push({ type: "note", note });
       continue;
     }
     const k = stepKind(part);
@@ -479,7 +588,11 @@ export function stepGroups(
   if (last && thinking.length > 0) last.calls.push(...thinking);
   return {
     groups,
-    steps: groups.reduce((n, g) => n + g.count, 0),
+    items,
+    steps: groups.reduce(
+      (n, g) => n + g.parts.filter((p) => p.kind === "tool_call").length,
+      0,
+    ),
     failed: groups.reduce((n, g) => n + g.failed, 0),
     current: groups.find((g) => g.running) ?? null,
   };
