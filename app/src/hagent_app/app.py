@@ -95,6 +95,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     from hagent_app.backtest import BacktestComponent  # noqa: PLC0415 - import cycle
     from hagent_app.builtin import BuiltinComponent  # noqa: PLC0415 - import cycle
     from hagent_app.chat import ChatComponent  # noqa: PLC0415 - import cycle
+    from hagent_app.chat.model_choice import ModelChoiceCheck  # noqa: PLC0415
     from hagent_app.guardrails.component import (  # noqa: PLC0415 - import cycle
         GuardrailsComponent,
     )
@@ -229,6 +230,10 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         inputs=inputs,
     )
     code.definition_check = agents.definition_check
+    code.model_usable = lambda provider, model: (
+        providers.model_known(provider, model)
+        and providers.model_allowed(provider, model)
+    )
     code.definitions = AcceptedDefinitionWriter(agents.service, lambda: repos.service)
     http.add_routes(code.routes())
     knowledge = KnowledgeComponent(
@@ -413,6 +418,16 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # The conversation transcript of code agents redacts the same values.
     code.secrets = inspect_secrets
     chat.code_state = code.chat_state
+    # The checks of the model choice of a chat message (TASK-161).
+    chat.model_check = ModelChoiceCheck(
+        known=providers.model_known,
+        allowed=providers.model_allowed,
+        efforts=lambda provider, model: (
+            ()
+            if (entry := providers.catalogue.get(provider, model)) is None
+            else entry.reasoning_efforts
+        ),
+    )
     http.add_routes(chat.routes())
     # The pins of chat messages of code agents (TASK-158): the self pin
     # tools, the reply routes, the notice of a new pin and the HA sensor.

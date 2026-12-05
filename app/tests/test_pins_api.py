@@ -40,8 +40,14 @@ class FakeChat:
     off: bool = False
 
     async def send(
-        self, agent_id: str, text: str, *, reply_to: dict[str, Any] | None = None
+        self,
+        agent_id: str,
+        text: str,
+        *,
+        reply_to: dict[str, Any] | None = None,
+        choice: Any = None,
     ) -> dict[str, Any]:
+        del choice
         if self.off:
             raise ApiError(409, "agent_off", "the agent is turned off")
         self.sent.append((agent_id, text, reply_to))

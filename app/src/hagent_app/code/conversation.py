@@ -249,6 +249,8 @@ from hagent_app.code.history import (
     is_refusal,
 )
 from hagent_app.code.memory_store import TreeMemoryStore
+from hagent_app.code.message_model import usable as message_model_usable
+from hagent_app.code.message_model import wake_model, with_chat_model
 from hagent_app.code.precompaction import EVENT as CACHE_EVENT
 from hagent_app.code.precompaction import (
     META_CACHE,
@@ -1375,6 +1377,10 @@ class ConversationParts:
       ``None``: the turn then has no diff check.
     - ``pins``: the pins of the agents (TASK-158), or ``None``: the stall
       pause of a goal then asks the operator nothing (TASK-159).
+    - ``model_usable``: true when the app knows a model (provider, model)
+      and the installation list of allowed models allows it. A turn checks
+      the model choice of its chat messages with it (TASK-161). ``None``
+      takes each choice; the provider still checks each call.
     """
 
     db: Database
@@ -1401,6 +1407,7 @@ class ConversationParts:
     # The lifetime table of the providers, for the cost model of the cache
     # expiry compaction (TASK-99).
     cache_table: Callable[[], CacheTable] = CacheTable
+    model_usable: Callable[[str, str], bool] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1944,6 +1951,7 @@ class ConversationRunner:
         guard = await self._guard_start(agent, turn_id)
         # An accepted core of the check is a new definition version.
         agent = agent if guard is None else guard.agent
+        agent = self._message_model(agent, wake)
         skills = turn_skills(
             await self._accepted_parts(agent.id, guard),
             library=agent.definition.library_skills,
@@ -2076,6 +2084,25 @@ class ConversationRunner:
             goal=goal_open,
             progress=progress,
         )
+
+    def _message_model(self, agent: Agent, wake: Wake) -> Agent:
+        """``agent`` with the model choice of the chat messages of the turn
+        as its chat model (TASK-161, ``message_model.py``). A choice that
+        the app no longer knows or allows falls back to the definition."""
+        choice = wake_model(wake)
+        if choice is None:
+            return agent
+        usable = self.parts.model_usable
+        if not message_model_usable(choice, usable, None):
+            _LOG.warning(
+                "code agent %s: the model %s/%s of a chat message is not "
+                "usable now, so the turn uses the chat model of the definition",
+                agent.id,
+                choice["provider"],
+                choice["model"],
+            )
+            return agent
+        return with_chat_model(agent, choice)
 
     async def _unresolved(
         self,

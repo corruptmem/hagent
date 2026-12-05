@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from hagent_app import json_text
-from hagent_app.chat import queries
+from hagent_app.chat import model_choice, queries
 from hagent_app.http.errors import ApiError, json_response, read_json
 
 if TYPE_CHECKING:
@@ -90,7 +90,10 @@ class ChatApi:
             raise ApiError(
                 400, "invalid_body", f"text has more than {MAX_TEXT} characters"
             )
-        sent = await self._component.send(request.match_info["agent_id"], text)
+        choice = model_choice.parse(body) if isinstance(body, dict) else None
+        sent = await self._component.send(
+            request.match_info["agent_id"], text, choice=choice
+        )
         return self._json(sent, status=202)
 
     def _code_states(self, entries: list[dict[str, Any]]) -> None:

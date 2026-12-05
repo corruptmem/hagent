@@ -62,6 +62,7 @@ from hagent_app.code.guard_service import (
     GuardChecker,
     GuardCheckError,
 )
+from hagent_app.code.message_model import MODEL_KEY
 from hagent_app.code.runtime import CodeOutcome, CodeRuntime, RuntimeParts, quota_of
 from hagent_app.code.runtree import remove_others
 from hagent_app.code.waker import (
@@ -112,6 +113,11 @@ def _reply_to(value: object) -> dict[str, Any] | None:
     return dict(value) if isinstance(value, Mapping) else None
 
 
+def _model_choice(value: object) -> dict[str, Any] | None:
+    """The model choice of a chat message (TASK-161), or ``None``."""
+    return dict(value) if isinstance(value, Mapping) else None
+
+
 IDLE_CHECK_SECONDS = 15.0
 # The longest wait for HA to finish its boot before the first starts.
 RUNNING_WAIT_SECONDS = 600.0
@@ -158,6 +164,9 @@ class CodeComponent:
         self._quota_mb = workspace_quota_mb
         self._max_entries = workspace_max_entries
         self._refusal_fallback = refusal_fallback
+        # True when the app knows a model and allows it (TASK-161): the
+        # check of the model choice of a chat message at the turn start.
+        self.model_usable: Callable[[str, str], bool] | None = None
         self._sandbox = sandbox
         self._repos = repos
         self._envs = envs
@@ -291,6 +300,7 @@ class CodeComponent:
             request.text or "",
             operator=request.operator,
             reply_to=_reply_to(request.caller.get(REPLY_TO)),
+            model=_model_choice(request.caller.get(MODEL_KEY)),
             on_held=on_held,
             on_taken=on_taken,
         )
@@ -608,6 +618,7 @@ class CodeComponent:
                 cache_table=lambda: self.cache_table or CacheTable(),
                 guard=lambda: self.guard_checker(ctx),
                 pins=self.pins,
+                model_usable=self.model_usable,
             )
         )
 

@@ -125,7 +125,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta, tzinfo
 from typing import TYPE_CHECKING, Any, Protocol
@@ -136,6 +137,12 @@ from hagent_app.agents.models import AgentNotFoundError
 from hagent_app.agents.service import AgentReader
 from hagent_app.code import history, wake_store
 from hagent_app.code.contract import fingerprint_part
+from hagent_app.code.message_model import (
+    MODEL_KEY,
+    first_model,
+    hold_other_models,
+    wake_model,
+)
 from hagent_app.code.wake_store import FingerprintRow
 from hagent_app.code.wakes import DAY, Failure, Wake, WarningEntry, admit
 from hagent_app.providers.errors import provider_request_id
@@ -802,6 +809,28 @@ def _take_chat(
     return turn
 
 
+@contextmanager
+def _held_models(
+    conn: sqlite3.Connection,
+    agent_id: str,
+    row: wake_store.WakeRow,
+    now: datetime,
+    model: dict[str, Any] | None,
+) -> Iterator[None]:
+    """Keep the chat messages with a model other than ``model`` out of the
+    take in the block, and store them back in the pending wake after it
+    (TASK-161, ``message_model.py``). The caller holds a transaction."""
+    held = hold_other_models(row.wake, model)
+    try:
+        yield
+    finally:
+        if held:
+            row.wake.chat = sorted(
+                [*row.wake.chat, *held], key=lambda m: str(m.get("at") or "")
+            )
+            wake_store.save(conn, agent_id, row, now.isoformat())
+
+
 async def _free(
     check: Callable[[str], Awaitable[Decimal | None]] | None, agent_id: str
 ) -> bool:
@@ -1045,6 +1074,7 @@ class Waker:
         *,
         operator: bool = False,
         reply_to: Mapping[str, Any] | None = None,
+        model: Mapping[str, Any] | None = None,
         on_held: Callable[[], None] | None = None,
         on_taken: Callable[[], None] | None = None,
     ) -> asyncio.Future[ChatReply]:
@@ -1066,7 +1096,11 @@ class Waker:
 
         ``reply_to`` marks a reply of the operator to a pin (TASK-158): the
         message keeps it, so the turn input names the pin and quotes the
-        pinned message."""
+        pinned message.
+
+        ``model`` is the model choice of the operator for this message
+        (TASK-161, ``message_model.py``): ``provider``, ``model`` and
+        ``reasoning_effort``. The chat route checked it."""
         if not self.enabled():
             raise ChatRefusedError(
                 "code_runtime_missing",
@@ -1095,8 +1129,11 @@ class Waker:
         }
         if operator:
             message["operator"] = True
-        if reply_to is not None:
-            message["reply_to"] = dict(reply_to)
+        message.update(
+            (key, dict(value))
+            for key, value in (("reply_to", reply_to), (MODEL_KEY, model))
+            if value is not None
+        )
         now = self._iso()
 
         def merge(conn: sqlite3.Connection) -> tuple[int, str | None] | None:
@@ -1362,10 +1399,13 @@ class Waker:
                 row = wake_store.load(conn, agent_id)
                 if row.wake.empty() or not _still_on(conn, agent_id):
                     return None
-                if operator:
-                    turn = _take_chat(conn, agent_id, row, now)
-                else:
-                    turn = _take(conn, agent_id, row, now, joining=False)
+                # A new turn takes the model of the oldest chat message;
+                # the messages with another model wait (TASK-161).
+                with _held_models(conn, agent_id, row, now, first_model(row.wake)):
+                    if operator:
+                        turn = _take_chat(conn, agent_id, row, now)
+                    else:
+                        turn = _take(conn, agent_id, row, now, joining=False)
                 if turn is None:
                     # A chat message passes the pacing, so it never waits
                     # here.
@@ -1425,11 +1465,14 @@ class Waker:
                 # The running turn is in the recent turns: it holds the
                 # interval when it is an issues turn. An operator turn
                 # takes chat messages only (TASK-142).
-                joined = (
-                    _take_chat(conn, agent_id, row, now)
-                    if started.operator
-                    else _take(conn, agent_id, row, now, joining=True)
-                )
+                # A chat message with another model than the turn waits
+                # for the next turn (TASK-161).
+                with _held_models(conn, agent_id, row, now, wake_model(started.wake)):
+                    joined = (
+                        _take_chat(conn, agent_id, row, now)
+                        if started.operator
+                        else _take(conn, agent_id, row, now, joining=True)
+                    )
                 if joined is None:
                     return None
                 merged = Wake.from_data(started.wake.to_data())

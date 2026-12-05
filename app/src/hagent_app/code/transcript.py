@@ -125,6 +125,7 @@ from hagent_app.code.history import (
     history_store,
     refusal_hint,
 )
+from hagent_app.code.message_model import message_model
 from hagent_app.code.precompaction import EVENT as CACHE_EVENT
 from hagent_app.code.precompaction import META_CACHE, RUN_SUFFIX
 from hagent_app.code.refusal import EVENT as REFUSAL_EVENT
@@ -550,6 +551,10 @@ def _chat_source(message: Mapping[str, Any]) -> dict[str, Any]:
     reply_to = _reply_ref(message.get("reply_to"))
     if reply_to is not None:
         source["reply_to"] = reply_to
+    model = message_model(message)
+    if model is not None:
+        # The model choice of the operator for the message (TASK-161).
+        source["model"] = model
     return source
 
 

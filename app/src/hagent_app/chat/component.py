@@ -25,6 +25,8 @@ from aiohttp import web
 from hagent_app.agents import Agent, AgentReader
 from hagent_app.chat import queries
 from hagent_app.chat.api import ChatApi
+from hagent_app.chat.model_choice import Choice, ModelChoiceCheck
+from hagent_app.code.message_model import MODEL_KEY
 from hagent_app.http.errors import ApiError
 from hagent_app.providers.errors import BudgetExceededError
 from hagent_app.providers.meter import OperatorTurn, current_operator
@@ -76,6 +78,8 @@ class ChatComponent:
         # conversation turn (TASK-68, ``CodeComponent.chat_state``).
         self.code_state: Callable[[str], dict[str, Any] | None] | None = None
         self.code_wait_seconds = CODE_WAIT_SECONDS
+        # The checks of the model choice of a message (TASK-161).
+        self.model_check = ModelChoiceCheck()
 
     def routes(self) -> list[web.RouteDef]:
         """The routes for ``HttpServer.add_routes``."""
@@ -129,6 +133,7 @@ class ChatComponent:
         text: str,
         *,
         reply_to: dict[str, Any] | None = None,
+        choice: Choice | None = None,
     ) -> dict[str, Any]:
         """Submit one chat message. Return the invocation ID at once, and
         for a code agent the state of its turn (``turn``).
@@ -136,11 +141,24 @@ class ChatComponent:
         ``reply_to`` marks a reply of the operator to a pin of a code agent
         (TASK-158, ``pins/component.py``): the pin, its title and the quoted
         message. The caller data keeps it, so the turn input names the pin.
+
+        ``choice`` is the model choice of the operator for the message
+        (TASK-161, ``model_choice.py``). ``model_check`` checks it; the
+        caller data keeps it as ``model``.
         """
         agent = await self.enabled_agent(agent_id)
         caller: dict[str, Any] = {"chat": True}
         if reply_to is not None:
             caller[queries.REPLY_TO] = reply_to
+        if choice is not None:
+            chat = agent.definition.models.chat
+            stored = self.model_check(
+                choice,
+                (chat.provider, chat.model),
+                code=agent.definition.kind == "code",
+            )
+            if stored is not None:
+                caller[MODEL_KEY] = stored
         request = InvocationRequest(
             agent_id,
             queries.CHAT_SOURCE,

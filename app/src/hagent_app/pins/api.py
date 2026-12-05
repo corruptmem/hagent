@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from hagent_app import json_text
+from hagent_app.chat import model_choice
 from hagent_app.chat.api import MAX_TEXT, REDACTED
 from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.http.users import SUPERVISOR_ADDRESS, USER_HEADER
@@ -103,6 +104,7 @@ class PinsApi:
             text,
             unpin=unpin,
             user=self._user(request),
+            choice=model_choice.parse(body),
         )
         return self._json(sent, status=202)
 
