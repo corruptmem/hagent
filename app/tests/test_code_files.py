@@ -371,7 +371,7 @@ async def test_the_model_gets_the_file_tools_and_run_command(rig: Rig) -> None:
     # TASK-87: a command runs in place, and guarded changes are judged.
     assert "in your working\n  tree" in skill
     assert "copy of the" not in skill
-    assert "goes to the judge" in skill
+    assert "goes to the check" in skill
 
 
 # ------------------------------------------------------------ AC2: protected

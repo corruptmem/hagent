@@ -262,7 +262,7 @@ GOAL_RETRIES = 50
 # runaway detector only (TASK-117).
 TOOL_RETRIES = 25
 DEFERRED_REFUSAL = (
-    "This call needs an approval outside the tool executor, and a code turn "
+    "This call needs a decision outside the tool executor, and a code turn "
     "has none. The tool executor decides each call by the scope of the agent."
 )
 HELPER_INSTRUCTIONS = (
@@ -390,7 +390,8 @@ def _context_tokens(request_context: ModelRequestContext) -> int:
 def refuse_deferred(
     _ctx: RunContext[None], requests: DeferredToolRequests
 ) -> DeferredToolResults:
-    """Refuse each deferred call: approvals and external calls."""
+    """Refuse each deferred call: the harness approval requests and the
+    external calls. hagent has no approvals (TASK-159)."""
     denied = ToolDenied(DEFERRED_REFUSAL)
     return DeferredToolResults(
         approvals={call.tool_call_id: denied for call in requests.approvals},

@@ -13,7 +13,8 @@ agent tools read HA only through the scope check of the ``ha`` group.
 The component keeps the registry data for ``REGISTRY_TTL`` seconds. When HA
 is offline, it returns the last data that it has, with ``stale`` set.
 
-``api/ha/users`` lists the HA users for the approver picker (task-20). It
+``api/ha/users`` lists the HA users for the user picker of the pin notices (task-20,
+TASK-159). It
 sends only the fixed read command ``USERS_COMMAND``, which needs an HA
 administrator token. If HA refuses it or is offline, the route uses the
 ``person`` entities of the state cache, which carry a ``user_id``

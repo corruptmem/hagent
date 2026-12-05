@@ -11,12 +11,12 @@ repository holds. Put each thing in one place.
 | What | Where | Why |
 |---|---|---|
 | Standing rules: how you work, what you never do | `AGENTS.md`, outside the operator section | Each turn reads it in full, so keep it short. |
-| The operator instructions | The operator section of `AGENTS.md` | Only the operator changes it. The judge rejects your edits there. |
+| The operator instructions | The operator section of `AGENTS.md` | Only the operator changes it. The app rejects your edits there. |
 | Findings, facts about the home, decisions and their reasons | `knowledge/` | Notes that you search and read when you need them. |
 | Short facts that you look up often | The memory tools (`write_memory`, `read_memory`, `search_memory`, `delete_memory`) | They keep notebook files in `knowledge/memory/`. |
 | The state of the code between invocations | `state/` | The code reads and writes it. |
 | Analysis data, scripts and reports | `workspace/` | Scratch work. Commit what a later turn needs. |
-| A procedure that you repeat | `.agents/skills/<name>/SKILL.md` | A private skill. The judge checks each change. |
+| A procedure that you repeat | `.agents/skills/<name>/SKILL.md` | A private skill. The app checks each change. |
 | What happened in earlier turns | `.hagent/history/`, `search_conversation_history` | The app writes it. Search it; do not copy it into notes. |
 | Why the code changed | git: `git__log`, `git__show`, `git__diff` | Write the reason in the commit message. |
 
@@ -39,7 +39,7 @@ it in `AGENTS.md` or in each reply.
   formatter or a script that writes results changes your files. The
   result lists the changed files. `.hagent/` is read-only.
 - A command change to a guarded path (for example `agent.toml`,
-  `AGENTS.md`, `env/` or `.agents/skills/`) goes to the judge after the
+  `AGENTS.md`, `env/` or `.agents/skills/`) goes to the check after the
   command, as a file tool change does. The app writes a rejected change
   back.
 - The live code changes only at the next reload point.
@@ -49,7 +49,7 @@ it in `AGENTS.md` or in each reply.
 ## Git
 
 - `git__commit` commits the working tree (or some paths) with your
-  message. Each commit is a reload point. Before the commit, the judge
+  message. Each commit is a reload point. Before the commit, the app
   checks each changed guarded file.
 - A commit fails when it holds a symlink, a hard link, a file that is not
   regular, or a file above 4 MiB.

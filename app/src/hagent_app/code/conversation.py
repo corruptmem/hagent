@@ -425,11 +425,11 @@ shows the error.
 Layout: `AGENTS.md` (your instructions, with the operator section), \
 `agent.toml` (your declarations, and `[core]`: models, budgets, \
 scope), `src/`, `tests/`, `env/`, `knowledge/` (your notes), `state/` (the \
-state of the code), `workspace/`, `.agents/skills/`, `requests/`, and \
-`.hagent/` (history, chat, goal, plan; only the app writes it). A judge \
-model checks each change of `agent.toml`, `AGENTS.md`, `env/` and \
-`.agents/skills/` against the operator instructions. A rejected change \
-goes back, and the result says why.
+state of the code), `workspace/`, `.agents/skills/`, and \
+`.hagent/` (history, chat, goal, plan; only the app writes it). Fixed \
+rules of the app check each change of `agent.toml`, `AGENTS.md`, `env/` \
+and `.agents/skills/` (skill `hagent-definition`). A rejected change goes \
+back, and the result says why.
 
 Skills are deferred capabilities: load one with `load_capability`. The \
 app skills (`hagent-...` and `model-calls`) describe hagent itself. \
@@ -503,7 +503,7 @@ def turn_skills(
 
     ``accepted``: the folder of the accepted private skills (TASK-109,
     ``GuardChecker.publish_skills``). The private skills then come from it,
-    never from the tree, so a skill that the judge has not accepted never
+    never from the tree, so a skill that the app has not accepted never
     loads. ``None``: no guard; the skills of the tree."""
     private: Skills[None] = (
         Skills(SKILLS_FOLDER, missing_directories="skip")
@@ -573,7 +573,7 @@ class CappedRepoContext(RepoContext[None]):
     the agent about the cut (``agent_files_text``).
 
     ``accepted``: the accepted text of the root ``AGENTS.md`` (TASK-109).
-    It replaces the text of the tree, so a change that the judge has not
+    It replaces the text of the tree, so a change that the app has not
     accepted never reaches the instructions. ``""``: no accepted file; a
     note (``NO_ACCEPTED``) takes the place of the text.
     ``None``: no guard; the text of the tree."""

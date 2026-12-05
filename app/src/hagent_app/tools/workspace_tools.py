@@ -133,7 +133,7 @@ class WorkspaceClear(_WorkspaceTool):
 
     An agent uses it after a sandbox run passed the quota or the entry
     limit, when one ``workspace.delete`` for each path is too slow
-    (review-36 L2). Approval rules for ``workspace`` apply.
+    (review-36 L2).
     """
 
     name = "workspace.clear"
@@ -286,7 +286,7 @@ class WorkspaceSaveToStore(_WorkspaceTool):
         if env.knowledge is None:
             msg = "knowledge stores are not available yet"
             raise ToolUnavailableError(msg)
-        # The text from authorize: the content that the approver accepted.
+        # The text from authorize: the content that the scope check passed.
         result = await env.knowledge.write(
             args.store_id,
             args.store_path,

@@ -415,7 +415,9 @@ __pycache__/
 
 # The folders of the layout that hold no file at the start. Git keeps no
 # empty folder, so each gets an empty .gitkeep file.
-_EMPTY_FOLDERS = ("knowledge", "state", "workspace", ".agents/skills", "requests")
+# TASK-159 removed ``requests/`` (the change requests). An old repository
+# keeps the folder; the app no longer reads it.
+_EMPTY_FOLDERS = ("knowledge", "state", "workspace", ".agents/skills")
 
 # The excludes of the app (design-code-first 5.2). They go into the
 # information file of the git directory, so the agent cannot remove them.

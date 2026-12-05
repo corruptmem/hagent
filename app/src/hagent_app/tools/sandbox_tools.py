@@ -5,8 +5,8 @@ sandbox. The agent's workspace (design section 13.5) is the only writable
 folder, at ``/workspace``. The workspace comes from the invocation agent,
 never from the arguments.
 
-The tool sets ``writes``, so a test invocation does not run the code, and
-approval rules for ``sandbox`` and ``sandbox.run`` apply. It sets
+The tool sets ``writes``, so a test invocation does not run the code. It
+sets
 ``audited``, so the audit log records each permitted run with its code.
 
 ``authorize`` checks the group, the workspace group, the runs of this turn,

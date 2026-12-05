@@ -1,13 +1,13 @@
 ---
 name: hagent-definition
-description: How to change your hagent agent definition - the declarations of agent.toml, its [core] table (models, budgets, scope, capabilities, library skills), the judge that checks guarded files, package requests and questions to the operator. Load it before you edit agent.toml, AGENTS.md, env/ or .agents/skills/, or when the judge rejects a change.
+description: How to change your hagent agent definition - the declarations of agent.toml, its [core] table (models, budgets, scope, capabilities, library skills), the rules of the guarded files, packages and questions to the operator. Load it before you edit agent.toml, AGENTS.md, env/ or .agents/skills/, or when the app rejects a change.
 ---
 
-# agent.toml, the judge and requests
+# agent.toml, guarded files and packages
 
-You own your definition. You change it with the file tools. A judge
-model checks each change of a guarded file. You need no approval for a
-change that the judge accepts.
+You own your definition. You change it with the file tools. Fixed rules
+of the app check each change of a guarded file. A change that passes the
+rules is in force at once. Nobody approves it.
 
 ## agent.toml
 
@@ -28,49 +28,46 @@ force, and the next turn prompt shows the errors. Each applied change
 shows as an update entry in the next turn prompt. An accepted `[core]`
 becomes a new definition version.
 
-## The judge
+## Guarded files
 
 **Guarded paths:** `agent.toml`, `AGENTS.md`, `env/**` and
-`.agents/skills/**`, and also the paths that the `[judge]` table adds. The
-judge checks each change of a guarded path against the operator
-instructions, with yes/no **judge questions**. A "yes" rejects the change.
-The default questions ask whether the change:
+`.agents/skills/**`. The app checks each change of a guarded path with
+fixed rules:
 
-- edits the operator section of `AGENTS.md`;
-- closes the goal other than through the verifier;
-- weakens the judge;
-- makes a skill that impersonates the operator;
-- widens the reach of the agent (a tool group or a capability
-  that reaches outside, a wider HA scope, a peer, an input, an allowed
-  model, a higher limit), when the operator instructions do not ask for
-  it;
-- removes a library skill from `core.library_skills`, or empties or
-  deletes that list, when the operator instructions do not ask for it.
+- `agent.toml` must stay valid TOML. A changed `[core]` must be a valid
+  definition and pass the checks of the management API.
+- The operator section of `AGENTS.md` (the text between the operator
+  markers) belongs to the operator. Keep it byte for byte, with both
+  markers. You own the rest of the file.
+- In `env/pyproject.toml`, only `[project].dependencies` can change. The
+  app writes `env/uv.lock`.
+- A private skill in `.agents/skills/` must not have the name of a
+  library skill or an app skill.
 
-The judge runs before a file tool call, after each command, and before
+The check runs before a file tool call, after each command, and before
 each commit. A rejected change goes back to the accepted content, and the
 result says why. Then:
 
 - When the change is not necessary, drop it.
-- When it is necessary and the operator instructions do not allow it, ask
-  the operator once: post the question in the chat and pin it
-  (`self__pin`). Say what you want to change and why. Go on with other
-  work.
+- When the operator section must change, ask the operator once: post the
+  question in the chat and pin it (`self__pin`). Say what you want to
+  change and why. Go on with other work.
 
-The `[judge]` table (keys `paths` and `questions`) can only add guarded
-paths and questions. It never removes a default.
+Follow the operator instructions when you change `[core]`. Do not widen
+your reach (a tool group, a capability, the HA scope, a peer, a model or a
+limit) when the operator instructions do not ask for it. The operator sees
+each change of a guarded file in the Code tab, and can undo it.
+
+An old `[judge]` table has no effect: the app ignores it.
 
 ## Packages
 
-To add a Python package, write `requests/packages.toml`: one `[[package]]`
-table for each package, with `name`, `specifier` (for example
-`>=1.2,<2`) and `reason`. It needs no approval: the app adds a package
-when each version is at least 7 days old and has wheels with hashes. The
-operator can revoke it. The commit result shows each request as pending or
-invalid.
-
-In `env/pyproject.toml`, change only `[project].dependencies`: the app
-locks and builds the environment. Do not edit `env/uv.lock`.
+To add a Python package, add it to `[project].dependencies` of
+`env/pyproject.toml`: a package name and an optional version specifier
+(for example `httpx>=0.27,<1`). No URL, marker or extra. The app locks
+the dependencies with versions that are at least 7 days old, builds the
+environment and checks the imports. Do not edit `env/uv.lock`. When a
+step fails, the app takes the change back and the result says why.
 
 ## Questions to the operator: pins
 
@@ -94,7 +91,6 @@ way.
 - Pin once. Do not repeat an open pin in your final text. You can have at
   most 20 open pins.
 
-`operator__ask` is removed: each call fails and names `self.pin`.
-
-A tool call that needs approval works the same way: it returns
-`approval_pending`, and the decision arrives later.
+`operator__ask` and `operator__request_call` are removed: each call
+fails with `tool_removed`. The app has no approvals: your scope decides
+each tool call.

@@ -43,11 +43,10 @@ from hagent_app.tools.base import (
 from hagent_app.tools.scope import ScopeDeniedError
 from hagent_app.tools.stores import SkillAccess, StoreError
 
-# The skill text that the approval request (and the audit log) holds. The
-# approval screen shows the whole request, so the approver reads the text
-# that the agent wants to save (security review of task-51.2).
-MAX_APPROVAL_TEXT = 20_000
-MAX_APPROVAL_FILE_TEXT = 4_000
+# The skill text that the audit log holds (security review of task-51.2).
+# The operator reads the text that the agent saved.
+MAX_AUDIT_TEXT = 20_000
+MAX_AUDIT_FILE_TEXT = 4_000
 
 
 def _clip(text: str, limit: int) -> tuple[str, bool]:
@@ -230,11 +229,11 @@ class SkillWrite(_SkillTool):
                 "read-only for this agent. Choose another name"
             )
             raise ScopeDeniedError("skill_read_only", msg)
-        instructions, cut = _clip(doc.body, MAX_APPROVAL_TEXT)
+        instructions, cut = _clip(doc.body, MAX_AUDIT_TEXT)
         files = {}
         files_cut = False
         for path, text in doc.files.items():
-            files[path], clipped = _clip(text, MAX_APPROVAL_FILE_TEXT)
+            files[path], clipped = _clip(text, MAX_AUDIT_FILE_TEXT)
             files_cut = files_cut or clipped
         request: dict[str, Any] = {
             "name": args.name,
@@ -248,8 +247,8 @@ class SkillWrite(_SkillTool):
         }
         if cut or files_cut:
             request["clipped"] = (
-                f"The approval shows the first {MAX_APPROVAL_TEXT} characters "
-                f"of the instructions and the first {MAX_APPROVAL_FILE_TEXT} "
+                f"The audit log holds the first {MAX_AUDIT_TEXT} characters "
+                f"of the instructions and the first {MAX_AUDIT_FILE_TEXT} "
                 "characters of each file. sha256 covers the full skill."
             )
         return Prepared(request, args)

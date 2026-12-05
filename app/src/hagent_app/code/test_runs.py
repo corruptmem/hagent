@@ -33,7 +33,7 @@ worker:
 - The run of a command of a turn gets a channel to the app: it inherits
   a control socket (``code/cli_channel.py``, TASK-84). The ``hagent``
   program and the client library call the tools through it, with the rules
-  of a call from code: scope check, audit row, no approval, dry-run writes
+  of a call from code: scope check, audit row, dry-run writes
   unless the process asks for ``live``, and shadow stays shadow. A run
   without it has no channel: a call of the client library fails with
   ``no_channel``. ``HAGENT_MODE`` is ``test``.
@@ -157,7 +157,7 @@ def env_of_test_runs(extra: Mapping[str, str] | None = None) -> dict[str, str]:
 HAGENT_SCRIPT = f"""#!/bin/sh
 if [ ! -f {ENV_SITE}/hagent/__main__.py ]; then
   echo 'hagent: the client library of this environment has no hagent CLI;' \\
-    'ask the operator to approve the new environment lock' >&2
+    'the app updates it at its next start' >&2
   exit 127
 fi
 exec python -m hagent "$@"
