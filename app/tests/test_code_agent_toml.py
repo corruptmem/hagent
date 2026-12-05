@@ -382,11 +382,44 @@ def test_the_old_names_are_read_as_triggers_with_a_note() -> None:
 
 
 def test_old_names_without_wake_get_the_default_wake_of_a_day() -> None:
-    decl = valid("[[schedules]]\nid = 'tick'\nevery_seconds = 300\n")
+    decl = valid(
+        "[[schedules]]\nid = 'tick'\nevery_seconds = 300\n"
+        "[core]\nname = 'Coder'\n[core.wake_up]\n"
+    )
     assert decl.triggers["wake"]["every_seconds"] == 86400
     assert decl.triggers["wake"]["deliver"] == "conversation"
     # A file with no old name and no trigger has no wake-up.
     assert valid('entry = "agent:handle"').triggers == {}
+
+
+def test_a_later_schedules_table_brings_no_default_wake() -> None:
+    """Only a file before TASK-160 gets the default wake. A file in the
+    trigger form with a new ``[[schedules]]`` table gets no second wake,
+    and a file whose agent deleted the wake trigger gets none back."""
+    schedule = "[[schedules]]\nid = 'tick'\nevery_seconds = 300\n"
+    with_wake = (
+        "[[triggers]]\nid = 'wake'\ntype = 'time'\nevery_seconds = 86400\n"
+        "deliver = 'conversation'\n" + schedule
+    )
+    decl = valid(with_wake)
+    assert set(decl.triggers) == {"wake", "tick"}
+    assert set(valid(schedule).triggers) == {"tick"}
+    for text in (with_wake, schedule):
+        after = parse(rewrite(text.encode()))
+        assert isinstance(after, Declarations)
+        assert after.triggers == valid(text).triggers
+        assert "wake_turn" not in after.triggers
+    assert "wake" not in tomllib.loads(rewrite(schedule.encode()).decode())
+
+
+def test_the_rewrite_keeps_a_file_with_a_date() -> None:
+    """A value with no TOML form in the render (a date) never stops the
+    repository sync: the file stays as it is."""
+    data = (
+        b"[[schedules]]\nid = 'once'\nat = 2026-01-01T00:00:00Z\n"
+        b"data = { when = 2026-01-01T00:00:00Z }\n"
+    )
+    assert rewrite(data) == data
 
 
 def test_the_wake_trigger_takes_another_id_when_wake_is_taken() -> None:

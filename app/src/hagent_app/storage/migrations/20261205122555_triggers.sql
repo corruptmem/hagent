@@ -27,8 +27,12 @@
 -- 3. Declared IDs. A code agent had one declared ID space for each kind.
 --    Triggers share one space: a subscription whose declared ID is also
 --    the declared ID of a schedule of the same agent gets the suffix
---    '_event'. The alias of the old names in agent.toml and the rewrite of
---    the file (repos/trigger_rewrite.py) do the same.
+--    '_event'. When that ID is taken by another declared ID of the agent
+--    (of either kind), the suffix is '_event_2', then '_event_3', up to
+--    '_event_9', then '_event_' and the item ID. The alias of the old
+--    names in agent.toml and the rewrite of the file
+--    (repos/trigger_rewrite.py, event_id) use the same rule up to
+--    '_event_9'.
 -- 4. Wake-up. Each live agent whose current core sets
 --    wake_up.min_interval_seconds gets a time trigger with every_seconds
 --    of that interval and deliver 'conversation'. Its instructions are
@@ -135,7 +139,22 @@ SELECT
                 WHERE o.agent_id = s.agent_id AND o.kind = 'schedule'
                     AND o.declared_id = s.declared_id
             )
-            THEN s.declared_id || '_event'
+            THEN COALESCE(
+                (
+                    SELECT s.declared_id || '_event' || c.column2
+                    FROM (VALUES (1, ''), (2, '_2'), (3, '_3'), (4, '_4'),
+                        (5, '_5'), (6, '_6'), (7, '_7'), (8, '_8'), (9, '_9'))
+                        AS c
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM scheduler_items AS t
+                        WHERE t.agent_id = s.agent_id
+                            AND t.declared_id = s.declared_id || '_event' || c.column2
+                    )
+                    ORDER BY c.column1
+                    LIMIT 1
+                ),
+                s.declared_id || '_event_' || s.id
+            )
         ELSE s.declared_id
     END
 FROM scheduler_items AS s;

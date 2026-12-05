@@ -19,7 +19,8 @@ Terms:
   file had the default wake of 24 hours when it had no ``[wake]``, also
   with no schedule and no subscription. The signal holds until the first
   core sync, so the app adds the default wake once: an agent that deletes
-  its wake trigger later does not get it back.
+  its wake trigger later does not get it back. Only this signal adds the
+  default wake. A ``[[schedules]]`` table in a later file does not.
 
 This module serves two readers:
 
@@ -37,7 +38,9 @@ This module serves two readers:
 
 from __future__ import annotations
 
+import itertools
 import tomllib
+from collections.abc import Collection
 from typing import Any
 
 from hagent_app.repos.render import _header, _key, _value
@@ -46,6 +49,8 @@ OLD_NAMES = ("schedules", "subscriptions", "wake")
 CORE_KEY = "core"
 OLD_CORE_FIELD = "wake_up"
 WAKE_ID = "wake"
+EVENT_SUFFIX = "_event"
+EVENT_ID_TRIES = 9
 WAKE_EVERY_SECONDS = 86_400
 WAKE_INSTRUCTIONS = (
     "This is your regular wake-up turn. Check that your code still serves "
@@ -84,13 +89,14 @@ def old_names(
     ``[[schedules]]`` become time triggers and ``[[subscriptions]]`` event
     triggers (``kind`` goes), with the same IDs and the default delivery
     ``code``. ``[wake]`` becomes the wake trigger with its cron expression.
-    A file with ``[[schedules]]`` or ``[[subscriptions]]`` and no
-    ``[wake]`` had the default wake of 24 hours: it gets the wake trigger
-    with ``every_seconds = 86400``. When ``wake`` is taken, the wake
-    trigger is ``wake_turn``. A file before TASK-160 (``before``; by
-    default read from its ``[core]``) with no old name gets the wake trigger
-    too. A wrong shape stays, so that the model check of the parser names
-    it.
+    A file before TASK-160 (``before``; by default read from its
+    ``[core]``) with no ``[wake]`` had the default wake of 24 hours: it gets
+    the wake trigger with ``every_seconds = 86400``. A later file with
+    ``[[schedules]]`` or ``[[subscriptions]]`` gets no default wake, so that
+    a deleted wake trigger does not come back and a file with a wake trigger
+    does not get a second one. When ``wake`` is taken, the wake trigger is
+    ``wake_turn``. A wrong shape stays, so that the model check of the
+    parser names it.
     """
     old = before_triggers(raw) if before is None else before
     if not any(name in raw for name in OLD_NAMES) and not old:
@@ -105,6 +111,20 @@ def old_names(
     return out, True
 
 
+def event_id(base: str, taken: Collection[Any]) -> str:
+    """The ID of a subscription whose ID is also the ID of a schedule: the
+    first of ``<base>_event``, ``<base>_event_2``, ``<base>_event_3`` and so
+    on that is not in ``taken`` (the old IDs of both kinds). The migration
+    ``20261205122555_triggers`` uses the same rule for the first
+    ``EVENT_ID_TRIES`` candidates, so that the stored items and the file
+    keep the same IDs."""
+    for n in itertools.count(1):
+        found = f"{base}{EVENT_SUFFIX}" if n == 1 else f"{base}{EVENT_SUFFIX}_{n}"
+        if found not in taken:
+            return found
+    raise AssertionError  # pragma: no cover
+
+
 def _converted(raw: dict[str, Any], before: bool = False) -> list[Any]:
     """The triggers of the old names of ``raw``, in file order: the
     schedules, the subscriptions, then the wake trigger. ``before`` marks a
@@ -115,18 +135,21 @@ def _converted(raw: dict[str, Any], before: bool = False) -> list[Any]:
         for item in raw.get("schedules") or []
     ]
     times = {t.get("id") for t in found if isinstance(t, dict)}
+    subscriptions = [s for s in raw.get("subscriptions") or [] if isinstance(s, dict)]
+    taken = times | {s.get("id") for s in subscriptions}
+    taken |= {t.get("id") for t in raw.get("triggers") or [] if isinstance(t, dict)}
     for item in raw.get("subscriptions") or []:
         if isinstance(item, dict):
             fields = {k: v for k, v in item.items() if k != "kind"}
             if fields.get("id") in times:
                 # One ID space for both kinds: the migration of the stored
-                # items gives the event trigger the same suffix.
-                fields["id"] = f"{fields['id']}_event"
+                # items gives the event trigger the same ID.
+                fields["id"] = event_id(str(fields["id"]), taken)
             found.append({"type": "event", **fields})
         else:
             found.append(item)
     wake = raw.get("wake")
-    if wake is None and (before or "schedules" in raw or "subscriptions" in raw):
+    if wake is None and before:
         wake = {"every_seconds": WAKE_EVERY_SECONDS}
     if isinstance(wake, dict):
         listed = [*(raw.get("triggers") or []), *found]
@@ -157,7 +180,11 @@ def _old_table(name: str) -> bool:
 
 def _without_old(text: str) -> str:
     """``text`` without each table of an old name (its header, its body and
-    its sub-tables), up to the next table that is not one."""
+    its sub-tables), up to the next table that is not one.
+
+    ``_header`` reads each line that starts with ``[`` as a header, also a
+    line inside a multi-line array or string. The parse-and-compare check
+    of ``rewrite`` catches a wrong cut: the file then stays as it is."""
     out: list[str] = []
     inside = False
     for line in text.splitlines(keepends=True):
@@ -177,14 +204,28 @@ def _table(trigger: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _blocks(added: list[Any]) -> str | None:
+    """The ``[[triggers]]`` tables of ``added``, or ``None`` when an entry
+    is not a table or holds a value with no TOML form here (for example a
+    date). The parser refuses such a file and names the value."""
+    if not all(isinstance(t, dict) for t in added):
+        return None
+    try:
+        return "\n".join(_table(t) for t in added)
+    except TypeError, ValueError:
+        return None
+
+
 def rewrite(data: bytes) -> bytes:
     """``agent.toml`` with the old names written as ``[[triggers]]``.
 
     A file before TASK-160 with no old name gets the wake trigger. It
     returns ``data`` unchanged when the file is not UTF-8 or not valid
     TOML, has no old name and is not a file before TASK-160, holds an old
-    name in a form that is not a table (for example an inline array), or
-    when the result does not read as the same file through ``old_names``.
+    name in a form that is not a table (for example an inline array), holds
+    a value that the render cannot write (for example a date), or when the
+    result does not read as the same file through ``old_names``. It never
+    raises, so that the repository sync goes on.
     The new tables go after the other text; the core sync moves the core to
     the end again.
     """
@@ -198,11 +239,10 @@ def rewrite(data: bytes) -> bytes:
     old = before_triggers(parsed)
     if not any(name in parsed for name in OLD_NAMES) and not old:
         return data
-    added = _converted(parsed, old)
-    if not all(isinstance(t, dict) for t in added):
+    blocks = _blocks(_converted(parsed, old))
+    if blocks is None:
         return data
     rest = _without_old(text).rstrip()
-    blocks = "\n".join(_table(t) for t in added)
     result = f"{rest}\n\n{_COMMENT}{blocks}" if rest else f"{_COMMENT}{blocks}"
     after = _loads(result)
     if after is None or old_names(parsed, old)[0] != after:

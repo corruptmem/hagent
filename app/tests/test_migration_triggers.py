@@ -50,6 +50,11 @@ id = "rooms"
 kind = "state"
 entities = ["sensor.room_a_temperature", "sensor.room_b_temperature"]
 debounce_seconds = 30
+
+[core]
+name = "Coder"
+
+[core.wake_up]
 """
 
 
@@ -287,6 +292,74 @@ def test_declared_items_match_the_alias_of_agent_toml(tmp_path: Path) -> None:
     # The default wake of 24 hours becomes a conversation trigger.
     assert decl.triggers["wake"]["every_seconds"] == 86400
     assert decl.triggers["wake"]["deliver"] == "conversation"
+
+
+def test_a_taken_event_id_gets_a_free_suffix(tmp_path: Path) -> None:
+    """A schedule ``x``, a schedule ``x_event`` and a subscription ``x``:
+    the subscription gets ``x_event_2`` in the database and in the alias,
+    and the migration does not fail on the unique index."""
+    conn = _db_before(tmp_path)
+    code = old_agent(
+        conn,
+        store.parse_definition(json.dumps(definition(name="Clash", kind="code"))),
+    )
+    _item(
+        conn,
+        "x1",
+        code.id,
+        "schedule",
+        {"type": "cron", "cron": "0 4 * * *"},
+        declared_id="x",
+    )
+    _item(
+        conn,
+        "x2",
+        code.id,
+        "schedule",
+        {"type": "cron", "cron": "0 5 * * *"},
+        declared_id="x_event",
+    )
+    _item(
+        conn,
+        "x3",
+        code.id,
+        "subscription",
+        {"event_type": "door_opened"},
+        declared_id="x",
+    )
+    conn.commit()
+    _apply(conn)
+    rows = {r["declared_id"]: r["spec"] for r in _rows(conn).values()}
+    assert set(rows) == {"x", "x_event", "x_event_2"}
+    toml = b"""
+[[schedules]]
+id = "x"
+cron = "0 4 * * *"
+
+[[schedules]]
+id = "x_event"
+cron = "0 5 * * *"
+
+[[subscriptions]]
+id = "x"
+kind = "event"
+event_type = "door_opened"
+"""
+    decl = parse(toml)
+    assert isinstance(decl, Declarations)
+    assert set(decl.triggers) == set(rows)
+    assert decl.triggers["x_event_2"]["event_type"] == "door_opened"
+    stored = Declarations.from_data(
+        "sha",
+        {
+            "schedules": {
+                "x": {"type": "cron", "cron": "0 4 * * *"},
+                "x_event": {"type": "cron", "cron": "0 5 * * *"},
+            },
+            "subscriptions": {"x": {"event_type": "door_opened"}},
+        },
+    )
+    assert set(stored.triggers) == {*rows, "wake"}
 
 
 def test_wake_up_becomes_a_conversation_trigger(tmp_path: Path) -> None:

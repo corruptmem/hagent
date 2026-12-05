@@ -68,6 +68,7 @@ from hagent_app.repos.trigger_rewrite import (
     WAKE_INSTRUCTIONS,
     WAKE_NOTE,
     before_triggers,
+    event_id,
     old_names,
 )
 from hagent_app.tools.store_tools import (
@@ -440,8 +441,10 @@ def _stored_triggers(data: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     found: dict[str, dict[str, Any]] = {}
     for key, spec in (data.get("schedules") or {}).items():
         found[str(key)] = legacy_spec("schedule", spec)
-    for key, spec in (data.get("subscriptions") or {}).items():
-        name = str(key) if str(key) not in found else f"{key}_event"
+    subscriptions = data.get("subscriptions") or {}
+    taken = {*found, *(str(k) for k in subscriptions)}
+    for key, spec in subscriptions.items():
+        name = str(key) if str(key) not in found else event_id(str(key), taken)
         found[name] = legacy_spec("subscription", spec)
     wake = data.get("wake")
     # Key presence, not a value: the release before TASK-160 stored each
