@@ -1,6 +1,3 @@
-import type { WakeUpView } from "../../api/types";
-import { when } from "./format";
-
 /** A duration in seconds as days, hours or minutes. */
 export function duration(seconds: number | undefined): string {
   if (seconds === undefined) return "?";
@@ -9,24 +6,9 @@ export function duration(seconds: number | undefined): string {
   return `${String(Math.round(seconds / 60))} min`;
 }
 
-/** The minimum wake-up of an agent as a short text (design section 14). */
-export function wakeUpText(w: WakeUpView): string {
-  if (w.min_interval_seconds === null) return "off";
-  return `after ${duration(w.min_interval_seconds)} with no fallback invocation`;
-}
-
-/** The next wake-up time. */
-export function nextWakeUp(w: WakeUpView): string {
-  return w.next_wake_up_at ? when(w.next_wake_up_at) : "none";
-}
-
-/** The last fallback invocation. */
-export function lastFallback(w: WakeUpView): string {
-  return w.last_fallback_at ? when(w.last_fallback_at) : "none";
-}
-
-/** The words of each review reason (task-59). */
+/** The words of each review reason (task-59, TASK-160). */
 const REVIEW_WORDS: Record<string, string> = {
+  trigger: "trigger (conversation)",
   wake_up: "wake-up",
   instructions_changed: "review (instructions changed)",
   manual: "review (manual)",
@@ -49,7 +31,8 @@ function field(value: unknown, key: string): unknown {
  * The review reason of a stored request (task-59): the reason in
  * `data.review` for the sources that the app writes it for. A schedule
  * needs the mark of the scheduler in `caller.review`. An old wake-up row
- * without a reason is a wake-up.
+ * without a reason is a wake-up. A trigger that delivers to the
+ * conversation has the reason `trigger` (TASK-160).
  */
 export function requestReview(source: string, request: unknown): string | null {
   if (!["review", "system", "schedule"].includes(source)) return null;

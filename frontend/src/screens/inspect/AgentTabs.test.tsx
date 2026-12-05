@@ -83,18 +83,28 @@ function inspectReply(
       return ok({ backtests: [] });
     case `${RULES}/${RULE_ID}/trials`:
       return ok({ trials: [] });
-    case "/api/inspect/schedules":
+    case "/api/inspect/triggers":
       return ok({
-        items: [],
-        reviews: [],
-        wake_ups: [
+        items: [
           {
+            id: "w1",
             agent_id: AGENT_ID,
-            min_interval_seconds: 86400,
-            last_fallback_at: null,
-            next_wake_up_at: "2026-11-23T10:00:00+00:00",
+            declared_id: null,
+            type: "time",
+            deliver: "conversation",
+            instructions: null,
+            spec: { type: "time", every_seconds: 86400 },
+            enabled: true,
+            next_due_at: "2026-11-23T10:00:00+00:00",
+            run_at: null,
+            created_at: "2026-11-15T00:00:00+00:00",
+            updated_at: "2026-11-15T00:00:00+00:00",
+            last_run: null,
+            last_event: null,
           },
         ],
+        runs: [],
+        events: [],
       });
     case `/api/inspect/agents/${AGENT_ID}/permissions`:
       return ok(PERMISSIONS);
@@ -143,8 +153,8 @@ const TABS: {
     filter: null,
   },
   {
-    tab: "schedules",
-    request: (c) => hasAgentFilter(c, "/api/inspect/schedules"),
+    tab: "triggers",
+    request: (c) => hasAgentFilter(c, "/api/inspect/triggers"),
     filter: null,
   },
   {
@@ -196,12 +206,13 @@ describe("inspect tabs on the agent view", () => {
     },
   );
 
-  it("the schedules tab shows the minimum wake-up of the agent", async () => {
+  it("the old schedules tab goes to the triggers of the agent", async () => {
     const api = fakeApi(inspectReply);
     renderApp(`/agents/${AGENT_ID}/schedules`);
-    const table = await screen.findByRole("table", { name: "Minimum wake-up" });
-    expect(table).toHaveTextContent("after 1 d with no fallback invocation");
-    expect(hasAgentFilter(api.calls, "/api/inspect/schedules")).toBe(true);
+    const table = await screen.findByRole("table", { name: "Triggers" });
+    expect(table).toHaveTextContent("every 1 d");
+    expect(table).toHaveTextContent("conversation");
+    expect(hasAgentFilter(api.calls, "/api/inspect/triggers")).toBe(true);
   });
 
   it("shows all thirteen tabs in four groups, each with its own URL", async () => {
@@ -220,7 +231,7 @@ describe("inspect tabs on the agent view", () => {
     expect(groups).toEqual([
       ["Talk", ["chat", "workspace"].map(at)],
       ["Activity", ["invocations", "approvals", "outputs", "cost"].map(at)],
-      ["Automation", ["pipeline", "rules", "schedules"].map(at)],
+      ["Automation", ["pipeline", "rules", "triggers"].map(at)],
       ["Setup", ["", "versions", "permissions", "test"].map(at)],
     ]);
     // Every inspect tab is one of them.

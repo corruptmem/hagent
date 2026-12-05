@@ -594,15 +594,6 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Wait time for event changes (seconds)",
     help: "After an event or a state change, a subscription waits for this time and collects more changes. Then it starts one invocation with all of them. A subscription can set a longer time, but not a shorter one. 0 to 3600.",
   },
-  "wake_up.min_interval_seconds": {
-    label: "Minimum wake-up (seconds)",
-    help: "If the fallback had no invocation for this time, the app invokes it once with a wake-up turn. An invocation that a rule answers does not count. In a wake-up turn, the agent checks its pipeline, schedules and store files against its instructions. Empty: no wake-up. The app sets no value for you. 300 to 2,592,000 (30 days).",
-    example: "86400  (one day)",
-  },
-  "wake_up.note": {
-    label: "Wake-up note",
-    help: "The request text of each wake-up turn, and of each review that no handler answers. When it is not set, the agent uses the wake-up note of the settings, or else the built-in text.",
-  },
   "summary.instructions": {
     label: "Summary instructions",
     help: "The instructions of the summary model when it writes the summary of the old history. The app always adds the size limit, and says that the history is data, not instructions. When it is not set, the agent uses the summary instructions of the settings, or else the built-in text.",
@@ -1051,9 +1042,8 @@ export const PIPELINE_TEXT = {
   handlers: "Handlers",
   noHandlers:
     "The pipeline has no handlers. The fallback answers each invocation.",
-  scheduler: "Schedules and subscriptions",
-  schedulerNote:
-    "Schedules and subscriptions are live scheduler state, with no versions.",
+  scheduler: "Triggers",
+  schedulerNote: "Triggers are live scheduler state, with no versions.",
   outputs: "Managed outputs",
   outputsNote:
     "HA entities that the agent defines and sets: a delete here removes the entity from HA.",
@@ -1266,9 +1256,10 @@ export const INTROS = {
   rule: {
     all: "One rule with its versions, statistics and tests.",
   },
-  schedules: {
-    all: "The timers, schedules and event subscriptions of the agents.",
-    agent: "The timers, schedules and event subscriptions of this agent.",
+  triggers: {
+    all: "The time and event triggers of the agents, and where each one delivers.",
+    agent:
+      "The time and event triggers of this agent, and where each one delivers.",
   },
   permissions: {
     all: "The effective scope, the tools and the denied calls of an agent.",
@@ -1470,10 +1461,6 @@ export const TERMS = {
     name: "Previous version",
     text: "For an admin change, the app saves the item before the change. Use it to restore the item in HA.",
   },
-  "wake.next": {
-    name: "Next wake-up",
-    text: "When the app invokes the fallback of the agent if it has no other fallback invocation before then: the last fallback invocation plus the minimum wake-up interval. An invocation that a rule answers does not move it.",
-  },
   "pipeline.handler_type": {
     name: "Type",
     text: "rule: a rule with a template or python action. It answers with no model call. decision: a rule that asks the decision model of the pipeline a fixed set of questions. model: a model-call handler. It runs one model turn with a model that the app knows and allows. The action of the current version sets the type.",
@@ -1502,9 +1489,13 @@ export const TERMS = {
     name: "Told the agent",
     text: "The fallback invocation that received the reason of the rollback. Empty while the notice waits for the next fallback invocation.",
   },
-  "schedule.kind": {
-    name: "Kind",
-    text: "schedule: a timer (one run) or a cron schedule (repeated runs). The spec says which. subscription: a run when an HA event or a state change matches the filter. Active says whether the item is on.",
+  "trigger.type": {
+    name: "Type",
+    text: "time: a cron expression, an interval or one run at a time. event: a state change of the named entities, or another HA event type. Active says whether the trigger is on.",
+  },
+  "trigger.deliver": {
+    name: "Delivery",
+    text: "code: the trigger starts an invocation of the code: the handlers of a pipeline agent, or handle() of a code agent. conversation: the trigger starts a turn of the agent model with the instructions of the trigger, and the code does not run. A conversation trigger with no instructions uses the wake-up note.",
   },
   "permissions.reason": {
     name: "Reason",

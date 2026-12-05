@@ -42,7 +42,7 @@ import {
 } from "../components/ui";
 import { InspectListLink, InvocationLink, RuleLink } from "./inspect/common";
 import { formatRate, formatUsd, useAgentNames, when } from "./inspect/format";
-import { duration, nextWakeUp } from "./inspect/reviewText";
+import { duration } from "./inspect/reviewText";
 
 /** The longest rollback reason that the app takes (docs/api.md). */
 const MAX_REASON = 500;
@@ -89,16 +89,9 @@ function AuthorText({ author }: { author: string | null }) {
 }
 
 /** The core of the agent in short, with a link to its editor. */
-function CoreSummary({
-  agentId,
-  pipeline,
-}: {
-  agentId: string;
-  pipeline: PipelineData | undefined;
-}) {
+function CoreSummary({ agentId }: { agentId: string }) {
   const agent = useQuery(agentQuery(agentId));
   const d: AgentDefinition | undefined = agent.data?.definition;
-  const wake = pipeline?.wake_up;
   return (
     <Card
       title={PIPELINE_TEXT.core}
@@ -130,15 +123,6 @@ function CoreSummary({
                   d.guardrails.rollback.window_seconds,
                 )}`
               : "off"}
-          </dd>
-          <dt>Minimum wake-up</dt>
-          <dd>
-            {d.wake_up.min_interval_seconds === null
-              ? "off"
-              : `after ${duration(d.wake_up.min_interval_seconds)} with no fallback invocation`}
-            {wake && wake.min_interval_seconds !== null
-              ? `, next ${nextWakeUp(wake)}`
-              : ""}
           </dd>
         </dl>
       ) : agent.isPending ? (
@@ -663,12 +647,11 @@ export function Pipeline({ agentId }: { agentId: string }) {
   const pipeline = useQuery(pipelineQuery(agentId));
   const nameOf = useHandlerNames(pipeline.data);
   const data = pipeline.data;
-  const scheduled =
-    (data?.schedules?.length ?? 0) + (data?.subscriptions?.length ?? 0);
+  const scheduled = data?.triggers?.length ?? 0;
   return (
     <section className="pipeline">
       <Intro id="pipeline" />
-      <CoreSummary agentId={agentId} pipeline={data} />
+      <CoreSummary agentId={agentId} />
       <ErrorMessage error={pipeline.error} />
       {data ? (
         <>
@@ -699,8 +682,8 @@ export function Pipeline({ agentId }: { agentId: string }) {
           <h3>{PIPELINE_TEXT.scheduler}</h3>
           <p className="muted">
             {PIPELINE_TEXT.schedulerNote}{" "}
-            <InspectListLink tab="schedules">
-              {`${String(scheduled)} items`}
+            <InspectListLink tab="triggers">
+              {`${String(scheduled)} triggers`}
             </InspectListLink>
           </p>
           <h3>{PIPELINE_TEXT.outputs}</h3>

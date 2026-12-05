@@ -17,7 +17,7 @@ export type AgentTabPath =
   | "cost"
   | "pipeline"
   | "rules"
-  | "schedules"
+  | "triggers"
   | "versions"
   | "permissions"
   | "test";
@@ -49,7 +49,7 @@ export const AGENT_TAB_GROUPS: {
     tabs: [
       ["pipeline", "Pipeline"],
       ["rules", "Rules"],
-      ["schedules", "Schedules"],
+      ["triggers", "Triggers"],
     ],
   },
   {

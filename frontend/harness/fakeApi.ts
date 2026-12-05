@@ -20,7 +20,7 @@ import {
   invocationPage,
   invocationSummary,
   permissionsOf,
-  schedulesOf,
+  triggersOf,
   traceOf,
 } from "./seed/inspect";
 import {
@@ -312,7 +312,7 @@ const GET: Route[] = [
     },
   ],
   [/^api\/inspect\/audit$/, (_m, q) => ok(auditList(q))],
-  [/^api\/inspect\/schedules$/, (_m, q) => ok(schedulesOf(q))],
+  [/^api\/inspect\/triggers$/, (_m, q) => ok(triggersOf(q))],
   [/^api\/inspect\/cost$/, (_m, q) => ok(costReport(q))],
   [
     /^api\/inspect\/agents\/(\w+)\/permissions$/,

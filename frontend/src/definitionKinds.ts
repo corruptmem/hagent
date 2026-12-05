@@ -26,7 +26,6 @@ export const RETIRED_FOR_CODE: readonly string[] = [
   "retrieval",
   "knowledge.inject_main",
   "budget.max_tokens",
-  "wake_up",
   "summary",
   "models.summary",
 ];

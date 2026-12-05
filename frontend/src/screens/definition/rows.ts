@@ -62,12 +62,12 @@ export const SECTIONS: Section[] = [
   {
     id: "scheduling",
     title: SECTION.scheduling,
-    prefixes: ["scheduling", "wake_up.min_interval_seconds"],
+    prefixes: ["scheduling"],
   },
   {
     id: "prompts",
     title: SECTION.prompts,
-    prefixes: ["wake_up.note", "summary.instructions"],
+    prefixes: ["summary.instructions"],
   },
 ];
 

@@ -50,14 +50,7 @@ function makePipeline(change: Partial<Pipeline> = {}): Pipeline {
         model: { provider: "openrouter", model: "vendor/model-x" },
       },
     ],
-    schedules: [],
-    subscriptions: [],
-    wake_up: {
-      agent_id: AGENT_ID,
-      min_interval_seconds: 86400,
-      last_fallback_at: null,
-      next_wake_up_at: "2026-11-23T10:00:00+00:00",
-    },
+    triggers: [],
     ...change,
   };
 }
@@ -148,14 +141,7 @@ function pipelineApi(extra: (call: Call) => Reply = () => undefined) {
     const path = call.path.split("?")[0];
     const ok = (body: unknown) => ({ status: 200, body });
     if (path === `/api/agents/${AGENT_ID}`) {
-      const agent = makeAgent();
-      return ok({
-        ...agent,
-        definition: {
-          ...agent.definition,
-          wake_up: { min_interval_seconds: 86400, note: null },
-        },
-      });
+      return ok(makeAgent());
     }
     if (call.method === "GET" && path === BASE) return ok(makePipeline());
     if (path === `${BASE}/versions`) return ok({ versions: VERSIONS });
@@ -204,15 +190,13 @@ describe("pipeline tab", () => {
     renderApp(`/agents/${AGENT_ID}/pipeline`);
     expect(await screen.findByText(INTROS.pipeline.all)).toBeInTheDocument();
 
-    // The core in short: the default core with a minimum wake-up of one day.
+    // The core in short: the default core.
     await waitFor(() => {
       expect(screen.getByLabelText("Core")).toHaveTextContent(
-        "after 1 d with no fallback invocation",
+        "at most 10 handlers",
       );
     });
-    expect(screen.getByLabelText("Core")).toHaveTextContent(
-      "at most 10 handlers",
-    );
+    expect(screen.getByLabelText("Core")).not.toHaveTextContent("wake-up");
     expect(
       screen.getByRole("link", { name: PIPELINE_TEXT.editCore }),
     ).toHaveAttribute("href", `/agents/${AGENT_ID}`);

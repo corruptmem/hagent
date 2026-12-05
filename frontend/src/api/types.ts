@@ -243,8 +243,6 @@ export interface AgentDefinition {
     max_schedules: number;
     debounce_seconds: number;
   };
-  /** min_interval_seconds null: no wake-up. note null: the inherited text. */
-  wake_up: { min_interval_seconds: number | null; note: string | null };
   summary: { instructions: string | null };
   /** The bounds of the carried reasoning (task-60). 0 turns it off. */
   history: {
@@ -1317,40 +1315,47 @@ export interface ManagedOutput {
   updated_at: string;
 }
 
-export interface ScheduleItem {
+/**
+ * A trigger (TASK-160): a time trigger (cron, interval or one-off) or an
+ * event trigger (HA state changes or another HA event type). It delivers
+ * to the code (the handlers, or handle() of a code agent) or to the
+ * conversation (a turn without the code).
+ */
+export interface TriggerItem {
   id: string;
   agent_id: string;
-  kind: "schedule" | "subscription";
+  /** The ID in agent.toml of a code agent, else null. */
+  declared_id: string | null;
+  type: "time" | "event";
+  deliver: "code" | "conversation";
+  instructions: string | null;
   spec: unknown;
   enabled: boolean;
+  /** The next due time of a time trigger, else null. */
+  next_due_at: string | null;
   run_at: string | null;
   created_at: string;
   updated_at: string;
   last_run: ScheduleRun | null;
-  last_event: {
-    event_type: string;
-    entity_id: string | null;
-    origin: string;
-    received_at: string;
-    outcome: string;
-    detail: string | null;
-    invocation_id: string | null;
-  } | null;
+  last_event: TriggerEvent | null;
 }
 
-/** The minimum wake-up of one agent (design section 14, task-51.1). */
-export interface WakeUpView {
-  agent_id: string;
-  /** null: the agent has no wake-up. */
-  min_interval_seconds: number | null;
-  last_fallback_at: string | null;
-  next_wake_up_at: string | null;
+export interface TriggerEvent {
+  event_type: string;
+  entity_id: string | null;
+  origin: string;
+  received_at: string;
+  outcome: string;
+  detail: string | null;
+  invocation_id: string | null;
 }
 
-export interface Schedules {
-  items: ScheduleItem[];
-  reviews: (ScheduleRun & { agent_id: string })[];
-  wake_ups?: WakeUpView[];
+/** GET api/inspect/triggers (TASK-160). */
+export interface Triggers {
+  items: TriggerItem[];
+  /** The newest runs; an old wake-up run has no item_id. */
+  runs: (ScheduleRun & { agent_id: string; item_id: string | null })[];
+  events: (TriggerEvent & { agent_id: string })[];
 }
 
 export interface CostTotals extends BilledTokens {
@@ -1676,8 +1681,9 @@ export interface ChatMessage {
     handler: { id: string; version: number } | null;
   } | null;
   /**
-   * The review reason of a review (task-59): wake_up,
-   * instructions_changed, manual or schedule. Null for other invocations.
+   * The review reason of a review (task-59): trigger (TASK-160),
+   * instructions_changed, manual, or for an old row wake_up or schedule.
+   * Null for other invocations.
    */
   review?: string | null;
   /**
@@ -1802,9 +1808,8 @@ export interface Pipeline {
   created_at: string | null;
   config: PipelineConfig;
   handlers: HandlerView[];
-  schedules?: ScheduleItem[];
-  subscriptions?: ScheduleItem[];
-  wake_up?: WakeUpView;
+  /** The live triggers of the agent (TASK-160), not versioned. */
+  triggers?: TriggerItem[];
 }
 
 /** The statistics of the current version of one live handler. */

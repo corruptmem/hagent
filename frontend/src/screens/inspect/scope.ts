@@ -27,7 +27,7 @@ export function useAgentFilter(): [string, (id: string) => void] {
 export type InspectTab =
   | "invocations"
   | "rules"
-  | "schedules"
+  | "triggers"
   | "permissions"
   | "changes"
   | "cost"

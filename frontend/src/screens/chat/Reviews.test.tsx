@@ -60,6 +60,10 @@ describe("review labels", () => {
       }),
     ).toBe("schedule");
     expect(reviewWords("wake_up")).toBe("wake-up");
+    // TASK-160: a trigger that delivers to the conversation.
+    const trigger = { data: { review: { reason: "trigger" } } };
+    expect(requestReview("review", trigger)).toBe("trigger");
+    expect(reviewWords("trigger")).toBe("trigger (conversation)");
     expect(reviewWords("manual")).toBe("review (manual)");
     expect(reviewWords(null)).toBeNull();
   });

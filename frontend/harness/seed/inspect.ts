@@ -10,9 +10,9 @@ import type {
   InvocationSummaryReport,
   Permissions,
   ProviderCall,
-  Schedules,
   Trace,
   TraceToolCall,
+  Triggers,
 } from "../../src/api/types";
 import {
   AGENTS,
@@ -870,16 +870,29 @@ export function approvalList(params: URLSearchParams) {
   };
 }
 
-export function schedulesOf(params: URLSearchParams): Schedules {
+export function triggersOf(params: URLSearchParams): Triggers {
   const agent = params.get("agent_id");
-  const items: Schedules["items"] = [
+  const base = {
+    declared_id: null,
+    instructions: null,
+    next_due_at: null,
+    run_at: null,
+  };
+  const items: Triggers["items"] = [
     {
+      ...base,
       id: hexId(0xf001, 1),
       agent_id: ENERGY,
-      kind: "schedule",
-      spec: { cron: "0 7 * * *", note: "Daily energy report" },
+      type: "time",
+      deliver: "code",
+      spec: {
+        type: "time",
+        cron: "0 7 * * *",
+        deliver: "code",
+        note: "Daily energy report",
+      },
       enabled: true,
-      run_at: ago(-19 * HOUR),
+      next_due_at: ago(-19 * HOUR),
       created_at: ago(30 * DAY),
       updated_at: ago(5 * DAY),
       last_run: {
@@ -892,15 +905,17 @@ export function schedulesOf(params: URLSearchParams): Schedules {
       last_event: null,
     },
     {
+      ...base,
       id: hexId(0xf001, 2),
       agent_id: HEATING,
-      kind: "subscription",
+      type: "event",
+      deliver: "code",
       spec: {
-        event_type: "state_changed",
-        entity_id: "sensor.hall_temperature",
+        type: "event",
+        entity_ids: ["sensor.hall_temperature"],
+        deliver: "code",
       },
       enabled: true,
-      run_at: null,
       created_at: ago(40 * DAY),
       updated_at: ago(40 * DAY),
       last_run: null,
@@ -915,12 +930,15 @@ export function schedulesOf(params: URLSearchParams): Schedules {
       },
     },
     {
+      ...base,
       id: hexId(0xf001, 3),
       agent_id: LIGHTING,
-      kind: "schedule",
-      spec: { at: "23:00", note: "Bed time" },
+      type: "time",
+      deliver: "code",
+      spec: { type: "time", delay_seconds: 39600, note: "Bed time" },
       enabled: true,
       run_at: ago(-11 * HOUR),
+      next_due_at: ago(-11 * HOUR),
       created_at: ago(21 * DAY),
       updated_at: ago(2 * DAY),
       last_run: {
@@ -934,12 +952,13 @@ export function schedulesOf(params: URLSearchParams): Schedules {
       last_event: null,
     },
     {
+      ...base,
       id: hexId(0xf001, 4),
       agent_id: GARDEN,
-      kind: "schedule",
-      spec: { cron: "30 5 * * *" },
+      type: "time",
+      deliver: "code",
+      spec: { type: "time", cron: "30 5 * * *", deliver: "code" },
       enabled: false,
-      run_at: null,
       created_at: ago(70 * DAY),
       updated_at: ago(12 * DAY),
       last_run: {
@@ -952,27 +971,39 @@ export function schedulesOf(params: URLSearchParams): Schedules {
       },
       last_event: null,
     },
+    {
+      ...base,
+      id: `wakeup-${ASSIST}`,
+      agent_id: ASSIST,
+      type: "time",
+      deliver: "conversation",
+      instructions:
+        "Check the rules against the instructions and the last day of history. " +
+        "Report what you changed.",
+      spec: {
+        type: "time",
+        every_seconds: 21600,
+        deliver: "conversation",
+        note: "The minimum wake-up of the core (TASK-160).",
+      },
+      enabled: true,
+      next_due_at: ago(-2 * HOUR),
+      created_at: ago(30 * DAY),
+      updated_at: ago(30 * DAY),
+      last_run: {
+        due_at: ago(4 * HOUR),
+        at: ago(4 * HOUR),
+        status: "submitted",
+        invocation_id: INVOCATIONS[20]?.id ?? null,
+        result_status: "ok",
+      },
+      last_event: null,
+    },
   ];
   return {
     items: items.filter((s) => !agent || s.agent_id === agent),
-    reviews: [ASSIST, ENERGY]
-      .filter((a) => !agent || a === agent)
-      .map((a, n) => ({
-        agent_id: a,
-        due_at: ago((n + 2) * HOUR),
-        at: ago((n + 2) * HOUR),
-        status: "ok",
-        invocation_id: INVOCATIONS[20 + n]?.id ?? null,
-        result_status: "ok",
-      })),
-    wake_ups: [
-      {
-        agent_id: ASSIST,
-        min_interval_seconds: 21600,
-        last_fallback_at: ago(4 * HOUR),
-        next_wake_up_at: ago(-2 * HOUR),
-      },
-    ].filter((w) => !agent || w.agent_id === agent),
+    runs: [],
+    events: [],
   };
 }
 

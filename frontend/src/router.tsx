@@ -33,7 +33,7 @@ import { InspectShell } from "./screens/inspect/common";
 import { Invocations } from "./screens/inspect/Invocations";
 import { Trace } from "./screens/inspect/Trace";
 import { RuleView, Rules } from "./screens/inspect/Rules";
-import { Schedules } from "./screens/inspect/Schedules";
+import { Triggers } from "./screens/inspect/Triggers";
 import { Permissions } from "./screens/inspect/Permissions";
 import { Changes } from "./screens/inspect/Changes";
 import { Cost } from "./screens/inspect/Cost";
@@ -332,10 +332,24 @@ const agentRuleRoute = createRoute({
   },
 });
 
+const agentTriggersRoute = createRoute({
+  getParentRoute: () => agentRoute,
+  path: "/triggers",
+  component: Triggers,
+});
+
+// The Triggers tab replaced the Schedules tab (TASK-160). Old links go to
+// the Triggers tab.
 const agentSchedulesRoute = createRoute({
   getParentRoute: () => agentRoute,
   path: "/schedules",
-  component: Schedules,
+  beforeLoad: ({ params }) => {
+    // eslint-disable-next-line @typescript-eslint/only-throw-error
+    throw redirect({
+      to: "/agents/$agentId/triggers",
+      params: { agentId: params.agentId },
+    });
+  },
 });
 
 const agentPermissionsRoute = createRoute({
@@ -526,10 +540,19 @@ const ruleRoute = createRoute({
   },
 });
 
+const triggersRoute = createRoute({
+  getParentRoute: () => inspectRoute,
+  path: "/triggers",
+  component: Triggers,
+});
+
 const schedulesRoute = createRoute({
   getParentRoute: () => inspectRoute,
   path: "/schedules",
-  component: Schedules,
+  beforeLoad: () => {
+    // eslint-disable-next-line @typescript-eslint/only-throw-error
+    throw redirect({ to: "/inspect/triggers" });
+  },
 });
 
 const permissionsRoute = createRoute({
@@ -583,6 +606,7 @@ export const routeTree = rootRoute.addChildren([
     agentTraceRoute,
     agentRulesRoute,
     agentRuleRoute,
+    agentTriggersRoute,
     agentSchedulesRoute,
     agentPermissionsRoute,
     agentOutputsRoute,
@@ -601,6 +625,7 @@ export const routeTree = rootRoute.addChildren([
     traceRoute,
     rulesRoute,
     ruleRoute,
+    triggersRoute,
     schedulesRoute,
     permissionsRoute,
     changesRoute,

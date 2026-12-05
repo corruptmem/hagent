@@ -68,7 +68,7 @@ export const keys = {
   invocationLog: (filters: InvocationFilters) =>
     ["invocation-log", filters] as const,
   audit: (filters: object) => ["inspect", "audit", filters] as const,
-  schedules: (agentId: string) => ["inspect", "schedules", agentId] as const,
+  triggers: (agentId: string) => ["inspect", "triggers", agentId] as const,
   cost: (days: number, agentId: string) =>
     ["inspect", "cost", days, agentId] as const,
   permissions: (agentId: string) =>
@@ -359,10 +359,10 @@ export const auditQuery = (filters: {
     queryFn: () => api.audit(filters),
   });
 
-export const schedulesQuery = (agentId: string) =>
+export const triggersQuery = (agentId: string) =>
   queryOptions({
-    queryKey: keys.schedules(agentId),
-    queryFn: () => api.schedules(agentId || undefined),
+    queryKey: keys.triggers(agentId),
+    queryFn: () => api.triggers(agentId || undefined),
   });
 
 export const costQuery = (days: number, agentId: string) =>

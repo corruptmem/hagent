@@ -458,12 +458,7 @@ export function pipelineOf(id: string): Pipeline {
           model: null,
         }))
       : [],
-    wake_up: {
-      agent_id: id,
-      min_interval_seconds: 21600,
-      last_fallback_at: ago(4 * HOUR),
-      next_wake_up_at: ago(-2 * HOUR),
-    },
+    triggers: [],
   };
 }
 
