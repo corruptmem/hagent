@@ -56,7 +56,6 @@ from hagent_app.agents.service import AgentReader
 from hagent_app.chat.queries import REPLY_TO
 from hagent_app.code.api import CodeApi
 from hagent_app.code.guard_apply import GuardApplier
-from hagent_app.code.guard_model import judge_model
 from hagent_app.code.guard_service import (
     DefinitionCheck,
     GuardChecker,
@@ -137,7 +136,6 @@ class CodeComponent:
         workspace_quota_mb: Callable[[], int | None],
         workspace_max_entries: Callable[[], int | None],
         refusal_fallback: Callable[[], ModelRef | None] = lambda: None,
-        guard_judge: Callable[[], ModelRef] | None = None,
         sandbox: SandboxHandle | None = None,
         repos: ReposComponent | None = None,
         envs: EnvsComponent | None = None,
@@ -159,7 +157,6 @@ class CodeComponent:
         self._quota_mb = workspace_quota_mb
         self._max_entries = workspace_max_entries
         self._refusal_fallback = refusal_fallback
-        self._guard_judge = guard_judge
         self._sandbox = sandbox
         self._repos = repos
         self._envs = envs
@@ -624,14 +621,9 @@ class CodeComponent:
             return None
         if self._guard is None or self._guard.repos is not service:
             envs = self._envs
-            models = self.models
-            ref = self._guard_judge
             self._guard = GuardChecker(
                 ctx.db,
                 service,
-                model=None
-                if models is None or ref is None
-                else lambda agent: judge_model(models, ref(), agent),
                 check_definition=self.definition_check,
                 after_accept=GuardApplier(
                     definitions=lambda: self.definitions,

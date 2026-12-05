@@ -1,15 +1,16 @@
-"""The application of an accepted change of a guarded path (TASK-109).
+"""The application of an accepted change of a guarded path (TASK-109,
+TASK-159).
 
-The judge accepted a change of the agent. Some files only describe
-settings that the app holds elsewhere. The app applies those changes:
+The rules of the app accepted a change of the agent. Some files only
+describe settings that the app holds elsewhere. The app applies those
+changes at once:
 
 - ``[core]`` of ``agent.toml``: a new definition version. The checks of
   the management API run on it (``AgentService.update``).
-- The operator section of ``AGENTS.md``: a new definition version with the
-  new operator instructions.
 - ``[project].dependencies`` of ``env/pyproject.toml``: the requirements
-  that changed go through the steps of a package request
-  (``EnvService.apply_requirements``): the rules of each requirement, the
+  that changed go through the steps of the environment change
+  (``EnvService.apply_requirements``): the rules of each requirement
+  (``envs/requirements.py``), the
   lock with the minimum package age, the lock guard, the build and its
   import check. The app writes ``uv.lock`` itself and never takes a lock
   file or other ``pyproject.toml`` bytes from the agent.
@@ -26,15 +27,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from hagent_app.change_requests.parse import RequestInvalidError, parse_requirement
 from hagent_app.code.guard import Change
 from hagent_app.code.guard_service import ENV_PYPROJECT, Applied
 from hagent_app.envs.builder import BuildError
 from hagent_app.envs.files import normalize
-from hagent_app.repos.render import (
-    AGENT_TOML,
-    AGENTS_MD,
-)
+from hagent_app.envs.requirements import RequirementError, parse_requirement
+from hagent_app.repos.render import AGENT_TOML
 
 if TYPE_CHECKING:
     from hagent_app.agents.models import Agent
@@ -54,8 +52,8 @@ def _dependencies(data: bytes) -> list[str]:
 
 def wanted_requirements(change: Change) -> dict[str, str | None]:
     """The requirements that ``change`` sets (normalized name to the
-    requirement, ``None``: removed). Raise ``RequestInvalidError`` for a
-    requirement that breaks the rules of a package request."""
+    requirement, ``None``: removed). Raise ``RequirementError`` for a
+    requirement that breaks the rules (``envs/requirements.py``)."""
     old = _dependencies(change.old or b"")
     new = _dependencies(change.new or b"")
     before = {_name(item): item.strip() for item in old}
@@ -65,7 +63,7 @@ def wanted_requirements(change: Change) -> dict[str, str | None]:
             after[_name(item)] = item.strip()
             continue
         parsed = parse_requirement(index, item)
-        after[parsed.name] = f"{parsed.name}{parsed.specifier}"
+        after[parsed.name] = parsed.requirement
     wanted: dict[str, str | None] = {
         name: req for name, req in after.items() if before.get(name) != req
     }
@@ -85,8 +83,8 @@ def _name(item: str) -> str:
 class GuardApplier:
     """Applies an accepted change (``GuardChecker.after_accept``)."""
 
-    # The narrow writer of the accepted core and operator section: it
-    # reads the bytes itself from the accepted snapshot.
+    # The narrow writer of the accepted core: it reads the bytes itself
+    # from the accepted snapshot.
     definitions: Callable[[], AcceptedDefinitionWriter | None]
     envs: Callable[[], EnvService | None]
     repos: Callable[[], RepoService | None]
@@ -97,8 +95,6 @@ class GuardApplier:
         """Apply ``change``. Return a note, or the error."""
         if change.path == AGENT_TOML and "core" in flags:
             applied = await self._version(agent, "core")
-        elif change.path == AGENTS_MD and "operator_section" in flags:
-            applied = await self._version(agent, "operator_section")
         elif change.path == ENV_PYPROJECT:
             applied = await self._env(agent, change)
         else:
@@ -107,8 +103,8 @@ class GuardApplier:
         return applied
 
     async def _sync(self, agent: Agent) -> None:
-        """Write the app parts again: the rendered core and operator
-        section, the approved environment files."""
+        """Write the app parts again: the rendered core, the operator
+        section and the approved environment files."""
         repos = self.repos()
         if repos is not None:
             await repos.sync(agent.id)
@@ -125,7 +121,7 @@ class GuardApplier:
             return Applied(error="the environment service is not running")
         try:
             wanted = wanted_requirements(change)
-        except RequestInvalidError as err:
+        except RequirementError as err:
             return Applied(error="; ".join(err.problems)[:1000])
         except (UnicodeDecodeError, tomllib.TOMLDecodeError, ValueError) as err:
             return Applied(error=f"env/pyproject.toml is not valid: {err}"[:1000])

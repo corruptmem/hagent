@@ -352,7 +352,7 @@ async def test_decision_models_extend_the_built_in_list(env: Env) -> None:
     assert len(env.providers.decision_models) == len(DEFAULT_DECISION_MODELS) + 1
 
 
-@pytest.mark.parametrize("name", ["refusal_fallback_model", "guard_judge_model"])
+@pytest.mark.parametrize("name", ["refusal_fallback_model"])
 async def test_a_model_setting_refuses_a_model_that_the_app_does_not_know(
     env: Env, name: str
 ) -> None:

@@ -611,9 +611,9 @@ def parse(data: bytes) -> Declarations | Invalid:  # noqa: PLR0911 - one return 
         if "goal" in raw:
             raw = {k: v for k, v in raw.items() if k != "goal"}
             notes = (GOAL_NOTE,)
-        # The [core] table is the core of the definition, and the [judge]
-        # table configures the judge (TASK-109). The app reads them with
-        # their own rules, not as declarations.
+        # The [core] table is the core of the definition: the app reads it
+        # with its own rules, not as declarations. An old [judge] table
+        # (TASK-109, removed by TASK-159) is ignored.
         raw = {k: v for k, v in raw.items() if k not in (CORE_KEY, JUDGE_KEY)}
         try:
             model = AgentToml.model_validate(raw)

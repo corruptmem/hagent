@@ -73,7 +73,7 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
@@ -81,11 +81,10 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pydantic_ai import Agent as ModelAgent
 from pydantic_ai import Tool as ModelTool
-from pydantic_ai.exceptions import ModelAPIError, ModelRetry, UnexpectedModelBehavior
+from pydantic_ai.exceptions import ModelAPIError, UnexpectedModelBehavior
 from pydantic_ai.framing import register_tag, wrap
 from pydantic_ai_harness.planning import TaskStatus
 
-from hagent_app.code.guard import tool_new_bytes
 from hagent_app.providers.retry import agent_model
 from hagent_app.repos import brain
 from hagent_app.repos.tree import Refusal, read_file
@@ -738,36 +737,6 @@ class GoalState:
         state.instructions = goal_instructions(goal, distil=state.distil)
         return state
 
-    async def write_file(self, tool: str, args: Mapping[str, Any]) -> str:
-        """Write the goal file for a ``write_file`` or ``edit_file`` call
-        that the judges of the turn let run (TASK-109). The new content
-        must be a valid goal file. Raise ``ModelRetry`` otherwise."""
-        old = None
-        if self.goal is not None:
-            old = json.dumps(self.goal.model_dump(mode="json"), indent=2).encode()
-        read = await asyncio.to_thread(
-            read_file, self.tree, brain.GOAL_FILE, brain.MAX_GOAL_BYTES, any_mode=True
-        )
-        current = None if isinstance(read, Refusal) else read
-        new = tool_new_bytes(tool, current if current is not None else old, args)
-        if new is None:
-            msg = "the edit does not match the goal file"
-            raise ModelRetry(msg)
-        try:
-            data = json.loads(new)
-        except ValueError as err:
-            msg = f"the goal file must be JSON: {err}"
-            raise ModelRetry(msg) from err
-        goal = load(data) if isinstance(data, dict) else None
-        if goal is None:
-            msg = "the content is not a valid goal file"
-            raise ModelRetry(msg)
-        self.goal = goal
-        if not await self.save():
-            msg = self._saved("", ok=False)
-            raise ModelRetry(msg)
-        return "The app wrote the goal file."
-
     async def resume_on(self, decided: frozenset[str]) -> bool:
         """End an escalation when ``decided`` holds its stall question: the
         operator answered or declined it. A decision of another question
@@ -1168,8 +1137,8 @@ class GoalState:
             instructions. `criteria` are the done criteria: each one has
             `cites`, a verbatim quote of the operator instructions that it
             serves. `reason` says why you set or change the goal. The app
-            keeps the goal in `.hagent/goal.json`; the judge checks each
-            file tool change of it."""
+            keeps the goal in `.hagent/goal.json`; only the goal tools change
+            it."""
             return await self.set_goal(text, criteria, reason)
 
         async def claim_goal_done(

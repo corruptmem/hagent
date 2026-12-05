@@ -18,8 +18,10 @@ async def guarded_changes(
     db: Database, agent_id: str, *, limit: int = MAX_LIST
 ) -> list[dict[str, Any]]:
     """The records of ``agent_id``, newest first. A change with a flag
-    (``reach``, ``core``, ``operator_section``, ``judge``, ``goal``) keeps
-    the flags, so the UI shows it first. ``operator_sha``: the hash of the
+    (``reach``, ``core``, ``operator_section``; before TASK-159 also
+    ``judge`` and ``goal``) keeps the flags, so the UI shows it first.
+    ``answers`` holds the answers of the judge of a record from before
+    TASK-159, else an empty list. ``operator_sha``: the hash of the
     operator section after the decision."""
 
     def select(conn: Any) -> list[dict[str, Any]]:

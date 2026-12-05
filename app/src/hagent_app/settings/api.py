@@ -21,7 +21,6 @@ from hagent_app.providers.config import PROVIDERS, Provider
 from hagent_app.providers.decisions import DEFAULT_DECISION_MODELS
 from hagent_app.settings.keys import KeyFormatError, check_key, hint
 from hagent_app.settings.model import (
-    DEFAULT_GUARD_JUDGE_MODEL,
     DEFAULT_MAX_WORKERS,
     DEFAULT_REFUSAL_FALLBACK_MODEL,
     DEFAULT_REPO_GIT_WARNING_MB,
@@ -137,7 +136,6 @@ def settings_view(component: SettingsComponent) -> dict[str, Any]:
             "repo_git_warning_mb": DEFAULT_REPO_GIT_WARNING_MB,
             "refusal_fallback_model": dict(DEFAULT_REFUSAL_FALLBACK_MODEL),
             "allowed_models": list(DEFAULT_ALLOWED_MODELS),
-            "guard_judge_model": dict(DEFAULT_GUARD_JUDGE_MODEL),
             "library_skills_default": list(DEFAULT_LIBRARY_SKILLS),
             "pin_notify": {"users": [], "services": []},
             "default_cache_lifetime": base.default_cache_lifetime,
@@ -151,7 +149,7 @@ def settings_view(component: SettingsComponent) -> dict[str, Any]:
 
 # The settings that name a chat model. A save refuses a model that the app
 # does not know (TASK-157, ``model_unknown``).
-MODEL_SETTINGS = ("refusal_fallback_model", "guard_judge_model")
+MODEL_SETTINGS = ("refusal_fallback_model",)
 
 
 class SettingsModelUnknownError(ValueError):

@@ -13,7 +13,7 @@ worker:
   sandbox does (``Sandbox.run_in_tree``). So a formatter, a code generator
   or a script that writes results changes the tree. The brain folder
   ``.hagent/`` gets a read-only bind over ``/repo/.hagent``: only the app
-  writes it. The diff-then-judge check of the guarded paths (TASK-109,
+  writes it. The diff check of the guarded paths (TASK-109,
   ``code/guard_service.py``) runs after each command, and the app writes
   the accepted bytes back over a rejected change. The run tree and the live
   worker change only at the next reload point.

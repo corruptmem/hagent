@@ -1058,14 +1058,13 @@ async def test_a_command_cannot_write_the_brain_folder(tmp_path: Path) -> None:
         await rig.close()
 
 
-async def test_a_guarded_change_of_a_command_is_judged_and_reverted(
+async def test_a_guarded_change_of_a_command_is_checked_and_reverted(
     tmp_path: Path,
 ) -> None:
-    """TASK-87 AC3: a command changes ``agent.toml`` in place; the
-    diff-then-judge check after the command rejects the change and writes
-    the accepted bytes back (TASK-109)."""
+    """TASK-87 AC3: a command changes ``agent.toml`` in place; the diff
+    check after the command rejects the invalid change and writes the
+    accepted bytes back (TASK-109, TASK-159)."""
     from hagent_app.code.guard_service import GuardChecker  # noqa: PLC0415
-    from test_code_guard import Judge  # noqa: PLC0415
 
     rig, runner, agent = await _real_runner(tmp_path)
     try:
@@ -1075,14 +1074,12 @@ async def test_a_guarded_change_of_a_command_is_judged_and_reverted(
         accepted = (tree / "agent.toml").read_bytes()
         result = await runner.command(
             agent,
-            "printf '\\n[[schedules]]\\nevery = \"1m\"\\n' >> agent.toml",
+            "printf '\\n[[[\\n' >> agent.toml",
             invocation_id="turn-1",
         )
         assert result.exit_code == 0, result.stderr
         assert (tree / "agent.toml").read_bytes() != accepted
-        records = await checker.check(
-            agent, source="command", model=Judge("yes").model()
-        )
+        records = await checker.check(agent, source="command")
         assert [(r.path, r.accepted) for r in records] == [("agent.toml", False)]
         assert (tree / "agent.toml").read_bytes() == accepted
     finally:

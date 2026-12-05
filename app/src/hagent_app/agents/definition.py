@@ -241,10 +241,6 @@ class ModelJobs(_Model):
     - ``smart_search``: the harness ``SmartSearch``.
     - ``file_understanding``: Pydantic AI ``FileUnderstanding``.
     - ``goal_verify``: the goal verifier (design-code-first 11.2).
-
-    The judge of the guarded paths is not a job: its model is the
-    installation setting ``guard_judge_model``, so an agent cannot choose
-    its own judge.
     """
 
     compaction: ModelRef | None = None

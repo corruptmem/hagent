@@ -29,7 +29,6 @@ from hagent_app.providers.openrouter_prices import ListFacts
 from hagent_app.providers.service import ProvidersComponent
 from hagent_app.settings import SettingsComponent
 from hagent_app.settings.model import (
-    DEFAULT_GUARD_JUDGE_MODEL,
     DEFAULT_REFUSAL_FALLBACK_MODEL,
     parse_patch,
 )
@@ -232,10 +231,6 @@ async def test_each_built_in_model_is_known(providers_env: Any) -> None:
         assert providers.model_known(model.provider, model.model, decision=True)
     fallback = DEFAULT_REFUSAL_FALLBACK_MODEL
     assert providers.model_known(fallback["provider"], fallback["model"])
-    judge = DEFAULT_GUARD_JUDGE_MODEL
-    assert providers.model_known(judge["provider"], judge["model"], decision=True)
-    # The settings check of the judge model asks for a chat model.
-    assert providers.model_known(judge["provider"], judge["model"])
 
 
 async def test_a_near_miss_openrouter_id_is_unknown(providers_env: Any) -> None:

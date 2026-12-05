@@ -195,7 +195,6 @@ from pydantic_ai_harness.warn_on_cache_busts import WarnOnCacheBusts
 from hagent_app.agents.service import AgentReader
 from hagent_app.approvals.questions import OperatorQuestion
 from hagent_app.approvals.service import Filed
-from hagent_app.code import guard as guard_judge
 from hagent_app.code import turn_rows
 from hagent_app.code.capabilities import (
     GOAL_RETRIES,
@@ -272,7 +271,6 @@ from hagent_app.code.refusal import (
 )
 from hagent_app.code.repo_tools import (
     Gate,
-    GoalWriter,
     file_system,
     remove_tool,
     shell,
@@ -1357,9 +1355,7 @@ async def _guard_check(guard: GuardHooks | None, source: str) -> None:
     """Run the diff check of the guard of a turn, if any (TASK-109)."""
     if guard is not None:
         try:
-            await guard.checker.check(
-                guard.agent, source=source, turn_id=guard.turn_id, model=guard.model
-            )
+            await guard.checker.check(guard.agent, source=source, turn_id=guard.turn_id)
         except GuardCheckError:
             # The reload point checks again and refuses (TASK-109).
             _LOG.warning("code agent %s: the guard check failed", guard.agent.id)
@@ -2509,9 +2505,6 @@ class ConversationRunner:
                 repos=repos,
                 files=self.parts.files,
                 services=self._turn_services(agent, tools=tools, rid=rid, repos=repos),
-                goal=goal.write_file
-                if goal is not None and guard is not None
-                else None,
             )
         else:
             workspace = TreeWorkspace(tree=tree, agent_id=agent.id)
@@ -2632,20 +2625,9 @@ class ConversationRunner:
             )
         )
         if guard is not None:
-            # The hooks come first, so that they note a call before the
-            # judges answer (TASK-109). With no judge model the hooks refuse
-            # each guarded file tool call.
+            # The rules of the app check each guarded file tool call
+            # (TASK-109, TASK-159).
             capabilities.append(guard)
-        if guard is not None and guard.model is not None:
-            capabilities.extend(
-                guard_judge.tool_judges(
-                    guard.model,
-                    guard.config,
-                    guard.operator,
-                    current=guard.current,
-                    on_verdict=guard.on_verdict,
-                )
-            )
         for extra in self.parts.extras:
             capabilities.extend(extra(agent))
         return ModelAgent(
@@ -2698,32 +2680,15 @@ class ConversationRunner:
         checker = self.parts.guard()
         if checker is None:
             return None
-        model, missing = checker.judge(agent)
         try:
-            records = await checker.check(
-                agent, source="turn_start", turn_id=turn_id, model=model
-            )
+            records = await checker.check(agent, source="turn_start", turn_id=turn_id)
             if any(r.accepted and r.applied for r in records):
                 agent = await checker.current(agent)
-            snap, config = await checker.snapshot(agent.id)
-            operator = await checker.operator(agent, snap)
         except Exception as err:
             # The turn goes on: its instructions and skills come from the
-            # accepted view, and each gate checks again. With no snapshot,
-            # the hooks refuse each guarded file tool call (fail closed).
+            # accepted view, and each gate checks again.
             _LOG.warning("code agent %s: the guard check failed: %s", agent.id, err)
-            return GuardHooks(
-                checker,
-                agent,
-                turn_id,
-                GuardConfig(),
-                None,
-                agent.definition.operator_instructions or "",
-                missing=f"the guard check failed: {err}"[:500],
-            )
-        return GuardHooks(
-            checker, agent, turn_id, config, model, operator, missing=missing
-        )
+        return GuardHooks(checker, agent, turn_id, GuardConfig())
 
     def _refusal_ref(self, agent: Agent) -> ModelRef | None:
         """The refusal fallback model of ``agent``: the definition, else the
@@ -2837,7 +2802,6 @@ class ConversationRunner:
         repos: RepoService,
         files: FileToolParts,
         services: TurnServices | None = None,
-        goal: GoalWriter | None = None,
     ) -> tuple[
         AbstractCapability[None], list[AbstractCapability[None]], TreeMemoryStore
     ]:
@@ -2888,7 +2852,7 @@ class ConversationRunner:
         )
         gate = Gate(execute, tree, agent.id, runs_left, quota=quota)
         capabilities: list[AbstractCapability[None]] = [
-            file_system(gate, workspace.files_workspace(), goal),
+            file_system(gate, workspace.files_workspace()),
             remove_tool(gate, workspace.files_backend()),
         ]
         if runner is not None:

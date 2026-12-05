@@ -3128,23 +3128,16 @@ async def _resume(rig: Rig, agent: Agent) -> None:
 # ------------------------------------- TASK-109 review B2: accepted AGENTS.md
 
 
-def _judge_no(_messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-    tool = info.output_tools[0]
-    return ModelResponse(parts=[ToolCallPart(tool.name, {"answer": "no"})])
-
-
 @pytest.mark.parametrize("view_fails", [False, True])
 async def test_the_instructions_take_the_accepted_agents_md(
     rig: Rig, monkeypatch: pytest.MonkeyPatch, view_fails: bool
 ) -> None:
     """B2: the instructions of a turn hold the accepted ``AGENTS.md``,
     never the text of the tree. A failed check at the turn start does not
-    let an unjudged text in. When the app cannot read the accepted view,
+    let an unchecked text in. When the app cannot read the accepted view,
     the turn gets no ``AGENTS.md`` at all (fail closed); the operator
     instructions stay."""
-    checker = GuardChecker(
-        rig.h.db, rig.repos, model=lambda _agent: FunctionModel(_judge_no)
-    )
+    checker = GuardChecker(rig.h.db, rig.repos)
     rig.repos.accepted = checker.view
     rig.runner.parts.guard = lambda: checker
     agent = await rig.h.agent(
@@ -3157,7 +3150,7 @@ async def test_the_instructions_take_the_accepted_agents_md(
     assert outcome.ok, outcome.error
     assert AGENTS_MARK in rig.script.instructions
 
-    path.write_text(path.read_text() + "\nUNJUDGED_MARK\n")
+    path.write_text(path.read_text() + "\nUNCHECKED_MARK\n")
 
     async def broken(*_args: Any, **_kwargs: Any) -> Any:
         msg = "disk error"
@@ -3169,7 +3162,7 @@ async def test_the_instructions_take_the_accepted_agents_md(
     outcome = await rig.turn(agent)
     assert outcome.ok, outcome.error
     text = rig.script.instructions
-    assert "UNJUDGED_MARK" not in text
+    assert "UNCHECKED_MARK" not in text
     assert OPERATOR in text
     # A later context element with the same id replaces the earlier one.
     # The harness keeps the cached prompt and appends a change as a later
@@ -3185,7 +3178,7 @@ async def test_the_instructions_take_the_accepted_agents_md(
     tag = '<pyai:context id="capability:repo_context">'
     latest = whole[whole.rindex(tag) :]
     latest = latest[: latest.index("</pyai:context>")]
-    assert "UNJUDGED_MARK" not in whole
+    assert "UNCHECKED_MARK" not in whole
     assert (AGENTS_MARK in latest) is not view_fails, latest
     assert ("cannot read the accepted AGENTS.md" in latest) is view_fails
 

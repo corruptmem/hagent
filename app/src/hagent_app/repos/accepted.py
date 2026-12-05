@@ -1,7 +1,7 @@
 """The accepted snapshot of the guarded paths of a code agent (TASK-109).
 
 The **accepted snapshot** holds the bytes of each guarded file that the
-judge or the app accepted last. The record ``ACCEPTED_FILE`` in the git
+app accepted last. The record ``ACCEPTED_FILE`` in the git
 directory maps each path to the object ID of a blob in the git directory.
 The git directory belongs to the app, so the code of the agent cannot
 change the snapshot. The repack keeps each object (``--keep-unreachable``)
@@ -15,7 +15,7 @@ The **scan** lists the guarded files of the working tree. It reads each
 file with the rules of design-code-first 5.4 (``tree.read_file``): no
 symlink, regular files only, one link, at most ``MAX_FILE_BYTES``. A file
 that the rules refuse is a refused change: the app writes the accepted
-bytes back, with no judge call.
+bytes back.
 """
 
 from __future__ import annotations
@@ -47,7 +47,7 @@ class AcceptedView:
     """The accepted bytes of the guarded paths of one repository
     (TASK-109). Each consumer of a guarded path reads them in place of the
     working tree: the commit, the run tree, the copy of a test run, the
-    instructions and the private skills. So a change that the judge has not
+    instructions and the private skills. So a change that the app has not
     accepted never reaches them, also while the worker writes the tree
     during a check."""
 

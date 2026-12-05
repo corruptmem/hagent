@@ -13,8 +13,8 @@ names the mode. These tests scan the texts that reach the agent:
 - the client library ``hagent`` (the generated modules and the program);
 - ``agent.toml`` (TASK-147): the core that the app renders holds no mode,
   so the file of a shadow agent equals the file of a live agent;
-- the texts of the judge of the guarded paths (TASK-147): its questions,
-  prompts and reasons do not name the mode.
+- the reasons of the guard of the guarded paths (TASK-147): they do not
+  name the mode.
 
 The results of a write in each mode are in ``test_code_shadow.py``
 (``test_a_shadow_write_gives_the_result_of_a_live_write``), and the read
@@ -37,7 +37,6 @@ from hagent_app.code import (
     goal,
     guard,
     guard_apply,
-    guard_model,
     guard_service,
     refusal,
     waker,
@@ -66,12 +65,11 @@ PROMPT_MODULES: tuple[ModuleType, ...] = (
 )
 
 
-# The modules of the judge of the guarded paths (TASK-109). Their texts
-# reach the judge, and the judge reasons reach the agent.
+# The modules of the guarded paths (TASK-109, TASK-159). Their reasons
+# reach the agent.
 GUARD_MODULES: tuple[ModuleType, ...] = (
     guard,
     guard_apply,
-    guard_model,
     guard_service,
 )
 # A name of the run mode: the word shadow, the core key ``core.mode``, or
@@ -187,11 +185,8 @@ def test_agent_toml_does_not_hold_the_mode() -> None:
 
 
 def test_the_guard_texts_do_not_name_the_mode() -> None:
-    """TASK-147 AC3: the judge questions, prompts and reasons do not name
-    the mode."""
+    """TASK-147 AC3: the reasons of the guard do not name the mode."""
     named = [
         where for where, text in _constants(GUARD_MODULES) if MODE_NAME.search(text)
     ]
     assert named == []
-    assert not any(MODE_NAME.search(q) for q in guard.DEFAULT_QUESTIONS)
-    assert not any(MODE_NAME.search(q) for q in guard.GuardConfig().questions)

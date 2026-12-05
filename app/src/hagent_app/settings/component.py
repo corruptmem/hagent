@@ -35,7 +35,6 @@ from hagent_app.providers.config import ProvidersConfig
 from hagent_app.settings.api import SettingsApi
 from hagent_app.settings.keys import SettingsKeySource
 from hagent_app.settings.model import (
-    DEFAULT_GUARD_JUDGE_MODEL,
     DEFAULT_MAX_WORKERS,
     DEFAULT_REFUSAL_FALLBACK_MODEL,
     DEFAULT_REPO_GIT_WARNING_MB,
@@ -260,19 +259,6 @@ class SettingsComponent:
             # TASK-109: a fallback model out of the allowed models is off, so
             # a narrowed list does not stop each turn.
             return None
-        return ModelRef.model_validate(
-            {"provider": data["provider"], "model": data["model"]}
-        )
-
-    def guard_judge_model(self) -> ModelRef:
-        """The ``guard_judge_model`` setting (TASK-109): the stored model,
-        else the default (also before start). The allowed models apply when
-        the app builds it: a model out of the list fails to build, and each
-        guarded change is then rejected."""
-        value = (
-            None if self._service is None else self._service.stored("guard_judge_model")
-        )
-        data = value if isinstance(value, dict) else DEFAULT_GUARD_JUDGE_MODEL
         return ModelRef.model_validate(
             {"provider": data["provider"], "model": data["model"]}
         )

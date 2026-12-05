@@ -661,8 +661,8 @@ class RepoService:
                 changed.append(path)
         if restored:
             await self._record(agent.id, restored, approved_files)
-        # The writes of the app are accepted (TASK-109): the judge of the
-        # guarded paths never sees them as a change of the agent.
+        # The writes of the app are accepted (TASK-109): the diff check of
+        # the guarded paths never sees them as a change of the agent.
         edits: dict[str, Callable[[bytes | None], bytes | None]] = {
             path: functools.partial(_same, data)
             for path, data in approved_files.items()
