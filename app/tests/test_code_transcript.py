@@ -714,6 +714,30 @@ async def test_an_update_event_passes_its_items_and_commit(api: Api) -> None:
     assert event["items"] == items
     assert event["commit"] == "c0ffee"
     assert event["lines"] == ["- trigger added: wake (cron 0 * * * *)"]
+    assert "notes" not in event
+
+
+async def test_an_update_event_with_only_notes_passes_the_notes(api: Api) -> None:
+    """TASK-162: an apply with notes and no change is a source. Its event has
+    no items and passes the notes."""
+    rig = api.rig
+    agent = await rig.agent()
+    detail = {
+        "sha256": "x",
+        "changes": ["- The [goal] table is ignored."],
+        "items": [],
+        "notes": ["The [goal] table is ignored.", 3],
+        "commit": "c0ffee",
+        "dirty": False,
+    }
+    await rig.h.db.run(
+        lambda c: records.insert_event(c, agent.id, APPLIED, "agent.toml", detail)
+    )
+    first = await api.turn(agent)
+    data = await api.get(_path(agent))
+    [event] = {t["id"]: t for t in data["turns"]}[first]["sources"][0]["events"]
+    assert event["items"] == []
+    assert event["notes"] == ["The [goal] table is ignored."]
 
 
 async def test_a_new_client_wheel_is_an_app_note_source(api: Api) -> None:

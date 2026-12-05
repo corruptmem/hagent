@@ -713,6 +713,9 @@ def update_source(
         items = detail.get("items")
         if isinstance(items, list):
             event["items"] = [i for i in items if isinstance(i, dict)]
+        notes = detail.get("notes")
+        if isinstance(notes, list):
+            event["notes"] = [str(n) for n in notes if isinstance(n, str)]
         commit = detail.get("commit")
         if isinstance(commit, str):
             event["commit"] = commit

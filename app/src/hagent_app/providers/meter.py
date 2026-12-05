@@ -286,9 +286,14 @@ class Meter:
         """The current budget day as an ISO date."""
         return self._clock().date().isoformat()
 
-    async def budget_state(self, agent_id: str | None) -> BudgetState:
-        """Today's state of an agent budget, or of the installation (None)."""
-        day = self.today()
+    async def budget_state(
+        self, agent_id: str | None, day: str | None = None
+    ) -> BudgetState:
+        """Today's state of an agent budget, or of the installation (None).
+
+        ``day`` fixes the budget day, so that several reads agree.
+        """
+        day = self.today() if day is None else day
         spent, reserved = await self._db.run(lambda c: _totals(c, day, agent_id))
         budget = (
             self.installation_budget_usd()
@@ -305,7 +310,10 @@ class Meter:
         sub-agents, and the installation. The use sums the provider calls
         of the same agents on the same budget day, so both agree.
         """
-        day = self.today()
+        # One clock read: the use, both budgets and the reset time are of
+        # the same day, also at midnight.
+        now = self._clock()
+        day = now.date().isoformat()
 
         def run(conn: sqlite3.Connection) -> dict[str, int] | None:
             live = conn.execute(
@@ -325,8 +333,8 @@ class Meter:
         usage = await self._db.run(run)
         if usage is None:
             return None
-        agent = await self.budget_state(agent_id)
-        installation = await self.budget_state(None)
+        agent = await self.budget_state(agent_id, day)
+        installation = await self.budget_state(None, day)
 
         def budget(state: BudgetState) -> dict[str, float]:
             return {
@@ -338,7 +346,7 @@ class Meter:
         return {
             "agent_id": agent_id,
             "day": day,
-            "resets_at": self.resets_at().isoformat(),
+            "resets_at": self.resets_at(now).isoformat(),
             "agent": budget(agent),
             "installation": budget(installation),
             "usage": usage,
@@ -472,9 +480,9 @@ class Meter:
 
         return await self._db.run(run)
 
-    def resets_at(self) -> datetime:
+    def resets_at(self, now: datetime | None = None) -> datetime:
         """The start of the next budget day: the next local midnight."""
-        now = self._clock()
+        now = self._clock() if now is None else now
         naive = datetime.combine(now.date() + timedelta(days=1), datetime.min.time())
         if isinstance(now.tzinfo, ZoneInfo):
             return naive.replace(tzinfo=now.tzinfo)

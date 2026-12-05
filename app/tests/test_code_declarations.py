@@ -224,8 +224,22 @@ async def test_an_old_goal_table_applies_with_a_note(s: Sync) -> None:
     assert not any("goal" in line for line in lines)
     applied = await s.events(agent, APPLIED)
     assert applied[-1]["detail"]["changes"][-1] == f"- {GOAL_NOTE}"
+    assert applied[-1]["detail"]["notes"] == [GOAL_NOTE]
     await s.apply(agent, text)
     assert len(await s.events(agent, APPLIED)) == len(applied)
+
+
+async def test_an_apply_with_only_notes_records_the_notes(s: Sync) -> None:
+    """TASK-162: a new file hash with a note and no change records the note
+    in `notes`. It has no item, so the chat shows it from `notes`."""
+    agent = await s.agent()
+    await s.apply(agent, FIRST)
+    lines = await s.apply(agent, FIRST + '\n[goal]\ntext = "x"\n')
+    assert lines == []
+    detail = (await s.events(agent, APPLIED))[-1]["detail"]
+    assert detail["items"] == []
+    assert detail["notes"] == [GOAL_NOTE]
+    assert detail["changes"] == [f"- {GOAL_NOTE}"]
 
 
 async def test_a_valid_change_creates_changes_and_deletes_exactly_the_differences(

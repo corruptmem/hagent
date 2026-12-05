@@ -433,3 +433,44 @@ async def test_the_use_of_an_unknown_agent_is_404(providers_env: StartEnv) -> No
         await _usage(env, "d" * 32)
     assert err.value.code == "agent_not_found"
     assert err.value.status == 404
+
+
+async def test_the_use_of_today_leaves_out_yesterday(
+    providers_env: StartEnv,
+) -> None:
+    """docs/api.md: the use counts today only. A call of yesterday is not in
+    the use or in the budgets."""
+    clock = Clock()
+    env = await providers_env(clock=clock, agent_daily_budget_usd=2.0)
+    agent_id = "a" * 32
+    await env.db.run(lambda c: _agent_row(c, agent_id, None))
+    meter = env.component.meter
+    usage = TokenUsage(input_tokens=1000, output_tokens=10)
+    async with meter.call(_spec(agent_id), usage) as call:
+        call.complete(usage)
+    clock.now += timedelta(days=1)
+    data = await _usage(env, agent_id)
+    assert data["day"] == clock.now.date().isoformat()
+    assert data["usage"]["model_calls"] == 0
+    assert data["usage"]["input_tokens"] == 0
+    assert data["agent"]["spent_usd"] == 0.0
+    assert data["installation"]["spent_usd"] == 0.0
+
+
+async def test_the_use_of_a_deleted_agent_is_404(providers_env: StartEnv) -> None:
+    env = await providers_env()
+    agent_id = "e" * 32
+
+    def insert(conn: sqlite3.Connection) -> None:
+        _agent_row(conn, agent_id, None)
+        with conn:
+            conn.execute(
+                "UPDATE agents SET deleted_at = ? WHERE id = ?",
+                (datetime.now(UTC).isoformat(), agent_id),
+            )
+
+    await env.db.run(insert)
+    with pytest.raises(ApiError) as err:
+        await _usage(env, agent_id)
+    assert err.value.code == "agent_not_found"
+    assert err.value.status == 404
