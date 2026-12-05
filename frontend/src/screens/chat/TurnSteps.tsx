@@ -92,7 +92,9 @@ function GroupRow({
   group: StepGroup;
   renderPart: (part: TranscriptPart) => ReactNode;
 }) {
-  const [open, setOpen] = useState(false);
+  // A failed or running group opens by itself inside the open bar. The
+  // bar itself stays closed for a failed turn: its "failed" chip shows it.
+  const [open, setOpen] = useState(() => group.failed > 0 || group.running);
   return (
     <li className={`step-group${group.running ? " running" : ""}`}>
       <button

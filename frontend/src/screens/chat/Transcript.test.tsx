@@ -637,10 +637,15 @@ describe("chat of a code agent", () => {
     expect(bar).toHaveTextContent("1 failed");
     await userEvent.click(bar);
     expect(within(steps).getByText(/Advisor: adv-m/)).toBeInTheDocument();
-    // The call on another model shows that model in the per-call view.
-    await userEvent.click(
+    // The failed group opens by itself inside the open bar (S5); the
+    // other groups stay closed. The call on another model shows that
+    // model in the per-call view.
+    expect(
       within(steps).getByRole("button", { name: /Edited code/ }),
-    );
+    ).toHaveAttribute("aria-expanded", "true");
+    expect(
+      within(steps).getByRole("button", { name: /Checked the repository/ }),
+    ).toHaveAttribute("aria-expanded", "false");
     expect(within(steps).getByText("fallback-model")).toHaveClass("step-model");
     expect(within(steps).queryByText("git__diff")).toBeNull();
   });
