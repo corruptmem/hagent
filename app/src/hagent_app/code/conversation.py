@@ -2402,6 +2402,14 @@ class ConversationRunner:
                     "replied_at": at,
                 }
             )
+            reply_to = m.get("reply_to")
+            if isinstance(reply_to, Mapping):
+                # A reply of the operator to a pin (TASK-158).
+                entries[-1]["reply_to"] = {
+                    "pin_id": reply_to.get("pin_id"),
+                    "message_id": reply_to.get("message_id"),
+                    "title": reply_to.get("title"),
+                }
         brain.append_chat(tree, entries)
 
     async def _needs_reload(

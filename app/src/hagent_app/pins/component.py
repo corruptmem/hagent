@@ -103,11 +103,15 @@ class PinsComponent:
         return PinsApi(self).routes()
 
     async def start(self, ctx: AppContext) -> None:
-        """Bind the database."""
-        self._db = ctx.db
-        self._reader = AgentReader(ctx.db)
+        """Bind the database and build the notifier."""
+        self.bind(ctx.db)
         if self.notifier is None and self.targets is not None:
             self.notifier = HaPinNotifier(ctx.ha, self.targets, self.phones)
+
+    def bind(self, db: Database) -> None:
+        """Bind the database (``start``, and tests without an app)."""
+        self._db = db
+        self._reader = AgentReader(db)
 
     async def stop(self) -> None:
         """Wait for the notices that run, then release the database."""

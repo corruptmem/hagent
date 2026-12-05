@@ -130,6 +130,7 @@ from hagent_app.code.precompaction import META_CACHE, RUN_SUFFIX
 from hagent_app.code.refusal import EVENT as REFUSAL_EVENT
 from hagent_app.code.wake_store import load as load_wake
 from hagent_app.http.errors import ApiError, json_response
+from hagent_app.pins import store as pin_store
 from hagent_app.providers.prices import from_pusd
 from hagent_app.repos import brain
 
@@ -537,6 +538,18 @@ def _cap(value: Any, limit: int = MAX_WAKE_CHARS) -> Any:
     return value[:limit] if isinstance(value, str) else value
 
 
+def _reply_ref(value: object) -> dict[str, Any] | None:
+    """The pin of a reply of the operator for the transcript (TASK-158)."""
+    if not isinstance(value, Mapping):
+        return None
+    return {
+        "pin_id": value.get("pin_id"),
+        "message_id": value.get("message_id"),
+        "title": value.get("title"),
+        "quote": _cap(value.get("quote"), MAX_REPLY_CHARS),
+    }
+
+
 def wake_sources(wake: Mapping[str, Any]) -> list[dict[str, Any]]:
     """The wake reasons of a turn as a list of sources, chat messages last.
     The caller redacts ``wake`` first: this function cuts texts."""
@@ -591,6 +604,8 @@ def wake_sources(wake: Mapping[str, Any]) -> list[dict[str, Any]]:
             "text": _cap(message.get("text"), MAX_REPLY_CHARS),
             "at": message.get("at"),
             "invocation_id": message.get("invocation_id"),
+            # A reply of the operator to a pin (TASK-158), or None.
+            "reply_to": _reply_ref(message.get("reply_to")),
         }
         for message in wake.get("chat") or []
     )
@@ -1205,6 +1220,10 @@ class TranscriptReader:
         models = await self._db.run(lambda c: turn_models(c, ident))
         turn_id = int(row["id"])
         notes = await self._db.run(lambda c: refusal_notes(c, self._agent_id, turn_id))
+        # The chat messages that the agent posted in the turn (TASK-158).
+        posts = await self._db.run(
+            lambda c: pin_store.posts_of_turns(c, self._agent_id, [turn_id])
+        )
         parts = list(read.parts)
         for note in notes:
             parts.append({**note, "index": len(parts)})
@@ -1224,6 +1243,9 @@ class TranscriptReader:
             "reply": reply,
             "reply_size": size,
             "reply_cut": size is not None and size > MAX_REPLY_CHARS,
+            # The message ID of the reply, for a pin (TASK-158).
+            "reply_message_id": f"{pin_store.TURN_PREFIX}{turn_id}",
+            "posts": redact(posts.get(turn_id, []), self._forms),
         }
 
 

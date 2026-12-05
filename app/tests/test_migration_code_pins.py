@@ -28,7 +28,7 @@ def _data_part() -> str:
     return text[text.index(MARK) :]
 
 
-def _question(  # noqa: PLR0913 - one column each
+def _question(  # noqa: PLR0913, PLR0917 - one column each
     conn: sqlite3.Connection,
     agent: tuple[str, int],
     ident: str,
@@ -130,7 +130,7 @@ def test_pin_notify_gets_the_phone_approvers(tmp_path: Path) -> None:
     }
     # A second run keeps the stored value.
     conn.execute(
-        "UPDATE app_settings SET value = '{\"users\":[],\"services\":[]}' "
+        'UPDATE app_settings SET value = \'{"users":[],"services":[]}\' '
         "WHERE key = 'pin_notify'"
     )
     conn.executescript(_data_part())
