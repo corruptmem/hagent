@@ -10,8 +10,9 @@ from typing import Any
 import httpx2
 import pytest
 from hagent_app.providers import PriceTable, PriceUnknownError, TokenUsage
-from hagent_app.providers.openrouter_prices import OpenRouterPriceRefresher
+from hagent_app.providers.catalogue import ModelCatalogue
 from hagent_app.providers.prices import Rates, from_pusd, to_pusd
+from hagent_app.providers.refresh import ModelListRefresher
 from helpers.fake_providers import OPENROUTER_BASE, OPENROUTER_KEY, Reply, route
 from helpers.providers_env import ProvidersEnv
 
@@ -113,8 +114,13 @@ async def test_refresh_stores_prices_and_updates_table(
     clock_value = [now]
     prices = env.component.meter.prices
     async with env.fake.client() as client:
-        refresher = OpenRouterPriceRefresher(
-            env.db, prices, OPENROUTER_BASE, client, clock=lambda: clock_value[0]
+        refresher = ModelListRefresher(
+            env.db,
+            prices,
+            ModelCatalogue(prices),
+            OPENROUTER_BASE,
+            client,
+            clock=lambda: clock_value[0],
         )
         assert await refresher.refresh_if_stale() is True
         assert prices.openrouter_version == now.isoformat()
@@ -142,8 +148,9 @@ async def test_refresh_rejects_empty_lists(providers_env: StartEnv) -> None:
         route("openrouter", "/embeddings/models"), Reply(json_body={"data": []})
     )
     async with env.fake.client() as client:
-        refresher = OpenRouterPriceRefresher(
-            env.db, env.component.meter.prices, OPENROUTER_BASE, client
+        prices = env.component.meter.prices
+        refresher = ModelListRefresher(
+            env.db, prices, ModelCatalogue(prices), OPENROUTER_BASE, client
         )
         with pytest.raises(ValueError, match="empty"):
             await refresher.refresh()
@@ -153,8 +160,9 @@ async def test_refresh_http_error_raises(providers_env: StartEnv) -> None:
     env = await providers_env()
     env.fake.reply(route("openrouter", "/models"), Reply(status=500, json_body={}))
     async with env.fake.client() as client:
-        refresher = OpenRouterPriceRefresher(
-            env.db, env.component.meter.prices, OPENROUTER_BASE, client
+        prices = env.component.meter.prices
+        refresher = ModelListRefresher(
+            env.db, prices, ModelCatalogue(prices), OPENROUTER_BASE, client
         )
         with pytest.raises(httpx2.HTTPStatusError):
             await refresher.refresh()

@@ -13,12 +13,13 @@ from typing import Any
 
 import pytest
 from hagent_app.providers.cache import (
-    BUILT_IN,
     CacheTable,
     CacheUse,
     entry_from_data,
     price_effect,
+    rule_entry,
 )
+from hagent_app.providers.catalogue import ModelCatalogue
 from hagent_app.providers.meter import CallSpec
 from hagent_app.providers.prices import PriceTable, TokenUsage, to_pusd
 from helpers.fake_providers import Reply, fixture, route
@@ -44,8 +45,16 @@ def test_built_in_table_covers_each_form() -> None:
     # No source confirms prompt_cache_retention through OpenRouter.
     assert table.supported("openrouter", "openai/gpt-5.5") == ()
     assert table.supported("openai", "unknown-model") == ()
-    # Each built-in entry is valid in its JSON form.
-    for key, entry in BUILT_IN.items():
+    # Each rule entry is valid in its JSON form.
+    for key in (
+        "openai:gpt-6-luna",
+        "openai:gpt-5-mini",
+        "openai:gpt-5.5",
+        "openrouter:anthropic/claude-sonnet-4.6",
+    ):
+        provider, _, model = key.partition(":")
+        entry = rule_entry(provider, model)
+        assert entry is not None
         assert (
             entry_from_data(
                 key,
@@ -60,10 +69,40 @@ def test_built_in_table_covers_each_form() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    ("provider", "model", "lifetimes"),
+    [
+        # A new model of a known family needs no code change (TASK-156).
+        ("openai", "gpt-6.2-sol", ("30m", "12h")),
+        ("openai", "gpt-6.9", ("30m", "12h")),
+        ("openai", "gpt-7-nova", ("30m", "12h")),
+        ("openai", "gpt-6.3-sol-2027-01-01", ("30m", "12h")),
+        # The version is compared as integers: 5.10 is after 5.6.
+        ("openai", "gpt-5.10", ("30m", "12h")),
+        ("openai", "gpt-5.6-sol", ("30m", "12h")),
+        ("openai", "gpt-5.4-mini", ("in_memory", "24h")),
+        ("openai", "gpt-5", ("in_memory", "24h")),
+        ("openai", "gpt-5.5-pro", ("24h",)),
+        ("openai", "gpt-4.1", ()),
+        ("openai", "o3", ()),
+        ("openai", "gpt-6-realtime", ()),
+        ("openai", "text-embedding-3-small", ()),
+        ("openrouter", "openai/gpt-6.2-sol", ("30m", "12h")),
+        ("openrouter", "openai/gpt-6-sol:free", ("30m", "12h")),
+        ("openrouter", "openai/gpt-5-mini", ()),
+        ("openrouter", "anthropic/claude-opus-5.5", ("5m", "1h")),
+        ("openrouter", "anthropic/claude-sonnet-9", ("5m", "1h")),
+        ("openrouter", "meta-llama/llama-4", ()),
+    ],
+)
+def test_family_rules(provider: str, model: str, lifetimes: tuple[str, ...]) -> None:
+    assert CacheTable().supported(provider, model) == lifetimes
+
+
 def test_overrides_add_replace_and_remove() -> None:
     table = CacheTable(
         {
-            "openai:gpt-6.9": {
+            "openai:custom-model": {
                 "form": "openai_ttl",
                 "lifetimes": {"30m": 1.25, "12h": 3},
                 "default": "30m",
@@ -75,13 +114,13 @@ def test_overrides_add_replace_and_remove() -> None:
             },
         }
     )
-    assert table.supported("openai", "gpt-6.9") == ("30m", "12h")
+    assert table.supported("openai", "custom-model") == ("30m", "12h")
     assert table.supported("openai", "gpt-6-luna") == ("30m",)
     assert table.supported("openrouter", "anthropic/claude-sonnet-4.6") == ()
     # set_overrides replaces the whole override layer.
     table.set_overrides({})
     assert table.supported("openai", "gpt-6-luna") == ("30m", "12h")
-    assert table.supported("openai", "gpt-6.9") == ()
+    assert table.supported("openai", "custom-model") == ()
 
 
 @pytest.mark.parametrize(
@@ -136,7 +175,7 @@ def test_price_effect_text() -> None:
     )
     assert price_effect("1h", Decimal(2)) == "1 hour: cache writes cost 2x input"
     assert price_effect("24h", Decimal(1)) == "24 hours: no cache-write charge"
-    data = CacheTable().to_data()
+    data = CacheTable(catalogue=ModelCatalogue(PriceTable())).to_data()
     luna = data["models"]["openai:gpt-6-luna"]
     assert luna["default"] == "30m"
     assert [x["effect"] for x in luna["lifetimes"]] == [

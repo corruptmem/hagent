@@ -1,0 +1,359 @@
+"""The model catalogue (TASK-156): sources, refresh, fallbacks and routes.
+
+No test uses the network: the OpenRouter lists come from the fake provider
+API, and genai-prices and the Pydantic AI profiles are installed data.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import Any
+
+import pytest
+from aiohttp.test_utils import make_mocked_request
+from hagent_app.code.context import FALLBACK_CONTEXT_WINDOW, context_window
+from hagent_app.http.errors import ApiError
+from hagent_app.providers import PriceTable, PriceUnknownError, TokenUsage
+from hagent_app.providers.api import CatalogueApi
+from hagent_app.providers.cache import CacheTable
+from hagent_app.providers.catalogue import ModelCatalogue
+from hagent_app.providers.families import chat_capable, twin
+from hagent_app.providers.openrouter_prices import ListFacts, load_facts
+from hagent_app.providers.refresh import ModelListRefresher
+from helpers.fake_providers import OPENROUTER_BASE, Reply, route
+from helpers.providers_env import ProvidersEnv
+
+StartEnv = Callable[..., Awaitable[ProvidersEnv]]
+
+PRICED = {"prompt": "0.000002", "completion": "0.00001"}
+
+
+def _chat_list(*models: dict[str, Any]) -> dict[str, Any]:
+    return {"data": list(models)}
+
+
+def _model(model_id: str, **extra: Any) -> dict[str, Any]:
+    return {"id": model_id, "pricing": PRICED, **extra}
+
+
+def _reply_lists(env: ProvidersEnv, *models: dict[str, Any]) -> None:
+    env.fake.reply(route("openrouter", "/models"), Reply(json_body=_chat_list(*models)))
+    env.fake.reply(
+        route("openrouter", "/embeddings/models"),
+        Reply(json_body={"data": [{"id": "vendor/embed", "pricing": PRICED}]}),
+    )
+
+
+# ------------------------------------------------------------------ rules
+
+
+@pytest.mark.parametrize(
+    ("model", "chat"),
+    [
+        ("gpt-6.2-sol", True),
+        ("gpt-5-mini", True),
+        ("o3", True),
+        ("chatgpt-4o-latest", True),
+        ("text-embedding-3-small", False),
+        ("tts-1", False),
+        ("whisper-1", False),
+        ("dall-e-3", False),
+        ("gpt-image-1", False),
+        ("omni-moderation-latest", False),
+        ("gpt-6-realtime", False),
+        ("gpt-4o-audio-preview", False),
+        ("gpt-4o-transcribe", False),
+        ("gpt-3.5-turbo-instruct", False),
+    ],
+)
+def test_chat_capable_is_a_pattern_rule(model: str, chat: bool) -> None:
+    assert chat_capable(model) is chat
+
+
+def test_twin() -> None:
+    assert twin("openai", "gpt-6-sol") == ("openrouter", "openai/gpt-6-sol")
+    assert twin("openrouter", "openai/gpt-6-sol") == ("openai", "gpt-6-sol")
+    assert twin("openrouter", "anthropic/claude-opus-5") is None
+
+
+# ---------------------------------------------------------------- sources
+
+
+def test_genai_prices_and_profiles_feed_the_catalogue() -> None:
+    catalogue = ModelCatalogue(PriceTable())
+    entry = catalogue.get("openai", "gpt-6.2-sol")
+    assert entry is not None
+    assert entry.sources == ("genai-prices",)
+    assert entry.context_window is not None
+    assert entry.rates is not None
+    assert entry.rates.input > 0
+    # The Pydantic AI profile gives the reasoning support and efforts.
+    assert entry.reasoning is True
+    assert "high" in entry.reasoning_efforts
+    # The catalogue keeps only chat models.
+    assert all(chat_capable(e.model) for e in catalogue.entries("openai"))
+    assert catalogue.get("openai", "text-embedding-3-small") is None
+
+
+def test_openrouter_list_adds_models_and_wins() -> None:
+    prices = PriceTable(
+        openrouter={"newvendor/new-model": PRICED, "openai/gpt-9-test": PRICED},
+        openrouter_version="2026-12-05T00:00:00+00:00",
+    )
+    catalogue = ModelCatalogue(prices)
+    catalogue.set_openrouter(
+        {
+            "newvendor/new-model": ListFacts(64_000, False, "2026-12-01T00:00:00"),
+            "openai/gpt-9-test": ListFacts(500_000, True, "2026-12-02T00:00:00"),
+        }
+    )
+    entry = catalogue.get("openrouter", "newvendor/new-model")
+    assert entry is not None
+    assert entry.sources == ("openrouter",)
+    assert entry.context_window == 64_000
+    assert entry.reasoning is False
+    assert entry.first_seen == "2026-12-01T00:00:00"
+    assert entry.rates is not None
+    assert entry.rates.input == Decimal(2)
+    assert entry.rates.output == Decimal(10)
+    # An OpenAI model that genai-prices does not list gets its window from
+    # its OpenRouter twin.
+    assert catalogue.get("openai", "gpt-9-test") is None
+    assert catalogue.context_window("openai", "gpt-9-test") == 500_000
+    data = catalogue.sources_data()
+    assert data["openrouter"]["refreshed_at"] == "2026-12-05T00:00:00+00:00"
+    assert data["genai_prices"]["snapshot"]
+
+
+def test_cache_table_lists_catalogue_models_by_rule() -> None:
+    catalogue = ModelCatalogue(PriceTable())
+    table = CacheTable(catalogue=catalogue)
+    models = table.to_data()["models"]
+    assert "openai:gpt-6.2-sol" in models
+    assert "openrouter:anthropic/claude-sonnet-4.6" in models
+    assert "openai:gpt-4.1" not in models
+    # A model that no source lists still gets its rule entry.
+    assert table.supported("openai", "gpt-6.9-unlisted") == ("30m", "12h")
+
+
+# ------------------------------------------------------------------ prices
+
+
+def test_openai_price_falls_back_to_the_openrouter_twin() -> None:
+    prices = PriceTable(
+        openrouter={"openai/gpt-9-test": PRICED}, openrouter_version="v"
+    )
+    cost = prices.cost("openai", "gpt-9-test", TokenUsage(input_tokens=1_000_000))
+    assert cost.usd == Decimal(2)
+    assert cost.source == "openrouter-twin"
+    # genai-prices still wins for a model that it knows.
+    known = prices.cost("openai", "gpt-5-mini", TokenUsage(input_tokens=1_000_000))
+    assert known.source.startswith("genai-prices")
+
+
+@pytest.mark.parametrize(
+    "pricing",
+    [
+        {"prompt": "0", "completion": "0"},
+        {"prompt": "0.000002"},
+        {"prompt": "-1", "completion": "-1"},
+    ],
+)
+def test_twin_price_never_makes_an_unknown_price_free(pricing: dict[str, str]) -> None:
+    prices = PriceTable(
+        openrouter={"openai/gpt-9-test": pricing}, openrouter_version="v"
+    )
+    with pytest.raises(PriceUnknownError):
+        prices.cost("openai", "gpt-9-test", TokenUsage(input_tokens=1000))
+
+
+def test_twin_price_is_only_for_openai_chat() -> None:
+    prices = PriceTable(
+        openrouter={"openai/gpt-9-test": PRICED}, openrouter_version="v"
+    )
+    with pytest.raises(PriceUnknownError):
+        prices.cost("openai-decisions", "gpt-9-test", TokenUsage(input_tokens=1000))
+
+
+def test_twin_price_tier_start() -> None:
+    tiered = {
+        **PRICED,
+        "overrides": [
+            {"min_prompt_tokens": 272000, "prompt": "0.000004", "completion": "0.00002"}
+        ],
+    }
+    prices = PriceTable(
+        openrouter={"openai/gpt-9-test": tiered}, openrouter_version="v"
+    )
+    assert prices.tier_start("openai", "gpt-9-test") == 272000
+
+
+# --------------------------------------------------------- context window
+
+
+async def test_context_window_falls_back_to_the_catalogue(
+    providers_env: StartEnv,
+) -> None:
+    env = await providers_env()
+    component = env.component
+    model = component.chat_model("openai", "gpt-9-test", agent_id=None)
+    assert context_window(model) == (FALLBACK_CONTEXT_WINDOW, False)
+    component.catalogue.set_openrouter({"openai/gpt-9-test": ListFacts(333_000)})
+    model = component.chat_model("openai", "gpt-9-test", agent_id=None)
+    assert context_window(model) == (333_000, True)
+    # The profile (genai-prices) wins for a model that it knows.
+    known = component.chat_model("openai", "gpt-6.2-sol", agent_id=None)
+    window, resolved = context_window(known)
+    assert resolved
+    assert window != 333_000
+
+
+# ----------------------------------------------------------------- refresh
+
+
+async def test_refresh_stores_facts_and_keeps_first_seen(
+    providers_env: StartEnv,
+) -> None:
+    env = await providers_env()
+    _reply_lists(
+        env,
+        _model(
+            "newvendor/a",
+            context_length=128_000,
+            supported_parameters=["reasoning", "tools"],
+        ),
+        _model("newvendor/b", supported_parameters=["tools"]),
+        _model("newvendor/pic", architecture={"output_modalities": ["image"]}),
+    )
+    now = datetime(2026, 12, 5, 1, 0, tzinfo=UTC)
+    clock = [now]
+    prices = env.component.meter.prices
+    catalogue = ModelCatalogue(prices)
+    async with env.fake.client() as client:
+        refresher = ModelListRefresher(
+            env.db, prices, catalogue, OPENROUTER_BASE, client, clock=lambda: clock[0]
+        )
+        assert await refresher.refresh_if_stale() is True
+        a = catalogue.get("openrouter", "newvendor/a")
+        assert a is not None
+        assert a.context_window == 128_000
+        assert a.reasoning is True
+        assert a.first_seen == now.isoformat()
+        b = catalogue.get("openrouter", "newvendor/b")
+        assert b is not None
+        assert b.reasoning is False
+        # The second refresh keeps the first-seen time; a model that leaves
+        # the list leaves the catalogue.
+        _reply_lists(env, _model("newvendor/a", context_length=256_000))
+        clock[0] = now + timedelta(days=2)
+        assert await refresher.refresh_if_stale() is True
+        a = catalogue.get("openrouter", "newvendor/a")
+        assert a is not None
+        assert a.first_seen == now.isoformat()
+        assert a.context_window == 256_000
+        assert catalogue.get("openrouter", "newvendor/b") is None
+    # One fetch of each list per refresh: no second fetch of the chat list.
+    assert [s.url.rsplit("/api/v1", 1)[1] for s in env.fake.seen] == [
+        "/models",
+        "/embeddings/models",
+    ] * 2
+
+
+async def test_failed_refresh_keeps_the_stored_copy(providers_env: StartEnv) -> None:
+    env = await providers_env()
+    _reply_lists(env, _model("newvendor/a", context_length=128_000))
+    prices = env.component.meter.prices
+    catalogue = ModelCatalogue(prices)
+    async with env.fake.client() as client:
+        refresher = ModelListRefresher(
+            env.db, prices, catalogue, OPENROUTER_BASE, client
+        )
+        assert await refresher.refresh_safely() is True
+        env.fake.reply(route("openrouter", "/models"), Reply(status=500, json_body={}))
+        assert await refresher.refresh_safely() is False
+        assert catalogue.error is not None
+        assert "500" in catalogue.error
+        assert catalogue.get("openrouter", "newvendor/a") is not None
+        _reply_lists(env, _model("newvendor/a"))
+        assert await refresher.refresh_safely() is True
+        assert catalogue.error is None
+
+
+async def test_stored_facts_load(providers_env: StartEnv) -> None:
+    env = await providers_env()
+
+    def run(conn: Any) -> None:
+        conn.execute(
+            "INSERT INTO openrouter_prices (model, kind, pricing, fetched_at,"
+            " context_length, reasoning, first_seen)"
+            " VALUES ('newvendor/a', 'chat', ?, 'v', 99000, 1, 'then')",
+            (json.dumps(PRICED),),
+        )
+
+    await env.db.run(run)
+    facts = await load_facts(env.db)
+    assert facts == {"newvendor/a": ListFacts(99000, True, "then")}
+
+
+# ------------------------------------------------------------------ routes
+
+
+async def _get(api: CatalogueApi, query: str = "") -> dict[str, Any]:
+    response = await api.index(
+        make_mocked_request("GET", f"/api/models/catalogue{query}")
+    )
+    data: dict[str, Any] = json.loads(response.text or "{}")
+    return data
+
+
+async def test_catalogue_route_filters(providers_env: StartEnv) -> None:
+    env = await providers_env()
+    api = CatalogueApi(env.component)
+    data = await _get(api, "?provider=openai&q=gpt-6.2&reasoning=true")
+    assert data["models"]
+    assert {m["provider"] for m in data["models"]} == {"openai"}
+    assert all("gpt-6.2" in m["model"] for m in data["models"])
+    first = data["models"][0]
+    assert set(first) >= {
+        "provider",
+        "model",
+        "context_window",
+        "prices",
+        "reasoning",
+        "first_seen",
+        "allowed",
+    }
+    assert first["allowed"] is True
+    limited = await _get(api, "?limit=3")
+    assert len(limited["models"]) == 3
+    assert limited["total"] > 3
+    assert limited["refresh_enabled"] is False
+    for bad in ("?provider=x", "?reasoning=yes", "?limit=0", "?limit=abc"):
+        with pytest.raises(ApiError) as err:
+            await _get(api, bad)
+        assert err.value.code == "invalid_query"
+
+
+async def test_refresh_route(providers_env: StartEnv) -> None:
+    off = await providers_env()
+    with pytest.raises(ApiError) as err:
+        await CatalogueApi(off.component).refresh(
+            make_mocked_request("POST", "/api/models/catalogue/refresh")
+        )
+    assert err.value.code == "refresh_disabled"
+
+    env = await providers_env(refresh_openrouter_prices=True)
+    api = CatalogueApi(env.component)
+    env.fake.reply(route("openrouter", "/models"), Reply(status=503, json_body={}))
+    with pytest.raises(ApiError) as err:
+        await api.refresh(make_mocked_request("POST", "/api/models/catalogue/refresh"))
+    assert err.value.code == "refresh_failed"
+    _reply_lists(env, _model("newvendor/a"))
+    response = await api.refresh(
+        make_mocked_request("POST", "/api/models/catalogue/refresh")
+    )
+    assert json.loads(response.text or "{}")["sources"]["openrouter"]["refreshed_at"]
+    assert env.component.catalogue.get("openrouter", "newvendor/a") is not None

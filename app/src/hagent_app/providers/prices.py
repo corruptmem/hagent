@@ -6,6 +6,10 @@ has three layers. The first layer that knows the model wins:
 1. Overrides from the ``price_overrides`` option.
 2. The OpenRouter price lists, fetched once a day (only for OpenRouter).
 3. genai-prices, the price library that Pydantic AI uses.
+4. For an OpenAI chat model that genai-prices does not know: the OpenRouter
+   price of its twin ``openai/<model>`` (TASK-156). The twin price must
+   give an input and an output rate above zero. Else the price stays
+   unknown, so that an unknown price never counts as zero cost.
 
 A **price provider** is the provider name that the price layers use. It is
 ``openai`` for OpenAI chat and embeddings, ``openai-decisions`` for the
@@ -262,6 +266,22 @@ class PriceTable:
         }
         self._openrouter_version = version
 
+    def openrouter_price(self, model: str) -> ModelPrice | None:
+        """The OpenRouter list price of ``model``, or ``None``."""
+        return self._openrouter.get(model)
+
+    def _twin_price(self, price_provider: str, model: str) -> ModelPrice | None:
+        """The OpenRouter price of the twin of an OpenAI model (layer 4), or
+        ``None`` when the twin has no full, fixed price."""
+        if price_provider != "openai":
+            return None
+        price = self._openrouter.get(f"openai/{model}")
+        if price is None or price.dynamic:
+            return None
+        if any(t.input <= 0 or t.output <= 0 for t in price.tiers):
+            return None
+        return price
+
     @property
     def openrouter_version(self) -> str | None:
         """The fetch time of the OpenRouter layer, or ``None``."""
@@ -315,6 +335,10 @@ class PriceTable:
             if isinstance(value, TieredPrices) and value.tiers:
                 return min(int(t.start) for t in value.tiers)
             return None
+        twin = self._twin_price(price_provider, model)
+        if twin is not None:
+            starts = [t.min_input_tokens for t in twin.tiers[1:]]
+            return min(starts) if starts else None
         return None
 
     def _layer_cost(
@@ -333,7 +357,16 @@ class PriceTable:
             return PricedCost(
                 rates.cost(usage), "openrouter", self._openrouter_version, rates
             )
-        return self._genai_prices(price_provider, model, usage)
+        try:
+            return self._genai_prices(price_provider, model, usage)
+        except PriceUnknownError:
+            twin = self._twin_price(price_provider, model)
+            if twin is None:
+                raise
+        rates = twin.rates_for(usage)
+        return PricedCost(
+            rates.cost(usage), "openrouter-twin", self._openrouter_version, rates
+        )
 
     def _genai_prices(
         self, price_provider: str, model: str, usage: TokenUsage
@@ -361,7 +394,7 @@ class PriceTable:
                 Decimal(result.total_price),
                 f"genai-prices:{provider_id}",
                 version,
-                _genai_rates(result.model_price, usage.input_tokens),
+                genai_rates(result.model_price, usage.input_tokens),
             )
         msg = f"no price for {price_provider}:{model}"
         raise PriceUnknownError(msg)
@@ -395,7 +428,7 @@ def _genai_tier(value: Any, input_tokens: int) -> Decimal | None:
     return Decimal(value)
 
 
-def _genai_rates(model_price: Any, input_tokens: int) -> Rates | None:
+def genai_rates(model_price: Any, input_tokens: int) -> Rates | None:
     """The token rates of a genai-prices model price, or ``None``."""
     rate = _genai_tier(getattr(model_price, "input_mtok", None), input_tokens)
     if rate is None:

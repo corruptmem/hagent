@@ -2593,8 +2593,20 @@ name), 409 `version_conflict`, 422 `definition_invalid`.
 
 A **cache lifetime** is how long the provider keeps a prompt cache entry.
 The **lifetime table** says which models support which lifetimes, and what
-a cache write costs for each lifetime. The app has a built-in table. The
-`cache_lifetime_overrides` setting adds or replaces entries.
+a cache write costs for each lifetime. Family rules give the entry of a
+model from its model ID (TASK-156):
+
+| Models | Request form | Lifetimes |
+|---|---|---|
+| OpenAI GPT-5.6 and later (`gpt-6`, `gpt-6.2-sol`, `gpt-7-*`), directly or through OpenRouter (`openai/<model>`) | `openai_ttl` | `30m`, `12h` |
+| OpenAI GPT-5 to GPT-5.4, only directly | `openai_retention` | `in_memory`, `24h` |
+| OpenAI GPT-5.5 (`gpt-5.5`, `gpt-5.5-pro`), only directly | `openai_retention` | `24h` |
+| Anthropic Claude through OpenRouter (`anthropic/claude-*`) | `anthropic_cache_control` | `5m`, `1h` |
+
+The app compares the version as integers, so GPT-5.10 is after GPT-5.6. An
+OpenRouter variant suffix (`:free`) does not change the rule. A model that
+no rule covers has no lifetime choice. The `cache_lifetime_overrides`
+setting adds or replaces entries, and an override wins over a rule.
 
 `GET api/agents/cache-lifetimes` returns the effective table:
 
@@ -2619,8 +2631,11 @@ a cache write costs for each lifetime. The app has a built-in table. The
 ```
 
 - `lifetimes` lists every lifetime with its label, in display order.
-- `models` is keyed by `"<provider>:<model>"`. A model that is not in the
-  table has no lifetime choice: its calls use the provider default.
+- `models` is keyed by `"<provider>:<model>"`. It lists each model of the
+  model catalogue (see "Models") that a rule covers, and each override. A
+  model that the catalogue does not list still gets the entry of its rule.
+  A model that no rule and no override covers has no lifetime choice: its
+  calls use the provider default.
 - `form` is the **request form**, the way that a request names the
   lifetime: `openai_ttl` (`prompt_cache_options.ttl`, OpenAI GPT-5.6 and
   later), `openai_retention` (`prompt_cache_retention`, earlier OpenAI
@@ -4862,6 +4877,114 @@ name that a shared skill or a parent's skill uses fails with
 approval request of `skill.write` holds the instructions (first 20,000
 characters) and the files (first 4,000 characters each), with `clipped`
 when it cuts text.
+
+## Models
+
+The **model catalogue** lists the chat models that the app knows for each
+provider, with the facts that the app has about each model (TASK-156). The
+catalogue only informs. It never permits a model: the setting
+`allowed_models` does.
+
+The catalogue joins three sources:
+
+- genai-prices, the price library of Pydantic AI. It lists the OpenAI and
+  OpenRouter models with the name, the context window and the prices. With
+  the setting `genai_prices_auto_update`, genai-prices fetches its newest
+  data once an hour.
+- The OpenRouter model list (`GET /api/v1/models`). The app fetches it
+  once a day for the prices. It gives the models that genai-prices does not
+  list yet, and the context length, the reasoning support and the
+  first-seen time of each model. For an OpenRouter model, a fact of this
+  list wins over genai-prices.
+- The Pydantic AI model profiles. They give the reasoning support and the
+  reasoning efforts of a model.
+
+The catalogue keeps only chat models. A pattern rule on the model ID
+removes embedding, speech, image, moderation and realtime models. The
+**twin** of a model is the same model through the other provider:
+`openai:<model>` and `openrouter:openai/<model>`.
+
+The catalogue fills two gaps:
+
+- Price: when genai-prices has no price for an OpenAI model, the price
+  table uses the OpenRouter price of its twin. The twin price must give an
+  input and an output rate above zero. Else the price stays unknown, and
+  the meter treats the model as a model with no price.
+- Context window: when the model profile gives no context window, the app
+  uses the catalogue window of the model or of its twin. Else it uses the
+  fallback window (200,000 tokens).
+
+### List the catalogue
+
+`GET api/models/catalogue` returns the catalogue:
+
+```json
+{
+  "sources": {
+    "genai_prices": {"snapshot": "2026-12-05T00:57:49"},
+    "openrouter": {
+      "refreshed_at": "2026-12-05T01:00:00+00:00",
+      "error": null,
+      "error_at": null
+    }
+  },
+  "refresh_enabled": true,
+  "total": 1,
+  "models": [
+    {
+      "provider": "openai",
+      "model": "gpt-6.2-sol",
+      "name": "GPT-6.2 Sol",
+      "context_window": 1050000,
+      "prices": {"input": 2.0, "output": 10.0, "cache_read": 0.1,
+                 "cache_write": 2.5},
+      "reasoning": true,
+      "reasoning_efforts": ["high", "low", "max", "medium", "xhigh"],
+      "first_seen": null,
+      "sources": ["genai-prices"],
+      "allowed": true
+    }
+  ]
+}
+```
+
+Query parameters, each optional:
+
+| Parameter | Effect |
+|---|---|
+| `provider` | `openai` or `openrouter`: only the models of this provider. |
+| `q` | Only the models whose ID or name contains this text, case ignored. At most 200 characters. |
+| `reasoning` | `true`: only the models that take a reasoning setting. `false`: only the others. |
+| `limit` | At most this many models, 1 to 5000. `total` counts the matches before the limit. |
+
+- `sources.genai_prices.snapshot` is the time of the genai-prices data.
+- `sources.openrouter.refreshed_at` is the time of the last good fetch of
+  the OpenRouter list, or `null`. `error` and `error_at` hold the last
+  failed fetch since then, or `null`.
+- `refresh_enabled` is `false` when the option
+  `refresh_openrouter_prices` is off.
+- `prices` holds the base rates in USD per million tokens, or `null` when
+  no source gives a price. A rate that the source does not give is `null`.
+- `reasoning` is `true` when the model takes a reasoning setting, or
+  `null` when no source says. `reasoning_efforts` lists the efforts that
+  the OpenAI profile gives.
+- `first_seen` is the time of the first OpenRouter fetch that listed the
+  model, or `null` for a model that only genai-prices lists.
+- `allowed` is `true` when the setting `allowed_models` allows the model.
+
+A bad query parameter returns 400 `invalid_query`.
+
+### Refresh the catalogue
+
+`POST api/models/catalogue/refresh` fetches the OpenRouter model lists now,
+also when the stored copy is less than one day old. It takes no body. It
+returns `{"sources": {...}}` with the new state. A failed fetch keeps the
+stored copy.
+
+| Status | Code | Reason |
+|---|---|---|
+| 409 | `refresh_disabled` | The option `refresh_openrouter_prices` is off. |
+| 502 | `refresh_failed` | The fetch failed. The message gives the reason. |
 
 ## Settings
 

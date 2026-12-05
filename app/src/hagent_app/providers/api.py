@@ -1,0 +1,115 @@
+"""The model catalogue routes of the management API (``docs/api.md``,
+"Models", TASK-156).
+
+The ``IngressGuard`` middleware checks every request first, as for every
+other management route.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import TYPE_CHECKING, Any
+
+from aiohttp import web
+
+from hagent_app.http.errors import ApiError, json_response
+from hagent_app.providers.catalogue import CATALOGUE_PROVIDERS
+
+if TYPE_CHECKING:
+    from hagent_app.providers.service import ProvidersComponent
+
+MAX_LIMIT = 5000
+MAX_QUERY = 200
+_LIMIT = re.compile(r"[0-9]{1,4}")
+
+
+def catalogue_listing(
+    providers: ProvidersComponent,
+    *,
+    provider: str | None = None,
+    text: str | None = None,
+    reasoning: bool | None = None,
+    limit: int | None = None,
+) -> dict[str, Any]:
+    """The catalogue entries that match the filters, each with ``allowed``
+    (the installation list of allowed models allows it), and the state of
+    each source. ``total`` counts the matches before the limit."""
+    entries = providers.catalogue.search(
+        provider=provider, text=text, reasoning=reasoning
+    )
+    shown = entries if limit is None else entries[:limit]
+    return {
+        "sources": providers.catalogue.sources_data(),
+        "refresh_enabled": providers.catalogue_refresh_enabled,
+        "total": len(entries),
+        "models": [
+            {**e.to_data(), "allowed": providers.model_allowed(e.provider, e.model)}
+            for e in shown
+        ],
+    }
+
+
+class CatalogueApi:
+    """The routes of the model catalogue."""
+
+    def __init__(self, providers: ProvidersComponent) -> None:
+        self._providers = providers
+
+    def routes(self) -> list[web.RouteDef]:
+        """The route table."""
+        return [
+            web.get("/api/models/catalogue", self.index),
+            web.post("/api/models/catalogue/refresh", self.refresh),
+        ]
+
+    async def index(self, request: web.Request) -> web.Response:
+        """GET: the catalogue, filtered by the query parameters."""
+        query = request.query
+        provider = query.get("provider") or None
+        if provider is not None and provider not in CATALOGUE_PROVIDERS:
+            raise ApiError(
+                400,
+                "invalid_query",
+                f"provider must be one of {', '.join(CATALOGUE_PROVIDERS)}",
+            )
+        text = query.get("q") or None
+        if text is not None and len(text) > MAX_QUERY:
+            raise ApiError(400, "invalid_query", f"q has at most {MAX_QUERY} chars")
+        raw_reasoning = query.get("reasoning")
+        reasoning: bool | None = None
+        if raw_reasoning is not None:
+            if raw_reasoning not in {"true", "false"}:
+                raise ApiError(400, "invalid_query", "reasoning must be true or false")
+            reasoning = raw_reasoning == "true"
+        raw_limit = query.get("limit")
+        limit: int | None = None
+        if raw_limit is not None:
+            if not _LIMIT.fullmatch(raw_limit) or not 1 <= int(raw_limit) <= MAX_LIMIT:
+                raise ApiError(400, "invalid_query", f"limit must be 1 to {MAX_LIMIT}")
+            limit = int(raw_limit)
+        return json_response(
+            catalogue_listing(
+                self._providers,
+                provider=provider,
+                text=text,
+                reasoning=reasoning,
+                limit=limit,
+            )
+        )
+
+    async def refresh(self, _request: web.Request) -> web.Response:
+        """POST: fetch the OpenRouter model lists now."""
+        if not self._providers.catalogue_refresh_enabled:
+            raise ApiError(
+                409,
+                "refresh_disabled",
+                "the option refresh_openrouter_prices is off",
+            )
+        if not await self._providers.refresh_catalogue():
+            catalogue = self._providers.catalogue
+            raise ApiError(
+                502,
+                "refresh_failed",
+                catalogue.error or "the refresh failed",
+            )
+        return json_response({"sources": self._providers.catalogue.sources_data()})

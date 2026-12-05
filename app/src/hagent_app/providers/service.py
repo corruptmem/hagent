@@ -9,6 +9,8 @@ start. Other components use it for model calls:
   config (TASK-76). A read timeout above the request limit is cut to the
   limit, with a warning at start.
 - ``cache_table`` is the prompt cache lifetime table (``cache.py``).
+- ``catalogue`` is the model catalogue (``catalogue.py``), and ``routes``
+  gives its management routes (``api.py``).
 - ``decisions.decide(request, agent_id=...)`` sends a decision request.
 - ``embeddings.embed(provider, model, texts, agent_id=...)`` creates
   embeddings.
@@ -27,11 +29,13 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Protocol, cast
 
 import httpx2
+from aiohttp import web
 from genai_prices import UpdatePrices
 from pydantic_ai.settings import ModelSettings
 
 from hagent_app.providers.allowed_models import ModelNotAllowedError, model_allowed
 from hagent_app.providers.cache import CacheTable
+from hagent_app.providers.catalogue import ModelCatalogue
 from hagent_app.providers.chat import MeteredModel, build_chat_model
 from hagent_app.providers.config import (
     ConfigKeySource,
@@ -47,11 +51,7 @@ from hagent_app.providers.decisions import (
 from hagent_app.providers.embeddings import EmbeddingAdapter
 from hagent_app.providers.http import DEFAULT_TIMEOUT, ProviderHTTP
 from hagent_app.providers.meter import BudgetLookup, Clock, Meter, local_now
-from hagent_app.providers.openrouter_prices import (
-    FIRST_CHECK_DELAY,
-    OpenRouterPriceRefresher,
-    load_stored,
-)
+from hagent_app.providers.openrouter_prices import load_facts, load_stored
 from hagent_app.providers.prices import PriceTable
 from hagent_app.providers.reasoning import (
     SummaryFallbackModel,
@@ -59,6 +59,7 @@ from hagent_app.providers.reasoning import (
     effort_applies,
     reasoning_settings,
 )
+from hagent_app.providers.refresh import FIRST_CHECK_DELAY, ModelListRefresher
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -99,7 +100,7 @@ class ProvidersComponent:
         self._clock = clock
         self._refresh_delay = refresh_delay
         self._client: httpx2.AsyncClient | None = None
-        self._refresher: OpenRouterPriceRefresher | None = None
+        self._refresher: ModelListRefresher | None = None
         self._config: ProvidersConfig | None = None
         self._meter: Meter | None = None
         self._decisions: DecisionAdapter | None = None
@@ -114,7 +115,10 @@ class ProvidersComponent:
         self._unsubscribe: Callable[[], None] | None = None
         # Built-in entries before start, so the agents API can check a
         # definition at any time.
-        self.cache_table = CacheTable()
+        # The model catalogue (TASK-156). It lists models from genai-prices
+        # before start; the OpenRouter part loads at start.
+        self.catalogue = ModelCatalogue()
+        self.cache_table = CacheTable(catalogue=self.catalogue)
         self._default_cache_lifetime: str | None = None
         # The chat models that refused a reasoning summary (``reasoning.py``).
         self.summary_refusals = SummaryRefusals()
@@ -144,6 +148,8 @@ class ProvidersComponent:
         stored, version = await load_stored(ctx.db)
         prices = PriceTable(config.price_overrides, stored, version)
         self._prices = prices
+        self.catalogue.prices = prices
+        self.catalogue.set_openrouter(await load_facts(ctx.db))
         self._meter = Meter(ctx.db, config, prices, self._keys, self._clock)
         self._meter.budget_lookup = _definition_budgets(ctx)
         cleared = await self._meter.clear_reservations()
@@ -156,9 +162,10 @@ class ProvidersComponent:
         self._decisions = DecisionAdapter(http, self._meter, self.check_allowed)
         self._embeddings = EmbeddingAdapter(http, self._meter)
         if config.refresh_openrouter_prices:
-            self._refresher = OpenRouterPriceRefresher(
+            self._refresher = ModelListRefresher(
                 ctx.db,
                 prices,
+                self.catalogue,
                 config.base_url("openrouter"),
                 self._client,
                 clock=self._clock,
@@ -235,6 +242,32 @@ class ProvidersComponent:
         if self._embeddings is None:
             raise NotStartedError(self.name)
         return self._embeddings
+
+    async def refresh_catalogue(self) -> bool:
+        """Fetch the OpenRouter model lists now. Return false when the
+        refresh is off (``refresh_openrouter_prices``) or failed; the
+        catalogue then records the failure."""
+        if self._refresher is None:
+            return False
+        return await self._refresher.refresh_safely()
+
+    @property
+    def catalogue_refresh_enabled(self) -> bool:
+        """True when the app fetches the OpenRouter model lists."""
+        return self._refresher is not None
+
+    def model_allowed(self, provider: str, model: str) -> bool:
+        """True when the installation list of allowed models allows the
+        model (no list: each model)."""
+        if self._settings is None:
+            return True
+        return model_allowed(self._settings.allowed_models(), provider, model)
+
+    def routes(self) -> list[web.RouteDef]:
+        """The model catalogue routes (``docs/api.md``, "Models")."""
+        from hagent_app.providers.api import CatalogueApi  # noqa: PLC0415
+
+        return CatalogueApi(self).routes()
 
     def check_allowed(self, provider: str, model: str, agent_id: str | None) -> None:
         """Raise ``ModelNotAllowedError`` when the installation list of
@@ -316,6 +349,7 @@ class ProvidersComponent:
             reasoning_effort_sent=reasoning_effort is not None
             and effort_applies(inner),
             stream=True,
+            catalogue=self.catalogue,
         )
 
 

@@ -1,9 +1,11 @@
 ---
 id: TASK-156
 title: 'Model catalogue: discover OpenAI and OpenRouter models automatically'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-05 00:51'
+updated_date: '2026-12-05 01:09'
 labels: []
 dependencies: []
 ordinal: 199000
@@ -23,3 +25,23 @@ hagent knows models only from static tables (cache lifetimes, prices, context wi
 - [ ] #4 An API route lists the catalogue and the UI model fields offer it as suggestions (free text still allowed)
 - [ ] #5 Tests need no network; docs/api.md and docs/design.md updated
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Migration: model_catalogue and model_catalogue_refreshes tables.
+2. providers/catalogue.py: ModelCatalogue (in memory), parsers, chat-capable pattern rule, storage.
+3. Refresher: one OpenRouter /models fetch feeds prices and catalogue; OpenAI /v1/models with key; per-provider failure isolation; lock; force refresh.
+4. cache.py: family rules replace hand lists; catalogue lists rule models; overrides win.
+5. prices.py: OpenRouter twin price after genai-prices for openai; unknown or zero price stays unknown.
+6. Context window: MeteredModel.context_window falls back to the catalogue.
+7. Routes GET /api/models/catalogue and POST /api/models/catalogue/refresh; docs/api.md, docs/design.md.
+8. UI datalists on Settings model inputs.
+9. Tests, changelog fragment, commit.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Lead redirect: the catalogue comes from genai-prices, the daily OpenRouter list and the Pydantic AI profiles. No OpenAI /v1/models fetch and no separate catalogue store: openrouter_prices gets context_length, reasoning and first_seen columns. Cache lifetimes come from family rules (cache.rule_entry). Twin price fallback for openai after genai-prices; zero or missing rates stay unknown. MeteredModel.context_window falls back to the catalogue. Routes GET /api/models/catalogue and POST /api/models/catalogue/refresh. Settings judge and refusal fallback model inputs offer catalogue suggestions.
+<!-- SECTION:NOTES:END -->

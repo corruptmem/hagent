@@ -144,6 +144,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     settings = SettingsComponent(http.events)
     http.add_routes(settings.routes())
     providers = ProvidersComponent(settings=settings)
+    http.add_routes(providers.routes())
     # A new agent takes its daily budget from the settings (task-20). A
     # save checks the cache lifetime against the lifetime table (task-29).
     agents = AgentsComponent(

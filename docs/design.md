@@ -3430,6 +3430,23 @@ AI uses. A daily refresh from the OpenRouter models endpoint updates it. A
 person can override a price in the management UI. The runtime compares
 calculated costs with `usage.cost` and records a difference.
 
+Model catalogue (TASK-156). The **model catalogue** lists the chat models
+that the app knows for each provider, with their facts: name, context
+window, prices, reasoning support and first-seen time. It has no store of
+its own. It joins genai-prices (the OpenAI and OpenRouter models), the
+daily OpenRouter model list (the models that genai-prices does not list
+yet, and the context length, reasoning support and first-seen time) and
+the Pydantic AI model profiles (reasoning support and efforts). The app
+fetches no OpenAI model list: genai-prices lists the OpenAI models, and
+the OpenAI list gives only model IDs. A pattern rule on the model ID keeps
+only chat models. The catalogue fills two gaps. When genai-prices has no
+price for an OpenAI model, the price table uses the OpenRouter price of
+the same model (`openai/<model>`), but only a price with input and output
+rates above zero. Else the price stays unknown, so an unknown price never
+counts as zero cost. When the model profile gives no context window, the
+app uses the catalogue window before the fallback window. The catalogue
+only informs: the setting `allowed_models` permits a model.
+
 Cache lifetime (task-29). Providers let the caller choose the lifetime of
 a prompt cache entry (section 13.2). The request form depends on the
 provider and on the model generation (checked 2026-11-21 in the OpenAI and
@@ -3446,11 +3463,14 @@ A cache read costs 0.1x input (0.05x on some GPT-6.x models). The OpenRouter
 guide does not mention `prompt_cache_retention`, so the app never sends it
 through OpenRouter.
 
-The **lifetime table** holds these facts as data, keyed by
-`<provider>:<model>`: the request form, the lifetimes with their
-cache-write multiplier, and the provider default lifetime. Sources list
-different models, so the app does not parse model names. A person can add
-or replace entries in the management UI settings. The management UI shows
+The **lifetime table** holds these facts, keyed by `<provider>:<model>`:
+the request form, the lifetimes with their cache-write multiplier, and the
+provider default lifetime. Family rules on the model ID give the entry of
+each model (TASK-156), so a new model of a known family needs no code
+change. The app reads the GPT version as integers, so GPT-5.10 is after
+GPT-5.6. Neither genai-prices nor the model profiles state the request
+form, so the rules stay app code. A person can add or replace entries in
+the management UI settings; an entry there wins over a rule. The management UI shows
 only the lifetimes that the table lists for the chat model, with the price
 effect of each. A save refuses a lifetime that the table does not list for
 the chat model, and a test invocation with a draft definition refuses it

@@ -16,6 +16,8 @@ from hagent_app.app import App, AppContext
 from hagent_app.config import Config
 from hagent_app.http import ChangeEvent, HttpServer
 from hagent_app.providers.cache import CacheTable
+from hagent_app.providers.catalogue import ModelCatalogue
+from hagent_app.providers.prices import PriceTable
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
 
@@ -65,7 +67,8 @@ class Api:
 
 
 # The lifetime table of the cache tests (task-29).
-CACHE_TABLE = CacheTable()
+# The catalogue lists the models of the table (TASK-156).
+CACHE_TABLE = CacheTable(catalogue=ModelCatalogue(PriceTable()))
 
 
 @pytest.fixture

@@ -31,6 +31,7 @@ import {
   type SettingsResponse,
 } from "../api/types";
 import { ErrorMessage } from "../components/ErrorMessage";
+import { ModelSuggestions } from "../components/ModelSuggestions";
 import { Toggletip } from "../components/Explain";
 import {
   ChangeList,
@@ -1690,11 +1691,16 @@ function CodeAgents({ data }: { data: SettingsResponse }) {
           <input
             aria-label="Refusal fallback model"
             aria-describedby={helpId("refusal_fallback_model")}
+            list="refusal-fallback-models"
             disabled={!fallbackOn}
             value={fallbackModel}
             onChange={(e) => {
               setFallbackModel(e.target.value);
             }}
+          />
+          <ModelSuggestions
+            id="refusal-fallback-models"
+            provider={fallbackProvider}
           />
         </div>
       </Field>
@@ -1720,11 +1726,13 @@ function CodeAgents({ data }: { data: SettingsResponse }) {
           <input
             aria-label="Judge model"
             aria-describedby={helpId("guard_judge_model")}
+            list="judge-models"
             value={judgeModel}
             onChange={(e) => {
               setJudgeModel(e.target.value);
             }}
           />
+          <ModelSuggestions id="judge-models" provider={judgeProvider} />
         </div>
       </Field>
       <Field path="allowed_models" {...fieldProps(text("allowed_models"))}>

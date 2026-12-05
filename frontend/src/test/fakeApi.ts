@@ -4,6 +4,7 @@ import type {
   AgentDefinition,
   CacheLifetimeTable,
   LibrarySkill,
+  ModelCatalogue,
   Prompts,
   VersionSummary,
 } from "../api/types";
@@ -127,6 +128,42 @@ export const CACHE_LIFETIMES: CacheLifetimeTable = {
   default_cache_lifetime: null,
 };
 
+/** GET api/models/catalogue: two models. */
+export const MODEL_CATALOGUE: ModelCatalogue = {
+  sources: {
+    genai_prices: { snapshot: "2026-12-05T00:00:00" },
+    openrouter: { refreshed_at: null, error: null, error_at: null },
+  },
+  refresh_enabled: true,
+  total: 2,
+  models: [
+    {
+      provider: "openai",
+      model: "gpt-6.2-sol",
+      name: "GPT-6.2 Sol",
+      context_window: 1050000,
+      prices: { input: 2, output: 10, cache_read: 0.1, cache_write: 2.5 },
+      reasoning: true,
+      reasoning_efforts: ["high", "low", "medium"],
+      first_seen: null,
+      sources: ["genai-prices"],
+      allowed: true,
+    },
+    {
+      provider: "openai",
+      model: "gpt-6-luna",
+      name: "GPT-6 Luna",
+      context_window: 400000,
+      prices: null,
+      reasoning: true,
+      reasoning_efforts: [],
+      first_seen: null,
+      sources: ["genai-prices"],
+      allowed: true,
+    },
+  ],
+};
+
 /**
  * Replace `fetch` with a fake management API. `handler` answers first; the
  * default routes answer the rest. Every call is recorded in `calls`.
@@ -136,6 +173,9 @@ export function fakeApi(handler: Handler = () => undefined, base = "") {
   const agent = makeAgent();
   const defaultsRoute = (call: Call): NonNullable<Reply> => {
     const key = `${call.method} ${call.path}`;
+    if (key.startsWith("GET /api/models/catalogue?")) {
+      return { status: 200, body: MODEL_CATALOGUE };
+    }
     switch (key) {
       case "GET /api/agents":
         return {

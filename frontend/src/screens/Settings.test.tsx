@@ -283,6 +283,39 @@ describe("settings", () => {
     });
   });
 
+  it("offers the catalogue models of the provider as judge model suggestions", async () => {
+    const api = fakeApi((call) => {
+      if (call.method === "GET" && call.path === "/api/settings")
+        return ok(makeSettings());
+      if (call.path === "/api/knowledge/settings")
+        return ok({ embedding: null });
+      return undefined;
+    });
+    renderApp("/settings");
+    const input = await screen.findByLabelText("Judge model");
+    expect(input).toHaveAttribute("list", "judge-models");
+    const select = screen.getByLabelText<HTMLSelectElement>(
+      "Judge model provider",
+    );
+    const provider = select.value;
+    await waitFor(() => {
+      const list = must(document.getElementById("judge-models"));
+      expect(
+        Array.from(list.querySelectorAll("option")).map((o) => o.value),
+      ).toEqual(["gpt-6.2-sol", "gpt-6-luna"]);
+    });
+    expect(api.calls).toContainEqual(
+      expect.objectContaining({
+        method: "GET",
+        path: `/api/models/catalogue?provider=${provider}`,
+      }),
+    );
+    // Free text stays allowed.
+    await userEvent.clear(input);
+    await userEvent.type(input, "vendor/any-model");
+    expect(input).toHaveValue("vendor/any-model");
+  });
+
   it("saves the budgets, with an empty field as the default", async () => {
     const api = settingsApi((call) =>
       call.method === "PATCH" ? ok(makeSettings()) : undefined,

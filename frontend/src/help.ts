@@ -840,7 +840,7 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   },
   cache_lifetime_overrides: {
     label: "Lifetime table overrides",
-    help: "JSON, keyed by <provider>:<model>. An entry adds a model to the built-in table, or replaces its entry. form is openai_ttl (GPT-5.6 and later), openai_retention (earlier OpenAI models, provider openai only) or anthropic_cache_control (Anthropic models on OpenRouter). lifetimes maps each lifetime to the cache-write rate as a multiple of the input rate. default is the lifetime when the request names none. default_needs_markers is true when the provider caches with the default only at cache markers (Anthropic). An entry with no lifetimes removes the choice for a model.",
+    help: "JSON, keyed by <provider>:<model>. An entry adds a model that no family rule covers, or replaces the entry of its rule. form is openai_ttl (GPT-5.6 and later), openai_retention (earlier OpenAI models, provider openai only) or anthropic_cache_control (Anthropic models on OpenRouter). lifetimes maps each lifetime to the cache-write rate as a multiple of the input rate. default is the lifetime when the request names none. default_needs_markers is true when the provider caches with the default only at cache markers (Anthropic). An entry with no lifetimes removes the choice for a model.",
     example:
       '{"openai:<model>": {"form": "openai_ttl", "lifetimes": {"30m": 1.25, "12h": 2.5}, "default": "30m"}}',
   },
