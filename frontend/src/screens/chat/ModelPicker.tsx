@@ -139,7 +139,7 @@ export function ModelPicker({
         aria-expanded={open}
         aria-controls={open ? popId : undefined}
         disabled={disabled}
-        title="Model and reasoning effort of your messages"
+        title="Model and reasoning effort of your next messages, not of the sent ones"
         onClick={() => {
           setOpen(!open);
         }}
@@ -162,8 +162,9 @@ export function ModelPicker({
           aria-label="Model of your messages"
         >
           <p className="meta model-note">
-            For your next messages to this agent. A different model starts a
-            fresh prompt cache.
+            <strong>Next messages.</strong> The choice applies to the messages
+            you send from now on. A sent message keeps its model. A different
+            model starts a fresh prompt cache.
           </p>
           <button
             type="button"

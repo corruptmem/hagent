@@ -2,7 +2,14 @@
  * (TASK-104, TASK-123). */
 import { describe, expect, it } from "vitest";
 import type { TranscriptPart } from "../../api/transcript";
-import { clock, exitCode, span, stepGroups, stepModel } from "./stepGroups";
+import {
+  clock,
+  exitCode,
+  failureNotice,
+  span,
+  stepGroups,
+  stepModel,
+} from "./stepGroups";
 
 function call(
   index: number,
@@ -69,6 +76,31 @@ describe("step groups", () => {
     expect(groups[1]?.label).toBe("Ran commands");
     expect(groups[1]?.details[0]?.text).toBe("ls  (exit 2)");
     expect(exitCode("ok\n[exit code: 0]")).toBeNull();
+  });
+
+  it("counts a timeout and a file-size limit as failed", () => {
+    const parts = [
+      call(0, "run_command", {
+        ...args({ command: "sleep 999" }),
+        result: "(no output)\n[Command timed out after 120s]",
+      }),
+      call(1, "run_command", {
+        ...args({ command: "big" }),
+        result:
+          "x\n[exit code: 153]\n[File-size limit exceeded: max_file_bytes=10. Reduce file output before retrying.]",
+      }),
+      call(2, "run_command", {
+        ...args({ command: "ok" }),
+        result: "(no output)",
+      }),
+    ];
+    const { groups, failed } = stepGroups(parts);
+    expect(failed).toBe(2);
+    expect(groups[0]?.details.map((d) => d.text)).toEqual([
+      "sleep 999  (timed out)",
+      "big  (exit 153)",
+    ]);
+    expect(failureNotice("ok")).toBeNull();
   });
 
   it("sums the added and removed lines of each edited file", () => {

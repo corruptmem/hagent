@@ -1,6 +1,7 @@
 /** Review rows in the chat timeline and the trace header words (task-59). */
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { describe, expect, it } from "vitest";
 import type { ChatMessage } from "../../api/types";
@@ -72,6 +73,37 @@ describe("review labels", () => {
     expect(
       screen.getByText("Review (instructions changed)"),
     ).toBeInTheDocument();
+  });
+
+  it("shows the trigger card of a conversation trigger of a pipeline agent", async () => {
+    withClient(
+      <EntryView
+        entry={message({
+          review: "trigger",
+          text: "This is a review turn. A trigger fired.",
+          trigger: {
+            id: "morning",
+            type: "time",
+            deliver: "conversation",
+            due_at: "2026-01-01T07:00:00Z",
+            note: "Check the heating",
+            data: { room: "hall" },
+          },
+        })}
+      />,
+    );
+    // The row names the trigger, not the first line of the request.
+    expect(screen.getByText("morning")).toBeInTheDocument();
+    await userEvent.click(screen.getByText("morning"));
+    const card = await screen.findByTestId("trigger-card");
+    expect(card).toHaveTextContent("Trigger morning");
+    expect(card).toHaveTextContent("Check the heating");
+    expect(card).toHaveTextContent('"room":"hall"');
+  });
+
+  it("shows no trigger card for another review", () => {
+    withClient(<EntryView entry={message({ review: "manual" })} />);
+    expect(screen.queryByTestId("trigger-card")).toBeNull();
   });
 
   it("labels the wake-up and the app source", () => {

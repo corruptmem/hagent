@@ -5,6 +5,7 @@ import { Icon } from "../../components/ui";
 import { clockTime, when } from "../inspect/format";
 import {
   dataText,
+  fireTime,
   deliverWord,
   originText,
   scheduleText,
@@ -46,7 +47,7 @@ function Fired({
 }: {
   trigger: TriggerBlock;
   at: string | null;
-  agentId: string;
+  agentId?: string | null;
 }) {
   const fired = at ?? trigger.due_at ?? null;
   const count = trigger.count ?? trigger.changes?.length ?? 0;
@@ -69,7 +70,7 @@ function Fired({
               ? ` · due ${clockTime(trigger.due_at)}`
               : ""}
             {merged > 1 ? ` · ${String(merged)} fires merged` : ""}
-            {trigger.item_id ? (
+            {trigger.item_id && agentId ? (
               <NextDue agentId={agentId} itemId={trigger.item_id} />
             ) : null}
           </>
@@ -88,7 +89,8 @@ export function TriggerCard({
   trigger: TriggerBlock;
   /** The start of the turn: the time the fire reached the agent. */
   at: string | null;
-  agentId: string;
+  /** The agent, for the next due time. Without it the card skips it. */
+  agentId?: string | null;
   /** Open the /triggers view. */
   onEdit?: (() => void) | null;
 }) {
@@ -141,7 +143,7 @@ export function TriggerCard({
           </Row>
         ) : null}
         <Row label="Fired">
-          <Fired trigger={trigger} at={at} agentId={agentId} />
+          <Fired trigger={trigger} at={at} agentId={agentId ?? null} />
         </Row>
         {trigger.changes?.length ? (
           <Row label="Changes">
@@ -215,7 +217,10 @@ export function TriggerMarker({
   onEdit?: (() => void) | null;
 }) {
   const [open, setOpen] = useState(false);
-  const fired = at ?? trigger.due_at ?? null;
+  // The fire time: the due time of a time trigger, else the newest change
+  // or event. The turn start only when the block has neither (review nit
+  // 7: merged fires all start one turn).
+  const fired = fireTime(trigger) ?? at;
   return (
     <>
       <div className="turn-marker">

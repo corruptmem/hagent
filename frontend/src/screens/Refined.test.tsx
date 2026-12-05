@@ -12,6 +12,7 @@ import type { Agent } from "../api/types";
 import { AGENT_ID, fakeApi, makeAgent, type Call } from "../test/fakeApi";
 import { renderApp } from "../test/render";
 import { THEME_KEY } from "../theme/haTheme";
+import { clockTime } from "./inspect/format";
 
 const BASE = `/api/agents/${AGENT_ID}`;
 const SENT = "9".repeat(32);
@@ -186,6 +187,34 @@ describe("top bar", () => {
       expect(router.state.location.pathname).toBe(`/agents/${AGENT_ID}/chat`);
     });
     expect(router.state.location.search).toEqual({ view: "goal" });
+  });
+
+  it("sends an old rule link to the rule of the agent", async () => {
+    chatApi();
+    const { router } = renderApp(`/inspect/rules/${AGENT_ID}/r1`);
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe(
+        `/agents/${AGENT_ID}/rules/r1`,
+      );
+    });
+  });
+
+  it("sends an old trace link to the agent of the invocation", async () => {
+    chatApi({
+      extra: (call) =>
+        call.path === `/api/inspect/invocations/${SENT}`
+          ? {
+              status: 200,
+              body: { invocation: { id: SENT, agent_id: AGENT_ID } },
+            }
+          : undefined,
+    });
+    const { router } = renderApp(`/inspect/invocations/${SENT}`);
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe(
+        `/agents/${AGENT_ID}/invocations/${SENT}`,
+      );
+    });
   });
 
   it("sends the old inspect area to the agent list", async () => {
@@ -400,9 +429,12 @@ describe("turn markers and the trigger card", () => {
           : undefined,
     });
     renderApp(`/agents/${AGENT_ID}/chat`);
-    await userEvent.click(
-      await screen.findByRole("button", { name: /Trigger wake/ }),
-    );
+    const pill = await screen.findByRole("button", { name: /Trigger wake/ });
+    // The pill shows the fire time (the due time), not the turn start
+    // (review nit 7).
+    expect(pill).toHaveTextContent(clockTime("2026-12-01T09:59:00+00:00"));
+    expect(pill).not.toHaveTextContent(clockTime("2026-12-01T10:00:00+00:00"));
+    await userEvent.click(pill);
     const card = screen.getByTestId("trigger-card");
     expect(card).toHaveTextContent("Time");
     expect(card).toHaveTextContent("every_seconds = 3600 every 1 h");
@@ -625,6 +657,8 @@ describe("model picker", () => {
     expect(picker).toHaveTextContent(
       "A different model starts a fresh prompt cache.",
     );
+    // The chip is the choice of the next messages, not of a sent one.
+    expect(picker).toHaveTextContent("A sent message keeps its model.");
     expect(
       within(picker).getByRole("button", { name: /Agent default/ }),
     ).toHaveAttribute("aria-pressed", "true");
@@ -733,11 +767,14 @@ describe("theme setting", () => {
     fakeApi();
     renderApp("/settings");
     const group = await screen.findByRole("radiogroup", { name: "Theme" });
-    expect(
-      within(group).getByRole("radio", { name: "System" }),
-    ).toHaveAttribute("aria-checked", "true");
+    expect(within(group).getByRole("radio", { name: "System" })).toBeChecked();
     await userEvent.click(within(group).getByRole("radio", { name: "Dark" }));
     expect(window.localStorage.getItem(THEME_KEY)).toBe("dark");
+    expect(within(group).getByRole("radio", { name: "Dark" })).toBeChecked();
+    // One group of native radios: the arrow keys move the choice.
+    await userEvent.keyboard("{ArrowRight}");
+    expect(within(group).getByRole("radio", { name: "System" })).toBeChecked();
+    expect(window.localStorage.getItem(THEME_KEY)).toBeNull();
     await userEvent.click(within(group).getByRole("radio", { name: "Light" }));
     expect(window.localStorage.getItem(THEME_KEY)).toBe("light");
     await userEvent.click(within(group).getByRole("radio", { name: "System" }));

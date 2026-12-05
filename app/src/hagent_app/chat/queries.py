@@ -257,6 +257,12 @@ def describe(
                 "depth": sender.get("depth"),
             }
         review = _review(row["source"], request)
+        # The trigger block of a conversation trigger (TASK-160), for the
+        # trigger card of the chat (TASK-161).
+        trigger = None
+        if review == "trigger":
+            found = ((request.get("data") or {}).get("review") or {}).get("trigger")
+            trigger = found if isinstance(found, dict) else None
         fork = None
         block = (request.get("caller") or {}).get("fork")
         if row["source"] == "fork" and isinstance(block, dict):
@@ -289,6 +295,7 @@ def describe(
                 "peer": peer,
                 "fork": fork,
                 "review": review,
+                "trigger": trigger,
             }
         )
     return items

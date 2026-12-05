@@ -2871,6 +2871,10 @@ with `type` `epoch` marks the start of a history epoch.
   for an old row also `wake_up` or `schedule`. It is null for every other invocation. The UI labels the
   row with it, so an old row with the source `review` shows its real
   reason.
+- `trigger` is the trigger block of a review with the reason `trigger`
+  (TASK-161): `data.review.trigger` of the request, as "Conversation
+  triggers" describes it. It is null for every other invocation. The UI
+  shows it as the trigger card.
 - `code_turn` is set only on a chat message of a code agent that has not
   ended: `{"state", "reason", "turn_id"}`. `state` is `pending` (the
   message waits; `reason` says why, for example another turn runs or the

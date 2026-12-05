@@ -216,6 +216,18 @@ export function exitCode(result: string | null): number | null {
   return code === 0 ? null : code;
 }
 
+/**
+ * The notice of a shell command that failed with no exit code: the
+ * harness `run_command` reports a timeout and a file-size limit with a
+ * notice (review nit 6). Null when the result has none.
+ */
+export function failureNotice(result: string | null): string | null {
+  if (!result) return null;
+  if (/\[Command timed out after [^\]]*\]/.test(result)) return "timed out";
+  if (/\[File-size limit exceeded/.test(result)) return "file-size limit";
+  return null;
+}
+
 function args(part: TranscriptPart): Record<string, unknown> | null {
   if (part.kind !== "tool_call" || part.arguments_cut) return null;
   try {
@@ -263,7 +275,10 @@ export function stepFailed(part: TranscriptPart): boolean {
   if (part.kind === "background_result") return part.failed;
   if (part.kind !== "tool_call") return false;
   if (FAILED.has(part.status)) return true;
-  return part.tool === "run_command" && exitCode(part.result) != null;
+  return (
+    part.tool === "run_command" &&
+    (exitCode(part.result) != null || failureNotice(part.result) != null)
+  );
 }
 
 /** The kind of one step, or null when the part is not a step. */
@@ -369,9 +384,11 @@ function details(
       else {
         const command = commandOf(part);
         const code = exitCode(part.result);
+        const why =
+          code == null ? failureNotice(part.result) : `exit ${String(code)}`;
         if (command)
           out.push({
-            text: code == null ? command : `${command}  (exit ${String(code)})`,
+            text: why == null ? command : `${command}  (${why})`,
             tone: "error",
           });
       }

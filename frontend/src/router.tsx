@@ -15,6 +15,7 @@ import { Chat } from "./screens/Chat";
 import { Workspace } from "./screens/Workspace";
 import { CodeView, type CodeSection } from "./screens/CodeView";
 import { PipelineOnly } from "./screens/PipelineOnly";
+import { api } from "./api/client";
 import { agentQuery } from "./api/queries";
 import { Loading } from "./components/ui";
 import { Versions } from "./screens/Versions";
@@ -445,6 +446,39 @@ const inspectRoute = createRoute({
   },
 });
 
+// An old rule link opens the rule of the agent (review nit 5).
+const inspectRuleRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/inspect/rules/$agentId/$ruleId",
+  beforeLoad: ({ params }) => {
+    // eslint-disable-next-line @typescript-eslint/only-throw-error
+    throw redirect({
+      to: "/agents/$agentId/rules/$ruleId",
+      params: { agentId: params.agentId, ruleId: params.ruleId },
+    });
+  },
+});
+
+// An old trace link opens the trace in the agent of the invocation, else
+// the agent list (review nit 5).
+const inspectTraceRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/inspect/invocations/$invocationId",
+  beforeLoad: async ({ params }) => {
+    const agentId = await api
+      .trace(params.invocationId)
+      .then((t) => t.invocation.agent_id)
+      .catch(() => null);
+    // eslint-disable-next-line @typescript-eslint/only-throw-error
+    throw agentId
+      ? redirect({
+          to: "/agents/$agentId/invocations/$invocationId",
+          params: { agentId, invocationId: params.invocationId },
+        })
+      : redirect({ to: "/agents" });
+  },
+});
+
 const inspectIndexRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/inspect",
@@ -476,6 +510,8 @@ export const routeTree = rootRoute.addChildren([
   skillsRoute,
   skillRoute,
   inspectIndexRoute,
+  inspectRuleRoute,
+  inspectTraceRoute,
   inspectRoute,
   settingsRoute,
 ]);

@@ -4714,7 +4714,10 @@ main.main-chat .chat-thread {
   background: var(--hg-color-surface-sunken);
 }
 
-.segmented button {
+.segmented button,
+.segmented .segmented-option {
+  display: inline-flex;
+  align-items: center;
   min-height: 32px;
   padding: 0 12px;
   border: 0;
@@ -4724,8 +4727,18 @@ main.main-chat .chat-thread {
   font-size: var(--hg-font-size-s);
 }
 
+.segmented .segmented-option {
+  cursor: pointer;
+}
+
+.segmented .segmented-option:has(input:focus-visible) {
+  outline: 2px solid var(--hg-color-focus);
+  outline-offset: 2px;
+}
+
 .segmented button[aria-pressed="true"],
-.segmented button[aria-checked="true"] {
+.segmented button[aria-checked="true"],
+.segmented .segmented-option:has(input:checked) {
   background: var(--hg-color-surface);
   box-shadow:
     0 1px 2px var(--hg-shadow-color),
@@ -4899,6 +4912,7 @@ main.main-chat .chat-thread {
   button.ghost.model-chip,
   .composer-stop,
   .segmented button,
+  .segmented .segmented-option,
   .pipeline-nav a,
   .chip-toggle,
   .menu-item.small {

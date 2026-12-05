@@ -7,3 +7,5 @@
 - The transcript gives each step the time of its response and of its result (`at`, `ended_at`), and the reply source of a pin reply gives the pin time and whether the reply closed the pin.
 - The operator can choose the model and the reasoning effort of a chat message. The app checks the choice: an unknown or disallowed model, or an effort that the model does not take, gets 422.
 - Settings has a theme setting: Light, Dark or System, kept in each browser.
+- Stop (`POST api/agents/{id}/conversation/stop`) returns `stopped: false` with a `reason` (`idle`, `ending` or `compacting`) when it stops nothing. It does not cancel a cache expiry compaction. A chat message that joined the stopped turn starts the next turn.
+- The cache expiry compaction after a turn on a chosen model uses that model. A pipeline agent chat shows the trigger card of a conversation trigger, and the chat timeline gives its `trigger` block.
