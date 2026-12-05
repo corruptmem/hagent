@@ -100,8 +100,14 @@ def invocation_data(  # noqa: PLR0913 - one argument for each field
     the merged changes, for a schedule the schedule data, for a peer the
     sender block, for an input the input block. ``caller`` is the metadata
     of the source. ``inputs`` holds the current value of each declared
-    input of the agent (TASK-83), by key.
+    input of the agent (TASK-83), by key. ``instructions`` is the text of
+    the trigger that started the invocation (``data.trigger``, TASK-160),
+    or ``None``.
     """
+    trigger = data.get("trigger")
+    instructions = (
+        trigger.get("instructions") if isinstance(trigger, Mapping) else None
+    )
     return {
         "id": invocation_id,
         "agent_id": agent_id,
@@ -110,6 +116,7 @@ def invocation_data(  # noqa: PLR0913 - one argument for each field
         "mode": mode,
         "commit": {"sha": commit, "dirty": dirty},
         "text": text,
+        "instructions": instructions if isinstance(instructions, str) else None,
         "data": dict(data),
         "caller": dict(caller),
         "result_schema": None if result_schema is None else dict(result_schema),

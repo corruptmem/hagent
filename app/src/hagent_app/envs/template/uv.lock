@@ -106,7 +106,7 @@ dependencies = [
     { name = "pydantic" },
 ]
 wheels = [
-    { filename = "hagent-0.0.0-py3-none-any.whl", hash = "sha256:70527d18bd49a8a133a75adc527e593666e7f20e45f15c0aa7a84db3eb30211b" },
+    { filename = "hagent-0.0.0-py3-none-any.whl", hash = "sha256:b57677dea1e21d31c495435f5aad822483f19061317da956d29ab44ec6e24d17" },
 ]
 
 [package.metadata]
