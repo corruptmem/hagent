@@ -151,7 +151,11 @@ class Env:
         return await self.tools.executor().execute(ctx, tool, args)
 
     async def create(self, agent: Agent, kind: str, spec: Mapping[str, Any]) -> str:
-        result = await self.call(agent, "self.create", {"kind": kind, "spec": spec})
+        """Create a trigger. ``kind`` ``schedule`` or ``subscription`` takes
+        a spec in the form before TASK-160 and converts it (``_trigger``)."""
+        result = await self.call(
+            agent, "self.create", {"kind": "trigger", "spec": _trigger(kind, spec)}
+        )
         assert result.ok, result.error
         return str(result.data["item_id"])
 
@@ -165,6 +169,22 @@ class Env:
         scheduler = self.scheduler._scheduler
         assert scheduler is not None
         return scheduler.get_job(job_id)
+
+
+def _trigger(kind: str, spec: Mapping[str, Any]) -> dict[str, Any]:
+    """A trigger spec from a schedule or subscription spec of before
+    TASK-160 (as migration 20261205122555 converts a stored item)."""
+    out = dict(spec)
+    if kind == "schedule":
+        out.pop("type", None)
+        review = out.pop("review", False)
+        out["type"] = "time"
+        out.setdefault("deliver", "conversation" if review else "code")
+    elif kind == "subscription":
+        if out.get("event_type", "state_changed") == "state_changed":
+            out.pop("event_type", None)
+        out["type"] = "event"
+    return out
 
 
 @asynccontextmanager
@@ -197,7 +217,13 @@ async def scheduler_env(
         assert registry is not None
         await wait_until(lambda: ctx.states.ready and not registry.stale)
         yield Env(
-            ha, ctx, tools, scheduler, router, AgentService(ctx.db, events), clock
+            ha,
+            ctx,
+            tools,
+            scheduler,
+            router,
+            AgentService(ctx.db, events, code_agents=lambda: True),
+            clock,
         )
     finally:
         await app.stop()
@@ -234,23 +260,27 @@ async def test_schedules_and_subscriptions_persist_across_a_restart(
             agent, "schedule", {"type": "cron", "cron": "0 4 * * *"}
         )
         sub = await env.create(agent, "subscription", {"entity_ids": ["light.hall"]})
-        before = await env.call(agent, "self.list", {"kind": "schedule"})
+        before = await env.call(agent, "self.list", {"kind": "trigger"})
         assert before.ok
-        next_runs = {i["item_id"]: i["next_run_at"] for i in before.data}
+        next_runs = {
+            i["item_id"]: i["next_run_at"] for i in before.data if i["type"] == "time"
+        }
         assert next_runs[timer] is not None
         assert next_runs[cron] is not None
         assert next_runs[cron].endswith("04:00:00+00:00")
 
     async with scheduler_env(home, tmp_path) as env:
-        after = await env.call(agent, "self.list", {"kind": "schedule"})
-        assert {i["item_id"]: i["next_run_at"] for i in after.data} == next_runs
-        subs = await env.call(agent, "self.list", {"kind": "subscription"})
-        assert [i["item_id"] for i in subs.data] == [sub]
+        after = await env.call(agent, "self.list", {"kind": "trigger"})
+        times = {
+            i["item_id"]: i["next_run_at"] for i in after.data if i["type"] == "time"
+        }
+        assert times == next_runs
+        assert [i["item_id"] for i in after.data if i["type"] == "event"] == [sub]
         # The restored subscription receives events again.
         await home.set_state("light.hall", "off")
         await wait_until(lambda: len(env.router.of("event")) == 1, 4.0)
         request = env.router.of("event")[0]
-        assert request.caller == {"subscription_id": sub}
+        assert request.caller == {"subscription_id": sub, "trigger_id": sub}
         assert request.data["changes"][0]["entity_id"] == "light.hall"
 
 
@@ -265,32 +295,35 @@ async def test_a_timer_fires_through_apscheduler(home: FakeHA, tmp_path: Path) -
         await wait_until(lambda: len(env.router.requests) == 1, 5.0)
         request = env.router.requests[0]
         assert request.source == "schedule"
-        assert request.caller == {"schedule_id": timer}
+        assert request.caller == {"schedule_id": timer, "trigger_id": timer}
         assert request.data["schedule"]["note"] == "check"
+        assert request.data["trigger"]["type"] == "time"
+        assert request.data["trigger"]["deliver"] == "code"
         assert request.data["data"] == {"a": 1}
         # A timer runs once; the app then deletes it.
         await wait_until(lambda: env.job(f"item:{timer}") is None)
-        listed = await env.call(agent, "self.list", {"kind": "schedule"})
+        listed = await env.call(agent, "self.list", {"kind": "trigger"})
         assert listed.data == []
         runs = await env.runs(agent)
         assert [r["status"] for r in runs] == ["submitted"]
 
 
-async def test_a_review_timer_is_a_schedule_invocation_with_review_data(
+async def test_a_conversation_timer_fires_a_review_turn(
     home: FakeHA, tmp_path: Path
 ) -> None:
-    """``review: true`` only adds ``data.review`` (task-59)."""
+    """TASK-160: a one-off time trigger that delivers to the conversation
+    fires through APScheduler as a review turn, then goes."""
     async with scheduler_env(home, tmp_path) as env:
         agent = await env.agent(scheduling__min_interval_seconds=1, **READ_HALL)
-        await env.create(
+        timer = await env.create(
             agent, "schedule", {"type": "timer", "delay_seconds": 1, "review": True}
         )
         await wait_until(lambda: len(env.router.requests) == 1, 5.0)
         request = env.router.requests[0]
-        assert request.source == "schedule"
-        assert request.data["review"] == {"reason": "schedule"}
-        assert request.data["schedule"]["type"] == "timer"
-        assert request.review == "schedule"
+        assert request.source == "review"
+        assert request.data["review"]["reason"] == "trigger"
+        assert request.data["review"]["trigger"]["id"] == timer
+        await wait_until(lambda: env.job(f"item:{timer}") is None)
 
 
 # ------------------------------------------------------------- AC 2
@@ -306,11 +339,14 @@ async def test_max_schedules_counts_schedules_and_subscriptions(
         result = await env.call(
             agent,
             "self.create",
-            {"kind": "schedule", "spec": {"type": "cron", "cron": "0 5 * * *"}},
+            {
+                "kind": "trigger",
+                "spec": _trigger("schedule", {"type": "cron", "cron": "0 5 * * *"}),
+            },
         )
         assert result.error_code == "limit_reached"
-        listed = await env.call(agent, "self.list", {"kind": "schedule"})
-        assert len(listed.data) == 1
+        listed = await env.call(agent, "self.list", {"kind": "trigger"})
+        assert len(listed.data) == 2
 
 
 @pytest.mark.parametrize(
@@ -328,13 +364,18 @@ async def test_min_interval_is_enforced_on_create(
     async with scheduler_env(home, tmp_path) as env:
         agent = await env.agent(scheduling__min_interval_seconds=120, **READ_HALL)
         result = await env.call(
-            agent, "self.create", {"kind": "schedule", "spec": spec}
+            agent,
+            "self.create",
+            {"kind": "trigger", "spec": _trigger("schedule", spec)},
         )
         assert result.error_code == code
         ok = await env.call(
             agent,
             "self.create",
-            {"kind": "schedule", "spec": {"type": "cron", "cron": "*/5 * * * *"}},
+            {
+                "kind": "trigger",
+                "spec": _trigger("schedule", {"type": "cron", "cron": "*/5 * * * *"}),
+            },
         )
         assert ok.ok, ok.error
 
@@ -348,7 +389,10 @@ async def test_a_timer_at_a_time_too_soon_is_refused(
         result = await env.call(
             agent,
             "self.create",
-            {"kind": "schedule", "spec": {"type": "timer", "at": soon}},
+            {
+                "kind": "trigger",
+                "spec": _trigger("schedule", {"type": "timer", "at": soon}),
+            },
         )
         assert result.error_code == "min_interval"
 
@@ -487,7 +531,7 @@ async def test_debounce_merges_changes_and_the_definition_is_a_floor(
         sub = await env.create(
             agent, "subscription", {"entity_ids": ["light.hall"], "debounce_seconds": 0}
         )
-        listed = await env.call(agent, "self.list", {"kind": "subscription"})
+        listed = await env.call(agent, "self.list", {"kind": "trigger"})
         assert listed.data[0]["debounce_seconds"] == 0.4
         for value in ("off", "on", "off"):
             await home.set_state("light.hall", value)
@@ -613,7 +657,7 @@ async def test_a_longer_spec_debounce_wins(home: FakeHA, tmp_path: Path) -> None
             "subscription",
             {"entity_ids": ["light.hall"], "debounce_seconds": 30},
         )
-        listed = await env.call(agent, "self.list", {"kind": "subscription"})
+        listed = await env.call(agent, "self.list", {"kind": "trigger"})
         assert listed.data[0]["debounce_seconds"] == 30
 
 
@@ -792,10 +836,7 @@ async def test_deleting_an_agent_removes_its_jobs_and_subscriptions(
             agent, "schedule", {"type": "timer", "delay_seconds": 600}
         )
         await env.create(agent, "subscription", {"entity_ids": ["light.hall"]})
-        await env.update(agent, wake_up__min_interval_seconds=3600)
-        await wait_until(lambda: env.job(f"wake:{agent.id}") is not None)
         await env.agents.delete(agent.id, "delete")
-        await wait_until(lambda: env.job(f"wake:{agent.id}") is None)
         await wait_until(lambda: env.job(f"item:{timer}") is None)
         items = await env.ctx.db.run(
             lambda c: sched_store.list_items(c, agent_id=agent.id)
@@ -1031,8 +1072,8 @@ async def test_a_bad_schedule_item_never_stops_the_others(
             sched_store.insert_item(
                 conn,
                 agent_id=agent.id,
-                kind="schedule",
-                spec={"type": "cron", "cron": "*/60 * * * *", "review": True},
+                kind="trigger",
+                spec={"type": "time", "cron": "*/60 * * * *", "deliver": "code"},
                 run_at=None,
                 limit=100,
                 now=datetime.now(UTC).isoformat(),
@@ -1044,156 +1085,131 @@ async def test_a_bad_schedule_item_never_stops_the_others(
         assert "its trigger fails" in caplog.text
 
 
-def _wake_due(env: Env, agent: Agent) -> datetime:
-    job = env.job(f"wake:{agent.id}")
-    assert job is not None
-    due: datetime = job.next_run_time
-    return due
-
-
-async def test_the_wake_up_follows_the_last_fallback_invocation(
+async def test_a_conversation_trigger_of_a_pipeline_agent_is_a_review(
     home: FakeHA, tmp_path: Path
 ) -> None:
-    """Task-51.1 AC 3: the minimum wake-up replaces the review schedule."""
-    clock = Clock()
-    async with scheduler_env(home, tmp_path, clock=clock) as env:
-        agent = await env.agent(wake_up__min_interval_seconds=3600, **READ_HALL)
-        await wait_until(lambda: env.job(f"wake:{agent.id}") is not None)
-        created = datetime.fromisoformat(agent.created_at)
-        assert abs((_wake_due(env, agent) - created).total_seconds() - 3600) < 1
-        # A rule answer is not a fallback invocation: the job stays.
-        before = _wake_due(env, agent)
-        clock.offset = timedelta(minutes=30)
-        env.router.deliver(InvocationResult("i1", agent.id, "ok", path="rule"))
-        assert _wake_due(env, agent) == before
-        # A dry run does not count either.
-        env.router.deliver(
-            InvocationResult("i2", agent.id, "ok", path="agent_turn", dry_run=True)
-        )
-        assert _wake_due(env, agent) == before
-        # A fallback turn moves the wake-up to its time plus the interval.
-        env.router.deliver(InvocationResult("i3", agent.id, "ok", path="agent_turn"))
-        moved = _wake_due(env, agent)
-        assert abs((moved - (clock() + timedelta(hours=1))).total_seconds()) < 1
-        # A fire before the interval since the last fallback submits nothing.
-        await env.scheduler.fire(f"wake:{agent.id}")
-        assert env.router.of("review") == []
-        # After the interval with no fallback invocation, the fire invokes
-        # the fallback once, with the reason wake_up.
-        clock.offset = timedelta(hours=2)
-        await env.scheduler.fire(f"wake:{agent.id}")
-        [request] = env.router.of("review")
-        assert request.caller == {"review": "wake_up"}
-        assert request.data["review"]["reason"] == "wake_up"
-        assert request.data["review"]["min_interval_seconds"] == 3600
-        assert request.data["review"]["last_fallback_at"] is not None
-        # The fire counts: the next wake-up is an interval later.
-        due = _wake_due(env, agent)
-        assert abs((due - (clock() + timedelta(hours=1))).total_seconds()) < 1
-        runs = await env.runs(agent)
-        assert [(r["source"], r["item_id"]) for r in runs] == [("review", None)]
-
-
-async def test_a_wake_up_of_a_turned_off_agent_is_skipped(
-    home: FakeHA, tmp_path: Path
-) -> None:
-    """TASK-78: no router submit, one skipped run each interval, normal when on."""
-    clock = Clock()
-    async with scheduler_env(home, tmp_path, clock=clock) as env:
-        agent = await env.agent(wake_up__min_interval_seconds=3600, **READ_HALL)
-        await wait_until(lambda: env.job(f"wake:{agent.id}") is not None)
-        await env.agents.set_enabled(agent.id, False)
-        # A fixed clock: the due time check below needs no wall-time bound.
-        start = datetime.now(UTC)
-        clock.fixed = start + timedelta(hours=2)
-        await env.scheduler.fire(f"wake:{agent.id}")
-        assert env.router.requests == []
-        runs = await env.runs(agent)
-        assert [(r["status"], r["source"], r["item_id"]) for r in runs] == [
-            ("skipped_agent_off", "review", None)
-        ]
-        # The skip counts as a wake-up: the next one is an interval later,
-        # and a fire before that records nothing.
-        due = _wake_due(env, agent)
-        assert due == start + timedelta(hours=3)
-        await env.scheduler.fire(f"wake:{agent.id}")
-        assert len(await env.runs(agent)) == 1
-        # Turned on again, the next due wake-up invokes the fallback.
-        await env.agents.set_enabled(agent.id, True)
-        clock.fixed = start + timedelta(hours=3, seconds=1)
-        await env.scheduler.fire(f"wake:{agent.id}")
-        [request] = env.router.of("review")
-        assert request.caller == {"review": "wake_up"}
-        runs = await env.runs(agent)
-        assert [r["status"] for r in runs] == ["skipped_agent_off", "submitted"]
-
-
-async def test_an_overdue_wake_up_fires_on_start(home: FakeHA, tmp_path: Path) -> None:
-    """The last fallback time comes from the database after a restart."""
-    clock = Clock()
-    async with scheduler_env(home, tmp_path, clock=clock) as env:
-        agent = await env.agent(wake_up__min_interval_seconds=3600, **READ_HALL)
-        await wait_until(lambda: env.job(f"wake:{agent.id}") is not None)
-    # The app stays stopped for two hours. No fallback ran.
-    clock.offset = timedelta(hours=2)
-    router, runs, _, jobs = await _restart_with(home, tmp_path, clock)
-    assert [r.source for r in router.requests] == ["review"]
-    assert router.requests[0].caller == {"review": "wake_up"}
-    assert [(r["source"], r["item_id"]) for r in runs] == [("review", None)]
-    # The fire counts as the last fallback time; the next is an hour later.
-    assert (
-        abs((jobs[f"wake:{agent.id}"] - (clock() + timedelta(hours=1))).total_seconds())
-        < 1
-    )
-    # A second start soon after does not fire again: the run counts.
-    clock.offset = timedelta(hours=2, minutes=10)
-    router, _, _, _ = await _restart_with(home, tmp_path, clock)
-    assert router.requests == []
-
-
-async def test_a_definition_change_moves_or_removes_the_wake_up_job(
-    home: FakeHA, tmp_path: Path
-) -> None:
+    """TASK-160: a conversation delivery to a pipeline agent is a turn of
+    the fallback (the source ``review`` skips the handlers). The request
+    text is the instructions of the trigger."""
     async with scheduler_env(home, tmp_path) as env:
         agent = await env.agent(**READ_HALL)
-        # The default core has no wake-up: the app supplies no interval.
-        assert env.job(f"wake:{agent.id}") is None
-        await env.update(agent, wake_up__min_interval_seconds=3600)
-        await wait_until(lambda: env.job(f"wake:{agent.id}") is not None)
-        first = _wake_due(env, agent)
-        await env.update(agent, wake_up__min_interval_seconds=7200)
-        await wait_until(lambda: _wake_due(env, agent) != first)
-        assert abs((_wake_due(env, agent) - first).total_seconds() - 3600) < 1
-        await env.update(agent, wake_up__min_interval_seconds=None)
-        await wait_until(lambda: env.job(f"wake:{agent.id}") is None)
+        item = await env.create(
+            agent,
+            "trigger",
+            {
+                "type": "time",
+                "cron": "0 4 * * *",
+                "deliver": "conversation",
+                "instructions": "Check the hall light rules.",
+                "data": {"a": 1},
+            },
+        )
+        due = datetime(2026, 1, 1, 4, tzinfo=UTC)
+        await env.scheduler.fire(f"item:{item}", due=due)
+        assert env.router.of("schedule") == []
+        [request] = env.router.of("review")
+        assert request.text == "Check the hall light rules."
+        assert request.caller == {"review": "trigger", "trigger_id": item}
+        review = request.data["review"]
+        assert review["reason"] == "trigger"
+        assert review["trigger"]["id"] == item
+        assert review["trigger"]["deliver"] == "conversation"
+        assert review["trigger"]["due_at"] == due.isoformat()
+        assert request.data["data"] == {"a": 1}
+        runs = await env.runs(agent)
+        assert [(r["source"], r["item_id"]) for r in runs] == [("review", item)]
 
 
-async def test_a_code_agent_has_no_wake_up_job(home: FakeHA, tmp_path: Path) -> None:
-    """The router refuses the source review for a code agent, so the
-    scheduler makes no wake-up job for it, also after a definition change."""
+async def test_a_conversation_trigger_of_a_code_agent_wakes_it(
+    home: FakeHA, tmp_path: Path
+) -> None:
+    """TASK-160: a conversation delivery to a code agent goes to the
+    conversation sink (the waker), not to the router."""
+    woken: list[tuple[str, dict[str, Any]]] = []
+
+    async def sink(agent: Agent, block: dict[str, Any]) -> None:
+        woken.append((agent.id, block))
+
+    async with scheduler_env(home, tmp_path) as env:
+        env.scheduler.conversation = sink
+        agent = await env.agent(kind="code", **READ_HALL)
+        # A code agent declares its triggers in agent.toml: the sync makes
+        # them with a declared ID.
+        made = await env.scheduler.create_item(
+            agent.id,
+            "trigger",
+            {
+                "type": "time",
+                "every_seconds": 86400,
+                "deliver": "conversation",
+                "instructions": "Review your code.",
+            },
+            declared_id="wake",
+        )
+        item = str(made["item_id"])
+        await env.scheduler.fire(f"item:{item}")
+        assert env.router.requests == []
+        [(agent_id, block)] = woken
+        assert agent_id == agent.id
+        # The block names the trigger by its ID in agent.toml.
+        assert block["id"] == "wake"
+        assert block["item_id"] == item
+        assert block["instructions"] == "Review your code."
+        runs = await env.runs(agent)
+        assert [(r["source"], r["status"]) for r in runs] == [("review", "submitted")]
+
+
+async def test_a_conversation_trigger_of_a_turned_off_agent_is_skipped(
+    home: FakeHA, tmp_path: Path
+) -> None:
+    """TASK-78 applies to both deliveries: no submit, one skipped run."""
+    async with scheduler_env(home, tmp_path) as env:
+        agent = await env.agent(**READ_HALL)
+        item = await env.create(
+            agent,
+            "trigger",
+            {"type": "time", "cron": "0 4 * * *", "deliver": "conversation"},
+        )
+        await env.agents.set_enabled(agent.id, False)
+        await env.scheduler.fire(f"item:{item}")
+        assert env.router.requests == []
+        runs = await env.runs(agent)
+        assert [(r["status"], r["source"]) for r in runs] == [
+            ("skipped_agent_off", "review")
+        ]
+        await env.agents.set_enabled(agent.id, True)
+        await env.scheduler.fire(f"item:{item}")
+        [request] = env.router.of("review")
+        assert request.caller["review"] == "trigger"
+
+
+async def test_an_overdue_conversation_trigger_fires_on_start(
+    home: FakeHA, tmp_path: Path
+) -> None:
+    """The missed-run policy applies to a conversation delivery too."""
     clock = Clock()
     async with scheduler_env(home, tmp_path, clock=clock) as env:
-        # The test makes the code agent as with the setting code_agents on.
-        env.agents._code_agents = lambda: True
-        pipeline = await env.agent(wake_up__min_interval_seconds=3600, **READ_HALL)
-        code = await env.agent(
-            kind="code", wake_up__min_interval_seconds=3600, **READ_HALL
+        agent = await env.agent(**READ_HALL)
+        item = await env.create(
+            agent,
+            "trigger",
+            {"type": "time", "every_seconds": 3600, "deliver": "conversation"},
         )
-        await wait_until(lambda: env.job(f"wake:{pipeline.id}") is not None)
-        assert env.job(f"wake:{code.id}") is None
-        first = _wake_due(env, pipeline)
-        await env.update(code, wake_up__min_interval_seconds=7200)
-        await env.update(pipeline, wake_up__min_interval_seconds=7200)
-        # The pipeline job moves, so the scheduler applied both updates.
-        await wait_until(lambda: _wake_due(env, pipeline) != first)
-        assert env.job(f"wake:{code.id}") is None
-        # A fire of a job that an older version stored submits nothing.
-        clock.offset = timedelta(hours=3)
-        await env.scheduler.fire(f"wake:{code.id}")
-        assert env.router.of("review") == []
+    # The app stays stopped for two hours.
+    clock.offset = timedelta(hours=2)
+    router, runs, _, _ = await _restart_with(home, tmp_path, clock)
+    assert [r.source for r in router.requests] == ["review"]
+    assert router.requests[0].caller == {"review": "trigger", "trigger_id": item}
+    assert [(r["source"], r["item_id"]) for r in runs] == [("review", item)]
 
 
-# ---------------------------------------------------------- redaction
+async def test_an_old_wake_up_job_is_dropped(home: FakeHA, tmp_path: Path) -> None:
+    """A ``wake:`` job of the release before TASK-160 never fires."""
+    async with scheduler_env(home, tmp_path) as env:
+        agent = await env.agent(**READ_HALL)
+        await env.scheduler.fire(f"wake:{agent.id}")
+        assert env.router.requests == []
+        assert env.job(f"wake:{agent.id}") is None
 
 
 async def test_no_delivered_payload_holds_an_approval_secret(
@@ -1236,7 +1252,10 @@ async def test_call_service_events_are_never_subscribed(
         result = await env.call(
             admin,
             "self.create",
-            {"kind": "subscription", "spec": {"event_type": "call_service"}},
+            {
+                "kind": "trigger",
+                "spec": _trigger("subscription", {"event_type": "call_service"}),
+            },
         )
         assert result.error_code == "event_not_permitted"
         # A row that bypassed the tools (for example an old database) is
@@ -1245,8 +1264,8 @@ async def test_call_service_events_are_never_subscribed(
             lambda c: sched_store.insert_item(
                 c,
                 agent_id=admin.id,
-                kind="subscription",
-                spec={"event_type": "call_service"},
+                kind="trigger",
+                spec={"type": "event", "event_type": "call_service"},
                 run_at=None,
                 limit=20,
                 now=datetime.now(UTC).isoformat(),
@@ -1327,7 +1346,7 @@ async def test_the_prompt_view_of_an_item_holds_no_changing_time(
         cron = await env.create(
             agent, "schedule", {"type": "cron", "cron": "0 4 * * *", "note": "daily"}
         )
-        listed = await env.call(agent, "self.list", {"kind": "schedule"})
+        listed = await env.call(agent, "self.list", {"kind": "trigger"})
         item = listed.data[0]
         assert item["id"] == cron
         assert item["description"] == "cron 0 4 * * *: daily"
