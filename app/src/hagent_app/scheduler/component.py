@@ -16,6 +16,12 @@ Design section 12. Terms:
   app); a pipeline agent gets an invocation with the source ``review`` and
   the review reason ``trigger``, which skips the handlers. The
   ``instructions`` of the trigger travel with each delivery.
+- **Review mark**: a time trigger with code delivery and ``review: true``
+  marks its invocations as reviews (task-59): the data gets ``review``
+  with the reason ``schedule``. The invocation keeps the source
+  ``schedule`` and goes through the handlers, so a handler that matches
+  ``data.review`` answers it. If it reaches the fallback, the fallback gets
+  the effective wake-up note as its request text.
 - **Job**: one APScheduler entry. The job ID is ``item:<item ID>`` for a
   time trigger.
 - **Own write**: a state change that a service call of the subscriber
@@ -106,6 +112,8 @@ _CATCH_UP_LIMIT = 100_000
 # its component through this map after a restart. Tests run several apps in
 # one process, each with its own installation ID.
 _RUNNING: dict[str, SchedulerComponent] = {}
+# The review reason of a time trigger with ``review: true`` (task-59).
+SCHEDULE_REVIEW = "schedule"
 
 
 async def fire_job(key: str, job_id: str) -> None:
@@ -149,7 +157,8 @@ def spec_block(
     debounce: float | None = None,
 ) -> dict[str, Any]:
     """The trigger block of a spec: the ID (the declared ID of a code
-    agent), the type, the delivery, the instructions, the note, the time
+    agent), the type, the delivery, the review mark (only when set), the
+    instructions, the note, the time
     (``cron``, ``every_seconds``, or ``at`` for a one-off) or the event
     (``entity_ids`` or ``event_type``, and the effective
     ``debounce_seconds``), and the spec ``data``."""
@@ -159,6 +168,8 @@ def spec_block(
         "type": spec["type"],
         "deliver": spec.get("deliver", "code"),
     }
+    if spec.get("review"):
+        block["review"] = True
     for key in ("instructions", "note"):
         if spec.get(key):
             block[key] = spec[key]
@@ -225,6 +236,12 @@ def _schedule_request(
     if "data" in spec:
         data["data"] = spec["data"]
     caller: dict[str, Any] = {"schedule_id": item.id, "trigger_id": item.id}
+    if spec.get("review"):
+        # The review mark (task-59): ``data.review`` and the mark of the
+        # scheduler in the caller data, which ``InvocationRequest.app_review``
+        # needs, so that only the app can make a schedule review.
+        data[REVIEW_KEY] = {"reason": SCHEDULE_REVIEW}
+        caller[REVIEW_KEY] = SCHEDULE_REVIEW
     return InvocationRequest(item.agent_id, source, data=data, caller=caller)
 
 
@@ -1781,6 +1798,8 @@ def _describe(item: store.Item) -> str:
             text = f"cron {spec.get('cron')}"
     if spec.get("deliver") == "conversation":
         text += " (to the conversation)"
+    if spec.get("review"):
+        text += " (review)"
     if spec.get("note"):
         text += f": {spec['note']}"
     return text

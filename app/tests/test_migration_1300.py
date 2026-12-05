@@ -418,8 +418,8 @@ def test_the_old_review_loop_becomes_a_review_schedule(
 ) -> None:
     """Each live agent with reviews on keeps its cadence as a cron schedule
     with review: true (no self group needed); the wake-up stays too. Since
-    TASK-160 the schedule is a time trigger that delivers to the
-    conversation."""
+    TASK-160 the schedule is a time trigger with code delivery and the
+    review mark."""
     items = _review_items(migrated)
     crons = {agent_id: [i["cron"] for i in found] for agent_id, found in items.items()}
     assert crons == {
@@ -438,10 +438,10 @@ def test_the_old_review_loop_becomes_a_review_schedule(
     for found in items.values():
         [spec] = found
         assert spec["type"] == "time"
-        assert spec["deliver"] == "conversation"
+        assert (spec["deliver"], spec["review"]) == ("code", True)
         # The spec passes the check of the self tools, and the scheduler
         # can build its trigger.
-        assert TimeTriggerSpec.model_validate(spec).deliver == "conversation"
+        assert TimeTriggerSpec.model_validate(spec).review is True
         cron_trigger(spec["cron"], UTC)
     # The review turns get the old review prompt as instructions of the
     # wake trigger.

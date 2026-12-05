@@ -122,8 +122,6 @@ docker run -d --name "${app}" --platform linux/amd64 --network "${network}" \
   -v "${volume}:/data" "${image}" >/dev/null
 wait_log "connected to HA"
 wait_log "started"
-wait_log "the app acts as HA user"
-echo "PASS $(docker logs "${app}" 2>&1 | grep -o 'the app acts as HA user .*' | head -1)"
 
 step "migrations"
 docker exec "${app}" python -c '

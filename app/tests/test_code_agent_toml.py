@@ -412,6 +412,50 @@ def test_a_later_schedules_table_brings_no_default_wake() -> None:
     assert "wake" not in tomllib.loads(rewrite(schedule.encode()).decode())
 
 
+def test_a_time_trigger_can_carry_the_review_mark() -> None:
+    """``review = true`` marks the invocation as a review for handlers that
+    match ``data.review``. It needs a time trigger with code delivery, and
+    ``review = false`` is the same trigger as no field."""
+    decl = valid(
+        "[[triggers]]\nid = 'audit'\ntype = 'time'\ncron = '0 */2 * * *'\n"
+        "review = true\n"
+        "[[triggers]]\nid = 'plain'\ntype = 'time'\ncron = '0 3 * * *'\n"
+        "review = false\n"
+    )
+    assert decl.triggers["audit"] == {
+        "type": "time",
+        "cron": "0 */2 * * *",
+        "deliver": "code",
+        "review": True,
+    }
+    assert "review" not in decl.triggers["plain"]
+    refused = invalid(
+        "[[triggers]]\nid = 'a'\ntype = 'time'\ncron = '0 3 * * *'\n"
+        "deliver = 'conversation'\nreview = true\n"
+    )
+    assert any("review applies to code delivery only" in m for _, m in refused)
+    refused = invalid(
+        "[[triggers]]\nid = 'a'\ntype = 'event'\n"
+        "entities = ['sensor.room_a_temperature']\nreview = true\n"
+    )
+    assert any("an event trigger has no review" in m for _, m in refused)
+
+
+def test_the_alias_and_the_rewrite_keep_the_review_mark() -> None:
+    """A ``[[schedules]]`` table with ``review = true`` keeps the mark in
+    the alias and in the rewritten file."""
+    text = "[[schedules]]\nid = 'audit'\ncron = '0 */2 * * *'\nreview = true\n"
+    before = valid(text)
+    assert before.triggers["audit"]["review"] is True
+    assert before.triggers["audit"]["deliver"] == "code"
+    data = rewrite(text.encode())
+    [table] = tomllib.loads(data.decode())["triggers"]
+    assert table["review"] is True
+    after = parse(data)
+    assert isinstance(after, Declarations)
+    assert after.triggers == before.triggers
+
+
 def test_the_rewrite_keeps_a_file_with_a_date() -> None:
     """A value with no TOML form in the render (a date) never stops the
     repository sync: the file stays as it is."""
@@ -465,10 +509,13 @@ def test_the_stored_form_before_task_160_reads_as_triggers() -> None:
         "outputs": {},
     }
     decl = Declarations.from_data("sha", old)
+    # review: true keeps code delivery and the review mark (task-59), as
+    # the migration of the stored items does.
     assert decl.triggers["tick"] == {
         "type": "time",
         "every_seconds": 300,
-        "deliver": "conversation",
+        "deliver": "code",
+        "review": True,
     }
     assert decl.triggers["tick_event"] == {
         "type": "event",
