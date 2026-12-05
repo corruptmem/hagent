@@ -53,6 +53,11 @@ Cost of a stream that fails (``request_stream``):
 
 The reservation assumes an uncached prompt and the full output limit:
 ``max_tokens`` from the model settings, or ``chat_max_output_tokens``.
+The prompt is what the provider gets (TASK-163): the messages without the
+instructions that each earlier request of the history keeps, the
+instructions of the current request once, and the tool definitions. The
+input is at most the context window of the model, because the provider
+refuses a larger request.
 
 ``cache`` is the prompt cache lifetime of the requests (``cache.py``).
 ``ProvidersComponent.chat_model`` puts the provider-specific cache settings
@@ -479,13 +484,26 @@ class MeteredModel(WrapperModel):
         model_settings: ModelSettings | None,
         params: ModelRequestParameters,
     ) -> TokenUsage:
-        chars = len(ModelMessagesTypeAdapter.dump_json(list(messages)))
+        # Each request of the history keeps its own copy of the
+        # instructions, but the provider gets only the instructions of the
+        # current request (TASK-163).
+        sent = [
+            replace(m, instructions=None)
+            if isinstance(m, ModelRequest) and m.instructions is not None
+            else m
+            for m in messages
+        ]
+        chars = len(ModelMessagesTypeAdapter.dump_json(sent))
+        chars += sum(len(text) for text in _sent_instructions(messages, params))
         chars += len(to_json([t.__dict__ for t in params.function_tools]))
+        input_tokens = chars // CHARS_PER_TOKEN + 1
+        window = self.context_window
+        if window is not None and window > 0:
+            # The provider refuses a larger request, so it never bills more.
+            input_tokens = min(input_tokens, window)
         merged: dict[str, Any] = {**(self.settings or {}), **(model_settings or {})}
         max_tokens = merged.get("max_tokens") or self._max_output_tokens
-        return TokenUsage(
-            input_tokens=chars // CHARS_PER_TOKEN + 1, output_tokens=int(max_tokens)
-        )
+        return TokenUsage(input_tokens=input_tokens, output_tokens=int(max_tokens))
 
     async def request(
         self,
@@ -662,6 +680,22 @@ class StreamWatch:
 
     def _offset(self, value: float | None) -> float | None:
         return None if value is None else round(value - self.started, 3)
+
+
+def _sent_instructions(
+    messages: Sequence[ModelMessage], params: ModelRequestParameters
+) -> list[str]:
+    """The instruction texts that go to the provider with the request.
+
+    The parameters of the request carry them (``instruction_parts``). A
+    direct ``request`` call has none: then the newest request of the
+    history with instructions gives them, as Pydantic AI does."""
+    if params.instruction_parts is not None:
+        return [part.content for part in params.instruction_parts]
+    for message in reversed(messages):
+        if isinstance(message, ModelRequest) and message.instructions is not None:
+            return [message.instructions]
+    return []
 
 
 def _part_text(part: Any) -> str:

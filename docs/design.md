@@ -3692,7 +3692,14 @@ keys to HA and never writes them to logs.
   covers costs that belong to no agent, for example document embeddings.
 - Each agent turn has a maximum number of tool calls and tokens.
 - Before each model call, the runtime reserves the expected cost against the
-  budget, so that parallel turns cannot spend more than the budget.
+  budget, so that parallel turns cannot spend more than the budget. The
+  expected cost of a chat call counts the prompt that the provider gets,
+  with no cache discount, and the full output limit. The prompt counts the
+  instructions of the current request once, not the copy that each earlier
+  request of the history keeps. The input is at most the context window of
+  the model (TASK-163).
+- A refused reservation names the budget that refused it, with its spend,
+  its open reservations, its limit and the amount that did not fit.
 - Limits on self-scheduled invocations prevent runaway cost.
 - The guardrails of the core limit the models of the handlers, their price
   per token and the model calls of one invocation (section 7.5).

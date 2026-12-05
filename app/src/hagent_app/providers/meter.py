@@ -343,15 +343,22 @@ class Meter:
                 for payer, budget in budgets:
                     spent, held = _totals(conn, day, payer)
                     if spent + held + amount_pusd > budget:
-                        msg = (
-                            f"daily budget of agent {spec.agent_id} is spent"
+                        name = (
+                            f"daily budget of agent {spec.agent_id}"
                             if payer == spec.agent_id
-                            else f"daily budget of the parent agent {payer} is spent"
+                            else f"daily budget of the parent agent {payer}"
                         )
+                        msg = _refusal(name, budget, spent, held, amount_pusd)
                         return BudgetExceededError(msg, "agent", payer=payer)
                 spent, held = _totals(conn, day, None)
                 if spent + held + amount_pusd > install_budget:
-                    msg = "daily budget of the installation is spent"
+                    msg = _refusal(
+                        "daily budget of the installation",
+                        install_budget,
+                        spent,
+                        held,
+                        amount_pusd,
+                    )
                     return BudgetExceededError(msg, "installation")
                 cur = conn.execute(
                     "INSERT INTO budget_reservations"
@@ -602,6 +609,19 @@ _INSERT_CALL = (
     " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
     " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
+
+
+def _refusal(name: str, budget: int, spent: int, held: int, needed: int) -> str:
+    """The text of a refusal (TASK-163): the budget, its spend, its open
+    reservations and the reservation that did not fit, in USD."""
+
+    def usd(pusd: int) -> str:
+        return f"{from_pusd(pusd):.2f}"
+
+    return (
+        f"{name} is spent: {usd(spent)} USD spent and {usd(held)} USD"
+        f" reserved of {usd(budget)} USD; the call needs {usd(needed)} USD"
+    )
 
 
 def _payer_key(agent_id: str | None) -> str:
