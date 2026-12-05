@@ -3,11 +3,11 @@ id: TASK-160
 title: >-
   Triggers: one model for time and event wake-ups, with instructions and
   delivery
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-05 12:08'
-updated_date: '2026-12-05 14:03'
+updated_date: '2026-12-05 15:14'
 labels:
   - scheduler
   - code
@@ -66,5 +66,5 @@ Review fixes (S1-S4, N2, late conversation fire, fuller trigger block):
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Triggers replace schedules, subscriptions, the core minimum wake-up and the code-agent [wake]. A trigger has type time|event, optional instructions (max 4,000 chars), deliver code|conversation and data. Code delivery keeps the sources schedule/event and old data blocks and adds data.trigger (client: invocation.trigger, invocation.instructions). Conversation delivery is a fallback review (source review, reason trigger) for pipeline agents and a 'trigger' wake for code agents. Migration 20261205122555_triggers (backup tables, revert file) converts items, turns each live wake_up into wakeup-<agent> conversation triggers, and carries the old note into review:true items. agent.toml reads old names, rewrites the file at repo sync, and keeps the default 24 h wake once for earlier-release files. Tools, routes (api/inspect/triggers), the Triggers tab, integration strings, skills, design, API docs, README, a superseding ADR and changes/TASK-160.md are updated. Verified with the touched app tests (789 passed in the final run, plus earlier runs of the other touched files), ruff and strict mypy, frontend npm run check (579 tests) and the integration tests (114 + 21). Left In Progress for the lead to merge and close.
+Schedules, subscriptions and the minimum wake-up are replaced by triggers (time/event, instructions, deliver code/conversation). agent.toml alias and rewrite, DB migration with backups and revert. Review fixes merged; review schedules keep their handlers (review: true on code delivery). Full check green.
 <!-- SECTION:FINAL_SUMMARY:END -->
