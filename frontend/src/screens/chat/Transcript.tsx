@@ -5,6 +5,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import {
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -31,7 +32,6 @@ import {
   type TranscriptSource,
   type TranscriptTurn,
   type TranscriptUpdate,
-  type TurnModel,
   type TurnPost,
 } from "../../api/transcript";
 import { ErrorMessage } from "../../components/ErrorMessage";
@@ -52,23 +52,25 @@ import { useFillHeight } from "../../components/ui/useFillHeight";
 import { NOTES, PIN_TEXT } from "../../help";
 import { toolName } from "../../toolNames";
 import { InvocationLink } from "../inspect/common";
-import { clockTime, formatUsd, when } from "../inspect/format";
+import { clockTime, when } from "../inspect/format";
 import { ContextGauge } from "./ContextGauge";
 import { newestReading } from "./contextInfo";
-import { stepModel, summarize, turnItems, TURN_PURPOSE } from "./steps";
 import { ChatComposer } from "./ChatComposer";
 import { ModelPicker } from "./ModelPicker";
 import { useModelChoice } from "./modelChoice";
-import type { SlashCommand } from "./views";
+import { exactCommand, type SlashCommand } from "./views";
 import {
   PinnedBar,
   PinnedMessage,
   PinProvider,
-  ReplyQuote,
+  ReplyLine,
   ReplyStrip,
+  UnpinAfter,
 } from "./Pins";
-import { useUnpin, type ReplyTarget } from "./pinInfo";
-import { TriggerCard } from "./TriggerCard";
+import { PinContext, useUnpin, type ReplyTarget } from "./pinInfo";
+import { TriggerCard, TriggerMarker } from "./TriggerCard";
+import { TurnSteps } from "./TurnSteps";
+import { stepModel } from "./stepGroups";
 import { asTrigger } from "./trigger";
 
 /**
@@ -170,17 +172,25 @@ export function Transcript({
   const pinContext = useMemo(
     () => ({
       byMessage: new Map((pins.data?.pins ?? []).map((p) => [p.message_id, p])),
+      openIds: new Set((pins.data?.pins ?? []).map((p) => p.id)),
+      loaded: pins.isSuccess,
       reply: (target: ReplyTarget) => {
         setReplyTo(target);
         boxRef.current?.focus();
       },
       unpin: unpin.mutate,
     }),
-    [pins.data, unpin.mutate],
+    [pins.data, pins.isSuccess, unpin.mutate],
   );
   // The model and the effort of the next messages (TASK-161).
   const [choice, setChoice] = useModelChoice(agentId);
   const agent = useQuery(agentQuery(agentId));
+  const defaultModel = agent.data?.definition.models.chat.model ?? null;
+  const agentName = agent.data?.name ?? "Agent";
+  const ctx = useMemo(
+    () => ({ agentId, agentName, defaultModel, onCommand }),
+    [agentId, agentName, defaultModel, onCommand],
+  );
   const stop = useMutation({
     mutationFn: () => api.stopTurn(agentId),
     onSettled: () => {
@@ -272,11 +282,22 @@ export function Transcript({
             {rows.map((row) =>
               row.kind === "post" ? (
                 <li key={row.post.message_id}>
-                  <PostView post={row.post} />
+                  <PostView post={row.post} agentName={agentName} />
                 </li>
               ) : (
                 <li key={row.turn.id}>
-                  <TurnView agentId={agentId} turn={row.turn} />
+                  <TurnView
+                    ctx={ctx}
+                    turn={row.turn}
+                    onStop={
+                      row.turn.id === runningId
+                        ? () => {
+                            stop.mutate();
+                          }
+                        : null
+                    }
+                    stopping={stop.isPending}
+                  />
                   {row.turn.id === head.data?.conversation_start ? (
                     <p className="transcript-divider" role="separator">
                       New conversation
@@ -305,15 +326,17 @@ export function Transcript({
           </ol>
         </div>
       </PinProvider>
-      <ContextGauge
-        reading={newestReading(turns, head.data?.conversation_start ?? null)}
-      />
       <ChatComposer
         boxRef={boxRef}
         text={text}
         setText={setText}
         kind="code"
         disabled={disabled}
+        placeholder={
+          replyTo
+            ? "Reply to the pin"
+            : `Message ${agentName}, or / for commands`
+        }
         pending={send.isPending}
         error={send.error ?? stop.error}
         onSubmit={submit}
@@ -322,9 +345,6 @@ export function Transcript({
           replyTo ? (
             <ReplyStrip
               target={replyTo}
-              onToggleUnpin={() => {
-                setReplyTo({ ...replyTo, unpin: !replyTo.unpin });
-              }}
               onCancel={() => {
                 setReplyTo(null);
               }}
@@ -332,21 +352,31 @@ export function Transcript({
           ) : null
         }
         tools={
-          <ModelPicker
-            choice={choice}
-            onChoose={setChoice}
-            fallback={agent.data?.definition.models.chat ?? null}
-            disabled={disabled}
+          <>
+            <ModelPicker
+              choice={choice}
+              onChoose={setChoice}
+              fallback={agent.data?.definition.models.chat ?? null}
+              disabled={disabled}
+            />
+            {replyTo ? (
+              <UnpinAfter
+                checked={replyTo.unpin}
+                onToggle={() => {
+                  setReplyTo({ ...replyTo, unpin: !replyTo.unpin });
+                }}
+              />
+            ) : null}
+          </>
+        }
+        gauge={
+          <ContextGauge
+            reading={newestReading(
+              turns,
+              head.data?.conversation_start ?? null,
+            )}
           />
         }
-        onStop={
-          runningId != null
-            ? () => {
-                stop.mutate();
-              }
-            : null
-        }
-        stopping={stop.isPending}
       />
     </section>
   );
@@ -385,21 +415,22 @@ function timeline(turns: TranscriptTurn[], posts: TurnPost[]): Row[] {
 
 /** A chat message of the agent with no turn: handler code or a migrated
  * question. */
-function PostView({ post }: { post: TurnPost }) {
+function PostView({ post, agentName }: { post: TurnPost; agentName: string }) {
+  const foot = (
+    <p className="meta" title={when(post.at)}>
+      {agentName} · {PIN_TEXT.post}, {clockTime(post.at)}
+    </p>
+  );
   return (
     <div className="chat-message transcript-turn">
-      <PinnedMessage messageId={post.message_id}>
-        <div className="chat-bubble agent transcript-agent">
+      <PinnedMessage messageId={post.message_id} foot={foot}>
+        <article className="turn-body">
           <span className="visually-hidden">Agent: </span>
           <div className="chat-reply chat-post">
             <Markdown text={post.text} />
           </div>
-          <div className="chat-meta chat-foot">
-            <span title={when(post.at)}>
-              {PIN_TEXT.post}, {clockTime(post.at)}
-            </span>
-          </div>
-        </div>
+          <div className="turn-foot">{foot}</div>
+        </article>
       </PinnedMessage>
     </div>
   );
@@ -412,14 +443,16 @@ function hasChat(turn: TranscriptTurn, id: string | null): boolean {
 /** A message of the pending wake: it waits for a turn. */
 function PendingBubble({ message }: { message: PendingChat }) {
   return (
-    <div className="chat-message">
-      <WakeBubble label="You" at={message.at} kind="chat">
+    <div className="chat-message op-message">
+      <div className="op-bubble">
+        <span className="visually-hidden">You: </span>
         <span className="chat-user-text">{message.text}</span>
-        <p className="chat-meta" title={NOTES.transcriptWaiting}>
-          <span className="spinner" aria-hidden="true" />
-          Waiting for a turn
-        </p>
-      </WakeBubble>
+      </div>
+      <p className="meta op-meta" title={NOTES.transcriptWaiting}>
+        <span className="spinner" aria-hidden="true" />
+        You{message.at ? ` · ${clockTime(message.at)}` : ""} · waiting for a
+        turn
+      </p>
     </div>
   );
 }
@@ -449,99 +482,181 @@ function SentBubble({
   const inv = trace.data?.invocation;
   const ended = inv && inv.status !== "queued" && inv.status !== "running";
   return (
-    <div className="chat-message chat-pending">
-      <div className="chat-bubble user pending">
+    <div className="chat-message op-message chat-pending">
+      <div className="op-bubble pending">
         <span className="visually-hidden">You: </span>
         <span className="chat-user-text">{text}</span>
-        <div className="chat-meta">
-          {ended ? (
-            <>
-              <StatusChip tone={statusTone(inv.status)}>
-                {inv.status}
-              </StatusChip>
-              {inv.error ? <span className="error">{inv.error}</span> : null}
-              {invocationId ? (
-                <InvocationLink invocationId={invocationId}>
-                  Trace
-                </InvocationLink>
-              ) : null}
-            </>
-          ) : (
-            <>
-              <span className="spinner" aria-hidden="true" />
-              Sending…
-            </>
-          )}
-        </div>
+      </div>
+      <div className="meta op-meta">
+        {ended ? (
+          <>
+            <StatusChip tone={statusTone(inv.status)}>{inv.status}</StatusChip>
+            {inv.error ? <span className="error">{inv.error}</span> : null}
+            {invocationId ? (
+              <InvocationLink invocationId={invocationId}>Trace</InvocationLink>
+            ) : null}
+          </>
+        ) : (
+          <>
+            <span className="spinner" aria-hidden="true" />
+            Sending…
+          </>
+        )}
       </div>
     </div>
   );
 }
 
-/** One conversation turn: its wake sources, then its steps. */
-function TurnView({
-  agentId,
-  turn,
-}: {
+/** What the turn view needs from the chat around it. */
+interface TurnContext {
   agentId: string;
-  turn: TranscriptTurn;
+  /** The name of the agent, for the footer of a turn. */
+  agentName: string;
+  /** The chat model of the agent definition: a message on another model
+   * names its model. */
+  defaultModel: string | null;
+  onCommand: (command: SlashCommand) => void;
+}
+
+/** A marker pill on a divider line above a turn (TASK-161). */
+function Marker({
+  icon,
+  text,
+  at,
+}: {
+  icon: IconName;
+  text: string;
+  at: string | null;
 }) {
+  return (
+    <div className="turn-marker">
+      <span className="marker-pill">
+        <Icon name={icon} size={12} />
+        {text}
+        {at ? (
+          <>
+            <span className="dot" aria-hidden="true" />
+            <span title={when(at)}>{clockTime(at)}</span>
+          </>
+        ) : null}
+      </span>
+    </div>
+  );
+}
+
+/**
+ * One conversation turn (TASK-161, design board Refined-Chat): the
+ * messages of the operator, the marker of what started the turn, the
+ * other wake sources, the texts of the agent, one summary bar of the
+ * steps and a footer line.
+ */
+function TurnView({
+  ctx,
+  turn,
+  onStop,
+  stopping,
+}: {
+  ctx: TurnContext;
+  turn: TranscriptTurn;
+  onStop: (() => void) | null;
+  stopping: boolean;
+}) {
+  const { agentId } = ctx;
   const final = turn.parts.some((p) => p.kind === "text" && p.final);
-  const items = turnItems(turn.parts);
+  const texts = turn.parts.filter((p) => p.kind === "text");
   const history =
     turn.history === "missing"
       ? ["No step history", NOTES.transcriptMissing]
       : turn.history === "unreadable"
         ? ["Steps unreadable", NOTES.transcriptUnreadable]
         : null;
-  const marker = turnMarker(turn);
+  const chats = turn.sources.filter((s) => s.kind === "chat");
+  const triggers = turn.sources.filter((s) => s.kind === "trigger");
+  const resumed = turn.sources.some((s) => s.kind === "resume");
+  const others = turn.sources.filter(
+    (s) => s.kind !== "chat" && s.kind !== "trigger" && s.kind !== "resume",
+  );
+  const triggersView = exactCommand("/triggers", "code");
+  const renderPart = (part: TranscriptPart) => (
+    <>
+      <PartView agentId={agentId} turn={turn} part={part} />
+      <ModelTag part={part} turn={turn} />
+    </>
+  );
   return (
     <div className="chat-message transcript-turn">
-      {marker ? (
-        <p className={`turn-marker marker-${marker.kind}`}>
-          <Icon name={marker.icon} size={12} />
-          {marker.text}
-        </p>
+      {chats.map((source, i) => (
+        <SourceBubble key={`chat-${String(i)}`} ctx={ctx} source={source} />
+      ))}
+      {chats.length > 0 ? (
+        <Marker
+          icon="reply"
+          text="Responding to operator"
+          at={turn.started_at}
+        />
       ) : null}
-      {turn.sources.map((source, i) => (
-        <SourceBubble key={i} source={source} at={turn.started_at} />
+      {triggers.map((source, i) => {
+        const trigger = asTrigger(source.data);
+        return trigger ? (
+          <TriggerMarker
+            key={`trigger-${String(i)}`}
+            trigger={trigger}
+            at={turn.started_at}
+            agentId={agentId}
+            onEdit={
+              triggersView
+                ? () => {
+                    ctx.onCommand(triggersView);
+                  }
+                : null
+            }
+          />
+        ) : (
+          <Marker
+            key={`trigger-${String(i)}`}
+            icon="clock"
+            text="Trigger"
+            at={turn.started_at}
+          />
+        );
+      })}
+      {resumed && chats.length === 0 && triggers.length === 0 ? (
+        <Marker icon="resume" text="Resumed" at={turn.started_at} />
+      ) : null}
+      {others.map((source, i) => (
+        <SourceBubble
+          key={`other-${String(i)}`}
+          ctx={ctx}
+          source={source}
+          at={turn.started_at}
+        />
       ))}
       {/* The final text of the turn is a chat message that a pin can name
           (TASK-158). */}
       <PinnedMessage
         messageId={turn.status === "ok" ? turn.reply_message_id : null}
+        foot={turnFoot(ctx, turn)}
       >
-        <div
-          className={`chat-bubble agent transcript-agent status-${turn.status}`}
+        <article
+          className={`turn-body status-${turn.status}`}
+          aria-label={`Turn ${turnLabel(turn)}`}
         >
           <span className="visually-hidden">Agent: </span>
           {turn.start_lost ? (
-            <p className="muted" title={NOTES.transcriptStartLost}>
+            <p className="meta" title={NOTES.transcriptStartLost}>
               Start compacted
             </p>
           ) : null}
           {history ? (
-            <p className="muted" title={history[1]}>
+            <p className="meta" title={history[1]}>
               {history[0]}
             </p>
           ) : null}
-          <ol
-            className="transcript-items"
-            aria-label={`Steps of turn ${turnLabel(turn)}`}
-          >
-            {items.map((item) =>
-              item.kind === "text" ? (
-                <li key={`text-${String(item.part.index)}`}>
-                  <PartView agentId={agentId} turn={turn} part={item.part} />
-                  <ModelTag part={item.part} turn={turn} />
-                </li>
-              ) : (
-                <li key={`steps-${String(item.key)}`}>
-                  <StepGroup agentId={agentId} turn={turn} parts={item.parts} />
-                </li>
-              ),
-            )}
-          </ol>
+          {texts.map((part) => (
+            <div key={part.index} className="chat-reply">
+              {renderPart(part)}
+            </div>
+          ))}
           {(turn.posts ?? []).map((post) => (
             <PinnedMessage key={post.message_id} messageId={post.message_id}>
               <div className="chat-reply chat-post">
@@ -553,7 +668,7 @@ function TurnView({
             <div className="chat-reply">
               <Markdown text={turn.reply} />
               {turn.reply_cut ? (
-                <p className="muted">
+                <p className="meta">
                   {NOTES.transcriptReplyCut} (
                   {String(turn.reply_size ?? turn.reply.length)} characters)
                 </p>
@@ -564,96 +679,17 @@ function TurnView({
             <p className="error">The turn ended with an error: {turn.error}</p>
           ) : null}
           {turn.error ? <RequestId id={turn.request_id} /> : null}
-          <div className="chat-meta chat-foot">
-            {turn.status === "ok" ? null : (
-              <StatusChip tone={statusTone(turn.status)}>
-                {turn.status === "running" ? "Running" : turn.status}
-              </StatusChip>
-            )}
-            {turn.status === "running" ? (
-              <span className="spinner" aria-hidden="true" />
-            ) : null}
-            <span title={when(turn.started_at)}>
-              Turn {turnLabel(turn)}, {clockTime(turn.started_at)}
-            </span>
-            <TurnModels turn={turn} />
-            {turn.cost ? (
-              <span
-                title={`${turn.cost.input_tokens.toLocaleString()} input tokens, ${turn.cost.output_tokens.toLocaleString()} output tokens`}
-              >
-                {formatUsd(turn.cost.cost_usd)}, {String(turn.cost.model_calls)}{" "}
-                model call
-                {turn.cost.model_calls === 1 ? "" : "s"}
-              </span>
-            ) : null}
-            <InvocationLink invocationId={turn.run_id}>Trace</InvocationLink>
-          </div>
-        </div>
+          <TurnSteps
+            turn={turn}
+            renderPart={renderPart}
+            onStop={onStop}
+            stopping={stopping}
+          />
+          {turnFoot(ctx, turn, true)}
+        </article>
       </PinnedMessage>
     </div>
   );
-}
-
-/**
- * The marker above a turn (TASK-161): what started it. A message of the
- * operator wins over a trigger, and a trigger over a resume.
- */
-function turnMarker(
-  turn: TranscriptTurn,
-): { kind: string; text: string; icon: IconName } | null {
-  const kinds = new Set(turn.sources.map((s) => s.kind));
-  if (kinds.has("chat"))
-    return { kind: "operator", text: "Responding to operator", icon: "reply" };
-  if (kinds.has("trigger") || kinds.has("schedule"))
-    return { kind: "trigger", text: "Trigger", icon: "bolt" };
-  if (kinds.has("resume"))
-    return { kind: "resume", text: "Resumed", icon: "resume" };
-  return null;
-}
-
-/** The name of each meter purpose of a side call of a turn. */
-const PURPOSE_LABEL: Record<string, string> = {
-  code_sub_agent: "Sub-agent",
-  code_advisor: "Advisor",
-  code_smart_search: "Smart search",
-  code_file_understanding: "File reading",
-  code_compaction: "Compaction",
-  refusal_probe: "Refusal check",
-};
-
-/**
- * The model of the turn, and each call of the turn on another purpose
- * (a sub-agent, the advisor, a compaction) with its model.
- */
-function TurnModels({ turn }: { turn: TranscriptTurn }) {
-  const models = turn.models ?? [];
-  const main =
-    turn.model ?? models.find((m) => m.purpose === TURN_PURPOSE)?.model;
-  const side = models.filter((m) => m.purpose !== TURN_PURPOSE);
-  return (
-    <>
-      {main ? (
-        <span className="turn-model" title={NOTES.turnModel}>
-          <Icon name="spark" size={12} />
-          {main}
-        </span>
-      ) : null}
-      {side.map((m) => (
-        <span
-          key={`${m.purpose ?? ""}:${m.model}`}
-          className="turn-model side"
-          title={sideTitle(m)}
-        >
-          {PURPOSE_LABEL[m.purpose ?? ""] ?? m.purpose ?? "Other"}: {m.model}
-        </span>
-      ))}
-    </>
-  );
-}
-
-function sideTitle(m: TurnModel): string {
-  const calls = `${String(m.calls)} call${m.calls === 1 ? "" : "s"}`;
-  return `${calls}, ${formatUsd(m.cost_usd)}`;
 }
 
 /** The model of a step, when it is not the model of the turn. */
@@ -664,6 +700,7 @@ function ModelTag({
   part: TranscriptPart;
   turn: TranscriptTurn;
 }) {
+  if (part.kind === "text") return null;
   const model = stepModel(part, turn.model, turn.models);
   if (!model) return null;
   return (
@@ -674,48 +711,26 @@ function ModelTag({
 }
 
 /**
- * The steps between two texts as one summary line. The line opens to
- * the steps. A running step and each failed step stay visible on the
- * line.
+ * The quiet footer line of a turn: the agent and the start and end time.
+ * A turn that did not end well names its status. With `inline` false,
+ * the line for the action row of a pinned message.
  */
-function StepGroup({
-  agentId,
-  turn,
-  parts,
-}: {
-  agentId: string;
-  turn: TranscriptTurn;
-  parts: TranscriptPart[];
-}) {
-  const summary = summarize(parts, turn.model, turn.models);
+function turnFoot(
+  ctx: TurnContext,
+  turn: TranscriptTurn,
+  inline = false,
+): ReactNode {
+  if (inline && turn.status === "running") return null;
+  const times = `${clockTime(turn.started_at)}${turn.ended_at ? `–${clockTime(turn.ended_at)}` : ""}`;
   return (
-    <details
-      className="chat-tool transcript-group"
-      open={summary.running || summary.failed > 0 || undefined}
-    >
-      <summary>
-        {summary.running ? (
-          <span className="spinner" aria-hidden="true" />
-        ) : null}
-        <span className="group-line">{summary.line}</span>
-        {summary.failed > 0 ? (
-          <StatusChip tone="error">{summary.failed} failed</StatusChip>
-        ) : null}
-        {summary.otherModels.map((m) => (
-          <span key={m} className="step-model" title={NOTES.stepModel}>
-            {m}
-          </span>
-        ))}
-      </summary>
-      <ol className="transcript-parts" aria-label="Steps">
-        {parts.map((part) => (
-          <li key={part.index}>
-            <PartView agentId={agentId} turn={turn} part={part} />
-            <ModelTag part={part} turn={turn} />
-          </li>
-        ))}
-      </ol>
-    </details>
+    <p className={inline ? "meta turn-foot" : "meta"}>
+      {turn.status === "failed" || turn.status === "interrupted" ? (
+        <StatusChip tone={statusTone(turn.status)}>{turn.status}</StatusChip>
+      ) : null}
+      <span title={`Turn ${turnLabel(turn)}, ${when(turn.started_at)}`}>
+        {ctx.agentName} · {times}
+      </span>
+    </p>
   );
 }
 
@@ -793,39 +808,71 @@ function json(data: unknown): string {
   return JSON.stringify(data, null, 2);
 }
 
+/** The model of an operator message, when it is not the agent default. */
+function messageModel(
+  source: Extract<TranscriptSource, { kind: "chat" }>,
+  defaultModel: string | null,
+): string | null {
+  const m = source.model;
+  if (!m || m.model === defaultModel) return null;
+  return m.reasoning_effort ? `${m.model} · ${m.reasoning_effort}` : m.model;
+}
+
+/**
+ * A message of the operator (TASK-161): a card bubble on the right, with
+ * "You · time" under it. A reply to a pin has the reply line above it.
+ */
+function OperatorBubble({
+  ctx,
+  source,
+}: {
+  ctx: TurnContext;
+  source: Extract<TranscriptSource, { kind: "chat" }>;
+}) {
+  const pins = useContext(PinContext);
+  const reply = source.reply_to;
+  const closed =
+    reply != null &&
+    (reply.unpinned === true ||
+      (pins?.loaded === true &&
+        reply.pin_id != null &&
+        !pins.openIds.has(reply.pin_id)));
+  const model = messageModel(source, ctx.defaultModel);
+  return (
+    <div className="op-message" data-wake-kind="chat">
+      {reply ? <ReplyLine reply={reply} agentName={ctx.agentName} /> : null}
+      <div className="op-bubble">
+        <span className="visually-hidden">You: </span>
+        <span className="chat-user-text">{source.text}</span>
+      </div>
+      <p className="meta op-meta">
+        You{source.at ? ` · ${clockTime(source.at)}` : ""}
+        {model ? (
+          <span className="op-model" title="The model of this message">
+            {` · ${model}`}
+          </span>
+        ) : null}
+        {closed ? " · pin closed" : ""}
+      </p>
+    </div>
+  );
+}
+
 /** The bubble of one wake source. */
 function SourceBubble({
+  ctx,
   source,
-  at,
+  at = null,
 }: {
+  ctx: TurnContext;
   source: TranscriptSource;
-  at: string;
+  at?: string | null;
 }) {
   switch (source.kind) {
     case "chat":
-      return (
-        <WakeBubble label="You" at={source.at} kind="chat">
-          {source.reply_to ? <ReplyQuote reply={source.reply_to} /> : null}
-          <span className="chat-user-text">{source.text}</span>
-          {source.model ? (
-            <span className="turn-model" title="The model of this message">
-              <Icon name="spark" size={12} />
-              {source.model.model}
-              {source.model.reasoning_effort
-                ? ` · ${source.model.reasoning_effort}`
-                : ""}
-            </span>
-          ) : null}
-        </WakeBubble>
-      );
-    case "trigger": {
-      const trigger = asTrigger(source.data);
-      return trigger ? (
-        <TriggerCard trigger={trigger} at={at} />
-      ) : (
-        <WakeBubble label="Trigger" at={at} kind="schedule" />
-      );
-    }
+      return <OperatorBubble ctx={ctx} source={source} />;
+    case "trigger":
+      return <WakeBubble label="Trigger" at={at} kind="schedule" />;
     case "error":
     case "invalid_result": {
       const what = source.kind === "error" ? "error" : "invalid result";
@@ -901,7 +948,13 @@ function SourceBubble({
       // the trigger fields.
       const trigger = asTrigger(source.data);
       if (trigger)
-        return <TriggerCard trigger={{ type: "time", ...trigger }} at={at} />;
+        return (
+          <TriggerCard
+            trigger={{ type: "time", ...trigger }}
+            at={at}
+            agentId={ctx.agentId}
+          />
+        );
       return (
         <WakeBubble label="Scheduled wake" at={at} kind="schedule">
           <LazyDetails className="chat-tool" summary="Details">
@@ -933,7 +986,7 @@ function SourceBubble({
               : "agent_toml"
           }
           label={updateLabel(source.events)}
-          at={source.events.at(-1)?.at ?? at}
+          at={source.events.at(-1)?.at ?? at ?? null}
         >
           {source.events.map((e) => (
             <div key={e.id}>

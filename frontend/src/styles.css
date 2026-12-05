@@ -173,6 +173,7 @@ ol {
 
 button.ghost,
 a.ghost {
+  box-shadow: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -458,10 +459,6 @@ main.main-chat {
   }
 
   .status-label {
-    display: none;
-  }
-
-  .agent-menu-button .mode-pill {
     display: none;
   }
 
@@ -4172,7 +4169,6 @@ a.agent-name:hover {
 /* ------------------------------------------------- Pins (TASK-158) */
 
 /* The open pins above the chat of a code agent, and on the home screen. */
-.pinned-bar,
 .pinned-list {
   margin-bottom: var(--hg-space-2);
   padding: var(--hg-space-2) var(--hg-space-3);
@@ -4181,14 +4177,12 @@ a.agent-name:hover {
   background: var(--hg-color-warning-tint);
 }
 
-.pinned-bar ul,
 .pinned-list ul {
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.pinned-bar li,
 .pinned-list li {
   display: flex;
   flex-wrap: wrap;
@@ -4197,64 +4191,20 @@ a.agent-name:hover {
   padding: var(--hg-space-1) 0;
 }
 
-.pinned-bar .pin-title {
-  font-weight: var(--hg-font-weight-semibold);
-  text-align: left;
-}
-
 /* A long title or text with no spaces (a URL, an entity ID) wraps at
    phone width. */
-.pinned-bar .pin-title,
 .pinned-list a,
-.pin-mark strong,
-.pin-reply-strip span,
-.pin-bar-quote,
-.pin-quote span {
+.pin-mark .meta,
+.pinned-bar-title {
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
 /* The message text of a pin in the pinned bar: a full row under the
    title. */
-.pinned-bar .pin-bar-quote,
-.pinned-bar .pin-missing {
-  flex-basis: 100%;
-  margin: 0;
-  padding-left: var(--hg-space-2);
-  font-size: var(--hg-font-size-s);
-  white-space: pre-wrap;
-}
-
-.pinned-bar .pin-bar-quote {
-  border-left: 3px solid var(--hg-color-warning);
-}
-
-.pin-bar-quote > button {
-  margin-left: var(--hg-space-1);
-}
-
 .pinned-list h2 {
   margin: 0 0 var(--hg-space-1);
   font-size: var(--hg-font-size-m);
-}
-
-.pin-actions {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: var(--hg-space-1);
-}
-
-.pinned-message > .pin-mark {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--hg-space-1) var(--hg-space-2);
-  align-items: center;
-  margin: var(--hg-space-1) 0;
-}
-
-.pinned-message .chat-post,
-.pinned-message > .transcript-agent {
-  border-left: 3px solid var(--hg-color-warning);
 }
 
 .chat-post {
@@ -4266,31 +4216,6 @@ a.agent-name:hover {
 }
 
 /* The quoted pin of a reply of the operator. */
-.pin-quote {
-  display: flex;
-  flex-direction: column;
-  gap: var(--hg-space-1);
-  margin: 0 0 var(--hg-space-1);
-  padding-left: var(--hg-space-2);
-  border-left: 3px solid var(--hg-color-warning);
-  font-size: var(--hg-font-size-s);
-}
-
-.pin-quote > button {
-  text-align: left;
-}
-
-.pin-reply-strip {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--hg-space-2);
-  align-items: center;
-  justify-content: space-between;
-  padding: var(--hg-space-1) var(--hg-space-2);
-  background: var(--hg-color-warning-tint);
-  color: var(--hg-color-warning-text);
-}
-
 /* ------------------------------------------- Touch targets at phone width */
 
 /*
@@ -4586,181 +4511,6 @@ main.main-chat .chat-thread {
   font-size: var(--hg-font-size-s);
 }
 
-/* The marker above a turn: what started it. */
-.turn-marker {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: var(--hg-space-4) 0 var(--hg-space-2);
-  color: var(--hg-color-text-muted);
-  font-size: var(--hg-font-size-xs);
-  font-weight: var(--hg-font-weight-semibold);
-  letter-spacing: var(--hg-letter-spacing-caps);
-  text-transform: uppercase;
-}
-
-.turn-marker::after {
-  flex: 1;
-  height: 1px;
-  background: var(--hg-color-divider);
-  content: "";
-}
-
-.turn-marker.marker-operator {
-  color: var(--hg-color-primary-text);
-}
-
-.turn-marker.marker-trigger {
-  color: var(--hg-color-info-text);
-}
-
-/* The trigger card. */
-.trigger-card {
-  align-self: stretch;
-  margin: var(--hg-space-1) 0 var(--hg-space-2);
-  padding: 10px 12px;
-  border: 1px solid var(--hg-color-border);
-  border-radius: 12px;
-  background: var(--hg-color-surface);
-}
-
-.trigger-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-.trigger-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
-  background: var(--hg-color-info-tint);
-  color: var(--hg-color-info-text);
-}
-
-.trigger-title {
-  display: inline-flex;
-  flex: 1;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 6px;
-  min-width: 0;
-}
-
-.trigger-title code {
-  overflow-wrap: anywhere;
-}
-
-.trigger-instructions {
-  margin: 8px 0 0;
-  white-space: pre-wrap;
-}
-
-.trigger-fields {
-  display: grid;
-  gap: 6px;
-  margin: 10px 0 0;
-  padding-top: 10px;
-  border-top: 1px solid var(--hg-color-divider);
-  font-size: var(--hg-font-size-s);
-}
-
-.trigger-fields > div {
-  display: grid;
-  grid-template-columns: 140px minmax(0, 1fr);
-  gap: 8px;
-}
-
-.trigger-fields dt {
-  color: var(--hg-color-text-muted);
-}
-
-.trigger-fields dd {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-
-.trigger-fields ul {
-  margin: 0;
-  padding-left: 0;
-  list-style: none;
-}
-
-/* The composer. */
-.composer {
-  position: sticky;
-  z-index: 5;
-  bottom: 0;
-  padding: var(--hg-space-2) 0
-    calc(var(--hg-space-3) + env(safe-area-inset-bottom));
-  background: linear-gradient(transparent, var(--hg-color-bg) 24px);
-}
-
-.composer-box {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px 10px;
-  border: 1px solid var(--hg-color-border-control);
-  border-radius: 16px;
-  background: var(--hg-color-surface);
-  box-shadow: 0 2px 8px var(--hg-shadow-color);
-}
-
-.composer-box:focus-within {
-  border-color: var(--hg-color-primary);
-}
-
-.composer textarea {
-  min-height: 44px;
-  max-height: 40vh;
-  padding: 6px 4px;
-  border: 0;
-  outline: none;
-  background: transparent;
-  box-shadow: none;
-  resize: none;
-}
-
-.composer-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.composer-hint {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.composer-send {
-  width: 36px;
-  min-width: 36px;
-  min-height: 36px;
-  padding: 0;
-  border-radius: 10px;
-}
-
-.composer-stop {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.stop-square {
-  width: 9px;
-  height: 9px;
-  border-radius: 2px;
-  background: currentcolor;
-}
-
 /* The slash palette. */
 .slash-palette {
   max-height: min(50vh, 360px);
@@ -4903,31 +4653,6 @@ main.main-chat .chat-thread {
 
 .model-row[aria-pressed="true"] {
   background: var(--hg-color-primary-tint);
-}
-
-/* The pin reply strip inside the composer. */
-.composer .pin-reply-strip {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-  padding: 6px 8px;
-  border-radius: 10px;
-  background: var(--hg-color-warning-tint);
-  font-size: var(--hg-font-size-s);
-}
-
-.pin-reply-what {
-  flex: 1;
-  min-width: 0;
-}
-
-.pin-reply-unpin {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 32px;
 }
 
 /* A slash-command view: inline in the chat, or in a sheet. */
@@ -5108,16 +4833,8 @@ main.main-chat .chat-thread {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .composer-hint {
-    display: none;
-  }
-
-  .composer-row {
-    justify-content: flex-end;
-  }
-
   .model-picker {
-    flex: 1;
+    flex: 0 1 auto;
   }
 
   .model-popover {
@@ -5213,6 +4930,980 @@ main.main-chat .chat-thread {
   font-size: var(--hg-font-size-s);
 }
 
-.composer-hint kbd {
+/* ------------------------------------------- Refined chat (TASK-161b) */
+
+/* The chat as on the design boards Refined-Chat, Refined-States and
+ * Refined-Triggers: a calm column, card bubbles of the operator, marker
+ * pills, one summary bar of the steps of each turn, and the composer. */
+
+.transcript-turns {
+  gap: 22px;
+}
+
+.transcript-turn {
+  gap: 10px;
+}
+
+.spacer {
+  flex: 1;
+}
+
+.dot {
+  display: inline-block;
+  flex: none;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: var(--hg-color-text-muted);
+}
+
+@keyframes hg-shimmer {
+  0% {
+    background-position: -200px 0;
+  }
+
+  100% {
+    background-position: 200px 0;
+  }
+}
+
+/* The name of the current step while a turn runs. */
+.working {
+  background: linear-gradient(
+    90deg,
+    var(--hg-color-text-muted) 0%,
+    var(--hg-color-text) 50%,
+    var(--hg-color-text-muted) 100%
+  );
+  background-clip: text;
+  background-size: 200px 100%;
+  color: transparent;
+  animation: hg-shimmer 2.2s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .working {
+    background: none;
+    color: var(--hg-color-text);
+    animation: none;
+  }
+}
+
+/* A marker pill on a divider line. */
+.turn-marker {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+}
+
+.turn-marker::before,
+.turn-marker::after {
+  flex: 1;
+  height: 1px;
+  background: var(--hg-color-divider);
+  content: "";
+}
+
+.marker-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--hg-radius-pill);
+  background: var(--hg-color-surface-sunken);
+  color: var(--hg-color-text-muted);
+  font: inherit;
   font-size: var(--hg-font-size-xs);
+}
+
+button.marker-pill {
+  cursor: pointer;
+}
+
+button.marker-pill:hover {
+  color: var(--hg-color-text);
+}
+
+.marker-pill code {
+  padding: 0;
+  background: none;
+  color: var(--hg-color-text);
+  font-size: var(--hg-font-size-xs);
+}
+
+.marker-pill .chevron,
+.turn-steps-toggle .chevron {
+  display: inline-flex;
+  transition: transform var(--hg-duration-fast);
+}
+
+.marker-pill[aria-expanded="true"] .chevron,
+.turn-steps-toggle[aria-expanded="true"] .chevron {
+  transform: rotate(90deg);
+}
+
+/* The trigger card under its marker. */
+.trigger-card {
+  margin: -8px 0 0;
+  padding: 12px 16px 6px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--hg-color-surface);
+  box-shadow: var(--hg-elevation-card);
+}
+
+.trigger-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 10px;
+}
+
+.trigger-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: var(--hg-color-surface-sunken);
+  color: var(--hg-color-text-muted);
+}
+
+.trigger-title {
+  font-weight: var(--hg-font-weight-semibold);
+}
+
+.trigger-title code {
+  padding: 0;
+  background: none;
+  font-weight: var(--hg-font-weight-medium);
+  overflow-wrap: anywhere;
+}
+
+.trigger-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--hg-radius-pill);
+  background: var(--hg-color-surface-sunken);
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-xs);
+  font-weight: var(--hg-font-weight-semibold);
+}
+
+.trigger-chip.accent {
+  background: var(--hg-color-primary-tint);
+  color: var(--hg-color-primary-text);
+}
+
+.trigger-rows {
+  margin: 0;
+}
+
+.trigger-row {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr);
+  gap: 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--hg-color-divider);
+}
+
+.trigger-row dt {
+  font-size: var(--hg-font-size-s);
+}
+
+.trigger-row dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.trigger-row p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.trigger-row code {
+  padding: 0;
+  background: none;
+  font-size: var(--hg-font-size-s);
+}
+
+.trigger-ids {
+  display: block;
+  margin-top: 4px;
+  color: var(--hg-color-text-muted);
+}
+
+.trigger-data {
+  color: var(--hg-color-text-muted);
+}
+
+.trigger-changes {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.trigger-changes li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  gap: 12px;
+  align-items: baseline;
+  padding: 3px 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.trigger-entity {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A message of the operator: a card bubble on the right. */
+.op-message {
+  display: flex;
+  flex-direction: column;
+  align-self: flex-end;
+  align-items: flex-end;
+  max-width: 78%;
+}
+
+.op-bubble {
+  padding: 10px 14px;
+  border-radius: 16px 16px 4px 16px;
+  background: var(--hg-color-surface);
+  box-shadow: var(--hg-elevation-card);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.op-bubble.pending {
+  opacity: 0.75;
+}
+
+.reply-line + .op-bubble {
+  border-radius: 16px 4px 16px 16px;
+}
+
+.op-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 4px;
+  margin: 4px 0 0;
+  font-size: var(--hg-font-size-xs);
+  text-align: right;
+}
+
+/* The reply line above a reply to a pin. */
+.reply-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 0;
+  margin: 0 0 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--hg-color-text-muted);
+  font: inherit;
+  font-size: var(--hg-font-size-s);
+  text-align: left;
+  cursor: pointer;
+}
+
+.reply-curve {
+  flex: none;
+  fill: none;
+  stroke: var(--hg-color-border);
+  stroke-linecap: round;
+  stroke-width: 1.6;
+}
+
+.reply-what {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  color: var(--hg-color-primary-text);
+  font-weight: var(--hg-font-weight-semibold);
+}
+
+.reply-pin {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 3px 10px 3px 8px;
+  border-radius: var(--hg-radius-pill);
+  background: var(--hg-color-primary-tint);
+  color: var(--hg-color-text);
+}
+
+.reply-pin > .icon {
+  color: var(--hg-color-primary-text);
+}
+
+.reply-pin-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reply-pin-text strong {
+  font-weight: var(--hg-font-weight-semibold);
+}
+
+/* The body of a turn of the agent. */
+.turn-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.turn-body .chat-reply {
+  margin: 0;
+  font-size: var(--hg-font-size-m);
+  line-height: 1.55;
+}
+
+.turn-body .chat-reply > :first-child {
+  margin-top: 0;
+}
+
+.turn-body .chat-reply > :last-child {
+  margin-bottom: 0;
+}
+
+.turn-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: var(--hg-font-size-xs);
+}
+
+.turn-body .chat-post {
+  padding-left: 0;
+}
+
+/* The summary bar of the steps of a turn. */
+.turn-steps {
+  overflow: hidden;
+  border-radius: 10px;
+  background: var(--hg-color-surface-sunken);
+}
+
+.turn-steps.live {
+  border-radius: 12px;
+}
+
+.turn-steps-bar {
+  display: flex;
+  align-items: center;
+  padding-right: 6px;
+}
+
+.turn-steps-toggle {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 0;
+  background: transparent;
+  color: var(--hg-color-text-muted);
+  font: inherit;
+  font-size: var(--hg-font-size-s);
+  text-align: left;
+  cursor: pointer;
+}
+
+.turn-steps-toggle:hover {
+  background: var(--hg-color-hover);
+}
+
+.turn-steps-toggle .spinner {
+  width: 12px;
+  height: 12px;
+}
+
+.steps-title {
+  color: var(--hg-color-text);
+  font-weight: var(--hg-font-weight-medium);
+  white-space: nowrap;
+}
+
+.fail-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--hg-radius-pill);
+  background: var(--hg-color-error-tint);
+  color: var(--hg-color-error-text);
+  font-size: var(--hg-font-size-xs);
+  font-weight: var(--hg-font-weight-semibold);
+  white-space: nowrap;
+}
+
+.turn-steps-toggle .meta {
+  overflow: hidden;
+  font-size: var(--hg-font-size-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.turn-steps-toggle .turn-model {
+  min-width: 0;
+  font-family: var(--hg-font-family-code);
+}
+
+.steps-stop {
+  min-height: 28px;
+  font-size: var(--hg-font-size-s);
+}
+
+.turn-steps-body {
+  padding: 2px 12px 10px 32px;
+}
+
+.step-groups {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.step-group {
+  border-top: 1px solid var(--hg-color-divider);
+}
+
+.step-group-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 34px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--hg-color-text);
+  font: inherit;
+  font-size: var(--hg-font-size-s);
+  text-align: left;
+  cursor: pointer;
+}
+
+.step-group-row:hover .step-group-label {
+  text-decoration: underline;
+}
+
+.step-group-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.step-group.running .step-group-label {
+  font-weight: var(--hg-font-weight-semibold);
+}
+
+.step-group-row .meta {
+  font-size: var(--hg-font-size-xs);
+  white-space: nowrap;
+}
+
+.step-mark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+}
+
+.step-mark.ok {
+  background: var(--hg-color-success-tint);
+  color: var(--hg-color-success);
+}
+
+.step-mark.failed {
+  background: var(--hg-color-error-tint);
+  color: var(--hg-color-error);
+}
+
+.step-mark .spinner {
+  width: 10px;
+  height: 10px;
+}
+
+.step-details {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0 0 10px 28px;
+  padding: 0;
+  list-style: none;
+}
+
+.step-detail {
+  overflow: hidden;
+  color: var(--hg-color-text-muted);
+  font-family: var(--hg-font-family-code);
+  font-size: var(--hg-font-size-xs);
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+.step-detail.tone-add {
+  color: var(--hg-color-success-text);
+}
+
+.step-detail.tone-error {
+  color: var(--hg-color-error-text);
+}
+
+.step-calls {
+  margin: 0 0 10px 28px;
+  padding: 0;
+  list-style: none;
+}
+
+.steps-side {
+  margin: 6px 0 0;
+  font-size: var(--hg-font-size-xs);
+}
+
+.steps-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 6px;
+  font-size: var(--hg-font-size-s);
+}
+
+.steps-foot .chat-tool {
+  margin: 0;
+}
+
+/* The pinned bar: a calm card at the top of the chat. */
+.pinned-bar {
+  position: sticky;
+  z-index: 2;
+  top: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin: 14px 0 0;
+  padding: 10px 12px 10px 14px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--hg-color-surface);
+  box-shadow: var(--hg-elevation-card);
+}
+
+.pin-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin-top: 2px;
+  border-radius: 7px;
+  background: var(--hg-color-primary-tint);
+  color: var(--hg-color-primary-text);
+}
+
+.pinned-bar-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.pinned-bar-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+
+.pinned-bar-head strong {
+  color: var(--hg-color-primary-text);
+  font-size: var(--hg-font-size-xs);
+  font-weight: var(--hg-font-weight-semibold);
+}
+
+.pinned-bar-head .meta {
+  font-size: var(--hg-font-size-xs);
+}
+
+.pinned-bar-step {
+  display: inline-flex;
+}
+
+.pinned-bar-step .ghost.icon-only {
+  width: 24px;
+  min-height: 24px;
+}
+
+.icon.flip {
+  transform: rotate(180deg);
+}
+
+.pinned-bar-title {
+  display: block;
+  max-width: 100%;
+  margin-top: 1px;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  background: none;
+  color: var(--hg-color-text);
+  font: inherit;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.pinned-bar-title:hover {
+  text-decoration: underline;
+}
+
+.pinned-bar-actions {
+  display: flex;
+  flex: none;
+  gap: 2px;
+}
+
+.ghost.accent {
+  color: var(--hg-color-primary-text) !important;
+  font-weight: var(--hg-font-weight-medium);
+}
+
+/* A pinned message: the accent ring, the badge and the actions. */
+.pinned-message {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--hg-color-surface);
+  box-shadow: 0 0 0 1.5px var(--hg-color-focus);
+}
+
+.pinned-message .turn-foot {
+  display: none;
+}
+
+.pin-mark {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+
+.pin-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--hg-radius-pill);
+  background: var(--hg-color-primary-tint);
+  color: var(--hg-color-primary-text);
+  font-size: var(--hg-font-size-xs);
+  font-weight: var(--hg-font-weight-semibold);
+}
+
+.pin-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin: 2px -6px -4px;
+}
+
+.pin-actions > .meta {
+  margin: 0;
+  font-size: var(--hg-font-size-xs);
+}
+
+.pin-flash {
+  outline: 2px solid var(--hg-color-focus);
+  outline-offset: 2px;
+}
+
+/* The composer: a rounded box, the text on top, the toolbar below. */
+.composer {
+  position: sticky;
+  z-index: 5;
+  bottom: 0;
+  padding: 8px 0 calc(16px + env(safe-area-inset-bottom));
+  background: linear-gradient(transparent, var(--hg-color-bg) 24px);
+}
+
+.composer-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 16px;
+  background: var(--hg-color-surface);
+  box-shadow:
+    0 0 0 1px var(--hg-color-border),
+    0 6px 20px var(--hg-shadow-color);
+}
+
+.composer-box:focus-within {
+  box-shadow:
+    0 0 0 1px var(--hg-color-primary),
+    0 6px 20px var(--hg-shadow-color);
+}
+
+.composer textarea {
+  width: 100%;
+  min-height: 44px;
+  max-height: 40vh;
+  padding: 12px 14px 4px;
+  border: 0;
+  outline: none;
+  background: transparent;
+  box-shadow: none;
+  font-size: 14.5px;
+  resize: none;
+}
+
+.composer-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px 8px;
+}
+
+.composer-slash {
+  width: 32px !important;
+  min-height: 32px !important;
+  font-family: var(--hg-font-family-code);
+  font-size: 15px !important;
+}
+
+.composer-send {
+  width: 32px;
+  min-width: 32px;
+  min-height: 32px;
+  border-radius: 50%;
+}
+
+.composer .model-chip {
+  min-height: 28px;
+  border: 0 !important;
+  font-size: var(--hg-font-size-s);
+}
+
+.context-ring {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.context-ring circle {
+  fill: none;
+  stroke-width: 4;
+}
+
+.context-ring .ring-track {
+  stroke: var(--hg-color-divider);
+}
+
+.context-ring .ring-fill {
+  stroke: var(--hg-color-primary);
+  stroke-linecap: round;
+}
+
+.context-ring.tone-mid .ring-fill {
+  stroke: var(--hg-color-warning);
+}
+
+.context-ring.tone-high .ring-fill {
+  stroke: var(--hg-color-error);
+}
+
+/* The reply strip at the top of the composer box. */
+.composer .pin-reply-strip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 8px 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--hg-color-primary-tint);
+  color: var(--hg-color-primary-text);
+  font-size: var(--hg-font-size-s);
+}
+
+.pin-reply-what {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.pin-reply-what strong {
+  font-weight: var(--hg-font-weight-semibold);
+}
+
+.pin-reply-strip .ghost.icon-only {
+  width: 26px;
+  min-height: 26px;
+}
+
+.pin-reply-unpin {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 28px;
+  padding: 0 8px;
+  color: var(--hg-color-text);
+  font-size: var(--hg-font-size-s);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.pin-reply-unpin input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--hg-color-primary-fill);
+}
+
+@media (max-width: 720px) {
+  .op-message {
+    max-width: 88%;
+  }
+
+  .trigger-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+
+  .trigger-changes li {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 2px 10px;
+  }
+
+  .turn-steps-body {
+    padding-left: 12px;
+  }
+
+  .turn-steps-toggle .turn-model {
+    display: none;
+  }
+
+  .pinned-bar {
+    gap: 10px;
+    padding: 8px 6px 8px 10px;
+  }
+}
+
+/* The plain buttons of the refined chat: no frame, no shadow, and no
+ * hover fill of the default button. */
+button.marker-pill,
+button.turn-steps-toggle,
+button.step-group-row,
+button.pinned-bar-title,
+button.reply-line,
+button.pin-reply-what {
+  justify-content: flex-start;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  font-weight: var(--hg-font-weight-normal);
+  line-height: inherit;
+}
+
+button.marker-pill {
+  min-height: 26px;
+  border-radius: var(--hg-radius-pill);
+}
+
+button.turn-steps-toggle {
+  min-height: 36px;
+}
+
+button.step-group-row {
+  min-height: 34px;
+}
+
+button.step-group-row:hover:not(:disabled),
+button.pinned-bar-title:hover:not(:disabled),
+button.reply-line:hover:not(:disabled),
+button.pin-reply-what:hover:not(:disabled) {
+  background: transparent;
+}
+
+button.marker-pill:hover:not(:disabled) {
+  background: var(--hg-color-surface-sunken);
+}
+
+button.turn-steps-toggle:hover:not(:disabled) {
+  background: var(--hg-color-hover);
+}
+
+/* The parts of the head of the pinned bar do not break inside. */
+.pinned-bar-head {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+
+.pinned-bar-head > strong,
+.pinned-bar-head > .meta {
+  white-space: nowrap;
+}
+
+/* The model chip shrinks with an ellipsis; "Unpin after sending" keeps
+ * its width. */
+.composer .model-picker {
+  min-width: 0;
+}
+
+.composer .model-chip {
+  max-width: 100%;
+}
+
+.composer .pin-reply-unpin {
+  flex: none;
+}
+
+.pin-missing .pin-text {
+  margin-top: 4px;
+  font-size: 13px;
+  white-space: pre-wrap;
 }

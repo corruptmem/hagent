@@ -19,8 +19,8 @@ import {
 /**
  * The sticky composer of the chat (TASK-161). A text that starts with "/"
  * opens the slash palette. A command never goes to the agent. `tools`
- * holds the model chip. While a turn runs, Stop shows next to Send.
- * `disabled` (the agent is off) blocks Send but not the commands, so that
+ * holds the model chip. The Stop button of a running turn is in its
+ * working bar, not here. `disabled` (the agent is off) blocks Send but not the commands, so that
  * the operator can type /enable.
  */
 export function ChatComposer({
@@ -35,8 +35,8 @@ export function ChatComposer({
   onCommand,
   above,
   tools,
-  onStop,
-  stopping,
+  gauge,
+  placeholder,
 }: {
   boxRef: RefObject<HTMLTextAreaElement | null>;
   text: string;
@@ -48,12 +48,13 @@ export function ChatComposer({
   error: Error | null;
   onSubmit: (e: SyntheticEvent) => void;
   onCommand: (command: SlashCommand) => void;
-  /** The reply strip of a pin, above the box. */
+  /** The reply strip of a pin, at the top of the box. */
   above?: ReactNode;
+  /** The model chip and, in reply mode, "Unpin after sending". */
   tools?: ReactNode;
-  /** Set while a turn runs. */
-  onStop?: (() => void) | null;
-  stopping?: boolean;
+  /** The context ring, at the end of the toolbar. */
+  gauge?: ReactNode;
+  placeholder?: string;
 }) {
   const listId = useId();
   const [active, setActive] = useState(0);
@@ -162,7 +163,7 @@ export function ChatComposer({
           placeholder={
             disabled
               ? "The agent is off. Type /enable to turn it on."
-              : "Message the agent, or type / for commands"
+              : (placeholder ?? "Message the agent, or type / for commands")
           }
           aria-describedby="chat-text-help"
           role={open ? "combobox" : undefined}
@@ -200,26 +201,28 @@ export function ChatComposer({
           }}
         />
         <div className="composer-row">
+          <button
+            type="button"
+            className="ghost icon-only composer-slash"
+            aria-label="Commands"
+            title="Commands"
+            onClick={() => {
+              setText("/");
+              setActive(0);
+              setUnknown(null);
+              boxRef.current?.focus();
+            }}
+          >
+            /
+          </button>
           {tools}
-          <span className="composer-hint meta">
-            <kbd>/</kbd> commands · <kbd>Ctrl</kbd>+<kbd>Enter</kbd> send
-          </span>
-          {onStop ? (
-            <button
-              type="button"
-              className="small composer-stop"
-              disabled={stopping}
-              aria-busy={stopping}
-              onClick={onStop}
-            >
-              <span className="stop-square" aria-hidden="true" /> Stop
-            </button>
-          ) : null}
+          <span className="spacer" />
+          {gauge}
           <button
             type="submit"
             className="primary composer-send"
             aria-label="Send"
-            title="Send"
+            title="Send (Ctrl+Enter)"
             disabled={(disabled && !slashWord(text)) || !text.trim() || pending}
             aria-busy={pending}
           >

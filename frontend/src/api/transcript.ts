@@ -73,6 +73,10 @@ export interface ReplyRef {
   title: string | null;
   /** The start of the pinned message. */
   quote: string | null;
+  /** The time of the pinned message (TASK-161). Absent before. */
+  at?: string | null;
+  /** True when the reply closed the pin, or the pin was closed already. */
+  unpinned?: boolean;
 }
 
 /** A chat message that the agent posted with `self.pin` (TASK-158). */
@@ -112,7 +116,14 @@ export type ToolStatus =
   | "no_result";
 
 /** One part of a turn. */
-export type TranscriptPart = Cut & { index: number } & (
+export type TranscriptPart = Cut & {
+  index: number;
+  /** The time of the response of the part, or the start of a running
+   * call (TASK-161). Absent for a turn stored before. */
+  at?: string | null;
+  /** The time of the result of a tool call (TASK-161). */
+  ended_at?: string | null;
+} & (
     | { kind: "prompt"; name: string; text: string }
     | { kind: "note"; name: string; text: string }
     | {

@@ -14,6 +14,10 @@ export interface ReplyTarget {
 export interface PinContextValue {
   /** The open pin of each message ID. */
   byMessage: Map<string, Pin>;
+  /** The IDs of the open pins. */
+  openIds: Set<string>;
+  /** True when the open pins are loaded: before that, no pin is closed. */
+  loaded: boolean;
   /** Start a reply to a pin in the composer. */
   reply: (target: ReplyTarget) => void;
   /** Unpin a pin. */

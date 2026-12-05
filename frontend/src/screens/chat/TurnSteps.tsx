@@ -1,0 +1,252 @@
+import { useEffect, useState, type ReactNode } from "react";
+import type {
+  TranscriptPart,
+  TranscriptTurn,
+  TurnModel,
+} from "../../api/transcript";
+import { Icon } from "../../components/ui";
+import { InvocationLink } from "../inspect/common";
+import { formatUsd } from "../inspect/format";
+import {
+  clock,
+  span,
+  stepGroups,
+  TURN_PURPOSE,
+  type StepGroup,
+} from "./stepGroups";
+
+// The steps of one turn as one summary bar (TASK-161, design boards
+// Refined-Chat and Refined-States). Closed, the bar shows how long the
+// turn worked, the step count, the failures, the model and the cost.
+// While the turn runs, it shows the current step, the cost so far and
+// Stop. Open, it shows the groups of steps; a group opens to its calls
+// with their arguments (`renderPart`).
+
+/** The time now, once a second while `live`. */
+function useNow(live: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!live) return;
+    const timer = setInterval(() => {
+      setNow(Date.now());
+    }, 1000);
+    return () => {
+      clearInterval(timer);
+    };
+  }, [live]);
+  return now;
+}
+
+function plural(n: number, word: string): string {
+  return `${String(n)} ${word}${n === 1 ? "" : "s"}`;
+}
+
+/** The name of each meter purpose of a side call of a turn. */
+const PURPOSE_LABEL: Record<string, string> = {
+  code_sub_agent: "Sub-agent",
+  code_advisor: "Advisor",
+  code_smart_search: "Smart search",
+  code_file_understanding: "File reading",
+  code_compaction: "Compaction",
+  refusal_probe: "Refusal check",
+};
+
+function sideLine(m: TurnModel): string {
+  const what = PURPOSE_LABEL[m.purpose ?? ""] ?? m.purpose ?? "Other";
+  return `${what}: ${m.model} (${plural(m.calls, "call")}, ${formatUsd(m.cost_usd)})`;
+}
+
+function GroupMark({ group }: { group: StepGroup }) {
+  if (group.running)
+    return (
+      <span className="step-mark running" aria-label="running">
+        <span className="spinner" aria-hidden="true" />
+      </span>
+    );
+  if (group.failed > 0)
+    return (
+      <span className="step-mark failed" aria-label="failed">
+        <Icon name="cross" size={10} />
+      </span>
+    );
+  return (
+    <span className="step-mark ok" aria-label="ok">
+      <Icon name="check" size={10} />
+    </span>
+  );
+}
+
+function groupMeta(group: StepGroup): string {
+  const out = [`×${String(group.count)}`];
+  if (group.failed > 0 && group.count > 1)
+    out.push(`${String(group.failed)} failed`);
+  if (group.seconds != null) out.push(clock(group.seconds));
+  return out.join(" · ");
+}
+
+/** One group: its row, its detail lines, and its calls on a click. */
+function GroupRow({
+  group,
+  renderPart,
+}: {
+  group: StepGroup;
+  renderPart: (part: TranscriptPart) => ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <li className={`step-group${group.running ? " running" : ""}`}>
+      <button
+        type="button"
+        className="step-group-row"
+        aria-expanded={open}
+        title="Show each call"
+        onClick={() => {
+          setOpen(!open);
+        }}
+      >
+        <GroupMark group={group} />
+        <span className="step-group-label">{group.label}</span>
+        <span className="meta">{groupMeta(group)}</span>
+      </button>
+      {group.details.length > 0 ? (
+        <ul className="step-details" aria-label={`${group.label}: details`}>
+          {group.details.map((d, i) => (
+            <li key={i} className={`step-detail tone-${d.tone}`}>
+              {d.text}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {open ? (
+        <ol className="step-calls" aria-label={`${group.label}: calls`}>
+          {group.calls.map((part) => (
+            <li key={part.index}>{renderPart(part)}</li>
+          ))}
+        </ol>
+      ) : null}
+    </li>
+  );
+}
+
+export function TurnSteps({
+  turn,
+  renderPart,
+  onStop,
+  stopping = false,
+}: {
+  turn: TranscriptTurn;
+  /** The per-call view of one step, with its arguments and result. */
+  renderPart: (part: TranscriptPart) => ReactNode;
+  /** Set while the turn runs and the operator can stop it. */
+  onStop?: (() => void) | null;
+  stopping?: boolean;
+}) {
+  const live = turn.status === "running";
+  const now = useNow(live);
+  const [open, setOpen] = useState(false);
+  const summary = stepGroups(turn.parts, now);
+  const prompt = turn.parts.find((p) => p.kind === "prompt");
+  const models = turn.models ?? [];
+  const model =
+    turn.model ?? models.find((m) => m.purpose === TURN_PURPOSE)?.model;
+  const side = models.filter((m) => m.purpose !== TURN_PURPOSE);
+  const start = Date.parse(turn.started_at);
+  const end = turn.ended_at ? Date.parse(turn.ended_at) : now;
+  const length =
+    Number.isNaN(start) || Number.isNaN(end)
+      ? null
+      : span(Math.max(0, (end - start) / 1000));
+  const cost = turn.cost ? formatUsd(turn.cost.cost_usd) : null;
+  if (!live && summary.steps === 0 && !turn.cost) return null;
+  const current = summary.current?.label ?? "Thinking";
+  const head = live ? (
+    open ? (
+      <span className="steps-title">
+        Working{length ? ` for ${length}` : ""}
+      </span>
+    ) : (
+      <>
+        <span className="spinner" aria-hidden="true" />
+        <span className="steps-title working">{current}</span>
+      </>
+    )
+  ) : (
+    <span className="steps-title">Worked{length ? ` for ${length}` : ""}</span>
+  );
+  return (
+    <section
+      className={`turn-steps${live ? " live" : ""}`}
+      aria-label={live ? "Working" : "Steps"}
+    >
+      <div className="turn-steps-bar">
+        <button
+          type="button"
+          className="turn-steps-toggle"
+          aria-expanded={open}
+          onClick={() => {
+            setOpen(!open);
+          }}
+        >
+          <span className="chevron" aria-hidden="true">
+            <Icon name="chevron" size={12} />
+          </span>
+          {head}
+          {summary.steps > 0 ? (
+            <>
+              <span className="dot" aria-hidden="true" />
+              <span>{plural(summary.steps, "step")}</span>
+            </>
+          ) : null}
+          {summary.failed > 0 ? (
+            <span className="fail-chip">{summary.failed} failed</span>
+          ) : null}
+          <span className="spacer" />
+          {model && !live ? (
+            <span className="meta turn-model" title="The model of the turn">
+              {model}
+            </span>
+          ) : null}
+          {cost ? (
+            <span className="meta">{live ? `${cost} so far` : cost}</span>
+          ) : null}
+        </button>
+        {live && onStop ? (
+          <button
+            type="button"
+            className="ghost steps-stop"
+            disabled={stopping}
+            aria-busy={stopping}
+            onClick={onStop}
+          >
+            Stop
+          </button>
+        ) : null}
+      </div>
+      {open ? (
+        <div className="turn-steps-body">
+          {summary.groups.length > 0 ? (
+            <ol className="step-groups" aria-label="Step groups">
+              {summary.groups.map((g) => (
+                <GroupRow key={g.key} group={g} renderPart={renderPart} />
+              ))}
+            </ol>
+          ) : (
+            <p className="meta">No steps yet.</p>
+          )}
+          {side.length > 0 ? (
+            <p className="meta steps-side">
+              Also used: {side.map(sideLine).join(" · ")}
+            </p>
+          ) : null}
+          <div className="steps-foot">
+            {prompt ? renderPart(prompt) : null}
+            <span className="spacer" />
+            <InvocationLink invocationId={turn.run_id}>
+              Open trace
+            </InvocationLink>
+          </div>
+        </div>
+      ) : null}
+    </section>
+  );
+}

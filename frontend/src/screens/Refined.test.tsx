@@ -12,7 +12,6 @@ import type { Agent } from "../api/types";
 import { AGENT_ID, fakeApi, makeAgent, type Call } from "../test/fakeApi";
 import { renderApp } from "../test/render";
 import { THEME_KEY } from "../theme/haTheme";
-import { triggerFields } from "./chat/trigger";
 
 const BASE = `/api/agents/${AGENT_ID}`;
 const SENT = "9".repeat(32);
@@ -287,7 +286,7 @@ describe("slash commands", () => {
 });
 
 describe("turn markers and the trigger card", () => {
-  it("marks an operator turn and shows the full trigger details", async () => {
+  it("marks an operator turn and opens the full details of an event trigger", async () => {
     const trigger = turn({
       id: 8,
       reply_message_id: "turn-8",
@@ -301,8 +300,11 @@ describe("turn markers and the trigger card", () => {
             type: "event",
             deliver: "conversation",
             instructions: "Check what changed.",
+            entity_ids: ["sensor.example_one", "sensor.example_two"],
+            debounce_seconds: 30,
+            data: { purpose: "door check" },
             due_at: "2026-12-01T10:59:00+00:00",
-            missed_count: 2,
+            missed_count: 1,
             count: 3,
             changes: [
               {
@@ -313,6 +315,14 @@ describe("turn markers and the trigger card", () => {
                 old_state: { state: "off" },
                 new_state: { state: "on" },
               },
+              {
+                origin: "ha",
+                own: true,
+                time: "2026-12-01T10:58:30+00:00",
+                entity_id: "sensor.example_two",
+                old_state: { state: "1" },
+                new_state: { state: "2" },
+              },
             ],
             extra: { level: 2 },
           },
@@ -322,39 +332,234 @@ describe("turn markers and the trigger card", () => {
     chatApi({ turns: [turn(), trigger] });
     renderApp(`/agents/${AGENT_ID}/chat`);
     expect(await screen.findByText("Responding to operator")).toBeVisible();
-    const card = await screen.findByTestId("trigger-card");
-    expect(
-      screen.getByText("Trigger", { selector: ".turn-marker" }),
-    ).toBeVisible();
-    expect(card).toHaveTextContent("Event trigger");
-    expect(card).toHaveTextContent("door_watch");
+    // The marker is a pill; the card opens under it.
+    const marker = screen.getByRole("button", { name: /Trigger door_watch/ });
+    expect(marker).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByTestId("trigger-card")).toBeNull();
+    await userEvent.click(marker);
+    const card = screen.getByTestId("trigger-card");
+    expect(card).toHaveTextContent("Event");
+    expect(card).toHaveTextContent("Delivered to conversation");
+    expect(card).toHaveTextContent("State of 2 entities · debounce 30 s");
+    expect(card).toHaveTextContent("3 changes merged");
+    const changes = within(card).getAllByRole("listitem");
+    expect(changes[0]).toHaveTextContent("sensor.example_one");
+    expect(changes[0]).toHaveTextContent("off → on");
+    expect(changes[0]).toHaveTextContent("external");
+    expect(changes[1]).toHaveTextContent("agent");
     expect(card).toHaveTextContent("Check what changed.");
-    await userEvent.click(
-      within(card).getByRole("button", { name: /Details/ }),
+    // The data line: the spec data and the other keys of the block, and
+    // never the keys with their own rows.
+    expect(card).toHaveTextContent(
+      '{"purpose":"door check","extra":{"level":2}}',
     );
-    expect(card).toHaveTextContent("conversation");
-    expect(card).toHaveTextContent("sensor.example_one: off → on");
-    expect(card).toHaveTextContent("e".repeat(32));
-    expect(card).toHaveTextContent('{"extra":{"level":2}}');
-    expect(card).toHaveTextContent("Fires merged2");
+    expect(card).not.toHaveTextContent('"entity_ids"');
+    // "Edit in /triggers" opens the triggers view.
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Edit in /triggers" }),
+    );
+    expect(
+      await screen.findByRole("region", { name: "/triggers" }),
+    ).toBeVisible();
   });
 
-  it("lists the trigger fields in a fixed order", () => {
-    const labels = triggerFields({
-      id: "t1",
-      type: "time",
-      deliver: "conversation",
-      due_at: "2026-12-01T07:00:00+00:00",
-      missed_count: 1,
-      instructions: "Plan the day.",
-    }).map((f) => f.label);
-    expect(labels).toEqual([
-      "ID",
-      "Type",
-      "Delivery",
-      "Fire time",
-      "Instructions",
+  it("shows the schedule, the due and the next time of a time trigger", async () => {
+    const fired = turn({
+      sources: [
+        {
+          kind: "trigger",
+          data: {
+            id: "wake",
+            item_id: "f".repeat(32),
+            type: "time",
+            deliver: "conversation",
+            every_seconds: 3600,
+            due_at: "2026-12-01T09:59:00+00:00",
+          },
+        },
+      ],
+    });
+    chatApi({
+      turns: [fired],
+      extra: (call) =>
+        call.path.startsWith("/api/inspect/triggers")
+          ? {
+              status: 200,
+              body: {
+                items: [
+                  {
+                    id: "f".repeat(32),
+                    agent_id: AGENT_ID,
+                    next_due_at: "2026-12-01T10:59:00+00:00",
+                  },
+                ],
+                runs: [],
+                events: [],
+              },
+            }
+          : undefined,
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    await userEvent.click(
+      await screen.findByRole("button", { name: /Trigger wake/ }),
+    );
+    const card = screen.getByTestId("trigger-card");
+    expect(card).toHaveTextContent("Time");
+    expect(card).toHaveTextContent("every_seconds = 3600 every 1 h");
+    expect(card).toHaveTextContent("· due");
+    await waitFor(() => {
+      expect(card).toHaveTextContent("· next");
+    });
+  });
+});
+
+describe("turn steps", () => {
+  const call = (
+    index: number,
+    tool: string,
+    args: unknown,
+    change: Record<string, unknown> = {},
+  ) => ({
+    kind: "tool_call" as const,
+    index,
+    tool_call_id: `c${String(index)}`,
+    tool,
+    category: "tool" as const,
+    arguments: JSON.stringify(args),
+    status: "ok" as const,
+    result: "",
+    at: `2026-12-01T10:00:${String(index).padStart(2, "0")}+00:00`,
+    ended_at: `2026-12-01T10:00:${String(index + 1).padStart(2, "0")}+00:00`,
+    ...change,
+  });
+
+  it("shows one summary bar that opens to groups with details", async () => {
+    const worked = turn({
+      cost: {
+        cost_usd: 1.68,
+        model_calls: 9,
+        input_tokens: 1,
+        output_tokens: 1,
+      },
+      model: "main-model",
+      parts: [
+        { kind: "prompt", index: 0, name: "user", text: "p" },
+        { kind: "thinking", index: 1, hidden: false, text: "Hmm." },
+        call(2, "read_file", { path: "src/a.py" }),
+        call(3, "search_files", { pattern: "x" }),
+        { kind: "text", index: 4, final: false, text: "I fix it now." },
+        call(5, "edit_file", {
+          path: "src/a.py",
+          old_text: "a\nb",
+          new_text: "a\nb\nc",
+        }),
+        call(
+          6,
+          "run_command",
+          { command: "uv run pytest -q" },
+          {
+            result:
+              "FAILED tests/test_a.py::test_one - assert 1 == 2\nE   assert 1 == 2\n[exit code: 1]",
+          },
+        ),
+        { kind: "text", index: 7, final: true, text: "One test fails." },
+      ],
+    });
+    chatApi({ turns: [worked] });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const steps = await screen.findByRole("region", { name: "Steps" });
+    const bar = within(steps).getByRole("button", { expanded: false });
+    expect(bar).toHaveTextContent("Worked for 30 s");
+    expect(bar).toHaveTextContent("4 steps");
+    expect(bar).toHaveTextContent("1 failed");
+    expect(bar).toHaveTextContent("main-model");
+    expect(bar).toHaveTextContent("$1.68");
+    // Both texts of the agent show; the raw arguments do not.
+    expect(screen.getByText("I fix it now.")).toBeVisible();
+    expect(screen.getByText("One test fails.")).toBeVisible();
+    expect(screen.queryByText(/"pattern"/)).toBeNull();
+    await userEvent.click(bar);
+    const groups = within(steps).getByRole("list", { name: "Step groups" });
+    const rows = within(groups).getAllByRole("button");
+    expect(rows.map((r) => r.textContent)).toEqual([
+      "Read code and notes×2 · 0:02",
+      "Edited code×1 · 0:01",
+      "Ran tests×1 · 0:01",
     ]);
+    expect(
+      within(groups).getByText("src/a.py +3 −2", {
+        normalizer: (t) => t.replace(/\s+/g, " "),
+      }),
+    ).toBeVisible();
+    expect(
+      within(groups).getByText("tests/test_a.py::test_one - assert 1 == 2"),
+    ).toBeVisible();
+    expect(within(groups).getByText("assert 1 == 2")).toBeVisible();
+    // A group opens to its calls, with the arguments one click deeper.
+    const first = rows[0];
+    if (!first) throw new Error("no group row");
+    await userEvent.click(first);
+    expect(
+      within(groups).getByRole("list", { name: "Read code and notes: calls" }),
+    ).toHaveTextContent("Read file");
+    expect(
+      within(steps).getByRole("link", { name: "Open trace" }),
+    ).toBeVisible();
+    // The footer: the agent and the times.
+    expect(screen.getByText(/Test agent · /)).toBeVisible();
+  });
+
+  it("shows the current step, the cost so far and Stop while the turn runs", async () => {
+    const running = turn({
+      status: "running",
+      ended_at: null,
+      cost: {
+        cost_usd: 0.39,
+        model_calls: 2,
+        input_tokens: 1,
+        output_tokens: 1,
+      },
+      parts: [
+        call(1, "read_file", { path: "a" }),
+        call(
+          2,
+          "run_command",
+          { command: "uv run pytest" },
+          {
+            status: "running",
+            ended_at: null,
+            result: null,
+          },
+        ),
+      ],
+    });
+    const { calls } = chatApi({
+      turns: [running],
+      extra: (c) =>
+        c.method === "POST" && c.path === `${BASE}/conversation/stop`
+          ? { status: 200, body: { stopped: true } }
+          : c.path === `${BASE}/conversation/turns/7`
+            ? { status: 200, body: running }
+            : undefined,
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const working = await screen.findByRole("region", { name: "Working" });
+    expect(working).toHaveTextContent("Running tests");
+    expect(working).toHaveTextContent("2 steps");
+    expect(working).toHaveTextContent("$0.39 so far");
+    await userEvent.click(
+      within(working).getByRole("button", { name: "Stop" }),
+    );
+    await waitFor(() => {
+      expect(calls.some((c) => c.path === `${BASE}/conversation/stop`)).toBe(
+        true,
+      );
+    });
+    await userEvent.click(
+      within(working).getByRole("button", { expanded: false }),
+    );
+    expect(working).toHaveTextContent("Working for");
+    expect(within(working).getByText("uv run pytest")).toBeVisible();
   });
 });
 
@@ -365,13 +570,15 @@ describe("pins", () => {
         {
           kind: "chat",
           text: "The first part.",
-          at: null,
+          at: "2026-12-01T10:00:00+00:00",
           invocation_id: SENT,
           reply_to: {
             pin_id: PIN_ID,
             message_id: POST_ID,
             title: "Order of work",
             quote: "Which part first?",
+            at: "2026-12-01T09:00:00+00:00",
+            unpinned: true,
           },
         },
       ],
@@ -379,25 +586,27 @@ describe("pins", () => {
     const { calls } = chatApi({ pins: [pin()], turns: [replied] });
     renderApp(`/agents/${AGENT_ID}/chat`);
     const bar = await screen.findByRole("region", { name: "Pinned messages" });
+    expect(bar).toHaveTextContent("Waiting for you");
+    expect(bar).toHaveTextContent("1 of 1");
     await userEvent.click(
       within(bar).getByRole("button", { name: "Reply: Order of work" }),
     );
     const strip = screen.getByRole("group", { name: "Reply to a pin" });
-    const unpin = within(strip).getByRole("checkbox", {
-      name: "Unpin after sending",
-    });
-    expect(unpin).not.toBeChecked();
+    expect(strip).toHaveTextContent("Replying to pin · Order of work");
+    const unpin = screen.getByRole("checkbox", { name: "Unpin after sending" });
+    expect(unpin).toBeChecked();
     await userEvent.click(unpin);
     await userEvent.type(screen.getByLabelText("Message"), "Go on.");
     await userEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => {
       expect(
         calls.find((c) => c.path === `${BASE}/pins/${PIN_ID}/reply`)?.body,
-      ).toEqual({ text: "Go on.", unpin: true });
+      ).toEqual({ text: "Go on.", unpin: false });
     });
-    expect(
-      screen.getByRole("button", { name: "Reply to: Order of work" }),
-    ).toBeInTheDocument();
+    const line = screen.getByRole("button", { name: /Reply to: / });
+    expect(line).toHaveTextContent("Order of work");
+    expect(line).toHaveTextContent("Test agent");
+    expect(screen.getByText(/You · .* · pin closed/)).toBeVisible();
   });
 });
 

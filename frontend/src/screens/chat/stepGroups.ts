@@ -1,0 +1,490 @@
+import type { TranscriptPart, TurnModel } from "../../api/transcript";
+
+/** The meter purpose of the calls of a turn itself. */
+export const TURN_PURPOSE = "code_turn";
+
+/** The meter purpose of the side calls of a step, by tool. */
+const TOOL_PURPOSE: Record<string, string> = {
+  delegate_task: "code_sub_agent",
+  run_workflow: "code_sub_agent",
+  advisor: "code_advisor",
+  smart_search: "code_smart_search",
+};
+
+function purposeOf(part: TranscriptPart): string | null {
+  switch (part.kind) {
+    case "tool_call":
+    case "background_result":
+      return TOOL_PURPOSE[part.tool] ?? null;
+    case "compaction":
+      return part.source === "summary" ? "code_compaction" : null;
+    case "note":
+      return part.name === "cache_compaction" ? "code_compaction" : null;
+    default:
+      return null;
+  }
+}
+
+/**
+ * The model that a `delegate_task` call picks from the model menu
+ * (TASK-123), as the meter names it, or null. A menu key is
+ * `<provider>/<model>`; the meter names the model without the provider.
+ */
+function chosenModel(part: TranscriptPart): string | null {
+  if (part.kind !== "tool_call" || part.tool !== "delegate_task") return null;
+  let args: unknown;
+  try {
+    args = JSON.parse(part.arguments);
+  } catch {
+    return null;
+  }
+  if (typeof args !== "object" || args === null) return null;
+  const key = (args as Record<string, unknown>).model;
+  if (typeof key !== "string") return null;
+  const slash = key.indexOf("/");
+  return slash < 0 ? key : key.slice(slash + 1);
+}
+
+/**
+ * The model of a step when it is not the model of the turn, or null.
+ *
+ * - A response part has the model of its response. It compares with the
+ *   model of the turn (`turnModel`), the model of most response parts.
+ * - A step that makes its own calls (a sub-agent, the advisor, a
+ *   compaction) takes the model of its purpose in `models`. It compares
+ *   with the model of the turn calls in `models`: both names come from
+ *   the meter, not from the provider.
+ * - A sub-agent call that picks a model of the menu (TASK-123) takes that
+ *   model, so that each call shows its own model.
+ */
+export function stepModel(
+  part: TranscriptPart,
+  turnModel: string | null | undefined,
+  models: TurnModel[] = [],
+): string | null {
+  const purpose = purposeOf(part);
+  const main = models.find((m) => m.purpose === TURN_PURPOSE)?.model;
+  const chosen = chosenModel(part);
+  if (chosen) return chosen !== (main ?? turnModel) ? chosen : null;
+  if (purpose) {
+    // Only one model of the purpose names the model of this step. With
+    // more (TASK-123: a sub-agent picks a model), the step cannot tell.
+    const sides = new Set(
+      models.filter((m) => m.purpose === purpose).map((m) => m.model),
+    );
+    const [side] = sides;
+    if (sides.size === 1 && side && side !== main) return side;
+    if (sides.size > 1) return null;
+  }
+  const model = "model" in part ? part.model : null;
+  return model && model !== turnModel ? model : null;
+}
+
+import { toolName, type ToolGroup } from "../../toolNames";
+
+// The steps of a turn as groups (TASK-161, design board Refined-Chat): one
+// group for each run of consecutive steps of one kind, with a friendly
+// name, a count, a status, a duration and a few detail lines. The UI
+// builds the groups from the parts alone. A text of the model and a
+// thinking part are not steps: they do not end a group and do not count.
+
+/** The kind of a group. Each kind has a past and a present name. */
+export type StepKind =
+  | "read"
+  | "history"
+  | "edit"
+  | "test"
+  | "shell"
+  | "git"
+  | "commit"
+  | "ha_read"
+  | "ha_change"
+  | "output"
+  | "plan"
+  | "context"
+  | "helpers"
+  | "web"
+  | "pin"
+  | "manage"
+  | "pipeline"
+  | "note"
+  | "other";
+
+/** The past and the present name of each kind. */
+export const KIND_NAMES: Record<StepKind, [string, string]> = {
+  read: ["Read code and notes", "Reading code and notes"],
+  history: ["Searched history", "Searching history"],
+  edit: ["Edited code", "Editing code"],
+  test: ["Ran tests", "Running tests"],
+  shell: ["Ran commands", "Running commands"],
+  git: ["Checked the repository", "Checking the repository"],
+  commit: ["Committed", "Committing"],
+  ha_read: ["Read Home Assistant", "Reading Home Assistant"],
+  ha_change: ["Changed Home Assistant", "Changing Home Assistant"],
+  output: ["Set outputs", "Setting outputs"],
+  plan: ["Updated the plan", "Updating the plan"],
+  context: ["Managed the context", "Managing the context"],
+  helpers: ["Asked helpers", "Asking helpers"],
+  web: ["Searched the web", "Searching the web"],
+  pin: ["Pinned for you", "Pinning for you"],
+  manage: ["Used the management tools", "Using the management tools"],
+  pipeline: ["Changed its pipeline", "Changing its pipeline"],
+  note: ["Notes", "Notes"],
+  other: ["Other steps", "Running a step"],
+};
+
+/** The kind of each tool group. tsc checks that each group has one. */
+const GROUP_KIND: Record<ToolGroup, StepKind> = {
+  read: "read",
+  list: "read",
+  search: "read",
+  memory: "read",
+  knowledge: "read",
+  logs: "read",
+  tools: "read",
+  skill: "read",
+  workspace: "read",
+  history: "history",
+  edit: "edit",
+  shell: "shell",
+  code: "shell",
+  git: "git",
+  commit: "commit",
+  reload: "commit",
+  ha_read: "ha_read",
+  ha_change: "ha_change",
+  output: "output",
+  plan: "plan",
+  context: "context",
+  model: "helpers",
+  peer: "helpers",
+  sub_agent: "helpers",
+  workflow: "helpers",
+  advisor: "helpers",
+  web_search: "web",
+  web_fetch: "web",
+  operator: "pin",
+  manage: "manage",
+  self: "pipeline",
+  other: "other",
+};
+
+/** A detail line of a group. `tone` picks the colour. */
+export interface StepDetail {
+  text: string;
+  tone: "add" | "error" | "plain";
+}
+
+/** One group of consecutive steps of one kind. */
+export interface StepGroup {
+  /** The index of the first part: a stable key while the turn runs. */
+  key: number;
+  kind: StepKind;
+  /** The name: past tense, or present tense while a step runs. */
+  label: string;
+  /** The steps of the group (tool calls, results, compactions, notes). */
+  parts: TranscriptPart[];
+  /** The steps with the thinking between them, for the per-call view. A
+   * thinking part is not a step: it does not count. */
+  calls: TranscriptPart[];
+  count: number;
+  failed: number;
+  running: boolean;
+  /** The time from the start of the first step to the end of the last
+   * one, in seconds, or null when the parts have no times. */
+  seconds: number | null;
+  details: StepDetail[];
+}
+
+/** The summary of all steps of a turn. */
+export interface StepsSummary {
+  groups: StepGroup[];
+  steps: number;
+  failed: number;
+  /** The running group, if a step runs. */
+  current: StepGroup | null;
+}
+
+const FAILED = new Set(["failed", "denied", "interrupted"]);
+
+/** The exit code of a shell command that did not end with 0, or null. */
+export function exitCode(result: string | null): number | null {
+  if (!result) return null;
+  const found = /\[exit code: (-?\d+)\]/.exec(result);
+  if (!found?.[1]) return null;
+  const code = Number(found[1]);
+  return code === 0 ? null : code;
+}
+
+function args(part: TranscriptPart): Record<string, unknown> | null {
+  if (part.kind !== "tool_call" || part.arguments_cut) return null;
+  try {
+    const value: unknown = JSON.parse(part.arguments);
+    return typeof value === "object" && value !== null
+      ? (value as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function text(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+/** The command of a shell call. A cut argument text still names it. */
+function commandOf(part: TranscriptPart): string | null {
+  if (part.kind !== "tool_call") return null;
+  const command = text(args(part)?.command);
+  if (command) return command;
+  const found = /"command"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(part.arguments);
+  return found?.[1] ? found[1].replace(/\\(.)/g, "$1") : null;
+}
+
+/** The path of a file call. A cut argument text still names it. */
+function pathOf(part: TranscriptPart): string | null {
+  if (part.kind !== "tool_call") return null;
+  const path = text(args(part)?.path);
+  if (path) return path;
+  const found = /"path"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(part.arguments);
+  return found?.[1] ?? null;
+}
+
+const TEST_COMMAND =
+  /\b(pytest|vitest|jest|unittest|npm (run )?test|mise run test|go test|cargo test)\b/;
+
+function isTest(part: TranscriptPart): boolean {
+  const command = commandOf(part);
+  return command != null && TEST_COMMAND.test(command);
+}
+
+/** True when the step did not end well. */
+export function stepFailed(part: TranscriptPart): boolean {
+  if (part.kind === "background_result") return part.failed;
+  if (part.kind !== "tool_call") return false;
+  if (FAILED.has(part.status)) return true;
+  return part.tool === "run_command" && exitCode(part.result) != null;
+}
+
+/** The kind of one step, or null when the part is not a step. */
+export function stepKind(part: TranscriptPart): StepKind | null {
+  switch (part.kind) {
+    case "tool_call":
+    case "background_result": {
+      if (part.kind === "tool_call" && isTest(part)) return "test";
+      return GROUP_KIND[toolName(part.tool).group];
+    }
+    case "compaction":
+      return "context";
+    case "note":
+      return "note";
+    case "text":
+    case "thinking":
+    case "prompt":
+    case "other":
+      return null;
+  }
+}
+
+function lines(value: unknown): number {
+  const t = text(value);
+  if (!t) return 0;
+  return t.replace(/\n$/, "").split("\n").length;
+}
+
+/** The lines that an edit adds and removes, or null when unknown. */
+function editSize(part: TranscriptPart): [number, number] | null {
+  if (part.kind !== "tool_call") return null;
+  const a = args(part);
+  if (!a) return null;
+  if (part.tool === "write_file") return [lines(a.content), 0];
+  if (part.tool !== "edit_file") return null;
+  const pairs: unknown[] = Array.isArray(a.replacements) ? a.replacements : [a];
+  let added = 0;
+  let removed = 0;
+  for (const pair of pairs) {
+    if (typeof pair !== "object" || pair === null) continue;
+    const p = pair as Record<string, unknown>;
+    added += lines(p.new_text);
+    removed += lines(p.old_text);
+  }
+  return [added, removed];
+}
+
+/** The files of an edit group with their added and removed lines. */
+function editDetails(parts: TranscriptPart[]): StepDetail[] {
+  const files = new Map<string, [number, number] | null>();
+  for (const part of parts) {
+    const path = pathOf(part);
+    if (!path) continue;
+    const size = editSize(part);
+    const was = files.get(path);
+    if (!files.has(path)) files.set(path, size);
+    else if (was && size) files.set(path, [was[0] + size[0], was[1] + size[1]]);
+    else files.set(path, null);
+  }
+  return [...files].map(([path, size]) => {
+    if (!size) return { text: path, tone: "plain" };
+    const [added, removed] = size;
+    const counts = [
+      added ? `+${String(added)}` : "",
+      removed ? `−${String(removed)}` : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    return { text: counts ? `${path}  ${counts}` : path, tone: "add" };
+  });
+}
+
+/** The failing test and its assertion, from the output of a test run. */
+function testFailure(result: string | null): StepDetail[] {
+  if (!result) return [];
+  const all = result.split("\n").map((l) => l.trimEnd());
+  const failed =
+    all.find((l) => /^FAILED /.test(l)) ??
+    all.find((l) => /::\S+ FAILED/.test(l)) ??
+    all.find((l) => /\bFAIL\b/.test(l));
+  const assertion = all.find((l) => /^E\s+\S/.test(l));
+  const out: StepDetail[] = [];
+  if (failed) out.push({ text: failed.replace(/^FAILED /, ""), tone: "error" });
+  if (assertion)
+    out.push({ text: assertion.replace(/^E\s+/, ""), tone: "error" });
+  return out;
+}
+
+const MAX_DETAILS = 4;
+
+function details(
+  kind: StepKind,
+  parts: TranscriptPart[],
+  running: boolean,
+): StepDetail[] {
+  const out: StepDetail[] = [];
+  if (kind === "edit") out.push(...editDetails(parts));
+  if (kind === "test" || kind === "shell") {
+    for (const part of parts) {
+      if (part.kind !== "tool_call" || !stepFailed(part)) continue;
+      const lines = kind === "test" ? testFailure(part.result) : [];
+      if (lines.length > 0) out.push(...lines);
+      else {
+        const command = commandOf(part);
+        const code = exitCode(part.result);
+        if (command)
+          out.push({
+            text: code == null ? command : `${command}  (exit ${String(code)})`,
+            tone: "error",
+          });
+      }
+    }
+  }
+  if (running) {
+    const last = parts.at(-1);
+    const command = last ? commandOf(last) : null;
+    if (command) out.push({ text: command, tone: "plain" });
+  }
+  return out.slice(0, MAX_DETAILS);
+}
+
+function seconds(parts: TranscriptPart[], now: number): number | null {
+  const starts = parts
+    .map((p) => (p.at ? Date.parse(p.at) : NaN))
+    .filter((t) => !Number.isNaN(t));
+  if (starts.length === 0) return null;
+  const ends = parts.map((p) => {
+    if (p.kind === "tool_call" && p.status === "running") return now;
+    const end = p.ended_at ?? p.at;
+    return end ? Date.parse(end) : NaN;
+  });
+  const end = Math.max(...ends.filter((t) => !Number.isNaN(t)));
+  const start = Math.min(...starts);
+  return Number.isFinite(end) ? Math.max(0, (end - start) / 1000) : null;
+}
+
+function group(
+  kind: StepKind,
+  parts: TranscriptPart[],
+  calls: TranscriptPart[],
+  now: number,
+): StepGroup {
+  const running = parts.some(
+    (p) => p.kind === "tool_call" && p.status === "running",
+  );
+  const [past, present] = KIND_NAMES[kind];
+  return {
+    key: parts[0]?.index ?? 0,
+    kind,
+    label: running ? present : past,
+    parts,
+    calls,
+    count: parts.length,
+    failed: parts.filter(stepFailed).length,
+    running,
+    seconds: seconds(parts, now),
+    details: details(kind, parts, running),
+  };
+}
+
+/**
+ * The groups of the steps of a turn. `now` is the end of a running step.
+ */
+export function stepGroups(
+  parts: TranscriptPart[],
+  now: number = Date.now(),
+): StepsSummary {
+  const groups: StepGroup[] = [];
+  let kind: StepKind | null = null;
+  let run: TranscriptPart[] = [];
+  let calls: TranscriptPart[] = [];
+  let thinking: TranscriptPart[] = [];
+  const close = () => {
+    if (kind && run.length > 0) groups.push(group(kind, run, calls, now));
+    run = [];
+    calls = [];
+  };
+  for (const part of parts) {
+    if (part.kind === "thinking") {
+      thinking.push(part);
+      continue;
+    }
+    const k = stepKind(part);
+    if (!k) continue;
+    if (k !== kind) {
+      close();
+      kind = k;
+    }
+    calls.push(...thinking, part);
+    thinking = [];
+    run.push(part);
+  }
+  close();
+  // Thinking after the last step goes to the last group.
+  const last = groups.at(-1);
+  if (last && thinking.length > 0) last.calls.push(...thinking);
+  return {
+    groups,
+    steps: groups.reduce((n, g) => n + g.count, 0),
+    failed: groups.reduce((n, g) => n + g.failed, 0),
+    current: groups.find((g) => g.running) ?? null,
+  };
+}
+
+/** A duration as "0:21", "4:05" or "1:02:10". */
+export function clock(total: number): string {
+  const s = Math.round(total);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = String(s % 60).padStart(2, "0");
+  return h > 0
+    ? `${String(h)}:${String(m).padStart(2, "0")}:${sec}`
+    : `${String(m)}:${sec}`;
+}
+
+/** A turn length as "45 s", "8 min" or "1 h 12 min". */
+export function span(total: number): string {
+  const s = Math.round(total);
+  if (s < 60) return `${String(s)} s`;
+  const m = Math.round(s / 60);
+  if (m < 60) return `${String(m)} min`;
+  const h = Math.floor(m / 60);
+  return m % 60 ? `${String(h)} h ${String(m % 60)} min` : `${String(h)} h`;
+}

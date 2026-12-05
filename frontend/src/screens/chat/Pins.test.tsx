@@ -120,12 +120,13 @@ describe("pins in the chat of a code agent", () => {
     expect(
       within(bar).getByRole("button", { name: "Room order" }),
     ).toBeInTheDocument();
-    expect(within(bar).getByText("1 reply")).toBeInTheDocument();
-    // The bar shows the message text of the pin.
-    expect(within(bar).getByText("Which room first?")).toBeInTheDocument();
+    expect(within(bar).getByText("Waiting for you")).toBeInTheDocument();
+    expect(within(bar).getByText(/1 of 1/)).toBeInTheDocument();
     const turns = screen.getByRole("list", { name: "Conversation turns" });
     expect(within(turns).getByText("Which room first?")).toBeInTheDocument();
-    expect(within(turns).getByText("Pinned")).toBeInTheDocument();
+    expect(
+      within(turns).getByText("Pinned · Waiting for you"),
+    ).toBeInTheDocument();
     expect(document.getElementById(`chat-message-${POST_ID}`)).not.toBeNull();
     expect(document.getElementById("chat-message-turn-7")).not.toBeNull();
   });
@@ -135,12 +136,12 @@ describe("pins in the chat of a code agent", () => {
     renderApp(`/agents/${AGENT_ID}/chat`);
     const bar = await screen.findByRole("region", { name: "Pinned messages" });
     await userEvent.click(
-      within(bar).getByRole("button", { name: "Reply and unpin: Room order" }),
+      within(bar).getByRole("button", { name: "Reply: Room order" }),
     );
     const strip = screen.getByRole("group", { name: "Reply to a pin" });
-    expect(strip).toHaveTextContent("Room order");
+    expect(strip).toHaveTextContent("Replying to pin · Room order");
     expect(
-      within(strip).getByRole("checkbox", { name: "Unpin after sending" }),
+      screen.getByRole("checkbox", { name: "Unpin after sending" }),
     ).toBeChecked();
     await userEvent.type(screen.getByLabelText("Message"), "The hall first.");
     await userEvent.click(screen.getByRole("button", { name: "Send" }));
@@ -169,25 +170,24 @@ describe("pins in the chat of a code agent", () => {
     });
   });
 
-  it("cuts a long message text in the bar and shows all of it on a click", async () => {
+  it("shows the text of a pin that the chat does not show, cut", async () => {
     const long = `Which room first? ${"x".repeat(300)} end`;
     pinsApi([pin({ message: { text: long, at: null, turn_id: null } })], []);
     renderApp(`/agents/${AGENT_ID}/chat`);
     const bar = await screen.findByRole("region", { name: "Pinned messages" });
-    expect(within(bar).queryByText(long)).not.toBeInTheDocument();
-    await userEvent.click(
-      within(bar).getByRole("button", { name: "Show all" }),
-    );
-    expect(within(bar).getByText(long)).toBeInTheDocument();
-    // The message is not in the chat: the title gives a note.
+    expect(within(bar).queryByText(/Which room first/)).toBeNull();
+    // The message is not in the chat: the title shows a note and the text.
     await userEvent.click(
       within(bar).getByRole("button", { name: "Room order" }),
     );
     expect(
-      within(bar).getByText(
-        "The message is in older turns. The text is above.",
-      ),
+      within(bar).getByText("The message is in older turns. Its text:"),
     ).toBeInTheDocument();
+    expect(within(bar).queryByText(/ end$/)).toBeNull();
+    await userEvent.click(
+      within(bar).getByRole("button", { name: "Show all" }),
+    );
+    expect(within(bar).getByText(/ end/)).toBeInTheDocument();
   });
 
   it("shows the posts with no turn between the turns in time order", async () => {

@@ -20,18 +20,20 @@ function turn(id: number, context: ContextReading | null): TranscriptTurn {
 describe("ContextGauge", () => {
   it("shows the share of the context limit, with the tokens on hover", () => {
     render(<ContextGauge reading={READING} />);
-    const line = screen.getByText("Context 73%").closest("p");
-    expect(line?.title).toContain(
+    const ring = screen.getByRole("meter", { name: "Context" });
+    expect(ring).toHaveTextContent("73%");
+    expect(ring).toHaveAttribute("aria-valuenow", "73");
+    expect(ring.title).toContain(
       "Context 73% - 190k of 260k before compaction.",
     );
-    expect(line?.title).not.toContain(NOTES.contextGuess);
-    expect(screen.getByRole("meter", { name: "Context" })).toBeTruthy();
+    expect(ring.title).not.toContain(NOTES.contextGuess);
   });
 
   it("marks a share of the fallback window as an estimate", () => {
     render(<ContextGauge reading={{ ...READING, resolved: false }} />);
-    const line = screen.getByText("Context ~73%").closest("p");
-    expect(line?.title).toContain(NOTES.contextGuess);
+    const ring = screen.getByRole("meter", { name: "Context" });
+    expect(ring).toHaveTextContent("~73%");
+    expect(ring.title).toContain(NOTES.contextGuess);
   });
 
   it("shows nothing with no reading", () => {

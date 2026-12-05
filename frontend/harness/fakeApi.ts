@@ -11,6 +11,8 @@ import {
   conversation,
   conversationTurn,
   goalView,
+  PINNED_TURN,
+  PIN_QUESTION,
 } from "./seed/chat";
 import {
   auditList,
@@ -104,21 +106,26 @@ function catalogueOf(provider: string | null) {
   };
 }
 
-// One open pin of each agent: a question of the agent to the operator.
-function pinOf(agentId: string) {
+// Two open pins of each agent: a question of the agent to the operator.
+function pinOf(agentId: string, n: 1 | 2) {
+  const first = n === 1;
   return {
-    id: "pin-1",
+    id: `pin-${String(n)}`,
     agent_id: agentId,
-    message_id: "turn-1",
-    title: "Keep the Saturday boost?",
-    pinned_at: "2026-11-30T10:00:00Z",
+    message_id: first ? `turn-${String(PINNED_TURN)}` : "turn-150",
+    title: first
+      ? "Hold or blend the hall sensor?"
+      : "Keep the Saturday boost?",
+    pinned_at: first ? "2026-11-30T11:22:00Z" : "2026-11-30T09:00:00Z",
     open: true,
     unpinned_at: null,
     unpinned_by: null,
     message: {
-      text: "Saturday mornings now skip the boost. Keep that?",
-      at: "2026-11-30T10:00:00Z",
-      turn_id: 1,
+      text: first
+        ? PIN_QUESTION
+        : "Saturday mornings now skip the boost. Keep that?",
+      at: first ? "2026-11-30T11:22:00Z" : "2026-11-30T09:00:00Z",
+      turn_id: first ? PINNED_TURN : 150,
     },
     reply_count: 0,
     replies: [],
@@ -174,7 +181,11 @@ const GET: Route[] = [
   ],
   [
     /^api\/agents\/(\w+)\/pins$/,
-    (m) => ok({ agent_id: m[1], pins: [pinOf(m[1] ?? "")] }),
+    (m) =>
+      ok({
+        agent_id: m[1],
+        pins: [pinOf(m[1] ?? "", 1), pinOf(m[1] ?? "", 2)],
+      }),
   ],
   [/^api\/pins$/, () => ok({ pins: [] })],
   [/^api\/models\/catalogue$/, (_m, q) => ok(catalogueOf(q.get("provider")))],

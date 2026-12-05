@@ -378,6 +378,9 @@ function source(kind: number, at: number, n: number): TranscriptSource {
           type: "event",
           deliver: "conversation",
           instructions: "A window opened. Check if the heating must pause.",
+          entity_ids: ["binary_sensor.window_a", "binary_sensor.window_b"],
+          debounce_seconds: 30,
+          data: { purpose: "window check" },
           due_at: iso(at - 2 * MINUTE),
           missed_count: 1,
           count: 2,
@@ -406,7 +409,12 @@ function source(kind: number, at: number, n: number): TranscriptSource {
   }
 }
 
-function parts(n: number, final: string, long: boolean): TranscriptPart[] {
+function parts(
+  n: number,
+  final: string,
+  long: boolean,
+  start: number,
+): TranscriptPart[] {
   const out: TranscriptPart[] = [
     {
       kind: "prompt",
@@ -443,6 +451,8 @@ function parts(n: number, final: string, long: boolean): TranscriptPart[] {
       result_size: result.length,
       result_cut: false,
       model: long && i === 5 ? FALLBACK_MODEL : CHAT_MODEL,
+      at: iso(start + i * 9000),
+      ended_at: iso(start + i * 9000 + 4000),
     });
     if (i === 3 && long) {
       out.push({
@@ -489,7 +499,7 @@ function turns(agent: string, count: number): TranscriptTurn[] {
     const reply = CODE_REPLIES[id % CODE_REPLIES.length] ?? "";
     const failed = random() < 0.06;
     const long = i === 1 || i === 6;
-    const p = parts(id, reply, long);
+    const p = parts(id, reply, long, at);
     const extra = extraSource(id, at);
     out.unshift({
       id,
@@ -523,7 +533,7 @@ function turns(agent: string, count: number): TranscriptTurn[] {
         ...(long
           ? [
               {
-                purpose: "code_judge",
+                purpose: "code_advisor",
                 model: FALLBACK_MODEL,
                 calls: 1,
                 cost_usd: 0.002,
@@ -540,9 +550,323 @@ function turns(agent: string, count: number): TranscriptTurn[] {
   return out;
 }
 
+/** One tool call of a curated turn, `t` seconds after `start`. */
+function call(
+  index: number,
+  start: number,
+  t: number,
+  tool: string,
+  args: Record<string, unknown>,
+  change: Partial<Extract<TranscriptPart, { kind: "tool_call" }>> = {},
+): TranscriptPart {
+  const text = JSON.stringify(args);
+  return {
+    kind: "tool_call",
+    index,
+    tool_call_id: `cur_${String(index)}_${String(t)}`,
+    tool,
+    category: "tool",
+    arguments: text,
+    arguments_size: text.length,
+    arguments_cut: false,
+    status: "ok",
+    result: "ok",
+    model: CHAT_MODEL,
+    at: iso(start + t * 1000),
+    ended_at: iso(start + (t + 3) * 1000),
+    ...change,
+  };
+}
+
+const FAILED_TEST = [
+  "FAILED tests/test_hold.py::test_blend_only_when_agreed - assert 0.42 > 0.6",
+  "E   assert 0.42 > 0.6",
+  "1 failed, 14 passed in 2.31s",
+  "[exit code: 1]",
+].join("\n");
+
+const PIN_QUESTION =
+  "The hall sensor goes stale for 30 to 90 minutes most nights. I can fill the gap in two ways:\n\n1. Hold the last reading and widen its uncertainty over time.\n2. Blend in the landing sensor, weighted by how well the two agreed over the last week.\n\nI use option 1 for now. Which do you prefer?";
+
+/**
+ * The newest turns of the heating agent (TASK-161): a turn with edits and
+ * a failed test, a time trigger with a pinned question, and a running
+ * reply to an older pin. The screenshots compare them with the design
+ * boards.
+ */
+function curated(agent: string, first: number): TranscriptTurn[] {
+  const work = NOW - 70 * MINUTE;
+  const wake = NOW - 40 * MINUTE;
+  const reply = NOW - 4 * MINUTE;
+  let i = 0;
+  const next = () => (i += 1);
+  i = 0;
+  const workParts: TranscriptPart[] = [
+    {
+      kind: "prompt",
+      index: 0,
+      name: "user",
+      text: "## Wake reasons\n\n- chat",
+    },
+    {
+      kind: "thinking",
+      index: next(),
+      hidden: false,
+      text: "I read the hold code first.",
+      model: CHAT_MODEL,
+    },
+    call(next(), work, 2, "read_file", { path: "src/heating/hold.py" }),
+    call(next(), work, 6, "search_files", { pattern: "uncertainty" }),
+    call(next(), work, 9, "read_memory", { name: "sensors" }),
+    call(next(), work, 14, "ha__get_history", {
+      entity_ids: ["sensor.hall_temperature"],
+    }),
+    call(next(), work, 21, "edit_file", {
+      path: "src/heating/hold.py",
+      old_text: "    return last\n",
+      new_text:
+        "    if stale:\n        return widen(last, age)\n    return last\n",
+    }),
+    call(next(), work, 30, "write_file", {
+      path: "tests/test_hold.py",
+      content:
+        "def test_hold():\n    assert widen(1, 0) == 1\n\n\ndef test_blend_only_when_agreed():\n    assert blend() > 0.6\n",
+    }),
+    call(
+      next(),
+      work,
+      41,
+      "run_command",
+      { command: "uv run pytest tests/test_hold.py -q" },
+      { result: FAILED_TEST },
+    ),
+    {
+      kind: "text",
+      index: next(),
+      final: false,
+      text: "One test fails: the blend weight is too low. I fix the weight.",
+      model: CHAT_MODEL,
+    },
+    call(next(), work, 80, "edit_file", {
+      path: "src/heating/hold.py",
+      old_text: "WEIGHT = 0.4\n",
+      new_text: "WEIGHT = 0.7\n",
+    }),
+    call(
+      next(),
+      work,
+      92,
+      "run_command",
+      { command: "uv run pytest -q" },
+      { result: "15 passed in 2.40s" },
+    ),
+    call(next(), work, 110, "git__commit", {
+      message: "Widen the held reading",
+    }),
+  ];
+  workParts.push({
+    kind: "text",
+    index: workParts.length,
+    final: true,
+    text: "The hall reading now widens its uncertainty while it is stale. I fixed the blend weight, and the tests pass. Commit `9c2e1b7`.",
+    model: CHAT_MODEL,
+  });
+  const runningParts: TranscriptPart[] = [
+    {
+      kind: "prompt",
+      index: 0,
+      name: "user",
+      text: "## Wake reasons\n\n- chat (reply to a pin)",
+    },
+    {
+      kind: "text",
+      index: 1,
+      final: false,
+      text: "Understood. I blend the landing sensor only while the two agreed within 0.5 °C over the last 7 days, and hold otherwise.",
+      model: CHAT_MODEL,
+    },
+    call(2, reply, 3, "read_file", { path: "src/heating/hold.py" }),
+    call(3, reply, 8, "ha__get_history", {
+      entity_ids: ["sensor.landing_temperature"],
+    }),
+    call(4, reply, 20, "edit_file", {
+      path: "src/heating/hold.py",
+      old_text: "    return last\n",
+      new_text:
+        "    if agreed(last, other):\n        return blend(last, other)\n    return last\n",
+    }),
+    call(
+      5,
+      reply,
+      60,
+      "run_command",
+      { command: "uv run pytest tests/test_hold.py -q" },
+      {
+        status: "running",
+        result: null,
+        ended_at: null,
+      },
+    ),
+  ];
+  return [
+    {
+      id: first,
+      run_id: `code-${agent}-${String(first)}`,
+      cost: {
+        cost_usd: 1.68,
+        model_calls: 31,
+        input_tokens: 820_000,
+        output_tokens: 9_400,
+      },
+      started_at: iso(work),
+      ended_at: iso(work + 8 * MINUTE),
+      reasons: ["chat"],
+      status: "ok",
+      reloaded: false,
+      error: null,
+      reply: null,
+      reply_message_id: `turn-${String(first)}`,
+      sources: [
+        {
+          kind: "chat",
+          text: "The hall output goes stale at night. Find the cause and fix it.",
+          at: iso(work - 30_000),
+          invocation_id: hexId(0xc0b1, 1),
+        },
+      ],
+      model: CHAT_MODEL,
+      models: [
+        { purpose: "code_turn", model: CHAT_MODEL, calls: 29, cost_usd: 1.6 },
+        {
+          purpose: "code_advisor",
+          model: FALLBACK_MODEL,
+          calls: 2,
+          cost_usd: 0.08,
+        },
+      ],
+      history: "ok",
+      start_lost: false,
+      parts: workParts,
+    },
+    {
+      id: first + 1,
+      run_id: `code-${agent}-${String(first + 1)}`,
+      cost: {
+        cost_usd: 0.12,
+        model_calls: 3,
+        input_tokens: 90_000,
+        output_tokens: 800,
+      },
+      started_at: iso(wake),
+      ended_at: iso(wake + 2 * MINUTE),
+      reasons: ["trigger"],
+      status: "ok",
+      reloaded: false,
+      error: null,
+      reply: null,
+      reply_message_id: `turn-${String(first + 1)}`,
+      sources: [
+        {
+          kind: "trigger",
+          data: {
+            id: "wake",
+            item_id: hexId(0xf002, 1),
+            type: "time",
+            deliver: "conversation",
+            every_seconds: 3600,
+            due_at: iso(wake - 2000),
+            missed_count: 1,
+            instructions:
+              "Review your live outputs against the sensor history since your last wake. Fix the defects you find, commit, and pin anything that needs the operator.",
+            data: { purpose: "hourly review" },
+          },
+        },
+      ],
+      model: CHAT_MODEL,
+      models: [
+        { purpose: "code_turn", model: CHAT_MODEL, calls: 3, cost_usd: 0.12 },
+      ],
+      history: "ok",
+      start_lost: false,
+      parts: [
+        {
+          kind: "prompt",
+          index: 0,
+          name: "user",
+          text: "## Wake reasons\n\n- trigger wake",
+        },
+        call(1, wake, 4, "ha__get_history", {
+          entity_ids: ["sensor.hall_temperature"],
+        }),
+        call(2, wake, 9, "self__pin", {
+          title: "Hold or blend the hall sensor?",
+        }),
+        {
+          kind: "text",
+          index: 3,
+          final: true,
+          text: PIN_QUESTION,
+          model: CHAT_MODEL,
+        },
+      ],
+    },
+    {
+      id: first + 2,
+      run_id: `code-${agent}-${String(first + 2)}`,
+      cost: {
+        cost_usd: 0.39,
+        model_calls: 6,
+        input_tokens: 210_000,
+        output_tokens: 1_900,
+      },
+      started_at: iso(reply),
+      ended_at: null,
+      reasons: ["chat"],
+      status: "running",
+      reloaded: false,
+      error: null,
+      reply: null,
+      sources: [
+        {
+          kind: "chat",
+          text: "Option 2, but only when they agreed within 0.5 °C. Otherwise hold.",
+          at: iso(reply - 20_000),
+          invocation_id: hexId(0xc0b1, 2),
+          reply_to: {
+            pin_id: "pin-0",
+            message_id: `turn-${String(first - 3)}`,
+            title: "Blend the landing sensor?",
+            quote: "Should I blend in the landing sensor?",
+            at: iso(reply - 3 * HOUR),
+            unpinned: true,
+          },
+          model: {
+            provider: "vendor",
+            model: "model-large",
+            reasoning_effort: "high",
+          },
+        },
+      ],
+      model: CHAT_MODEL,
+      models: [
+        { purpose: "code_turn", model: CHAT_MODEL, calls: 6, cost_usd: 0.39 },
+      ],
+      history: "ok",
+      start_lost: false,
+      parts: runningParts,
+    },
+  ];
+}
+
+const HEATING_TURNS = turns(HEATING, 64);
+
 const CONVERSATIONS: Record<string, TranscriptTurn[]> = {
-  [HEATING]: turns(HEATING, 64),
+  [HEATING]: [...HEATING_TURNS, ...curated(HEATING, 165)],
 };
+
+/** The turn of the open pin of the heating agent (harness/fakeApi.ts). */
+export const PINNED_TURN = 166;
+export { PIN_QUESTION };
 
 const TURN_PAGE = 12;
 
@@ -558,7 +882,7 @@ export function conversation(
   const page = all.slice(start, end);
   return {
     agent_id: agent,
-    running: false,
+    running: page.some((t) => t.status === "running"),
     pending_chat: [],
     turns: page,
     next_before: start > 0 ? (page[0]?.id ?? null) : null,
