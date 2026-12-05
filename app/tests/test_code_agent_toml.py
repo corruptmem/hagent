@@ -6,6 +6,8 @@ tests the core check and the sync.
 
 from __future__ import annotations
 
+import tomllib
+
 import pytest
 from hagent_app.code.agent_toml import (
     GOAL_NOTE,
@@ -13,37 +15,46 @@ from hagent_app.code.agent_toml import (
     MAX_FILE_BYTES,
     MAX_LOC_CHARS,
     MAX_MESSAGE_CHARS,
+    OLD_NAMES_NOTE,
     Declarations,
     Invalid,
     parse,
 )
 from hagent_app.repos.render import layout_files
+from hagent_app.repos.trigger_rewrite import WAKE_INSTRUCTIONS, rewrite
 
 FULL = """
 entry = "control.main:handle"
 invocation = "typed"
 
-[wake]
+[[triggers]]
+id = "wake"
+type = "time"
 cron = "0 5 * * *"
+deliver = "conversation"
+instructions = "Check your code against the operator instructions."
 
-[[subscriptions]]
+[[triggers]]
 id = "rooms"
-kind = "state"
+type = "event"
 entities = ["sensor.room_a_temperature", "sensor.room_b_temperature"]
 debounce_seconds = 30
 
-[[subscriptions]]
+[[triggers]]
 id = "door"
-kind = "event"
+type = "event"
 event_type = "door_opened"
+enabled = false
 
-[[schedules]]
+[[triggers]]
 id = "tick"
+type = "time"
 every_seconds = 300
 data = { purpose = "control step" }
 
-[[schedules]]
+[[triggers]]
 id = "daily"
+type = "time"
 cron = "0 4 * * *"
 note = "daily report"
 
@@ -81,30 +92,36 @@ def test_a_full_file_maps_to_the_specs_of_the_self_tools() -> None:
     decl = valid(FULL)
     assert decl.entry == "control.main:handle"
     assert decl.invocation == "typed"
-    assert decl.wake_cron == "0 5 * * *"
-    assert decl.subscriptions == {
+    assert decl.triggers == {
+        "wake": {
+            "type": "time",
+            "cron": "0 5 * * *",
+            "deliver": "conversation",
+            "instructions": "Check your code against the operator instructions.",
+        },
         "rooms": {
-            "event_type": "state_changed",
+            "type": "event",
             "entity_ids": ["sensor.room_a_temperature", "sensor.room_b_temperature"],
             "debounce_seconds": 30.0,
             "include_own_writes": False,
+            "deliver": "code",
         },
-        "door": {"event_type": "door_opened"},
-    }
-    assert decl.schedules == {
+        "door": {"type": "event", "event_type": "door_opened", "deliver": "code"},
         "tick": {
-            "type": "interval",
+            "type": "time",
             "every_seconds": 300,
-            "review": False,
+            "deliver": "code",
             "data": {"purpose": "control step"},
         },
         "daily": {
-            "type": "cron",
+            "type": "time",
             "cron": "0 4 * * *",
-            "review": False,
+            "deliver": "code",
             "note": "daily report",
         },
     }
+    assert decl.disabled_triggers == ("door",)
+    assert decl.notes == ()
     assert decl.outputs["flow_target"] == {
         "key": "flow_target",
         "name": "Flow target",
@@ -121,12 +138,9 @@ def test_a_full_file_maps_to_the_specs_of_the_self_tools() -> None:
 
 def test_an_empty_file_has_the_defaults() -> None:
     decl = valid("")
-    assert (decl.entry, decl.invocation, decl.wake_cron) == (
-        "agent:handle",
-        "dict",
-        None,
-    )
-    assert not (decl.subscriptions or decl.schedules or decl.outputs)
+    assert (decl.entry, decl.invocation) == ("agent:handle", "dict")
+    # No trigger: the agent has no wake-up (TASK-160 removed the default).
+    assert not (decl.triggers or decl.outputs)
 
 
 def test_the_layout_of_a_new_repository_is_valid_and_typed() -> None:
@@ -152,34 +166,46 @@ def test_the_layout_of_a_new_repository_is_valid_and_typed() -> None:
     [
         ("x = nan", "agent.toml", "NaN"),
         ("x = inf", "agent.toml", "NaN"),
-        ("[[schedules]]\nid = 'a'\nevery_seconds = 60\ndata = { t = 1979-05-27 }",
-         "schedules.0.data.t", "dates and times"),
+        ("[[triggers]]\nid = 'a'\ntype = 'time'\nevery_seconds = 60\n"
+         "data = { t = 1979-05-27 }", "triggers.0.data.t", "dates and times"),
         ("entry = 5", "entry", "valid string"),
         ("entry = 'not an entry'", "entry", "pattern"),
         ("invocation = 'json'", "invocation", "'dict' or 'typed'"),
         ("unknown = 1", "unknown", "Extra inputs"),
         ("x = [", "agent.toml", "line 1"),
-        ("[[subscriptions]]\nid = 'r'\nentities = ['sensor.room_*']",
-         "subscriptions.0", "entity patterns are not supported"),
-        ("[[subscriptions]]\nid = 'r'", "subscriptions.0", "needs entities"),
-        ("[[subscriptions]]\nid = 'r'\nkind = 'event'", "subscriptions.0",
-         "needs event_type"),
-        ("[[subscriptions]]\nid = 'r'\nkind = 'event'\nevent_type = 'Bad Type'",
-         "subscriptions.0.event_type", "pattern"),
-        ("[[subscriptions]]\nid = 'R'\nentities = ['light.a']",
-         "subscriptions.0.id", "pattern"),
-        ("[[subscriptions]]\nid = 'r'\nentities = ['light.a']\n"
-         "debounce_seconds = 100000", "subscriptions.0.debounce_seconds", "86400"),
-        ("[[schedules]]\nid = 'a'", "schedules.0", "exactly one"),
-        ("[[schedules]]\nid = 'a'\ncron = '* * * * *'\nevery_seconds = 60",
-         "schedules.0", "exactly one"),
-        ("[[schedules]]\nid = 'a'\ncron = 'nope'", "schedules.0.cron", ""),
-        ("[[schedules]]\nid = 'a'\nevery_seconds = 0", "schedules.0.every_seconds",
-         "greater than or equal"),
-        ("[[schedules]]\nid = 'a'\nevery_seconds = 60\n[[schedules]]\nid = 'a'\n"
-         "every_seconds = 60", "agent.toml", "unique: a"),
-        ("[[schedules]]\nid = 'a'\nevery_seconds = 60\ndata = { x = '"
-         + "y" * 5000 + "' }", "schedules.0", "4000 characters"),
+        ("[[triggers]]\nid = 'r'\ntype = 'event'\nentities = ['sensor.room_*']",
+         "triggers.0", "entity patterns are not supported"),
+        ("[[triggers]]\nid = 'r'\ntype = 'event'", "triggers.0", "exactly one"),
+        ("[[triggers]]\nid = 'r'\ntype = 'event'\nevent_type = 'Bad Type'",
+         "triggers.0.event_type", "pattern"),
+        ("[[triggers]]\nid = 'R'\ntype = 'event'\nentities = ['light.a']",
+         "triggers.0.id", "pattern"),
+        ("[[triggers]]\nid = 'r'\ntype = 'event'\nentities = ['light.a']\n"
+         "debounce_seconds = 100000", "triggers.0.debounce_seconds", "86400"),
+        ("[[triggers]]\nid = 'r'\ntype = 'event'\nentities = ['light.a']\n"
+         "cron = '0 4 * * *'", "triggers.0", "no cron"),
+        ("[[triggers]]\nid = 'a'\ntype = 'time'", "triggers.0", "exactly one"),
+        ("[[triggers]]\nid = 'a'\ntype = 'time'\ncron = '* * * * *'\n"
+         "every_seconds = 60", "triggers.0", "exactly one"),
+        ("[[triggers]]\nid = 'a'\ntype = 'time'\ncron = 'nope'",
+         "triggers.0.cron", ""),
+        ("[[triggers]]\nid = 'a'\ntype = 'time'\nevery_seconds = 0",
+         "triggers.0.every_seconds", "greater than or equal"),
+        ("[[triggers]]\nid = 'a'\ntype = 'time'\nevery_seconds = 60\n"
+         "entities = ['light.a']", "triggers.0", "no entities"),
+        ("[[triggers]]\nid = 'a'\ntype = 'later'\nevery_seconds = 60",
+         "triggers.0.type", "'time' or 'event'"),
+        ("[[triggers]]\nid = 'a'\ntype = 'time'\nevery_seconds = 60\n"
+         "deliver = 'chat'", "triggers.0.deliver", "'code' or 'conversation'"),
+        ("[[triggers]]\nid = 'a'\ntype = 'time'\nevery_seconds = 60\n"
+         "instructions = '" + "y" * 5000 + "'", "triggers.0.instructions", "4000"),
+        ("[[triggers]]\nid = 'a'\ntype = 'time'\nevery_seconds = 60\n"
+         "[[triggers]]\nid = 'a'\ntype = 'time'\nevery_seconds = 60",
+         "agent.toml", "unique: a"),
+        ("[[triggers]]\nid = 'a'\ntype = 'time'\nevery_seconds = 60\n"
+         "data = { x = '" + "y" * 5000 + "' }", "triggers.0", "4000 characters"),
+        # The old names are read as triggers: their errors name the trigger.
+        ("[[schedules]]\nid = 'a'", "triggers.0", "exactly one"),
         ("[outputs.x]\nplatform = 'light'\nname = 'n'", "outputs.x.platform",
          "'sensor' or 'binary_sensor'"),
         ("[outputs.Bad]\nplatform = 'sensor'\nname = 'n'", "outputs.Bad", "pattern"),
@@ -190,7 +216,7 @@ def test_the_layout_of_a_new_repository_is_valid_and_typed() -> None:
         ("[tools]\nllm_hidden = ['nope']", "tools.llm_hidden.0", "pattern"),
         ("[index]\nexclude = ['../x']", "index.exclude.0", ".. part"),
         ("[index]\nexclude = ['/etc']", "index.exclude.0", ".. part"),
-        ("[wake]\ncron = 'x'", "wake.cron", ""),
+        ("[wake]\ncron = 'x'", "triggers.0.cron", ""),
         # TASK-83: declared inputs.
         ("[inputs.x]\nplatform = 'radio'\nname = 'n'", "inputs.x", "tag 'radio'"),
         ("[inputs.Bad]\nplatform = 'button'\nname = 'n'", "inputs.Bad", "pattern"),
@@ -271,10 +297,10 @@ def test_a_deep_file_is_refused_with_a_message(text: str) -> None:
 def test_brackets_in_strings_and_comments_do_not_count() -> None:
     text = (
         "# " + "[" * 100 + "\n"
-        "[[schedules]]\nid = 'tick'\ncron = '0 4 * * *'\n"
+        "[[triggers]]\nid = 'tick'\ntype = 'time'\ncron = '0 4 * * *'\n"
         'note = "' + "[" * 100 + '\\" ["'
     )
-    assert valid(text).schedules["tick"]["note"].startswith("[[")
+    assert valid(text).triggers["tick"]["note"].startswith("[[")
 
 
 def test_a_long_location_and_message_are_clipped() -> None:
@@ -286,16 +312,124 @@ def test_a_long_location_and_message_are_clipped() -> None:
         assert len(message.msg) <= MAX_MESSAGE_CHARS
 
 
-def test_a_subscription_names_each_entity_once() -> None:
-    found = invalid("[[subscriptions]]\nid = 'a'\nentities = ['sensor.a', 'sensor.a']")
+def test_an_event_trigger_names_each_entity_once() -> None:
+    found = invalid(
+        "[[triggers]]\nid = 'a'\ntype = 'event'\nentities = ['sensor.a', 'sensor.a']"
+    )
     assert any("unique: sensor.a" in msg for _, msg in found), found
 
 
-def test_an_event_subscription_of_state_changed_points_to_kind_state() -> None:
+def test_an_event_trigger_of_state_changed_points_to_entities() -> None:
     found = invalid(
-        "[[subscriptions]]\nid = 'a'\nkind = 'event'\nevent_type = 'state_changed'"
+        "[[triggers]]\nid = 'a'\ntype = 'event'\nevent_type = 'state_changed'"
     )
-    assert any('kind = "state"' in msg for _, msg in found), found
+    assert any("entities" in msg for _, msg in found), found
+
+
+# ---------------------------------------------------------- old names (TASK-160)
+
+OLD = """
+[wake]
+cron = "0 5 * * *"
+
+[[subscriptions]]
+id = "rooms"
+kind = "state"
+entities = ["sensor.room_a_temperature"]
+
+[[subscriptions]]
+id = "tick"
+kind = "event"
+event_type = "door_opened"
+
+[[schedules]]
+id = "tick"
+every_seconds = 300
+"""
+
+
+def test_the_old_names_are_read_as_triggers_with_a_note() -> None:
+    """``[[schedules]]``, ``[[subscriptions]]`` and ``[wake]`` keep each
+    wake-up: the parser reads them as triggers with the same IDs."""
+    decl = valid(OLD)
+    assert decl.notes == (OLD_NAMES_NOTE,)
+    assert decl.triggers["tick"] == {
+        "type": "time",
+        "every_seconds": 300,
+        "deliver": "code",
+    }
+    # One ID space: the event trigger of a taken ID gets a suffix.
+    assert decl.triggers["tick_event"]["event_type"] == "door_opened"
+    assert decl.triggers["rooms"]["entity_ids"] == ["sensor.room_a_temperature"]
+    assert decl.triggers["wake"] == {
+        "type": "time",
+        "cron": "0 5 * * *",
+        "deliver": "conversation",
+        "instructions": WAKE_INSTRUCTIONS,
+    }
+
+
+def test_old_names_without_wake_get_the_default_wake_of_a_day() -> None:
+    decl = valid("[[schedules]]\nid = 'tick'\nevery_seconds = 300\n")
+    assert decl.triggers["wake"]["every_seconds"] == 86400
+    assert decl.triggers["wake"]["deliver"] == "conversation"
+    # A file with no old name and no trigger has no wake-up.
+    assert valid('entry = "agent:handle"').triggers == {}
+
+
+def test_the_wake_trigger_takes_another_id_when_wake_is_taken() -> None:
+    decl = valid(
+        "[[triggers]]\nid = 'wake'\ntype = 'time'\ncron = '0 3 * * *'\n"
+        "[wake]\ncron = '0 5 * * *'\n"
+    )
+    assert decl.triggers["wake"]["cron"] == "0 3 * * *"
+    assert decl.triggers["wake_turn"]["cron"] == "0 5 * * *"
+
+
+def test_the_rewrite_gives_the_same_declarations_without_old_names() -> None:
+    before = valid(OLD)
+    text = rewrite(OLD.encode())
+    assert set(tomllib.loads(text.decode())) == {"triggers"}
+    after = parse(text)
+    assert isinstance(after, Declarations)
+    assert after.triggers == before.triggers
+    assert after.notes == ()
+    # A second rewrite changes nothing, and a file with no old name stays.
+    assert rewrite(text) == text
+    plain = b'entry = "agent:handle"\n'
+    assert rewrite(plain) == plain
+
+
+def test_the_rewrite_keeps_a_file_it_cannot_read() -> None:
+    for data in (b"[[schedules]\n", b"\xff\xfe", b"schedules = [1]\n"):
+        assert rewrite(data) == data
+
+
+def test_the_stored_form_before_task_160_reads_as_triggers() -> None:
+    """A declarations row that the release before TASK-160 stored."""
+    old = {
+        "entry": "agent:handle",
+        "invocation": "dict",
+        "wake_cron": "0 5 * * *",
+        "subscriptions": {
+            "tick": {"event_type": "door_opened"},
+        },
+        "schedules": {
+            "tick": {"type": "interval", "every_seconds": 300, "review": True},
+        },
+        "outputs": {},
+    }
+    decl = Declarations.from_data("sha", old)
+    assert decl.triggers["tick"] == {
+        "type": "time",
+        "every_seconds": 300,
+        "deliver": "conversation",
+    }
+    assert decl.triggers["tick_event"] == {
+        "type": "event",
+        "event_type": "door_opened",
+        "deliver": "code",
+    }
 
 
 # ------------------------------------------------------------ goal (TASK-100)

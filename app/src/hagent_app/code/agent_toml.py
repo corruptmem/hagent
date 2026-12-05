@@ -265,6 +265,9 @@ class Trigger(_Strict):
             article = "a" if self.type == "time" else "an"
             msg = f"{article} {self.type} trigger has no {', '.join(wrong)}"
             raise ValueError(msg)
+        if self.event_type == "state_changed":
+            msg = "for state changes set entities, not event_type"
+            raise ValueError(msg)
         return self
 
     def spec(self) -> dict[str, Any]:
