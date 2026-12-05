@@ -43,6 +43,7 @@ WAKES = f"/api/agents/{_ID}/wakes"
 UNBLOCK = f"/api/agents/{_ID}/wakes/unblock"
 TURN = f"/api/agents/{_ID}/wakes/turns/{{turn_id:[0-9]{{1,18}}}}"
 NEW_CONVERSATION = f"/api/agents/{_ID}/conversation/new"
+STOP_TURN = f"/api/agents/{_ID}/conversation/stop"
 _MAX_TEXT = 64
 _MAX_FINGERPRINT = 1000
 
@@ -113,6 +114,7 @@ class CodeApi:
             web.get(TURN, self.turn),
             web.post(UNBLOCK, self.unblock),
             web.post(NEW_CONVERSATION, self.new_conversation),
+            web.post(STOP_TURN, self.stop_turn),
         ]
 
     async def _code_agent(self, request: web.Request) -> str:
@@ -172,6 +174,12 @@ class CodeApi:
                 "a turn or a cache compaction runs: wait for its end",
             )
         return json_response({"agent_id": agent_id, "after_turn": after})
+
+    async def stop_turn(self, request: web.Request) -> web.Response:
+        """Stop the running turn of one code agent (TASK-161)."""
+        agent_id = await self._code_agent(request)
+        stopped = await self._wake_service().stop_by_operator(agent_id)
+        return json_response({"agent_id": agent_id, "stopped": stopped})
 
     def _database(self) -> Database:
         db = self._db()

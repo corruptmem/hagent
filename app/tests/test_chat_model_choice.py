@@ -33,7 +33,7 @@ from hagent_app.code.message_model import (
     wake_model,
     with_chat_model,
 )
-from hagent_app.code.waker import TurnOutcome
+from hagent_app.code.waker import OPERATOR_STOPPED, TurnOutcome
 from hagent_app.code.wakes import Wake
 from hagent_app.http.errors import ApiError
 from hagent_app.storage import Database
@@ -325,3 +325,25 @@ async def test_a_choice_that_is_no_longer_allowed_falls_back(rig: Rig) -> None:
     models = {model for model, _ in rig.script.refs}
     assert "big-model" not in models
     assert agent.definition.models.chat.model in models
+
+
+# ---------------------------------------------------- the operator stop
+
+
+async def test_the_operator_stop_ends_the_turn_and_puts_nothing_back(
+    wenv: Env,
+) -> None:
+    """The Stop button of the chat (TASK-161): the turn ends, its chat
+    message ends with an error, and no reason waits for a new turn."""
+    wenv.starter.gate = asyncio.Event()
+    agent = await wenv.agent()
+    await wenv.waker.request_decision(agent.id, {"request_id": "r1"})
+    future = await wenv.waker.send_chat(agent.id, "inv-1", "one")
+    await asyncio.sleep(0)
+    assert wenv.waker.running(agent.id)
+    assert await wenv.waker.stop_by_operator(agent.id)
+    reply = await asyncio.wait_for(future, 5)
+    assert (reply.ok, reply.error) == (False, OPERATOR_STOPPED)
+    assert (await wenv.pending(agent)).empty()
+    assert not wenv.waker.running(agent.id)
+    assert not await wenv.waker.stop_by_operator(agent.id)

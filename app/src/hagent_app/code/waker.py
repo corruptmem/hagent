@@ -877,6 +877,12 @@ def _chat_ids(wake: Wake) -> list[str]:
     ]
 
 
+# The cause of a stop by the operator (TASK-161), and the error of the chat
+# messages of the stopped turn.
+OPERATOR_STOP = "operator"
+OPERATOR_STOPPED = "the operator stopped the turn"
+
+
 class Waker:
     """The wake reasons and the turns of all code agents."""
 
@@ -1253,6 +1259,14 @@ class Waker:
         self._publish(agent_id, "turn_ended")
         return True
 
+    async def stop_by_operator(self, agent_id: str) -> bool:
+        """Stop the running turn of an agent for the operator (TASK-161,
+        the Stop button of the chat). The turn ends ``interrupted``. Unlike
+        ``stop_turn`` for an app stop, it puts no reason back and does not
+        resume: its chat messages end with the error ``OPERATOR_STOPPED``.
+        Return True if a turn stopped."""
+        return await self.stop_turn(agent_id, OPERATOR_STOP)
+
     async def stop_turns(self, cause: str) -> int:
         """Stop the running turn of each agent (``stop_turn``). Each agent
         with a state goes to ``stop_turn``, not only the running ones: its
@@ -1541,7 +1555,11 @@ class Waker:
                         reloaded=False,
                         error=None if stop is None else f"stopped: {stop}",
                     )
-                    kept = _requeue(conn, agent.id, _without(wake, dropped), ended)
+                    # The operator stop (TASK-161) puts nothing back: the
+                    # operator asked for the end of this work.
+                    kept = stop != OPERATOR_STOP and _requeue(
+                        conn, agent.id, _without(wake, dropped), ended
+                    )
                     if stop is None:
                         _resume(
                             conn,
@@ -1561,7 +1579,8 @@ class Waker:
                 state.turn = None
                 state.reloaded = False
             state.stop = None
-            self._settle_chat(started, TurnOutcome(ok=False, error="interrupted"), kept)
+            error = OPERATOR_STOPPED if stop == OPERATOR_STOP else "interrupted"
+            self._settle_chat(started, TurnOutcome(ok=False, error=error), kept)
             raise
         except Exception as err:
             _LOG.exception("code agent %s: the conversation turn failed", agent.id)
@@ -1671,7 +1690,9 @@ class Waker:
             if outcome.ok or not kept:
                 del self._chats[ident]
                 error = None
-                if not outcome.ok:
+                if outcome.error == OPERATOR_STOPPED:
+                    error = OPERATOR_STOPPED
+                elif not outcome.ok:
                     error = (
                         f"{MAX_REQUEUES + 1} turns in a row failed; the app "
                         f"dropped the message (last error: {outcome.error})"
