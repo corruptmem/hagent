@@ -202,7 +202,7 @@ every default value.
 | `worker.tool_calls` | integer | `100000` | 1 to 10,000,000. Code agents only. The most calls of one invocation through the client library. A call past it fails with `tool_call_limit`. |
 | `worker.model_calls` | integer | `1000` | 0 to 100000. Code agents only. The most `llm.ask` and `llm.decide` calls of one invocation. A call past it fails with `model_call_limit`. `guardrails.max_model_calls` also applies. |
 | `turns.commit_reminder_hours` | integer | `6` | 1 to 168. Code agents only. A working tree that stays dirty for this time adds the wake reason `commit_reminder`. |
-| `turns.goal_stall_turns` | integer | `6` | 1 to 100. Code agents only. The agent distils its goal from the operator instructions (design-code-first section 11.2). After this count of idle turns in a row, the goal escalates. An idle turn is an ok turn in which the goal loop ran, the agent had goal work that it could do (not every open milestone waits for time or outside data), and no milestone progressed. A turn that a runaway limit ends while the goal verifier rejects its answer also counts (TASK-118): the verifier accepts the answer of a scheduled or goal follow-up turn only after progress, a wait mark on each open milestone, an open request to the operator (a question with `operator__ask` or a held call, TASK-86) or a judged claim. A turn that ends only on an open request still counts. A turn that a chat message, a request decision, an error or an attention text woke ends at its answer and does not count. Then no follow-up turn comes, the goal panel shows "needs operator" with the reason (TASK-109), and the app asks the operator one question about the stall (TASK-86). The answer to the question, "Resume goal" (`POST .../goal/resume`), or a change of the operator instructions ends the escalation. "Resume goal" withdraws the open question. A decision on a change request does not. TASK-100 removed `turns.goal`: an old definition with it still loads, and the next save leaves it out. |
+| `turns.goal_stall_turns` | integer | `6` | 1 to 100. Code agents only. The agent distils its goal from the operator instructions (design-code-first section 11.2). After this count of idle turns in a row, the goal escalates. An idle turn is an ok turn in which the goal loop ran, the agent had goal work that it could do (not every open milestone waits for time or outside data), and no milestone progressed. A turn that a runaway limit ends while the goal verifier rejects its answer also counts (TASK-118): the verifier accepts the answer of a scheduled or goal follow-up turn only after progress, a wait mark on each open milestone, an open request to the operator (an open pin, TASK-158, or a held call, TASK-86) or a judged claim. A turn that ends only on an open request still counts. A turn that a chat message, a request decision, an error or an attention text woke ends at its answer and does not count. Then no follow-up turn comes, the goal panel shows "needs operator" with the reason (TASK-109), and the app asks the operator one question about the stall (TASK-86). The answer to the question, "Resume goal" (`POST .../goal/resume`), or a change of the operator instructions ends the escalation. "Resume goal" withdraws the open question. A decision on a change request does not. TASK-100 removed `turns.goal`: an old definition with it still loads, and the next save leaves it out. |
 | `capabilities.thinking` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.announce_working_directory` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.report_stale_files` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
@@ -1078,6 +1078,8 @@ The code of a code agent calls its tools with the client library `hagent`
 `/opt/hagent/wheels/hagent-0.0.0-py3-none-any.whl`. The base template of
 the agent environments names this path and pins the hash of the wheel.
 
+- The module `hagent.self` (TASK-158) has `pin`, `unpin` and
+  `list_pins` (see "Pins").
 - The modules `hagent.ha`, `hagent.knowledge`, `hagent.llm`,
   `hagent.output` and `hagent.peer` have one function for each **code
   tool**: `ha.get_state`, `ha.find_entities`, `ha.get_history`,
@@ -1728,6 +1730,9 @@ The page:
                   "fraction": 0.7308, "resolved": true},
       "sources": [{"kind": "chat", "text": "...", "at": "...",
                    "invocation_id": "<32 hex>"}],
+      "reply_message_id": "turn-13",
+      "posts": [{"message_id": "post-<32 hex>", "text": "...",
+                 "at": "..."}],
       "parts": [
         {"kind": "prompt", "index": 0, "name": "user", "text": "...",
          "text_cut": false, "text_size": 812},
@@ -1763,6 +1768,10 @@ The page:
   text, for example "This request was blocked by our safety systems".
 - `request_id` is the provider request ID of the provider error that
   ended a failed turn (see "List invocations"), or `null`.
+- `reply_message_id` is the message ID of the reply, `turn-<turn ID>`
+  (TASK-158). A pin can name it. `posts` lists the chat messages that the
+  turn posted with `self.pin`, oldest first, each with its message ID (see
+  "Pins").
 - `reply` is the final text of a turn that ended ok, at most 16,000
   characters. `reply_size` is the length of the full reply (null with no
   reply). `reply_cut` is true when `reply` holds only its start.
@@ -1809,7 +1818,7 @@ A **source** is one wake reason of the turn. `kind` is one of:
 
 | `kind` | Fields |
 |---|---|
-| `chat` | `text` (at most 16,000 characters), `at`, `invocation_id`: a message of the operator. |
+| `chat` | `text` (at most 16,000 characters), `at`, `invocation_id`: a message of the operator. A reply to a pin (TASK-158) also has `reply_to`: `pin_id`, `message_id`, `title` and `quote` (the start of the pinned message). The title and the quote are text of the agent. |
 | `error`, `invalid_result` | `fingerprint`, `count`, `first_at`, `last_at`, `source`, `case` (at most 4000 characters), `validation_errors`, `invocation_ids`. |
 | `attention` | `text` (at most 4000 characters), `count`, `last_at`, `invocation_ids`. |
 | `schedule`, `commit_reminder`, `request_decision`, `resume` | `data`: the reason as in "Show the wake state". |
@@ -5017,6 +5026,7 @@ The settings:
 | `refusal_fallback_model` | The refusal fallback model of code agents: `{"provider", "model"}` (`openai` or `openrouter`), or `"off"`. A conversation request that the chat model refuses goes to it after the automatic recovery (see "Refusal recovery"). `models.refusal_fallback` of a definition replaces it for one agent. The default is `{"provider": "openrouter", "model": "anthropic/claude-opus-5.5"}`. It costs more per token than the usual models; the budgets still apply. |
 | `allowed_models` | The models that agents may use (TASK-109): a list of 1 to 200 patterns `"<provider>/<model>"`, for example `"openai/*"` or `"openrouter/anthropic/claude-*"`. `*` matches any text, also `/`; `?` matches one character; the match is case sensitive. The list has no price limits: the installation daily budget limits cost. A save of a definition whose chat, summary, job or refusal fallback model, or an entry of `guardrails.models`, is not in the list fails with the error type `model_not_allowed` (for a job model at `["models", "jobs", "<job>"]`). A model call that the app charges to an agent with a model out of the list fails before it reaches the provider. `null` allows each model (the default `["*"]`). When the list does not allow the model of the setting `refusal_fallback_model`, that setting counts as `"off"`, so a narrowed list does not stop each turn. |
 | `guard_judge_model` | The judge model of the guarded files of code agents (TASK-109): `{"provider", "model"}` (`openai` or `openrouter`). It judges each change of `agent.toml`, `AGENTS.md`, `env/`, `.agents/skills/` and `.hagent/goal.json` (see "List the guarded changes"). An agent cannot choose its own judge, also not through `[core]`. Its cost goes to the meter of the agent with the purpose `guard_judge`. When the app cannot build it (for example `allowed_models` does not allow it), each change of a guarded file is rejected. Only the operator changes it. The default is `{"provider": "openai", "model": "gpt-6-luna"}`, the first built-in decision model. |
+| `pin_notify` | Who gets a notice of a new pin (TASK-158, see "Pin notice settings"). Only the operator changes it. The default is `{"users": [], "services": []}`: no notice. |
 | `library_skills_default` | The library skills of a new code agent (TASK-115): a list of at most 50 skill names of the skill library (see "Library skills"), each once. A create of a code agent with `library_skills` `null` gets this list. A change applies only to new agents. `[]`: no library skill. A name that the library does not have, or a name twice, fails with `settings_invalid`. Only the operator changes it. The default is each skill of the library at TASK-115. |
 
 A change takes effect for the next call. It needs no restart.
@@ -5153,6 +5163,33 @@ phone a new device name in the Companion app. A new name on the device
 page of HA does not change the service name. A `notify_services` entry can
 name the service of another phone of the approver, with a unique name.
 
+### Pin notice settings
+
+```json
+{"users": ["<HA user ID>"], "services": ["notify.mobile_app_<device>"]}
+```
+
+The app sends one HA notification for each new pin of a code agent (see
+"Pins"). `users` holds HA user IDs (32 hexadecimal characters), each at
+most once. The app sends to the mobile app phones of the person of each
+user, as for an approver (see "Approval settings"). `services` holds
+notify services, each at most once. The app stores them without
+`notify.`. Each list has at most 50 entries. The notification has no
+actions.
+
+The notification holds the agent name and the **pin title**. The title is
+text of the agent model. This is an exception to the rule that a
+notification holds no text of the model (see "Approvals"). The app cuts
+the title to 120 characters and puts it on one line. A failed send does
+not stop the pin. The app logs it.
+
+The migration of TASK-158 sets `pin_notify` one time from the stored
+`approvals` setting. `users` gets each phone approver without a
+`notify_services` entry. `services` gets each service of the
+`notify_services` entries. When `approvals` has no stored value, the
+migration sets nothing. Later changes of `approvals` do not change
+`pin_notify`.
+
 ### API keys
 
 - `PUT api/settings/keys/{provider}` with `{"key": "<API key>"}` stores
@@ -5205,6 +5242,112 @@ output, costs nothing. A failed stream with usage costs that usage.
 
 The other keys are in `ProvidersConfig` (`app/src/hagent_app/providers/config.py`).
 
+## Pins
+
+A code agent **pins** a chat message when it needs a response from the
+operator (TASK-158): a fact or a decision that only the operator has.
+Nothing waits. The agent goes on with its work. The operator replies to
+the pinned message in the chat, replies and unpins it, or unpins it.
+
+Terms:
+
+- **Chat message of the agent**: a message of a code agent in its chat.
+  A **post** is a message that the agent posted with `self.pin`. A **turn
+  reply** is the final text of a conversation turn that ended ok.
+- **Message ID**: `post-<32 hex>` for a post, `turn-<turn ID>` for a turn
+  reply.
+- **Pin**: a mark on one chat message of the agent, with a short title.
+  The pin is **open** until the operator or the agent unpins it. A
+  message has at most one open pin.
+- **Reply**: a chat message of the operator that answers a pin.
+
+### Pin tools
+
+Only code agents have these tools, in a turn (`self__pin`,
+`self__unpin`, `self__list_pins`) and in code (`hagent.self.pin`,
+`hagent.self.unpin`, `hagent.self.list_pins`, and `hagent self pin`).
+
+| Tool | Arguments | Result |
+|---|---|---|
+| `self.pin` | `title` (1 to 120 characters), and either `text` (a new post, at most 8000 characters) or `message_id` | `pin_id`, `message_id`, `new`. An open pin of the same message stays: `new` is false, and the title does not change. |
+| `self.unpin` | `pin_id` | `pin_id`, `changed` (false when the pin was not open). |
+| `self.list_pins` | none | `pins`: the open pins of the agent, each as a pin object. |
+
+- Scope: each tool acts only on the chat messages and the pins of the
+  invocation agent. A message ID or a pin ID of another agent fails with
+  `not_found`, as a missing ID does.
+- An agent has at most 20 open pins. A pin past the limit fails with
+  `pin_limit` and posts nothing.
+- A dry run (a test invocation) pins nothing. A shadow agent pins for
+  real: a pin reaches the operator, not HA.
+- Each new pin sends one notice (see "Pin notice settings") and a `pins`
+  change event.
+- The turn prompt lists the open pins of the agent. The goal verifier
+  accepts the final text of a turn with an open pin (see
+  `turns.goal_stall_turns`).
+- `operator.ask` is removed. A call fails with `tool_removed`, and the
+  message names `self.pin`.
+
+### Pin object
+
+```json
+{"id": "<32 hex>", "agent_id": "...", "message_id": "post-<32 hex>",
+ "title": "Room order", "pinned_at": "...", "open": true,
+ "unpinned_at": null, "unpinned_by": null,
+ "message": {"text": "...", "at": "...", "turn_id": 13},
+ "reply_count": 1,
+ "replies": [{"invocation_id": "<32 hex>", "user_id": "<HA user ID>",
+              "text": "...", "at": "..."}]}
+```
+
+- `title` and `message` are text of the agent. `message` is `null` when
+  the message is not there any more.
+- `unpinned_by` is `agent`, `operator`, or the HA user ID of the
+  operator.
+- `replies` holds the newest 20 replies in a list, and each reply in a
+  reply or unpin result.
+
+### List open pins
+
+`GET api/pins` returns `{"pins": [...]}`: the open pins of all agents
+that exist, newest first. Each pin also has `agent_name`.
+
+`GET api/agents/{id}/pins` returns `{"agent_id", "pins"}`: the pins of
+one code agent, newest first. The query `state` is `open` (the default)
+or `all`. `limit` is 1 to 200 (default 100). A pipeline agent gets 404.
+
+### Reply to a pin
+
+`POST api/agents/{id}/pins/{pin_id}/reply` with
+`{"text": "...", "unpin": false}`. `text` is 1 to 8000 characters.
+`unpin` is optional.
+
+The app sends the text as a chat message of the operator (see "Chat"),
+with `reply_to`: the pin ID, the message ID, the title and the quote. The
+turn prompt shows the pin and the quote in a data frame, apart from the
+text of the operator. Then the app stores the reply, and with
+`unpin: true` it unpins the pin. The answer is 202 with
+`{"invocation_id", "pin"}`.
+
+- A pin of another agent, or a missing pin, gets 404 `pin_not_found`.
+- A refused chat message (for example the agent is off) stores nothing:
+  no reply and no unpin.
+- A reply to a pin that is not open is allowed.
+
+### Unpin a pin
+
+`POST api/agents/{id}/pins/{pin_id}/unpin` unpins the pin and returns the
+pin object. An unpin of a pin that is not open changes nothing and
+returns 200.
+
+### User of a reply
+
+The app records the HA user of the Ingress request (`X-Remote-User-Id`)
+as `user_id` of the reply and as `unpinned_by`. It trusts the header as
+the answer route of the approvals does (see "Approvals"). Without a
+trusted header, `user_id` is `null` and `unpinned_by` is `operator`. Each
+user of the UI can reply and unpin: a pin has no approver list.
+
 ## Approvals
 
 An **approval request** holds one tool call that the definition marks for
@@ -5219,11 +5362,13 @@ An **operator request** (TASK-86) is an approval request in the mode
   call needs approval. The handler code files it with
   `operator.request_call`. After an accept, the app runs the stored call
   one time, through the normal checks. Then the agent gets the decision.
-- `question`: a question of a code agent to the operator
-  (`operator.ask`), or a question of the app about a paused goal. The
-  question is free text, or 2 to 6 options with an optional short text.
-  Its notification holds no text of the model and no actions. The
-  approver answers in the Requests tab.
+- `question`: a question of the app about a paused goal. The question is
+  free text, or 2 to 6 options with an optional short text. Its
+  notification holds no text of the model and no actions. The approver
+  answers in the Requests tab. Before TASK-158, a code agent also asked
+  questions with `operator.ask`. TASK-158 removed that tool: a code agent
+  now pins a chat message (see "Pins"). The migration of TASK-158 turned
+  each pending question of an agent into a pinned chat message.
 
 The decision goes to the agent later. A code turn gets a
 `request_decision` wake reason. The handler code gets an invocation with
@@ -6573,6 +6718,7 @@ Each later message has this form:
 | `workspaces` | `changed` | none. The app sends it after a file of the agent workspace changes through a tool or the API, and after the app removes the workspace. `id` is the agent ID. |
 | `outputs` | `created`, `updated`, `deleted`, `value` | `key`. The app sends it after each change of a managed output: its spec, or its value (`value`). A confirmation sends none. `id` is the agent ID. |
 | `code_wakes` | `blocked`, `unblocked`, `turn_started`, `turn_ended`, `cache_compaction_started`, `cache_compaction_ended` | none. The app sends it when a fingerprint of a code agent gets a repair issue or the issue clears, when a conversation turn starts or ends (TASK-66.8.1), and when a compaction before the prompt cache expires starts or ends (TASK-99). `id` is the agent ID. The UI loads the inspect lists again on `turn_started` and `turn_ended`: the turn row changed (TASK-71). |
+| `pins` | `pinned`, `unpinned`, `replied` | none. The app sends it when a code agent pins or unpins a chat message, and when the operator replies to a pin or unpins it (TASK-158). `id` is the agent ID. |
 | `tools` | `scope_grown` | `version`, `added_read`, `added_control`: lists of entity IDs. The app sends it when an HA registry change makes the scope of an agent grow. `id` is the agent ID. |
 
 Rules for the UI:
