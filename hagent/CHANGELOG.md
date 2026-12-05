@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.50
+
+- Fixed: the composer box was 16 px wider than the chat column on each side on a desktop, and 8 px on a phone. It now lines up with the text column (TASK-162).
+
 ## 0.5.49
 
 - The chat shows one pill for each turn. The pill names every source of the turn: the operator, a trigger, a commit reminder, a resume, an app update, a code error, an invalid result, attention, a warning or dropped wake-ups. The pill opens one card with a section for each source. A goal follow-up alone shows the plain pill "Resumed · goal follow-up".
