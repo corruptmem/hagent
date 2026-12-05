@@ -1069,6 +1069,10 @@ function states(agent: string, first: number): TranscriptTurn[] {
               lines: [],
               error: null,
               commit: "4f1c2a9",
+              // A note of the file: a line with no item (TASK-162 review).
+              notes: [
+                "The `[goal]` table is ignored. Keep the goal in GOAL.md.",
+              ],
               items: [
                 ...ROOM_SENSORS.map((e) => ({
                   op: "added",

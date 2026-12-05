@@ -5839,7 +5839,8 @@ button.marker-pill:hover {
     padding-left: 12px;
   }
 
-  .turn-steps-toggle .turn-model {
+  .turn-steps-toggle .turn-model,
+  .turn-steps-toggle .turn-model + .dot {
     display: none;
   }
 
@@ -5928,20 +5929,31 @@ button.turn-steps-toggle:hover:not(:disabled) {
 /* Touch targets of 44 px on a phone. A transparent border grows the tap
  * area of a small pill or a round button; the visible shape stays. */
 @media (max-width: 720px) {
-  button.marker-pill,
-  .composer .composer-send {
+  button.marker-pill {
     border: 9px solid transparent;
     background-clip: padding-box;
     min-height: 44px;
     margin-block: -9px;
   }
 
+  /* The Send button keeps its 32 px circle (a background or a glow would
+   * fill a transparent border). An absolute ::after box gives the 44 px
+   * tap area. Its centre is as far from the right edge of the composer
+   * as the centre of "/" is from the left edge (TASK-162 review). */
   .composer .composer-send {
-    width: 50px;
-    min-width: 50px;
-    height: 50px;
-    margin: -9px -9px -9px 0;
-    border-width: 9px;
+    position: relative;
+    width: 32px;
+    min-width: 32px;
+    height: 32px;
+    min-height: 32px;
+    margin: 0 6px 0 4px;
+    padding: 0;
+  }
+
+  .composer .composer-send::after {
+    position: absolute;
+    inset: -7px;
+    content: "";
   }
 
   button.turn-steps-toggle,

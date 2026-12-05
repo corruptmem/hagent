@@ -337,14 +337,22 @@ the HA frontend, but it follows the light or dark mode of HA.
 
 The **dark scheme** is a frosted theme (TASK-162). The page is a neutral
 grey with soft colour glows, a faint dot grid and a grain layer. The
-grain layer takes no pointer event. Cards are **glass**: a translucent
-fill, a thin light edge, a light top edge and a backdrop blur. The tokens
+glows, the dot grid and the grain are one fixed layer (`body::before`)
+with no blend mode, so that a scroll does not paint the page again. The
+layer takes no pointer event. Cards are **glass**: a translucent fill, a
+thin light edge and a light top edge. Only a box that floats over the
+moving chat also has a backdrop blur: the top bar, the tab pill, the pin
+bar, the composer, the popovers and the menus. A card, a pill, a step
+bar or a bubble in the chat has no blur, because hundreds of blur layers
+make the scroll of a long transcript slow. The tokens
 in `tokens.css` hold the opaque colour of each glass surface over the
 page, so that `contrast.test.ts` checks the real contrast. The section
 "Frosted dark theme" at the end of `styles.css` paints the glass with the
 `--hg-glass-*` tokens. A popover or a menu has a near-solid fill (0.92),
-because a popover inside a blurred box cannot blur the page. The light
-scheme has no glass.
+because a popover inside a blurred box cannot blur the page. The status
+popover is opaque. The selector `.card` makes every card of the app glass
+in the dark scheme, not only the cards of the chat. The light scheme has
+no glass.
 
 The UI bundles two variable fonts from the npm packages
 `@fontsource-variable/inter` and `@fontsource-variable/jetbrains-mono`
@@ -459,8 +467,9 @@ Classes for the other patterns:
 - Numbers in a table cell or a figure use the `num` class: tabular
   figures, right-aligned in a table. Use `formatCount` (thousands
   separators), `formatTokens` (for example "15.3M"), `formatUsd`, `ago`
-  ("5 min ago", the full time as title) and `clockTime` from
-  `src/screens/inspect/format.ts`. Show words, not API identifiers
+  ("5 min ago", the full time as title), `clockTime` (a time with
+  seconds, for the inspect screens) and `chatTime` (a time of the chat)
+  from `src/screens/inspect/format.ts`. Show words, not API identifiers
   (for example "Agent turn", not `agent_turn`).
 - A `table.data.cards` table shows each row as a card at phone width.
   Each cell needs `data-label` and a `col-<column>` class.
@@ -639,16 +648,29 @@ and notes are not steps.
 - While a turn runs, the bar shows a spinner, the current step, the step
   count, the cost so far and Stop.
 - A quiet line under the turn shows the agent name and the start and end
-  time. The chat and the traces show clock times as 24-hour HH:MM
-  (`clockTime`), and ranges as "05:14–05:16".
+  time. The chat shows clock times as 24-hour HH:MM (`chatTime`), and
+  ranges as "05:14–05:16". A time on another day also names its day:
+  "Mon 09:15" within a week, else "1 Dec 09:15". The pill, the stop box
+  and the foot compare with today. The rows of a card compare with the
+  start of the turn, and the end of the foot with its start. A range or
+  a due row compares the instants, not the clock texts. The inspect
+  screens keep the seconds (`clockTime`).
 - A message of the operator is a card bubble with "You · time" under
   it. The line names the model only when it is not the agent default.
 - The **status** next to Send (`StatusPopover.tsx`) shows the context
   ring with its percentage, and the spend of the agent today against its
-  daily budget. Hover, focus or a tap opens a popover with three
-  sections: Context (with `/compact`), Budget (the agent and the
-  installation, with a link to Settings) and Agent (the model calls and
-  tokens of today, with a link to the Report). The numbers come from
+  daily budget. A mouse over the button, a focus from the keyboard, a
+  click or a tap opens a popover with three sections: Context (with
+  `/compact`), Budget and Agent (the model calls and tokens of today,
+  with a link to the Report). Budget shows the used part of the agent
+  budget and of the installation budget. The used part is the spent
+  amount (a solid bar) plus the reservations of the running calls (a
+  lighter segment). "Change" opens the definition of the agent for the
+  agent budget, and Settings for the installation budget. One state
+  holds why the popover is open, so that a second click or tap on the
+  button closes it. A touch gives no hover. Escape and a tap outside
+  close it. The popover is in a portal on the body, above the composer,
+  so that no blurred box of the composer becomes its containing block. The numbers come from
   `GET /api/agents/{id}/usage/today`. A turn start or end refreshes
   them, and a poll refreshes them each 60 s.
 - The composer is exactly as wide as the chat column. At phone width
