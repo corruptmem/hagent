@@ -4,6 +4,7 @@ title: 'Agent APIs: typed endpoints that an agent''s code serves and other agent
 status: To Do
 assignee: []
 created_date: '2026-12-05 23:30'
+updated_date: '2026-12-05 23:30'
 labels:
   - feature
   - code-agents
@@ -19,7 +20,7 @@ Today one agent reaches another only through a peer message (design 7.7, TASK-55
 
 Goal: an agent can publish an API, a set of named endpoints with typed inputs and outputs (JSON Schema), that its code serves. Other agents call an endpoint like a tool and get the result back in the same call. The agent's handler code answers the call with no model turn. A call goes to the model only when the endpoint says so, or when the code passes it on, as the handler pipeline already does for other sources.
 
-Example: Climate Fusion publishes room_conditions(room) -> {temperature, humidity, mrt, confidence, at}. Heating Controller calls it from its own code or from a model tool call, and gets the value in milliseconds at no model cost.
+Example: a sensor fusion agent publishes room_conditions(room) -> {temperature, humidity, mrt, confidence, at}. A heating controller agent calls it from its own code or from a model tool call, and gets the value in milliseconds at no model cost.
 
 Points to design (ADR first; consult the existing ADRs on peer messages, code-first agents and the handler pipeline):
 - Declaration: the endpoints in the agent repo (for example agent.toml [api] plus a handler function in src/), validated on apply like the other declarations. Versioning and breaking changes.
