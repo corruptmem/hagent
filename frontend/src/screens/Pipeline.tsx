@@ -114,12 +114,6 @@ function CoreSummary({
         <dl className="facts" aria-label="Core">
           <dt>Fallback model</dt>
           <dd>{modelText(d.models.chat)}</dd>
-          <dt>Allowed handler models</dt>
-          <dd>
-            {d.guardrails.models.length === 0
-              ? "only the fallback and summary models"
-              : d.guardrails.models.map((m) => modelText(m)).join(", ")}
-          </dd>
           <dt>Chain depth, model calls</dt>
           <dd>
             at most {d.guardrails.max_chain_depth} handlers and{" "}

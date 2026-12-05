@@ -105,12 +105,6 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Goal verifier model",
     help: "Only for a code agent. The model that checks a claim that the goal is done (the Goal capability). When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and a judge checks each change. The model must be allowed by the settings.",
   },
-  "guardrails.models": {
-    label: "Allowed models (JSON)",
-    help: "The models that the handlers of the pipeline may use, as a JSON list. For example, the decision model of the decision rules must be in this list. Each item has a provider, a model and optional price limits in USD for one million input and output tokens. hagent refuses a handler call to a model that is not in the list, or that costs more than its limit. When a limit is set and hagent does not know the price of the model, it refuses the call too. The fallback model, the summary model and the job models are always allowed. The agent cannot change this list.",
-    example:
-      '[{"provider": "openai", "model": "gpt-6-luna", "max_input_usd_per_mtok": 2}]',
-  },
   "guardrails.max_chain_depth": {
     label: "Maximum handlers per call",
     help: "The most handlers that run in one invocation. A handler whose match is false does not count. When the limit is reached, the next handlers do not run and the fallback gets the invocation, with the reason. 1 to 50.",
@@ -419,7 +413,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "capabilities.sub_agents": {
     label: "Sub-agents",
-    help: "Code agents only. The model can give a self-contained task to a helper agent with the same tools. The helper runs on the chat model. The model can pick another allowed model for one task: the summary model or a model of the allowlist. Each tool call of the helper goes through the tool executor. The cost counts against the agent budget. On by default.",
+    help: "Code agents only. The model can give a self-contained task to a helper agent with the same tools. The helper runs on the chat model. The model can pick a job model of the agent for one task. Each tool call of the helper goes through the tool executor. The cost counts against the agent budget. On by default.",
   },
   "capabilities.dynamic_workflow": {
     label: "Dynamic workflow",
@@ -1440,7 +1434,7 @@ export const TERMS = {
   },
   "pipeline.handler_type": {
     name: "Type",
-    text: "rule: a rule with a template or python action. It answers with no model call. decision: a rule that asks the decision model of the pipeline a fixed set of questions. model: a model-call handler. It runs one model turn with a model from the allowlist of the core. The action of the current version sets the type.",
+    text: "rule: a rule with a template or python action. It answers with no model call. decision: a rule that asks the decision model of the pipeline a fixed set of questions. model: a model-call handler. It runs one model turn with a model that the app knows and allows. The action of the current version sets the type.",
   },
   "pipeline.handler_state": {
     name: "State",

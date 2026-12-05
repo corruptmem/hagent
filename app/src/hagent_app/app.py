@@ -18,6 +18,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
+from functools import partial
 from typing import TYPE_CHECKING, Any, Protocol
 
 from hagent_app.agents import AgentsComponent
@@ -114,6 +115,9 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         PipelineComponent,
     )
     from hagent_app.providers import ProvidersComponent  # noqa: PLC0415 - import cycle
+    from hagent_app.providers.api import (  # noqa: PLC0415 - import cycle
+        catalogue_listing,
+    )
     from hagent_app.router import (  # noqa: PLC0415 - import cycle
         RetryingChatModels,
         RouterComponent,
@@ -289,6 +293,8 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     rules.models.decisions = lambda: providers.decisions
     rules.models.history = turns.history
     rules.models.skills = lambda: skills.access
+    # The model catalogue for self.list_models and llm.list_models (TASK-157).
+    rules.models.catalogue = partial(catalogue_listing, providers)
     tools.models = rules.models
     backtest.rules = rules
     backtest.turns = turns

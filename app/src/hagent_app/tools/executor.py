@@ -159,6 +159,7 @@ CODE_TOOL_NAMES: frozenset[str] = frozenset(
         "knowledge.delete",
         "llm.ask",
         "llm.decide",
+        "llm.list_models",
         "output.set",
         "peer.list",
         "peer.send",

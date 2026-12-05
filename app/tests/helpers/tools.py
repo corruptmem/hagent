@@ -634,6 +634,24 @@ class FakeModels:
 
     calls: list[tuple[Any, ...]] = field(default_factory=list)
     answers: dict[str, Any] = field(default_factory=dict)
+    # The filters of each list_models call (TASK-157): no model call.
+    listed: list[tuple[Any, ...]] = field(default_factory=list)
+
+    def list_models(
+        self,
+        *,
+        provider: str | None,
+        text: str | None,
+        reasoning: bool | None,
+        limit: int,
+    ) -> dict[str, Any]:
+        self.listed.append((provider, text, reasoning, limit))
+        return {
+            "sources": {},
+            "refresh_enabled": False,
+            "total": 1,
+            "models": [{"provider": "openai", "model": "gpt-6-luna", "allowed": True}],
+        }
 
     async def ask(
         self,
@@ -707,13 +725,11 @@ class Harness:
     async def agent(self, **changes: Any) -> Agent:
         """Create an agent with a definition from ``helpers.agents``.
 
-        ``decision_model`` puts the model into the allowlist of the core and
-        into the pipeline settings (task-51.1), so decision rules can run.
+        ``decision_model`` puts the model into the pipeline settings
+        (task-51.1), so decision rules can run.
         """
         changes.setdefault("name", f"Agent {len(await self.agents.list_agents())}")
         decision_model: Mapping[str, Any] | None = changes.pop("decision_model", None)
-        if decision_model is not None:
-            changes.setdefault("guardrails__models", [dict(decision_model)])
         data = definition(**changes)
         agent = await self.agents.create(AgentDefinition.from_json(json.dumps(data)))
         if decision_model is None:

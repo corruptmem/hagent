@@ -287,7 +287,9 @@ async def test_openrouter_anthropic_sends_cache_control_ttl(
         ("openrouter", "anthropic/claude-sonnet-4.6", None),
         # Not in the table, or not supported: nothing is sent.
         ("openrouter", "openai/gpt-5.5", "24h"),
-        ("openai", "unknown-model", "12h"),
+        # A known model with no cache rule (TASK-157: an unknown model now
+        # fails before the request).
+        ("openai", "gpt-4.1", "12h"),
         ("openai", "gpt-6-luna", "24h"),
     ],
 )

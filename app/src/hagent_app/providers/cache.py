@@ -319,6 +319,10 @@ class CacheTable:
                     out[f"{item.provider}:{item.model}"] = entry
         return {**out, **self._overrides}
 
+    def has_override(self, provider: str, model: str) -> bool:
+        """True when ``cache_lifetime_overrides`` names the model."""
+        return f"{provider}:{model}" in self._overrides
+
     def entry(self, provider: str, model: str) -> CacheEntry | None:
         """The entry of a model, or ``None``."""
         key = f"{provider}:{model}"

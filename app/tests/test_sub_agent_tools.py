@@ -40,7 +40,6 @@ REVIEWER = {"provider": "openrouter", "model": "x/review"}
 PARENT = {
     "tools__self": True,
     "guardrails__sub_agent_depth": 1,
-    "guardrails__models": [STRONG],
     "budget__daily_usd": 1.0,
 }
 
@@ -257,16 +256,6 @@ CASES = [
             "name": "A",
             "instructions": "x",
             "core": {"tools": {"ha": {"level": "admin"}}},
-        },
-        "exceeds_parent",
-    ),
-    Case(
-        "model",
-        "self.create_sub_agent",
-        {
-            "name": "A",
-            "instructions": "x",
-            "model": {"provider": "openai", "model": "gpt-other"},
         },
         "exceeds_parent",
     ),
@@ -571,7 +560,6 @@ async def test_handler_calls_of_a_sub_agent_count_toward_the_parent_invocation(
     parent = await env.agent(
         tools__self=True,
         guardrails__sub_agent_depth=1,
-        guardrails__models=[STRONG, REVIEWER],
         # One call for the first handler, one for the message to the
         # sub-agent: the sub-agent's own handler call is the third.
         guardrails__max_model_calls=2,
@@ -599,22 +587,6 @@ async def test_handler_calls_of_a_sub_agent_count_toward_the_parent_invocation(
     assert step["outcome"] == "failed"
     assert "model_call_limit" in step["reason"]
     assert "parent" in step["reason"]
-
-
-async def test_a_sub_agent_beyond_its_narrowed_parent_does_not_run(env: Env) -> None:
-    parent = await env.agent(**PARENT)
-    child = await _app_child(env, parent)
-    # The user removes gpt-strong from the parent; the child still lists it.
-    data = parent.definition.to_data()
-    data["guardrails"]["models"] = []
-    await env.agents.update(parent.id, AgentDefinition.from_json(json.dumps(data)))
-    answer = await env.ok(
-        parent, "self.message_sub_agent", {"sub_agent": child.id, "text": "hi"}
-    )
-    assert answer["status"] == "error"
-    assert answer["error"]["code"] == "exceeds_parent"
-    assert "guardrails.models" in answer["error"]["message"]
-    assert await env.rows("SELECT id FROM provider_calls") == []
 
 
 async def test_an_invocation_never_runs_under_the_guard_of_its_sender(

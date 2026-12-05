@@ -33,7 +33,11 @@ from aiohttp import web
 from genai_prices import UpdatePrices
 from pydantic_ai.settings import ModelSettings
 
-from hagent_app.providers.allowed_models import ModelNotAllowedError, model_allowed
+from hagent_app.providers.allowed_models import (
+    ModelNotAllowedError,
+    ModelUnknownError,
+    model_allowed,
+)
 from hagent_app.providers.cache import CacheTable
 from hagent_app.providers.catalogue import ModelCatalogue
 from hagent_app.providers.chat import MeteredModel, build_chat_model
@@ -49,10 +53,11 @@ from hagent_app.providers.decisions import (
     decision_models,
 )
 from hagent_app.providers.embeddings import EmbeddingAdapter
+from hagent_app.providers.errors import PriceUnknownError
 from hagent_app.providers.http import DEFAULT_TIMEOUT, ProviderHTTP
 from hagent_app.providers.meter import BudgetLookup, Clock, Meter, local_now
 from hagent_app.providers.openrouter_prices import load_facts, load_stored
-from hagent_app.providers.prices import PriceTable
+from hagent_app.providers.prices import PriceTable, TokenUsage
 from hagent_app.providers.reasoning import (
     SummaryFallbackModel,
     SummaryRefusals,
@@ -159,7 +164,9 @@ class ProvidersComponent:
             timeout=DEFAULT_TIMEOUT
         )
         http = ProviderHTTP(config, self._keys, self._client)
-        self._decisions = DecisionAdapter(http, self._meter, self.check_allowed)
+        self._decisions = DecisionAdapter(
+            http, self._meter, self.check_decision_allowed
+        )
         self._embeddings = EmbeddingAdapter(http, self._meter)
         if config.refresh_openrouter_prices:
             self._refresher = ModelListRefresher(
@@ -269,14 +276,57 @@ class ProvidersComponent:
 
         return CatalogueApi(self).routes()
 
-    def check_allowed(self, provider: str, model: str, agent_id: str | None) -> None:
-        """Raise ``ModelNotAllowedError`` when the installation list of
-        allowed models (TASK-109) does not allow a model call that the app
-        charges to an agent. A call of no agent passes."""
-        if agent_id is None or self._settings is None:
+    def model_known(self, provider: str, model: str, *, decision: bool = False) -> bool:
+        """True when the app knows the model (``allowed_models.py``)."""
+        if self.catalogue.get(provider, model) is not None:
+            return True
+        if self.cache_table.has_override(provider, model):
+            return True
+        if decision and any(
+            m.provider == provider and m.model == model for m in self.decision_models
+        ):
+            return True
+        prices = self._prices
+        if prices is None:
+            return False
+        price_providers = [provider]
+        if decision and provider == "openai":
+            price_providers.insert(0, "openai-decisions")
+        for price_provider in price_providers:
+            try:
+                prices.cost(price_provider, model, TokenUsage())
+            except PriceUnknownError:
+                continue
+            return True
+        return False
+
+    def check_allowed(
+        self,
+        provider: str,
+        model: str,
+        agent_id: str | None,
+        *,
+        decision: bool = False,
+    ) -> None:
+        """Check a model call that the app charges to an agent, before any
+        request. Raise ``ModelUnknownError`` when the app does not know the
+        model (TASK-157), and ``ModelNotAllowedError`` when the installation
+        list of allowed models (TASK-109) does not allow it. A call of no
+        agent passes."""
+        if agent_id is None:
+            return
+        if not self.model_known(provider, model, decision=decision):
+            raise ModelUnknownError(provider, model)
+        if self._settings is None:
             return
         if not model_allowed(self._settings.allowed_models(), provider, model):
             raise ModelNotAllowedError(provider, model)
+
+    def check_decision_allowed(
+        self, provider: str, model: str, agent_id: str | None
+    ) -> None:
+        """``check_allowed`` for a decision model."""
+        self.check_allowed(provider, model, agent_id, decision=True)
 
     def chat_model(
         self,

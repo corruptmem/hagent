@@ -17,10 +17,18 @@ Rules:
 - The list has no price limits. The installation daily budget limits cost.
 - An unset list allows each model (the default ``["*"]``), so an upgrade
   does not stop a live agent.
-- An agent model list (the definition ``guardrails.models``) can only
-  narrow the list: each model of a definition must match an entry.
+- An agent has no model list of its own (TASK-157). It can call each
+  model that the app knows and that this list allows.
 - Two points check the list: the definition check at each save, and the
   provider at each model call that it charges to an agent.
+
+A **known model** (TASK-157) is a model that the model catalogue lists
+(``catalogue.py``), that the price table can price, or that a
+``cache_lifetime_overrides`` entry names. A decision model is also known
+when the list of decision models holds it. The provider refuses a call of
+an agent to a model that it does not know (``ModelUnknownError``), before
+any request. The family rules of the cache table do not make a model
+known: they match each ID of a family, also a typing error.
 """
 
 from __future__ import annotations
@@ -69,12 +77,27 @@ class ModelNotAllowedError(ProviderError):
         )
 
 
+class ModelUnknownError(ProviderError):
+    """The app does not know the model (``model_unknown``, TASK-157)."""
+
+    code = "model_unknown"
+
+    def __init__(self, provider: str, model: str) -> None:
+        self.provider = provider
+        self.model = model
+        super().__init__(
+            f"model_unknown: the app does not know the model "
+            f"{model_key(provider, model)}. self.list_models lists the models "
+            "that the app knows"
+        )
+
+
 def definition_errors(
     patterns: Sequence[str], definition: AgentDefinition
 ) -> list[dict[str, Any]]:
     """The errors (API format) of each model of ``definition`` that
     ``patterns`` does not allow: the chat, summary, job and refusal
-    fallback models, and each entry of the agent model list."""
+    fallback models."""
     found: list[tuple[tuple[str | int, ...], str, str]] = []
     models = definition.models
     found.append((("models", "chat"), models.chat.provider, models.chat.model))
@@ -91,8 +114,6 @@ def definition_errors(
         found.append(
             (("models", "refusal_fallback"), fallback.provider, fallback.model)
         )
-    for index, entry in enumerate(definition.guardrails.models):
-        found.append((("guardrails", "models", index), entry.provider, entry.model))
     return [
         {
             "loc": list(loc),
@@ -111,6 +132,7 @@ __all__ = [
     "DEFAULT_ALLOWED_MODELS",
     "AllowedModelEntry",
     "ModelNotAllowedError",
+    "ModelUnknownError",
     "definition_errors",
     "model_allowed",
     "model_key",

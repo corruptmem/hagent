@@ -4,7 +4,7 @@ Before task-51.1, a definition could name a review model (``models.review``)
 that differed from its chat model. Migration 1300 removed it: the old review
 loop became a cron schedule item with ``review: true``, and review turns
 run on the fallback model. The migration kept the review model as an entry
-of the model allowlist, and wrote the notice
+of the model allowlist (removed in TASK-157), and wrote the notice
 ``migration_1300_unused_review_models`` (agent ID, name and
 ``provider/model``) in ``app_info``.
 
@@ -137,9 +137,7 @@ async def hand_over_reviews(
         if not isinstance(agent_id, str) or not isinstance(model, str):
             continue
         agent = await db.run(lambda c, a=agent_id: find_agent(c, a))  # type: ignore[misc]
-        if agent is None or not agent.definition.allows_model(
-            *model.partition("/")[::2]
-        ):
+        if agent is None:
             continue
         text = effective_prompt(agent.definition, "review_prompt", prompt_settings).text
 

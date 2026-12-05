@@ -25,7 +25,7 @@ import asyncio
 import json
 import sqlite3
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -85,6 +85,9 @@ PRICES = {
     "openai:gpt-strong": {"input": 5.0, "output": 20.0},
     "openrouter:x/review": {"input": 3.0, "output": 15.0},
 }
+# The prices of the providers component: they make each test model known
+# to the app (TASK-157). The decision model needs no meter here.
+KNOWN_PRICES = {**PRICES, "openai:gpt-6-luna": {"input": 0.1, "output": 0.4}}
 FALLBACK_ANSWER = "fallback answer"
 REVIEW_MATCH = "{{ source == 'schedule' and data.schedule.note == 'deep review' }}"
 QUARTER_MATCH = "{{ source == 'schedule' and 'note' not in data.schedule }}"
@@ -136,13 +139,17 @@ class Script:
 
 @dataclass
 class FakeDecisions:
-    """A decision client that records each request."""
+    """A decision client that records each request. ``check`` is the model
+    check of the providers component, which the real client runs first."""
 
     requests: list[DecisionRequest] = field(default_factory=list)
+    check: Callable[[str, str, str | None], None] | None = None
 
     async def decide(
         self, request: DecisionRequest, *, agent_id: str | None
     ) -> DecisionResult:
+        if self.check is not None:
+            self.check(request.model.provider, request.model.model, agent_id)
         self.requests.append(request)
         return DecisionResult(
             model=request.model.model,
@@ -163,6 +170,9 @@ class Env:
     decisions: FakeDecisions
     meter: Meter | None = None
     skills: SkillsComponent | None = None
+    # The installation setting allowed_models that the providers component
+    # reads. A test may change it in place.
+    allowed: list[str] = field(default_factory=list)
 
     async def agent(self, **changes: Any) -> Agent:
         changes.setdefault("tools__self", True)
@@ -225,6 +235,21 @@ async def env(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Env]:
         yield value
 
 
+class _AllowedModels:
+    """The settings of the providers component, with a list of allowed
+    models that a test can change."""
+
+    def __init__(self, settings: Any, allowed: list[str]) -> None:
+        self._settings = settings
+        self._allowed = allowed
+
+    def allowed_models(self) -> tuple[str, ...]:
+        return tuple(self._allowed)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._settings, name)
+
+
 @asynccontextmanager
 async def app_env(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Env]:
     """Start the app on ``tmp_path`` with fake models and decisions."""
@@ -237,11 +262,13 @@ async def app_env(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Env]:
         FALLBACK["model"]: Script(),
         STRONG["model"]: Script(final=("answer", {"result": "strong answer"})),
     }
-    holder: dict[str, Meter] = {}
+    holder: dict[str, Any] = {}
 
     def model_for(
         ref: Any, agent_id: str, /, *, cache_lifetime: str | None = None
     ) -> Any:
+        # As ProvidersComponent.chat_model: the model check comes first.
+        holder["providers"].check_allowed(ref.provider, ref.model, agent_id)
         script = scripts.setdefault(ref.model, Script())
         return MeteredModel(
             FunctionModel(script.respond, model_name=ref.model),
@@ -264,6 +291,13 @@ async def app_env(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Env]:
     )
     providers = _component(components, ProvidersComponent)
     providers._decisions = decisions  # type: ignore[assignment]
+    decisions.check = providers.check_decision_allowed
+    assert providers._prices is not None
+    providers._prices.set_overrides(KNOWN_PRICES)
+    holder["providers"] = providers
+    assert providers._settings is not None
+    allowed = list(providers._settings.allowed_models())
+    providers._settings = _AllowedModels(providers._settings, allowed)  # type: ignore[assignment]
     try:
         yield Env(
             _component(components, ToolsComponent),
@@ -276,6 +310,7 @@ async def app_env(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Env]:
             decisions,
             holder["meter"],
             _component(components, SkillsComponent),
+            allowed,
         )
     finally:
         await app.stop()
@@ -301,7 +336,7 @@ def _model_spec(**action: Any) -> dict[str, Any]:
 async def test_a_model_call_handler_answers_with_its_own_model_and_tools(
     env: Env,
 ) -> None:
-    agent = await env.agent(guardrails__models=[STRONG])
+    agent = await env.agent()
     handler = await env.add_handler(
         agent,
         _model_spec(
@@ -370,7 +405,6 @@ async def test_a_model_handler_reads_a_list_of_states_in_one_call(env: Env) -> N
     """Task-53: a handler gets the list form of ``ha.get_state`` through the
     executor, with the scope check of each ID."""
     agent = await env.agent(
-        guardrails__models=[STRONG],
         tools__ha={
             "level": "read",
             "scope": {"entities": ["light.hall", "switch.kettle"]},
@@ -442,7 +476,6 @@ async def test_a_handler_gets_a_large_states_list_as_valid_json(
     tools = env.tools.executor().env
     await wait_until(lambda: all(tools.states.get(e) is not None for e in ids))
     agent = await env.agent(
-        guardrails__models=[STRONG],
         tools__ha={"level": "read", "scope": {"all": True}},
     )
     await env.add_handler(agent, _model_spec(tools=["ha.get_state"]))
@@ -473,7 +506,7 @@ async def test_a_handler_gets_a_large_states_list_as_valid_json(
 async def test_a_handler_that_declines_or_fails_passes_on_to_the_fallback(
     env: Env,
 ) -> None:
-    agent = await env.agent(guardrails__models=[STRONG])
+    agent = await env.agent()
     handler = await env.add_handler(agent, _model_spec())
     strong = env.scripts[STRONG["model"]]
     strong.final = ("decline", {"reason": "not about the heating"})
@@ -488,12 +521,9 @@ async def test_a_handler_that_declines_or_fails_passes_on_to_the_fallback(
     # The fallback receives the reason.
     assert "not about the heating" in env.scripts[FALLBACK["model"]].prompts[-1]
 
-    # The user removes the model from the allowlist. The handler fails, and
-    # the stronger model never gets a call.
-    current = await env.agents.get(agent.id)
-    data = current.definition.to_data()
-    data["guardrails"]["models"] = []
-    await env.agents.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
+    # The operator takes the model out of allowed_models (TASK-157). The
+    # handler fails, and the stronger model never gets a call.
+    env.allowed[:] = ["openai/gpt-5-mini"]
     runs = strong.runs
     failed = await env.invoke(agent)
     assert failed.path == "agent_turn"
@@ -520,7 +550,7 @@ async def test_a_handler_loads_its_skills_as_guidance(env: Env) -> None:
         "---\nname: heating-faq\ndescription: Heating answers.\n---\n"
         "Answer in degrees Celsius.\n"
     )
-    agent = await env.agent(guardrails__models=[STRONG])
+    agent = await env.agent()
     await env.add_handler(agent, _model_spec(skills=[{"name": "heating-faq"}]))
     strong = env.scripts[STRONG["model"]]
     result = await env.invoke(agent)
@@ -543,7 +573,7 @@ async def test_a_handler_loads_its_skills_as_guidance(env: Env) -> None:
 
 
 async def test_a_handler_fails_when_the_core_turns_its_tool_off(env: Env) -> None:
-    agent = await env.agent(guardrails__models=[STRONG], tools__skill=True)
+    agent = await env.agent(tools__skill=True)
     await env.add_handler(agent, _model_spec(tools=["skill.list"]))
     current = await env.agents.get(agent.id)
     data = current.definition.to_data()
@@ -565,9 +595,7 @@ async def test_a_structured_result_must_match_the_result_schema(env: Env) -> Non
         "properties": {"warm": {"type": "boolean"}},
         "required": ["warm"],
     }
-    agent = await env.agent(
-        guardrails__models=[STRONG], result={"type": "structured", "schema": schema}
-    )
+    agent = await env.agent(result={"type": "structured", "schema": schema})
     await env.add_handler(agent, _model_spec())
     strong = env.scripts[STRONG["model"]]
     strong.final = ("answer", {"result": {"warm": True}})
@@ -590,7 +618,6 @@ async def test_a_refused_result_schema_fails_the_handler_call(
     # a schema from before a new rule.
     monkeypatch.setattr(store, "_check_result_schema", lambda _d: None)
     agent = await env.agent(
-        guardrails__models=[STRONG],
         result={
             "type": "structured",
             "schema": {
@@ -623,9 +650,7 @@ async def test_the_step_budget_bounds_the_handler_result_check(env: Env) -> None
         "$defs": defs,
         "properties": {"x": {"$ref": "#/$defs/d0"}},
     }
-    agent = await env.agent(
-        guardrails__models=[STRONG], result={"type": "structured", "schema": schema}
-    )
+    agent = await env.agent(result={"type": "structured", "schema": schema})
     await env.add_handler(agent, _model_spec())
     strong = env.scripts[STRONG["model"]]
     strong.final = ("answer", {"result": {"x": 1}})
@@ -640,7 +665,7 @@ async def test_the_step_budget_bounds_the_handler_result_check(env: Env) -> None
 
 
 async def test_a_decision_handler_uses_its_own_allowed_model(env: Env) -> None:
-    agent = await env.agent(guardrails__models=[DECIDER])
+    agent = await env.agent()
     spec = {
         "name": "warm?",
         "match": "{{ source == 'invoke' }}",
@@ -677,7 +702,7 @@ async def _two_handlers(env: Env, agent: Agent, **action: Any) -> tuple[str, str
 
 
 async def test_a_handler_that_wrote_and_declined_stops_the_chain(env: Env) -> None:
-    agent = await env.agent(guardrails__models=[STRONG])
+    agent = await env.agent()
     model, cheap = await _two_handlers(env, agent, tools=["self.set_rule_state"])
     strong = env.scripts[STRONG["model"]]
     strong.tool = ("self__set_rule_state", {"rule_id": cheap, "state": "active"})
@@ -696,7 +721,7 @@ async def test_a_handler_that_wrote_and_declined_stops_the_chain(env: Env) -> No
 
 
 async def test_a_handler_that_wrote_and_hit_a_limit_stops_the_chain(env: Env) -> None:
-    agent = await env.agent(guardrails__models=[STRONG])
+    agent = await env.agent()
     _model, cheap = await _two_handlers(
         env, agent, tools=["self.set_rule_state"], max_tool_calls=1
     )
@@ -719,9 +744,7 @@ async def test_change_pipeline_follows_the_approval_rules_of_the_rule_tools(
 ) -> None:
     """approval.tools ["self.set_rule_state"] covers self.change_pipeline. A
     handler cannot wait for approval: its call is denied."""
-    agent = await env.agent(
-        guardrails__models=[STRONG], approval__tools=["self.set_rule_state"]
-    )
+    agent = await env.agent(approval__tools=["self.set_rule_state"])
     # The rule stage: the handler's call is denied, nothing changes.
     handler = await _added(env, agent, _model_spec(tools=["self.change_pipeline"]))
     await _set_state_as_user(env, agent, handler, "active")
@@ -770,7 +793,7 @@ async def _set_state_as_user(env: Env, agent: Agent, handler: str, state: str) -
 async def test_change_pipeline_applies_all_changes_as_one_version_or_none(
     env: Env,
 ) -> None:
-    agent = await env.agent(guardrails__models=[STRONG])
+    agent = await env.agent()
     first = await env.ok(
         agent,
         "self.change_pipeline",
@@ -846,7 +869,7 @@ async def test_change_pipeline_applies_all_changes_as_one_version_or_none(
 async def test_ask_model_and_decide_call_allowed_models_and_count_cost(
     env: Env,
 ) -> None:
-    agent = await env.agent(guardrails__models=[STRONG, DECIDER])
+    agent = await env.agent()
     env.scripts[STRONG["model"]].final = None
     env.scripts[STRONG["model"]].text = "an answer from the strong model"
     answer = await env.ok(
@@ -870,14 +893,49 @@ async def test_ask_model_and_decide_call_allowed_models_and_count_cost(
     [request] = env.decisions.requests
     assert request.values == {"temperature": 17}
 
-    # A model outside the core never gets a call.
+    # A model that the app does not know, or that allowed_models refuses,
+    # never gets a call (TASK-157).
     denied = await env.call(
         agent,
         "self.ask_model",
         {"model": {"provider": "openai", "model": "gpt-other"}, "question": "q"},
     )
-    assert denied.error_code == "model_not_allowed"
+    assert denied.error_code == "model_unknown"
     assert "gpt-other" not in env.scripts
+    env.allowed[:] = ["openai/gpt-5-mini"]
+    runs = env.scripts[STRONG["model"]].runs
+    denied = await env.call(agent, "self.ask_model", {"model": STRONG, "question": "q"})
+    assert denied.error_code == "model_not_allowed"
+    assert env.scripts[STRONG["model"]].runs == runs
+    denied = await env.call(
+        agent,
+        "self.decide",
+        {
+            "model": DECIDER,
+            "values": {},
+            "questions": [{"type": "yes_no", "name": "q", "text": "Q?"}],
+        },
+    )
+    assert denied.error_code == "model_not_allowed"
+    assert len(env.decisions.requests) == 1
+
+
+async def test_a_handler_with_an_unknown_model_never_calls_it(env: Env) -> None:
+    """TASK-157: the pipeline takes a handler with any model, but the call
+    fails before the provider when the app does not know the model."""
+    agent = await env.agent()
+    unknown = {"provider": "openai", "model": "gpt-no-such-model"}
+    await env.add_handler(agent, _model_spec(model=unknown))
+    result = await env.invoke(agent)
+    assert result.path == "agent_turn"
+    [step] = list(result.handler_chain)
+    assert step["outcome"] == "failed"
+    assert step["reason"].startswith("model_unknown:")
+    assert "gpt-no-such-model" not in env.scripts
+    calls = await env.rows(
+        "SELECT COUNT(*) AS n FROM provider_calls WHERE model = 'gpt-no-such-model'"
+    )
+    assert calls == [{"n": 0}]
 
 
 # ------------------------------------------------------------ backtest, shadow
@@ -890,7 +948,7 @@ async def _past_turn(env: Env, agent: Agent) -> InvocationResult:
 
 
 async def test_backtest_and_shadow_of_a_model_handler_never_write(env: Env) -> None:
-    agent = await env.agent(guardrails__models=[STRONG])
+    agent = await env.agent()
     await _past_turn(env, agent)
     # Every shadow run of a model-call handler is in the sample here.
     env.backtest.sample = lambda: 0.0
@@ -956,7 +1014,7 @@ async def test_backtest_and_shadow_of_a_model_handler_never_write(env: Env) -> N
 async def test_backtest_and_shadow_of_a_decision_handler_with_its_own_model(
     env: Env,
 ) -> None:
-    agent = await env.agent(guardrails__models=[DECIDER])
+    agent = await env.agent()
     await _past_turn(env, agent)
     spec = {
         "name": "warm?",
@@ -996,7 +1054,7 @@ async def test_backtest_and_shadow_of_a_decision_handler_with_its_own_model(
 async def test_a_model_handler_backtest_samples_few_cases_within_the_budget(
     env: Env,
 ) -> None:
-    agent = await env.agent(guardrails__models=[STRONG])
+    agent = await env.agent()
     for _ in range(3):
         await _past_turn(env, agent)
     added = await env.ok(
@@ -1030,7 +1088,7 @@ async def test_a_model_handler_backtest_samples_few_cases_within_the_budget(
 
 
 async def test_model_handler_shadow_runs_use_the_trial_sample_rate(env: Env) -> None:
-    agent = await env.agent(guardrails__models=[STRONG])
+    agent = await env.agent()
     spec = _model_spec()
     spec["trial"] = {"rate": 0.5}
     handler = await env.add_handler(agent, spec, state="shadow")
@@ -1079,7 +1137,7 @@ async def test_an_agent_rebuilds_its_review_on_a_stronger_model(env: Env) -> Non
     matches it. The 15-minute invocations do not match it, so they go to
     the next handler or the fallback. The review turn changes the pipeline.
     """
-    agent = await env.agent(guardrails__models=[STRONG])
+    agent = await env.agent()
     quarter = await env.ok(
         agent,
         "self.create",
@@ -1182,7 +1240,7 @@ async def test_an_agent_rebuilds_its_review_on_a_stronger_model(env: Env) -> Non
 async def test_a_handler_with_all_tools_gets_every_tool_of_the_core(
     env: Env,
 ) -> None:
-    agent = await env.agent(guardrails__models=[STRONG], tools__skill=True)
+    agent = await env.agent(tools__skill=True)
     await env.add_handler(agent, _model_spec(tools=["*"]))
     await env.invoke(agent)
     seen = set(env.scripts[STRONG["model"]].seen_tools[-1])

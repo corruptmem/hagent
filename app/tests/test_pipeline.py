@@ -231,19 +231,10 @@ async def test_rule_handlers_keep_their_states(env: Env) -> None:
     assert states == ["draft", "shadow", "active", "off"]
 
 
-async def test_pipeline_settings_take_only_an_allowed_model(env: Env) -> None:
-    agent = await env.agent(guardrails__models=[DECISION])
-    before = (await env.ok(agent, "self.get_pipeline", {}))["version"]
-    refused = await env.call(
-        agent,
-        "self.set_pipeline_settings",
-        {
-            "decision_model": {"provider": "openrouter", "model": "x/other"},
-            "reason": "try",
-        },
-    )
-    assert refused.error_code == "model_not_allowed"
-    assert (await env.ok(agent, "self.get_pipeline", {}))["version"] == before
+async def test_pipeline_settings_take_a_decision_model(env: Env) -> None:
+    """TASK-157: the core has no model allowlist. The providers component
+    checks the model at each call (test_allowed_models.py)."""
+    agent = await env.agent()
     changed = await env.ok(
         agent,
         "self.set_pipeline_settings",
@@ -253,16 +244,6 @@ async def test_pipeline_settings_take_only_an_allowed_model(env: Env) -> None:
     snapshot = await env.agents.get(agent.id)
     assert snapshot.pipeline.settings.decision_model is not None
     assert snapshot.pipeline.settings.decision_model.model == "gpt-6-luna"
-    # The user narrows the allowlist: the service refuses a stale snapshot.
-    data = snapshot.definition.to_data()
-    data["guardrails"]["models"] = []
-    await env.agents.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
-    stale = await env.tools.executor().execute(
-        ToolContext(snapshot, invocation_id="inv-2"),
-        "self.set_pipeline_settings",
-        {"decision_model": DECISION, "reason": "again"},
-    )
-    assert stale.error_code == "not_allowed"
 
 
 async def test_the_api_reads_diffs_and_rolls_back(env: Env) -> None:
@@ -337,36 +318,6 @@ async def test_the_wired_router_runs_the_handler_chain(env: Env) -> None:
     assert row["handler_chain"][0]["reason"] == "the action declined"
     snapshot = await env.agents.get(agent.id)
     assert row["pipeline_version"] == snapshot.pipeline_version
-
-
-async def test_a_rollback_refuses_settings_that_the_core_now_forbids(
-    env: Env,
-) -> None:
-    """Review fix: the core narrowed its allowlist after the old version."""
-    agent = await env.agent(guardrails__models=[DECISION])
-    await env.ok(
-        agent,
-        "self.set_pipeline_settings",
-        {"decision_model": DECISION, "reason": "decision rules"},
-    )
-    await env.ok(
-        agent, "self.set_pipeline_settings", {"decision_model": None, "reason": "off"}
-    )
-    snapshot = await env.agents.get(agent.id)
-    data = snapshot.definition.to_data()
-    data["guardrails"]["models"] = []
-    await env.agents.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
-    refused = await env.call(
-        agent, "self.rollback_pipeline", {"version": 1, "reason": "back"}
-    )
-    assert refused.error_code == "not_allowed"
-    status, body = await env.api(
-        "POST", f"/api/agents/{agent.id}/pipeline/versions/1/rollback"
-    )
-    assert (status, body["error"]["code"]) == (422, "not_allowed")
-    current = await env.ok(agent, "self.get_pipeline", {})
-    assert current["version"] == 2
-    assert current["config"]["settings"]["decision_model"] is None
 
 
 async def test_the_api_reads_the_statistics_of_each_handler(env: Env) -> None:

@@ -13,7 +13,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from hagent_app.agents.models import Agent
-from hagent_app.agents.pipeline import PipelineSettings, settings_errors
+from hagent_app.agents.pipeline import PipelineSettings
 from hagent_app.agents.store import find_agent
 from hagent_app.pipeline import store
 from hagent_app.pipeline.store import PipelineError
@@ -128,18 +128,11 @@ class PipelineService:
     ) -> dict[str, Any]:
         """Make an older version current again (``store.rollback``).
 
-        The target version must pass the guardrails of the current core
-        (``store.check_core``): the core can have changed since that version
-        (for example a narrower model allowlist). A rollback never restores
-        a model that the core no longer allows. The check reads the core in
-        the write transaction. Raise ``PipelineError`` ``not_allowed``.
+        Raise ``PipelineError``.
         """
 
         def run(conn: Any) -> dict[str, Any]:
             with transaction(conn):
-                target = store.config_of(conn, agent_id, version)
-                if target is not None:
-                    store.check_core(conn, agent_id, target)
                 return store.rollback(
                     conn, agent_id, version, reason=reason, author=author
                 )
@@ -176,9 +169,6 @@ class PipelineService:
                     raise PipelineError(
                         "invalid_settings", _validation_text(err)
                     ) from err
-                errors = settings_errors(agent.definition, settings)
-                if errors:
-                    raise PipelineError("not_allowed", "; ".join(errors))
                 number = store.change_settings(
                     conn, agent_id, settings, reason=reason, author=author
                 )

@@ -264,7 +264,9 @@ async def test_a_definition_from_before_reasoning_effort_loads_and_saves_unchang
 
 
 async def test_the_core_fields_round_trip_through_the_api(api: Api) -> None:
-    """Task-51.1: skills, guardrails and the wake-up save and load."""
+    """Task-51.1: skills, guardrails and the wake-up save and load. TASK-157:
+    an old client that still sends the model allowlist is accepted, and the
+    app drops the field."""
     agent = await api.create(
         skills=[{"name": "heating-review", "version": 2}],
         guardrails={
@@ -281,8 +283,13 @@ async def test_the_core_fields_round_trip_through_the_api(api: Api) -> None:
     )
     d = agent["definition"]
     assert d["skills"] == [{"name": "heating-review", "version": 2}]
-    assert d["guardrails"]["models"][0]["max_input_usd_per_mtok"] == 1
+    assert "models" not in d["guardrails"]
     assert d["guardrails"]["max_chain_depth"] == 4
+    status, again = await api.put(
+        agent, guardrails__models=[{"provider": "acme", "model": "x"}]
+    )
+    assert status == 200, again
+    assert "models" not in again["definition"]["guardrails"]
     assert d["wake_up"] == {"min_interval_seconds": 7200, "note": "Check the pipeline."}
     assert agent["prompts"]["review_prompt"]["level"] == "agent"
     status, bad = await api.put(agent, wake_up__min_interval_seconds=10)
@@ -300,16 +307,6 @@ async def test_reasoning_effort_is_validated(api: Api) -> None:
     assert ["models", "chat", "reasoning_effort"] in [
         e["loc"] for e in data["error"]["details"]
     ]
-    status, data = await api.put(
-        agent,
-        guardrails__models=[
-            {"provider": "openai", "model": "gpt-6-luna", "reasoning_effort": "low"}
-        ],
-    )
-    assert status == 422
-    assert ["guardrails", "models", 0, "reasoning_effort"] in [
-        e["loc"] for e in data["error"]["details"]
-    ]
     for value in ("minimal", "low", "medium", "high", None):
         status, agent = await api.put(agent, models__chat__reasoning_effort=value)
         assert status == 200, agent
@@ -317,7 +314,8 @@ async def test_reasoning_effort_is_validated(api: Api) -> None:
     status, schema = await api.call("GET", "/api/agents/schema")
     ref = schema["$defs"]["ModelRef"]["properties"]["reasoning_effort"]
     assert ref["anyOf"][0]["enum"] == ["minimal", "low", "medium", "high"]
-    assert "reasoning_effort" not in schema["$defs"]["AllowedModel"]["properties"]
+    assert "AllowedModel" not in schema["$defs"]
+    assert "models" not in schema["$defs"]["Guardrails"]["properties"]
 
 
 async def test_edit_checks_base_version(api: Api) -> None:

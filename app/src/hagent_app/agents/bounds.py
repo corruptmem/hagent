@@ -26,9 +26,9 @@ The rules, for an ancestor at distance ``d`` (1 for the parent):
 - Inputs and outputs: a part of what the ancestor can read and write.
 - Knowledge: each attached store is attached to the ancestor, with at
   least the same access. The private store of the sub-agent is its own.
-- Models: the fallback model, the summary model and each allowlist entry
-  must be allowed for the ancestor. When the ancestor's allowlist entry has
-  a price limit, the sub-agent entry needs a limit that is not higher.
+- Models: no bound (TASK-157). The core has no model allowlist: each
+  agent can call each model that the app knows and that the installation
+  setting ``allowed_models`` allows. The budget bounds the cost.
 - Limits: the guardrail limits, the turn limits of the budget, the daily
   budget, the sandbox limits and the schedule limits are not higher.
   ``guardrails.sub_agent_depth`` is at most the ancestor's depth minus
@@ -50,9 +50,7 @@ from hagent_app.agents.definition import (
     INDIRECT_DOMAINS,
     TOOL_GROUPS,
     AgentDefinition,
-    AllowedModel,
     HATools,
-    ModelRef,
 )
 
 if TYPE_CHECKING:
@@ -280,52 +278,6 @@ def _check_knowledge(
                     f"{name} has read access only to the store {attachment.store_id}",
                 )
             )
-    return errors
-
-
-def _entry(
-    definition: AgentDefinition, provider: str, model: str
-) -> AllowedModel | None:
-    for entry in definition.guardrails.models:
-        if entry.provider == provider and entry.model == model:
-            return entry
-    return None
-
-
-def _check_models(
-    child: AgentDefinition, parent: AgentDefinition, name: str
-) -> list[dict[str, Any]]:
-    errors: list[dict[str, Any]] = []
-    own: list[tuple[list[Any], ModelRef | AllowedModel]] = [
-        (["models", "chat"], child.models.chat)
-    ]
-    if child.models.summary is not None:
-        own.append((["models", "summary"], child.models.summary))
-    own += [(["models", "jobs", job], ref) for job, ref in child.models.jobs.items()]
-    own += [
-        (["guardrails", "models", i], entry)
-        for i, entry in enumerate(child.guardrails.models)
-    ]
-    for loc, ref in own:
-        if not parent.allows_model(ref.provider, ref.model):
-            errors.append(
-                _error(loc, f"{ref.provider}/{ref.model} is not allowed for {name}")
-            )
-    for i, entry in enumerate(child.guardrails.models):
-        top = _entry(parent, entry.provider, entry.model)
-        if top is None:
-            continue
-        for key in ("max_input_usd_per_mtok", "max_output_usd_per_mtok"):
-            limit = getattr(top, key)
-            value = getattr(entry, key)
-            if limit is not None and (value is None or value > limit):
-                errors.append(
-                    _error(
-                        ["guardrails", "models", i, key],
-                        f"{name} limits {entry.provider}/{entry.model} to {limit} "
-                        f"USD ({key}); set a limit that is not higher",
-                    )
-                )
     return errors
 
 
@@ -593,7 +545,6 @@ def bound_errors(
         _check_tools(child, parent, name)
         + _check_io(child, parent, name)
         + _check_knowledge(child, parent, name, own_store_id)
-        + _check_models(child, parent, name)
         + _check_limits(child, parent, name, distance)
         + _check_approvals(child, parent, name)
     )

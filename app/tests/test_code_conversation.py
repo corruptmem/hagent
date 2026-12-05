@@ -760,7 +760,11 @@ def test_each_conversation_tool_has_an_out_of_scope_case() -> None:
     covered = {c.tool for c in CONVERSATION_CASES if c.code not in NOT_SCOPE_CODES}
     # operator.ask has no scope to break (test_code_calls.py checks its
     # arguments and its agent), and a turn has no operator.request_call.
+    # The providers component checks the model of llm.ask (TASK-157,
+    # test_code_llm.py); llm.list_models reads the catalogue only.
     assert CODE_TOOL_NAMES - covered == {
+        "llm.ask",
+        "llm.list_models",
         "peer.list",
         "operator.ask",
         "operator.request_call",

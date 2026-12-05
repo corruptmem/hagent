@@ -7,8 +7,9 @@ task-51.1, applies migration 1300, and checks the result:
 - every stored definition (each version and the built-in copy) is a valid
   core;
 - the old review settings map to the minimum wake-up;
-- the decision and review models go to the model allowlist, and the
-  decision model goes to the pipeline settings;
+- the decision and review models go to the model allowlist (a later
+  migration of TASK-157 moves it to a backup table), and the decision
+  model goes to the pipeline settings;
 - the rules become rule handlers in their order, versions and states;
 - the old result fallback becomes ``on_failure``;
 - ``review_next`` goes.
@@ -314,19 +315,28 @@ def test_the_review_settings_map_to_the_minimum_wake_up(
 
 
 def test_the_other_models_go_to_the_allowlist(migrated: sqlite3.Connection) -> None:
-    heating = _definition(migrated, "a" * 32, 3)
-    assert [(m.provider, m.model) for m in heating.guardrails.models] == [
-        ("openai", "gpt-6-luna"),
-        ("openrouter", "x/review"),
-    ]
+    """Migration 1300 wrote the allowlist. Migration 20261205011930
+    (TASK-157) removes it from each definition and keeps a backup."""
+    backup = {
+        json.loads(key)[0][:1] + str(json.loads(key)[1]): [
+            (m["provider"], m["model"]) for m in json.loads(models)
+        ]
+        for key, models in migrated.execute(
+            "SELECT row_key, models FROM guardrail_models_backup"
+            " WHERE tbl = 'agent_versions'"
+        )
+    }
+    assert backup["a3"] == [("openai", "gpt-6-luna"), ("openrouter", "x/review")]
     # The same decision and review model make one entry.
-    lights = _definition(migrated, "b" * 32, 1)
-    assert [(m.provider, m.model) for m in lights.guardrails.models] == [
-        ("openai", "gpt-6-luna")
-    ]
-    # No other model: an empty allowlist.
-    assert _definition(migrated, "c" * 32, 1).guardrails.models == ()
-    assert _definition(migrated, "a" * 32, 1).guardrails.models == ()
+    assert backup["b1"] == [("openai", "gpt-6-luna")]
+    # No other model: an empty allowlist, so no backup.
+    assert "c1" not in backup
+    assert "a1" not in backup
+    left = migrated.execute(
+        "SELECT COUNT(*) FROM agent_versions"
+        " WHERE json_type(definition, '$.guardrails.models') IS NOT NULL"
+    ).fetchone()[0]
+    assert left == 0
 
 
 def test_the_rules_become_rule_handlers_and_decision_rules_keep_their_model(
@@ -343,10 +353,9 @@ def test_the_rules_become_rule_handlers_and_decision_rules_keep_their_model(
         ("r-off", 1, "off"),
     ]
     # The decision model of the current definition is the decision model
-    # of the pipeline, and the core allows it: decision rules still run.
+    # of the pipeline: decision rules still run.
     ref = agent.pipeline.settings.decision_model
     assert ref == DecisionModelRef.model_validate(DECISION)
-    assert agent.definition.guardrails.allows(ref.provider, ref.model)
     row = migrated.execute(
         "SELECT reason, author FROM pipeline_versions WHERE agent_id = ?",
         ("a" * 32,),

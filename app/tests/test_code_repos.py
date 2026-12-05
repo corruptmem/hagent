@@ -1112,15 +1112,7 @@ def test_core_round_trips_hostile_text() -> None:
                     "schema": {"type": "object", "x": [None, 1, hostile]},
                 },
                 on_failure={"mode": "fixed", "value": {"k": None, hostile: 1.5e-7}},
-                guardrails={
-                    "models": [
-                        {
-                            "provider": "openai",
-                            "model": hostile,
-                            "max_input_usd_per_mtok": 1,
-                        }
-                    ]
-                },
+                models__chat={"provider": "openai", "model": hostile},
             )
         )
     )
@@ -1136,7 +1128,7 @@ def test_core_round_trips_hostile_text() -> None:
 
     assert parsed == without_none(data)
     assert json.loads(parsed["result"]["schema"])["x"] == [None, 1, hostile]
-    assert parsed["guardrails"]["models"][0]["model"] == hostile
+    assert parsed["models"]["chat"]["model"] == hostile
     # The same definition gives the same bytes.
     assert toml_document(core_data(defn)) == toml_document(data)
     # The core table of agent.toml gives the definition back.

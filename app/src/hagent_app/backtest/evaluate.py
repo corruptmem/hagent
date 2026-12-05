@@ -681,8 +681,8 @@ class DryRunEvaluator:
             msg = "no recorded decision, and the live limit is reached"
             raise SkipCase(msg)
         case.decision = "live"
-        # The allowlist and the price limits of the core hold for backtests
-        # and shadow runs too. They have no invocation to count calls for.
+        # The guard of the core holds for backtests and shadow runs too.
+        # They have no invocation to count calls for.
         # A sub-agent meets the limits of its ancestors too (task-51.5).
         parent = None
         if agent.parent_agent_id is not None:

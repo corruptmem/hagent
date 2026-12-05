@@ -5,9 +5,8 @@ ADR 2026-11-22. The tests prove:
 - the core of a sub-agent never passes the core of an ancestor: the pure
   check (``agents/bounds.py``), every write path of the agents store, and
   the router at the start of each invocation;
-- the guards nest: a call of a sub-agent passes the allowlist, the price
-  limits and the call count of each ancestor guard, and the chain depth
-  carries across sub-agents;
+- the guards nest: a call of a sub-agent passes the call count of each
+  ancestor guard, and the chain depth carries across sub-agents;
 - the spend of a sub-agent counts toward the budget of each ancestor;
 - an invocation task never inherits the guard of the task that submitted
   it.
@@ -95,7 +94,6 @@ PARENT = _defn(
     outputs=["input_number.target"],
     guardrails__sub_agent_depth=2,
     guardrails__max_model_calls=4,
-    guardrails__models=[{**STRONG, "max_input_usd_per_mtok": 6}],
     budget__daily_usd=1.0,
     approval__tools=["self.create"],
     approval__services=["light.turn_on"],
@@ -157,21 +155,6 @@ WIDER: list[tuple[str, dict[str, Any], str]] = [
         "store",
         {"knowledge": [{"store_id": "a" * 32, "access": "read"}]},
         "knowledge.0.store_id",
-    ),
-    (
-        "fallback model",
-        {"models__chat": {"provider": "openai", "model": "gpt-other"}},
-        "models.chat",
-    ),
-    (
-        "price limit",
-        {"guardrails__models": [{**STRONG, "max_input_usd_per_mtok": 9}]},
-        "guardrails.models.0.max_input_usd_per_mtok",
-    ),
-    (
-        "no price limit",
-        {"guardrails__models": [STRONG]},
-        "guardrails.models.0.max_input_usd_per_mtok",
     ),
     ("model calls", {"guardrails__max_model_calls": 5}, "guardrails.max_model_calls"),
     ("depth", {"guardrails__sub_agent_depth": 2}, "guardrails.sub_agent_depth"),
@@ -382,13 +365,15 @@ async def test_every_write_path_checks_the_bounds(db: Database) -> None:
     # restore a child version that the parent no longer allows.
     narrow = parent.definition.model_copy(
         update={
-            "guardrails": parent.definition.guardrails.model_copy(update={"models": ()})
+            "guardrails": parent.definition.guardrails.model_copy(
+                update={"max_model_calls": 3}
+            )
         }
     )
-    allowlisted = child.definition.model_copy(
+    renamed = child.definition.model_copy(
         update={"name": "Child", "instructions": "Other."}
     )
-    child = await service.update(child.id, allowlisted)
+    child = await service.update(child.id, renamed)
     await service.update(parent.id, narrow)
     with pytest.raises(DefinitionInvalidError):
         await service.restore(child.id, 1)
@@ -456,49 +441,16 @@ def _admit(guard: InvocationGuard, ref: dict[str, str] = STRONG) -> None:
     )
 
 
-def test_a_sub_agent_call_must_pass_the_guard_of_the_parent() -> None:
+def test_a_sub_agent_call_counts_in_the_guard_of_the_parent() -> None:
     parent = InvocationGuard("p", PARENT)
-    # The child allows gpt-strong with no price limit of its own.
-    child_core = _defn(name="Child", guardrails__models=[STRONG])
-    child = InvocationGuard("c", child_core, parent=parent)
+    child = InvocationGuard("c", _defn(name="Child"), parent=parent)
     _admit(child)
     assert (child.model_calls, parent.model_calls) == (1, 1)
-    # The parent limits gpt-strong to USD 6 per million input tokens; a
-    # stricter parent limit refuses the call, and nothing counts.
-    strict = PARENT.model_copy(
-        update={
-            "guardrails": PARENT.guardrails.model_copy(
-                update={
-                    "models": (
-                        PARENT.guardrails.models[0].model_copy(
-                            update={"max_input_usd_per_mtok": 1}
-                        ),
-                    )
-                }
-            )
-        }
-    )
-    child = InvocationGuard("c", child_core, parent=InvocationGuard("p", strict))
-    with pytest.raises(GuardrailError) as info:
-        _admit(child)
-    assert info.value.code == "price_limit"
-    assert child.model_calls == 0
-    # A model that the parent does not allow.
-    other = {"provider": "openai", "model": "gpt-other"}
-    child = InvocationGuard(
-        "c", _defn(name="C", guardrails__models=[other]), parent=parent
-    )
-    with pytest.raises(GuardrailError) as info:
-        _admit(child, other)
-    assert info.value.code == "model_not_allowed"
-    assert "parent" in info.value.message
 
 
 def test_the_calls_of_a_sub_agent_count_toward_the_parent() -> None:
     parent = InvocationGuard("p", PARENT, model_calls=4)
-    child = InvocationGuard(
-        "c", _defn(name="C", guardrails__models=[STRONG]), parent=parent
-    )
+    child = InvocationGuard("c", _defn(name="C"), parent=parent)
     with pytest.raises(GuardrailError) as info:
         _admit(child)
     assert info.value.code == "model_call_limit"

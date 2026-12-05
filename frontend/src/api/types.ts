@@ -28,16 +28,6 @@ export interface DecisionModelRef {
   model: string;
 }
 
-/** One entry of the model allowlist of the core (task-51.1). */
-export interface AllowedModel {
-  provider: Provider;
-  model: string;
-  /** USD for one million input tokens; null: no limit. */
-  max_input_usd_per_mtok?: number | null;
-  /** USD for one million output tokens; null: no limit. */
-  max_output_usd_per_mtok?: number | null;
-}
-
 /** A prompt cache lifetime (design section 16). */
 export type CacheLifetime = "in_memory" | "5m" | "30m" | "1h" | "12h" | "24h";
 
@@ -189,7 +179,6 @@ export interface AgentDefinition {
     jobs?: Partial<Record<ModelJob, ModelRef | null>>;
   };
   guardrails: {
-    models: AllowedModel[];
     max_chain_depth: number;
     /** null: no limit for one invocation (task-52). */
     max_model_calls: number | null;
@@ -1769,7 +1758,7 @@ export interface PipelineHandlerRef {
   state: RuleState;
 }
 
-/** The decision model of the pipeline: an entry of the allowlist. */
+/** The decision model of the pipeline. */
 export interface PipelineModel {
   provider: Provider;
   model: string;

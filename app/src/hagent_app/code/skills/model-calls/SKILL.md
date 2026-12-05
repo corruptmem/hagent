@@ -13,8 +13,10 @@ calls models through the client library `hagent`. There are two functions:
 - `hagent.llm.decide`: typed questions to a **decision model**. A decision
   model gives each answer with probabilities.
 
-Each call goes through the app. The app checks that the model is allowed,
-applies the price limits and counts the cost toward your daily budget.
+Each call goes through the app. The app checks that it knows the model and
+that the operator allows it, and counts the cost toward your daily budget.
+`hagent.llm.list_models` lists the models that you can call, with their
+prices, context window and reasoning support.
 
 ## The operator rules win
 
@@ -38,10 +40,10 @@ summary = reply["answer"]  # also: reply["model"] and reply["usage"]
 
 - The model gets **no tools and no history**. Put everything that it needs
   in `question` (at most 20,000 characters).
-- The model must be your fallback model, a job model of
-  `[core.models.jobs]` or a model in the model allowlist of `[core]` in
-  `agent.toml` (`guardrails.models`). Another model
-  fails with `model_not_allowed`.
+- The model can be any model that the app knows and that the operator
+  allows (the installation setting `allowed_models`). A model that the app
+  does not know fails with `model_unknown`. A model that the operator does
+  not allow fails with `model_not_allowed`.
 - Set `max_output_tokens` to the length that you need. Output tokens cost
   money.
 
@@ -93,7 +95,7 @@ The questions use the format of a decision action:
 - Question names must be unique. A request has at most 50 questions.
   `values` holds at most 20,000 characters of JSON.
 - Without `model`, the decision model of your pipeline settings applies.
-  With `model`, it must be a decision model of the allowlist.
+  With `model`, the app must know it as a decision model.
 
 ## Errors
 
@@ -101,12 +103,13 @@ Each failure raises `hagent.ToolError`. `err.code` is stable:
 
 | Code | Meaning |
 |---|---|
-| `model_not_allowed` | The model is not allowed. |
+| `model_unknown` | The app does not know the model. `hagent.llm.list_models` lists the known models. |
+| `model_not_allowed` | The installation setting `allowed_models` does not allow the model. |
 | `no_decision_model` | `decide` has no model and no default model. |
 | `model_call_limit` | The invocation used `worker.model_calls` model calls. |
 | `tool_call_limit` | The invocation used `worker.tool_calls` calls. |
 | `approval_required` | An operator rule needs approval for the call. Code cannot wait for approval. |
-| `guardrail` | A price limit or the daily budget stopped the call. |
+| `guardrail` | The daily budget stopped the call. |
 | `invalid_arguments` | The arguments are not valid. |
 
 Always catch `ToolError` around a model call, and have a fallback that
@@ -131,6 +134,29 @@ except ToolError as err:
 - In unit tests, mock `hagent.llm` (for example with `monkeypatch`). A test
   that calls a real model is slow, costs money and gives a different
   answer each time.
+
+## `hagent.llm.list_models`
+
+```python
+from hagent import llm
+
+listing = llm.list_models(provider="openai", text="gpt-6", reasoning=True, limit=20)
+for m in listing["models"]:
+    print(m["provider"], m["model"], m["context_window"], m["prices"], m["allowed"])
+```
+
+- All arguments are optional. `provider` is `openai` or `openrouter`.
+  `text` matches the model ID or the name. `reasoning=True` keeps the
+  models that take a reasoning effort. `limit` is 1 to 200 (default 50).
+- Each model has `provider`, `model`, `name`, `context_window`, `prices`
+  (USD per million tokens: `input`, `output`, `cache_read`, `cache_write`,
+  or `null`), `reasoning`, `reasoning_efforts`, `first_seen` and
+  `allowed`. `total` counts the matches before the limit. `sources` gives
+  the refresh time of each source.
+- The list shows the models that `allowed_models` does not allow, with
+  `"allowed": false`. A call to such a model fails.
+- The call reads the catalogue of the app. It makes no model call and
+  costs nothing.
 
 ## When a model call is worth it
 

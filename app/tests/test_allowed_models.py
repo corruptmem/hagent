@@ -8,23 +8,31 @@ from typing import Any
 
 import pytest
 from hagent_app.agents.component import DefinitionChecker
-from hagent_app.agents.definition import AgentDefinition
+from hagent_app.agents.definition import AgentDefinition, default_definition_data
 from hagent_app.providers.allowed_models import (
     DEFAULT_ALLOWED_MODELS,
     ModelNotAllowedError,
+    ModelUnknownError,
     definition_errors,
     model_allowed,
 )
+from hagent_app.providers.cache import CacheTable
 from hagent_app.providers.decisions import (
+    DEFAULT_DECISION_MODELS,
     DecisionAdapter,
     DecisionModel,
     DecisionRequest,
     YesNoQuestion,
 )
 from hagent_app.providers.errors import ProviderError
+from hagent_app.providers.openrouter_prices import ListFacts
 from hagent_app.providers.service import ProvidersComponent
 from hagent_app.settings import SettingsComponent
-from hagent_app.settings.model import parse_patch
+from hagent_app.settings.model import (
+    DEFAULT_GUARD_JUDGE_MODEL,
+    DEFAULT_REFUSAL_FALLBACK_MODEL,
+    parse_patch,
+)
 from helpers.code import CODE_DEFINITION
 from pydantic import ValidationError
 
@@ -75,19 +83,14 @@ def test_definition_errors_name_each_model_out_of_the_list() -> None:
                 "smart_search": {"provider": "openai", "model": "gpt-5-nano"},
             },
         },
-        guardrails={
-            "models": [
-                {"provider": "openai", "model": "gpt-5-mini"},
-                {"provider": "openrouter", "model": "vendor/other"},
-            ]
-        },
+        # An old allowlist: the definition drops it (TASK-157).
+        guardrails={"models": [{"provider": "openrouter", "model": "vendor/other"}]},
     )
     assert definition_errors(DEFAULT_ALLOWED_MODELS, definition) == []
     errors = definition_errors(("openai/*",), definition)
     assert [e["loc"] for e in errors] == [
         ["models", "jobs", "advisor"],
         ["models", "refusal_fallback"],
-        ["guardrails", "models", 1],
     ]
     assert all(e["type"] == "model_not_allowed" for e in errors)
     off = _definition(
@@ -116,9 +119,18 @@ class _Settings:
         return self.patterns
 
 
+def _providers(patterns: tuple[str, ...]) -> ProvidersComponent:
+    """A providers component that knows ``vendor/model`` and
+    ``vendor/decider`` from the OpenRouter list (TASK-157)."""
+    providers = ProvidersComponent(settings=_Settings(patterns))  # type: ignore[arg-type]
+    facts = ListFacts(context_length=1000, reasoning=False, first_seen=None)
+    providers.catalogue.set_openrouter({"vendor/model": facts, "vendor/decider": facts})
+    return providers
+
+
 def test_the_provider_refuses_a_model_call_of_an_agent_out_of_the_list() -> None:
-    providers = ProvidersComponent(settings=_Settings(("openai/*",)))  # type: ignore[arg-type]
-    providers.check_allowed("openai", "gpt-6", "agent-1")
+    providers = _providers(("openai/*",))
+    providers.check_allowed("openai", "gpt-5-mini", "agent-1")
     with pytest.raises(ModelNotAllowedError) as caught:
         providers.check_allowed("openrouter", "vendor/model", "agent-1")
     assert "openrouter/vendor/model" in str(caught.value)
@@ -126,20 +138,50 @@ def test_the_provider_refuses_a_model_call_of_an_agent_out_of_the_list() -> None
     providers.check_allowed("openrouter", "vendor/model", None)
 
 
-async def test_a_decision_call_out_of_the_list_never_reaches_the_provider() -> None:
-    providers = ProvidersComponent(settings=_Settings(("openai/*",)))  # type: ignore[arg-type]
+def test_the_provider_refuses_a_model_that_it_does_not_know() -> None:
+    """TASK-157: the app checks that it knows the model before the list."""
+    providers = _providers(("*",))
+    providers.check_allowed("openrouter", "vendor/model", "agent-1")
+    with pytest.raises(ModelUnknownError) as caught:
+        providers.check_allowed("openrouter", "vendor/nothing", "agent-1")
+    assert caught.value.code == "model_unknown"
+    assert "self.list_models" in str(caught.value)
+    with pytest.raises(ModelUnknownError):
+        providers.check_allowed("openai", "gpt-no-such-model", "agent-1")
+    # A model that is unknown and also out of the list is unknown.
+    with pytest.raises(ModelUnknownError):
+        _providers(("openai/*",)).check_allowed("openrouter", "x/y", "agent-1")
+    # A cache override makes a model known.
+    providers.cache_table = CacheTable(
+        {"openai:custom-model": {"form": "openai_ttl", "lifetimes": {"30m": 1.25}}},
+        catalogue=providers.catalogue,
+    )
+    providers.check_allowed("openai", "custom-model", "agent-1")
 
-    class _NoHTTP:
-        def __getattr__(self, name: str) -> Any:
-            raise AssertionError(name)
 
-    adapter = DecisionAdapter(_NoHTTP(), _NoHTTP(), providers.check_allowed)  # type: ignore[arg-type]
+class _NoHTTP:
+    def __getattr__(self, name: str) -> Any:
+        raise AssertionError(name)
+
+
+@pytest.mark.parametrize(
+    ("patterns", "model", "error"),
+    [
+        (("openai/*",), "vendor/decider", ModelNotAllowedError),
+        (("*",), "vendor/unknown", ModelUnknownError),
+    ],
+)
+async def test_a_decision_call_out_of_the_list_never_reaches_the_provider(
+    patterns: tuple[str, ...], model: str, error: type[Exception]
+) -> None:
+    providers = _providers(patterns)
+    adapter = DecisionAdapter(_NoHTTP(), _NoHTTP(), providers.check_decision_allowed)  # type: ignore[arg-type]
     request = DecisionRequest(
-        model=DecisionModel("openrouter", "vendor/decider"),
+        model=DecisionModel("openrouter", model),
         values={"a": 1},
         questions=[YesNoQuestion("warm", "Is it warm?")],
     )
-    with pytest.raises(ModelNotAllowedError):
+    with pytest.raises(error):
         await adapter.decide(request, agent_id="agent-1")
 
 
@@ -175,3 +217,20 @@ def test_a_narrowed_list_turns_the_default_fallback_off() -> None:
 def test_the_error_is_a_provider_error() -> None:
     """The turn, rule and decision paths catch ``ProviderError``."""
     assert issubclass(ModelNotAllowedError, ProviderError)
+
+
+async def test_each_built_in_model_is_known(providers_env: Any) -> None:
+    """TASK-157: the default chat model, the built-in decision models, the
+    default refusal fallback model and the default judge model are known
+    with no OpenRouter list and no override, so a new installation runs."""
+    env = await providers_env()
+    providers = env.component
+    defaults = AgentDefinition.from_json(json.dumps(default_definition_data()))
+    chat = defaults.models.chat
+    assert providers.model_known(chat.provider, chat.model)
+    for model in DEFAULT_DECISION_MODELS:
+        assert providers.model_known(model.provider, model.model, decision=True)
+    fallback = DEFAULT_REFUSAL_FALLBACK_MODEL
+    assert providers.model_known(fallback["provider"], fallback["model"])
+    judge = DEFAULT_GUARD_JUDGE_MODEL
+    assert providers.model_known(judge["provider"], judge["model"], decision=True)

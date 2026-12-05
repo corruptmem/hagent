@@ -35,7 +35,6 @@ from hagent_app.agents.pipeline import (
     PipelineConfig,
     PipelineSettings,
     RuleHandler,
-    config_errors,
 )
 from hagent_app.tools.stores import StoreError
 
@@ -263,9 +262,7 @@ def rollback(  # noqa: PLR0913 - keyword-only options
     """Make the content of an older version current again. Raise ``PipelineError``.
 
     ``adjusted`` replaces the content of the target version: the same
-    handlers with other states, or other settings. The automatic rollback
-    uses it to leave out what the current core forbids (task-51.4). The
-    caller checks the core (``check_core``).
+    handlers with other states, or other settings.
 
     Each rule of the target version gets back its position, current version
     and state, and a deleted rule comes back. A rule that the target
@@ -389,42 +386,4 @@ def _check_change_limit(conn: sqlite3.Connection, agent_id: str, count: int) -> 
             f"guardrail max_pipeline_changes_per_day: you made {made} pipeline "
             f"changes in the last 24 hours, this request has {count}, and the "
             f"core allows {limit}",
-        )
-
-
-def handler_models(
-    conn: sqlite3.Connection, config: PipelineConfig
-) -> dict[str, list[tuple[str, str]]]:
-    """The own models of the handlers of a configuration, by handler ID.
-
-    A model-call handler names its ``model``; a decision handler can name
-    one too. Read from the rule version of each handler.
-    """
-    found: dict[str, list[tuple[str, str]]] = {}
-    for handler in config.handlers:
-        row = conn.execute(
-            "SELECT spec FROM rule_versions WHERE rule_id = ? AND version = ?",
-            (handler.rule_id, handler.version),
-        ).fetchone()
-        if row is None:
-            continue
-        action = json.loads(row[0]).get("action") or {}
-        model = action.get("model") if isinstance(action, dict) else None
-        if isinstance(model, dict) and {"provider", "model"} <= model.keys():
-            found[handler.id] = [(str(model["provider"]), str(model["model"]))]
-    return found
-
-
-def check_core(conn: sqlite3.Connection, agent_id: str, config: PipelineConfig) -> None:
-    """Refuse a configuration that the current core forbids (``not_allowed``)."""
-    from hagent_app.agents.store import find_agent  # noqa: PLC0415 - import cycle
-
-    agent = find_agent(conn, agent_id)
-    if agent is None:
-        raise PipelineError("agent_not_found", "the agent does not exist")
-    errors = config_errors(agent.definition, config, handler_models(conn, config))
-    if errors:
-        raise PipelineError(
-            "not_allowed",
-            "the current core forbids this version: " + "; ".join(errors),
         )

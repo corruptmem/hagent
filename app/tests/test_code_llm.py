@@ -4,7 +4,8 @@ The tests use the app of ``test_handlers.py``: fake chat models behind the
 real meter, and the real guard. Each call goes through ``CodeCalls``, as a
 call frame of a worker does, in a task that starts the guard of its
 invocation as the router does. They prove that ``llm.ask`` and
-``llm.decide`` meet the model allowlist, the price limits, the call limit
+``llm.decide`` refuse an unknown model and a model out of
+``allowed_models`` before the provider (TASK-157), and meet the call limit
 of one invocation and the daily budget, and that each spent call counts
 toward the budget of the agent with its invocation.
 """
@@ -32,8 +33,7 @@ DECIDE = {
     "values": {"t": 18},
     "questions": [{"type": "yes_no", "name": "cold", "text": "Cold?"}],
 }
-# gpt-strong costs USD 5 per million input tokens (PRICES of test_handlers).
-CHEAP_STRONG = {**STRONG, "max_input_usd_per_mtok": 1}
+UNKNOWN = {"provider": "openai", "model": "gpt-no-such-model"}
 
 
 @pytest.fixture
@@ -91,7 +91,7 @@ async def _calls_of(env: Env, model: str) -> list[dict[str, Any]]:
 async def test_llm_ask_spends_the_budget_of_the_agent_with_the_invocation(
     env: Env,
 ) -> None:
-    agent = await _agent(env, guardrails__models=[STRONG])
+    agent = await _agent(env)
     [result] = await _invocation(env, agent, "inv-1", _asks(1))
     assert result.ok, (result.error_code, result.error)
     [row] = await _calls_of(env, STRONG["model"])
@@ -101,30 +101,31 @@ async def test_llm_ask_spends_the_budget_of_the_agent_with_the_invocation(
     assert (entry.origin, entry.invocation_id, entry.status) == ("code", "inv-1", "ok")
 
 
-async def test_llm_ask_refuses_a_model_outside_the_allowlist(env: Env) -> None:
+@pytest.mark.parametrize(
+    ("model", "patterns", "code"),
+    [
+        (UNKNOWN, ("*",), "model_unknown"),
+        (STRONG, ("openrouter/*", "openai/gpt-5-mini"), "model_not_allowed"),
+    ],
+)
+async def test_llm_ask_never_sends_a_refused_model(
+    env: Env, model: dict[str, str], patterns: tuple[str, ...], code: str
+) -> None:
     agent = await _agent(env)
-    [result] = await _invocation(env, agent, "inv-1", _asks(1))
-    assert result.error_code == "model_not_allowed"
-    assert env.scripts[STRONG["model"]].runs == 0
-    assert await _calls_of(env, STRONG["model"]) == []
-
-
-async def test_llm_ask_meets_the_price_limit(env: Env) -> None:
-    agent = await _agent(env, guardrails__models=[CHEAP_STRONG])
-    [result] = await _invocation(env, agent, "inv-1", _asks(1))
-    assert result.error_code == "guardrail"
-    assert result.error is not None
-    assert result.error.startswith("price_limit")
-    assert env.scripts[STRONG["model"]].runs == 0
+    env.allowed[:] = patterns
+    [result] = await _invocation(env, agent, "inv-1", _asks(1, {**ASK, "model": model}))
+    assert result.error_code == code, result.error
+    assert (
+        env.scripts.get(model["model"]) is None or not env.scripts[model["model"]].runs
+    )
+    assert await _calls_of(env, model["model"]) == []
 
 
 async def test_each_invocation_has_its_own_model_call_count(env: Env) -> None:
     """max_model_calls of the core counts the calls of one invocation, with
     the guard that the router starts for it. Two invocations each make
     their two calls; the third call of each fails."""
-    agent = await _agent(
-        env, guardrails__models=[STRONG], guardrails__max_model_calls=2
-    )
+    agent = await _agent(env, guardrails__max_model_calls=2)
     for invocation_id in ("inv-a", "inv-b"):
         results = await _invocation(env, agent, invocation_id, _asks(3))
         assert [r.ok for r in results] == [True, True, False], invocation_id
@@ -135,9 +136,7 @@ async def test_each_invocation_has_its_own_model_call_count(env: Env) -> None:
 
 
 async def test_the_worker_model_call_limit_counts_both_llm_tools(env: Env) -> None:
-    agent = await _agent(
-        env, guardrails__models=[STRONG, DECIDER], worker__model_calls=2
-    )
+    agent = await _agent(env, worker__model_calls=2)
 
     async def body(calls: CodeCalls) -> list[ToolResult]:
         return [
@@ -156,7 +155,7 @@ async def test_llm_calls_stop_at_the_daily_budget(env: Env) -> None:
     """The meter of the test app reads the per-agent budgets of its own
     options; the app meter reads budget.daily_usd of the core the same way.
     A spent budget refuses the call before the model runs."""
-    agent = await _agent(env, guardrails__models=[STRONG])
+    agent = await _agent(env)
     assert env.meter is not None
     env.meter.set_agent_budgets({agent.id: 0.0})
     [result] = await _invocation(env, agent, "inv-1", _asks(1))
@@ -168,12 +167,22 @@ async def test_llm_calls_stop_at_the_daily_budget(env: Env) -> None:
     ]
 
 
-async def test_llm_decide_refuses_a_model_outside_the_allowlist(env: Env) -> None:
+@pytest.mark.parametrize(
+    ("model", "patterns", "code"),
+    [
+        (UNKNOWN, ("*",), "model_unknown"),
+        (DECIDER, ("openrouter/*",), "model_not_allowed"),
+    ],
+)
+async def test_llm_decide_never_sends_a_refused_model(
+    env: Env, model: dict[str, str], patterns: tuple[str, ...], code: str
+) -> None:
     agent = await _agent(env)
+    env.allowed[:] = patterns
 
     async def body(calls: CodeCalls) -> list[ToolResult]:
-        return [await calls.run("llm.decide", DECIDE)]
+        return [await calls.run("llm.decide", {**DECIDE, "model": model})]
 
     [result] = await _invocation(env, agent, "inv-1", body)
-    assert result.error_code == "model_not_allowed"
+    assert result.error_code == code, result.error
     assert env.decisions.requests == []

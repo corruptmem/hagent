@@ -187,10 +187,15 @@ async def test_start_clears_reservations_of_last_run(
     assert await env.reservations() == 0
 
 
+# A decision model of the options: the app knows it (TASK-157), but it has
+# no price.
+UNPRICED = [{"provider": "openai", "model": "no-such-model"}]
+
+
 async def test_unknown_price_refuses_call_before_http(
     providers_env: StartEnv,
 ) -> None:
-    env = await providers_env()
+    env = await providers_env(decision_models=UNPRICED)
     env.fake.reply(route("openai", "/decisions"), Reply("decision-openai"))
     request = DecisionRequest(
         DecisionModel("openai", "no-such-model"), "x", [YesNoQuestion("q", "?")]
@@ -201,7 +206,7 @@ async def test_unknown_price_refuses_call_before_http(
 
 
 async def test_unknown_price_with_reserve_option(providers_env: StartEnv) -> None:
-    env = await providers_env(unknown_price_reserve_usd=0.01)
+    env = await providers_env(unknown_price_reserve_usd=0.01, decision_models=UNPRICED)
     body = fixture("decision-openai")["response"]
     body["answers"] = [{"type": "predicate", "name": "q", "probability": 0.5}]
     env.fake.reply(route("openai", "/decisions"), Reply(json_body=body))
