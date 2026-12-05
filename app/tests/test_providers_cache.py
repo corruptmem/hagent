@@ -20,6 +20,7 @@ from hagent_app.providers.cache import (
     rule_entry,
 )
 from hagent_app.providers.catalogue import ModelCatalogue
+from hagent_app.providers.chat import CHARS_PER_TOKEN
 from hagent_app.providers.meter import CallSpec
 from hagent_app.providers.prices import PriceTable, TokenUsage, to_pusd
 from helpers.fake_providers import Reply, fixture, route
@@ -478,6 +479,53 @@ async def test_meter_records_lifetime_and_write_rate(providers_env: StartEnv) ->
     assert row["cost_source"] == "price_table"
     expected = to_pusd(Decimal(1000 * 2 + 2000 * 0.2 + 4000 * 5 + 100 * 8) / 10**6)
     assert row["cost_pusd"] == expected
+
+
+@pytest.mark.parametrize(("lifetime", "write_rate"), [("12h", 5), ("30m", 2.5)])
+async def test_reservation_prices_the_input_as_cache_writes(
+    providers_env: StartEnv, lifetime: str, write_rate: float
+) -> None:
+    # TASK-163: on a cold cache the whole prompt is a cache write. A 12h
+    # write costs 2.5x input, so a reservation at the input rate is too low.
+    env = await providers_env(
+        price_overrides={"openai:gpt-6-luna": OVERRIDE},
+        agent_daily_budget_usd=100.0,
+        installation_daily_budget_usd=100.0,
+    )
+    env.fake.reply(route("openai", "/responses"), Reply("chat-openai"))
+    model = env.component.chat_model(
+        "openai", "gpt-6-luna", agent_id="a1", cache_lifetime=lifetime
+    )
+    window = model.context_window
+    assert window is not None
+    # A prompt of more estimated tokens than the window: the input is the
+    # window.
+    await Agent(model).run("x" * (window * CHARS_PER_TOKEN * 2))
+    [row] = await env.calls()
+    expected = to_pusd(Decimal(window * write_rate + 4096 * 8) / 10**6)
+    assert row["reserved_pusd"] == expected
+    # At least the write multiplier times the input at the input rate.
+    assert row["reserved_pusd"] >= to_pusd(
+        Decimal(window) * 2 * Decimal(write_rate / 2) / 10**6
+    )
+
+
+async def test_reservation_without_cache_uses_the_input_rate(
+    providers_env: StartEnv,
+) -> None:
+    # gpt-5-mini has no default lifetime: no cache, no cache-write price.
+    env = await providers_env(
+        price_overrides={"openai:gpt-5-mini": OVERRIDE},
+        agent_daily_budget_usd=100.0,
+        installation_daily_budget_usd=100.0,
+    )
+    env.fake.reply(route("openai", "/responses"), Reply("chat-openai"))
+    model = env.component.chat_model("openai", "gpt-5-mini", agent_id="a1")
+    window = model.context_window
+    assert window is not None
+    await Agent(model).run("x" * (window * CHARS_PER_TOKEN * 2))
+    [row] = await env.calls()
+    assert row["reserved_pusd"] == to_pusd(Decimal(window * 2 + 4096 * 8) / 10**6)
 
 
 async def test_meter_records_the_provider_default(providers_env: StartEnv) -> None:

@@ -3694,7 +3694,9 @@ keys to HA and never writes them to logs.
 - Before each model call, the runtime reserves the expected cost against the
   budget, so that parallel turns cannot spend more than the budget. The
   expected cost of a chat call counts the prompt that the provider gets,
-  with no cache discount, and the full output limit. The prompt counts the
+  with a cold prompt cache, and the full output limit. A cold cache gives
+  no cache read discount. When a cache write costs more than uncached
+  input, the input counts as cache writes. The prompt counts the
   instructions of the current request once, not the copy that each earlier
   request of the history keeps. The input is at most the context window of
   the model (TASK-163).

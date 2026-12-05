@@ -228,16 +228,23 @@ async def test_reservation_counts_the_sent_instructions_once(
     env = await providers_env(
         agent_daily_budget_usd=1.0, installation_daily_budget_usd=0.01
     )
-    env.fake.reply(route("openai", "/responses"), Reply("chat-openai"))
     model = env.component.chat_model("openai", "gpt-4o-mini", agent_id="a1")
-    agent = Agent(model, instructions="Answer in one word.")
-    history = _history(40, "Follow the house rules. " * 1250)
-    run = await agent.run("Name a primary colour.", message_history=history)
-    assert run.output == "Blue."
-    [row] = await env.calls()
-    # The JSON of 80 short messages (about 13,000 estimated tokens) and
-    # 4,096 output tokens: under USD 0.005. The old estimate was USD 0.06.
-    assert row["reserved_pusd"] < 5_000_000_000
+    rules = "Follow the house rules. " * 1250
+    history = _history(40, rules)
+    for instructions in ("Answer in one word.", rules):
+        env.fake.reply(route("openai", "/responses"), Reply("chat-openai"))
+        agent = Agent(model, instructions=instructions)
+        run = await agent.run("Name a primary colour.", message_history=history)
+        assert run.output == "Blue."
+    short, long = await env.calls()
+    # gpt-4o-mini: USD 0.15 per million input and 0.60 per million output.
+    # The current instructions count once: 30,000 characters are 10,000
+    # estimated tokens.
+    assert long["reserved_pusd"] - short["reserved_pusd"] >= 9_900 * 150_000
+    assert long["reserved_pusd"] >= 10_000 * 150_000 + 4096 * 600_000
+    # The history copies do not count: 40 copies would be 400,000 tokens
+    # (USD 0.06). The JSON of 80 short messages is about 13,000 tokens.
+    assert long["reserved_pusd"] < 10_000_000_000
     assert await env.reservations() == 0
 
 

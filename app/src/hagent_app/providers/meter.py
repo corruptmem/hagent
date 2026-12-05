@@ -47,7 +47,7 @@ import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -304,11 +304,28 @@ class Meter:
 
         Raise ``PriceUnknownError`` when no price is known and no
         ``unknown_price_reserve_usd`` is set.
+
+        With a prompt cache (``spec.cache``), a cold cache makes each
+        uncached input token a cache write. A cache write can cost more
+        than an uncached input token (for example 2.5x the input rate for
+        an OpenAI 12h lifetime). So the amount is the higher of two prices:
+        the uncached input as given, and the same input as cache writes
+        (TASK-163).
         """
         try:
             priced = self.prices.cost(
                 spec.price_provider, spec.model, usage, spec.cache
             )
+            if spec.cache is not None and usage.uncached_input_tokens > 0:
+                cold = replace(
+                    usage,
+                    cache_write_tokens=usage.cache_write_tokens
+                    + usage.uncached_input_tokens,
+                )
+                written = self.prices.cost(
+                    spec.price_provider, spec.model, cold, spec.cache
+                )
+                priced = max(priced, written, key=lambda p: p.usd)
         except PriceUnknownError:
             fallback = self._config.unknown_price_reserve_usd
             if fallback is None:
