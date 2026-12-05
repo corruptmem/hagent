@@ -59,12 +59,17 @@ export type TranscriptSource =
       last_at: string | null;
       invocation_ids: string[];
     }
-  | {
-      kind: "schedule" | "commit_reminder" | "resume";
-      data: unknown;
-    }
+  | ReasonSource
   | { kind: "agent_toml"; events: TranscriptUpdate[] }
   | { kind: "dropped"; count: number };
+
+/** A wake reason with its data as in "Show the wake state". */
+export interface ReasonSource {
+  kind: "schedule" | "commit_reminder" | "resume";
+  data: unknown;
+  /** The request text of a commit reminder in the prompt (TASK-162). */
+  prompt?: string;
+}
 
 /** The pin of a reply of the operator (TASK-158). Agent text. */
 export interface ReplyRef {
@@ -86,6 +91,20 @@ export interface TurnPost {
   at: string;
 }
 
+/** One change of an apply of agent.toml as fields (TASK-162). */
+export interface UpdateItem {
+  /** `added`, `changed`, `removed`, `turned on` or `turned off`. */
+  op: string;
+  /** `trigger`, `output`, `device` or `input`. */
+  kind: string;
+  name: string;
+  detail?: string;
+  /** `time` or `event`, for a trigger. */
+  trigger_type?: string;
+  /** The watched entities of an event trigger. */
+  entity_ids?: string[];
+}
+
 /** One agent.toml update entry of the prompt of a turn. */
 export interface TranscriptUpdate {
   id: number;
@@ -93,6 +112,12 @@ export interface TranscriptUpdate {
   at: string;
   lines: string[];
   error: string | null;
+  /** The changes as fields. An event from before TASK-162 has none. */
+  items?: UpdateItem[];
+  /** The notes of the file: lines with no item (TASK-162). */
+  notes?: string[];
+  /** The commit of the applied tree. */
+  commit?: string;
 }
 
 /** The fields that a list cuts. Each has `<field>_cut` and `<field>_size`. */

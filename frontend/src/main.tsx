@@ -5,6 +5,8 @@ import { createRoot } from "react-dom/client";
 import { routerBasePath } from "./base";
 import { restoreLastRoute, saveLastRoute } from "./lastRoute";
 import { makeRouter } from "./router";
+import "@fontsource-variable/inter";
+import "@fontsource-variable/jetbrains-mono";
 import "./theme/tokens.css";
 import "./styles.css";
 import { startTheme } from "./theme/haTheme";

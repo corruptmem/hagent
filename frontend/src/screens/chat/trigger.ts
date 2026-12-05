@@ -152,14 +152,3 @@ export function asTrigger(data: unknown): TriggerBlock | null {
   const id = (data as { id?: unknown }).id;
   return typeof id === "string" ? (data as TriggerBlock) : null;
 }
-
-/** The time a trigger fired: its due time, else its newest change or
- * event, else null. */
-export function fireTime(trigger: TriggerBlock): string | null {
-  if (trigger.due_at) return trigger.due_at;
-  const times = [
-    ...(trigger.changes ?? []).map((c) => c.time),
-    ...(trigger.events ?? []).map((e) => e.time),
-  ].filter((t): t is string => typeof t === "string" && t !== "");
-  return times.length ? times.reduce((a, b) => (a > b ? a : b)) : null;
-}

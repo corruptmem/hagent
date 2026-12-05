@@ -1,0 +1,43 @@
+import { queryOptions } from "@tanstack/react-query";
+import { request } from "./client";
+
+// The use of an agent today (TASK-162, docs/api.md "Use of an agent
+// today"): the daily budgets of the agent and of the installation, and
+// the calls and tokens of the agent. The status next to Send shows it.
+
+export interface BudgetUse {
+  spent_usd: number;
+  reserved_usd: number;
+  budget_usd: number;
+}
+
+export interface UsageToday {
+  agent_id: string;
+  /** The budget day: the local day of HA. */
+  day: string;
+  resets_at: string;
+  agent: BudgetUse;
+  installation: BudgetUse;
+  usage: {
+    model_calls: number;
+    input_tokens: number;
+    cache_read_tokens: number;
+    output_tokens: number;
+    reasoning_tokens: number;
+  };
+}
+
+/** Below "inspect": a turn start or end (`code_wakes`) refreshes it. */
+export const usageKey = (agentId: string) =>
+  ["inspect", "usage-today", agentId] as const;
+
+/** A slow refresh, for the spend of other agents and of sub-agents. */
+export const USAGE_POLL_MS = 60_000;
+
+export const usageTodayQuery = (agentId: string) =>
+  queryOptions({
+    queryKey: usageKey(agentId),
+    queryFn: () =>
+      request<UsageToday>("GET", `api/agents/${agentId}/usage/today`),
+    refetchInterval: USAGE_POLL_MS,
+  });

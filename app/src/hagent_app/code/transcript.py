@@ -117,7 +117,13 @@ from hagent_app.agents.store import find_agent
 from hagent_app.code import goal as goal_file
 from hagent_app.code.compaction_steps import STEPS_FILE
 from hagent_app.code.context import gauge_json
-from hagent_app.code.conversation import META_CURSOR, META_TURN, UPDATE_KINDS, run_id
+from hagent_app.code.conversation import (
+    COMMIT_REMINDER_TEXT,
+    META_CURSOR,
+    META_TURN,
+    UPDATE_KINDS,
+    run_id,
+)
 from hagent_app.code.declarations import APPLY_FAILED
 from hagent_app.code.history import (
     conversation_id,
@@ -653,7 +659,13 @@ def wake_sources(wake: Mapping[str, Any]) -> list[dict[str, Any]]:
         for entry in wake.get("warnings") or []
     )
     if wake.get("commit_reminder") is not None:
-        sources.append({"kind": "commit_reminder", "data": wake["commit_reminder"]})
+        sources.append(
+            {
+                "kind": "commit_reminder",
+                "data": wake["commit_reminder"],
+                "prompt": COMMIT_REMINDER_TEXT,
+            }
+        )
     sources.extend(_chat_source(message) for message in wake.get("chat") or [])
     if wake.get("resume") is not None:
         sources.append({"kind": "resume", "data": wake["resume"]})
@@ -689,15 +701,25 @@ def update_source(
         error = detail.get("error")
         if not lines and row[1] != APPLY_FAILED:
             continue
-        events.append(
-            {
-                "id": int(row[0]),
-                "kind": str(row[1]),
-                "at": str(row[3]),
-                "lines": lines,
-                "error": error if isinstance(error, str) else None,
-            }
-        )
+        event: dict[str, Any] = {
+            "id": int(row[0]),
+            "kind": str(row[1]),
+            "at": str(row[3]),
+            "lines": lines,
+            "error": error if isinstance(error, str) else None,
+        }
+        # The changes as fields (TASK-162). An event from before has only
+        # its lines.
+        items = detail.get("items")
+        if isinstance(items, list):
+            event["items"] = [i for i in items if isinstance(i, dict)]
+        notes = detail.get("notes")
+        if isinstance(notes, list):
+            event["notes"] = [str(n) for n in notes if isinstance(n, str)]
+        commit = detail.get("commit")
+        if isinstance(commit, str):
+            event["commit"] = commit
+        events.append(event)
     return {"kind": "agent_toml", "events": events} if events else None
 
 

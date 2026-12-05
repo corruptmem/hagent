@@ -284,10 +284,11 @@ class ProvidersComponent:
         return model_allowed(self._settings.allowed_models(), provider, model)
 
     def routes(self) -> list[web.RouteDef]:
-        """The model catalogue routes (``docs/api.md``, "Models")."""
-        from hagent_app.providers.api import CatalogueApi  # noqa: PLC0415
+        """The model catalogue routes (``docs/api.md``, "Models") and the
+        use of an agent today."""
+        from hagent_app.providers.api import CatalogueApi, UsageApi  # noqa: PLC0415
 
-        return CatalogueApi(self).routes()
+        return [*CatalogueApi(self).routes(), *UsageApi(self).routes()]
 
     def price_known(self, provider: str, model: str) -> bool:
         """True when the price table prices a chat call to the model (an

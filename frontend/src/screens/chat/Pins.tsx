@@ -4,7 +4,7 @@ import type { ReplyRef } from "../../api/transcript";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { Icon } from "../../components/ui";
 import { PIN_TEXT } from "../../help";
-import { ago, clockTime, when } from "../inspect/format";
+import { ago, chatTime, when } from "../inspect/format";
 import {
   messageAnchor,
   PinContext,
@@ -250,7 +250,7 @@ export function ReplyLine({
   reply: ReplyRef;
   agentName: string;
 }) {
-  const by = reply.at ? `${agentName}, ${clockTime(reply.at)}` : agentName;
+  const by = reply.at ? `${agentName}, ${chatTime(reply.at)}` : agentName;
   return (
     <button
       type="button"

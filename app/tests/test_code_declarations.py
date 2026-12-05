@@ -224,8 +224,22 @@ async def test_an_old_goal_table_applies_with_a_note(s: Sync) -> None:
     assert not any("goal" in line for line in lines)
     applied = await s.events(agent, APPLIED)
     assert applied[-1]["detail"]["changes"][-1] == f"- {GOAL_NOTE}"
+    assert applied[-1]["detail"]["notes"] == [GOAL_NOTE]
     await s.apply(agent, text)
     assert len(await s.events(agent, APPLIED)) == len(applied)
+
+
+async def test_an_apply_with_only_notes_records_the_notes(s: Sync) -> None:
+    """TASK-162: a new file hash with a note and no change records the note
+    in `notes`. It has no item, so the chat shows it from `notes`."""
+    agent = await s.agent()
+    await s.apply(agent, FIRST)
+    lines = await s.apply(agent, FIRST + '\n[goal]\ntext = "x"\n')
+    assert lines == []
+    detail = (await s.events(agent, APPLIED))[-1]["detail"]
+    assert detail["items"] == []
+    assert detail["notes"] == [GOAL_NOTE]
+    assert detail["changes"] == [f"- {GOAL_NOTE}"]
 
 
 async def test_a_valid_change_creates_changes_and_deletes_exactly_the_differences(
@@ -290,6 +304,55 @@ async def test_a_valid_change_creates_changes_and_deletes_exactly_the_difference
     last = await s.sync.last_valid(agent.id)
     assert last is not None
     assert set(last.triggers) == {"rooms", "tick", "hourly"}
+
+
+async def test_each_change_line_has_an_item_with_fields(s: Sync) -> None:
+    """TASK-162: the event holds each change as an item for the chat, in
+    the order of the lines. The lines stay as they were."""
+    agent = await s.agent()
+    await s.apply(agent, FIRST)
+    lines = await s.apply(agent, SECOND)
+    applied = await s.events(agent, APPLIED)
+    first, second = (e["detail"] for e in applied)
+    assert first["items"] == [
+        {
+            "op": "added",
+            "kind": "trigger",
+            "name": "rooms",
+            "trigger_type": "event",
+            "detail": "state changes of 1 entities",
+            "entity_ids": ["sensor.lounge_temp"],
+        },
+        {
+            "op": "added",
+            "kind": "trigger",
+            "name": "tick",
+            "trigger_type": "time",
+            "detail": "every 300 s",
+        },
+        {
+            "op": "added",
+            "kind": "trigger",
+            "name": "daily",
+            "trigger_type": "time",
+            "detail": "cron 0 4 * * *",
+        },
+        {
+            "op": "added",
+            "kind": "output",
+            "name": "flow_target",
+            "detail": "sensor 'Flow target'",
+        },
+    ]
+    assert second["changes"] == lines
+    assert [(i["op"], i["kind"], i["name"]) for i in second["items"]] == [
+        ("removed", "trigger", "daily"),
+        ("changed", "trigger", "rooms"),
+        ("changed", "output", "flow_target"),
+        ("added", "trigger", "hourly"),
+        ("added", "output", "heating"),
+    ]
+    assert "detail" not in second["items"][0]
 
 
 async def test_a_reload_with_no_change_writes_nothing(s: Sync) -> None:

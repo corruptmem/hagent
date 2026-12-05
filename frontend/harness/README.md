@@ -44,6 +44,10 @@ finds a seed that no longer matches the API.
    browser clock stops at 2026-11-30 12:00 UTC, so each run gives the same
    relative times.
 
+Add `?turns=N` to the address of the page for a long transcript: the
+heating agent then has N generated turns on one page (TASK-162). Use it
+to measure the scroll of a long chat, for example `?turns=300`.
+
 `shots.mjs` writes `report.json` with the sideways overflow of each
 screen, and prints each route that the fake API does not know. Add a new
 route to `fakeApi.ts` when a new screen needs one. At 720 px

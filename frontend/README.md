@@ -335,8 +335,32 @@ the HA frontend, but it follows the light or dark mode of HA.
    System follows steps 1 and 2. A blocked storage keeps the setting for
    the page only.
 
-The UI loads no font file. `--hg-font-family` names Inter first and then
-the system fonts.
+The **dark scheme** is a frosted theme (TASK-162). The page is a neutral
+grey with soft colour glows, a faint dot grid and a grain layer. The
+glows, the dot grid and the grain are one fixed layer (`body::before`)
+with no blend mode, so that a scroll does not paint the page again. The
+layer takes no pointer event. Cards are **glass**: a translucent fill, a
+thin light edge and a light top edge. Only a box that floats over the
+moving chat also has a backdrop blur: the top bar, the tab pill, the pin
+bar, the composer, the popovers and the menus. A card, a pill, a step
+bar or a bubble in the chat has no blur, because hundreds of blur layers
+make the scroll of a long transcript slow. The tokens
+in `tokens.css` hold the opaque colour of each glass surface over the
+page, so that `contrast.test.ts` checks the real contrast. The section
+"Frosted dark theme" at the end of `styles.css` paints the glass with the
+`--hg-glass-*` tokens. A popover or a menu has a near-solid fill (0.92),
+because a popover inside a blurred box cannot blur the page. The status
+popover is opaque. The selector `.card` makes every card of the app glass
+in the dark scheme, not only the cards of the chat. The light scheme has
+no glass.
+
+The UI bundles two variable fonts from the npm packages
+`@fontsource-variable/inter` and `@fontsource-variable/jetbrains-mono`
+(TASK-162). Vite copies the font files into the build, with relative
+URLs, so that the fonts load through the HA Ingress path. Each font file
+covers one script (`unicode-range`), and the browser loads only the files
+that a page needs. `--hg-font-family` and `--hg-font-family-code` name the
+bundled font first and then the system fonts.
 
 ### Tokens
 
@@ -443,8 +467,9 @@ Classes for the other patterns:
 - Numbers in a table cell or a figure use the `num` class: tabular
   figures, right-aligned in a table. Use `formatCount` (thousands
   separators), `formatTokens` (for example "15.3M"), `formatUsd`, `ago`
-  ("5 min ago", the full time as title) and `clockTime` from
-  `src/screens/inspect/format.ts`. Show words, not API identifiers
+  ("5 min ago", the full time as title), `clockTime` (a time with
+  seconds, for the inspect screens) and `chatTime` (a time of the chat)
+  from `src/screens/inspect/format.ts`. Show words, not API identifiers
   (for example "Agent turn", not `agent_turn`).
 - A `table.data.cards` table shows each row as a card at phone width.
   Each cell needs `data-label` and a `col-<column>` class.
@@ -570,26 +595,51 @@ shows the model and the reasoning effort of the next messages.
 
 The chat of a code agent (`src/screens/chat/Transcript.tsx`) follows the
 design boards Refined-Chat, Refined-States and Refined-Triggers
-(TASK-161). A **step** is one tool call, tool result, compaction or note
-of a turn. Thinking is not a step: it shows only in the calls of a group
-and in the trace.
+(TASK-161), and Heating-Live and Turn-Prompts (TASK-162). A **step** is
+one tool call. The step count counts only the tool calls. Thinking, text
+and notes are not steps.
 
-- A **marker** is a centred pill on a divider line. It says what started
-  the turn: "Responding to operator", "Trigger `id`" or "Resumed".
-- The trigger marker opens the **trigger card** (`TriggerCard.tsx`): the
-  type and the delivery, the schedule or the watched entities, the fire
-  time with the due and next due time, the merged changes, the
-  instructions and the data. "Edit in /triggers" opens the triggers
-  view.
-- The texts of the agent show as paragraphs. Under them, one **steps
-  bar** (`TurnSteps.tsx`) shows the work time, the step count, the
-  failed steps, the model and the cost. The bar is closed by default.
-- Open, the bar shows **groups**: runs of consecutive steps of one kind
-  (`stepGroups.ts`), with a friendly name, a count, a status mark and a
-  duration. A group shows detail lines only when it has them: the files
-  with their added and removed lines, the failed test and its
-  assertion, the running command. A click on a group shows its calls
-  with their arguments and results. "Open trace" links to the trace.
+- A **source** is one wake reason of a turn (`docs/api.md`, "A
+  **source** is one wake reason").
+- A **turn-start pill** is a centred pill on a divider line
+  (`TurnStart.tsx`). It names each source of the turn, with an icon and
+  a dot between two sources, and the time when the turn started. A
+  chat source keeps its operator bubble above the pill.
+- The pill opens the **turn-start card**: one section per source. A
+  section has an icon tile, a title, chips, a time and a link. Its rows
+  put the label above the value. The sections are: trigger (time or
+  event), commit reminder (the prompt text and the changed files),
+  resume (the cause and a link to the stopped turn), app update
+  (`agent.toml` applied, apply failed, client updated), code error,
+  invalid result, attention, warning and dropped. A source of the kind
+  `schedule` is from before triggers: it shows as a quiet "From before
+  triggers" section, and not in the pill.
+- A turn with only a goal resume shows the plain pill "Resumed · goal
+  follow-up". It does not open.
+- An app update shows each change as a row with an Added, Changed or
+  Removed chip (`items` of the update event). More than 6 rows of one
+  kind fold behind "Show N …". An event from before TASK-162 has no
+  items and shows its `lines`.
+- `turnStart.ts` builds the pill and the sections from the sources.
+  The texts are in `TURN_TEXT` in `src/help.ts`.
+- The final text of the agent shows as paragraphs. Under it, one
+  **steps bar** (`TurnSteps.tsx`) shows the work time, the step count,
+  the failed steps, the model and the cost. The bar is closed by
+  default.
+- Open, the bar shows **groups** and **notes** in time order
+  (`stepGroups.ts`). A group is a run of consecutive tool calls of one
+  kind, with a friendly name, a count, a status mark and a duration. A
+  group shows detail lines only when it has them: the files with their
+  added and removed lines, the failed test and its assertion, the
+  running command. A click on a group shows its calls with their
+  arguments and results. "Open trace" links to the trace.
+- A note is a progress text of the agent, a course correction of the
+  reviewer, an app reminder or a stale-file note. A note ends the group
+  before it. A reminder that repeats shows once, at its last place,
+  with its count. The steering text of the reviewer does not show.
+- A stopped or failed turn shows a red **stop box** above its steps:
+  "Stopped at HH:MM." and one plain sentence (`stopInfo.ts`). The steps
+  bar has a Stopped chip. The raw error shows only in the trace.
 - A `run_command` result that ends with a non-zero `[exit code: N]` is a
   failed step.
 - The durations come from the step times of the transcript (`at` and
@@ -598,9 +648,34 @@ and in the trace.
 - While a turn runs, the bar shows a spinner, the current step, the step
   count, the cost so far and Stop.
 - A quiet line under the turn shows the agent name and the start and end
-  time.
+  time. The chat shows clock times as 24-hour HH:MM (`chatTime`), and
+  ranges as "05:14–05:16". A time on another day also names its day:
+  "Mon 09:15" within a week, else "1 Dec 09:15". The pill, the stop box
+  and the foot compare with today. The rows of a card compare with the
+  start of the turn, and the end of the foot with its start. A range or
+  a due row compares the instants, not the clock texts. The inspect
+  screens keep the seconds (`clockTime`).
 - A message of the operator is a card bubble with "You · time" under
   it. The line names the model only when it is not the agent default.
+- The **status** next to Send (`StatusPopover.tsx`) shows the context
+  ring with its percentage, and the spend of the agent today against its
+  daily budget. A mouse over the button, a focus from the keyboard, a
+  click or a tap opens a popover with three sections: Context (with
+  `/compact`), Budget and Agent (the model calls and tokens of today,
+  with a link to the Report). Budget shows the used part of the agent
+  budget and of the installation budget. The used part is the spent
+  amount (a solid bar) plus the reservations of the running calls (a
+  lighter segment). "Change" opens the definition of the agent for the
+  agent budget, and Settings for the installation budget. One state
+  holds why the popover is open, so that a second click or tap on the
+  button closes it. A touch gives no hover. Escape and a tap outside
+  close it. The popover is in a portal on the body, above the composer,
+  so that no blurred box of the composer becomes its containing block. The numbers come from
+  `GET /api/agents/{id}/usage/today`. A turn start or end refreshes
+  them, and a poll refreshes them each 60 s.
+- The composer is exactly as wide as the chat column. At phone width
+  the model chip shortens first, so that the status and Send stay
+  whole.
 
 ### Pins in the chat
 

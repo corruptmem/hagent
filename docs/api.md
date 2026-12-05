@@ -1123,7 +1123,7 @@ The repository events of `agent.toml`, with the path `agent.toml`:
 
 | Kind | `detail` |
 |---|---|
-| `agent_toml_applied` | `sha256` of the file, `changes` (one line for each change, for example `- schedule added: tick (every 300 s)`), `commit` and `dirty` of the run tree. |
+| `agent_toml_applied` | `sha256` of the file, `changes` (one line for each change, for example `- schedule added: tick (every 300 s)`), `items` (each change as fields), `notes` (the notes of the file, only when it has notes), `commit` and `dirty` of the run tree. |
 | `agent_toml_invalid` | `fingerprint` (`agent_toml:invalid`), `sha256` (`null` for a missing or refused file), `errors` (each with `loc`, at most 200 characters, and `msg`, at most 300; at most 20 messages and 4000 characters in total), `kept_sha256` (the last valid version, or `null`), `commit`, `dirty`. The app records it once for each file and messages. A message never holds the content of a refused file. |
 | `agent_toml_apply_failed` | `sha256`, `changes` before the failure, `error`, `commit`. A store refused a change after the check. The next start tries again. |
 | `library_shadowed` | `paths` and `message`. The run tree holds `src/hagent/` or `src/hagent.*`: it shadows the client library in the worker. Recorded once for each set of paths. |
@@ -1697,8 +1697,10 @@ A **source** is one wake reason of the turn. `kind` is one of:
 | `chat` | `text` (at most 16,000 characters), `at`, `invocation_id`: a message of the operator. A reply to a pin (TASK-158) also has `reply_to`: `pin_id`, `message_id`, `title`, `quote` (the start of the pinned message), `at` (the time of the pinned message, or null) and `unpinned` (true when the reply closed the pin, or the pin was closed already). The title and the quote are text of the agent. A message with a model choice (TASK-161) also has `model`: `provider`, `model` and `reasoning_effort`. |
 | `error`, `invalid_result` | `fingerprint`, `count`, `first_at`, `last_at`, `source`, `case` (at most 4000 characters), `validation_errors`, `invocation_ids`. |
 | `attention` | `text` (at most 4000 characters), `count`, `last_at`, `invocation_ids`. |
-| `schedule`, `commit_reminder`, `resume` | `data`: the reason as in "Show the wake state". |
-| `agent_toml` | `events`: the update entries of the prompt, each `{"id", "kind", "at", "lines", "error"}`. `kind` is `agent_toml_applied`, `agent_toml_apply_failed` or `client_updated` (an app note about a new client wheel, TASK-93). |
+| `warning` | `fingerprint`, `text` (at most 4000 characters), `count`, `first_at`, `last_at`, `invocation_ids`: warnings that the code logged (TASK-82.4). |
+| `trigger` | `data`: the trigger block of one fire (see "Conversation triggers"). A wake from before TASK-160 can hold a block with the ID `schedule` and no `type`: the schedule of that time. |
+| `schedule`, `commit_reminder`, `resume` | `data`: the reason as in "Show the wake state". A `commit_reminder` also has `prompt`: the request text that the prompt gives with it (TASK-162). |
+| `agent_toml` | `events`: the update entries of the prompt, each `{"id", "kind", "at", "lines", "error"}`. `kind` is `agent_toml_applied`, `agent_toml_apply_failed` or `client_updated` (an app note about a new client wheel, TASK-93). An event of an apply also has `items` and `commit` (TASK-162). `items` holds each change of `lines` as fields, in the same order: `op` (`added`, `changed`, `removed`, `turned on` or `turned off`), `kind` (`trigger`, `output`, `device` or `input`), `name` (the key in `agent.toml`), and for an added or changed entry `detail` (a short text, for example `cron 0 * * * *, to the conversation` or `sensor 'Flow target'`). A trigger item also has `trigger_type` (`time` or `event`), and an event trigger has `entity_ids` (the watched entities). A note of the file (a line with no change) has no item. An applied event with notes also has `notes`: the note texts, without the `- ` of the line. `commit` is the commit of the applied tree. An event from before TASK-162 has only `lines`. |
 | `dropped` | `count`: the failures and texts that did not fit. |
 
 A **part** has `kind` and `index`, and the fields of its kind:
@@ -6439,6 +6441,36 @@ TASK-160. The route `api/inspect/schedules` is gone (404).
 - `runs` and `events` list the newest 50 trigger runs and events (design
   section 12). A run of a conversation delivery has the source `review`.
   Runs of the minimum wake-up from before TASK-160 have no `item_id`.
+
+### Use of an agent today
+
+TASK-162. `GET api/agents/{id}/usage/today` returns the daily budgets that
+apply to one agent and the provider calls of the agent today. The chat
+shows them next to the message box.
+
+```json
+{"agent_id": "<32 hex>", "day": "2026-12-05",
+ "resets_at": "2026-12-06T00:00:00+00:00",
+ "agent": {"spent_usd": 26.7, "reserved_usd": 0.0, "budget_usd": 50.0},
+ "installation": {"spent_usd": 53.21, "reserved_usd": 0.12,
+                  "budget_usd": 120.0},
+ "usage": {"model_calls": 962, "input_tokens": 83200000,
+           "cache_read_tokens": 74000000, "output_tokens": 154000,
+           "reasoning_tokens": 31000}}
+```
+
+- `day` is the **budget day**: the local day of HA. `resets_at` is the
+  start of the next budget day.
+- `agent` is the budget of the agent: the spend of the agent and of each
+  sub-agent below it, the reservations of the calls that run now, and the
+  daily budget (`budget.daily_usd` of the definition, else the default of
+  the settings). `installation` is the budget of the installation. These
+  are the numbers that the budget check uses.
+- `usage` sums the provider calls of the same agents on the same day:
+  `model_calls` counts the calls, and the token fields are as in "Cost".
+  `cache_read_tokens` is the part of `input_tokens` that came from the
+  prompt cache.
+- An unknown or deleted agent gives 404 `agent_not_found`.
 
 ### Cost
 

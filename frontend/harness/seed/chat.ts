@@ -293,6 +293,9 @@ const CODE_TOOLS: [
 
 // The models of the seed turns (TASK-104): most steps run on the chat
 // model; some on the refusal fallback model.
+const COMMIT_PROMPT =
+  "The tree has changes that no commit holds. Commit them, revert them, or add `.gitignore` entries.";
+
 const CHAT_MODEL = "chat-model-large";
 const FALLBACK_MODEL = "fallback-model-small";
 
@@ -307,7 +310,15 @@ function extraSource(n: number, at: number): TranscriptSource | null {
         invocation_ids: [hexId(0xa771, n)],
       };
     case 3:
-      return { kind: "commit_reminder", data: { count: 2 } };
+      return {
+        kind: "commit_reminder",
+        data: {
+          count: 2,
+          dirty_since: iso(at - 7 * HOUR),
+          files: [" M src/heating/schedule.py", "?? notes/next.md"],
+        },
+        prompt: COMMIT_PROMPT,
+      };
     case 5:
       return {
         kind: "agent_toml",
@@ -316,8 +327,17 @@ function extraSource(n: number, at: number): TranscriptSource | null {
             id: n,
             kind: "agent_toml_applied",
             at: iso(at - MINUTE),
-            lines: ["- wake.schedule: added 'evening' at 18:00"],
+            lines: ["- trigger added: evening (cron 0 18 * * *)"],
             error: null,
+            items: [
+              {
+                op: "added",
+                kind: "trigger",
+                name: "evening",
+                trigger_type: "time",
+                detail: "cron 0 18 * * *",
+              },
+            ],
           },
         ],
       };
@@ -746,6 +766,12 @@ function curated(agent: string, first: number): TranscriptTurn[] {
       ],
       history: "ok",
       start_lost: false,
+      context: {
+        used_tokens: 154_000,
+        limit_tokens: 260_000,
+        fraction: 0.5923,
+        resolved: true,
+      },
       parts: workParts,
     },
     {
@@ -858,10 +884,329 @@ function curated(agent: string, first: number): TranscriptTurn[] {
   ];
 }
 
-const HEATING_TURNS = turns(HEATING, 64);
+/** A plain turn of the state examples (TASK-162). */
+function stateTurn(
+  agent: string,
+  id: number,
+  start: number,
+  change: Partial<TranscriptTurn>,
+): TranscriptTurn {
+  return {
+    id,
+    run_id: `code-${agent}-${String(id)}`,
+    cost: {
+      cost_usd: 0.09,
+      model_calls: 3,
+      input_tokens: 80_000,
+      output_tokens: 700,
+    },
+    started_at: iso(start),
+    ended_at: iso(start + 2 * MINUTE),
+    reasons: ["chat"],
+    status: "ok",
+    reloaded: false,
+    error: null,
+    reply: null,
+    reply_message_id: `turn-${String(id)}`,
+    sources: [],
+    model: CHAT_MODEL,
+    models: [
+      { purpose: "code_turn", model: CHAT_MODEL, calls: 3, cost_usd: 0.09 },
+    ],
+    history: "ok",
+    start_lost: false,
+    parts: [],
+    ...change,
+  };
+}
+
+const ROOM_SENSORS = ["a", "b", "c", "d", "e", "f", "g", "h", "i"].map(
+  (r) => `sensor.room_${r}_temperature`,
+);
+
+/**
+ * The state examples of the chat redesign (TASK-162): an event trigger
+ * with notes in its steps, an invalid result, a failed app update with
+ * many changes, dropped wake-ups, a provider refusal and an old schedule
+ * with a commit reminder. All names are invented.
+ */
+function states(agent: string, first: number): TranscriptTurn[] {
+  const t0 = NOW - 11 * HOUR;
+  const at = (h: number) => t0 + h * HOUR;
+  const fire = at(0);
+  return [
+    stateTurn(agent, first, fire, {
+      reasons: ["trigger"],
+      sources: [
+        {
+          kind: "trigger",
+          data: {
+            id: "window_open",
+            item_id: hexId(0xf001, 1),
+            type: "event",
+            deliver: "conversation",
+            instructions: "A window opened. Check if the heating must pause.",
+            entity_ids: ROOM_SENSORS,
+            debounce_seconds: 30,
+            due_at: iso(fire - 40_000),
+            missed_count: 0,
+            count: 3,
+            changes: [
+              {
+                origin: "ha",
+                own: false,
+                time: iso(fire - 50_000),
+                entity_id: "binary_sensor.window_a",
+                old_state: { state: "off" },
+                new_state: { state: "on" },
+              },
+              {
+                origin: "ha",
+                own: true,
+                time: iso(fire - 40_000),
+                entity_id: "climate.room_a",
+                old_state: { state: "heat" },
+                new_state: { state: "off" },
+              },
+            ],
+          },
+        },
+      ],
+      parts: [
+        { kind: "prompt", index: 0, name: "user", text: "## Wake reasons" },
+        call(1, fire, 3, "ha__get_state", { entity_id: "climate.room_a" }),
+        call(2, fire, 6, "read_file", { path: "src/heating/windows.py" }),
+        {
+          kind: "text",
+          index: 3,
+          final: false,
+          text: "The window is open. I pause room A for 20 minutes.",
+          model: CHAT_MODEL,
+        },
+        {
+          kind: "note",
+          index: 4,
+          name: "trajectory_judge.feedback",
+          text: "Check the other windows of room A before you pause it.",
+        },
+        call(5, fire, 14, "ha__get_state", {
+          entity_id: "binary_sensor.window_b",
+        }),
+        {
+          kind: "note",
+          index: 6,
+          name: "system_reminders.reminder",
+          text: "Your goal is open. Close it when the work is done.",
+        },
+        call(7, fire, 20, "edit_file", {
+          path: "src/heating/windows.py",
+          old_text: "PAUSE = 10\n",
+          new_text: "PAUSE = 20\n",
+        }),
+        {
+          kind: "note",
+          index: 8,
+          name: "report_stale_files.stale_files",
+          text: "These files changed since you read them:\n- `src/heating/windows.py`",
+        },
+        {
+          kind: "note",
+          index: 9,
+          name: "system_reminders.reminder",
+          text: "Your goal is open. Close it when the work is done.",
+        },
+        {
+          kind: "text",
+          index: 10,
+          final: true,
+          text: "Room A pauses for **20 minutes** while a window is open.",
+          model: CHAT_MODEL,
+        },
+      ],
+    }),
+    stateTurn(agent, first + 1, at(1), {
+      reasons: ["invalid_result"],
+      sources: [
+        {
+          kind: "invalid_result",
+          fingerprint: "validation:outputs.room_a_target",
+          count: 2,
+          first_at: iso(at(1) - 20 * MINUTE),
+          last_at: iso(at(1) - 2 * MINUTE),
+          source: "invocation",
+          case: null,
+          validation_errors: [
+            {
+              loc: ["outputs", "room_a_target"],
+              msg: "Input should be less than or equal to 30",
+            },
+          ],
+          invocation_ids: [hexId(0xbad0, 1)],
+        },
+      ],
+      parts: [
+        { kind: "prompt", index: 0, name: "user", text: "## Wake reasons" },
+        call(1, at(1), 3, "read_file", { path: "src/heating/targets.py" }),
+        {
+          kind: "text",
+          index: 2,
+          final: true,
+          text: "The target of room A was 32 °C. I capped it at 30 °C.",
+          model: CHAT_MODEL,
+        },
+      ],
+    }),
+    stateTurn(agent, first + 2, at(2), {
+      reasons: ["agent_toml"],
+      sources: [
+        {
+          kind: "agent_toml",
+          events: [
+            {
+              id: 901,
+              kind: "agent_toml_applied",
+              at: iso(at(2) - 3 * MINUTE),
+              lines: [],
+              error: null,
+              commit: "4f1c2a9",
+              // A note of the file: a line with no item (TASK-162 review).
+              notes: [
+                "The `[goal]` table is ignored. Keep the goal in GOAL.md.",
+              ],
+              items: [
+                ...ROOM_SENSORS.map((e) => ({
+                  op: "added",
+                  kind: "input",
+                  name: e,
+                })),
+                {
+                  op: "changed",
+                  kind: "trigger",
+                  name: "window_open",
+                  trigger_type: "state",
+                  detail: "state changes of 9 entities",
+                },
+                { op: "removed", kind: "output", name: "room_z_target" },
+              ],
+            },
+            {
+              id: 902,
+              kind: "agent_toml_apply_failed",
+              at: iso(at(2) - MINUTE),
+              lines: [],
+              error: "scope_denied: the agent may not write climate.room_z",
+              items: [{ op: "added", kind: "output", name: "room_b_target" }],
+            },
+          ],
+        },
+      ],
+      parts: [
+        { kind: "prompt", index: 0, name: "user", text: "## Wake reasons" },
+        call(1, at(2), 3, "edit_file", {
+          path: "agent.toml",
+          old_text: 'entity_id = "climate.room_z"\n',
+          new_text: 'entity_id = "climate.room_b"\n',
+        }),
+        {
+          kind: "text",
+          index: 2,
+          final: true,
+          text: "Room Z is outside my scope. I declared the output for room B instead.",
+          model: CHAT_MODEL,
+        },
+      ],
+    }),
+    stateTurn(agent, first + 3, at(3), {
+      reasons: ["dropped"],
+      sources: [
+        { kind: "dropped", count: 4 },
+        {
+          kind: "warning",
+          fingerprint: "log:agent:WARNING:src/heating/rooms.py:read",
+          text: "Room B sensor is 40 minutes old.",
+          count: 6,
+          first_at: iso(at(3) - HOUR),
+          last_at: iso(at(3) - 5 * MINUTE),
+          invocation_ids: [hexId(0xa7a0, 1)],
+        },
+      ],
+      parts: [
+        { kind: "prompt", index: 0, name: "user", text: "## Wake reasons" },
+        call(1, at(3), 2, "ha__get_history", {
+          entity_ids: ["sensor.room_b_temperature"],
+        }),
+        {
+          kind: "text",
+          index: 2,
+          final: true,
+          text: "The room B sensor is stale. I hold its last value.",
+          model: CHAT_MODEL,
+        },
+      ],
+    }),
+    stateTurn(agent, first + 4, at(4), {
+      status: "failed",
+      error:
+        "refusal: ModelHTTPError: status_code: 400, the provider refused the request",
+      sources: [
+        {
+          kind: "chat",
+          text: "Summarise the open issues of the heating code.",
+          at: iso(at(4) - 20_000),
+          invocation_id: hexId(0xc0b2, 1),
+        },
+      ],
+      parts: [
+        { kind: "prompt", index: 0, name: "user", text: "## Wake reasons" },
+        call(1, at(4), 2, "read_file", { path: "notes/issues.md" }),
+      ],
+    }),
+    stateTurn(agent, first + 5, at(5), {
+      reasons: ["schedule", "commit_reminder"],
+      status: "failed",
+      error: "limit: 40 tool calls",
+      sources: [
+        { kind: "schedule", data: { at: iso(at(5)), cron: "0 * * * *" } },
+        {
+          kind: "commit_reminder",
+          data: {
+            count: 3,
+            dirty_since: iso(at(5) - 7 * HOUR),
+            files: [
+              " M src/heating/rooms.py",
+              "?? notes/rooms.md",
+              " D tests/test_old.py",
+            ],
+          },
+          prompt: COMMIT_PROMPT,
+        },
+      ],
+      parts: [
+        { kind: "prompt", index: 0, name: "user", text: "## Wake reasons" },
+        call(1, at(5), 2, "run_command", { command: "git status" }),
+        call(2, at(5), 6, "run_command", { command: "uv run pytest -q" }),
+      ],
+    }),
+  ];
+}
+
+const HEATING_TURNS = turns(HEATING, 58);
+
+/**
+ * The page of the harness with `?turns=N` (TASK-162): the heating agent
+ * has N generated turns on one page, to measure the scroll of a long
+ * transcript. Without it, the seed stays as it is.
+ */
+const LONG =
+  typeof location === "undefined"
+    ? 0
+    : Number(new URLSearchParams(location.search).get("turns") ?? 0);
 
 const CONVERSATIONS: Record<string, TranscriptTurn[]> = {
-  [HEATING]: [...HEATING_TURNS, ...curated(HEATING, 165)],
+  [HEATING]:
+    LONG > 0
+      ? turns(HEATING, LONG)
+      : [...HEATING_TURNS, ...states(HEATING, 159), ...curated(HEATING, 165)],
 };
 
 /** The turn of the open pin of the heating agent (harness/fakeApi.ts). */
@@ -878,7 +1223,7 @@ export function conversation(
   const upto =
     before == null ? all.length : all.findIndex((t) => t.id === before);
   const end = upto < 0 ? all.length : upto;
-  const start = Math.max(0, end - TURN_PAGE);
+  const start = Math.max(0, end - (LONG > 0 ? LONG : TURN_PAGE));
   const page = all.slice(start, end);
   return {
     agent_id: agent,

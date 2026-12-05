@@ -43,15 +43,96 @@ describe("step groups", () => {
       call(6, "edit_file"),
       call(7, "read_file"),
     ];
-    const { groups, steps } = stepGroups(parts);
+    const { groups, steps, items } = stepGroups(parts);
     expect(groups.map((g) => [g.label, g.count, g.key])).toEqual([
-      ["Read code and notes", 3, 1],
+      ["Read code and notes", 2, 1],
+      ["Read code and notes", 1, 5],
       ["Edited code", 1, 6],
       ["Read code and notes", 1, 7],
     ]);
     expect(steps).toBe(5);
     // The per-call view keeps the thinking, which does not count.
-    expect(groups[0]?.calls.map((p) => p.index)).toEqual([1, 2, 3, 5]);
+    expect(groups[0]?.calls.map((p) => p.index)).toEqual([1, 2, 3]);
+    // The progress text shows between the groups (TASK-162).
+    expect(
+      items.map((i) => (i.type === "note" ? i.note.kind : i.group.key)),
+    ).toEqual([1, "progress", 5, 6, 7]);
+  });
+
+  it("counts tool calls only: no background result, note or compaction", () => {
+    const parts: TranscriptPart[] = [
+      call(0, "run_command", { status: "background" }),
+      { kind: "background_result", index: 1, tool_call_id: "c0",
+        tool: "run_command", failed: false, text: "done" }, // prettier-ignore
+      call(2, "run_command"),
+      { kind: "note", index: 3, name: "system_reminders.reminder", text: "r" },
+      { kind: "compaction", index: 4, source: "summary", text: "s" },
+    ];
+    const { groups, steps } = stepGroups(parts);
+    expect(steps).toBe(2);
+    expect(groups.map((g) => [g.label, g.count])).toEqual([
+      ["Ran commands", 2],
+      ["Managed the context", 1],
+    ]);
+  });
+
+  it("shows each note kind in time order; a reminder once with its count", () => {
+    const parts: TranscriptPart[] = [
+      call(0, "read_file"),
+      {
+        kind: "note",
+        index: 1,
+        name: "system_reminders.reminder",
+        text: "Commit.",
+      },
+      call(2, "read_file"),
+      {
+        kind: "note",
+        index: 3,
+        name: "trajectory_judge.steering",
+        text: "boilerplate",
+      },
+      {
+        kind: "note",
+        index: 4,
+        name: "trajectory_judge.feedback",
+        text: "Check the replay.",
+      },
+      call(5, "edit_file"),
+      { kind: "note", index: 6, name: "report_stale_files.stale_files",
+        text: "These files changed:\n- `knowledge/a.md`\n- `src/b.py`" }, // prettier-ignore
+      {
+        kind: "note",
+        index: 7,
+        name: "system_reminders.reminder",
+        text: "Commit.",
+      },
+      { kind: "note", index: 8, name: "goal_write_failed", text: "OSError" },
+      { kind: "text", index: 9, final: true, text: "Done." },
+    ];
+    const { items } = stepGroups(parts);
+    const shape = items.map((i) =>
+      i.type === "group"
+        ? [i.group.label, i.group.count]
+        : [i.note.kind, i.note.count],
+    );
+    expect(shape).toEqual([
+      // The first reminder does not end the group: it shows at its last
+      // place. The steering boilerplate never shows.
+      ["Read code and notes", 2],
+      ["judge", 1],
+      ["Edited code", 1],
+      ["stale", 1],
+      ["reminder", 2],
+      ["app", 1],
+    ]);
+    const stale = items.find(
+      (i) => i.type === "note" && i.note.kind === "stale",
+    );
+    expect(stale?.type === "note" ? stale.note.paths : []).toEqual([
+      "knowledge/a.md",
+      "src/b.py",
+    ]);
   });
 
   it("names a test run, counts a non-zero exit as failed and shows the failure", () => {

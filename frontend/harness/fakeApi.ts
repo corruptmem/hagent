@@ -203,6 +203,25 @@ const GET: Route[] = [
         ),
       ),
   ],
+  // The use of an agent today (TASK-162).
+  [
+    /^api\/agents\/(\w+)\/usage\/today$/,
+    (m) =>
+      ok({
+        agent_id: m[1],
+        day: new Date().toISOString().slice(0, 10),
+        resets_at: new Date(Date.now() + 6 * 3600_000).toISOString(),
+        agent: { spent_usd: 26.5, reserved_usd: 0.2, budget_usd: 50 },
+        installation: { spent_usd: 53.21, reserved_usd: 0, budget_usd: 120 },
+        usage: {
+          model_calls: 962,
+          input_tokens: 83_200_000,
+          cache_read_tokens: 74_048_000,
+          output_tokens: 154_000,
+          reasoning_tokens: 31_000,
+        },
+      }),
+  ],
   [/^api\/agents\/(\w+)\/conversation\/goal$/, (m) => ok(goalView(m[1] ?? ""))],
   [
     /^api\/agents\/(\w+)\/conversation\/turns\/(\d+)$/,

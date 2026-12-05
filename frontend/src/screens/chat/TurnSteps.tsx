@@ -4,15 +4,19 @@ import type {
   TranscriptTurn,
   TurnModel,
 } from "../../api/transcript";
-import { Icon } from "../../components/ui";
+import { Markdown } from "../../components/Markdown";
+import { Icon, type IconName } from "../../components/ui";
+import { TURN_TEXT } from "../../help";
 import { InvocationLink } from "../inspect/common";
-import { formatUsd } from "../inspect/format";
+import { chatTime, formatUsd, when } from "../inspect/format";
 import {
   clock,
   span,
   stepGroups,
   TURN_PURPOSE,
+  type NoteKind,
   type StepGroup,
+  type StepNote,
 } from "./stepGroups";
 
 // The steps of one turn as one summary bar (TASK-161, design boards
@@ -20,7 +24,9 @@ import {
 // turn worked, the step count, the failures, the model and the cost.
 // While the turn runs, it shows the current step, the cost so far and
 // Stop. Open, it shows the groups of steps; a group opens to its calls
-// with their arguments (`renderPart`).
+// with their arguments (`renderPart`). The notes of the turn (TASK-162:
+// progress texts, course corrections of the reviewer, app reminders and
+// stale-file notes) show between the groups in time order.
 
 /** The time now, once a second while `live`. */
 function useNow(live: boolean): number {
@@ -130,11 +136,66 @@ function GroupRow({
   );
 }
 
+const NOTE_ICON: Record<NoteKind, IconName> = {
+  progress: "chat",
+  judge: "eye",
+  reminder: "bell",
+  stale: "file",
+  app: "bell",
+};
+
+/** One note between the groups of steps. */
+function NoteRow({ note }: { note: StepNote }) {
+  const head =
+    note.kind === "app"
+      ? (TURN_TEXT.appNote[note.name ?? ""] ?? TURN_TEXT.note.app)
+      : TURN_TEXT.note[note.kind];
+  return (
+    <li className={`step-note note-${note.kind}`}>
+      <span
+        className={`tile tone-${note.kind === "judge" ? "primary" : "neutral"}`}
+        aria-hidden="true"
+      >
+        <Icon name={NOTE_ICON[note.kind]} size={12} />
+      </span>
+      <div className="step-note-body">
+        <div className="step-note-head">
+          <span className="step-note-title">{head}</span>
+          {note.at ? (
+            <span className="meta" title={when(note.at)}>
+              {chatTime(note.at)}
+            </span>
+          ) : null}
+        </div>
+        <div className="step-note-text">
+          {note.kind === "stale" && note.paths.length > 0 ? (
+            <>
+              {note.paths.map((p, i) => (
+                <span key={p}>
+                  {i > 0 ? ", " : ""}
+                  <code>{p}</code>
+                </span>
+              ))}{" "}
+              {TURN_TEXT.staleText}
+            </>
+          ) : (
+            <Markdown text={note.text} />
+          )}
+        </div>
+      </div>
+      {note.count > 1 ? (
+        <span className="meta step-note-count">×{note.count}</span>
+      ) : null}
+    </li>
+  );
+}
+
 export function TurnSteps({
   turn,
   renderPart,
   onStop,
   stopping = false,
+  stopped = null,
 }: {
   turn: TranscriptTurn;
   /** The per-call view of one step, with its arguments and result. */
@@ -142,6 +203,8 @@ export function TurnSteps({
   /** Set while the turn runs and the operator can stop it. */
   onStop?: (() => void) | null;
   stopping?: boolean;
+  /** The chip of a stopped or failed turn, or null. */
+  stopped?: string | null;
 }) {
   const live = turn.status === "running";
   const now = useNow(live);
@@ -159,7 +222,8 @@ export function TurnSteps({
       ? null
       : span(Math.max(0, (end - start) / 1000));
   const cost = turn.cost ? formatUsd(turn.cost.cost_usd) : null;
-  if (!live && summary.steps === 0 && !turn.cost) return null;
+  if (!live && summary.items.length === 0 && !turn.cost && !stopped)
+    return null;
   const current = summary.current?.label ?? "Thinking";
   const head = live ? (
     open ? (
@@ -202,11 +266,15 @@ export function TurnSteps({
           {summary.failed > 0 ? (
             <span className="fail-chip">{summary.failed} failed</span>
           ) : null}
+          {stopped ? <span className="chip tone-error">{stopped}</span> : null}
           <span className="spacer" />
           {model && !live ? (
             <span className="meta turn-model" title="The model of the turn">
               {model}
             </span>
+          ) : null}
+          {model && !live && cost ? (
+            <span className="dot" aria-hidden="true" />
           ) : null}
           {cost ? (
             <span className="meta">{live ? `${cost} so far` : cost}</span>
@@ -226,11 +294,19 @@ export function TurnSteps({
       </div>
       {open ? (
         <div className="turn-steps-body">
-          {summary.groups.length > 0 ? (
+          {summary.items.length > 0 ? (
             <ol className="step-groups" aria-label="Step groups">
-              {summary.groups.map((g) => (
-                <GroupRow key={g.key} group={g} renderPart={renderPart} />
-              ))}
+              {summary.items.map((item) =>
+                item.type === "group" ? (
+                  <GroupRow
+                    key={`g${String(item.group.key)}`}
+                    group={item.group}
+                    renderPart={renderPart}
+                  />
+                ) : (
+                  <NoteRow key={`n${String(item.note.key)}`} note={item.note} />
+                ),
+              )}
             </ol>
           ) : (
             <p className="meta">No steps yet.</p>

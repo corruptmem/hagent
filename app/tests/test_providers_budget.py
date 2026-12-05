@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sqlite3
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
+from aiohttp.test_utils import make_mocked_request
+from hagent_app.http.errors import ApiError
 from hagent_app.providers import (
     BudgetExceededError,
     CallSpec,
@@ -20,6 +24,7 @@ from hagent_app.providers import (
     TokenUsage,
     YesNoQuestion,
 )
+from hagent_app.providers.api import UsageApi
 from hagent_app.providers.meter import Meter
 from helpers.fake_providers import Reply, fixture, route
 from helpers.providers_env import ProvidersEnv
@@ -377,3 +382,125 @@ async def test_a_refusal_names_the_budget_and_its_numbers(
         " 0.00 USD reserved of 1.00 USD; the call needs 0.90 USD"
     )
     assert held.amount_pusd == 100_000_000_000
+
+
+# ------------------------------------------------------- use today (TASK-162)
+
+
+def _agent_row(conn: sqlite3.Connection, agent_id: str, parent: str | None) -> None:
+    now = datetime.now(UTC).isoformat()
+    with conn:
+        conn.execute(
+            "INSERT INTO agents (id, name, enabled, current_version, created_at,"
+            " updated_at, parent_agent_id) VALUES (?, ?, 1, 1, ?, ?, ?)",
+            (agent_id, agent_id, now, now, parent),
+        )
+
+
+async def _usage(env: ProvidersEnv, agent_id: str) -> dict[str, Any]:
+    request = make_mocked_request(
+        "GET", f"/api/agents/{agent_id}/usage/today", match_info={"agent_id": agent_id}
+    )
+    response = await UsageApi(env.component).today(request)
+    data: dict[str, Any] = json.loads(response.text or "{}")
+    return data
+
+
+async def test_the_use_of_today_sums_the_agent_and_its_sub_agents(
+    providers_env: StartEnv,
+) -> None:
+    env = await providers_env(
+        agent_daily_budget_usd=2.0, installation_daily_budget_usd=5.0
+    )
+    parent, child, other = "a" * 32, "b" * 32, "c" * 32
+    rows: list[tuple[str, str | None]] = [
+        (parent, None),
+        (child, parent),
+        (other, None),
+    ]
+
+    def insert(conn: sqlite3.Connection) -> None:
+        for agent_id, up in rows:
+            _agent_row(conn, agent_id, up)
+
+    await env.db.run(insert)
+    meter = env.component.meter
+    usage = TokenUsage(
+        input_tokens=1_000_000,
+        cache_read_tokens=400_000,
+        output_tokens=2000,
+        reasoning_tokens=500,
+    )
+    for agent_id in (parent, child, other):
+        async with meter.call(_spec(agent_id), usage) as call:
+            call.complete(usage)
+    data = await _usage(env, parent)
+    assert data["agent_id"] == parent
+    assert data["day"] == meter.today()
+    assert data["usage"] == {
+        "model_calls": 2,
+        "input_tokens": 2_000_000,
+        "cache_read_tokens": 800_000,
+        "output_tokens": 4000,
+        "reasoning_tokens": 1000,
+    }
+    state = await meter.budget_state(parent)
+    assert data["agent"] == {
+        "spent_usd": float(state.spent_usd),
+        "reserved_usd": 0.0,
+        "budget_usd": 2.0,
+    }
+    assert data["agent"]["spent_usd"] > 0
+    whole = await meter.budget_state(None)
+    assert data["installation"]["spent_usd"] == float(whole.spent_usd)
+    assert data["installation"]["budget_usd"] == 5.0
+    assert data["installation"]["spent_usd"] > data["agent"]["spent_usd"]
+
+
+async def test_the_use_of_an_unknown_agent_is_404(providers_env: StartEnv) -> None:
+    env = await providers_env()
+    with pytest.raises(ApiError) as err:
+        await _usage(env, "d" * 32)
+    assert err.value.code == "agent_not_found"
+    assert err.value.status == 404
+
+
+async def test_the_use_of_today_leaves_out_yesterday(
+    providers_env: StartEnv,
+) -> None:
+    """docs/api.md: the use counts today only. A call of yesterday is not in
+    the use or in the budgets."""
+    clock = Clock()
+    env = await providers_env(clock=clock, agent_daily_budget_usd=2.0)
+    agent_id = "a" * 32
+    await env.db.run(lambda c: _agent_row(c, agent_id, None))
+    meter = env.component.meter
+    usage = TokenUsage(input_tokens=1000, output_tokens=10)
+    async with meter.call(_spec(agent_id), usage) as call:
+        call.complete(usage)
+    clock.now += timedelta(days=1)
+    data = await _usage(env, agent_id)
+    assert data["day"] == clock.now.date().isoformat()
+    assert data["usage"]["model_calls"] == 0
+    assert data["usage"]["input_tokens"] == 0
+    assert data["agent"]["spent_usd"] == 0.0
+    assert data["installation"]["spent_usd"] == 0.0
+
+
+async def test_the_use_of_a_deleted_agent_is_404(providers_env: StartEnv) -> None:
+    env = await providers_env()
+    agent_id = "e" * 32
+
+    def insert(conn: sqlite3.Connection) -> None:
+        _agent_row(conn, agent_id, None)
+        with conn:
+            conn.execute(
+                "UPDATE agents SET deleted_at = ? WHERE id = ?",
+                (datetime.now(UTC).isoformat(), agent_id),
+            )
+
+    await env.db.run(insert)
+    with pytest.raises(ApiError) as err:
+        await _usage(env, agent_id)
+    assert err.value.code == "agent_not_found"
+    assert err.value.status == 404

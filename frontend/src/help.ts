@@ -1599,3 +1599,104 @@ export const BUILTIN = {
   store:
     "The app writes this store on each start, from the documents of the installed app version. Agents can read and search it. Nobody can change it.",
 } as const;
+
+/**
+ * The texts of the turn start, the notes in the steps, the stop box and
+ * the status next to Send (TASK-162). Each word comes from docs/api.md:
+ * "Wake reasons of a code agent" and "Conversation of a code agent".
+ */
+export const TURN_TEXT = {
+  startTitle: "Show what started this turn",
+  startCard: "What started this turn",
+  responding: "Responding to operator",
+  resumed: "Resumed",
+  resumeLabel: {
+    goal: "goal follow-up",
+    budget: "after a budget stop",
+    interrupted: "after a restart",
+  },
+  resumeChip: {
+    goal: "Goal follow-up",
+    budget: "After a budget stop",
+    interrupted: "After a restart",
+  },
+  resumeWhy: {
+    goal: "The goal has work left, so the app started a follow-up turn.",
+    budget:
+      "The turn stopped when the daily budget was spent. The app resumed it when the budget allowed.",
+    interrupted:
+      "An app stop cut the turn. The app resumed it after the restart.",
+  },
+  oldSchedule: "From before triggers",
+  oldScheduleNote:
+    "The app replaced the schedules with triggers. This turn has the schedule of that time.",
+  commitAfter: (hours: number) =>
+    `the reminder comes after ${String(hours)} h (turns.commit_reminder_hours)`,
+  missed: (n: number) =>
+    `${String(n)} ${n === 1 ? "run" : "runs"} missed while the agent was busy or stopped`,
+  dropped: (n: number) =>
+    `${String(n)} more failures and texts did not fit into this turn. The Report lists them.`,
+  clientUpdated:
+    "The app updated the hagent client library in env/uv.lock to the version of the app.",
+  applyFailed: "The app keeps the last accepted agent.toml.",
+  /** The head of each note kind inside the steps. */
+  note: {
+    progress: "Progress note",
+    judge: "Reviewer: course correction",
+    reminder: "App reminder",
+    stale: "App: files changed since read",
+    app: "App note",
+  },
+  /** The head of a note of the app with a known name. */
+  appNote: {
+    refusal_recovery: "App: refusal recovery",
+    cache_compaction: "App: compaction before the cache expired",
+    goal_write_failed: "App: the goal file was not saved",
+  } as Record<string, string>,
+  staleText: "changed after the agent last read it.",
+  stopped: "Stopped",
+  failed: "Failed",
+  /** The plain sentence of each known end of a turn. */
+  stop: {
+    budgetAgent:
+      "The daily budget of this agent is spent. The app resumes the turn when the budget allows.",
+    budgetParent:
+      "The daily budget of the parent agent is spent. The app resumes the turn when the budget allows.",
+    budgetInstallation:
+      "The daily budget of the installation is spent. Raise it in Settings, or the app resumes the turn tomorrow.",
+    refusal:
+      "The model provider refused the request. Start a new conversation when this repeats.",
+    operator: "You stopped the turn.",
+    disabled: "The agent was turned off.",
+    deleted: "The agent was deleted.",
+    codeAgentsOff: "The setting Code agents was turned off.",
+    interrupted:
+      "An app stop cut the turn. The app resumes it after the restart.",
+    loop: "The agent repeated the same step too often, so the app stopped the turn.",
+    limit: "The turn reached a run limit of the app.",
+    outage: "Home Assistant was not available, so the turn stopped.",
+    other: "The turn ended with an error. The trace has the details.",
+  },
+  /** The status next to Send. */
+  status: {
+    title: "Status",
+    context: "Context",
+    budget: "Budget",
+    agent: "Agent",
+    used: "Used",
+    agentBudget: "Agent",
+    installation: "Installation",
+    calls: "Model calls",
+    input: "Input tokens",
+    output: "Output tokens",
+    reasoning: "Reasoning tokens",
+    fromCache: "from cache",
+    compact: "/compact",
+    change: "Change",
+    changeAgent: "Change the agent budget in the definition",
+    changeInstallation: "Change the installation budget in Settings",
+    report: "Report",
+    noReading: "No reading yet",
+    help: "The context of the newest turn, and the spend of today against the daily budgets. The day is the local day of HA.",
+  },
+} as const;
