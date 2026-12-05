@@ -69,6 +69,7 @@ from hagent_app.code.waker import (
     DIRTY_CHECK_SECONDS,
     SCHEDULE_CHECK_SECONDS,
     TICK_SECONDS,
+    BudgetHolds,
     ChatRefusedError,
     ChatReply,
     WakeParts,
@@ -204,6 +205,8 @@ class CodeComponent:
         # The rest of the budget that an operator turn of an agent pays from
         # (TASK-142): the installation budget only.
         self.operator_left: Callable[[str], Awaitable[Decimal | None]] | None = None
+        # The holds of the meter, for the budget check (TASK-164).
+        self.holds: BudgetHolds | None = None
         # The lifetime table of the providers, for the cost model of the
         # cache expiry compaction (TASK-99). Without it, the built-in table.
         self.cache_table: CacheTable | None = None
@@ -499,6 +502,8 @@ class CodeComponent:
         waker.starter = runner
         # The cache expiry compactions (TASK-99).
         waker.compactor = runner
+        # The estimate of the budget check of the holds (TASK-164).
+        waker.estimator = runner
         await self._prepare_histories(ctx, waker.starter)
         tick, schedule, dirty = self._wake_seconds
         self._track(self._every(tick, waker.tick, "the wake check"))
@@ -558,6 +563,7 @@ class CodeComponent:
                 events=self._events,
                 budget_left=self.budget_left,
                 operator_left=self.operator_left,
+                holds=self.holds,
                 stale_outputs=stale,
                 outages=lambda: ctx.states,
             )

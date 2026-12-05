@@ -87,12 +87,24 @@ conversation turn only for them:
   it is free again (TASK-131): a new budget day, a higher budget or freed
   reservations. So no turn row starts while the budget stays spent, and
   the ``resume`` of the stopped turn starts one turn when it is free.
-  While the rest is above 0, a refusal holds the budget for
-  ``meter.HOLD_TTL`` only (TASK-164). Then one turn tries again, and a new
-  refusal holds the budget again. A
-  change of an agent or of the settings checks the pending wakes at once
+  A change of an agent or of the settings checks the pending wakes at once
   (``code/component.py``), so a budget increase does not wait for the
   tick.
+- **Budget check** (TASK-164). With ``holds`` and an ``estimator``, each
+  tick checks the holds of the meter that are due
+  (``meter.HOLD_CHECK_INTERVAL``, 30 minutes from the refusal or the last
+  check) and whose budget has rest. The check starts no turn, makes no
+  provider call and writes no chat message. For each due hold, the
+  estimator estimates the first model request of the next turn of each
+  agent with a pending wake that pays from the budget
+  (``ConversationRunner.next_call_pusd``). The meter deletes the hold when
+  the largest estimate fits the rest, and the same tick then starts the
+  turns. Else the hold stays with the new estimate. An agent that runs a
+  turn keeps the hold as it is until the next tick. A hold with no
+  estimate (no pending code agent pays from it, or no refused turn request
+  is known) ends at the check, as a plain expiry. The hold stays in
+  ``spent_budgets`` until a check deletes it, so the repair issue does not
+  flap.
 - **Operator turns** (TASK-142). While only the budget of the agent or of
   an ancestor is spent and the installation budget is free
   (``operator_left``), the flagged chat messages start an operator turn.
@@ -320,6 +332,31 @@ class _ChatWait:
             _LOG.exception("the hold signal of a chat message failed")
 
 
+class BudgetHolds(Protocol):
+    """The holds of the meter (TASK-164, ``providers/meter.py``)."""
+
+    async def due_holds(self) -> list[str | None]:
+        """The payers whose hold is due for a budget check."""
+        ...
+
+    async def payers(self, agent_id: str) -> list[str | None]:
+        """The budgets that the calls of ``agent_id`` pay from."""
+        ...
+
+    async def settle_hold(self, payer: str | None, needed_pusd: int | None) -> bool:
+        """Delete the hold when ``needed_pusd`` fits, else store it."""
+        ...
+
+
+class CallEstimator(Protocol):
+    """Estimates the first call of the next turn (TASK-164). The
+    conversation runner binds it."""
+
+    async def next_call_pusd(self, agent: Agent) -> int | None:
+        """The reservation of the call in pico-USD, or ``None``."""
+        ...
+
+
 class TurnStarter(Protocol):
     """Runs one conversation turn (TASK-66.8.2 binds the runner)."""
 
@@ -362,6 +399,8 @@ class WakeParts:
       current mode (TASK-126), or ``None`` to check none.
     - ``outages``: the HA outage view of the state cache, or ``None``
       (TASK-136).
+    - ``holds``: the holds of the meter, for the budget check (TASK-164),
+      or ``None`` to check none.
     - ``now``: the clock (tests set it).
     """
 
@@ -377,6 +416,7 @@ class WakeParts:
         Callable[[Agent, datetime], Awaitable[Sequence[StaleOutput]]] | None
     ) = None
     outages: Callable[[], OutageView | None] = lambda: None
+    holds: BudgetHolds | None = None
     now: Callable[[], datetime] = lambda: datetime.now(UTC)
 
 
@@ -900,6 +940,8 @@ class Waker:
         self.parts = parts
         self.starter: TurnStarter | None = None
         self.compactor: CacheCompactor | None = None
+        # The estimate of the budget check (TASK-164).
+        self.estimator: CallEstimator | None = None
         self._reader = AgentReader(parts.db)
         self._states: dict[str, _State] = {}
         self._blocked: dict[str, tuple[str, ...]] = {}
@@ -1961,8 +2003,55 @@ class Waker:
         if not self.enabled() or self.starter is None:
             return
         agents = await self.parts.db.run(wake_store.pending_agents)
+        try:
+            await self.check_holds(agents)
+        except Exception:
+            _LOG.exception("the budget check of the holds failed")
         for agent_id in agents:
             await self.maybe_start(agent_id)
+
+    async def check_holds(self, pending: Sequence[str]) -> None:
+        """The budget check of each due hold (TASK-164, module docstring).
+        ``pending`` are the agents with a pending wake."""
+        holds = self.parts.holds
+        if holds is None:
+            return
+        due = await holds.due_holds()
+        if not due:
+            return
+        estimates: dict[str | None, list[int | None]] = {p: [] for p in due}
+        busy: set[str | None] = set()
+        for agent_id in pending:
+            hit = [p for p in await holds.payers(agent_id) if p in estimates]
+            if not hit:
+                continue
+            if self.running(agent_id):
+                busy.update(hit)
+                continue
+            agent = await self._reader.get(agent_id)
+            estimator = self.estimator
+            estimate = (
+                None
+                if agent is None or estimator is None
+                else await estimator.next_call_pusd(agent)
+            )
+            for payer in hit:
+                estimates[payer].append(estimate)
+        for payer, found in estimates.items():
+            if payer in busy:
+                continue
+            needed = (
+                None
+                if not found or None in found
+                else max(e for e in found if e is not None)
+            )
+            cleared = await holds.settle_hold(payer, needed)
+            _LOG.info(
+                "budget check of the hold of %s: next call %s pico-USD, %s",
+                payer or "the installation",
+                needed,
+                "cleared" if cleared else "kept",
+            )
 
     async def check_attempts(self) -> None:
         """Close the fix attempts of each agent that stayed quiet."""

@@ -73,6 +73,14 @@ provider default that needs cache markers (Anthropic) counts only for a
 request with markers: the unified ``cache`` setting (the ``Caching``
 capability), a provider cache setting, or a ``CachePoint`` in the messages.
 
+A refused reservation (``BudgetExceededError``) carries the refused
+request (``RefusedRequest``): the model, its settings, its request
+parameters, its messages and the meter purpose. The budget check of a
+held agent (TASK-164) estimates the next call from it with
+``next_call_pusd``. ``reservation`` gives the call spec and the token
+estimate of each request, so the real reservation and the check use the
+same estimate.
+
 A failed request records the provider request ID (TASK-91,
 ``errors.provider_request_id``). An HTTP error carries it in its headers.
 An error inside an open stream does not, so ``request_stream`` attaches
@@ -179,11 +187,12 @@ from hagent_app.providers.breakpoints import OpenRouterChatModel
 from hagent_app.providers.cache import CacheUse
 from hagent_app.providers.config import KeySource, Provider, ProvidersConfig
 from hagent_app.providers.errors import (
+    BudgetExceededError,
     MissingKeyError,
     attach_request_id,
     request_id_of,
 )
-from hagent_app.providers.meter import CallSpec, Meter, MeteredCall
+from hagent_app.providers.meter import CallSpec, Meter, MeteredCall, current_purpose
 from hagent_app.providers.prices import PriceTable, TokenUsage
 
 if TYPE_CHECKING:
@@ -408,6 +417,30 @@ def reported_cost(response: ModelResponse) -> Decimal | None:
     return None
 
 
+@dataclass(frozen=True, slots=True)
+class RefusedRequest:
+    """A chat request that the meter refused (TASK-164). ``purpose`` is
+    the meter purpose of the call (``current_purpose``)."""
+
+    model: MeteredModel
+    messages: Sequence[ModelMessage]
+    settings: ModelSettings | None
+    params: ModelRequestParameters
+    purpose: str | None
+
+    def next_call_pusd(self, history: Sequence[ModelMessage]) -> int:
+        """The reservation in pico-USD of the same request with
+        ``history`` in place of the refused history: the history of the
+        next turn, then the newest user prompt of the refused request.
+        Raise ``PriceUnknownError`` as ``Meter.estimate`` does."""
+        messages = list(history)
+        prompt = _newest_prompt(self.messages)
+        if prompt is not None:
+            messages.append(prompt)
+        spec, usage = self.model.reservation(messages, self.settings, self.params)
+        return self.model.meter.estimate(spec, usage)[0]
+
+
 class MeteredModel(WrapperModel):
     """A chat model that reserves and records the cost of each request."""
 
@@ -452,6 +485,11 @@ class MeteredModel(WrapperModel):
         if self.catalogue is None:
             return None
         return self.catalogue.context_window(self._vendor, self.wrapped.model_name)
+
+    @property
+    def meter(self) -> Meter:
+        """The meter of the requests."""
+        return self._meter
 
     @property
     def price_table(self) -> PriceTable:
@@ -531,6 +569,49 @@ class MeteredModel(WrapperModel):
         max_tokens = merged.get("max_tokens") or self._max_output_tokens
         return TokenUsage(input_tokens=input_tokens, output_tokens=int(max_tokens))
 
+    def reservation(
+        self,
+        messages: Sequence[ModelMessage],
+        model_settings: ModelSettings | None,
+        params: ModelRequestParameters,
+        instructions: str | None = None,
+    ) -> tuple[CallSpec, TokenUsage]:
+        """The call spec and the token estimate that the meter reserves for
+        one request. Each request and the budget check of a held agent
+        (``RefusedRequest``) use it, so both give the same amount."""
+        return (
+            self._spec(messages, model_settings),
+            self._estimate(messages, model_settings, params, instructions),
+        )
+
+    @asynccontextmanager
+    async def _call(
+        self,
+        messages: Sequence[ModelMessage],
+        model_settings: ModelSettings | None,
+        params: ModelRequestParameters,
+        instructions: str | None = None,
+    ) -> AsyncIterator[MeteredCall]:
+        """``Meter.call`` for one request. A refusal carries the request
+        (``RefusedRequest``)."""
+        spec, estimate = self.reservation(
+            messages, model_settings, params, instructions
+        )
+        try:
+            async with self._meter.call(spec, estimate) as call:
+                yield call
+        except BudgetExceededError as err:
+            # Only the reservation raises it: the wrapped model does not.
+            if err.request is None:
+                err.request = RefusedRequest(
+                    self,
+                    list(messages),
+                    model_settings,
+                    params,
+                    current_purpose.get(),
+                )
+            raise
+
     async def request(
         self,
         messages: list[ModelMessage],
@@ -541,9 +622,8 @@ class MeteredModel(WrapperModel):
             return await self._request_streamed(
                 messages, model_settings, model_request_parameters
             )
-        estimate = self._estimate(messages, model_settings, model_request_parameters)
-        async with self._meter.call(
-            self._spec(messages, model_settings), estimate
+        async with self._call(
+            messages, model_settings, model_request_parameters
         ) as call:
             call.stream = dict(NOT_STREAMED)
             response = await self.wrapped.request(
@@ -574,9 +654,8 @@ class MeteredModel(WrapperModel):
         model_request_parameters: ModelRequestParameters,
         run_context: RunContext[Any] | None = None,
     ) -> AsyncIterator[StreamedResponse]:
-        estimate = self._estimate(messages, model_settings, model_request_parameters)
-        async with self._meter.call(
-            self._spec(messages, model_settings), estimate
+        async with self._call(
+            messages, model_settings, model_request_parameters
         ) as call:
             watch = StreamWatch(time.monotonic())
             opened: StreamedResponse | None = None
@@ -627,18 +706,15 @@ class MeteredModel(WrapperModel):
         )
         messages = request_context.messages
         settings = request_context.model_settings
-        estimate = self._estimate(
-            messages,
-            settings,
-            request_context.model_request_parameters,
-            instructions,
-        )
         merged = merge_model_settings(self.wrapped.settings, settings) or {}
         limit = merged.get("request_timeout")
         try:
             async with asyncio.timeout(limit):
-                async with self._meter.call(
-                    self._spec(messages, settings), estimate
+                async with self._call(
+                    messages,
+                    settings,
+                    request_context.model_request_parameters,
+                    instructions,
                 ) as call:
                     call.stream = dict(NOT_STREAMED)
                     response = await self.wrapped.compact_messages(
@@ -727,6 +803,17 @@ def _sent_instructions(
         if isinstance(message, ModelRequest) and message.instructions is not None:
             return [message.instructions]
     return []
+
+
+def _newest_prompt(messages: Sequence[ModelMessage]) -> ModelRequest | None:
+    """The newest request with a user prompt, with its user prompt parts
+    only, or ``None``."""
+    for message in reversed(messages):
+        if isinstance(message, ModelRequest):
+            parts = [p for p in message.parts if isinstance(p, UserPromptPart)]
+            if parts:
+                return replace(message, parts=parts)
+    return None
 
 
 def _part_text(part: Any) -> str:

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Awaitable, Callable
 
 import pytest
 from hagent_app.providers import BudgetExceededError, MeteredModel
-from hagent_app.providers.chat import CHARS_PER_TOKEN
+from hagent_app.providers.chat import CHARS_PER_TOKEN, RefusedRequest
 from hagent_app.providers.reasoning import SummaryFallbackModel
 from helpers.fake_providers import Reply, fixture, route
 from helpers.providers_env import ProvidersEnv
@@ -102,6 +103,35 @@ async def test_reservation_uses_max_tokens(providers_env: StartEnv) -> None:
     agent = Agent(model, instructions="Answer in one word.")
     run = await agent.run("Name a primary colour.", model_settings={"max_tokens": 1})
     assert run.output == "Blue."
+
+
+async def test_a_refusal_carries_its_request_with_the_same_estimate(
+    providers_env: StartEnv,
+) -> None:
+    """TASK-164: a refused request carries the request. Its estimate with
+    the same history is the amount that the meter refused, so the budget
+    check and the real reservation cannot drift."""
+    env = await providers_env(agent_daily_budget_usd=0.001)
+    env.fake.reply(route("openai", "/responses"), Reply("chat-openai"))
+    model = env.component.chat_model("openai", "gpt-4o-mini", agent_id="a1")
+    with pytest.raises(BudgetExceededError) as caught:
+        await _run(model, stream=False)
+    refused = caught.value.request
+    assert isinstance(refused, RefusedRequest)
+    assert refused.model is model
+    assert refused.params.instruction_parts is not None
+
+    def needed(conn: sqlite3.Connection) -> int:
+        return int(conn.execute("SELECT needed_pusd FROM budget_holds").fetchone()[0])
+
+    # The first request of the run: no history, then the prompt.
+    assert refused.next_call_pusd([]) == await env.db.run(needed)
+    # A longer history costs more.
+    history: list[ModelMessage] = [
+        ModelRequest(parts=[UserPromptPart("x" * 30_000)]),
+        ModelResponse(parts=[TextPart("ok")]),
+    ]
+    assert refused.next_call_pusd(history) > await env.db.run(needed)
 
 
 async def test_openai_cache_tokens_reach_the_record(providers_env: StartEnv) -> None:

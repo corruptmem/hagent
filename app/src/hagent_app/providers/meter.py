@@ -37,6 +37,15 @@ does not change: a spent budget stays spent.
 
 A call can cost more than its reservation. The meter records the real cost.
 The next reservation then sees the higher spend.
+
+**Holds** (TASK-131, TASK-164). A refused reservation stores a hold
+(``budget_holds``): the payer, the amount that did not fit and the time.
+While the rest of the budget is smaller than that amount, the budget
+counts as spent (``spent_budgets``), and the waker starts no turn. Every
+``HOLD_CHECK_INTERVAL`` the waker checks each hold with rest: it estimates
+the next call of each held agent, and ``settle_hold`` deletes the hold when
+the largest estimate fits the rest, or stores the new estimate and time.
+An app start deletes all holds.
 """
 
 from __future__ import annotations
@@ -76,12 +85,12 @@ from hagent_app.storage import Database, transaction
 
 _LOG = logging.getLogger(__name__)
 
-# The time that a refusal of a daily budget (``budget_holds``) holds the
-# budget while its rest is more than 0 (TASK-164). After it, the gate lets a
-# turn try again. A new refusal sets the hold again at no provider cost. So
-# a hold from an older, higher estimate cannot hold an agent for the rest of
-# the day.
-HOLD_TTL = timedelta(minutes=30)
+# The time from a refusal of a daily budget (``budget_holds.held_at``) to
+# the next budget check of the hold (TASK-164, ``settle_hold``). The check
+# runs while the rest is more than 0. It estimates the next call of each
+# held agent with no turn and no provider call. So a hold from an older,
+# higher estimate cannot hold an agent for the rest of the day.
+HOLD_CHECK_INTERVAL = timedelta(minutes=30)
 
 # The invocation that causes the current provider calls (task-12). The
 # router sets it inside each invocation task. ``Meter`` records it in
@@ -413,32 +422,17 @@ class Meter:
         ):
             agent_id = spec.agent_id
             payers = [agent_id, *await self._db.run(lambda c: _ancestors(c, agent_id))]
-        budgets = [(a, to_pusd(await self.agent_budget_usd(a))) for a in payers]
-        install_budget = to_pusd(self.installation_budget_usd())
+        budgets: list[tuple[str | None, int]] = [
+            (a, to_pusd(await self.agent_budget_usd(a))) for a in payers
+        ]
+        budgets.append((None, to_pusd(self.installation_budget_usd())))
         now = self._clock().isoformat()
 
         def run(conn: sqlite3.Connection) -> Reservation | BudgetExceededError:
             with transaction(conn):
-                for payer, budget in budgets:
-                    spent, held = _totals(conn, day, payer)
-                    if spent + held + amount_pusd > budget:
-                        name = (
-                            f"daily budget of agent {spec.agent_id}"
-                            if payer == spec.agent_id
-                            else f"daily budget of the parent agent {payer}"
-                        )
-                        msg = _refusal(name, budget, spent, held, amount_pusd)
-                        return BudgetExceededError(msg, "agent", payer=payer)
-                spent, held = _totals(conn, day, None)
-                if spent + held + amount_pusd > install_budget:
-                    msg = _refusal(
-                        "daily budget of the installation",
-                        install_budget,
-                        spent,
-                        held,
-                        amount_pusd,
-                    )
-                    return BudgetExceededError(msg, "installation")
+                refused = _refused(conn, day, budgets, amount_pusd, spec.agent_id)
+                if refused is not None:
+                    return refused
                 cur = conn.execute(
                     "INSERT INTO budget_reservations"
                     " (created_at, budget_day, agent_id, amount_pusd)"
@@ -471,18 +465,11 @@ class Meter:
         installation. A budget is spent while its rest is 0 or less. A new
         budget day, a higher budget or freed reservations make it free
         again. A budget is also spent while a refusal of today
-        (``budget_holds``) needed more than the rest, for ``HOLD_TTL`` from
-        the refusal (TASK-164). Empty when every budget is free."""
+        (``budget_holds``) needed more than the rest, until a budget check
+        deletes the hold (``settle_hold``, TASK-164). Empty when every
+        budget is free."""
         day = self.today()
-        now = self._clock()
-        payers = [
-            agent_id,
-            *await self._db.run(lambda c: _ancestors(c, agent_id)),
-        ]
-        budgets: list[tuple[str | None, int]] = [
-            (a, to_pusd(await self.agent_budget_usd(a))) for a in payers
-        ]
-        budgets.append((None, to_pusd(self.installation_budget_usd())))
+        budgets = [(p, await self._budget_of(p)) for p in await self.payers(agent_id)]
         resets_at = self.resets_at()
 
         def run(conn: sqlite3.Connection) -> list[SpentBudget]:
@@ -491,13 +478,11 @@ class Meter:
                 spent, held = _totals(conn, day, payer)
                 rest = budget - spent - held
                 row = conn.execute(
-                    "SELECT needed_pusd, held_at FROM budget_holds"
+                    "SELECT needed_pusd FROM budget_holds"
                     " WHERE payer = ? AND budget_day = ?",
                     (_payer_key(payer), day),
                 ).fetchone()
-                needed = None
-                if row is not None and _hold_live(row[1], now):
-                    needed = int(row[0])
+                needed = None if row is None else int(row[0])
                 if rest > 0 and (needed is None or rest >= needed):
                     continue
                 found.append(
@@ -512,6 +497,72 @@ class Meter:
                     )
                 )
             return found
+
+        return await self._db.run(run)
+
+    async def payers(self, agent_id: str) -> list[str | None]:
+        """The budgets that the calls of ``agent_id`` pay from: the agent,
+        each ancestor (the parent first), then the installation (``None``)."""
+        ancestors = await self._db.run(lambda c: _ancestors(c, agent_id))
+        return [agent_id, *ancestors, None]
+
+    async def _budget_of(self, payer: str | None) -> int:
+        """The daily budget of an agent, or of the installation (``None``),
+        in pico-USD."""
+        if payer is None:
+            return to_pusd(self.installation_budget_usd())
+        return to_pusd(await self.agent_budget_usd(payer))
+
+    async def due_holds(self) -> list[str | None]:
+        """The payers whose hold of today is due for a budget check
+        (TASK-164): the hold is ``HOLD_CHECK_INTERVAL`` old or older, and
+        the rest of the budget is more than 0. A budget with no rest stays
+        spent with no check. A hold time that the app cannot read is due."""
+        day = self.today()
+        now = self._clock()
+        rows = await self._db.run(
+            lambda c: c.execute(
+                "SELECT payer, held_at FROM budget_holds WHERE budget_day = ?",
+                (day,),
+            ).fetchall()
+        )
+        due = [_payer_of(key) for key, held_at in rows if _hold_due(held_at, now)]
+        budgets = [(p, await self._budget_of(p)) for p in due]
+
+        def run(conn: sqlite3.Connection) -> list[str | None]:
+            found: list[str | None] = []
+            for payer, budget in budgets:
+                spent, held = _totals(conn, day, payer)
+                if budget - spent - held > 0:
+                    found.append(payer)
+            return found
+
+        return await self._db.run(run)
+
+    async def settle_hold(self, payer: str | None, needed_pusd: int | None) -> bool:
+        """The budget check of the hold of ``payer`` (TASK-164).
+        ``needed_pusd`` is the largest estimate of the next call of the
+        agents that the hold stops, or ``None`` when the app has no
+        estimate. Delete the hold when there is no estimate or when the
+        estimate fits the rest, and return True. Else store the estimate
+        and the time of the check, and return False."""
+        day = self.today()
+        now = self._clock().isoformat()
+        budget = await self._budget_of(payer)
+        key = _payer_key(payer)
+
+        def run(conn: sqlite3.Connection) -> bool:
+            with transaction(conn):
+                spent, held = _totals(conn, day, payer)
+                if needed_pusd is None or spent + held + needed_pusd <= budget:
+                    conn.execute("DELETE FROM budget_holds WHERE payer = ?", (key,))
+                    return True
+                conn.execute(
+                    "UPDATE budget_holds SET needed_pusd = ?, held_at = ?"
+                    " WHERE payer = ? AND budget_day = ?",
+                    (needed_pusd, now, key, day),
+                )
+                return False
 
         return await self._db.run(run)
 
@@ -714,13 +765,49 @@ def _payer_key(agent_id: str | None) -> str:
     return "installation" if agent_id is None else f"agent:{agent_id}"
 
 
-def _hold_live(held_at: str, now: datetime) -> bool:
-    """True while a refusal of ``held_at`` holds its budget (``HOLD_TTL``).
-    A time that the app cannot read or compare holds nothing."""
+def _payer_of(key: str) -> str | None:
+    """The agent ID of a ``budget_holds.payer``, or ``None`` for the
+    installation."""
+    return None if key == "installation" else key.removeprefix("agent:")
+
+
+def _hold_due(held_at: str, now: datetime) -> bool:
+    """True when a hold of ``held_at`` is due for a budget check
+    (``HOLD_CHECK_INTERVAL``). A time that the app cannot read or compare
+    is due."""
     try:
-        return now - datetime.fromisoformat(held_at) < HOLD_TTL
+        return now - datetime.fromisoformat(held_at) >= HOLD_CHECK_INTERVAL
     except TypeError, ValueError:
-        return False
+        return True
+
+
+def _refused(
+    conn: sqlite3.Connection,
+    day: str,
+    budgets: list[tuple[str | None, int]],
+    amount: int,
+    agent_id: str | None,
+) -> BudgetExceededError | None:
+    """The refusal of a reservation of ``amount`` pico-USD, or ``None`` when
+    it fits. ``budgets`` are the payers and their budgets, the installation
+    (``None``) last. The first budget that it does not fit refuses it."""
+    for payer, budget in budgets:
+        spent, held = _totals(conn, day, payer)
+        if spent + held + amount <= budget:
+            continue
+        if payer is None:
+            msg = _refusal(
+                "daily budget of the installation", budget, spent, held, amount
+            )
+            return BudgetExceededError(msg, "installation")
+        name = (
+            f"daily budget of agent {agent_id}"
+            if payer == agent_id
+            else f"daily budget of the parent agent {payer}"
+        )
+        msg = _refusal(name, budget, spent, held, amount)
+        return BudgetExceededError(msg, "agent", payer=payer)
+    return None
 
 
 def _put_hold(

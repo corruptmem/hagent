@@ -661,3 +661,40 @@ async def test_a_new_conversation_drops_the_cached_plan(
     assert events == 0
     runs = await rig.runner.store(agent.id).list_runs()
     assert not any(META_CACHE in r.metadata for r in runs)
+
+
+# ------------------------------------------- budget check (TASK-164)
+
+
+async def test_a_refused_turn_gives_the_estimate_of_the_next_call(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-164: the meter refuses the first request of a turn. The runner
+    keeps the refused request, and its estimate of the next call is the
+    refused amount: the history is the same. A turn that ends ok forgets
+    it, so the check then has no estimate."""
+    _install(rig, monkeypatch)
+    model_for = rig.runner.parts.model_for
+
+    def small_budget(ref: Any, agent_id: str, /, **kw: Any) -> Any:
+        built = model_for(ref, agent_id, **kw)
+        assert isinstance(built, MeteredModel)
+        built.meter.set_agent_budgets({agent_id: budget[0]})
+        return built
+
+    budget = [0.000_001]
+    rig.runner.parts.model_for = small_budget
+    agent = await rig.agent()
+    outcome = await rig.turn(agent)
+    assert outcome.held, outcome.error
+    estimate = await rig.runner.next_call_pusd(agent)
+    assert estimate is not None
+
+    def needed(conn: Any) -> int:
+        return int(conn.execute("SELECT needed_pusd FROM budget_holds").fetchone()[0])
+
+    assert estimate == await rig.h.db.run(needed)
+    budget[0] = 10.0
+    outcome = await rig.turn(agent)
+    assert outcome.ok, outcome.error
+    assert await rig.runner.next_call_pusd(agent) is None

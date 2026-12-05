@@ -3705,13 +3705,29 @@ keys to HA and never writes them to logs.
 - A budget is spent while its rest is 0 or less. A refused reservation
   also holds its budget: while the rest is smaller than the refused
   amount, the budget counts as spent, and no turn starts only to fail at
-  its first call (TASK-131). The hold ends after 30 minutes
-  (`HOLD_TTL`). Then one turn tries again. If the call still does not fit,
-  the meter refuses it before any provider request, and the refusal holds
-  the budget again. An app start deletes all holds. So a hold from an
-  older, higher estimate cannot stop an agent for the rest of the day
-  (TASK-164). A budget with no rest stays spent until a new budget day, a
-  higher budget or freed reservations.
+  its first call (TASK-131).
+- A budget check ends a hold (TASK-164). A hold is due for a check 30
+  minutes (`HOLD_CHECK_INTERVAL`) after the refusal or after the last
+  check, while the budget has rest. The waker runs the check on its tick.
+  The check starts no turn, makes no provider call and writes no chat
+  message. For each code agent with a pending wake that pays from the
+  budget, it estimates the first model request of the next turn. The
+  estimate is the refused turn request (model, settings, tools and
+  instructions) with the history that the next turn sends and the prompt
+  of the refused request. `MeteredModel.reservation` and `Meter.estimate`
+  price it, as for a real request, so the check and the reservation
+  cannot drift. When the largest estimate fits the rest, the meter
+  deletes the hold, and the same tick starts the turns. Else the hold
+  stays with the new estimate and time.
+- The hold stays visible until a check deletes it: the stop state of the
+  chat and the repair issue `agent_budget_spent` do not flap.
+- A hold that the app cannot estimate ends at its check, as a plain
+  expiry: no pending code agent pays from it (for example, a refusal of a
+  pipeline agent or of a sub-agent call), or the runner knows no refused
+  turn request of the agent (the refused call was a compaction or a
+  sub-agent call). A budget with no rest gets no check. It stays spent
+  until a new budget day, a higher budget or freed reservations. An app
+  start deletes all holds.
 - Limits on self-scheduled invocations prevent runaway cost.
 - The guardrails of the core limit the models of the handlers, their price
   per token and the model calls of one invocation (section 7.5).

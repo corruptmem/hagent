@@ -293,7 +293,7 @@ from hagent_app.guardrails.runtime import clear_context, start_invocation
 from hagent_app.pins import store as pin_store
 from hagent_app.providers.allowed_models import ModelNotAllowedError, ModelUnknownError
 from hagent_app.providers.cache import CacheTable
-from hagent_app.providers.chat import MeteredModel
+from hagent_app.providers.chat import MeteredModel, RefusedRequest
 from hagent_app.providers.errors import (
     BudgetExceededError,
     PriceUnknownError,
@@ -1507,6 +1507,10 @@ class ConversationRunner:
         # The cache expiry plan of each agent, by the newest run of its
         # step store: a plan reads the snapshot only when that run changes.
         self._expiry: dict[str, tuple[str, _Expiry | None]] = {}
+        # The refused turn request of each agent that the budget holds
+        # (TASK-164): the budget check estimates the next call from it. In
+        # memory: an app start deletes all holds.
+        self._refused: dict[str, RefusedRequest] = {}
 
     def store(self, agent_id: str) -> ConversationStore:
         """The step store of ``agent_id``. Call ``prepare`` first."""
@@ -1725,6 +1729,44 @@ class ConversationRunner:
         finally:
             current_invocation.reset(invocation)
             current_purpose.reset(purpose)
+
+    # ------------------------------------------- budget check (TASK-164)
+
+    async def next_call_pusd(self, agent: Agent) -> int | None:
+        """The reservation in pico-USD of the first model request of the
+        next turn of ``agent``, with no turn and no provider call, or
+        ``None`` when the app cannot estimate it.
+
+        The estimate is the refused turn request (``RefusedRequest``: the
+        model, its settings, its tools and its instructions) with the
+        history that the next turn sends: the newest complete snapshot,
+        after a cache expiry or a turn compaction. The newest user prompt
+        of the refused request stands in for the next turn prompt.
+        ``MeteredModel.reservation`` and ``Meter.estimate`` price it, as
+        for the real request. ``None`` when no turn request of the agent
+        was refused since the app start (for example, the refused call was
+        a compaction or a sub-agent call), or for a model with no price."""
+        refused = self._refused.get(agent.id)
+        if refused is None:
+            return None
+        try:
+            await self.prepare(agent.id)
+            history = await self.history(agent.id)
+            return refused.next_call_pusd(history.messages)
+        except PriceUnknownError:
+            return None
+        except Exception:
+            _LOG.exception("code agent %s: the budget check estimate failed", agent.id)
+            return None
+
+    def _keep_refused(self, agent_id: str, err: BaseException | None) -> None:
+        """Keep the refused turn request of ``err`` for the budget check,
+        or forget the request of an earlier turn."""
+        request = getattr(err, "request", None)
+        if isinstance(request, RefusedRequest) and request.purpose == PURPOSE:
+            self._refused[agent_id] = request
+        else:
+            self._refused.pop(agent_id, None)
 
     # ------------------------------------------------ cache expiry (TASK-99)
 
@@ -2055,6 +2097,7 @@ class ConversationRunner:
         # The messages of the run, also of a run that fails, for the tool
         # calls of the trace (TASK-71).
         captured: list[ModelMessage] = []
+        refusal: BaseException | None = None
         prompt = turn_prompt(
             state,
             updates,
@@ -2087,6 +2130,7 @@ class ConversationRunner:
             # Also BudgetExceededError: the daily budget of the agent. The
             # budget holds the turn: its chat messages do not count it.
             held = isinstance(err, BudgetExceededError)
+            refusal = err if held else None
             error = error_text(err)
             request_id = provider_request_id(err)
         except (ModelAPIError, UnexpectedModelBehavior, AgentRunError) as err:
@@ -2098,7 +2142,11 @@ class ConversationRunner:
             # (TASK-90). The first error of the group is the error of the
             # turn, so a refusal keeps its prefix (TASK-88).
             first = _first_error(group)
-            held = any(isinstance(e, BudgetExceededError) for e in _leaf_errors(group))
+            refusal = next(
+                (e for e in _leaf_errors(group) if isinstance(e, BudgetExceededError)),
+                None,
+            )
+            held = refusal is not None
             error = error_text(first)
             request_id = provider_request_id(first)
         except Exception as err:
@@ -2106,6 +2154,7 @@ class ConversationRunner:
             error = f"{type(err).__name__}: {err}"
             request_id = provider_request_id(err)
         ok = error is None
+        self._keep_refused(agent.id, refusal)
         reply = cut_utf8(reply, MAX_REPLY_BYTES) if reply else None
         goal_open, progress = (
             (None, False) if goal is None else await goal.end(ok=ok, runaway=runaway)
