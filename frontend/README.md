@@ -335,8 +335,13 @@ the HA frontend, but it follows the light or dark mode of HA.
    System follows steps 1 and 2. A blocked storage keeps the setting for
    the page only.
 
-The UI loads no font file. `--hg-font-family` names Inter first and then
-the system fonts.
+The UI bundles two variable fonts from the npm packages
+`@fontsource-variable/inter` and `@fontsource-variable/jetbrains-mono`
+(TASK-162). Vite copies the font files into the build, with relative
+URLs, so that the fonts load through the HA Ingress path. Each font file
+covers one script (`unicode-range`), and the browser loads only the files
+that a page needs. `--hg-font-family` and `--hg-font-family-code` name the
+bundled font first and then the system fonts.
 
 ### Tokens
 

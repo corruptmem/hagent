@@ -700,9 +700,8 @@ function turnFoot(
   const times = `${clockTime(turn.started_at)}${turn.ended_at ? `–${clockTime(turn.ended_at)}` : ""}`;
   return (
     <p className={inline ? "meta turn-foot" : "meta"}>
-      {turn.status === "failed" || turn.status === "interrupted" ? (
-        <StatusChip tone={statusTone(turn.status)}>{turn.status}</StatusChip>
-      ) : null}
+      {/* TASK-162: a stopped or failed turn has its red box and the
+       * Stopped chip in the step bar; the foot shows no status chip. */}
       <span title={`Turn ${turnLabel(turn)}, ${when(turn.started_at)}`}>
         {ctx.agentName} · {times}
       </span>

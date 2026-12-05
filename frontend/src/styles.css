@@ -6011,3 +6011,708 @@ button.turn-steps-toggle:hover:not(:disabled) {
     grid-area: actions;
   }
 }
+
+/* ------------------------------------------- Chat redesign (TASK-162) */
+
+/* A small tone chip: "Added", "Stopped", "client updated". */
+.chip[class*="tone-"] {
+  min-height: 20px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--hg-radius-pill);
+  font-size: var(--hg-font-size-xs);
+  font-weight: var(--hg-font-weight-semibold);
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
+.chip.tone-neutral {
+  background: var(--hg-color-neutral-tint);
+  color: var(--hg-color-text-muted);
+}
+
+.chip.tone-primary {
+  background: var(--hg-color-primary-tint);
+  color: var(--hg-color-primary-text);
+}
+
+.chip.tone-success {
+  background: var(--hg-color-success-tint);
+  color: var(--hg-color-success-text);
+}
+
+.chip.tone-warning {
+  background: var(--hg-color-warning-tint);
+  color: var(--hg-color-warning-text);
+}
+
+.chip.tone-error {
+  background: var(--hg-color-error-tint);
+  color: var(--hg-color-error-text);
+}
+
+.chip.tone-info {
+  background: var(--hg-color-info-tint);
+  color: var(--hg-color-info-text);
+}
+
+/* A square icon tile in front of a section or a note. */
+.tile {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: var(--hg-color-surface-sunken);
+  color: var(--hg-color-text-muted);
+}
+
+.tile.tone-primary {
+  background: var(--hg-color-primary-tint);
+  color: var(--hg-color-primary-text);
+}
+
+.tile.tone-warning {
+  background: var(--hg-color-warning-tint);
+  color: var(--hg-color-warning-text);
+}
+
+.tile.tone-error {
+  background: var(--hg-color-error-tint);
+  color: var(--hg-color-error-text);
+}
+
+.tile.tone-success {
+  background: var(--hg-color-success-tint);
+  color: var(--hg-color-success-text);
+}
+
+.tile.tone-info {
+  background: var(--hg-color-info-tint);
+  color: var(--hg-color-info-text);
+}
+
+/* The turn-start pill: the parts with dots between them. */
+.marker-pill {
+  max-width: calc(100% - 40px);
+  flex-wrap: wrap;
+  justify-content: center;
+  row-gap: 0;
+  padding: 3px 12px;
+  line-height: 20px;
+}
+
+.pill-part {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+/* The turn-start card: one section per source. */
+.start-card {
+  display: flex;
+  flex-direction: column;
+  margin: -8px 0 0;
+  padding: 4px 16px;
+  border-radius: 12px;
+  background: var(--hg-color-surface);
+  box-shadow: var(--hg-elevation-card);
+}
+
+.start-section {
+  padding: 12px 0;
+}
+
+.start-section + .start-section {
+  border-top: 1px solid var(--hg-color-divider);
+}
+
+.start-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 6px;
+}
+
+.start-title {
+  font-weight: var(--hg-font-weight-semibold);
+}
+
+.start-title code {
+  padding: 0;
+  background: none;
+  font-weight: var(--hg-font-weight-medium);
+}
+
+.start-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+}
+
+/* A label above its value, at every width. */
+.start-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.start-row dt {
+  font-size: var(--hg-font-size-xs);
+  letter-spacing: var(--hg-letter-spacing-caps);
+  text-transform: uppercase;
+}
+
+.start-row dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.start-row code,
+.start-files code,
+.change-row code {
+  padding: 0;
+  background: none;
+  font-size: var(--hg-font-size-s);
+}
+
+.start-link {
+  align-self: flex-start;
+  font-size: var(--hg-font-size-s);
+}
+
+.quote {
+  margin: 0;
+  padding: 2px 0 2px 10px;
+  border-left: 2px solid var(--hg-color-border);
+  color: var(--hg-color-text);
+  white-space: pre-wrap;
+}
+
+.start-case {
+  max-height: 14em;
+  margin: 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border-radius: var(--hg-radius-m);
+  background: var(--hg-color-surface-code);
+  font-size: var(--hg-font-size-code);
+  white-space: pre-wrap;
+}
+
+.start-changes,
+.start-files,
+.change-lines,
+.fold-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.start-changes li,
+.start-files li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.change-lines {
+  color: var(--hg-color-text-muted);
+  font-family: var(--hg-font-family-code);
+  font-size: var(--hg-font-size-code);
+}
+
+.change-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  min-width: 0;
+  padding: 2px 0;
+}
+
+.fold-link {
+  align-self: flex-start;
+  margin-top: 2px;
+  font-size: var(--hg-font-size-s);
+}
+
+.fold-list {
+  padding: 4px 0 0 10px;
+  border-left: 2px solid var(--hg-color-divider);
+}
+
+.error-text {
+  padding: 0;
+  background: none;
+  color: var(--hg-color-error-text);
+  white-space: pre-wrap;
+}
+
+.truncate {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+  white-space: nowrap;
+}
+
+/* The pipeline trigger card: a label above its value (TASK-162). */
+.trigger-row {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+}
+
+.trigger-row dt {
+  font-size: var(--hg-font-size-xs);
+  letter-spacing: var(--hg-letter-spacing-caps);
+  text-transform: uppercase;
+}
+
+/* A stopped or failed turn: one plain sentence in a red box. */
+.stop-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--hg-color-error-tint);
+  color: var(--hg-color-error-text);
+}
+
+.stop-box > .icon {
+  flex: none;
+  margin-top: 3px;
+}
+
+.stop-box p {
+  margin: 0;
+  color: var(--hg-color-text);
+}
+
+.stop-box strong {
+  color: var(--hg-color-error-text);
+}
+
+/* A note between the groups of steps, in time order. */
+.step-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 6px 0;
+}
+
+.step-note .tile {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+}
+
+.step-note-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.step-note-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.step-note-title {
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+  font-weight: var(--hg-font-weight-semibold);
+}
+
+.step-note-text {
+  font-size: var(--hg-font-size-s);
+  overflow-wrap: anywhere;
+}
+
+.step-note-text > :first-child {
+  margin-top: 0;
+}
+
+.step-note-text > :last-child {
+  margin-bottom: 0;
+}
+
+.step-note-count {
+  flex: none;
+}
+
+/* The status next to Send and its popover. */
+.status-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+button.status-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--hg-radius-pill);
+  background: none;
+  box-shadow: none;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+button.status-button:hover:not(:disabled),
+button.status-button[aria-expanded="true"] {
+  background: var(--hg-color-hover);
+  color: var(--hg-color-text);
+}
+
+.status-ring {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.status-ring circle {
+  fill: none;
+  stroke-width: 4;
+}
+
+.status-ring .ring-track {
+  stroke: var(--hg-color-divider);
+}
+
+.status-ring .ring-fill {
+  stroke: var(--hg-color-primary);
+  stroke-linecap: round;
+}
+
+.status-ring.tone-warning .ring-fill {
+  stroke: var(--hg-color-warning);
+}
+
+.status-ring.tone-error .ring-fill {
+  stroke: var(--hg-color-error);
+}
+
+.status-divider {
+  width: 1px;
+  height: 14px;
+  background: var(--hg-color-border);
+}
+
+.status-budget {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.status-budget .meter-bar {
+  width: 28px;
+}
+
+.meter-bar {
+  display: block;
+  height: 4px;
+  overflow: hidden;
+  border-radius: var(--hg-radius-pill);
+  background: var(--hg-color-divider);
+}
+
+.meter-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--hg-color-primary);
+}
+
+.meter-fill.tone-warning {
+  background: var(--hg-color-warning);
+}
+
+.meter-fill.tone-error {
+  background: var(--hg-color-error);
+}
+
+.status-pop {
+  position: absolute;
+  z-index: 20;
+  right: -40px;
+  bottom: calc(100% + 10px);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(320px, calc(100vw - 24px));
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--hg-color-surface-raised);
+  box-shadow: var(--hg-elevation-menu);
+  font-size: var(--hg-font-size-s);
+}
+
+.pop-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pop-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--hg-color-divider);
+}
+
+.pop-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.pop-title {
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-xs);
+  font-weight: var(--hg-font-weight-semibold);
+  letter-spacing: var(--hg-letter-spacing-caps);
+  text-transform: uppercase;
+}
+
+.pop-head .link,
+.pop-link {
+  min-height: 0;
+  font-size: var(--hg-font-size-s);
+}
+
+.pop-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pop-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pop-label {
+  color: var(--hg-color-text-muted);
+}
+
+.pop-value {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+/* The composer is exactly as wide as the column of the chat. */
+.composer,
+.composer-box {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.composer-row {
+  min-width: 0;
+}
+
+.composer-row > * {
+  flex-shrink: 0;
+}
+
+/* The model picker gives way first: its name shortens with an
+ * ellipsis, so that the status and Send stay whole at 390 px. */
+.composer-row > .model-picker {
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+.composer-row .model-chip {
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.composer-row .model-chip > * {
+  flex-shrink: 0;
+}
+
+.composer-row .model-chip > .model-chip-name {
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+@media (max-width: 720px) {
+  .start-card {
+    padding: 2px 12px;
+  }
+
+  .status-pop {
+    position: fixed;
+    right: 12px;
+    bottom: calc(96px + env(safe-area-inset-bottom));
+    left: 12px;
+    width: auto;
+  }
+
+  /* The touch target of the status button. */
+  button.status-button {
+    min-height: 44px;
+    padding: 0 6px;
+  }
+
+  .status-budget .meter-bar {
+    display: none;
+  }
+}
+
+/* ------------------------------------- Frosted dark theme (TASK-162) */
+
+/* The design boards: a dark grey page with soft colour glows, a faint
+ * dot grid and a grain layer. Cards are glass: a translucent fill, a thin
+ * light edge and a blur. A popover is near solid, so that its text stays
+ * readable over the chat. The light theme does not change. */
+
+:root[data-scheme="dark"] body {
+  background:
+    radial-gradient(
+      620px 460px at 10% 2%,
+      rgba(130, 130, 238, 0.16) 0%,
+      rgba(130, 130, 238, 0) 70%
+    ),
+    radial-gradient(
+      560px 520px at 96% 26%,
+      rgba(196, 96, 176, 0.08) 0%,
+      rgba(196, 96, 176, 0) 70%
+    ),
+    radial-gradient(
+      700px 560px at 30% 64%,
+      rgba(110, 110, 230, 0.05) 0%,
+      rgba(110, 110, 230, 0) 70%
+    ),
+    radial-gradient(
+      620px 520px at 88% 92%,
+      rgba(240, 168, 48, 0.06) 0%,
+      rgba(240, 168, 48, 0) 70%
+    ),
+    radial-gradient(rgba(255, 255, 255, 0.055) 1px, transparent 1.2px) 0 0 /
+      22px 22px,
+    var(--hg-color-bg);
+  background-attachment: fixed;
+}
+
+/* The grain layer. It never takes a pointer event. */
+:root[data-scheme="dark"] body::before {
+  position: fixed;
+  z-index: 0;
+  inset: 0;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='220' height='220'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.72' numOctaves='4' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.55 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+  background-size: 220px 220px;
+  content: "";
+  mix-blend-mode: overlay;
+  opacity: 0.14;
+  pointer-events: none;
+}
+
+:root[data-scheme="dark"] #root {
+  position: relative;
+  z-index: 1;
+}
+
+:root[data-scheme="dark"] .topbar {
+  border-bottom-color: rgba(255, 255, 255, 0.08);
+  background: rgba(36, 36, 42, 0.4);
+  -webkit-backdrop-filter: blur(20px) saturate(1.3);
+  backdrop-filter: blur(20px) saturate(1.3);
+}
+
+:root[data-scheme="dark"] .composer {
+  background: linear-gradient(transparent, rgba(28, 28, 33, 0.85) 24px);
+}
+
+/* Glass cards. */
+:root[data-scheme="dark"]
+  :is(
+    .card,
+    .start-card,
+    .op-bubble,
+    .composer-box,
+    .pinned-bar,
+    .trigger-card
+  ) {
+  background: var(--hg-glass-surface)
+    linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.07),
+      rgba(255, 255, 255, 0) 42%
+    );
+  box-shadow: var(--hg-glass-edge);
+  -webkit-backdrop-filter: var(--hg-glass-blur);
+  backdrop-filter: var(--hg-glass-blur);
+}
+
+:root[data-scheme="dark"] .composer-box:focus-within {
+  box-shadow:
+    var(--hg-glass-edge),
+    0 0 0 1px rgba(130, 130, 238, 0.45);
+}
+
+:root[data-scheme="dark"] :is(.turn-steps, .marker-pill, .agent-tabs) {
+  background: var(--hg-glass-sunken);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.1);
+  -webkit-backdrop-filter: var(--hg-glass-blur);
+  backdrop-filter: var(--hg-glass-blur);
+}
+
+/* Popovers and menus: near solid. */
+:root[data-scheme="dark"]
+  :is(.status-pop, .slash-palette, .menu, [role="menu"]) {
+  background: var(--hg-glass-raised);
+  box-shadow: var(--hg-glass-pop);
+  -webkit-backdrop-filter: var(--hg-glass-blur);
+  backdrop-filter: var(--hg-glass-blur);
+}
+
+/* The selected tab: a light glass pill with a soft glow. */
+:root[data-scheme="dark"] .agent-tabs a.active {
+  background: rgba(255, 255, 255, 0.1);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 0 0 0.5px rgba(255, 255, 255, 0.14),
+    0 4px 14px rgba(130, 130, 238, 0.18);
+}
+
+/* The Send button: a gradient with a glow. */
+:root[data-scheme="dark"] .composer-send:not(:disabled) {
+  background: linear-gradient(135deg, #8f8ff4, #5a5ad8 60%, #7a4fd0);
+  box-shadow:
+    0 0 0 0.5px rgba(255, 255, 255, 0.25) inset,
+    0 4px 14px rgba(110, 110, 240, 0.28);
+}
+
+:root[data-scheme="dark"] .chip[class*="tone-"] {
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.1);
+}

@@ -104,7 +104,7 @@ function Section({
 }
 
 /** One row: the label above its value. */
-function Kv({ label, children }: { label: string; children: ReactNode }) {
+function Kv({ label, children }: { label: ReactNode; children: ReactNode }) {
   return (
     <div className="start-row">
       <dt className="meta">{label}</dt>
@@ -369,11 +369,7 @@ function OldScheduleSection({ source }: { source: TranscriptSource }) {
       icon="clock"
       tone="neutral"
       label="Schedule from before triggers"
-      title={
-        <>
-          Schedule <code>schedule</code>
-        </>
-      }
+      title="Schedule"
       chips={<Chip>{TURN_TEXT.oldSchedule}</Chip>}
       meta={
         data.at ? (
@@ -383,10 +379,12 @@ function OldScheduleSection({ source }: { source: TranscriptSource }) {
         ) : null
       }
     >
-      <Kv label="Schedule">
-        {spec ? <code>{spec}</code> : null}
-        <span className="meta"> {TURN_TEXT.oldScheduleNote}</span>
-      </Kv>
+      {spec ? (
+        <Kv label="Schedule">
+          <code>{spec}</code>
+        </Kv>
+      ) : null}
+      <p className="meta">{TURN_TEXT.oldScheduleNote}</p>
     </Section>
   );
 }
@@ -631,13 +629,13 @@ function Items({ items }: { items: UpdateItem[] }) {
 }
 
 function UpdateEvent({ event }: { event: TranscriptUpdate }) {
-  const label = clockTime(event.at);
+  const time = clockTime(event.at);
   if (event.kind === "client_updated")
-    return <Kv label={label}>{TURN_TEXT.clientUpdated}</Kv>;
+    return <Kv label={`Client updated ${time}`}>{TURN_TEXT.clientUpdated}</Kv>;
   if (event.kind === "agent_toml_apply_failed")
     return (
       <>
-        <Kv label="Error">
+        <Kv label={`Failed ${time}`}>
           <code className="error-text">{event.error ?? "?"}</code>
         </Kv>
         <Kv label="In force">{TURN_TEXT.applyFailed}</Kv>
@@ -649,7 +647,19 @@ function UpdateEvent({ event }: { event: TranscriptUpdate }) {
       </>
     );
   return (
-    <Kv label={label}>
+    <Kv
+      label={
+        <>
+          Applied {time}
+          {event.commit ? (
+            <>
+              {" · commit "}
+              <code>{event.commit.slice(0, 7)}</code>
+            </>
+          ) : null}
+        </>
+      }
+    >
       {event.items ? (
         <Items items={event.items} />
       ) : (

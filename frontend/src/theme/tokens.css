@@ -71,66 +71,84 @@
 }
 
 :root[data-scheme="dark"] {
-  --hg-color-bg: #0e0e11;
-  --hg-color-surface: #17171b;
-  --hg-color-surface-raised: #1f1f24;
-  --hg-color-surface-sunken: #121215;
-  --hg-color-surface-code: #121216;
-  --hg-color-nav-bg: #121215;
-  --hg-color-nav-text: #c8c8d0;
+  /* TASK-162: the frosted dark theme of the design boards. A neutral grey,
+   * one step lighter than before, with glass surfaces. The tokens hold
+   * the opaque colour of each glass surface over the page, for the
+   * contrast check; styles.css ("Frosted dark theme") paints the glass. */
+  --hg-color-bg: #1c1c21;
+  --hg-color-surface: #2f2f34;
+  --hg-color-surface-raised: #323238;
+  --hg-color-surface-sunken: #2b2b2f;
+  --hg-color-surface-code: #242429;
+  --hg-color-nav-bg: #222227;
+  --hg-color-nav-text: #d4d4dc;
 
-  --hg-color-text: #ececf1;
-  --hg-color-text-muted: #a3a3ae;
-  --hg-color-text-disabled: #5c5c66;
+  --hg-color-text: #ededf1;
+  --hg-color-text-muted: #b0b0ba;
+  --hg-color-text-disabled: #85858f;
 
-  --hg-color-primary: #8b8cf2;
-  --hg-color-primary-text: #a5a6ff;
-  --hg-color-primary-fill: #5b5bd6;
-  --hg-color-primary-fill-hover: #4c4cc4;
+  --hg-color-primary: #8282ee;
+  --hg-color-primary-text: #b4b4f8;
+  --hg-color-primary-fill: #6363dd;
+  --hg-color-primary-fill-hover: #5757cf;
   --hg-color-on-primary: #ffffff;
-  --hg-color-primary-tint: rgba(139, 140, 242, 0.14);
-  --hg-color-primary-tint-strong: rgba(139, 140, 242, 0.24);
-  --hg-color-hover: rgba(236, 236, 241, 0.06);
+  --hg-color-primary-tint: rgba(130, 130, 238, 0.16);
+  --hg-color-primary-tint-strong: rgba(130, 130, 238, 0.2);
+  --hg-color-hover: rgba(255, 255, 255, 0.07);
 
-  --hg-color-error: #f0606d;
-  --hg-color-error-text: #ff8a94;
-  --hg-color-error-tint: rgba(240, 96, 109, 0.15);
-  --hg-color-warning: #f0b43c;
-  --hg-color-warning-text: #f5c463;
-  --hg-color-warning-tint: rgba(240, 180, 60, 0.14);
-  --hg-color-success: #4cc27b;
+  --hg-color-error: #f06470;
+  --hg-color-error-text: #f58a93;
+  --hg-color-error-tint: rgba(240, 100, 112, 0.14);
+  --hg-color-warning: #f0a830;
+  --hg-color-warning-text: #f3c172;
+  --hg-color-warning-tint: rgba(240, 168, 48, 0.16);
+  --hg-color-success: #4cc47e;
   --hg-color-success-text: #6fd697;
-  --hg-color-success-tint: rgba(76, 194, 123, 0.14);
+  --hg-color-success-tint: rgba(76, 196, 126, 0.16);
   --hg-color-info: #5aa6f0;
-  --hg-color-info-text: #84bdf5;
+  --hg-color-info-text: #8cc2f6;
   --hg-color-info-tint: rgba(90, 166, 240, 0.14);
-  --hg-color-neutral-tint: rgba(236, 236, 241, 0.09);
+  --hg-color-neutral-tint: rgba(255, 255, 255, 0.08);
   --hg-color-accent-text: #ee8acb;
 
-  --hg-color-divider: #26262c;
-  --hg-color-border: #2e2e35;
-  --hg-color-border-control: #6c6c78;
-  --hg-color-focus: #a5a6ff;
+  --hg-color-divider: rgba(255, 255, 255, 0.09);
+  --hg-color-border: rgba(255, 255, 255, 0.16);
+  --hg-color-border-control: #80808c;
+  --hg-color-focus: #a9a9f6;
 
-  --hg-color-diff-add: rgba(76, 194, 123, 0.13);
-  --hg-color-diff-del: rgba(240, 96, 109, 0.13);
-  --hg-color-diff-hunk: rgba(139, 140, 242, 0.12);
+  --hg-color-diff-add: rgba(76, 196, 126, 0.13);
+  --hg-color-diff-del: rgba(240, 100, 112, 0.13);
+  --hg-color-diff-hunk: rgba(130, 130, 238, 0.12);
 
   --hg-scrim: rgba(0, 0, 0, 0.6);
-  --hg-shadow-color: rgba(0, 0, 0, 0.4);
-  --hg-shadow-color-strong: rgba(0, 0, 0, 0.6);
+  --hg-shadow-color: rgba(0, 0, 0, 0.25);
+  --hg-shadow-color-strong: rgba(0, 0, 0, 0.5);
+
+  /* The glass fills and edges. A popover is near solid (0.92). */
+  --hg-glass-surface: rgba(255, 255, 255, 0.085);
+  --hg-glass-sunken: rgba(255, 255, 255, 0.065);
+  --hg-glass-raised: rgba(50, 50, 58, 0.92);
+  --hg-glass-edge:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.16), 0 10px 30px rgba(0, 0, 0, 0.25);
+  --hg-glass-pop:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 24px 60px rgba(0, 0, 0, 0.5),
+    0 0 0 0.5px rgba(255, 255, 255, 0.2);
+  --hg-glass-blur: blur(24px) saturate(1.4);
 
   color-scheme: dark;
 }
 
 :root {
-  /* Type. A system font stack: the UI loads no font file. */
+  /* Type. The UI bundles Inter and JetBrains Mono (TASK-162), so that the
+   * text looks the same in each browser. The system fonts are the
+   * fallback. */
   --hg-font-family:
-    "Inter", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue",
-    Arial, sans-serif;
+    "Inter Variable", "Inter", system-ui, -apple-system, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
   --hg-font-family-code:
-    "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas,
-    "Liberation Mono", monospace;
+    "JetBrains Mono Variable", "JetBrains Mono", "SF Mono", ui-monospace, Menlo,
+    Consolas, "Liberation Mono", monospace;
   --hg-font-size-xs: 11px;
   --hg-font-size-s: 12.5px;
   --hg-font-size-m: 14px;
