@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-05 01:10'
-updated_date: '2026-12-05 12:12'
+updated_date: '2026-12-05 13:33'
 labels: []
 dependencies:
   - TASK-157
@@ -39,3 +39,9 @@ The operator finds approvals and the guard judge too unreliable. Remove approval
 6. One migration: backups, audit rows for pending held calls and requests, drop tables and settings.
 7. Frontend, docs (new superseding ADR), client regen, changelog fragment.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Built on branch remove-approvals in 7 commits (8d711bd9 guard judge, 7c81bafa change requests, 0f266530 approvals and stall pin, aae80414 frontend, 480b3200 client, e6fd4165 skill and prompt texts, 85911b04 docs and ADR). Migration 20261205123517_remove_approvals with revert file: backups of approval_requests, approval_answers, code_requests, the two settings and the approval rules; denied audit rows (approvals_removed) for pending items; a pending stall question becomes a pin with the same ID. Live data (read-only): 19 approval requests, 0 pending, 0 stall questions; 5 change requests, 0 pending or applying. Retired tools fail with tool_removed and keep their client signatures. Guarded changes moved to the Code tab. Link hello always sends approval_delivery: []; integration unchanged. Tests: all touched app test files (1917 passed), npm run check (546 passed), ruff, ruff format, mypy strict. Open: dead request_decision wake code left in code/waker.py and code/wakes.py (TASK-160 area); manage changes of another agent are not watched by the automatic rollback and now have no person gate.
+<!-- SECTION:NOTES:END -->
