@@ -197,6 +197,14 @@ class CatalogueLister(Protocol):
     ) -> dict[str, Any]: ...
 
 
+class ModelKnown(Protocol):
+    """``ProvidersComponent.model_known``."""
+
+    def __call__(
+        self, provider: str, model: str, *, decision: bool = False
+    ) -> bool: ...
+
+
 class ModelAccess:
     """Model calls for handlers and tools. See the module docstring.
 
@@ -205,19 +213,29 @@ class ModelAccess:
     makes the calls that need it fail with ``unavailable``.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - one argument for each part
         self,
         model_for: ModelFactory | None = None,
         decisions: Callable[[], DecisionClient] | None = None,
         history: TurnHistory | None = None,
         skills: Callable[[], SkillAccess | None] | None = None,
         catalogue: CatalogueLister | None = None,
+        *,
+        known: ModelKnown | None = None,
     ) -> None:
         self.model_for = model_for
         self.decisions = decisions
         self.history = history
         self.skills = skills
         self.catalogue = catalogue
+        self.known = known
+
+    def model_known(self, provider: str, model: str, *, decision: bool = False) -> bool:
+        """True when the app knows the model (TASK-157), or when no check
+        is set. A pipeline write refuses a model that it does not know."""
+        if self.known is None:
+            return True
+        return self.known(provider, model, decision=decision)
 
     def _factory(self) -> ModelFactory:
         if self.model_for is None:

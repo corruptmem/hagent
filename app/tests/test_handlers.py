@@ -39,7 +39,11 @@ from hagent_app.app import App, default_components
 from hagent_app.backtest import BacktestComponent
 from hagent_app.config import DATABASE_FILE, Config
 from hagent_app.pipeline.handover import NOTICE_KEY
-from hagent_app.pipeline.models import MAX_TOOL_RESULT_CHARS, cut_tool_result
+from hagent_app.pipeline.models import (
+    MAX_TOOL_RESULT_CHARS,
+    ModelAccess,
+    cut_tool_result,
+)
 from hagent_app.providers import (
     ConfigKeySource,
     Meter,
@@ -190,6 +194,17 @@ class Env:
         result = await self.call(agent, tool, args)
         assert result.ok, (tool, result.error_code, result.error)
         return result.data
+
+    async def add_stale_handler(self, agent: Agent, spec: dict[str, Any]) -> str:
+        """Add an active handler with no known-model check at the write: a
+        model that left the catalogue after the write (TASK-157)."""
+        models = self.tools.models
+        assert isinstance(models, ModelAccess)
+        known, models.known = models.known, None
+        try:
+            return await self.add_handler(agent, spec)
+        finally:
+            models.known = known
 
     async def add_handler(
         self, agent: Agent, spec: dict[str, Any], state: str = "active"
@@ -710,7 +725,7 @@ async def test_a_decision_handler_with_a_refused_model_never_calls_it(
         },
         "result": "{{ 'yes' if answers.warm.probability > 0.5 else 'no' }}",
     }
-    await env.add_handler(agent, spec)
+    await env.add_stale_handler(agent, spec)
     env.allowed[:] = allowed
     result = await env.invoke(agent)
     assert result.path == "agent_turn"
@@ -968,11 +983,18 @@ async def test_ask_model_and_decide_call_allowed_models_and_count_cost(
 
 
 async def test_a_handler_with_an_unknown_model_never_calls_it(env: Env) -> None:
-    """TASK-157: the pipeline takes a handler with any model, but the call
-    fails before the provider when the app does not know the model."""
+    """TASK-157: the write refuses a model that the app does not know. A
+    model that leaves the catalogue after the write fails at the call,
+    before the provider."""
     agent = await env.agent()
     unknown = {"provider": "openai", "model": "gpt-no-such-model"}
-    await env.add_handler(agent, _model_spec(model=unknown))
+    refused = await env.call(
+        agent,
+        "self.change_pipeline",
+        {"changes": [{"op": "add", "spec": _model_spec(model=unknown)}], "reason": "r"},
+    )
+    assert (refused.ok, refused.error_code) == (False, "model_unknown")
+    await env.add_stale_handler(agent, _model_spec(model=unknown))
     result = await env.invoke(agent)
     assert result.path == "agent_turn"
     [step] = list(result.handler_chain)

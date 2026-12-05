@@ -28,7 +28,7 @@ configuration:
         description: The longest time for one chat request, retries included. The default is 900.
       genai_prices_auto_update:
         name: Update the genai-prices table
-        description: Fetch new model prices from GitHub each day.
+        description: Fetch new model prices and models from GitHub each hour. On by default.
   link:
     name: Integration link
     description: How the hagent integration finds the app.

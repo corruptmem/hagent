@@ -22,7 +22,9 @@ The **lifetime table** says which models support which lifetimes, in
 which request form, and what a cache write costs for each lifetime (a
 multiple of the input rate). Family rules (``rule_entry``, TASK-156) give
 the entry of a model from its ID, so a new model of a known family needs no
-code change. Neither genai-prices nor the Pydantic AI profiles state the
+code change. A rule applies only to a model of the model catalogue
+(``catalogue.py``), or to its twin, so that a typing error in a model ID
+gets no entry. Neither genai-prices nor the Pydantic AI profiles state the
 request form, so the rules stay app code. The ``cache_lifetime_overrides``
 setting adds or replaces entries, keyed by ``"<provider>:<model>"``. An
 entry with no lifetimes removes the support of a model.
@@ -40,7 +42,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Literal, cast, get_args
 
-from hagent_app.providers.families import chat_capable
+from hagent_app.providers.families import chat_capable, twin
 
 if TYPE_CHECKING:
     from hagent_app.providers.catalogue import ModelCatalogue
@@ -149,17 +151,77 @@ _ANTHROPIC = _entry(
 # ("-sol", "-mini", "-2025-08-07"). An OpenRouter ID can end in a variant
 # (":free").
 _GPT = re.compile(r"gpt-(?P<major>[0-9]+)(?:\.(?P<minor>[0-9]+))?(?P<suffix>-.*)?")
+# A dated snapshot: "-YYYY-MM-DD" at the end of the ID.
+_DATE = re.compile(r"-[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+# A named tier of GPT-5.6 and later ("sol", "luna", "terra", "astra"): one
+# word.
+_TIER = re.compile(r"[a-z]+")
+_SIZES = frozenset({"mini", "nano"})
+# Words that name a variant with other request fields, not a tier. The
+# rules give such a model no entry: it may refuse the cache field (HTTP 400).
+_NOT_TIERS = frozenset(
+    {
+        "api",
+        "audio",
+        "chat",
+        "codex",
+        "cyber",
+        "image",
+        "latest",
+        "max",
+        "oss",
+        "preview",
+        "pro",
+        "realtime",
+        "search",
+        "transcribe",
+        "tts",
+        "turbo",
+    }
+)
+_TIERS_FROM = (5, 6)
 _TTL_FROM = (5, 6)
 _RETENTION_FROM = (5, 0)
 _RETENTION_24H_ONLY = (5, 5)
+# An Anthropic Claude ID through OpenRouter: "anthropic/claude-" and words,
+# with the first number as the version ("claude-opus-5.5", "claude-3-haiku").
+_CLAUDE_VERSION = re.compile(r"-(?P<major>[0-9]+)(?:[.-]|$)")
+_CLAUDE_FROM = 3
+
+
+def _known_suffix(version: tuple[int, int], suffix: str) -> bool:
+    """True when ``suffix`` (after the version) is a known shape: none, a
+    size (``-mini``, ``-nano``), for GPT-5.6 and later a named tier and an
+    optional size, each with an optional date (``-YYYY-MM-DD``)."""
+    words = [w for w in _DATE.sub("", suffix).split("-") if w]
+    if words and words[-1] in _SIZES:
+        words.pop()
+    if not words:
+        return True
+    return (
+        version >= _TIERS_FROM
+        and len(words) == 1
+        and bool(_TIER.fullmatch(words[0]))
+        and words[0] not in _NOT_TIERS | _SIZES
+    )
 
 
 def _gpt_version(model: str) -> tuple[int, int] | None:
-    """The version of an OpenAI GPT chat model, as integers, or ``None``."""
+    """The version of an OpenAI GPT chat model of a known shape, as
+    integers, or ``None``."""
     match = _GPT.fullmatch(model)
     if match is None or not chat_capable(model):
         return None
-    return int(match["major"]), int(match["minor"] or 0)
+    version = int(match["major"]), int(match["minor"] or 0)
+    if not _known_suffix(version, match["suffix"] or ""):
+        return None
+    return version
+
+
+def _claude_rule(name: str) -> bool:
+    """True for an OpenRouter Claude ID of Claude 3 or later."""
+    match = _CLAUDE_VERSION.search(name.removeprefix("anthropic/claude"))
+    return match is not None and int(match["major"]) >= _CLAUDE_FROM
 
 
 def rule_entry(provider: str, model: str) -> CacheEntry | None:  # noqa: PLR0911
@@ -168,10 +230,16 @@ def rule_entry(provider: str, model: str) -> CacheEntry | None:  # noqa: PLR0911
     - OpenAI GPT-5.6 and later (``gpt-6``, ``gpt-6.2-sol``): ``openai_ttl``,
       directly and through OpenRouter (``openai/<model>``).
     - OpenAI GPT-5 to GPT-5.4: ``openai_retention``, only directly.
-    - OpenAI GPT-5.5 (``gpt-5.5``, ``gpt-5.5-pro``): ``openai_retention``
+    - OpenAI GPT-5.5 (``gpt-5.5``, ``gpt-5.5-mini``): ``openai_retention``
       with ``24h`` only, only directly.
-    - Anthropic Claude through OpenRouter (``anthropic/claude-*``):
-      ``anthropic_cache_control``.
+    - Anthropic Claude 3 and later through OpenRouter
+      (``anthropic/claude-*``): ``anthropic_cache_control``.
+
+    An OpenAI rule covers only known shapes of an ID: the base model, the
+    ``-mini`` and ``-nano`` sizes, a named tier of GPT-5.6 and later
+    (``-sol``, ``-luna``) and a dated snapshot of each (``-2026-01-01``).
+    Other variants (``-pro``, ``-codex``, ``-search-api``, ``-chat-latest``,
+    ``-realtime``) get no entry: they may refuse the cache field.
 
     The version is compared as integers, so GPT-5.10 is after GPT-5.6.
     Other models have no rule: they have no lifetime choice.
@@ -180,7 +248,7 @@ def rule_entry(provider: str, model: str) -> CacheEntry | None:  # noqa: PLR0911
     if provider == "openrouter":
         name = model.partition(":")[0]
         if name.startswith("anthropic/claude-"):
-            return _ANTHROPIC
+            return _ANTHROPIC if _claude_rule(name) else None
         if not name.startswith("openai/"):
             return None
         name = name.removeprefix("openai/")
@@ -289,8 +357,9 @@ class CacheTable:
     """The lifetime table: the family rules with the overrides on top.
 
     ``catalogue`` (set by the providers component) gives the models that
-    ``entries`` and ``to_data`` list. A model that the catalogue does not
-    list still gets its rule entry.
+    ``entries`` and ``to_data`` list. A family rule applies only to a model
+    that the catalogue lists (``in_catalogue``, TASK-156 AC #2). An override
+    applies to each model.
     """
 
     def __init__(
@@ -324,11 +393,34 @@ class CacheTable:
         return f"{provider}:{model}" in self._overrides
 
     def entry(self, provider: str, model: str) -> CacheEntry | None:
-        """The entry of a model, or ``None``."""
+        """The entry of a model, or ``None``: the override, else the family
+        rule for a model of the catalogue (``in_catalogue``)."""
         key = f"{provider}:{model}"
         if key in self._overrides:
             return self._overrides[key]
-        return rule_entry(provider, model)
+        rule = rule_entry(provider, model)
+        if rule is None or not self.in_catalogue(provider, model):
+            return None
+        return rule
+
+    def in_catalogue(self, provider: str, model: str) -> bool:
+        """True when the catalogue lists the model, its twin, or the model
+        without its date (``-YYYY-MM-DD``) or OpenRouter variant
+        (``:free``). With no catalogue (a table of its own, in tests), each
+        model counts as listed."""
+        catalogue = self.catalogue
+        if catalogue is None:
+            return True
+        base = _DATE.sub(
+            "", model.partition(":")[0] if provider == "openrouter" else model
+        )
+        for name in dict.fromkeys((model, base)):
+            if catalogue.get(provider, name) is not None:
+                return True
+            other = twin(provider, name)
+            if other is not None and catalogue.get(*other) is not None:
+                return True
+        return False
 
     def supported(self, provider: str, model: str) -> tuple[str, ...]:
         """The lifetimes that a request to the model can name."""

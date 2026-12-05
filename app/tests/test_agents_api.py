@@ -71,6 +71,10 @@ class Api:
 CACHE_TABLE = CacheTable(catalogue=ModelCatalogue(PriceTable()))
 
 
+# A model ID that the app does not know.
+TYPO = "gpt-6.2-sool"
+
+
 @pytest.fixture
 async def api(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Api]:
     CACHE_TABLE.set_overrides({})
@@ -81,6 +85,8 @@ async def api(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Api]:
         default_budget=lambda: 0.75,
         cache_table=CACHE_TABLE,
         default_cache_lifetime=lambda: "12h",
+        # The app knows each model but this typing error (TASK-157).
+        model_known=lambda _provider, model: model != TYPO,
     )
     http.add_routes(agents.routes())
     events: list[ChangeEvent] = []
@@ -124,6 +130,30 @@ async def test_create_rejects_invalid_definition(api: Api) -> None:
     assert data["error"]["code"] == "definition_invalid"
     assert data["error"]["details"][0]["msg"]
     assert await api.stores() == []
+
+
+async def test_a_save_refuses_a_model_that_the_app_does_not_know(api: Api) -> None:
+    """TASK-156 review S2: a typing error in a model fails at the save
+    (model_unknown), not at each turn."""
+    typo = {"provider": "openai", "model": TYPO}
+    status, data = await api.call(
+        "POST", "/api/agents", {"definition": definition(models={"chat": typo})}
+    )
+    assert status == 422
+    assert data["error"]["code"] == "definition_invalid"
+    assert data["error"]["details"] == [
+        {
+            "loc": ["models", "chat"],
+            "msg": data["error"]["details"][0]["msg"],
+            "type": "model_unknown",
+        }
+    ]
+    assert TYPO in data["error"]["details"][0]["msg"]
+    agent = await api.create()
+    status, data = await api.put(agent, models__summary=typo)
+    assert status == 422
+    assert data["error"]["details"][0]["type"] == "model_unknown"
+    assert data["error"]["details"][0]["loc"] == ["models", "summary"]
 
 
 async def test_create_rejects_unknown_store(api: Api) -> None:

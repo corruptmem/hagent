@@ -38,14 +38,24 @@ def parse_price_list(body: Any) -> dict[str, Mapping[str, Any]]:
     return out
 
 
+def table_pricing(kind: str, pricing: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The pricing of a model for the price table. An embedding model has
+    no output, so the list gives no ``completion`` rate: it is zero. For a
+    chat model, a missing rate stays missing, and the price table counts
+    the price as unknown (``prices.rates_from_openrouter``)."""
+    if kind == "embedding" and "completion" not in pricing:
+        return {**pricing, "completion": "0"}
+    return pricing
+
+
 async def load_stored(db: Database) -> tuple[dict[str, Any], str | None]:
     """Return the stored prices and the oldest fetch time."""
 
     def run(conn: sqlite3.Connection) -> tuple[dict[str, Any], str | None]:
         rows = conn.execute(
-            "SELECT model, pricing, fetched_at FROM openrouter_prices"
+            "SELECT model, pricing, fetched_at, kind FROM openrouter_prices"
         ).fetchall()
-        prices = {row[0]: json.loads(row[1]) for row in rows}
+        prices = {row[0]: table_pricing(row[3], json.loads(row[1])) for row in rows}
         oldest = min((row[2] for row in rows), default=None)
         return prices, oldest
 
@@ -138,5 +148,9 @@ async def store_lists(
 
     await db.run(run)
     prices.set_openrouter(
-        {model: json.loads(pricing) for model, _, pricing in rows}, fetched_at
+        {
+            model: table_pricing(kind, json.loads(pricing))
+            for model, kind, pricing in rows
+        },
+        fetched_at,
     )

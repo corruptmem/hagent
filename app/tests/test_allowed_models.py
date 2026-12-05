@@ -234,3 +234,52 @@ async def test_each_built_in_model_is_known(providers_env: Any) -> None:
     assert providers.model_known(fallback["provider"], fallback["model"])
     judge = DEFAULT_GUARD_JUDGE_MODEL
     assert providers.model_known(judge["provider"], judge["model"], decision=True)
+    # The settings check of the judge model asks for a chat model.
+    assert providers.model_known(judge["provider"], judge["model"])
+
+
+async def test_a_near_miss_openrouter_id_is_unknown(providers_env: Any) -> None:
+    """TASK-156 review S4: genai-prices prices an OpenRouter ID under its
+    vendor by a rule, so a typing error got the vendor price. That price
+    does not make the model known."""
+    env = await providers_env()
+    providers = env.component
+    assert providers.model_known("openrouter", "anthropic/claude-opus-5.5")
+    assert not providers.model_known("openrouter", "anthropic/claude-opus-5.5-typo")
+    with pytest.raises(ModelUnknownError):
+        providers.check_allowed(
+            "openrouter", "anthropic/claude-opus-5.5-typo", "agent-1"
+        )
+    # A dated snapshot of an OpenAI model still prices through its own rule.
+    assert providers.model_known("openai", "gpt-6.2-sol-2027-01-01")
+    # The OpenAI typing errors stay unknown.
+    for model in ("gpt-6.2-sool", "gpt-6-lunaa", "gpt-7"):
+        assert not providers.model_known("openai", model)
+
+
+def test_a_save_refuses_a_model_that_the_app_does_not_know() -> None:
+    """TASK-156 review S2: the definition check refuses an unknown chat,
+    summary, job or refusal fallback model with model_unknown."""
+    known = {("openai", "gpt-6-luna")}
+    check = DefinitionChecker(None, None, lambda p, m: (p, m) in known)
+    definition = _definition()
+    chat = definition.models.chat
+    known.add((chat.provider, chat.model))
+    assert check(definition) == []
+    known.clear()
+    errors = check(definition)
+    assert [e["type"] for e in errors] == ["model_unknown"]
+    assert errors[0]["loc"] == ["models", "chat"]
+    assert "self.list_models" in errors[0]["msg"]
+    bad = _definition(
+        models={
+            **CODE_DEFINITION["models"],
+            "jobs": {"advisor": {"provider": "openai", "model": "gpt-6.2-sool"}},
+            "refusal_fallback": {"provider": "openrouter", "model": "x/y"},
+        }
+    )
+    known.add((bad.models.chat.provider, bad.models.chat.model))
+    assert [e["loc"] for e in check(bad)] == [
+        ["models", "jobs", "advisor"],
+        ["models", "refusal_fallback"],
+    ]

@@ -7,7 +7,7 @@ only as a hint (see ``keys.py``).
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, cast
 
 from aiohttp import web
@@ -16,7 +16,7 @@ from pydantic import ValidationError
 from hagent_app.agents.prompts import DEFAULTS
 from hagent_app.approvals.api import SUPERVISOR_ADDRESS, USER_HEADER
 from hagent_app.http.errors import ApiError, json_response, read_json
-from hagent_app.providers.allowed_models import DEFAULT_ALLOWED_MODELS
+from hagent_app.providers.allowed_models import DEFAULT_ALLOWED_MODELS, unknown_message
 from hagent_app.providers.config import PROVIDERS, Provider
 from hagent_app.providers.decisions import DEFAULT_DECISION_MODELS
 from hagent_app.settings.keys import KeyFormatError, check_key, hint
@@ -148,6 +148,46 @@ def settings_view(component: SettingsComponent) -> dict[str, Any]:
     }
 
 
+# The settings that name a chat model. A save refuses a model that the app
+# does not know (TASK-157, ``model_unknown``).
+MODEL_SETTINGS = ("refusal_fallback_model", "guard_judge_model")
+
+
+class SettingsModelUnknownError(ValueError):
+    """A settings change names a model that the app does not know."""
+
+    code = "model_unknown"
+
+    def __init__(self, details: list[dict[str, Any]]) -> None:
+        self.details = details
+        super().__init__("; ".join(d["msg"] for d in details))
+
+
+def unknown_model_details(
+    known: Callable[[str, str], bool] | None, changes: Mapping[str, Any]
+) -> list[dict[str, Any]]:
+    """The errors (API format) of each model setting of ``changes`` that
+    names a model that the app does not know. ``None`` (a reset) and
+    ``"off"`` name no model."""
+    if known is None:
+        return []
+    out: list[dict[str, Any]] = []
+    for name in MODEL_SETTINGS:
+        value = changes.get(name)
+        if not isinstance(value, Mapping):
+            continue
+        provider, model = str(value["provider"]), str(value["model"])
+        if not known(provider, model):
+            out.append(
+                {
+                    "loc": [name],
+                    "msg": unknown_message(provider, model),
+                    "type": "model_unknown",
+                }
+            )
+    return out
+
+
 async def apply_settings_change(
     component: SettingsComponent,
     changes: dict[str, Any],
@@ -159,10 +199,15 @@ async def apply_settings_change(
 
     ``PATCH api/settings`` and ``manage.change_settings`` use it.
     ``expected`` is the compare-and-swap of ``SettingsService.update``.
-    Return the ID of the history row, or ``None`` for no change.
+    Return the ID of the history row, or ``None`` for no change. Raise
+    ``SettingsModelUnknownError`` when a model setting names a model that
+    the app does not know (``SettingsComponent.model_known``).
     """
     if not changes:
         return None
+    details = unknown_model_details(component.model_known, changes)
+    if details:
+        raise SettingsModelUnknownError(details)
     entry_id = await component.service().update(changes, actor, expected=expected)
     component.publish_change()
     return entry_id
@@ -208,9 +253,12 @@ class SettingsApi:
                 "the settings are not valid",
                 validation_details(err),
             ) from err
-        await apply_settings_change(
-            self._component, patch.changes(), request_actor(request)
-        )
+        try:
+            await apply_settings_change(
+                self._component, patch.changes(), request_actor(request)
+            )
+        except SettingsModelUnknownError as err:
+            raise ApiError(422, err.code, str(err), err.details) from err
         return json_response(self._body())
 
     async def put_key(self, request: web.Request) -> web.Response:

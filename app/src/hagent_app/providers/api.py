@@ -31,9 +31,13 @@ def catalogue_listing(
     reasoning: bool | None = None,
     limit: int | None = None,
 ) -> dict[str, Any]:
-    """The catalogue entries that match the filters, each with ``allowed``
-    (the installation list of allowed models allows it), and the state of
-    each source. ``total`` counts the matches before the limit."""
+    """The catalogue entries that match the filters, and the state of each
+    source. ``total`` counts the matches before the limit. Each entry has:
+
+    - ``allowed``: the installation list of allowed models allows it;
+    - ``price_known``: the meter has a price for it. When it is false (no
+      price, or a dynamic one), a call fails with ``price_unknown``, unless
+      the setting ``unknown_price_reserve_usd`` is set."""
     entries = providers.catalogue.search(
         provider=provider, text=text, reasoning=reasoning
     )
@@ -43,7 +47,11 @@ def catalogue_listing(
         "refresh_enabled": providers.catalogue_refresh_enabled,
         "total": len(entries),
         "models": [
-            {**e.to_data(), "allowed": providers.model_allowed(e.provider, e.model)}
+            {
+                **e.to_data(),
+                "price_known": providers.price_known(e.provider, e.model),
+                "allowed": providers.model_allowed(e.provider, e.model),
+            }
             for e in shown
         ],
     }

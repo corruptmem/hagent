@@ -108,18 +108,34 @@ class ModelListRefresher:
 
     async def refresh_safely(self, *, only_stale: bool = False) -> bool:
         """Refresh; log and record a failure instead of raising. Return
-        true after a good fetch."""
+        true after a good fetch.
+
+        Each error counts as a failure, also one of the store (for example
+        a locked database), so that the refresh loop never stops."""
         try:
             if only_stale:
                 return await self.refresh_if_stale()
             await self.refresh()
         except (httpx2.HTTPError, ValueError) as err:
-            text = f"{type(err).__name__}: {err}"[:MAX_ERROR_TEXT]
-            _LOG.warning("OpenRouter model list refresh failed: %s", text)
-            self._catalogue.error = text
-            self._catalogue.error_at = self._clock().isoformat()
+            self._record(err)
+            _LOG.warning(
+                "OpenRouter model list refresh failed: %s", self._catalogue.error
+            )
+            return False
+        except Exception as err:
+            self._record(err)
+            _LOG.warning(
+                "OpenRouter model list refresh failed: %s",
+                self._catalogue.error,
+                exc_info=err,
+            )
             return False
         return True
+
+    def _record(self, err: Exception) -> None:
+        """Record a failed refresh on the catalogue."""
+        self._catalogue.error = f"{type(err).__name__}: {err}"[:MAX_ERROR_TEXT]
+        self._catalogue.error_at = self._clock().isoformat()
 
     async def _get(self, path: str) -> Any:
         response = await self._client.get(f"{self._base_url}{path}")

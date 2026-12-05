@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -11,6 +12,7 @@ import httpx2
 import pytest
 from hagent_app.providers import PriceTable, PriceUnknownError, TokenUsage
 from hagent_app.providers.catalogue import ModelCatalogue
+from hagent_app.providers.openrouter_prices import load_stored
 from hagent_app.providers.prices import Rates, from_pusd, to_pusd
 from hagent_app.providers.refresh import ModelListRefresher
 from helpers.fake_providers import OPENROUTER_BASE, OPENROUTER_KEY, Reply, route
@@ -238,3 +240,28 @@ def test_uncached_input_never_goes_below_zero() -> None:
     usage = TokenUsage(input_tokens=10, cache_read_tokens=8, cache_write_tokens=5)
     assert usage.uncached_input_tokens == 0
     assert TokenUsage(input_tokens=10, cache_read_tokens=4).uncached_input_tokens == 6
+
+
+async def test_a_stored_embedding_price_needs_no_output_rate(
+    providers_env: StartEnv,
+) -> None:
+    """An embedding model has no output, so the list gives no completion
+    rate (TASK-156 review N5 applies to chat models only). A stored copy
+    prices it at the next start too."""
+    env = await providers_env()
+
+    def run(conn: Any) -> None:
+        conn.execute(
+            "INSERT INTO openrouter_prices (model, kind, pricing, fetched_at)"
+            " VALUES ('vendor/embed', 'embedding', ?, 'v'),"
+            " ('vendor/chat', 'chat', ?, 'v')",
+            (json.dumps({"prompt": "0.00000002"}), json.dumps({"prompt": "0.000002"})),
+        )
+
+    await env.db.run(run)
+    stored, _ = await load_stored(env.db)
+    prices = PriceTable(openrouter=stored, openrouter_version="v")
+    cost = prices.cost("openrouter", "vendor/embed", TokenUsage(input_tokens=1_000_000))
+    assert cost.usd == Decimal("0.02")
+    with pytest.raises(PriceUnknownError):
+        prices.cost("openrouter", "vendor/chat", TokenUsage(input_tokens=1000))

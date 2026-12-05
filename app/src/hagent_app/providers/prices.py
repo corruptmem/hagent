@@ -214,7 +214,10 @@ def rates_from_openrouter(pricing: Mapping[str, Any]) -> ModelPrice:
     """Build a ``ModelPrice`` from an OpenRouter ``pricing`` object.
 
     OpenRouter gives USD per token as strings. ``-1`` means a dynamic price.
-    ``overrides`` holds tiers with ``min_prompt_tokens``.
+    ``overrides`` holds tiers with ``min_prompt_tokens``. A missing input
+    (``prompt``) or output (``completion``) rate is unknown, not zero: the
+    price then counts as dynamic, so the meter never prices the model at
+    zero.
     """
     base = _openrouter_rates(pricing, 0)
     tiers = [base]
@@ -225,10 +228,17 @@ def rates_from_openrouter(pricing: Mapping[str, Any]) -> ModelPrice:
     return ModelPrice(tuple(tiers), dynamic=dynamic)
 
 
+# The rate of a missing ``prompt`` or ``completion`` price: below zero, as a
+# dynamic price, so that the model has no known price.
+_UNKNOWN_RATE = Decimal(-1)
+
+
 def _openrouter_rates(pricing: Mapping[str, Any], min_tokens: int) -> Rates:
+    input_rate = _per_million(pricing.get("prompt"))
+    output_rate = _per_million(pricing.get("completion"))
     return Rates(
-        input=_per_million(pricing.get("prompt")) or Decimal(0),
-        output=_per_million(pricing.get("completion")) or Decimal(0),
+        input=_UNKNOWN_RATE if input_rate is None else input_rate,
+        output=_UNKNOWN_RATE if output_rate is None else output_rate,
         cache_read=_per_million(pricing.get("input_cache_read")),
         cache_write=_per_million(pricing.get("input_cache_write")),
         min_input_tokens=min_tokens,

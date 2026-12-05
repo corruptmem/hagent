@@ -142,7 +142,8 @@ from hagent import llm
 
 listing = llm.list_models(provider="openai", text="gpt-6", reasoning=True, limit=20)
 for m in listing["models"]:
-    print(m["provider"], m["model"], m["context_window"], m["prices"], m["allowed"])
+    if m["allowed"] and m["price_known"]:
+        print(m["provider"], m["model"], m["context_window"], m["prices"])
 ```
 
 - All arguments are optional. `provider` is `openai` or `openrouter`.
@@ -150,11 +151,15 @@ for m in listing["models"]:
   models that take a reasoning effort. `limit` is 1 to 200 (default 50).
 - Each model has `provider`, `model`, `name`, `context_window`, `prices`
   (USD per million tokens: `input`, `output`, `cache_read`, `cache_write`,
-  or `null`), `reasoning`, `reasoning_efforts`, `first_seen` and
-  `allowed`. `total` counts the matches before the limit. `sources` gives
+  or `null`), `price_known`, `reasoning`, `reasoning_efforts`,
+  `first_seen` and `allowed`. `total` counts the matches before the limit. `sources` gives
   the refresh time of each source.
 - The list shows the models that `allowed_models` does not allow, with
   `"allowed": false`. A call to such a model fails.
+- `"price_known": false` means that the app has no price for the model (no
+  price, or one that changes per request). A call to it usually fails with
+  `provider_error` (`price_unknown`). Choose a model with
+  `"price_known": true`.
 - The call reads the catalogue of the app. It makes no model call and
   costs nothing.
 

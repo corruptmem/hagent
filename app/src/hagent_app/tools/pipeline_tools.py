@@ -46,6 +46,7 @@ from hagent_app.tools.base import (
     ToolEnv,
     ToolUnavailableError,
 )
+from hagent_app.tools.model_check import check_known_model
 from hagent_app.tools.scope import ScopeDeniedError
 from hagent_app.tools.store_tools import (
     ItemId,
@@ -218,8 +219,8 @@ class SelfSetPipelineSettings(Tool):
         "Set the settings of your pipeline: decision_model is the decision "
         "model (provider and model) of your decision rules, or null. The "
         "change is a new pipeline version with your reason. It takes effect "
-        "from the next invocation. A call to a model that the app does not "
-        "know fails (self.list_models lists the known models)."
+        "from the next invocation. A model that the app does not know fails "
+        "with model_unknown (self.list_models lists the known models)."
     )
     args_model = SettingsArgs
     writes = True
@@ -227,6 +228,9 @@ class SelfSetPipelineSettings(Tool):
     async def authorize(
         self, ctx: ToolContext, env: ToolEnv, args: SettingsArgs
     ) -> Prepared:
+        ref = args.decision_model
+        if ref is not None:
+            check_known_model(env, ref.provider, ref.model, decision=True)
         return Prepared(args.model_dump(mode="json"), args)
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
@@ -651,7 +655,8 @@ class SelfListModels(Tool):
         "List the chat models that the app knows, for self.ask_model, a "
         "model handler or a job model: provider, model ID, context window, "
         "prices in USD per million tokens (input, output, cache read, cache "
-        "write, or null), reasoning support and efforts, the first-seen "
+        "write, or null), 'price_known' (false: a call usually fails with "
+        "price_unknown), reasoning support and efforts, the first-seen "
         "time, and 'allowed' (false: the installation setting "
         "allowed_models refuses calls to it). Optional filters: provider "
         "(openai or openrouter), text (matches the ID or the name), "

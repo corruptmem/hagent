@@ -85,6 +85,19 @@ class PriceUpdater(Protocol):
     def stop(self) -> object: ...
 
 
+def _genai_updater() -> PriceUpdater:
+    """The genai-prices update. It reads ``UpdatePrices`` at each call, so
+    that the tests can replace it (``tests/conftest.py``): the auto-update
+    is on by default, and no test may fetch from GitHub."""
+    return UpdatePrices()
+
+
+def _vendor_price(source: str) -> bool:
+    """True for a genai-prices price of the vendor of an OpenRouter ID
+    (``genai-prices:<vendor>``), not of OpenRouter itself."""
+    return source.startswith("genai-prices:") and source != "genai-prices:openrouter"
+
+
 class ProvidersComponent:
     """Provider adapters, price table and budgets."""
 
@@ -98,7 +111,7 @@ class ProvidersComponent:
         clock: Clock = local_now,
         refresh_delay: float = FIRST_CHECK_DELAY,
         settings: SettingsComponent | None = None,
-        price_updater: Callable[[], PriceUpdater] = UpdatePrices,
+        price_updater: Callable[[], PriceUpdater] | None = None,
     ) -> None:
         self._external_client = http_client
         self._keys_override = keys
@@ -113,7 +126,7 @@ class ProvidersComponent:
         self._keys: KeySource | None = None
         self.decision_models: list[DecisionModel] = []
         self._settings = settings
-        self._make_updater = price_updater
+        self._make_updater = price_updater or _genai_updater
         self._updater: PriceUpdater | None = None
         self._prices: PriceTable | None = None
         self._base: ProvidersConfig | None = None
@@ -276,6 +289,17 @@ class ProvidersComponent:
 
         return CatalogueApi(self).routes()
 
+    def price_known(self, provider: str, model: str) -> bool:
+        """True when the price table prices a chat call to the model (an
+        unknown or dynamic price: false)."""
+        if self._prices is None:
+            return False
+        try:
+            self._prices.cost(provider, model, TokenUsage())
+        except PriceUnknownError:
+            return False
+        return True
+
     def model_known(self, provider: str, model: str, *, decision: bool = False) -> bool:
         """True when the app knows the model (``allowed_models.py``)."""
         if self.catalogue.get(provider, model) is not None:
@@ -294,8 +318,13 @@ class ProvidersComponent:
             price_providers.insert(0, "openai-decisions")
         for price_provider in price_providers:
             try:
-                prices.cost(price_provider, model, TokenUsage())
+                priced = prices.cost(price_provider, model, TokenUsage())
             except PriceUnknownError:
+                continue
+            if provider == "openrouter" and _vendor_price(priced.source):
+                # genai-prices matches "<vendor>/<model>" under the vendor by
+                # a rule, so a near miss ("claude-opus-5.5-typo") gets the
+                # price of the vendor model. OpenRouter then has no such ID.
                 continue
             return True
         return False

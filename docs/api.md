@@ -2404,6 +2404,11 @@ Body: `{"definition": <definition>}`.
 
 The app creates the agent and version 1. It returns the agent with status
 201. A code agent needs the setting `code_agents` (409 `code_agents_off`).
+A model of the definition (chat, summary, job or refusal fallback) that
+the app does not know fails with 422 `definition_invalid`, with the error
+type `model_unknown` at the field (TASK-157). The same check applies to
+each save of a definition: an update, a test invocation with a draft, and
+a change of `[core]` in `agent.toml`.
 
 - A pipeline agent also gets a private store. The store gets the name
   `<agent name as identifier>_private`, with a number suffix if the name
@@ -2598,10 +2603,21 @@ model from its model ID (TASK-156):
 
 | Models | Request form | Lifetimes |
 |---|---|---|
-| OpenAI GPT-5.6 and later (`gpt-6`, `gpt-6.2-sol`, `gpt-7-*`), directly or through OpenRouter (`openai/<model>`) | `openai_ttl` | `30m`, `12h` |
+| OpenAI GPT-5.6 and later (`gpt-6`, `gpt-6.2-sol`, `gpt-7-nova`), directly or through OpenRouter (`openai/<model>`) | `openai_ttl` | `30m`, `12h` |
 | OpenAI GPT-5 to GPT-5.4, only directly | `openai_retention` | `in_memory`, `24h` |
-| OpenAI GPT-5.5 (`gpt-5.5`, `gpt-5.5-pro`), only directly | `openai_retention` | `24h` |
-| Anthropic Claude through OpenRouter (`anthropic/claude-*`) | `anthropic_cache_control` | `5m`, `1h` |
+| OpenAI GPT-5.5 (`gpt-5.5`, `gpt-5.5-mini`), only directly | `openai_retention` | `24h` |
+| Anthropic Claude 3 and later through OpenRouter (`anthropic/claude-*`) | `anthropic_cache_control` | `5m`, `1h` |
+
+An OpenAI rule covers only these shapes of a model ID: the base model
+(`gpt-6`), the sizes `-mini` and `-nano`, a named tier of GPT-5.6 and later
+(one word, for example `-sol`, `-luna`, `-terra` or `-astra`), and a dated
+snapshot of each (`-2026-01-01`). Other variants get no entry, because they
+can refuse the cache field: for example `-pro`, `-codex`, `-search-api`,
+`-chat-latest`, `-realtime`, `-audio` and `-image`.
+
+A rule applies only to a model of the model catalogue (see "Models"), or
+to a model whose twin, undated ID or ID without its OpenRouter variant is
+in the catalogue. So a typing error in a model ID gets no entry.
 
 The app compares the version as integers, so GPT-5.10 is after GPT-5.6. An
 OpenRouter variant suffix (`:free`) does not change the rule. A model that
@@ -3117,7 +3133,8 @@ The **pipeline** is the configuration that the agent owns (ADR
   (`{"provider", "model"}` or `null`). The app checks the model at each
   call (TASK-157): a model that it does not know fails with
   `model_unknown`, and a model out of the setting `allowed_models` fails
-  with `model_not_allowed`.
+  with `model_not_allowed`. An agent write (`self.set_pipeline_settings`)
+  also refuses a model that the app does not know (`model_unknown`).
 
 The latest version is the current version. A version never changes. Each
 change of a rule (through the `self` tools, the `manage` tools or the rule
@@ -3271,11 +3288,11 @@ invocation.
 | `self.pipeline_history` | `limit` (1 to 200, default 20) | `{"versions": [...]}` as "List pipeline versions". |
 | `self.diff_pipeline` | `from_version`, `to_version` (optional) | As "Compare two pipeline versions". |
 | `self.rollback_pipeline` | `version`, `reason` (1 to 500 characters) | As "Roll the pipeline back", with the author `agent`. |
-| `self.set_pipeline_settings` | `decision_model` (or `null`), `reason` | `{"version", "changed", "settings"}`. The tool takes any decision model. The app checks it at each call (`model_unknown`, `model_not_allowed`). |
-| `self.change_pipeline` | `changes` (1 to 20), `reason` | `{"version", "changed", "results"}`. Each change is `{"op": "add", "spec", "position"?}`, `{"op": "edit", "handler_id", "spec"}`, `{"op": "set_state", "handler_id", "state"}` (`active`, `shadow` or `off`), `{"op": "remove", "handler_id"}` or `{"op": "reorder", "handler_ids"}`. A spec passes the checks of `self.create`. All changes apply as one version with the author `agent`, or none applies. Errors before the store: `not_owner`, `tool_off`, `unknown_tool`, `skill_not_found` and the rule spec errors. The app checks the model of a handler at each run (`model_unknown`, `model_not_allowed`). Errors of the store: `invalid_order`, `invalid_state`, `too_many_shadow_rules`. |
-| `self.ask_model` | `model` (`provider`, `model`, optional `reasoning_effort`), `question` (1 to 20,000 characters), `instructions` (optional, at most 4000), `max_output_tokens` (1 to 16,000, default 1000) | `{"model", "answer", "usage"}`. The model gets no tools and no history. Errors before any model call: `model_unknown` (the app does not know the model; `self.list_models` lists the known models) and `model_not_allowed` (the setting `allowed_models` does not allow it). The call counts towards the agent budget (purpose `ask`) and towards `guardrails.max_model_calls` of the invocation: error `guardrail` (`model_call_limit: ...` or `price_unknown: ...`). |
+| `self.set_pipeline_settings` | `decision_model` (or `null`), `reason` | `{"version", "changed", "settings"}`. The tool refuses a decision model that the app does not know (`model_unknown`), before the store. The app also checks the model at each call (`model_unknown`, `model_not_allowed`). |
+| `self.change_pipeline` | `changes` (1 to 20), `reason` | `{"version", "changed", "results"}`. Each change is `{"op": "add", "spec", "position"?}`, `{"op": "edit", "handler_id", "spec"}`, `{"op": "set_state", "handler_id", "state"}` (`active`, `shadow` or `off`), `{"op": "remove", "handler_id"}` or `{"op": "reorder", "handler_ids"}`. A spec passes the checks of `self.create`. All changes apply as one version with the author `agent`, or none applies. Errors before the store: `not_owner`, `tool_off`, `unknown_tool`, `skill_not_found`, `model_unknown` (the model of a model or decision handler that the app does not know; also for `self.create` and `self.update`) and the rule spec errors. The app also checks the model of a handler at each run (`model_unknown`, `model_not_allowed`). Errors of the store: `invalid_order`, `invalid_state`, `too_many_shadow_rules`. |
+| `self.ask_model` | `model` (`provider`, `model`, optional `reasoning_effort`), `question` (1 to 20,000 characters), `instructions` (optional, at most 4000), `max_output_tokens` (1 to 16,000, default 1000) | `{"model", "answer", "usage"}`. The model gets no tools and no history. Errors before any model call: `model_unknown` (the app does not know the model; `self.list_models` lists the known models) and `model_not_allowed` (the setting `allowed_models` does not allow it). The call counts towards the agent budget (purpose `ask`) and towards `guardrails.max_model_calls` of the invocation: error `guardrail` (`model_call_limit: ...`). A model with no known price fails with `provider_error` (`price_unknown`), unless the setting `unknown_price_reserve_usd` is set. |
 | `self.decide` | `model` (optional decision model), `values` (a JSON object, at most 20,000 characters), `questions` (1 to 50, as in a decision action) | `{"model", "answers"}`. Each answer has the form of `answers` in a decision rule. Without `model`, the pipeline decision model applies. Errors before any call: `no_decision_model`, `model_unknown`, `model_not_allowed`, and `guardrail` as for `self.ask_model`. |
-| `self.list_models` | `provider` (optional: `openai` or `openrouter`), `text` (optional, at most 200 characters: matches the model ID or the name), `reasoning` (optional: `true` keeps the models that take a reasoning effort), `limit` (1 to 200, default 50) | As "List the catalogue" (section "Models"): `{"sources", "refresh_enabled", "total", "models"}`. Each model has `provider`, `model`, `name`, `context_window`, `prices` (USD per million tokens: `input`, `output`, `cache_read`, `cache_write`, or `null`), `reasoning`, `reasoning_efforts`, `first_seen`, `sources` and `allowed`. The list shows the models that `allowed_models` does not allow, with `"allowed": false`. TASK-157. Read only: no model call, no cost. Code agents call it as `hagent.llm.list_models`. |
+| `self.list_models` | `provider` (optional: `openai` or `openrouter`), `text` (optional, at most 200 characters: matches the model ID or the name), `reasoning` (optional: `true` keeps the models that take a reasoning effort), `limit` (1 to 200, default 50) | As "List the catalogue" (section "Models"): `{"sources", "refresh_enabled", "total", "models"}`. Each model has `provider`, `model`, `name`, `context_window`, `prices` (USD per million tokens: `input`, `output`, `cache_read`, `cache_write`, or `null`), `price_known` (`false`: a call fails with `price_unknown`, unless the setting `unknown_price_reserve_usd` is set), `reasoning`, `reasoning_efforts`, `first_seen`, `sources` and `allowed`. The list shows the models that `allowed_models` does not allow, with `"allowed": false`. TASK-157. Read only: no model call, no cost. Code agents call it as `hagent.llm.list_models`. |
 
 ### Sub-agent tools
 
@@ -4982,6 +4999,11 @@ Query parameters, each optional:
   the OpenAI profile gives.
 - `first_seen` is the time of the first OpenRouter fetch that listed the
   model, or `null` for a model that only genai-prices lists.
+- `price_known` is `true` when the meter has a price for a call to the
+  model. When it is `false` (no price, or a dynamic one), a call fails with
+  `price_unknown`, unless the setting `unknown_price_reserve_usd` is set.
+  `prices` can show rates of one source while the meter refuses the model,
+  for example when the OpenRouter list gives a dynamic price.
 - `allowed` is `true` when the setting `allowed_models` allows the model.
 
 A bad query parameter returns 400 `invalid_query`.
@@ -5082,7 +5104,7 @@ The app never writes a key to the log.
     "installation_daily_budget_usd": 5.0,
     "agent_daily_budget_usd": 0.5,
     "price_overrides": {},
-    "genai_prices_auto_update": false,
+    "genai_prices_auto_update": true,
     "decision_models": [],
     "approvals": {"approvers": [], "notify_services": {},
                   "timeout_seconds": 300.0},
@@ -5131,7 +5153,7 @@ The settings:
 | `installation_daily_budget_usd` | The daily budget of the installation in USD, 0 to 10000. |
 | `agent_daily_budget_usd` | The default daily budget of an agent in USD, 0 to 10000. It applies to an agent whose definition has `budget.daily_usd` set to `null`, and it is the budget of a new agent in `GET api/agents/defaults`. |
 | `price_overrides` | Prices in USD per million tokens, keyed by `"<price provider>:<model>"`, for example `"openai:gpt-6"`. Each value has `input`, and can have `output`, `cache_read`, `cache_write` and `cache_write_lifetimes`. `cache_write_lifetimes` maps a cache lifetime to its cache-write rate, for example `{"12h": 5.0}`. An override wins over the other price sources. |
-| `genai_prices_auto_update` | `true` lets genai-prices fetch its newest price data from GitHub once an hour. The default is `false`. |
+| `genai_prices_auto_update` | `true` lets genai-prices fetch its newest price data from GitHub once an hour. The model catalogue then lists a new OpenAI model without an app release. The default is `true`. |
 | `decision_models` | Extra decision models, as `{"provider": ..., "model": ...}` objects. They extend `built_in_decision_models`. |
 | `approvals` | The approval settings (see "Approval settings"). When it is `null`, the app uses the `approvals` option section. Its default is that option section, without `dev_trust_user_header`. |
 | `review_prompt` | Text, 1 to 20,000 characters, not blank. The wake-up note: the request text of each wake-up and review invocation. It replaces the built-in text for all agents. A definition with `wake_up.note` replaces it for one agent (see "Prompts"). |
@@ -5149,9 +5171,9 @@ The settings:
 | `code_agents` | `true` lets the app make agents with the kind `code` (see "Code agents"). The default is `false`. |
 | `max_workers` | The most warm workers of code agents at the same time, 1 to 32. At the limit, the least recently used idle worker stops first (see "Code agent invocations"). The default is 4. |
 | `repo_git_warning_mb` | The git size warning of an agent repository in MiB, 1 to 1,000,000. Above it, `GET api/agents/{id}/code/storage` gives `warning: true`, and the maintenance pass at 03:00 local time logs a warning once a day (see "Repository of a code agent"). The default is 512. |
-| `refusal_fallback_model` | The refusal fallback model of code agents: `{"provider", "model"}` (`openai` or `openrouter`), or `"off"`. A conversation request that the chat model refuses goes to it after the automatic recovery (see "Refusal recovery"). `models.refusal_fallback` of a definition replaces it for one agent. The default is `{"provider": "openrouter", "model": "anthropic/claude-opus-5.5"}`. It costs more per token than the usual models; the budgets still apply. |
-| `allowed_models` | The models that agents may use (TASK-109): a list of 1 to 200 patterns `"<provider>/<model>"`, for example `"openai/*"` or `"openrouter/anthropic/claude-*"`. `*` matches any text, also `/`; `?` matches one character; the match is case sensitive. The list has no price limits: the installation daily budget limits cost. A save of a definition whose chat, summary, job or refusal fallback model is not in the list fails with the error type `model_not_allowed` (for a job model at `["models", "jobs", "<job>"]`). A model call that the app charges to an agent with a model out of the list fails before it reaches the provider. `null` allows each model (the default `["*"]`). When the list does not allow the model of the setting `refusal_fallback_model`, that setting counts as `"off"`, so a narrowed list does not stop each turn. |
-| `guard_judge_model` | The judge model of the guarded files of code agents (TASK-109): `{"provider", "model"}` (`openai` or `openrouter`). It judges each change of `agent.toml`, `AGENTS.md`, `env/`, `.agents/skills/` and `.hagent/goal.json` (see "List the guarded changes"). An agent cannot choose its own judge, also not through `[core]`. Its cost goes to the meter of the agent with the purpose `guard_judge`. When the app cannot build it (for example `allowed_models` does not allow it), each change of a guarded file is rejected. Only the operator changes it. The default is `{"provider": "openai", "model": "gpt-6-luna"}`, the first built-in decision model. |
+| `refusal_fallback_model` | The refusal fallback model of code agents: `{"provider", "model"}` (`openai` or `openrouter`), or `"off"`. A conversation request that the chat model refuses goes to it after the automatic recovery (see "Refusal recovery"). `models.refusal_fallback` of a definition replaces it for one agent. The default is `{"provider": "openrouter", "model": "anthropic/claude-opus-5.5"}`. It costs more per token than the usual models; the budgets still apply. A change to a model that the app does not know fails with 422 `model_unknown` (TASK-157). When a turn cannot build the fallback model (the app does not know it, or `allowed_models` does not allow it), the turn runs with no fallback, and the app logs one warning. |
+| `allowed_models` | The models that agents may use (TASK-109): a list of 1 to 200 patterns `"<provider>/<model>"`, for example `"openai/*"` or `"openrouter/anthropic/claude-*"`. `*` matches any text, also `/`; `?` matches one character; the match is case sensitive. The list has no price limits: the installation daily budget limits cost. A save of a definition whose chat, summary, job or refusal fallback model is not in the list fails with the error type `model_not_allowed` (for a job model at `["models", "jobs", "<job>"]`). A model call that the app charges to an agent with a model out of the list fails before it reaches the provider. `null` allows each model (the default `["*"]`). When the list does not allow the model of the setting `refusal_fallback_model`, that setting counts as `"off"`, so a narrowed list does not stop each turn. The default allows the free variants of OpenRouter (model IDs that end in `:free`). Their providers can log the prompts or train on them, so the operator can narrow the list to keep home data from them. |
+| `guard_judge_model` | The judge model of the guarded files of code agents (TASK-109): `{"provider", "model"}` (`openai` or `openrouter`). It judges each change of `agent.toml`, `AGENTS.md`, `env/`, `.agents/skills/` and `.hagent/goal.json` (see "List the guarded changes"). An agent cannot choose its own judge, also not through `[core]`. Its cost goes to the meter of the agent with the purpose `guard_judge`. When the app cannot build it (for example `allowed_models` does not allow it), each change of a guarded file is rejected. Only the operator changes it. The default is `{"provider": "openai", "model": "gpt-6-luna"}`, the first built-in decision model. A change to a model that the app does not know fails with 422 `model_unknown` (TASK-157). |
 | `library_skills_default` | The library skills of a new code agent (TASK-115): a list of at most 50 skill names of the skill library (see "Library skills"), each once. A create of a code agent with `library_skills` `null` gets this list. A change applies only to new agents. `[]`: no library skill. A name that the library does not have, or a name twice, fails with `settings_invalid`. Only the operator changes it. The default is each skill of the library at TASK-115. |
 
 A change takes effect for the next call. It needs no restart.

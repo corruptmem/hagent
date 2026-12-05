@@ -3458,7 +3458,16 @@ with `model_not_allowed`. The tool `self.list_models` (`hagent.llm.list_models`
 for code) lists the known models, with the `allowed` flag. A price that the
 app does not know never counts as zero: the meter refuses the call
 (`price_unknown`), unless the setting `unknown_price_reserve_usd` is set.
-Then it reserves that amount.
+Then it reserves that amount. For an OpenRouter ID, a genai-prices price of the
+vendor (`anthropic/<model>` priced under `anthropic`) does not make the
+model known: genai-prices matches such an ID by a rule, so a typing error
+would get a price. An OpenRouter price with no input or output rate counts
+as unknown, not as zero. A save also refuses a model that the app does
+not know (`model_unknown`): the definition check of each save, the
+pipeline writes of an agent, and the settings `refusal_fallback_model` and
+`guard_judge_model`. The call check stays, because a known model can
+leave the catalogue. The refusal fallback is optional: when a turn cannot
+build it, the turn runs with no fallback and the app logs one warning.
 
 Cache lifetime (task-29). Providers let the caller choose the lifetime of
 a prompt cache entry (section 13.2). The request form depends on the
@@ -3468,7 +3477,7 @@ OpenRouter prompt caching guides):
 | Provider and models | Request form | Lifetimes | Cache-write price |
 |---|---|---|---|
 | OpenAI GPT-5.6 and later | `prompt_cache_options.ttl` | `30m` (default), `12h` | 1.25x input (30m), 2.5x (12h) |
-| OpenAI before GPT-5.6 | `prompt_cache_retention` | `in_memory`, `24h` (GPT-5.5 and GPT-5.5 Pro: `24h` only) | no cache-write charge |
+| OpenAI before GPT-5.6 | `prompt_cache_retention` | `in_memory`, `24h` (GPT-5.5: `24h` only) | no cache-write charge |
 | OpenRouter, OpenAI GPT-5.6 and later | `prompt_cache_options.ttl` | as OpenAI | as OpenAI |
 | OpenRouter, Anthropic models | `cache_control` with `ttl` | `5m`, `1h` | 1.25x input (5m), 2x (1h) |
 
@@ -3481,7 +3490,13 @@ the request form, the lifetimes with their cache-write multiplier, and the
 provider default lifetime. Family rules on the model ID give the entry of
 each model (TASK-156), so a new model of a known family needs no code
 change. The app reads the GPT version as integers, so GPT-5.10 is after
-GPT-5.6. Neither genai-prices nor the model profiles state the request
+GPT-5.6. An OpenAI rule covers only known shapes of an ID: the base model,
+the `-mini` and `-nano` sizes, a one-word tier of GPT-5.6 and later (`-sol`,
+`-luna`), and a dated snapshot of each. Variants such as `-pro`, `-codex`,
+`-search-api` and `-chat-latest` can refuse the cache field, so they get no
+entry. The Anthropic rule covers Claude 3 and later. A rule applies only to
+a model of the model catalogue (or its twin), so a typing error gets no
+entry. Neither genai-prices nor the model profiles state the request
 form, so the rules stay app code. A person can add or replace entries in
 the management UI settings; an entry there wins over a rule. The management UI shows
 only the lifetimes that the table lists for the chat model, with the price

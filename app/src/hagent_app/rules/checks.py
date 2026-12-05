@@ -58,6 +58,7 @@ from hagent_app.tools.ha_tools import (
     scope_of,
     snapshot_or_none,
 )
+from hagent_app.tools.model_check import check_known_model
 from hagent_app.tools.output_tools import OutputSet
 from hagent_app.tools.registry import RegistryUnavailableError
 from hagent_app.tools.scope import (
@@ -92,9 +93,9 @@ def check_rule_spec(ctx: ToolContext, env: ToolEnv, spec: Any) -> dict[str, Any]
         except TemplateError as err:
             raise ScopeDeniedError("invalid_template", f"{place}: {err}") from err
     if isinstance(rule.action, DecisionAction):
-        check_decision_model(ctx, rule.action)
+        check_decision_model(ctx, rule.action, env)
     if isinstance(rule.action, ModelAction):
-        check_model_action(ctx, rule.action)
+        check_model_action(ctx, rule.action, env)
     if isinstance(rule.action, PythonAction):
         problem = sandbox_problem(ctx.definition, env)
         if problem is not None:
@@ -110,7 +111,9 @@ def check_rule_spec(ctx: ToolContext, env: ToolEnv, spec: Any) -> dict[str, Any]
     return rule.to_data()
 
 
-def check_decision_model(ctx: ToolContext, action: DecisionAction) -> None:
+def check_decision_model(
+    ctx: ToolContext, action: DecisionAction, env: ToolEnv | None = None
+) -> None:
     """Check the decision model of a decision-model handler."""
     ref = action.model or ctx.agent.pipeline.settings.decision_model
     if ref is None:
@@ -119,13 +122,19 @@ def check_decision_model(ctx: ToolContext, action: DecisionAction) -> None:
             "a decision action needs a decision model: set action.model, or the "
             "decision model of the pipeline settings (self.set_pipeline_settings)",
         )
+    if env is not None:
+        check_known_model(env, ref.provider, ref.model, decision=True)
 
 
 _TOOLS = {tool.name: tool for tool in ALL_TOOLS}
 
 
-def check_model_action(ctx: ToolContext, action: ModelAction) -> None:
+def check_model_action(
+    ctx: ToolContext, action: ModelAction, env: ToolEnv | None = None
+) -> None:
     """Check the model and the tools of a model-call handler."""
+    if env is not None:
+        check_known_model(env, action.model.provider, action.model.model)
     for name in action.tools:
         if name == ALL_AGENT_TOOLS:
             continue

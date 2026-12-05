@@ -586,7 +586,7 @@ _DATA = r"""{
     ]
    }
   ],
-  "description": "List the chat models that the app knows, for self.ask_model, a model handler or a job model: provider, model ID, context window, prices in USD per million tokens (input, output, cache read, cache write, or null), reasoning support and efforts, the first-seen time, and 'allowed' (false: the installation setting allowed_models refuses calls to it). Optional filters: provider (openai or openrouter), text (matches the ID or the name), reasoning (true: only models that take a reasoning effort), and limit (1 to 200, default 50). 'total' counts the matches before the limit; 'sources' gives the refresh time of each source. Read only: no model call, no cost.",
+  "description": "List the chat models that the app knows, for self.ask_model, a model handler or a job model: provider, model ID, context window, prices in USD per million tokens (input, output, cache read, cache write, or null), 'price_known' (false: a call usually fails with price_unknown), reasoning support and efforts, the first-seen time, and 'allowed' (false: the installation setting allowed_models refuses calls to it). Optional filters: provider (openai or openrouter), text (matches the ID or the name), reasoning (true: only models that take a reasoning effort), and limit (1 to 200, default 50). 'total' counts the matches before the limit; 'sources' gives the refresh time of each source. Read only: no model call, no cost.",
   "writes": false
  },
  "logs.errors": {

@@ -148,6 +148,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     settings = SettingsComponent(http.events)
     http.add_routes(settings.routes())
     providers = ProvidersComponent(settings=settings)
+    settings.model_known = providers.model_known
     http.add_routes(providers.routes())
     # A new agent takes its daily budget from the settings (task-20). A
     # save checks the cache lifetime against the lifetime table (task-29).
@@ -160,6 +161,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         code_agents=settings.code_agents,
         allowed_models=settings.allowed_models,
         library_default=settings.library_skills_default,
+        model_known=providers.model_known,
     )
     http.add_routes(agents.routes())
     # The agent repositories of code agents (task-66.2). It does nothing
@@ -295,6 +297,8 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     rules.models.skills = lambda: skills.access
     # The model catalogue for self.list_models and llm.list_models (TASK-157).
     rules.models.catalogue = partial(catalogue_listing, providers)
+    # A pipeline write refuses a model that the app does not know (TASK-157).
+    rules.models.known = providers.model_known
     tools.models = rules.models
     backtest.rules = rules
     backtest.turns = turns

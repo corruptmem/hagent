@@ -27,13 +27,16 @@ A **known model** (TASK-157) is a model that the model catalogue lists
 ``cache_lifetime_overrides`` entry names. A decision model is also known
 when the list of decision models holds it. The provider refuses a call of
 an agent to a model that it does not know (``ModelUnknownError``), before
-any request. The family rules of the cache table do not make a model
-known: they match each ID of a family, also a typing error.
+any request. A save also refuses a model that the app does not know
+(error type ``model_unknown``): the definition check, the pipeline writes
+of an agent and the settings of the refusal fallback and guard judge
+models. The family rules of the cache table do not make a model known:
+they match each ID of a family, also a typing error.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from fnmatch import fnmatchcase
 from typing import TYPE_CHECKING, Annotated, Any
 
@@ -92,12 +95,11 @@ class ModelUnknownError(ProviderError):
         )
 
 
-def definition_errors(
-    patterns: Sequence[str], definition: AgentDefinition
-) -> list[dict[str, Any]]:
-    """The errors (API format) of each model of ``definition`` that
-    ``patterns`` does not allow: the chat, summary, job and refusal
-    fallback models."""
+def _definition_models(
+    definition: AgentDefinition,
+) -> list[tuple[tuple[str | int, ...], str, str]]:
+    """The location, provider and model of each model of ``definition``:
+    the chat, summary, job and refusal fallback models."""
     found: list[tuple[tuple[str | int, ...], str, str]] = []
     models = definition.models
     found.append((("models", "chat"), models.chat.provider, models.chat.model))
@@ -114,6 +116,15 @@ def definition_errors(
         found.append(
             (("models", "refusal_fallback"), fallback.provider, fallback.model)
         )
+    return found
+
+
+def definition_errors(
+    patterns: Sequence[str], definition: AgentDefinition
+) -> list[dict[str, Any]]:
+    """The errors (API format) of each model of ``definition`` that
+    ``patterns`` does not allow: the chat, summary, job and refusal
+    fallback models."""
     return [
         {
             "loc": list(loc),
@@ -123,8 +134,33 @@ def definition_errors(
             ),
             "type": "model_not_allowed",
         }
-        for loc, provider, model in found
+        for loc, provider, model in _definition_models(definition)
         if not model_allowed(patterns, provider, model)
+    ]
+
+
+def unknown_message(provider: str, model: str) -> str:
+    """The text of the error ``model_unknown`` of a save."""
+    return (
+        f"the app does not know the model {model_key(provider, model)}. "
+        "The model catalogue (self.list_models, GET api/models/catalogue) "
+        "lists the models that the app knows"
+    )
+
+
+def unknown_errors(
+    known: Callable[[str, str], bool], definition: AgentDefinition
+) -> list[dict[str, Any]]:
+    """The errors (API format, type ``model_unknown``) of each model of
+    ``definition`` that the app does not know (``known``)."""
+    return [
+        {
+            "loc": list(loc),
+            "msg": unknown_message(provider, model),
+            "type": "model_unknown",
+        }
+        for loc, provider, model in _definition_models(definition)
+        if not known(provider, model)
     ]
 
 
@@ -136,4 +172,6 @@ __all__ = [
     "definition_errors",
     "model_allowed",
     "model_key",
+    "unknown_errors",
+    "unknown_message",
 ]

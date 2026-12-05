@@ -6,7 +6,9 @@ API, and genai-prices and the Pydantic AI profiles are installed data.
 
 from __future__ import annotations
 
+import copy
 import json
+import sqlite3
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -14,6 +16,7 @@ from typing import Any
 
 import pytest
 from aiohttp.test_utils import make_mocked_request
+from genai_prices.data_snapshot import get_snapshot
 from hagent_app.code.context import FALLBACK_CONTEXT_WINDOW, context_window
 from hagent_app.http.errors import ApiError
 from hagent_app.providers import PriceTable, PriceUnknownError, TokenUsage
@@ -135,8 +138,8 @@ def test_cache_table_lists_catalogue_models_by_rule() -> None:
     assert "openai:gpt-6.2-sol" in models
     assert "openrouter:anthropic/claude-sonnet-4.6" in models
     assert "openai:gpt-4.1" not in models
-    # A model that no source lists still gets its rule entry.
-    assert table.supported("openai", "gpt-6.9-unlisted") == ("30m", "12h")
+    # A rule applies only to a catalogue model (TASK-156 AC #2, review S3).
+    assert table.supported("openai", "gpt-6.9-unlisted") == ()
 
 
 # ------------------------------------------------------------------ prices
@@ -357,3 +360,97 @@ async def test_refresh_route(providers_env: StartEnv) -> None:
     )
     assert json.loads(response.text or "{}")["sources"]["openrouter"]["refreshed_at"]
     assert env.component.catalogue.get("openrouter", "newvendor/a") is not None
+
+
+# ------------------------------------------------------- review fixes
+
+
+@pytest.mark.parametrize(
+    "pricing",
+    [
+        {"prompt": "0.000002"},
+        {"completion": "0.00001"},
+        {},
+    ],
+)
+def test_a_missing_openrouter_rate_is_unknown_not_free(
+    pricing: dict[str, str],
+) -> None:
+    """TASK-156 review N5: a direct OpenRouter model with no input or output
+    rate has no known price, so it never costs zero."""
+    prices = PriceTable(openrouter={"vendor/m": pricing}, openrouter_version="v")
+    with pytest.raises(PriceUnknownError):
+        prices.cost("openrouter", "vendor/m", TokenUsage(input_tokens=1000))
+    # A rate of zero that the list states is a real price (a free model).
+    free = PriceTable(
+        openrouter={"vendor/m": {"prompt": "0", "completion": "0"}},
+        openrouter_version="v",
+    )
+    assert free.cost("openrouter", "vendor/m", TokenUsage(input_tokens=1000)).usd == 0
+
+
+async def test_the_listing_says_whether_the_price_is_known(
+    providers_env: StartEnv,
+) -> None:
+    """TASK-156 review N3: ``price_known`` is false for a model that the
+    meter cannot price."""
+    env = await providers_env()
+    providers = env.component
+    providers.meter.prices.set_openrouter(
+        {"newvendor/priced": PRICED, "newvendor/dynamic": {"prompt": "-1"}}, "v"
+    )
+    facts = ListFacts(context_length=1000, reasoning=False, first_seen=None)
+    providers.catalogue.set_openrouter(
+        {"newvendor/priced": facts, "newvendor/dynamic": facts}
+    )
+    data = await _get(CatalogueApi(providers), "?q=newvendor/")
+    known = {m["model"]: m["price_known"] for m in data["models"]}
+    assert known == {"newvendor/priced": True, "newvendor/dynamic": False}
+    luna = await _get(CatalogueApi(providers), "?provider=openai&q=gpt-6-luna")
+    assert luna["models"][0]["price_known"] is True
+
+
+def test_a_new_snapshot_rebuilds_the_catalogue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """TASK-156 review N7: the catalogue compares the snapshot object, not
+    its id, so a new snapshot always rebuilds it."""
+    from hagent_app.providers import catalogue as catalogue_module  # noqa: PLC0415
+
+    real = get_snapshot()
+    current = [real]
+    monkeypatch.setattr(catalogue_module, "get_snapshot", lambda: current[0])
+    catalogue = ModelCatalogue(PriceTable())
+    catalogue.entries()
+    built = catalogue._built
+    catalogue.entries()
+    assert catalogue._built is built
+    current[0] = copy.copy(real)
+    catalogue.entries()
+    assert catalogue._built is not built
+
+
+async def test_a_store_error_does_not_stop_the_refresh(
+    providers_env: StartEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-156 review N4: each error of a refresh is a recorded failure,
+    so the refresh loop goes on."""
+    from hagent_app.providers import refresh as refresh_module  # noqa: PLC0415
+
+    env = await providers_env()
+    _reply_lists(env, _model("newvendor/a"))
+    prices = env.component.meter.prices
+    catalogue = ModelCatalogue(prices)
+
+    async def locked(*_args: Any) -> None:
+        msg = "database is locked"
+        raise sqlite3.OperationalError(msg)
+
+    monkeypatch.setattr(refresh_module, "store_lists", locked)
+    async with env.fake.client() as client:
+        refresher = ModelListRefresher(
+            env.db, prices, catalogue, OPENROUTER_BASE, client
+        )
+        assert await refresher.refresh_safely() is False
+    assert catalogue.error == "OperationalError: database is locked"
+    assert catalogue.error_at is not None

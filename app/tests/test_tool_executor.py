@@ -2306,6 +2306,48 @@ async def test_pipeline_tools_use_the_invocation_agent(h: Harness) -> None:
     assert h.pipeline.calls == []
 
 
+async def test_a_pipeline_write_refuses_a_model_that_the_app_does_not_know(
+    h: Harness,
+) -> None:
+    """TASK-156 review S2: an unknown model fails at the write with
+    model_unknown, before the store, so that the agent can fix the ID."""
+    agent = await h.agent(tools__self=True)
+    typo = {"provider": "openai", "model": "gpt-6.2-sool"}
+    h.models.unknown = {"openai:gpt-6.2-sool"}
+    h.reset()
+    settings = await h.call(
+        agent, "self.set_pipeline_settings", {"decision_model": typo, "reason": "r"}
+    )
+    assert (settings.ok, settings.error_code) == (False, "model_unknown")
+    assert "gpt-6.2-sool" in (settings.error or "")
+    model_handler = await h.call(
+        agent,
+        "self.change_pipeline",
+        {
+            "changes": [{"op": "add", "spec": _model_rule(model=typo)}],
+            "reason": "r",
+        },
+    )
+    assert (model_handler.ok, model_handler.error_code) == (False, "model_unknown")
+    decision = _rule(
+        action={
+            "type": "decision",
+            "model": typo,
+            "questions": [{"type": "yes_no", "name": "cold", "text": "Cold?"}],
+        }
+    )
+    created = await h.call(agent, "self.create", decision)
+    assert (created.ok, created.error_code) == (False, "model_unknown")
+    assert h.pipeline.calls == []
+    assert h.store_calls() == []
+    # A known model passes.
+    h.models.unknown = set()
+    known = await h.call(
+        agent, "self.set_pipeline_settings", {"decision_model": typo, "reason": "r"}
+    )
+    assert known.ok, known.error
+
+
 async def test_list_models_reads_the_catalogue_with_no_model_call(
     h: Harness,
 ) -> None:

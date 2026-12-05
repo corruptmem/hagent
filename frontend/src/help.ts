@@ -812,7 +812,7 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   },
   genai_prices_auto_update: {
     label: "Update the genai-prices data from GitHub once an hour",
-    help: "On: the app downloads the newest price data of the genai-prices project from GitHub each hour. Off: the app uses the genai-prices data that came with it. In both cases, the daily OpenRouter price list and your overrides also apply.",
+    help: "On: the app downloads the newest price data of the genai-prices project from GitHub each hour. Off: the app uses the genai-prices data that came with it. In both cases, the daily OpenRouter price list and your overrides also apply. The model list of the app also comes from this data, so with this off a new OpenAI model is known only after an app update. The default is on.",
   },
   decision_models: {
     label: "",

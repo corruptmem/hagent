@@ -347,6 +347,10 @@ class ModelCaller(Protocol):
         """The catalogue models that match (``catalogue_listing``)."""
         ...
 
+    def model_known(self, provider: str, model: str, *, decision: bool = False) -> bool:
+        """True when the app knows the model (TASK-157)."""
+        ...
+
 
 class SubAgentAccess(Protocol):
     """The sub-agents of a parent agent, for the sub-agent tools (task-51.5).

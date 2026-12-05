@@ -48,6 +48,8 @@ export interface CatalogueModel {
     cache_read: number | null;
     cache_write: number | null;
   } | null;
+  /** False when the meter has no price for the model: a call then fails. */
+  price_known: boolean;
   reasoning: boolean | null;
   reasoning_efforts: string[];
   first_seen: string | null;

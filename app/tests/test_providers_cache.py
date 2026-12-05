@@ -82,8 +82,28 @@ def test_built_in_table_covers_each_form() -> None:
         ("openai", "gpt-5.6-sol", ("30m", "12h")),
         ("openai", "gpt-5.4-mini", ("in_memory", "24h")),
         ("openai", "gpt-5", ("in_memory", "24h")),
-        ("openai", "gpt-5.5-pro", ("24h",)),
+        ("openai", "gpt-5.5-mini", ("24h",)),
         ("openai", "gpt-4.1", ()),
+        # Only known shapes of an ID (TASK-156 review S3): the base model,
+        # the sizes, a one-word tier of GPT-5.6 and later, and a date.
+        ("openai", "gpt-6-luna-mini", ("30m", "12h")),
+        ("openai", "gpt-6.2-sol-2027-01-01", ("30m", "12h")),
+        ("openai", "gpt-5-mini-2025-08-07", ("in_memory", "24h")),
+        ("openai", "gpt-5.5-pro", ()),
+        ("openai", "gpt-5-pro", ()),
+        ("openai", "gpt-5-search-api", ()),
+        ("openai", "gpt-5-chat-latest", ()),
+        ("openai", "gpt-5-codex", ()),
+        ("openai", "gpt-5.1-codex-mini", ()),
+        ("openai", "gpt-5.5-cyber", ()),
+        ("openai", "gpt-6-cyber", ()),
+        ("openai", "gpt-6.2-sol-pro", ()),
+        ("openai", "gpt-6.2-sol-search-preview", ()),
+        ("openai", "gpt-6-audio", ()),
+        ("openai", "gpt-6-image-mini", ()),
+        # A tier before GPT-5.6 is not a known shape.
+        ("openai", "gpt-5.4-sol", ()),
+        ("openrouter", "openai/gpt-5.6-sol-pro:batch", ()),
         ("openai", "o3", ()),
         ("openai", "gpt-6-realtime", ()),
         ("openai", "text-embedding-3-small", ()),
@@ -92,11 +112,42 @@ def test_built_in_table_covers_each_form() -> None:
         ("openrouter", "openai/gpt-5-mini", ()),
         ("openrouter", "anthropic/claude-opus-5.5", ("5m", "1h")),
         ("openrouter", "anthropic/claude-sonnet-9", ("5m", "1h")),
+        ("openrouter", "anthropic/claude-3-haiku", ("5m", "1h")),
+        ("openrouter", "anthropic/claude-3.5-sonnet:beta", ("5m", "1h")),
+        # Claude before 3 takes no cache_control (review N2).
+        ("openrouter", "anthropic/claude-2", ()),
+        ("openrouter", "anthropic/claude-2.1", ()),
+        ("openrouter", "anthropic/claude-instant-1", ()),
         ("openrouter", "meta-llama/llama-4", ()),
     ],
 )
 def test_family_rules(provider: str, model: str, lifetimes: tuple[str, ...]) -> None:
     assert CacheTable().supported(provider, model) == lifetimes
+
+
+def test_a_rule_applies_only_to_a_catalogue_model() -> None:
+    """TASK-156 AC #2 (review S3): family rules plus catalogue membership.
+    The genai-prices snapshot is in the catalogue, so the built-in models
+    keep their entries with no OpenRouter list."""
+    table = CacheTable(catalogue=ModelCatalogue(PriceTable()))
+    assert table.supported("openai", "gpt-6.2-sol") == ("30m", "12h")
+    assert table.supported("openai", "gpt-6-luna") == ("30m", "12h")
+    # A dated snapshot of a catalogue model, and an OpenRouter variant.
+    assert table.supported("openai", "gpt-6.2-sol-2027-01-01") == ("30m", "12h")
+    assert table.supported("openrouter", "openai/gpt-6-sol:free") == ("30m", "12h")
+    assert table.supported("openrouter", "anthropic/claude-opus-5.5") == (
+        "5m",
+        "1h",
+    )
+    # A typing error matches the rule, but is not in the catalogue.
+    assert table.supported("openai", "gpt-6.2-sool") == ()
+    assert table.supported("openai", "gpt-6-lunaa") == ()
+    assert table.supported("openrouter", "anthropic/claude-opus-5.5-typo") == ()
+    # An override applies with no catalogue entry.
+    table.set_overrides(
+        {"openai:gpt-6.2-sool": {"form": "openai_ttl", "lifetimes": {"30m": 1.25}}}
+    )
+    assert table.supported("openai", "gpt-6.2-sool") == ("30m",)
 
 
 def test_overrides_add_replace_and_remove() -> None:

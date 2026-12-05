@@ -148,7 +148,11 @@ class ModelCatalogue:
         self.prices = prices
         self._facts: dict[str, ListFacts] = {}
         self._built: dict[tuple[str, str], CatalogueEntry] = {}
-        self._built_for: tuple[int, str | None, int] | None = None
+        # The sources of the last build: the snapshot object itself (an
+        # auto-update can free the old one, and a new one can reuse its
+        # id), the OpenRouter version and the facts.
+        self._built_snapshot: object | None = None
+        self._built_for: tuple[str | None, int] | None = None
         self.error: str | None = None
         self.error_at: str | None = None
 
@@ -169,13 +173,14 @@ class ModelCatalogue:
 
     def _entries(self) -> dict[tuple[str, str], CatalogueEntry]:
         """The entries, rebuilt when a source changed."""
+        snapshot = get_snapshot()
         key = (
-            id(get_snapshot()),
             (self.prices.openrouter_version if self.prices else None),
             id(self._facts),
         )
-        if self._built_for != key:
+        if self._built_snapshot is not snapshot or self._built_for != key:
             self._built = self._build()
+            self._built_snapshot = snapshot
             self._built_for = key
         return self._built
 
