@@ -11,6 +11,7 @@
   "installation_daily_budget_usd",
   "library_skills_default",
   "max_workers",
+  "pin_notify",
   "price_overrides",
   "refusal_fallback_model",
   "repo_git_warning_mb",

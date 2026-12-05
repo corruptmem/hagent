@@ -18,6 +18,9 @@ A call works only while an invocation runs (``no_invocation``). A call that
 needs approval fails with ``approval_required``. The functions are
 synchronous.
 
+``hagent.self`` holds the pin tools (TASK-158): ``hagent.self.pin`` posts a
+chat message for the operator and pins it.
+
 ``Invocation`` and ``Result`` are the types of the entry function
 (design-code-first 9.1). ``Invocation`` is a discriminated union on
 ``kind``. With ``invocation = "typed"`` in ``agent.toml``, the entry function
@@ -25,7 +28,7 @@ gets the typed value. Without it, it gets the plain JSON object, and
 ``parse_invocation`` gives the typed value.
 """
 
-from hagent import files, ha, knowledge, llm, operator, output, peer
+from hagent import files, ha, knowledge, llm, operator, output, peer, self
 from hagent._call import ToolError
 from hagent.types import (
     CallInvocation,
@@ -61,4 +64,5 @@ __all__ = [
     "output",
     "parse_invocation",
     "peer",
+    "self",
 ]

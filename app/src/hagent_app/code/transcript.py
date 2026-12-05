@@ -538,6 +538,21 @@ def _cap(value: Any, limit: int = MAX_WAKE_CHARS) -> Any:
     return value[:limit] if isinstance(value, str) else value
 
 
+def _chat_source(message: Mapping[str, Any]) -> dict[str, Any]:
+    """One chat message of the operator as a source. A reply to a pin
+    (TASK-158) also has ``reply_to``."""
+    source = {
+        "kind": "chat",
+        "text": _cap(message.get("text"), MAX_REPLY_CHARS),
+        "at": message.get("at"),
+        "invocation_id": message.get("invocation_id"),
+    }
+    reply_to = _reply_ref(message.get("reply_to"))
+    if reply_to is not None:
+        source["reply_to"] = reply_to
+    return source
+
+
 def _reply_ref(value: object) -> dict[str, Any] | None:
     """The pin of a reply of the operator for the transcript (TASK-158)."""
     if not isinstance(value, Mapping):
@@ -598,17 +613,7 @@ def wake_sources(wake: Mapping[str, Any]) -> list[dict[str, Any]]:
         {"kind": "request_decision", "data": decision}
         for decision in wake.get("request_decisions") or []
     )
-    sources.extend(
-        {
-            "kind": "chat",
-            "text": _cap(message.get("text"), MAX_REPLY_CHARS),
-            "at": message.get("at"),
-            "invocation_id": message.get("invocation_id"),
-            # A reply of the operator to a pin (TASK-158), or None.
-            "reply_to": _reply_ref(message.get("reply_to")),
-        }
-        for message in wake.get("chat") or []
-    )
+    sources.extend(_chat_source(message) for message in wake.get("chat") or [])
     if wake.get("resume") is not None:
         sources.append({"kind": "resume", "data": wake["resume"]})
     if wake.get("dropped"):

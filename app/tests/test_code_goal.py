@@ -367,7 +367,7 @@ async def test_a_failed_turn_that_is_no_runaway_does_not_count(
 
 async def test_each_gap_names_the_ways_out(tmp_path: Path) -> None:
     """TASK-118 AC1: each rejection names the tools that end the turn."""
-    for tool in ("wait_for_milestone", "claim_goal_done", "operator__ask"):
+    for tool in ("wait_for_milestone", "claim_goal_done", "self__pin"):
         assert f"`{tool}`" in WAYS_OUT
     assert WAYS_OUT in NUDGE_GAP
     ctx = SimpleNamespace(retry=0, max_retries=50)
@@ -376,7 +376,7 @@ async def test_each_gap_names_the_ways_out(tmp_path: Path) -> None:
     gap = await state.verify(ctx)  # type: ignore[arg-type]
     assert gap is not None
     assert "`set_goal`" in gap
-    assert "`operator__ask`" in gap
+    assert "`self__pin`" in gap
     state = await _state(tmp_path)
     assert state.goal is not None
     state.goal.status = "escalated"
@@ -501,7 +501,8 @@ async def test_a_stall_without_an_operator_still_pauses(tmp_path: Path) -> None:
 
 
 def test_the_goal_tools_have_no_blocker_tool(tmp_path: Path) -> None:
-    """TASK-86: the agent asks with operator__ask; report_blocked is gone."""
+    """TASK-86: the agent asks the operator (TASK-158: with a pin);
+    report_blocked is gone."""
     state = GoalState(tmp_path, OPERATOR, 1, _now, 2)
     assert {t.name for t in state.tools()} == {
         "set_goal",

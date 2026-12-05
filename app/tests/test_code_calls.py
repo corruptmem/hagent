@@ -175,7 +175,12 @@ def test_the_code_tools_exist_and_the_origin_matches() -> None:
 def test_each_code_tool_has_an_out_of_scope_case_from_code() -> None:
     covered = {c.tool for c in CODE_CASES if c.code not in NOT_SCOPE_CODES}
     filters = {t for t in FILTER_TOOLS if t in CODE_TOOL_NAMES}
-    assert CODE_TOOL_NAMES - covered == filters | {"operator.ask"}
+    # The pin tools (TASK-158) filter by the invocation agent: a message or
+    # pin of another agent is not_found
+    # (test_pin_tools.test_an_agent_cannot_touch_pins_of_another_agent).
+    # operator.ask is retired: each call fails.
+    pins = {"self.pin", "self.unpin", "self.list_pins"}
+    assert CODE_TOOL_NAMES - covered == filters | {"operator.ask"} | pins
     assert filters == {"peer.list"}
 
 
@@ -221,22 +226,25 @@ async def test_peer_list_from_code_uses_the_invocation_agent(h: Harness) -> None
     assert all(call[1] == agent.id for call in h.peers.calls), h.peers.calls
 
 
-async def test_operator_ask_from_code_uses_the_invocation_agent(h: Harness) -> None:
-    """operator.ask takes no agent ID (TASK-86): an agent_id argument fails,
-    a bad question fails before the operator gets it, and the question is
-    the question of the invocation agent."""
+async def test_operator_ask_from_code_names_self_pin(h: Harness) -> None:
+    """TASK-158: operator.ask is retired. A call from code fails with
+    ``tool_removed`` and names self.pin. self.pin takes no agent ID: the pin
+    belongs to the invocation agent."""
     agent = await h.agent(kind="code")
     calls = _calls(h, agent)
-    refused = await calls.run("operator.ask", {"question": "q", "agent_id": "x"})
-    assert refused.error_code == "invalid_arguments"
-    one = await calls.run(
-        "operator.ask", {"question": "q", "options": [{"label": "A"}]}
-    )
-    assert one.error_code == "invalid_arguments"
-    assert h.operator.calls == []
     asked = await calls.run("operator.ask", {"question": "Which room?"})
-    assert asked.ok, asked.error
-    assert h.operator.calls == [("operator_ask", agent.id, "Which room?")]
+    assert asked.error_code == "tool_removed"
+    assert "self.pin" in (asked.error or "")
+    refused = await calls.run(
+        "self.pin", {"text": "Which room?", "title": "Room", "agent_id": "x"}
+    )
+    assert refused.error_code == "invalid_arguments"
+    pinned = await calls.run("self.pin", {"text": "Which room?", "title": "Room"})
+    assert pinned.ok, pinned.error
+    owners = await h.db.run(
+        lambda c: [r[0] for r in c.execute("SELECT agent_id FROM code_pins")]
+    )
+    assert owners == [agent.id]
 
 
 async def test_request_call_files_a_held_call_and_never_runs_it(

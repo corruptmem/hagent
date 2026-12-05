@@ -656,7 +656,7 @@ _DATA = r"""{
     ]
    }
   ],
-  "description": "Ask the operator a short question, when you need a decision or a fact that only the operator has. Give no options for a free-text answer, or 2 to 6 options (a short label each, and an optional description); the operator can add a short text to a choice unless allow_text is false. It does not wait: you get the request_id at once. The answer arrives later as a request_decision wake reason (kind operator_question). Go on with the work that does not need the answer. Do not ask again while the question is open, and do not repeat it in each final text: the operator sees it in the Requests tab.",
+  "description": "Removed. Do not call it: each call fails. To ask the operator, post the question in the chat and pin it with self.pin.",
   "writes": true
  },
  "operator.request_call": {
@@ -724,6 +724,55 @@ _DATA = r"""{
    }
   ],
   "description": "Send a short text message to a peer agent (by ID or name, from peer.list). The message starts a new invocation of the peer with source 'peer'. It does not wait: you get the invocation_id at once, and the peer pays for its own work. The peer can answer with a message of its own, which starts a new invocation of you. A message that you get has data.peer with the sender (agent_id, agent_name) and the depth of the chain. The app refuses a message that passes the depth limit or the hourly limit for the pair; do not answer every message with a message.",
+  "writes": true
+ },
+ "self.list_pins": {
+  "args": [],
+  "description": "List your open pins: the pin_id, the message_id, the title, the pinned message and the replies of the operator.",
+  "writes": false
+ },
+ "self.pin": {
+  "args": [
+   {
+    "name": "title",
+    "required": true,
+    "types": [
+     "string"
+    ]
+   },
+   {
+    "default": null,
+    "name": "text",
+    "required": false,
+    "types": [
+     "string",
+     "null"
+    ]
+   },
+   {
+    "default": null,
+    "name": "message_id",
+    "required": false,
+    "types": [
+     "string",
+     "null"
+    ]
+   }
+  ],
+  "description": "Pin a chat message that needs a response from the operator: a fact or a decision that only the operator has. Give 'text' to post a new chat message and pin it in one call, or 'message_id' to pin one of your earlier chat messages (post-<id> from an earlier self.pin, or turn-<turn ID> for the final text of an earlier turn). 'title' is a short title, at most 120 characters; the operator gets a notice with it. It does not wait: you get the pin_id at once. Keep working. The reply arrives later as a chat message that names the pin. Unpin it with self.unpin if you resolve it another way. Do not pin the same matter again while its pin is open.",
+  "writes": true
+ },
+ "self.unpin": {
+  "args": [
+   {
+    "name": "pin_id",
+    "required": true,
+    "types": [
+     "string"
+    ]
+   }
+  ],
+  "description": "Unpin one of your pins, when you resolved the matter without a reply of the operator. An unpinned pin stays unpinned.",
   "writes": true
  }
 }"""

@@ -323,21 +323,29 @@ MODEL_TOOLS = {"llm.ask", "llm.decide"}
 # inner call of operator.request_call takes its own shadow step:
 # ``test_operator_tools_run_for_real``.
 OPERATOR_TOOLS = {"operator.ask", "operator.request_call"}
+# The pin tools (TASK-158) run for real too: a pin reaches the operator
+# (test_operator_tools_run_for_real).
+PIN_TOOLS = {"self.pin", "self.unpin"}
 
 
 def test_each_write_code_tool_has_a_case() -> None:
     """A new write tool of the code set needs a shadow case here (AC2)."""
     writes = {t.name for t in ALL_TOOLS if t.name in CODE_TOOL_NAMES and t.writes}
-    assert writes == {c.tool for c in WRITE_CASES} | MODEL_TOOLS | OPERATOR_TOOLS
+    assert writes == (
+        {c.tool for c in WRITE_CASES} | MODEL_TOOLS | OPERATOR_TOOLS | PIN_TOOLS
+    )
 
 
 async def test_operator_tools_run_for_real(h: Harness) -> None:
     agent, args = await _call_service(h)
     h.reset()
     calls = _calls(h, agent)
-    asked = await calls.run("operator.ask", {"question": "Which room first?"})
-    assert asked.ok, asked.error
-    assert h.operator.calls == [("operator_ask", agent.id, "Which room first?")]
+    # TASK-158: a pin reaches the operator for real, with no would-be write.
+    pinned = await calls.run("self.pin", {"text": "Which room first?", "title": "Q"})
+    assert pinned.ok, pinned.error
+    unpinned = await calls.run("self.unpin", {"pin_id": pinned.data["pin_id"]})
+    assert unpinned.ok, unpinned.error
+    assert unpinned.data["changed"] is True
     assert await _rows(h, agent) == []
     # The inner write takes the shadow step: recorded, no HA call.
     inner = await calls.run(
@@ -362,6 +370,7 @@ CODE_READS = {
     "knowledge.read",
     "knowledge.search",
     "peer.list",
+    "self.list_pins",
 }
 
 

@@ -629,58 +629,42 @@ async def test_handler_request_without_a_router_waits_for_recover(
 # ------------------------------------------------------------- questions
 
 
-async def test_a_question_of_a_turn_returns_at_once(tmp_path: Path) -> None:
-    """AC #3: operator.ask files a multiple-choice question and returns at
-    once. The same open question gets the same request. The answer becomes
-    a wake reason of the agent."""
+async def test_operator_ask_is_retired(tmp_path: Path) -> None:
+    """TASK-158: operator.ask files nothing. The error names self.pin."""
     async with approval_env(tmp_path) as env:
-        _, turns = bind(env)
+        bind(env)
         agent = await code_agent(env)
         calls = handler_calls(env, agent, source="code_turn")
         asked = await asyncio.wait_for(calls.run("operator.ask", QUESTION), 2)
-        assert asked.ok, asked.error
-        again = await calls.run("operator.ask", QUESTION)
-        assert again.data["request_id"] == asked.data["request_id"]
-        record = await env.record()
-        assert (record.kind, record.origin) == ("question", "turn")
-        assert len(await env.approvals.service().list_requests()) == 1
-        service = env.approvals.service()
-        answer = check_answer(record.question, ["Kitchen"], None)
-        assert await service.answer_question(record.id, answer, APPROVER, "api") == (
-            "applied"
-        )
-        await wait_until(lambda: len(turns.decisions) == 1)
-        assert turns.decisions[0][1]["answer"] == {
-            "selected": ["Kitchen"],
-            "text": None,
-        }
+        assert asked.error_code == "tool_removed"
+        assert "self.pin" in (asked.error or "")
+        assert await env.approvals.service().list_requests() == []
 
 
 async def test_open_requests_have_a_runaway_limit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Review S1: past the limit of open requests, a new question or held
-    call fails with ``request_limit``. The app files no row and sends no
-    notification. A pending request with the same key still merges."""
+    """Review S1: past the limit of open requests, a new held call fails
+    with ``request_limit``. The app files no row and sends no notification.
+    A pending request with the same key still merges."""
     monkeypatch.setattr(approval_service, "MAX_OPEN_PER_AGENT", 2)
     async with approval_env(tmp_path) as env:
         bind(env)
         agent = await code_agent(env)
-        calls = handler_calls(env, agent, source="code_turn")
-        first = await calls.run("operator.ask", {"question": "One?"})
-        assert first.ok, first.error
         held = await handler_calls(env, agent).run(
             "operator.request_call", {"tool": "ha.call_service", "arguments": CALL}
         )
         assert held.error_code == "approval_pending", held.error
+        second = await deferred_call(env, agent, {**CALL, "data": {"brightness": 5}})
+        assert second.error_code == "approval_pending", second.error
         await env.sent(2)
-        asked = await calls.run("operator.ask", {"question": "Three?"})
-        assert asked.error_code == "request_limit", asked.error
-        assert "2 open requests" in (asked.error or "")
         other = await deferred_call(env, agent, {**CALL, "data": {"brightness": 9}})
         assert other.error_code == "request_limit", other.error
-        again = await calls.run("operator.ask", {"question": "One?"})
-        assert again.data["request_id"] == first.data["request_id"]
+        assert "2 open requests" in (other.error or "")
+        again = await handler_calls(env, agent).run(
+            "operator.request_call", {"tool": "ha.call_service", "arguments": CALL}
+        )
+        assert again.error_code == "approval_pending", again.error
         assert len(await env.approvals.service().list_requests()) == 2
         await asyncio.sleep(0.05)
         assert len(notify_calls(env.ha, clear=False)) == 2

@@ -456,8 +456,8 @@ HA, and use `--live` only for a needed HA write. Prefer a working change \
 and a test to a note about a limit. \
 When you need a fact or a decision from the operator, post it in the chat \
 and pin it with a short title (`self__pin`). Keep working; the reply \
-arrives as a chat message that names the pin. Unpin it yourself \
-(`self__unpin`) if you resolve it another way.
+arrives as a chat message that names the pin. Unpin it yourself if you \
+resolve it another way.
 - Fix the cause of an error, not the symptom. The code at the end of a \
 turn runs, committed or not, so keep it running.
 - Commit when the work is done. Commit the durable files in `state/`, \

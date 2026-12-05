@@ -47,6 +47,7 @@ from hagent_app.code.conversation import (
     INBOX_HEAD,
     LOOP_STOP_REPEATS,
     MAX_UPDATE_CHARS,
+    OPEN_PINS_HEAD,
     OPEN_REQUESTS_HEAD,
     OPERATOR_SOURCE,
     PREAMBLE,
@@ -344,7 +345,9 @@ async def test_the_instructions_hold_operator_md_before_agents_md(rig: Rig) -> N
 
 # The size bound of the fixed core (TASK-114 AC1): about half of the 5.9k
 # characters before TASK-114. How-to detail goes into the app skills.
-MAX_PREAMBLE_CHARS = 3_100
+# TASK-158 adds 50 characters for the pin rule (the operator text of the
+# task).
+MAX_PREAMBLE_CHARS = 3_150
 # The rig turn renders about 6k characters with the app skills (TASK-114).
 MAX_INSTRUCTIONS_CHARS = 8_000
 # A default agent with an open goal renders about 14.4k characters (the
@@ -409,15 +412,19 @@ def test_the_preamble_says_that_the_operator_section_wins() -> None:
 
 def test_the_preamble_tells_the_agent_to_ask_the_operator_once() -> None:
     """TASK-86 lead decision: ask once, go on with other work, and never
-    repeat an open question in the final text."""
+    repeat an open question in the final text. TASK-158: the agent posts the
+    question in the chat and pins it."""
     for part in (
-        "with `operator__ask` only for what only the operator",
-        "ask once, and go on with the other work",
+        "post it in the chat and pin it with a short title (`self__pin`)",
+        "Keep working;",
+        "Unpin it yourself",
     ):
         assert part in PREAMBLE
+    assert "operator__ask" not in PREAMBLE
     # TASK-114: the "do not repeat" rule is in the open-requests section of
     # each prompt that has an open request.
     assert "do not repeat them in the final text" in OPEN_REQUESTS_HEAD
+    assert "do not repeat it in the final text" in OPEN_PINS_HEAD
 
 
 async def test_the_preamble_tells_the_agent_to_commit_state_and_ignore_churn(
@@ -717,7 +724,12 @@ async def test_the_tool_set_is_the_code_set_without_hidden_tools(rig: Rig) -> No
     allowed = allowed_tools(executor, agent, ())
     assert allowed <= CODE_TOOL_NAMES
     assert "ha.call_service" in allowed
-    assert not any(name.startswith("self.") for name in allowed)
+    # Only the pin tools of the self group (TASK-158) reach a turn.
+    assert {n for n in allowed if n.startswith("self.")} == {
+        "self.pin",
+        "self.unpin",
+        "self.list_pins",
+    }
     hidden = allowed_tools(executor, agent, ("ha.call_service",))
     assert "ha.call_service" not in hidden
 
@@ -758,12 +770,16 @@ CONVERSATION_CASES = [c for c in map(_conversation_case, CASES) if c is not None
 
 def test_each_conversation_tool_has_an_out_of_scope_case() -> None:
     covered = {c.tool for c in CONVERSATION_CASES if c.code not in NOT_SCOPE_CODES}
-    # operator.ask has no scope to break (test_code_calls.py checks its
-    # arguments and its agent), and a turn has no operator.request_call.
+    # A turn has no operator.ask (retired, TASK-158) and no
+    # operator.request_call. The pin tools filter by the invocation agent
+    # (test_pin_tools.test_an_agent_cannot_touch_pins_of_another_agent).
     assert CODE_TOOL_NAMES - covered == {
         "peer.list",
         "operator.ask",
         "operator.request_call",
+        "self.pin",
+        "self.unpin",
+        "self.list_pins",
     }
 
 
@@ -772,7 +788,8 @@ async def test_a_turn_has_no_request_call(rig: Rig) -> None:
     does not get operator.request_call."""
     agent = await rig.agent()
     tools = _tools(rig.h, agent)
-    assert "operator.ask" in tools.allowed
+    assert "operator.ask" not in tools.allowed
+    assert "self.pin" in tools.allowed
     assert "operator.request_call" not in tools.allowed
     result = await tools.run("operator.request_call", {"tool": "ha.get_state"})
     assert result.error_code == "unknown_tool"
@@ -2063,12 +2080,12 @@ async def test_a_completed_milestone_is_progress(rig: Rig) -> None:
         {"content": "Fit the model", "status": "pending"},
         {"content": "Write a note", "status": "completed"},
     ]
-    _asking(rig)
     rig.script.reply = _steps(
-        ("write_plan", {"items": added}), ("operator__ask", {"question": "Data?"})
+        ("write_plan", {"items": added}),
+        ("self__pin", {"text": "Data?", "title": "Data"}),
     )
     outcome = await rig.goal_turn(agent)
-    # The open question ends the turn (TASK-86): no pause, no progress.
+    # The open pin ends the turn (TASK-86, TASK-158): no pause, no progress.
     assert (outcome.goal, outcome.progress) == ("open", False)
     assert _goal_file(rig, agent)["status"] == "active"
     done = [{"content": "Fit the model", "status": "completed"}]
@@ -2286,15 +2303,15 @@ async def test_a_distil_turn_that_cannot_distil_counts_and_escalates(
 
 
 async def test_a_question_ends_a_distil_turn(rig: Rig) -> None:
-    """TASK-86: with no goal file, a question to the operator ends a distil
-    turn ok. It does not pause the goal: the placeholder goal file counts
-    one idle turn. A later distil replaces the placeholder."""
+    """TASK-86: with no goal file, a question to the operator (a pin,
+    TASK-158) ends a distil turn ok. It does not pause the goal: the
+    placeholder goal file counts one idle turn. A later distil replaces the
+    placeholder."""
     agent = await rig.agent(capabilities=GOAL_CAPABILITIES)
-    desk = _asking(rig)
-    rig.script.reply = _steps(("operator__ask", {"question": "Which rooms?"}))
+    rig.script.reply = _steps(("self__pin", {"text": "Which rooms?", "title": "Rooms"}))
     outcome = await rig.goal_turn(agent)
     assert outcome.ok, outcome.error
-    assert desk.asked == ["Which rooms?"]
+    assert await _pinned(rig, agent.id) == ["Which rooms?"]
     assert _retries(rig.script.requests[-1][0]) == []
     goal = _goal_file(rig, agent)
     assert (goal["text"], goal["status"], goal["idle_turns"]) == ("", "stale", 1)
@@ -2313,15 +2330,17 @@ async def test_a_question_ends_a_distil_turn(rig: Rig) -> None:
 async def test_an_open_question_ends_later_turns_without_a_repeat(
     rig: Rig,
 ) -> None:
-    """TASK-86: a question to the operator ends the turn ok and does not
-    pause the goal. The next turn lists the open question, and the agent
-    ends it without asking again: the open question is a turn-end state.
-    Each such turn is an idle turn, so a real stall still pauses."""
+    """TASK-86: a question to the operator (a pin, TASK-158) ends the turn
+    ok and does not pause the goal. The next turn lists the open pin, and
+    the agent ends it without asking again: the open pin is a turn-end
+    state. Each such turn is an idle turn, so a real stall still pauses."""
     agent = await rig.agent(capabilities=GOAL_CAPABILITIES, turns__goal_stall_turns=3)
     _with_pending_milestone(rig, agent)
-    desk = _asking(rig)
     rig.script.reply = _steps(
-        ("operator__ask", {"question": "QUESTION_MARK: may I use the boiler?"})
+        (
+            "self__pin",
+            {"text": "May I use the boiler?", "title": "QUESTION_MARK: boiler"},
+        )
     )
     outcome = await rig.goal_turn(agent)
     assert outcome.ok, outcome.error
@@ -2329,7 +2348,7 @@ async def test_an_open_question_ends_later_turns_without_a_repeat(
     assert _retries(rig.script.requests[-1][0]) == []
     returned = json.loads(str(_tool_returns(rig.script.requests[-1][0])[-1].content))
     assert returned["ok"] is True
-    assert returned["data"]["status"] == "pending"
+    assert returned["data"]["new"] is True
     goal = _goal_file(rig, agent)
     assert (goal["status"], goal["idle_turns"]) == ("active", 1)
     # The next turn: no new question, and no rejection.
@@ -2339,9 +2358,9 @@ async def test_an_open_question_ends_later_turns_without_a_repeat(
     assert outcome.ok, outcome.error
     assert len(rig.script.requests) == start + 1
     assert _retries(rig.script.requests[-1][0]) == []
-    assert OPEN_REQUESTS_HEAD in _turn_prompt(rig)
+    assert OPEN_PINS_HEAD in _turn_prompt(rig)
     assert "QUESTION_MARK" in _turn_prompt(rig)
-    assert desk.asked == ["QUESTION_MARK: may I use the boiler?"]
+    assert await _pinned(rig, agent.id) == ["May I use the boiler?"]
     assert _goal_file(rig, agent)["idle_turns"] == 2
 
 
@@ -3051,34 +3070,19 @@ async def test_another_provider_error_is_no_refusal(rig: Rig) -> None:
     assert not (outcome.error or "").startswith(REFUSAL_PREFIX)
 
 
-class AskingDesk:
-    """The operator desk of a turn test (TASK-86): ``operator__ask`` files a
-    pending question row, as the approval service does."""
-
-    def __init__(self, db: Any) -> None:
-        self.db = db
-        self.asked: list[str] = []
-
-    async def ask(self, ctx: Any, question: dict[str, Any]) -> dict[str, Any]:
-        request_id = f"{len(self.asked) + 1:032x}"
-        self.asked.append(question["question"])
-        await self.db.run(
-            lambda c: c.execute(
-                "INSERT INTO approval_requests (id, created_at, expires_at, "
-                "agent_id, agent_version, tool, summary, request, approvers, "
-                "status, mode, kind, origin, question) VALUES (?, "
-                "'2026-12-02T10:00:00+00:00', '9999', ?, ?, 'operator.ask', 's', "
-                "'{}', '[]', 'pending', 'async', 'question', 'turn', ?)",
-                (request_id, ctx.agent.id, ctx.agent.version, json.dumps(question)),
+async def _pinned(rig: Rig, agent_id: str) -> list[str]:
+    """The texts of the posts of the agent with an open pin (TASK-158)."""
+    return await rig.h.db.run(
+        lambda c: [
+            r[0]
+            for r in c.execute(
+                "SELECT p.text FROM code_chat_posts AS p JOIN code_pins AS n "
+                "ON n.message_id = 'post-' || p.id WHERE n.agent_id = ? "
+                "AND n.unpinned_at IS NULL ORDER BY p.created_at",
+                (agent_id,),
             )
-        )
-        return {"request_id": request_id, "status": "pending"}
-
-
-def _asking(rig: Rig) -> AskingDesk:
-    desk = AskingDesk(rig.h.db)
-    rig.h.operator.desk = desk
-    return desk
+        ]
+    )
 
 
 class StallApprovals:

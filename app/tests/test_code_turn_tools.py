@@ -862,6 +862,9 @@ _FILE_CASES = {
 # The operator tools (TASK-86): test_code_shadow proves their shadow
 # behaviour (``OPERATOR_TOOLS``: a question is real, a held call is refused).
 _OPERATOR_CASES = {"operator.ask", "operator.request_call"}
+# The pin tools (TASK-158): test_code_shadow proves that a shadow agent pins
+# for real (a pin reaches the operator, not HA).
+_PIN_CASES = {"self.pin", "self.unpin"}
 # The hagent tools: the cases of this module.
 _HAGENT_CASES = {
     "git.commit",
@@ -875,7 +878,7 @@ def test_each_write_tool_of_a_turn_has_a_shadow_case() -> None:
     """AC3: a new write tool that a turn can reach fails this test until it
     has a shadow case."""
     assert _turn_write_tools() <= (
-        _CORE_CASES | _FILE_CASES | _HAGENT_CASES | _OPERATOR_CASES
+        _CORE_CASES | _FILE_CASES | _HAGENT_CASES | _OPERATOR_CASES | _PIN_CASES
     )
 
 
