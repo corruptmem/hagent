@@ -135,6 +135,18 @@ describe("step groups", () => {
     ]);
   });
 
+  it("hides an empty memory snapshot and keeps a full one", () => {
+    const parts: TranscriptPart[] = [
+      { kind: "note", index: 0, name: "memory.snapshot", text: "[memory is empty]" }, // prettier-ignore
+      { kind: "note", index: 1, name: "memory.snapshot", text: "- a fact" },
+      { kind: "text", index: 2, final: true, text: "Done." },
+    ];
+    const notes = stepGroups(parts).items.flatMap((i) =>
+      i.type === "note" ? [i.note.text] : [],
+    );
+    expect(notes).toEqual(["- a fact"]);
+  });
+
   it("names a test run, counts a non-zero exit as failed and shows the failure", () => {
     const parts = [
       call(0, "run_command", {

@@ -509,6 +509,12 @@ function noteOf(part: TranscriptPart): StepNote | null {
     return { ...base, kind: "progress", text: part.text, part };
   }
   if (part.kind !== "note" || HIDDEN_NOTES.has(part.name)) return null;
+  // An empty memory snapshot says nothing.
+  if (
+    part.name === "memory.snapshot" &&
+    part.text.trim() === "[memory is empty]"
+  )
+    return null;
   const kind = NOTE_KIND[part.name] ?? "app";
   return {
     key: part.index,
