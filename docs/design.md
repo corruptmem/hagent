@@ -1998,7 +1998,7 @@ error names the new kind or tool.
 
 The definition sets limits. They apply to both deliveries:
 
-- The minimum interval between time trigger runs. The default is 60
+- The minimum interval between trigger runs. The default is 60
   seconds. A run that comes sooner after the last run of the agent waits
   until the interval has passed (task-51.3). Two triggers that fire in
   the same minute therefore both run. The rules:
@@ -2018,6 +2018,15 @@ The definition sets limits. They apply to both deliveries:
     stays until its run fires.
   - A waiting run lives in memory: a restart drops it, and the missed-run
     policy applies to the trigger.
+  - A code delivery of an event trigger has only the debounce period. A
+    conversation delivery of an event trigger also waits for the minimum
+    interval (TASK-160). Its changes stay in the buffer of the trigger,
+    further events join them, and one turn gets them all when the slot is
+    free. The buffer keeps the newest changes that one delivery shows
+    (`scheduler.max_changes_per_delivery`), and `count` counts all of
+    them. `scheduler_runs` records the first wait as `deferred`, and each
+    delivered fire as `submitted`, so that it counts for the slot of later
+    runs.
 - The maximum number of triggers (`scheduling.max_schedules`). The
   default is 20.
 - A debounce period for each event trigger, so that a sensor that changes
@@ -2072,8 +2081,11 @@ A code agent declares its triggers in `agent.toml` instead
 
 **Missed runs.** If the app was stopped when a time trigger was due, the
 trigger runs once when the app starts, if it is less than 10 minutes late.
-Otherwise the runtime skips it and records the skip. This policy applies to
-both deliveries.
+Otherwise the runtime skips it and records the skip. A trigger that
+delivers to the conversation runs once when the app starts, whatever the
+delay (TASK-160). Its turn gets the count of the missed due times. A late
+turn costs less than a lost wake-up: a deploy over the due time of a daily
+wake does not lose that day's turn.
 
 **Turned-off agents.** When a time trigger of a turned-off agent is due,
 the runtime does not invoke the agent. It records one run with the status
@@ -3223,9 +3235,9 @@ when the core set one, cut to 4,000 characters. A schedule with
   its wake-up turns.
 - The migrated trigger counts towards `scheduling.max_schedules`. The
   limit applies to the next create.
-- The missed-run policy of section 12 applies: a wake-up that is more than
-  10 minutes late at the start of the app is skipped until its next time.
-  The minimum wake-up fired at once.
+- A wake-up that was due while the app was stopped runs once when the app
+  starts, whatever the delay, as the minimum wake-up did (section 12,
+  "Missed runs").
 
 For a code agent, the app reads `[[schedules]]`, `[[subscriptions]]` and
 `[wake]` as triggers, and writes `agent.toml` again with `[[triggers]]` at

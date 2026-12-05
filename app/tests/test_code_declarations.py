@@ -16,6 +16,7 @@ import os
 import sqlite3
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +40,7 @@ from hagent_app.http.events import ChangeEvent, ChangeEvents
 from hagent_app.inputs import InputsComponent
 from hagent_app.outputs import OutputsComponent
 from hagent_app.scheduler import store as sched_store
+from hagent_app.scheduler.component import trigger_block
 from hagent_app.storage import Database
 from helpers.code import Rig, make_rig
 from helpers.fake_ha import FakeHA
@@ -597,6 +599,8 @@ def _schedule_request(item: sched_store.Item) -> dict[str, Any]:
             "type": "time",
             "deliver": "code",
             "instructions": "Step the control loop.",
+            "every_seconds": 300,
+            "data": {"purpose": "control step"},
             "due_at": "2026-11-28T00:00:00+00:00",
             "missed_count": 1,
         },
@@ -613,7 +617,7 @@ async def test_a_reload_applies_the_file_and_the_typed_entry_function(b: Both) -
         "def run(inv: Invocation):\n"
         "    return {'log': [type(inv).__name__, inv.schedule.id,"
         " inv.schedule_data, inv.trigger.id, inv.trigger.type,"
-        " inv.instructions]}\n",
+        " inv.instructions, inv.trigger.every_seconds, inv.trigger.data]}\n",
     )
     b.rig.write(
         agent,
@@ -630,9 +634,13 @@ async def test_a_reload_applies_the_file_and_the_typed_entry_function(b: Both) -
         ("trigger", "tick"),
         ("trigger", "daily"),
     }
-    outcome = await b.rig.invoke(
-        agent, source="schedule", data=_schedule_request(items["trigger", "tick"])
-    )
+    request = _schedule_request(items["trigger", "tick"])
+    # The block is the one that the scheduler builds (the file gives the
+    # trigger no instructions; the request adds them).
+    due = datetime(2026, 11, 28, tzinfo=UTC)
+    built = trigger_block(items["trigger", "tick"], due)
+    assert built | {"instructions": "Step the control loop."} == request["trigger"]
+    outcome = await b.rig.invoke(agent, source="schedule", data=request)
     assert outcome.ok, outcome.record
     assert outcome.record.log == [
         "ScheduleInvocation",
@@ -641,6 +649,8 @@ async def test_a_reload_applies_the_file_and_the_typed_entry_function(b: Both) -
         "tick",
         "time",
         "Step the control loop.",
+        300,
+        {"purpose": "control step"},
     ]
 
 

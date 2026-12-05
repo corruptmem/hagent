@@ -71,7 +71,12 @@ class TriggerRef(_Model):
     """A trigger of ``agent.toml``: ``id`` is its ID in the file, ``type``
     is ``time`` or ``event``, ``deliver`` is ``code`` here. ``due_at`` and
     ``missed_count`` belong to a time trigger; ``missed_count`` counts the
-    merged due times."""
+    merged due times.
+
+    The trigger also gives its spec: a time trigger ``cron``,
+    ``every_seconds`` or ``at`` (a one-off time), an event trigger
+    ``entity_ids`` or ``event_type`` and the effective
+    ``debounce_seconds``, and each trigger its ``data``."""
 
     id: str
     type: str
@@ -81,6 +86,13 @@ class TriggerRef(_Model):
     note: str | None = None
     due_at: str | None = None
     missed_count: int = 1
+    cron: str | None = None
+    every_seconds: int | None = None
+    at: str | None = None
+    entity_ids: list[str] | None = None
+    event_type: str | None = None
+    debounce_seconds: float | None = None
+    data: dict[str, Any] | None = None
 
 
 class SubscriptionRef(_Model):

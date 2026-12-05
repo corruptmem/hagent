@@ -470,11 +470,16 @@ The schema reuses the current spec models where they exist:
   (`every_seconds = 86400`, delivery `conversation`), also with no
   schedule and no subscription. Such a file has the table `wake_up` in
   its `[core]`, which the core sync of TASK-160 removes, so the app adds
-  the wake trigger once. An event
-  trigger whose ID is also the ID of a schedule gets the suffix `_event`.
+  the wake trigger once. Only this signal adds the default wake: a later
+  file with a new `[[schedules]]` table gets no wake trigger. An event
+  trigger whose ID is also the ID of a schedule gets the suffix `_event`,
+  or `_event_2` and so on when that ID is taken. The migration of the
+  stored items uses the same rule.
   At the next repository sync, the app writes the file again with
   `[[triggers]]` tables (`repos/trigger_rewrite.py`), as an app write in
-  the app commit of the sync.
+  the app commit of the sync. A file that the rewrite cannot write (for
+  example one with a date, which the parser refuses) stays as it is, and
+  the sync goes on.
 - An output uses the managed output spec (ADR 2026-11-26). The key and
   the platform stay fixed. `guardrails.max_outputs` and the outputs
   allowlist of the core apply (`guardrails.output_keys`,

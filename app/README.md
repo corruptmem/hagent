@@ -1346,13 +1346,15 @@ stopped, it takes the last missed due time:
 
 - Less than `missed_run_grace_seconds` (600) late: one invocation, with
   `missed_count` set to the number of missed due times.
+- A trigger with `deliver = "conversation"`: one turn, whatever the
+  delay, with the same `missed_count` (TASK-160).
 - Otherwise: no invocation, and a `skipped_missed` row in
   `scheduler_runs`.
 
 Then the job moves to its next future due time. `scheduler_runs` also
 records each submitted run and its result.
 
-The policy applies to both deliveries. A time trigger of a turned-off
+A time trigger of a turned-off
 agent records one `skipped_agent_off` run and submits nothing
 (`_fire_item`, TASK-78). `_fire_item` also drops a waiting run of the
 item, so that `_release` ends.

@@ -53,8 +53,11 @@ minimum wake-up and the wake of a code agent.
   the reason `trigger`, which skips the handlers. A code agent gets a turn
   with the wake reason `trigger`. The request text is the instructions,
   else the wake-up note of the settings or the built-in default.
-- The minimum interval, the missed-run policy and the skip of a
-  turned-off agent apply to both deliveries. Fires of one trigger merge:
+- The minimum interval and the skip of a turned-off agent apply to both
+  deliveries, also to a conversation delivery of an event trigger. The
+  missed-run policy differs: a code delivery that is more than 10
+  minutes late at the start of the app is skipped, and a conversation
+  trigger runs once, whatever the delay. Fires of one trigger merge:
   a code delivery through the merge of the router (coalesced
   invocations), a conversation delivery to a code agent in its pending
   wake, and a conversation delivery to a pipeline agent in the router: a

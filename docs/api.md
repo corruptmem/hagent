@@ -308,8 +308,23 @@ Each code delivery has the block `trigger`:
 {"trigger": {"id": "<declared ID or item ID>", "item_id": "<item ID>",
              "type": "time", "deliver": "code", "due_at": "...",
              "missed_count": 1, "note": "...",
-             "instructions": "the instructions of the trigger, or absent"}}
+             "instructions": "the instructions of the trigger, or absent",
+             "every_seconds": 300, "data": {"purpose": "control step"}}}
 ```
+
+The block also repeats the spec of the trigger, so that a receiver (and
+the trigger card of the chat) needs no other request. Each field is absent
+when the spec does not set it:
+
+- A time trigger: `cron`, `every_seconds`, or `at` (the run time of a
+  one-run trigger, ISO 8601).
+- An event trigger: `entity_ids` or `event_type`, and `debounce_seconds`
+  (the effective debounce period: the spec value, at least the
+  `scheduling.debounce_seconds` of the definition).
+- Each trigger: `data`, the spec data.
+
+`due_at` and `missed_count` belong to a time trigger. An event trigger
+has no `due_at` in a code delivery.
 
 The blocks `subscription` and `schedule` below are the forms before
 TASK-160. They stay, so a rule that matches on them still matches. The
@@ -456,13 +471,29 @@ agent model. The code does not run.
   wake-up note (see "Prompts").
 - A code agent gets a turn with the wake reason `trigger`. The
   instructions of the trigger are the request of the turn.
-- The minimum interval, the missed-run policy and the skip of a
-  turned-off agent apply as for a code delivery. `scheduler_runs` records
-  each run with the source `review`.
+- The trigger block is the block of "Event and schedule data", with the
+  time or the event of the trigger and its `data`. A fire of an event
+  trigger adds `count` and `changes` (state changes) or `events` (another
+  event type), and `due_at` is the time of the delivery.
+- The minimum interval and the skip of a turned-off agent apply as for a
+  code delivery, to time and event triggers. A fire of an event trigger
+  that comes too soon waits in the buffer of the trigger; further events
+  join it, and one turn gets them when the slot is free. `count` counts
+  all changes, and `changes` holds the newest
+  `scheduler.max_changes_per_delivery`. `scheduler_runs` records each run
+  with the source `review`: `deferred` for the first wait, `submitted`
+  for a delivered fire, `skipped_unavailable` when the delivery failed.
+- Missed runs: a conversation trigger that was due while the app was
+  stopped runs once when the app starts, whatever the delay. Its
+  `missed_count` counts the missed due times. A code delivery keeps the
+  grace period of 10 minutes.
 - A further fire of the same trigger joins its review that still waits in
-  the queue of a pipeline agent: the run row names the same invocation.
-  A fire while that review runs waits for its own turn. A code agent
-  merges the fires of one trigger in its pending wake.
+  the queue of a pipeline agent: its changes join the trigger block (the
+  newest 10 stay), `count` and `missed_count` add up, and the first
+  `due_at` stays. The run row names the same invocation. The join is in
+  memory only: after a restart the waiting review has the first block. A
+  fire while that review runs waits for its own turn. A code agent merges
+  the fires of one trigger in its pending wake in the same way.
 
 **Minimum wake-up (removed).** Before TASK-160, the core field
 `wake_up.min_interval_seconds` invoked the fallback when it had no
