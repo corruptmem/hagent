@@ -1693,6 +1693,8 @@ export const TURN_TEXT = {
     fromCache: "from cache",
     compact: "/compact",
     change: "Change",
+    changeAgent: "Change the agent budget in the definition",
+    changeInstallation: "Change the installation budget in Settings",
     report: "Report",
     noReading: "No reading yet",
     help: "The context of the newest turn, and the spend of today against the daily budgets. The day is the local day of HA.",

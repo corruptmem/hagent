@@ -114,6 +114,8 @@ export interface TranscriptUpdate {
   error: string | null;
   /** The changes as fields. An event from before TASK-162 has none. */
   items?: UpdateItem[];
+  /** The notes of the file: lines with no item (TASK-162). */
+  notes?: string[];
   /** The commit of the applied tree. */
   commit?: string;
 }

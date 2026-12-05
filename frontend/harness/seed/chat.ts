@@ -1188,12 +1188,21 @@ function states(agent: string, first: number): TranscriptTurn[] {
 
 const HEATING_TURNS = turns(HEATING, 58);
 
+/**
+ * The page of the harness with `?turns=N` (TASK-162): the heating agent
+ * has N generated turns on one page, to measure the scroll of a long
+ * transcript. Without it, the seed stays as it is.
+ */
+const LONG =
+  typeof location === "undefined"
+    ? 0
+    : Number(new URLSearchParams(location.search).get("turns") ?? 0);
+
 const CONVERSATIONS: Record<string, TranscriptTurn[]> = {
-  [HEATING]: [
-    ...HEATING_TURNS,
-    ...states(HEATING, 159),
-    ...curated(HEATING, 165),
-  ],
+  [HEATING]:
+    LONG > 0
+      ? turns(HEATING, LONG)
+      : [...HEATING_TURNS, ...states(HEATING, 159), ...curated(HEATING, 165)],
 };
 
 /** The turn of the open pin of the heating agent (harness/fakeApi.ts). */
@@ -1210,7 +1219,7 @@ export function conversation(
   const upto =
     before == null ? all.length : all.findIndex((t) => t.id === before);
   const end = upto < 0 ? all.length : upto;
-  const start = Math.max(0, end - TURN_PAGE);
+  const start = Math.max(0, end - (LONG > 0 ? LONG : TURN_PAGE));
   const page = all.slice(start, end);
   return {
     agent_id: agent,

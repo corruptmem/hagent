@@ -12,7 +12,7 @@ import type { Agent } from "../api/types";
 import { AGENT_ID, fakeApi, makeAgent, type Call } from "../test/fakeApi";
 import { renderApp } from "../test/render";
 import { THEME_KEY } from "../theme/haTheme";
-import { clockTime } from "./inspect/format";
+import { chatTime } from "./inspect/format";
 
 const BASE = `/api/agents/${AGENT_ID}`;
 const SENT = "9".repeat(32);
@@ -437,14 +437,14 @@ describe("turn markers and the trigger card", () => {
     const pill = await screen.findByRole("button", { name: /Trigger wake/ });
     // TASK-162: the pill shows the fire time (the start of the turn); the
     // due time goes in the card.
-    expect(pill).toHaveTextContent(clockTime("2026-12-01T10:00:00+00:00"));
-    expect(pill).not.toHaveTextContent(clockTime("2026-12-01T09:59:00+00:00"));
+    expect(pill).toHaveTextContent(chatTime("2026-12-01T10:00:00+00:00"));
+    expect(pill).not.toHaveTextContent(chatTime("2026-12-01T09:59:00+00:00"));
     await userEvent.click(pill);
     const card = screen.getByRole("region", { name: "Trigger wake" });
     expect(card).toHaveTextContent("Time");
     expect(card).toHaveTextContent("every_seconds = 3600 every 1 h");
     expect(card).toHaveTextContent(
-      `Due${clockTime("2026-12-01T09:59:00+00:00")}`,
+      `Due${chatTime("2026-12-01T09:59:00+00:00", "2026-12-01T10:00:00+00:00")}`,
     );
     await waitFor(() => {
       expect(card).toHaveTextContent("· next");

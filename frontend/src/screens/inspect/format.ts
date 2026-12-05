@@ -50,10 +50,49 @@ export function ago(value: string, now: number = Date.now()): string {
   return formatDate(value, "date");
 }
 
-/** The local time of day of an ISO time on a 24-hour clock, with no
- * seconds: "14:05", "09:30" (TASK-162). */
+/** The local time of day of an ISO time, with seconds, for example
+ * "14:05:09" (TASK-112). The inspect screens use it. */
 export function clockTime(value: string): string {
-  return formatDate(value, "clock");
+  return formatDate(value, "time");
+}
+
+/** The local midnight of a time, in ms. */
+function dayStart(value: number): number {
+  const d = new Date(value);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+}
+
+const WEEKDAY = new Intl.DateTimeFormat("en-GB", { weekday: "short" });
+const DAY_MONTH = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric",
+  month: "short",
+});
+
+/**
+ * A time of the chat (TASK-162): a 24-hour "HH:MM" with no seconds. A time
+ * on another local day than `ref` also names its day: "Mon 09:15" within
+ * a week of `ref`, else "1 Dec 09:15". `ref` is now by default.
+ */
+export function chatTime(
+  value: string,
+  ref: string | number | Date = Date.now(),
+): string {
+  const at = Date.parse(value);
+  const clock = formatDate(value, "clock");
+  if (Number.isNaN(at)) return clock;
+  const refMs = ref instanceof Date ? ref.getTime() : new Date(ref).getTime();
+  if (Number.isNaN(refMs)) return clock;
+  const days = Math.round((dayStart(refMs) - dayStart(at)) / 86_400_000);
+  if (days === 0) return clock;
+  if (Math.abs(days) < 7) return `${WEEKDAY.format(at)} ${clock}`;
+  return `${DAY_MONTH.format(at)} ${clock}`;
+}
+
+/** Whether two ISO times fall in the same minute. */
+export function sameMinute(a: string, b: string): boolean {
+  return (
+    Math.floor(Date.parse(a) / 60_000) === Math.floor(Date.parse(b) / 60_000)
+  );
 }
 
 /** The local calendar day of an ISO time, as a key. */

@@ -12,7 +12,7 @@ import type {
 import { Icon, type IconName } from "../../components/ui";
 import { TURN_TEXT } from "../../help";
 import { InvocationLink } from "../inspect/common";
-import { clockTime, when } from "../inspect/format";
+import { chatTime, sameMinute, when } from "../inspect/format";
 import {
   dataText,
   originText,
@@ -126,24 +126,31 @@ function Kv({ label, children }: { label: ReactNode; children: ReactNode }) {
   );
 }
 
-function Time({ at }: { at: string | null | undefined }) {
-  return at ? <span title={when(at)}>{clockTime(at)}</span> : null;
+/**
+ * A time of a source. `day` is the start of the turn: a time on that day
+ * shows "HH:MM", a time on another day names its day (`chatTime`).
+ */
+function Time({ at, day }: { at: string | null | undefined; day: string }) {
+  return at ? <span title={when(at)}>{chatTime(at, day)}</span> : null;
 }
 
+/** A range of two instants, or one time when both are the same minute. */
 function Times({
   first,
   last,
+  day,
 }: {
   first: string | null | undefined;
   last: string | null | undefined;
+  day: string;
 }) {
-  if (first && last && clockTime(first) !== clockTime(last))
+  if (first && last && !sameMinute(first, last))
     return (
       <span title={`${when(first)} – ${when(last)}`}>
-        {clockTime(first)}–{clockTime(last)}
+        {chatTime(first, day)}–{chatTime(last, day)}
       </span>
     );
-  return <Time at={last ?? first} />;
+  return <Time at={last ?? first} day={day} />;
 }
 
 function times(n: number | null | undefined): string {
@@ -171,7 +178,7 @@ function Fold({
         type="button"
         className="link fold-link"
         aria-expanded={open}
-        aria-controls={id}
+        aria-controls={shown.length > 0 ? id : undefined}
         onClick={() => {
           setOpen(!open);
         }}
@@ -220,11 +227,19 @@ function ReportLink({ agentId }: { agentId: string }) {
 }
 
 /** The next due time of a trigger, from the trigger list. */
-function NextDue({ agentId, itemId }: { agentId: string; itemId: string }) {
+function NextDue({
+  agentId,
+  itemId,
+  day,
+}: {
+  agentId: string;
+  itemId: string;
+  day: string;
+}) {
   const list = useQuery(triggersQuery(agentId));
   const next = list.data?.items.find((i) => i.id === itemId)?.next_due_at;
   return next ? (
-    <span title={when(next)}> · next {clockTime(next)}</span>
+    <span title={when(next)}> · next {chatTime(next, day)}</span>
   ) : null;
 }
 
@@ -266,7 +281,7 @@ function TriggerSection({
       }
       meta={
         <>
-          fired <Time at={at} />
+          fired <Time at={at} day={at} />
         </>
       }
       link={
@@ -298,13 +313,17 @@ function TriggerSection({
           />
         </Kv>
       ) : null}
-      {trigger.due_at && clockTime(trigger.due_at) !== clockTime(at) ? (
+      {trigger.due_at && !sameMinute(trigger.due_at, at) ? (
         <Kv label="Due">
-          <Time at={trigger.due_at} />
+          <Time at={trigger.due_at} day={at} />
           <span className="meta">
             {missed > 0 ? ` · ${TURN_TEXT.missed(missed)}` : ""}
             {trigger.item_id ? (
-              <NextDue agentId={ctx.agentId} itemId={trigger.item_id} />
+              <NextDue
+                agentId={ctx.agentId}
+                itemId={trigger.item_id}
+                day={at}
+              />
             ) : null}
           </span>
         </Kv>
@@ -319,7 +338,7 @@ function TriggerSection({
                   {stateText(c.old_state)} → {stateText(c.new_state)}
                 </span>
                 <span className="meta">
-                  {c.time ? clockTime(c.time) : ""} · {originText(c)}
+                  {c.time ? chatTime(c.time, at) : ""} · {originText(c)}
                 </span>
               </li>
             ))}
@@ -333,7 +352,7 @@ function TriggerSection({
               <li key={i}>
                 <code>{JSON.stringify(e.data ?? {})}</code>
                 <span className="meta">
-                  {e.time ? clockTime(e.time) : ""} · {originText(e)}
+                  {e.time ? chatTime(e.time, at) : ""} · {originText(e)}
                 </span>
               </li>
             ))}
@@ -368,7 +387,13 @@ function TriggerSection({
   );
 }
 
-function OldScheduleSection({ source }: { source: TranscriptSource }) {
+function OldScheduleSection({
+  source,
+  at,
+}: {
+  source: TranscriptSource;
+  at: string;
+}) {
   const data = ((source.kind === "trigger" || source.kind === "schedule"
     ? source.data
     : null) ?? {}) as { at?: string; cron?: string; every_seconds?: number };
@@ -391,7 +416,7 @@ function OldScheduleSection({ source }: { source: TranscriptSource }) {
       meta={
         data.at ? (
           <>
-            due <Time at={data.at} />
+            due <Time at={data.at} day={at} />
           </>
         ) : null
       }
@@ -468,7 +493,7 @@ function CommitSection({
       ) : null}
       {data.dirty_since ? (
         <Kv label="Since">
-          <Time at={data.dirty_since} />
+          <Time at={data.dirty_since} day={at} />
           {ctx.commitHours != null ? (
             <span className="meta">
               {" "}
@@ -499,9 +524,11 @@ function CommitSection({
 function ResumeSection({
   ctx,
   source,
+  at,
 }: {
   ctx: StartContext;
   source: ReasonSource;
+  at: string;
 }) {
   const cause = resumeCause(source);
   const data = (source.data ?? {}) as {
@@ -525,7 +552,7 @@ function ResumeSection({
       meta={
         label != null ? (
           <>
-            turn {label} stopped at <Time at={data.at} />
+            turn {label} stopped at <Time at={data.at} day={at} />
           </>
         ) : null
       }
@@ -572,12 +599,18 @@ function capital(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-function ItemRow({ item }: { item: UpdateItem }) {
+/** One change. `bare` leaves out the chip and the kind: the row of a
+ * folded run, which shows them once. */
+function ItemRow({ item, bare = false }: { item: UpdateItem; bare?: boolean }) {
   const ids = item.entity_ids ?? [];
   return (
     <div className="change-row">
-      <Chip tone={OP_TONE[item.op] ?? "neutral"}>{capital(item.op)}</Chip>
-      <span className="muted">{kindWord(item)}</span>
+      {bare ? null : (
+        <>
+          <Chip tone={OP_TONE[item.op] ?? "neutral"}>{capital(item.op)}</Chip>
+          <span className="muted">{kindWord(item)}</span>
+        </>
+      )}
       <code>{item.name}</code>
       {item.detail ? <span className="meta">{item.detail}</span> : null}
       {ids.length > 0 ? (
@@ -630,13 +663,8 @@ function Items({ items }: { items: UpdateItem[] }) {
               label={(open) =>
                 open ? `Hide ${kindWord(head)}s` : `Show ${kindWord(head)}s`
               }
-              items={run.map((item) => (
-                <span key={item.name}>
-                  <code>{item.name}</code>
-                  {item.detail ? (
-                    <span className="meta"> {item.detail}</span>
-                  ) : null}
-                </span>
+              items={run.map((item, j) => (
+                <ItemRow key={j} item={item} bare />
               ))}
             />
           </div>
@@ -646,8 +674,23 @@ function Items({ items }: { items: UpdateItem[] }) {
   );
 }
 
-function UpdateEvent({ event }: { event: TranscriptUpdate }) {
-  const time = clockTime(event.at);
+/** The notes of the file: rows with a "Note" chip (TASK-162). */
+function Notes({ notes }: { notes: string[] | undefined }) {
+  if (!notes?.length) return null;
+  return (
+    <>
+      {notes.map((note, i) => (
+        <div key={i} className="change-row">
+          <Chip>Note</Chip>
+          <span>{inlineCode(note)}</span>
+        </div>
+      ))}
+    </>
+  );
+}
+
+function UpdateEvent({ event, at }: { event: TranscriptUpdate; at: string }) {
+  const time = chatTime(event.at, at);
   if (event.kind === "client_updated")
     return <Kv label={`Client updated ${time}`}>{TURN_TEXT.clientUpdated}</Kv>;
   if (event.kind === "agent_toml_apply_failed")
@@ -679,7 +722,10 @@ function UpdateEvent({ event }: { event: TranscriptUpdate }) {
       }
     >
       {event.items ? (
-        <Items items={event.items} />
+        <>
+          <Items items={event.items} />
+          <Notes notes={event.notes} />
+        </>
       ) : (
         // An event from before TASK-162 has only its lines.
         <ul className="change-lines">
@@ -697,9 +743,11 @@ function UpdateEvent({ event }: { event: TranscriptUpdate }) {
 function UpdateSection({
   ctx,
   source,
+  at,
 }: {
   ctx: StartContext;
   source: Extract<TranscriptSource, { kind: "agent_toml" }>;
+  at: string;
 }) {
   const failed = source.events.some(
     (e) => e.kind === "agent_toml_apply_failed",
@@ -721,7 +769,7 @@ function UpdateSection({
           <Chip tone="primary">client updated</Chip>
         )
       }
-      meta={<Time at={last} />}
+      meta={<Time at={last} day={at} />}
       link={
         <Link
           to="/agents/$agentId/code"
@@ -734,7 +782,7 @@ function UpdateSection({
       }
     >
       {source.events.map((e) => (
-        <UpdateEvent key={e.id} event={e} />
+        <UpdateEvent key={e.id} event={e} at={at} />
       ))}
     </Section>
   );
@@ -767,16 +815,17 @@ function SourceSection({
       return null;
     case "trigger":
     case "schedule": {
-      if (isOldSchedule(source)) return <OldScheduleSection source={source} />;
+      if (isOldSchedule(source))
+        return <OldScheduleSection source={source} at={at} />;
       const t = triggerOf(source);
       return t ? <TriggerSection ctx={ctx} trigger={t} at={at} /> : null;
     }
     case "commit_reminder":
       return <CommitSection ctx={ctx} source={source} at={at} />;
     case "resume":
-      return <ResumeSection ctx={ctx} source={source} />;
+      return <ResumeSection ctx={ctx} source={source} at={at} />;
     case "agent_toml":
-      return <UpdateSection ctx={ctx} source={source} />;
+      return <UpdateSection ctx={ctx} source={source} at={at} />;
     case "error":
     case "invalid_result": {
       const invalid = source.kind === "invalid_result";
@@ -799,7 +848,7 @@ function SourceSection({
           meta={
             <>
               {times(source.count)} ·{" "}
-              <Times first={source.first_at} last={source.last_at} />
+              <Times first={source.first_at} last={source.last_at} day={at} />
             </>
           }
           link={<ReportLink agentId={ctx.agentId} />}
@@ -833,7 +882,7 @@ function SourceSection({
           title="Attention from code"
           meta={
             <>
-              {times(source.count)} · <Time at={source.last_at} />
+              {times(source.count)} · <Time at={source.last_at} day={at} />
             </>
           }
           link={<ReportLink agentId={ctx.agentId} />}
@@ -865,7 +914,7 @@ function SourceSection({
           meta={
             <>
               {times(source.count)} ·{" "}
-              <Times first={source.first_at} last={source.last_at} />
+              <Times first={source.first_at} last={source.last_at} day={at} />
             </>
           }
           link={<ReportLink agentId={ctx.agentId} />}
@@ -924,7 +973,7 @@ export function TurnStartView({
   const time = (
     <>
       <span className="dot" aria-hidden="true" />
-      <span title={when(turn.started_at)}>{clockTime(turn.started_at)}</span>
+      <span title={when(turn.started_at)}>{chatTime(turn.started_at)}</span>
     </>
   );
   const card = !start.plain && start.sections.length > 0;

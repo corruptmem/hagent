@@ -1,5 +1,5 @@
 /** The chat of a code agent as a coding agent transcript (TASK-72). */
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Agent } from "../../api/types";
@@ -16,6 +16,7 @@ import {
 } from "../../api/transcript";
 import { AGENT_ID, fakeApi, makeAgent, type Call } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
+import { chatTime } from "../inspect/format";
 
 const BASE = `/api/agents/${AGENT_ID}`;
 const FAILED = "f".repeat(32);
@@ -544,7 +545,7 @@ describe("chat of a code agent", () => {
     });
     // The old schedule goes to the card only.
     expect(pill.textContent).toBe(
-      "Responding to operatorCommit reminderApp updateCode errorAttentionWarning10:00",
+      `Responding to operatorCommit reminderApp updateCode errorAttentionWarning${chatTime("2026-11-29T10:00:00+00:00")}`,
     );
     await userEvent.click(pill);
     const card = within(turns).getByRole("region", {
@@ -612,16 +613,31 @@ describe("chat of a code agent", () => {
     expect(paths(calls)).toContain(`${BASE}/usage/today`);
     // A tap opens the popover; Escape closes it.
     await userEvent.click(button);
-    const pop = screen.getByRole("dialog", { name: "Status and usage" });
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    const pop = screen.getByRole("region", { name: "Status and usage" });
+    // The popover is in a portal on the body, out of the composer.
+    expect(pop.parentElement).toBe(document.body);
     expect(
       within(pop).getByRole("region", { name: "Context" }),
     ).toHaveTextContent("154k of 260k tokens · 59%");
     const budget = within(pop).getByRole("region", { name: "Budget" });
-    expect(budget).toHaveTextContent("Agent$26.70 of $50");
-    expect(budget).toHaveTextContent("Installation$53.21 of $120");
+    expect(budget).toHaveTextContent("AgentChange$26.70 used of $50");
+    expect(budget).toHaveTextContent("InstallationChange$53.21 used of $120");
+    // The agent budget is in the definition; the installation budget is in
+    // Settings.
     expect(
-      within(budget).getByRole("link", { name: "Change" }),
+      within(budget).getByRole("link", {
+        name: "Change the agent budget in the definition",
+      }),
+    ).toHaveAttribute("href", `/agents/${AGENT_ID}/chat?view=definition`);
+    expect(
+      within(budget).getByRole("link", {
+        name: "Change the installation budget in Settings",
+      }),
     ).toHaveAttribute("href", "/settings");
+    // The spent part is solid, the reserved part a lighter segment.
+    const fills = pop.querySelectorAll(".meter-held");
+    expect(fills).toHaveLength(1);
     const agent = within(pop).getByRole("region", { name: "Agent" });
     expect(agent).toHaveTextContent("Model calls962");
     expect(agent).toHaveTextContent("Input tokens83.2M · 89% from cache");
@@ -629,7 +645,162 @@ describe("chat of a code agent", () => {
     expect(agent).toHaveTextContent("Reasoning tokens31k");
     await userEvent.keyboard("{Escape}");
     expect(
-      screen.queryByRole("dialog", { name: "Status and usage" }),
+      screen.queryByRole("region", { name: "Status and usage" }),
+    ).toBeNull();
+    expect(button).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("names the day of a time that is not today (S3)", async () => {
+    // Local times: now is Tue 1 Dec 2026 12:00.
+    const local = (d: number, h: number, m: number) =>
+      new Date(2026, 11, d, h, m).toISOString();
+    const nov = (d: number, h: number, m: number) =>
+      new Date(2026, 10, d, h, m).toISOString();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 1, 12, 0));
+    try {
+      transcriptApi(
+        codeAgent(),
+        page({
+          turns: [
+            turn({
+              id: 5,
+              // An old turn: more than a week ago.
+              started_at: nov(20, 10, 0),
+              ended_at: nov(20, 10, 1),
+              sources: [{ kind: "dropped", count: 2 }],
+            }),
+            turn({
+              // A turn across midnight, yesterday.
+              started_at: nov(30, 23, 58),
+              ended_at: local(1, 0, 3),
+              sources: [
+                {
+                  kind: "trigger",
+                  data: {
+                    id: "wake",
+                    type: "time",
+                    deliver: "conversation",
+                    every_seconds: 86400,
+                    // Missed: due the day before at the same clock time.
+                    due_at: nov(29, 23, 58),
+                  },
+                },
+                {
+                  kind: "error",
+                  fingerprint: "exception:KeyError:src/agent.py:handle",
+                  count: 2,
+                  // The same clock time on two days: a range.
+                  first_at: nov(29, 9, 0),
+                  last_at: nov(30, 9, 0),
+                  source: null,
+                  case: null,
+                  validation_errors: null,
+                  invocation_ids: [],
+                },
+              ],
+            }),
+          ],
+        }),
+      );
+      renderApp(`/agents/${AGENT_ID}/chat`);
+      const old = await screen.findByRole("button", { name: /Dropped/ });
+      expect(old).toHaveTextContent("20 Nov 10:00");
+      const pill = screen.getByRole("button", { name: /Trigger wake/ });
+      expect(pill).toHaveTextContent("Mon 23:58");
+      // The foot: the end names its day, the day after the start.
+      expect(screen.getByText(/Mon 23:58–Tue 00:03/)).toBeInTheDocument();
+      fireEvent.click(pill);
+      const card = screen.getByRole("region", {
+        name: "What started this turn",
+      });
+      // The due row compares instants: same clock, other day.
+      expect(
+        within(card).getByRole("region", { name: "Trigger wake" }),
+      ).toHaveTextContent("DueSun 23:58");
+      // The range compares instants: same clock, other day.
+      expect(
+        within(card).getByRole("region", { name: "Code error" }),
+      ).toHaveTextContent("2 times · Sun 09:00–09:00");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows the notes of agent.toml as rows with a Note chip (S1)", async () => {
+    transcriptApi(
+      codeAgent(),
+      page({
+        turns: [
+          turn({
+            sources: [
+              {
+                kind: "agent_toml",
+                events: [
+                  {
+                    id: 1,
+                    kind: "agent_toml_applied",
+                    at: "2026-11-29T09:59:00+00:00",
+                    lines: ["- The `[goal]` table is ignored."],
+                    error: null,
+                    items: [],
+                    notes: ["The `[goal]` table is ignored."],
+                    commit: "abc1234def",
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+    );
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    await userEvent.click(
+      await screen.findByRole("button", { name: /App update/ }),
+    );
+    const update = screen.getByRole("region", { name: "App update" });
+    expect(update).toHaveTextContent("NoteThe [goal] table is ignored.");
+    expect(within(update).getByText("[goal]").tagName).toBe("CODE");
+  });
+
+  it("closes the status popover with a second click on its button", async () => {
+    transcriptApi(codeAgent(), page({ turns: [turn()] }));
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const button = await screen.findByRole("button", {
+      name: /^Status and usage/,
+    });
+    await userEvent.click(button);
+    expect(
+      screen.getByRole("region", { name: "Status and usage" }),
+    ).toBeInTheDocument();
+    // The pointer stays on the button and the button keeps the focus; the
+    // second click still closes the popover.
+    await userEvent.click(button);
+    expect(
+      screen.queryByRole("region", { name: "Status and usage" }),
+    ).toBeNull();
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    expect(button).toHaveFocus();
+  });
+
+  it("closes the status popover with a second tap on a touch screen", async () => {
+    transcriptApi(codeAgent(), page({ turns: [turn()] }));
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const button = await screen.findByRole("button", {
+      name: /^Status and usage/,
+    });
+    const touch = userEvent.setup();
+    const tap = () =>
+      touch.pointer([
+        { keys: "[TouchA]", target: button },
+        { keys: "[/TouchA]", target: button },
+      ]);
+    await tap();
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    await tap();
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    expect(
+      screen.queryByRole("region", { name: "Status and usage" }),
     ).toBeNull();
   });
 

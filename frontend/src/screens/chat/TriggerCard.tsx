@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { triggersQuery } from "../../api/queries";
 import { Icon } from "../../components/ui";
-import { clockTime, when } from "../inspect/format";
+import { chatTime, when } from "../inspect/format";
 import {
   dataText,
   deliverWord,
@@ -33,9 +33,7 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 function NextDue({ agentId, itemId }: { agentId: string; itemId: string }) {
   const list = useQuery(triggersQuery(agentId));
   const next = list.data?.items.find((i) => i.id === itemId)?.next_due_at;
-  return next ? (
-    <span title={when(next)}> · next {clockTime(next)}</span>
-  ) : null;
+  return next ? <span title={when(next)}> · next {chatTime(next)}</span> : null;
 }
 
 function Fired({
@@ -53,19 +51,19 @@ function Fired({
   const merged = trigger.missed_count ?? 1;
   return (
     <>
-      {fired ? <span title={when(fired)}>{clockTime(fired)}</span> : "–"}
+      {fired ? <span title={when(fired)}>{chatTime(fired)}</span> : "–"}
       <span className="meta">
         {trigger.type === "event" ? (
           count > 1 ? (
             <>
               {` · ${String(count)} changes merged`}
-              {first ? ` since ${clockTime(first)}` : ""}
+              {first ? ` since ${chatTime(first)}` : ""}
             </>
           ) : null
         ) : (
           <>
             {trigger.due_at && trigger.due_at !== fired
-              ? ` · due ${clockTime(trigger.due_at)}`
+              ? ` · due ${chatTime(trigger.due_at)}`
               : ""}
             {merged > 1 ? ` · ${String(merged)} fires merged` : ""}
             {trigger.item_id && agentId ? (
@@ -154,9 +152,7 @@ export function TriggerCard({
                     {" → "}
                     <strong>{stateText(c.new_state)}</strong>
                   </span>
-                  <span className="meta">
-                    {c.time ? clockTime(c.time) : ""}
-                  </span>
+                  <span className="meta">{c.time ? chatTime(c.time) : ""}</span>
                   <span className="meta">{originText(c)}</span>
                 </li>
               ))}
@@ -172,9 +168,7 @@ export function TriggerCard({
                     {JSON.stringify(e.data ?? {})}
                   </code>
                   <span />
-                  <span className="meta">
-                    {e.time ? clockTime(e.time) : ""}
-                  </span>
+                  <span className="meta">{e.time ? chatTime(e.time) : ""}</span>
                   <span className="meta">{originText(e)}</span>
                 </li>
               ))}

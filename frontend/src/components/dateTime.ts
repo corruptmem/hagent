@@ -6,7 +6,7 @@
  * with a 24-hour clock (for example en-GB or de-DE) shows "14:05:09", a
  * locale with a 12-hour clock shows "2:05:09 PM". Clock times show seconds
  * (TASK-112). The one exception is the style `clock`: a 24-hour "HH:MM"
- * with no seconds, for the chat and the traces (TASK-162).
+ * with no seconds, for the chat (TASK-162).
  */
 
 const STYLES = {
@@ -25,8 +25,8 @@ const STYLES = {
   time: { hour: "2-digit", minute: "2-digit", second: "2-digit" },
   /** "14:05:09". */
   timeSeconds: { hour: "2-digit", minute: "2-digit", second: "2-digit" },
-  /** "14:05" and "09:30" in every locale: the clock times of the chat and
-   * the traces (TASK-162). */
+  /** "14:05" and "09:30" in every locale: the clock times of the chat
+   * (TASK-162). */
   clock: { hour: "2-digit", minute: "2-digit", hourCycle: "h23" },
   /** "30 Nov". */
   dayMonth: { day: "numeric", month: "short" },

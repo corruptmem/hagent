@@ -8,7 +8,7 @@ import { Markdown } from "../../components/Markdown";
 import { Icon, type IconName } from "../../components/ui";
 import { TURN_TEXT } from "../../help";
 import { InvocationLink } from "../inspect/common";
-import { clockTime, formatUsd, when } from "../inspect/format";
+import { chatTime, formatUsd, when } from "../inspect/format";
 import {
   clock,
   span,
@@ -163,7 +163,7 @@ function NoteRow({ note }: { note: StepNote }) {
           <span className="step-note-title">{head}</span>
           {note.at ? (
             <span className="meta" title={when(note.at)}>
-              {clockTime(note.at)}
+              {chatTime(note.at)}
             </span>
           ) : null}
         </div>
@@ -272,6 +272,9 @@ export function TurnSteps({
             <span className="meta turn-model" title="The model of the turn">
               {model}
             </span>
+          ) : null}
+          {model && !live && cost ? (
+            <span className="dot" aria-hidden="true" />
           ) : null}
           {cost ? (
             <span className="meta">{live ? `${cost} so far` : cost}</span>

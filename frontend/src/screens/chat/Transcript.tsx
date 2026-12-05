@@ -50,7 +50,7 @@ import { useFillHeight } from "../../components/ui/useFillHeight";
 import { NOTES, PIN_TEXT, TURN_TEXT } from "../../help";
 import { toolName } from "../../toolNames";
 import { InvocationLink } from "../inspect/common";
-import { clockTime, when } from "../inspect/format";
+import { chatTime, when } from "../inspect/format";
 import { StatusPopover } from "./StatusPopover";
 import { newestReading } from "./contextInfo";
 import { ChatComposer } from "./ChatComposer";
@@ -438,7 +438,7 @@ function timeline(turns: TranscriptTurn[], posts: TurnPost[]): Row[] {
 function PostView({ post, agentName }: { post: TurnPost; agentName: string }) {
   const foot = (
     <p className="meta" title={when(post.at)}>
-      {agentName} · {PIN_TEXT.post}, {clockTime(post.at)}
+      {agentName} · {PIN_TEXT.post}, {chatTime(post.at)}
     </p>
   );
   return (
@@ -470,8 +470,7 @@ function PendingBubble({ message }: { message: PendingChat }) {
       </div>
       <p className="meta op-meta" title={NOTES.transcriptWaiting}>
         <span className="spinner" aria-hidden="true" />
-        You{message.at ? ` · ${clockTime(message.at)}` : ""} · waiting for a
-        turn
+        You{message.at ? ` · ${chatTime(message.at)}` : ""} · waiting for a turn
       </p>
     </div>
   );
@@ -647,7 +646,7 @@ function TurnView({
               <p>
                 <strong>
                   {TURN_TEXT.stopped} at{" "}
-                  {clockTime(turn.ended_at ?? turn.started_at)}.
+                  {chatTime(turn.ended_at ?? turn.started_at)}.
                 </strong>{" "}
                 <span className="stop-text">{stopped}</span>
               </p>
@@ -697,7 +696,8 @@ function turnFoot(
   inline = false,
 ): ReactNode {
   if (inline && turn.status === "running") return null;
-  const times = `${clockTime(turn.started_at)}${turn.ended_at ? `–${clockTime(turn.ended_at)}` : ""}`;
+  // The end names its day only when it is not the day of the start.
+  const times = `${chatTime(turn.started_at)}${turn.ended_at ? `–${chatTime(turn.ended_at, turn.started_at)}` : ""}`;
   return (
     <p className={inline ? "meta turn-foot" : "meta"}>
       {/* TASK-162: a stopped or failed turn has its red box and the
@@ -747,7 +747,7 @@ function OperatorBubble({
         <span className="chat-user-text">{source.text}</span>
       </div>
       <p className="meta op-meta">
-        You{source.at ? ` · ${clockTime(source.at)}` : ""}
+        You{source.at ? ` · ${chatTime(source.at)}` : ""}
         {model ? (
           <span className="op-model" title="The model of this message">
             {` · ${model}`}

@@ -19,7 +19,7 @@ import { ShowMore } from "../../components/ShowMore";
 import { CodeBlock, LazyDetails, StatusChip } from "../../components/ui";
 import { NOTES } from "../../help";
 import { InvocationLink } from "../inspect/common";
-import { clockTime, formatUsd, when } from "../inspect/format";
+import { chatTime, formatUsd, when } from "../inspect/format";
 
 /** The words of an epoch reason in the timeline. */
 const REASON: Record<string, string> = {
@@ -100,7 +100,7 @@ function Clock({ value }: { value: string | null }) {
   if (!value) return null;
   return (
     <time dateTime={value} title={when(value)}>
-      {clockTime(value)}
+      {chatTime(value)}
     </time>
   );
 }

@@ -5380,9 +5380,12 @@ button.marker-pill:hover {
   white-space: nowrap;
 }
 
+/* The model in the step bar is meta text, as on the boards:
+ * "gpt-6.2-sol · $0.48". */
 .turn-steps-toggle .turn-model {
   min-width: 0;
-  font-family: var(--hg-font-family-code);
+  font-family: inherit;
+  font-size: inherit;
 }
 
 .steps-stop {
@@ -6432,7 +6435,7 @@ button.status-button[aria-expanded="true"] {
 }
 
 .meter-bar {
-  display: block;
+  display: flex;
   height: 4px;
   overflow: hidden;
   border-radius: var(--hg-radius-pill);
@@ -6454,11 +6457,25 @@ button.status-button[aria-expanded="true"] {
   background: var(--hg-color-error);
 }
 
+/* The reserved part of a budget: the same colour, lighter. */
+.meter-fill.meter-held {
+  border-radius: 0 var(--hg-radius-pill) var(--hg-radius-pill) 0;
+  opacity: 0.4;
+}
+
+.meter-fill:has(+ .meter-held) {
+  border-radius: var(--hg-radius-pill) 0 0 var(--hg-radius-pill);
+}
+
+.pop-label .pop-link {
+  margin-left: 8px;
+}
+
+/* The popover is in a portal on the body (TASK-162 review): fixed to the
+ * screen, placed above the composer by StatusPopover. */
 .status-pop {
-  position: absolute;
-  z-index: 20;
-  right: -40px;
-  bottom: calc(100% + 10px);
+  position: fixed;
+  z-index: 30;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -6576,10 +6593,6 @@ button.status-button[aria-expanded="true"] {
   }
 
   .status-pop {
-    position: fixed;
-    right: 12px;
-    bottom: calc(96px + env(safe-area-inset-bottom));
-    left: 12px;
     width: auto;
   }
 
@@ -6609,7 +6622,19 @@ button.status-button[aria-expanded="true"] {
  * readable over the chat. The light theme does not change. */
 
 :root[data-scheme="dark"] body {
+  background: var(--hg-color-bg);
+}
+
+/* The glows, the dot grid and the grain are one fixed layer with no blend
+ * mode (TASK-162 review): the browser paints it once and does not paint
+ * it again on a scroll. It never takes a pointer event. */
+:root[data-scheme="dark"] body::before {
+  position: fixed;
+  z-index: 0;
+  inset: 0;
   background:
+    url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='220' height='220'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.72' numOctaves='4' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.05 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>")
+      0 0 / 220px 220px,
     radial-gradient(
       620px 460px at 10% 2%,
       rgba(130, 130, 238, 0.16) 0%,
@@ -6631,22 +6656,10 @@ button.status-button[aria-expanded="true"] {
       rgba(240, 168, 48, 0) 70%
     ),
     radial-gradient(rgba(255, 255, 255, 0.055) 1px, transparent 1.2px) 0 0 /
-      22px 22px,
-    var(--hg-color-bg);
-  background-attachment: fixed;
-}
-
-/* The grain layer. It never takes a pointer event. */
-:root[data-scheme="dark"] body::before {
-  position: fixed;
-  z-index: 0;
-  inset: 0;
-  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='220' height='220'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.72' numOctaves='4' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.55 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
-  background-size: 220px 220px;
+      22px 22px;
   content: "";
-  mix-blend-mode: overlay;
-  opacity: 0.14;
   pointer-events: none;
+  transform: translateZ(0);
 }
 
 :root[data-scheme="dark"] #root {
@@ -6665,7 +6678,11 @@ button.status-button[aria-expanded="true"] {
   background: linear-gradient(transparent, rgba(28, 28, 33, 0.85) 24px);
 }
 
-/* Glass cards. */
+/* Glass cards. Only the boxes that float over the moving chat blur what
+ * is behind them: the composer and the pin bar (and the top bar, the tab
+ * pill and the popovers below). A card in the chat has the translucent
+ * fill and the edge, with no blur: hundreds of blur layers in a long
+ * transcript make the scroll slow (TASK-162 review). */
 :root[data-scheme="dark"]
   :is(
     .card,
@@ -6682,6 +6699,9 @@ button.status-button[aria-expanded="true"] {
       rgba(255, 255, 255, 0) 42%
     );
   box-shadow: var(--hg-glass-edge);
+}
+
+:root[data-scheme="dark"] :is(.composer-box, .pinned-bar) {
   -webkit-backdrop-filter: var(--hg-glass-blur);
   backdrop-filter: var(--hg-glass-blur);
 }
@@ -6697,6 +6717,9 @@ button.status-button[aria-expanded="true"] {
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.1),
     inset 0 0 0 0.5px rgba(255, 255, 255, 0.1);
+}
+
+:root[data-scheme="dark"] .agent-tabs {
   -webkit-backdrop-filter: var(--hg-glass-blur);
   backdrop-filter: var(--hg-glass-blur);
 }
@@ -6708,6 +6731,14 @@ button.status-button[aria-expanded="true"] {
   box-shadow: var(--hg-glass-pop);
   -webkit-backdrop-filter: var(--hg-glass-blur);
   backdrop-filter: var(--hg-glass-blur);
+}
+
+/* The status popover is opaque: its numbers stay readable over any text
+ * of the chat (TASK-162 review). */
+:root[data-scheme="dark"] .status-pop {
+  background: var(--hg-color-surface-raised);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 /* The selected tab: a light glass pill with a soft glow. */
