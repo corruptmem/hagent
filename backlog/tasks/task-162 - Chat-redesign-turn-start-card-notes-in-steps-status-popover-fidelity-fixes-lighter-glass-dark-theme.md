@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-05 18:16'
-updated_date: '2026-12-05 19:04'
+updated_date: '2026-12-05 19:34'
 labels:
   - frontend
   - ui
@@ -57,4 +57,12 @@ Built on branch chat-design (commits a22ad84b..0ffd0f0d).
 - Front end: TurnStart.tsx/turnStart.ts (pill + card), notes in stepGroups, stopInfo.ts (stop box), StatusPopover.tsx + api/usage.ts, clockTime is 24-hour HH:MM (dateTime style 'clock'), bundled @fontsource-variable Inter and JetBrains Mono (relative URLs in the build), composer width fix, frosted dark tokens + glass CSS.
 - Choices: a budget or interrupted resume alone keeps a clickable pill (the board shows plain); update events label 'Applied HH:MM · commit X' instead of bare times; step-group rows keep the TASK-161 status marks; event trigger changes show entity IDs (the API has no friendly names); compaction parts still form a group but are not in the step total.
 - Validation: npm run check (52 files, 551 tests) passes; touched back-end tests (test_code_declarations, test_code_transcript, test_providers_budget, test_changelog, test_code_conversation: 268 passed); harness screenshots at 390/1440 light/dark with no overflow and composer width = column width.
+
+Review fixes (2026-12-05), commits 9ee2fdbe, 7dde872f, d9450598, 74a73baa:
+- S1: an applied event with notes has `notes`; the card shows each note as a row with a Note chip. Tests for an apply with only notes (declarations and transcript).
+- S2: one open state (hover, keyboard focus, pinned). A second click or tap closes the popover. A touch gives no hover. Tests for click-click and tap-tap.
+- S3: `chatTime(at, ref)`: HH:MM on the day of ref, else "Mon 09:15" within a week, else "1 Dec 09:15". Ranges and the due row compare instants by the minute.
+- S4: backdrop blur only on the top bar, tab pill, pin bar, composer, popovers and menus. Glows, dot grid and grain are one fixed layer with no blend mode. Harness `?turns=300`, dark, 1440 px, CPU x4: before 720 blur layers, median frame 33 ms, 96 % of frames over 25 ms; after 4 blur layers, median 16.7 ms, 1 % over 25 ms.
+- N1: the popover is in a portal on the body, opaque in dark. N2: one clock read in usage_today. N3: tests for yesterday and a deleted agent. N4: inspect screens keep seconds. N5: "used", reserved part as a lighter bar segment. N6: all six items.
+- Lead check: inline code in the commit prompt, plain model meta in the step bar, Send inset at 390 px equals the left side.
 <!-- SECTION:NOTES:END -->
