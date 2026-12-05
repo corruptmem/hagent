@@ -296,50 +296,6 @@ async def test_a_partial_write_ends_the_handler_chain(env: Env) -> None:
     assert second not in {s.handler_id for s in outcome.chain}
 
 
-async def test_a_write_that_needs_approval_never_reaches_ha(env: Env) -> None:
-    agent = await env.agent(outputs=["input_number.flow"])
-    rule_id = await env.rule(
-        agent,
-        writes=[
-            {
-                "service": "input_number.set_value",
-                "entity_id": "input_number.flow",
-                "data": {"value": "1"},
-            }
-        ],
-    )
-    # The user later marks the output for approval.
-    agent = await env.edit(agent, approval={"entities": ["input_number.flow"]})
-    env.h.reset()
-    outcome = await env.invoke(agent)
-    assert not outcome.answered
-    assert outcome.reason == "rule_error"
-    assert env.h.ha.commands_of("call_service") == []
-    stats = await env.store.rule_stats(agent.id, rule_id)
-    assert stats["versions"][0]["errors"] == 1
-    assert "approval_required" in stats["versions"][0]["last_error"]
-
-
-async def test_the_rule_executor_denies_approval_calls_without_a_gate(
-    env: Env,
-) -> None:
-    """The second barrier: the executor of the rule stage has no gate."""
-    agent = await env.agent(**CONTROL_KITCHEN, approval__services=["light.turn_on"])
-    env.h.reset()
-    result = await env.executor.without_approval().execute(
-        ToolContext(agent, invocation_id="inv-x"),
-        "ha.call_service",
-        {
-            "domain": "light",
-            "service": "turn_on",
-            "target": {"entity_id": ["light.kitchen"]},
-        },
-    )
-    assert result.error_code == "approval_unavailable"
-    assert env.h.ha.commands_of("call_service") == []
-    assert (await env.h.audit.entries(agent.id))[0].decision == "denied"
-
-
 async def test_a_write_outside_a_shrunk_scope_never_reaches_ha(env: Env) -> None:
     agent = await env.agent(**CONTROL_KITCHEN)
     await env.rule(

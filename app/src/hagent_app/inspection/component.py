@@ -153,7 +153,6 @@ class InspectComponent:
             except RuntimeError:
                 specs = []
             tools = [{"name": s.name, "group": s.group} for s in specs]
-        approval = definition.approval
         return {
             "agent_id": agent.id,
             "version": agent.version,
@@ -164,11 +163,6 @@ class InspectComponent:
                 {"store_id": k.store_id, "access": k.access}
                 for k in definition.knowledge
             ],
-            "approval": {
-                "tools": list(approval.tools),
-                "services": list(approval.services),
-                "entities": list(approval.entities),
-            },
         }
 
     # ------------------------------------------------------------ events

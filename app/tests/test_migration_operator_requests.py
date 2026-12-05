@@ -17,6 +17,7 @@ from hagent_app.agents import store
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
 from helpers.agents import old_agent
+from helpers.migrations import REMOVE_APPROVALS, before
 
 VERSION = 20261202105034
 
@@ -56,7 +57,7 @@ def test_rows_stay_and_new_values_are_valid(tmp_path: Path) -> None:
             (decision,),
         )
 
-    migrate(conn)
+    migrate(conn, before(tmp_path, REMOVE_APPROVALS))
 
     row = conn.execute(
         "SELECT status, mode, kind, origin, delivered_at FROM approval_requests"
@@ -88,7 +89,7 @@ def test_rows_stay_and_new_values_are_valid(tmp_path: Path) -> None:
 
 def test_one_pending_row_per_key(tmp_path: Path) -> None:
     conn = connect(tmp_path / "db.sqlite")
-    migrate(conn)
+    migrate(conn, before(tmp_path, REMOVE_APPROVALS))
     agent = old_agent(conn, store.parse_definition(json.dumps(DEFINITION)))
     sql = (
         "INSERT INTO approval_requests (id, created_at, expires_at, agent_id, "

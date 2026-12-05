@@ -68,8 +68,8 @@ def _executor_for(h: Harness, origin: str) -> ToolExecutor:
     if origin == "code":
         return h.executor.for_code()
     if origin == "rule":
-        # The rule stage (``rules/stage.py``) uses this copy.
-        return h.executor.without_approval()
+        # The rule stage (``rules/stage.py``) uses the same executor.
+        return h.executor
     return h.executor
 
 

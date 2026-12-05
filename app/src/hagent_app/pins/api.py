@@ -3,8 +3,8 @@
 The ``IngressGuard`` middleware checks every request first, as for every
 other management route. Each HA user who can open the management UI can
 reply to a pin and unpin it. The routes take the HA user only from the
-``X-Remote-User-Id`` header of a Supervisor (Ingress) request, as the
-approval routes do. A request with no trusted user still works; the app
+``X-Remote-User-Id`` header of a Supervisor (Ingress) request
+(``http/users.py``). A request with no trusted user still works; the app
 then records no user.
 """
 
@@ -17,9 +17,9 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from hagent_app import json_text
-from hagent_app.approvals.api import SUPERVISOR_ADDRESS, USER_HEADER
 from hagent_app.chat.api import MAX_TEXT, REDACTED
 from hagent_app.http.errors import ApiError, json_response, read_json
+from hagent_app.http.users import SUPERVISOR_ADDRESS, USER_HEADER
 
 if TYPE_CHECKING:
     from hagent_app.pins.component import PinsComponent

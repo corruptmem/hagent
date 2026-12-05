@@ -209,3 +209,39 @@ async def test_bad_requests(tmp_path: Path) -> None:
         assert resp.status == 400
         resp = await env.client.get(f"/api/agents/{pipeline.id}/pins")
         assert resp.status == 404
+
+
+async def test_the_stall_pin_methods(tmp_path: Path) -> None:
+    """TASK-159: the goal asks the operator through a pin. ``ask`` posts and
+    pins the text of the app. ``answered`` is True after a reply or an
+    unpin of the operator, not after a withdraw of the app. An unknown ID
+    and a pin of another agent read as not answered, and ``withdraw``
+    ignores them."""
+    async with _env(tmp_path) as env:
+        agent = await env.agent()
+        other = await env.agent()
+        base = f"/api/agents/{agent.id}/pins"
+        replied = await env.pins.ask(agent, "inv", "Goal paused. What now?", "Paused")
+        assert not await env.pins.answered(agent.id, replied)
+        resp = await env.client.post(f"{base}/{replied}/reply", json={"text": "Go"})
+        assert resp.status == 202
+        assert await env.pins.answered(agent.id, replied)
+        assert not await env.pins.answered(other.id, replied)
+
+        unpinned = await env.pins.ask(agent, None, "Still paused.", "Paused")
+        resp = await env.client.post(f"{base}/{unpinned}/unpin")
+        assert resp.status == 200
+        assert await env.pins.answered(agent.id, unpinned)
+
+        withdrawn = await env.pins.ask(agent, None, "Paused again.", "Paused")
+        await env.pins.withdraw(agent.id, withdrawn)
+        assert not await env.pins.answered(agent.id, withdrawn)
+        resp = await env.client.get(f"{base}?state=all")
+        items = {p["id"]: p for p in (await resp.json())["pins"]}
+        assert items[withdrawn]["open"] is False
+
+        unknown = "0" * 32
+        assert not await env.pins.answered(agent.id, unknown)
+        await env.pins.withdraw(agent.id, unknown)
+        await env.pins.withdraw(other.id, replied)
+        assert await env.pins.answered(agent.id, replied)

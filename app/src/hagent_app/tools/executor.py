@@ -7,56 +7,41 @@
    ``NaN``, ``Infinity`` or ``-Infinity`` fail with ``invalid_arguments``
    for each origin (task-67).
 3. ``authorize``: the scope check. It returns a prepared request.
-4. A dry run of a call that writes or needs approval stops here. It records
-   the call and returns the prepared request, with no approval request.
-   A call that ``Prepared.read_only`` marks as a read is not a write here
-   and in step 6. Service and entity approval still applies to it.
-5. The approval check. If the definition marks the call for approval, the
-   approval gate must accept it. With no gate, the executor denies the call
-   (task-16 supplies the gate). After an accept, ``Prepared.recheck`` runs:
-   if the target changed, the call fails with ``approval_stale``. The gate
-   can return ``ApprovalOutcome`` with a denial code, for example
-   ``approval_timeout``. If the invocation is cancelled during the wait,
-   the executor records ``approval_cancelled``. A context with ``deferred``
-   (a code turn, TASK-86) waits for no person: the gate files an
-   asynchronous request and the call fails with ``approval_pending``. The
-   app runs the call again after an accept, with ``approved_request``: the
-   same steps run, and the gate accepts only the call that the approver
-   saw.
-6. For a call that changes HA, or a tool that is ``audited`` (the
+4. A dry run of a call that writes stops here. It records the call and
+   returns the prepared request, and the diff of a ``manage`` change. A
+   call that ``Prepared.read_only`` marks as a read is not a write here
+   and in step 5.
+5. For a call that changes HA, or a tool that is ``audited`` (the
    ``manage`` tools): write the audit row with status ``pending``. If the
    write fails, stop.
-7. ``run`` on the prepared request.
-8. For a call with an audit row: write the final status, also when the
+6. ``run`` on the prepared request.
+7. For a call with an audit row: write the final status, also when the
    invocation is cancelled.
 
 The executor writes every denied call to the audit log. It never raises
 for a denial or a tool error: it returns a ``ToolResult`` for the model.
 
 **Calls from code** (design-code-first 10.2). A call from the code of a code
-agent has ``ToolContext.origin`` ``code``. It takes the same steps, with two
-changes. A call that needs approval fails at once with
-``approval_required``, before step 4: the gate never sees it, so it never
-reaches the approval queue. In step 6, each call gets an audit row, also a
-read. The executor of ``for_code`` knows only the tools of
-``CODE_TOOL_NAMES``.
+agent has ``ToolContext.origin`` ``code``. It takes the same steps. In
+step 5, each call gets an audit row, also a read. The executor of
+``for_code`` knows only the tools of ``CODE_TOOL_NAMES``.
+
+The app has no approvals (TASK-159): the scope of the definition decides
+each call, and no call waits for a person.
 
 **Shadow calls** (design-code-first 16). A call with ``ToolContext.shadow``
-takes steps 1 to 4 and the approval refusal of a call from code. Then each
-call of a tool with ``writes``, also a call that takes the read path, gets
-its ``Tool.shadow_action``: ``refuse`` fails with ``read_only``. Step 5
-follows as in live mode (TASK-147): a call that needs approval waits for
-the approver, or the gate files it. The request of a ``record`` call has
-``Prepared.recorded_only``, so the approver knows. Then ``record`` writes
-the audit row with status ``dry_run`` and one row of ``code_shadow_writes``
-for each target (``ToolEnv.shadow``), and returns the result of a live
-write (``Tool.recorded_result``) without ``run``; ``run`` goes on to step
-6. Without a recorder, the call
-fails with ``write_unavailable``. A call of a tool without ``writes`` runs
-as in live mode. ``ToolContext.shadow`` comes from the definition, so no
-caller can forget it. Shadow mode is invisible to the agent (TASK-146): no
-result, error code or error text names it. Only ``ToolResult.recorded``,
-which the JSON form of a result does not have, tells the app.
+takes steps 1 to 4. Then each call of a tool with ``writes``, also a call
+that takes the read path, gets its ``Tool.shadow_action``: ``refuse``
+fails with ``read_only``. ``record`` writes the audit row with status
+``dry_run`` and one row of ``code_shadow_writes`` for each target
+(``ToolEnv.shadow``), and returns the result of a live write
+(``Tool.recorded_result``) without ``run``; ``run`` goes on to step 5.
+Without a recorder, the call fails with ``write_unavailable``. A call of a
+tool without ``writes`` runs as in live mode. ``ToolContext.shadow`` comes
+from the definition, so no caller can forget it. Shadow mode is invisible
+to the agent (TASK-146): no result, error code or error text names it.
+Only ``ToolResult.recorded``, which the JSON form of a result does not
+have, tells the app.
 """
 
 from __future__ import annotations
@@ -67,7 +52,7 @@ import logging
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import Any, Protocol
+from typing import Any
 
 from pydantic import ValidationError
 
@@ -77,8 +62,6 @@ from hagent_app.ha.client import HAError
 from hagent_app.pipeline.author import authored
 from hagent_app.tools.audit import AuditCall, AuditLog
 from hagent_app.tools.base import (
-    APPROVAL_DENIAL_CODES,
-    ApprovalOutcome,
     Prepared,
     ShadowAction,
     StateView,
@@ -165,8 +148,7 @@ CODE_TOOL_NAMES: frozenset[str] = frozenset(
         "output.set",
         "peer.list",
         "peer.send",
-        # TASK-86: asynchronous requests to the operator. TASK-158 retired
-        # operator.ask: each call fails and names self.pin.
+        # Retired (TASK-158, TASK-159): each call fails with tool_removed.
         "operator.ask",
         "operator.request_call",
         # TASK-158: the pins of chat messages for the operator.
@@ -178,7 +160,6 @@ CODE_TOOL_NAMES: frozenset[str] = frozenset(
 # The origin of a call from code (``ToolContext.origin``). ``code/calls.py``
 # keeps the same value: it cannot import this module (an import cycle).
 CODE_ORIGIN = "code"
-APPROVAL_REQUIRED = "approval_required"
 # The refusal of arguments with NaN, Infinity or -Infinity (task-67).
 NON_FINITE_MESSAGE = (
     "the arguments hold a number that is not finite (NaN or Infinity); "
@@ -196,50 +177,6 @@ SHADOW_UNAVAILABLE_TEXT = "the app cannot make the write now"
 # The tools whose permitted calls change HA. The "Changes to HA" view of
 # the audit log shows only these permitted calls (design section 7).
 HA_CHANGE_TOOLS: frozenset[str] = frozenset(t.name for t in ALL_TOOLS if t.changes_ha)
-
-
-class ApprovalGate(Protocol):
-    """The hook for task-16: hold a call until a person accepts or rejects it."""
-
-    async def request(
-        self, ctx: ToolContext, tool: str, prepared: Prepared
-    ) -> bool | ApprovalOutcome:
-        """Return True, or an accepted outcome, if an approver accepts the call."""
-        ...
-
-
-def _approval_outcome(answer: object) -> ApprovalOutcome:
-    """Normalise a gate answer. Anything but an explicit accept is a denial."""
-    if answer is True:
-        return ApprovalOutcome(accepted=True)
-    if isinstance(answer, ApprovalOutcome):
-        if answer.accepted is True:
-            return answer
-        if answer.code in APPROVAL_DENIAL_CODES:
-            return answer
-        return ApprovalOutcome(False, "approval_rejected", answer.message)
-    return ApprovalOutcome(accepted=False)
-
-
-def needs_approval(definition: AgentDefinition, tool: Tool, prepared: Prepared) -> bool:
-    """True if the definition marks this call for approval (design section 8)."""
-    approval = definition.approval
-    refs = {tool.group, f"{tool.group}.*", tool.name}
-    for ref in tool.approval_refs:
-        refs |= {ref, f"{ref}.*"} if "." not in ref else {ref}
-    if refs & set(approval.tools):
-        return True
-    if not tool.writes:
-        # Service and entity approval applies to changes only, and to the
-        # read path of ha.call_service, which names services and entities.
-        return False
-    if prepared.approval_required:
-        return True
-    for name in prepared.services:
-        domain = name.split(".", 1)[0]
-        if name in approval.services or f"{domain}.*" in approval.services:
-            return True
-    return bool(prepared.entities & set(approval.entities))
 
 
 def _validation_message(err: ValidationError) -> str:
@@ -281,61 +218,46 @@ class ToolExecutor:
         env: ToolEnv,
         audit: AuditLog,
         *,
-        approval: ApprovalGate | None = None,
         tools: Iterable[Tool] = ALL_TOOLS,
     ) -> None:
         self._env = env
         self._audit = audit
-        self._approval = approval
         self._tools = {tool.name: tool for tool in tools}
 
     def with_states(self, states: StateView) -> ToolExecutor:
         """A copy of this executor that reads ``states`` in place of the
         state cache. A test invocation uses it for its sample states. The
-        scope check, the audit log and the approval gate stay the same."""
-        copy = ToolExecutor(
-            replace(self._env, states=states), self._audit, approval=self._approval
-        )
+        scope check and the audit log stay the same."""
+        copy = ToolExecutor(replace(self._env, states=states), self._audit)
         copy._tools = self._tools
         return copy
 
     def with_tools(self, tools: Iterable[Tool]) -> ToolExecutor:
-        """A copy of this executor that knows only ``tools``. The env, the
-        audit log and the approval gate stay the same. The file and shell
+        """A copy of this executor that knows only ``tools``. The env and the
+        audit log stay the same. The file and shell
         tools of a code turn use it (``tools/tree_tools.py``): they are not in
         ``ALL_TOOLS``, so no other executor knows them."""
-        return ToolExecutor(
-            self._env, self._audit, approval=self._approval, tools=tools
-        )
+        return ToolExecutor(self._env, self._audit, tools=tools)
 
     def with_shadow(self, recorder: ShadowRecorder) -> ToolExecutor:
         """A copy of this executor whose shadow calls go to ``recorder``. The
         one-off runs and the commands of the conversation use it
         (``code.test_invoke``, ``code/cli_channel.py``): their would-be
         writes go back to the conversation, not into ``code_shadow_writes``.
-        The tools, the audit log and the approval gate stay the same."""
-        copy = ToolExecutor(
-            replace(self._env, shadow=recorder), self._audit, approval=self._approval
-        )
+        The tools and the audit log stay the same."""
+        copy = ToolExecutor(replace(self._env, shadow=recorder), self._audit)
         copy._tools = self._tools
         return copy
 
-    def for_code(
-        self, extra: Iterable[Tool] = (), *, deferred_approvals: bool = False
-    ) -> ToolExecutor:
+    def for_code(self, extra: Iterable[Tool] = ()) -> ToolExecutor:
         """A copy of this executor for the calls from code.
 
         It knows only the tools of ``CODE_TOOL_NAMES``, and ``extra``: a
         call of any other tool fails with ``unknown_tool``. The socket of a
         command of a code turn adds the CLI tools of the turn
-        (``conversation_tools.CLI_TOOLS``). It has no approval gate. The
-        calls must have the origin ``code``, so a call that needs approval
-        fails with ``approval_required``. With ``deferred_approvals``
-        (``operator.request_call``, TASK-86) the copy keeps the gate: a
-        call with a ``deferred`` context files an asynchronous request.
+        (``conversation_tools.CLI_TOOLS``).
         """
-        gate = self._approval if deferred_approvals else None
-        copy = ToolExecutor(self._env, self._audit, approval=gate)
+        copy = ToolExecutor(self._env, self._audit)
         copy._tools = {n: t for n, t in self._tools.items() if n in CODE_TOOL_NAMES}
         copy._tools |= {t.name: t for t in extra}
         return copy
@@ -370,17 +292,6 @@ class ToolExecutor:
             origin=ctx.origin,
         )
         return await self._deny(call, code, message)
-
-    def without_approval(self) -> ToolExecutor:
-        """A copy of this executor with no approval gate.
-
-        The rule stage (task-13) uses it: rules cannot wait for approval
-        (design section 8), so a call that needs approval is denied with
-        ``approval_unavailable`` and recorded in the audit log.
-        """
-        copy = ToolExecutor(self._env, self._audit, approval=None)
-        copy._tools = self._tools
-        return copy
 
     @property
     def env(self) -> ToolEnv:
@@ -473,36 +384,14 @@ class ToolExecutor:
         )
         from_code = ctx.origin == CODE_ORIGIN
 
-        approval_needed = needs_approval(ctx.definition, tool, prepared)
-
-        # Code cannot wait for a person: no approval request, no queue entry.
-        # This check comes before the dry run and the shadow step, so that a
-        # shadow call gets the same refusal as a live call (task-66.7). A
-        # call from code with ``deferred`` (``operator.request_call``,
-        # TASK-86) waits for no person: the gate files it. The run of an
-        # accepted request (``approved_request``) waits for no person
-        # either: the gate checks it against the request.
-        code_waits = from_code and not ctx.deferred and ctx.approved_request is None
-        if approval_needed and code_waits:
-            return await self._deny(
-                call,
-                APPROVAL_REQUIRED,
-                "the call needs approval, and a call from code cannot wait for "
-                "it; the conversation of the agent can ask for an approved call",
-            )
-
-        # A dry run stops here for a call that writes or needs approval. It
-        # sends no approval request, because a test invocation must not
-        # reach approvers.
-        if ctx.dry_run and (call_writes(tool, prepared) or approval_needed):
-            return await self._dry_run(call, tool, prepared, approval_needed)
+        # A dry run stops here for a call that writes.
+        if ctx.dry_run and call_writes(tool, prepared):
+            return await self._dry_run(call, tool, prepared)
 
         # A shadow call of a write tool records the call, or fails, or runs
         # for real when it stays in the agent's own data or only reads
         # (design-code-first 16). The tool decides, also for the read path of
-        # a write tool: the default records. The decision comes before the
-        # approval (TASK-147), so that a refused call reaches no approver,
-        # and the approver sees that a recorded write is recorded only.
+        # a write tool: the default records.
         shadow_action: ShadowAction | None = None
         if ctx.shadow and tool.writes:
             decided = await self._shadow_action(ctx, call, tool, prepared)
@@ -512,37 +401,11 @@ class ToolExecutor:
             if decided == "refuse":
                 return await self._deny(call, SHADOW_READ_ONLY, SHADOW_READ_ONLY_TEXT)
 
-        # The approval hook, in both modes (TASK-147): a recorded write
-        # waits for the approver as a live write does. The gate of an
-        # asynchronous approval (TASK-86) stores the raw arguments, to run
-        # the call again after an accept.
-        if approval_needed:
-            asked = replace(prepared, recorded_only=shadow_action == "record")
-            gate_ctx = replace(ctx, arguments=dict(arguments)) if ctx.deferred else ctx
-            outcome = await self._approve(gate_ctx, call, name, asked)
-            if isinstance(outcome, ToolResult):
-                return outcome
-            stale = await self._recheck(prepared)
-            if stale is not None:
-                return await self._deny(call, "approval_stale", stale)
-            # The payload stays the same object: the call runs what the
-            # approver saw.
-            prepared = replace(
-                prepared,
-                approval_id=outcome.request_id,
-                approved_by=outcome.approver,
-            )
-
         if shadow_action == "record":
             return await self._record_shadow(ctx, call, tool, prepared)
 
         audit_id = None
-        if (
-            call_changes_ha(tool, prepared)
-            or tool.audited
-            or from_code
-            or ctx.approved_request is not None
-        ):
+        if call_changes_ha(tool, prepared) or tool.audited or from_code:
             # No HA change, no audited call and no call from code without
             # its audit row.
             try:
@@ -588,51 +451,8 @@ class ToolExecutor:
         )
         return ToolResult(True, data, audit_id=audit_id)
 
-    async def _recheck(self, prepared: Prepared) -> str | None:
-        """Why the target changed during the approval, or ``None``."""
-        if prepared.recheck is None:
-            return None
-        try:
-            return await prepared.recheck()
-        except Exception:
-            _LOG.exception("the check after the approval failed")
-            return "the target could not be read after the approval"
-
-    async def _approve(
-        self, ctx: ToolContext, call: AuditCall, name: str, prepared: Prepared
-    ) -> ToolResult | ApprovalOutcome:
-        """Ask the gate. Return a denial, or the accepted outcome."""
-        if self._approval is None:
-            return await self._deny(
-                call,
-                "approval_unavailable",
-                "the call needs approval, and approvals are not available",
-            )
-        try:
-            outcome = _approval_outcome(
-                await self._approval.request(ctx, name, prepared)
-            )
-        except asyncio.CancelledError:
-            # Record the held call in the denied-calls log, then stop.
-            await asyncio.shield(
-                self._deny(
-                    call,
-                    "approval_cancelled",
-                    "the invocation was cancelled during the approval",
-                )
-            )
-            raise
-        except Exception:
-            _LOG.exception("approval request failed")
-            outcome = ApprovalOutcome(
-                False, "approval_unavailable", "the approval request failed"
-            )
-        if not outcome.accepted:
-            return await self._deny(call, outcome.code, outcome.message)
-        return outcome
-
     async def _dry_run(
-        self, call: AuditCall, tool: Tool, prepared: Prepared, approval_needed: bool
+        self, call: AuditCall, tool: Tool, prepared: Prepared
     ) -> ToolResult:
         audit_id = None
         if call_changes_ha(tool, prepared) or tool.audited:
@@ -645,11 +465,10 @@ class ToolExecutor:
                 await self._audit.finish(audit_id, "dry_run")
             except Exception:
                 _LOG.exception("cannot write the audit log")
-        data = {
-            "dry_run": True,
-            "needs_approval": approval_needed,
-            "request": dict(prepared.request),
-        }
+        data: dict[str, Any] = {"dry_run": True, "request": dict(prepared.request)}
+        if prepared.diff is not None:
+            # The change of a manage change tool (task-31.2).
+            data["diff"] = prepared.diff
         return ToolResult(True, data, audit_id=audit_id)
 
     async def _shadow_action(

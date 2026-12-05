@@ -417,17 +417,9 @@ async def test_genai_auto_update_toggle(env: Env) -> None:
                 "openai:m": {"input": 1, "cache_write_lifetimes": {"2h": 1}}
             }
         },
-        {"approvals": {"approvers": ["not-an-id"]}},
-        {"approvals": {"approvers": [APPROVER], "timeout_seconds": 0}},
-        {
-            "approvals": {
-                "approvers": [APPROVER],
-                "notify_services": {APPROVER: ["notify.persistent"]},
-            }
-        },
-        {"approvals": {"approvers": [], "notify_services": {APPROVER: ["x"]}}},
-        {"approvals": {"approvers": [APPROVER], "api_approvers": [APPROVER]}},
-        {"approvals": {"api_approvers": ["not-an-id"]}},
+        # TASK-159: a removed setting is unknown.
+        {"approvals": {"approvers": []}},
+        {"guard_judge_model": "openai:gpt-5-mini"},
         {"unknown": 1},
     ],
 )
@@ -444,28 +436,6 @@ async def test_invalid_json_and_body(env: Env) -> None:
     assert (status, data["error"]["code"]) == (400, "invalid_json")
     status, data = await env.request("PATCH", "/api/settings", "[]")
     assert (status, data["error"]["code"]) == (400, "invalid_body")
-
-
-async def test_approval_settings_reader(env: Env) -> None:
-    assert env.settings.approvals() is None
-    status, body = await env.request(
-        "PATCH",
-        "/api/settings",
-        {
-            "approvals": {
-                "approvers": [APPROVER],
-                "notify_services": {APPROVER: ["notify.mobile_app_test_phone"]},
-                "timeout_seconds": 120,
-            }
-        },
-    )
-    assert status == 200, body
-    approvals = env.settings.approvals()
-    assert approvals is not None
-    assert approvals.approvers == (APPROVER,)
-    assert approvals.timeout_seconds == 120
-    # The notify. prefix is dropped, as in the approvals option section.
-    assert approvals.notify_services == {APPROVER: ["mobile_app_test_phone"]}
 
 
 async def test_not_ready_before_start() -> None:

@@ -15,8 +15,8 @@ from pathlib import Path
 import pytest
 from hagent_app.agents import store
 from hagent_app.storage import connect, migrate
-from hagent_app.storage.migrate import default_source
 from helpers.agents import definition
+from helpers.migrations import REMOVE_APPROVALS, before
 
 MIGRATION = "20261204160511_approval_recorded_only.sql"
 VERSION = int(MIGRATION.split("_", 1)[0])
@@ -55,7 +55,7 @@ def _columns(conn: sqlite3.Connection) -> set[str]:
 
 def _db(tmp_path: Path) -> tuple[sqlite3.Connection, tuple[str, int]]:
     conn = connect(tmp_path / "db.sqlite")
-    migrate(conn, default_source())
+    migrate(conn, before(tmp_path, REMOVE_APPROVALS))
     agent = store.create_agent(
         conn, store.parse_definition(json.dumps(definition(kind="code")))
     )
@@ -108,7 +108,7 @@ def test_the_revert_closes_open_recorded_requests(tmp_path: Path) -> None:
 def test_the_migration_runs_again_after_the_revert(tmp_path: Path) -> None:
     conn, agent = _db(tmp_path)
     conn.executescript(REVERT.read_text())
-    migrate(conn, default_source())
+    migrate(conn, before(tmp_path, REMOVE_APPROVALS))
 
     assert "recorded" in _columns(conn)
     applied = conn.execute(

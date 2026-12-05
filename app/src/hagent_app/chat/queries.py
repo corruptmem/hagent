@@ -37,10 +37,6 @@ REPLY_TO = "reply_to"
 # shows the full result.
 TOOL_RESULT_CHARS = 2000
 
-APPROVAL_COLUMNS = (
-    "id, invocation_id, status, tool, summary, created_at, expires_at,"
-    " finished_at, answered_by, reason, diff"
-)
 # An invocation that the router refused at once (agent off, busy, queue
 # full) never reached the history. The timeline leaves it out, except for
 # a chat message and a peer message: the receiver sees each refused peer
@@ -73,17 +69,17 @@ def _clip(text: str, limit: int) -> tuple[str, bool]:
     return text[:limit], True
 
 
-def message_status(row: sqlite3.Row, waiting: bool) -> str:
+def message_status(row: sqlite3.Row) -> str:
     """The status word of one chat message for the screen.
 
-    ``queued``, ``running``, ``waiting_approval``, ``ok``, ``budget``
-    (the budget blocked the turn), ``cancelled`` or ``failed``.
+    ``queued``, ``running``, ``ok``, ``budget`` (the budget blocked the
+    turn), ``cancelled`` or ``failed``.
     """
     status = row["status"]
     if status == "queued":
         return "queued"
     if status == "running":
-        return "waiting_approval" if waiting else "running"
+        return "running"
     if status == "ok":
         return "ok"
     if status == "cancelled":
@@ -204,8 +200,7 @@ def describe(
     agent (source ``peer``) also names its sender in ``peer``; else
     ``peer`` is ``None``. A fork (source ``fork``, task-58) holds its task,
     its origin, the invocation that started it and, for a handler fork, the
-    handler in ``fork``; else ``fork`` is ``None``. A chat item also
-    holds its approval requests, because the chat answers them.
+    handler in ``fork``; else ``fork`` is ``None``.
     """
     ids = [r["id"] for r in rows]
     if not ids:
@@ -240,36 +235,9 @@ def describe(
                 "result_cut": cut,
             }
         )
-    chat_ids = [r["id"] for r in rows if r["source"] == CHAT_SOURCE]
-    approvals: dict[str, list[dict[str, Any]]] = {}
-    if chat_ids:
-        chat_marks = ", ".join("?" for _ in chat_ids)
-        for approval in conn.execute(
-            f"SELECT {APPROVAL_COLUMNS} FROM approval_requests"  # noqa: S608
-            f" WHERE agent_id = ? AND invocation_id IN ({chat_marks})"
-            " ORDER BY created_at",
-            (agent_id, *chat_ids),
-        ):
-            approvals.setdefault(approval["invocation_id"], []).append(
-                {
-                    "id": approval["id"],
-                    "status": approval["status"],
-                    "tool": approval["tool"],
-                    "summary": approval["summary"],
-                    "created_at": approval["created_at"],
-                    "expires_at": approval["expires_at"],
-                    "finished_at": approval["finished_at"],
-                    "answered_by": approval["answered_by"],
-                    "reason": approval["reason"],
-                    "diff": _load(approval["diff"]),
-                    "channel": "chat",
-                }
-            )
     items = []
     for row in rows:
         request = _load(row["request"]) or {}
-        own = approvals.get(row["id"], [])
-        waiting = any(a["status"] == "pending" for a in own)
         turn = turns.get(row["id"])
         pusd = row["cost_pusd"]
         if row["status"] in {"queued", "running"}:
@@ -308,7 +276,7 @@ def describe(
                 "text": request.get("text"),
                 "created_at": row["created_at"],
                 "finished_at": row["finished_at"],
-                "status": message_status(row, waiting),
+                "status": message_status(row),
                 "invocation_status": row["status"],
                 "path": row["path"],
                 "fallback_reason": row["fallback_reason"],
@@ -317,7 +285,6 @@ def describe(
                 "turn_id": row["turn_id"] or (turn["id"] if turn else None),
                 "stop_reason": turn["stop_reason"] if turn else None,
                 "tool_calls": calls.get(row["id"], []),
-                "approvals": own,
                 "cost_usd": float(from_pusd(pusd or 0)),
                 "peer": peer,
                 "fork": fork,

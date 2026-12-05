@@ -962,7 +962,7 @@ async def test_permissions_resolve_scopes_to_entity_ids(
     assert "sensor.lounge_temp" not in control
     assert ha["control"]["domains"] == ["weather"]
     assert "ha.call_service" in {t["name"] for t in body["tools"]}
-    assert body["approval"]["services"] == ["light.turn_on"]
+    assert "approval" not in body
     # Only the agent's own denied calls.
     assert [d["agent_id"] for d in body["denied"]] == [agent.id]
     assert body["denied"][0]["request"] == {"entity_id": "lock.front"}

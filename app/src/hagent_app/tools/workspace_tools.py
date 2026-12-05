@@ -8,12 +8,9 @@ refuse a symlink anywhere on the path.
 
 ``workspace.save_to_store`` writes to a knowledge store. It needs a
 ``read_write`` attachment, like ``knowledge.write``, and the knowledge
-tool group. Approval rules for ``knowledge`` and ``knowledge.write`` also
-apply to it (``approval_refs``). ``authorize`` reads the file, and ``run``
-writes that text, so the store receives the content that the approver
-accepted. The approval request holds the SHA-256 and the size of the
-content. If the file changes during the approval, the call fails with
-``approval_stale``.
+tool group. ``authorize`` reads the file, and ``run`` writes that text,
+so the store receives the content that the audit request names (the
+SHA-256 and the size of the content).
 """
 
 from __future__ import annotations
@@ -264,7 +261,6 @@ class WorkspaceSaveToStore(_WorkspaceTool):
     )
     args_model = SaveToStoreArgs
     writes = True
-    approval_refs = ("knowledge", "knowledge.write")
 
     async def authorize(
         self, ctx: ToolContext, env: ToolEnv, args: SaveToStoreArgs
@@ -278,22 +274,12 @@ class WorkspaceSaveToStore(_WorkspaceTool):
         workspace = workspace_of(ctx, env)
         text = await _read_text(workspace, args.path)
         digest = _digest(text)
-
-        async def recheck() -> str | None:
-            try:
-                now = await _read_text(workspace, args.path)
-            except WorkspaceError as err:
-                return f"the file can no longer be read: {err.message}"
-            if _digest(now) != digest:
-                return "the file changed after the approval request"
-            return None
-
         request = {
             **args.model_dump(),
             "content_sha256": digest,
             "content_chars": len(text),
         }
-        return Prepared(request, (args, text), recheck=recheck)
+        return Prepared(request, (args, text))
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
         args, text = prepared.payload

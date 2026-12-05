@@ -1,8 +1,8 @@
 """The chat screen API (task-23, task-33: one chat for each agent).
 
 Each test runs real chat turns: the router, the turn runner, the tool
-executor, the approval service and FakeHA, with a scripted model. No test
-needs a live HA or a provider API.
+executor and FakeHA, with a scripted model. No test needs a live HA or a
+provider API.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ import sqlite3
 import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +21,7 @@ import aiohttp
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent
-from hagent_app.app import App, default_components
+from hagent_app.app import App, AppContext, default_components
 from hagent_app.chat import ChatComponent
 from hagent_app.chat import queries as chat_queries
 from hagent_app.config import Config, ConfigError
@@ -44,10 +44,10 @@ from hagent_app.tools import StateView
 from hagent_app.turns import TurnHistory, TurnInput, TurnResult, TurnRunner
 from hagent_app.turns.epochs import EpochChange
 from helpers.fake_ha import FakeHA
+from helpers.tools import Harness, harness
 from helpers.wait import wait_until
-from pydantic_ai.messages import ModelResponse
-from test_approvals import APPROVE, APPROVER, CALL, approval_env, light_calls
-from test_approvals import Env as ApprovalEnv
+from pydantic_ai.messages import ModelMessage, ModelResponse
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 from test_turns import TWO_MODELS, Call, Models, Script, text, tool
 
 SECRET = "sk-test-secret-value-0123456789"
@@ -100,6 +100,43 @@ class MeteredModels(Models):
         return super().__call__(ref, agent_id, cache_lifetime=cache_lifetime)
 
 
+CONTROL_KITCHEN = {"tools__ha": {"level": "control", "scope": {"areas": ["kitchen"]}}}
+
+
+@dataclass
+class HeldScript(Script):
+    """A scripted model that can hold a request open. With ``hold``, each
+    request waits for its own event in ``held`` before it answers. A held
+    turn keeps its queue busy (TASK-159: in place of a held approval)."""
+
+    hold: bool = False
+    held: list[asyncio.Event] = field(default_factory=list)
+
+    def model(self, name: str = "script") -> FunctionModel:
+        sync = super().model(name)
+
+        async def respond(messages: list[ModelMessage], info: AgentInfo) -> Any:
+            if self.hold:
+                gate = asyncio.Event()
+                self.held.append(gate)
+                await gate.wait()
+            return sync.function(messages, info)  # type: ignore[misc]
+
+        return FunctionModel(respond, model_name=name)
+
+
+@dataclass
+class Base:
+    """The tool harness of the chat tests."""
+
+    h: Harness
+    ctx: AppContext
+
+    @property
+    def ha(self) -> FakeHA:
+        return self.h.ha
+
+
 class CountingRules:
     """A rule stage that would answer everything. Chat must never ask it."""
 
@@ -113,8 +150,8 @@ class CountingRules:
 
 @dataclass
 class Env:
-    a: ApprovalEnv
-    model: Script
+    a: Base
+    model: HeldScript
     summary: Script
     models: MeteredModels
     router: RouterComponent
@@ -123,7 +160,7 @@ class Env:
 
     async def agent(self, **changes: Any) -> Agent:
         changes.setdefault("models", TWO_MODELS)
-        agent = await self.a.h.agent(**{**APPROVE, **changes})
+        agent = await self.a.h.agent(**{**CONTROL_KITCHEN, **changes})
         self.a.h.reset()
         return agent
 
@@ -181,10 +218,10 @@ class Env:
 
 @asynccontextmanager
 async def chat_env(tmp_path: Path, **options: Any) -> AsyncIterator[Env]:
-    options.setdefault("dev_trust_user_header", True)
-    async with approval_env(tmp_path, **options) as a:
-        h = a.h
-        model = Script(default=text("default reply"))
+    async with harness(tmp_path, **options) as h:
+        config = Config(ha_url=h.ha.url, ha_token=h.ha.token, data_dir=tmp_path, port=0)
+        a = Base(h, AppContext(config, h.db, h.client, h.states, "test"))
+        model = HeldScript(default=text("default reply"))
         summary = Script(default=text("SUMMARY"))
         history = TurnHistory(h.db)
         models = MeteredModels(model, summary)
@@ -196,7 +233,6 @@ async def chat_env(tmp_path: Path, **options: Any) -> AsyncIterator[Env]:
         http = HttpServer(host="127.0.0.1", port=0)
         http.add_routes(router.routes())
         http.add_routes(chat.routes())
-        http.add_routes(a.approvals.routes())
         async with TestClient(TestServer(http.make_app())) as client:
             # Before start, the routes answer 503 not_ready.
             resp = await client.get(f"/api/agents/{'a' * 32}/chat/timeline")
@@ -342,9 +378,9 @@ async def test_timeline_shows_other_sources_and_old_chat_rows(env: Env) -> None:
 async def test_timeline_leaves_out_refused_invocations(env: Env) -> None:
     agent = await env.agent(concurrency={"mode": "single"})
     env.router.rules = NoRules()
-    env.model.replies = [tool("ha.call_service", CALL, "c1"), text("done")]
+    env.model.hold = True
     busy = await env.router.submit(InvocationRequest(agent.id, "invoke"))
-    await wait_until(lambda: bool(env.a.approvals.service()._waiters))
+    await wait_until(lambda: len(env.model.held) == 1)
     refused = await (
         await env.router.submit(InvocationRequest(agent.id, "invoke"))
     ).result()
@@ -356,62 +392,6 @@ async def test_timeline_leaves_out_refused_invocations(env: Env) -> None:
 
 
 # ------------------------------------------------------------ statuses
-
-
-async def test_turn_that_waits_for_approval_shows_a_chat_card(env: Env) -> None:
-    agent = await env.agent()
-    env.model.replies = [tool("ha.call_service", CALL, "c1"), text("Done.")]
-    await env.send(agent, "Turn on the kitchen light")
-    message = await env.wait_status(agent, lambda s: s == "waiting_approval")
-    [card] = message["approvals"]
-    assert card["status"] == "pending"
-    assert card["channel"] == "chat"
-    assert "light.turn_on" in card["summary"]
-    assert light_calls(env.a.ha) == []
-    # A reopened chat (a new read) shows the open request again.
-    again = await env.messages(agent)
-    assert again[-1]["approvals"][0]["id"] == card["id"]
-    # The approver accepts in the chat. The header names the approver.
-    status, body = await env.post(
-        f"/api/approvals/{card['id']}/answer",
-        {"decision": "accept"},
-        **{"X-Remote-User-Id": APPROVER},
-    )
-    assert status == 200, body
-    message = await env.wait_status(agent, lambda s: s == "ok")
-    assert message["reply"] == "Done."
-    assert len(light_calls(env.a.ha)) == 1
-    assert message["approvals"][0]["status"] == "accepted"
-    assert message["approvals"][0]["answered_by"] == APPROVER
-    # No phone got the request.
-    notify = [
-        c for c in env.a.ha.commands_of("call_service") if c.get("domain") == "notify"
-    ]
-    assert notify == []
-
-
-async def test_rejected_approval_in_the_chat(env: Env) -> None:
-    agent = await env.agent()
-    env.model.replies = [tool("ha.call_service", CALL, "c1"), text("Not done.")]
-    await env.send(agent, "Turn on the kitchen light")
-    message = await env.wait_status(agent, lambda s: s == "waiting_approval")
-    status, _ = await env.post(
-        f"/api/approvals/{message['approvals'][0]['id']}/answer",
-        {"decision": "reject", "user_id": APPROVER},
-    )
-    # No header: the body never names the approver.
-    assert status == 403
-    status, _ = await env.post(
-        f"/api/approvals/{message['approvals'][0]['id']}/answer",
-        {"decision": "reject"},
-        **{"X-Remote-User-Id": APPROVER},
-    )
-    assert status == 200
-    message = await env.wait_status(agent, lambda s: s == "ok")
-    [call] = message["tool_calls"]
-    assert call["ok"] is False
-    assert call["error_code"] == "approval_rejected"
-    assert light_calls(env.a.ha) == []
 
 
 async def test_failed_turn_has_status_failed(env: Env) -> None:
@@ -848,12 +828,12 @@ async def test_timeline_pages_backwards_with_a_cursor(env: Env) -> None:
 
 async def test_repeated_review_requests_queue_one_review(env: Env) -> None:
     agent = await env.agent()
-    # An invocation that waits for approval keeps the agent queue busy, so
+    # An invocation that waits for its model keeps the agent queue busy, so
     # the review waits behind it. No rule answers that invocation.
     env.router.rules = NoRules()
-    env.model.replies = [tool("ha.call_service", CALL, "c1"), text("done")]
+    env.model.hold = True
     busy = await env.router.submit(InvocationRequest(agent.id, "invoke"))
-    await wait_until(lambda: bool(env.a.approvals.service()._waiters))
+    await wait_until(lambda: len(env.model.held) == 1)
     status, first = await env.post(env.url(agent.id, "/review"))
     assert status == 202
     status, second = await env.post(env.url(agent.id, "/review"))
@@ -897,30 +877,29 @@ async def test_chat_messages_run_one_at_a_time_outside_the_agent_mode(
 ) -> None:
     agent = await env.agent(concurrency={"mode": "single"})
     env.router.rules = NoRules()
-    # Each turn calls a tool that needs approval, so each turn waits.
-    env.model.default = tool("ha.call_service", CALL, "c1")
-    service = env.a.approvals.service()
+    # Each turn waits for its model.
+    env.model.hold = True
+    env.model.default = text("done")
     # An automation keeps the queue of the agent busy (mode single).
     busy = await env.router.submit(InvocationRequest(agent.id, "invoke"))
-    await wait_until(lambda: len(service._waiters) == 1)
+    await wait_until(lambda: len(env.model.held) == 1)
     # The chat message does not wait for it: it runs in the chat queue.
     first = await env.send(agent, "first")
-    await wait_until(lambda: len(service._waiters) == 2)
+    await wait_until(lambda: len(env.model.held) == 2)
     # A second chat message waits for the first: one at a time.
     second = await env.send(agent, "second")
     messages = await env.messages(agent)
     assert [(m["text"], m["status"]) for m in messages] == [
-        ("first", "waiting_approval"),
+        ("first", "running"),
         ("second", "queued"),
     ]
     # The chat queue has no lane limit: many messages only queue.
     for n in range(3):
         await env.send(agent, f"more {n}")
-    assert len(service._waiters) == 2
+    assert len(env.model.held) == 2
     # When the first message ends, the second starts.
-    env.model.default = text("done")
-    card = messages[0]["approvals"][0]["id"]
-    await service.answer(card, "reject", APPROVER, "api")
+    env.model.hold = False
+    env.model.held[1].set()
     await env.wait_status(agent, lambda s: s == "ok")
     rows = await env.a.h.db.run(
         lambda c: c.execute(

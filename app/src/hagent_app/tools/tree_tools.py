@@ -6,7 +6,7 @@ The conversation of a code agent uses the harness tools ``FileSystem``
 (``run_command``). The harness runs them. Each call also goes through the
 tool executor (``code/repo_tools.py``), with one executor tool for each
 harness tool here: ``tree.<name>`` and ``shell.run_command``. So each call
-gets the scope check, the approval check, the audit log and the shadow
+gets the scope check, the audit log and the shadow
 step, as each other tool call of the conversation.
 
 - **Scope.** ``authorize`` checks the path: it must stay in the working

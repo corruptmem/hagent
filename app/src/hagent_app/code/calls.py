@@ -8,11 +8,9 @@ handles the calls of one invocation:
   from the runtime, which took them from the router. The frame holds only a
   sequence number, the tool name and the arguments.
 - **Path.** Each call goes through the tool executor of ``for_code``: the
-  scope check of the tool, the approval check and the audit log. The
-  executor knows only the tools of ``CODE_TOOL_NAMES``. The context has the
-  origin ``code``: a call that needs approval fails with
-  ``approval_required`` and never reaches the approval queue, and the audit
-  log records each call with the invocation ID.
+  scope check of the tool and the audit log. The executor knows only the
+  tools of ``CODE_TOOL_NAMES``. The context has the origin ``code``: the
+  audit log records each call with the invocation ID.
 - **Limits.** One invocation makes at most ``worker.tool_calls`` calls
   (``tool_call_limit``), and at most ``worker.model_calls`` of them are
   ``llm.ask`` or ``llm.decide`` (``model_call_limit``). The audit log
@@ -24,7 +22,7 @@ handles the calls of one invocation:
   providers component refuses a model that the app does not know or that
   ``allowed_models`` does not allow (TASK-157).
 - **Mode.** In shadow mode (design-code-first 16, TASK-66.7) the context
-  has ``shadow``. The executor runs the scope and approval checks, and then
+  has ``shadow``. The executor runs the scope check, and then
   records each write as a would-be write and does not carry it out. Reads,
   LLM calls and writes to the agent's own private stores run for real. A
   test invocation (TASK-66.8) sets ``dry_run``. The mode fails closed: a

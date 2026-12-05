@@ -358,7 +358,9 @@ def test_every_reference_part_is_in_the_documents() -> None:
         if part.heading is not None:
             assert docs[part.path].startswith("## "), part.path
     schema = docs["definition-schema.md"]
-    assert '"approval"' in schema
+    assert '"tools"' in schema
+    # TASK-159: the schema has no approval rules.
+    assert '"approval"' not in schema
     assert "Self-scheduling" not in docs["design-rules.md"]
     assert "### 13.1" in docs["design-knowledge-history-epochs-caching.md"]
     assert "### 13.2 Caching" in docs["design-knowledge-history-epochs-caching.md"]

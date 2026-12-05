@@ -95,8 +95,6 @@ PARENT = _defn(
     guardrails__sub_agent_depth=2,
     guardrails__max_model_calls=4,
     budget__daily_usd=1.0,
-    approval__tools=["self.create"],
-    approval__services=["light.turn_on"],
 )
 
 
@@ -110,8 +108,7 @@ def test_the_default_sub_agent_core_stays_inside_the_parent() -> None:
     assert child.tools.manage is False
     assert child.outputs == ()
     assert child.wake_up.min_interval_seconds is None
-    # The approval rules of the parent stay.
-    assert child.approval.tools == ("self.create",)
+    assert child.approval is None
 
 
 WIDER: list[tuple[str, dict[str, Any], str]] = [
@@ -120,7 +117,7 @@ WIDER: list[tuple[str, dict[str, Any], str]] = [
     ("assist", {"assist__enabled": True}, "assist.enabled"),
     (
         "ha level",
-        {"tools__ha": {"level": "admin"}, "approval__services": []},
+        {"tools__ha": {"level": "admin"}},
         "tools.ha.level",
     ),
     (
@@ -164,7 +161,6 @@ WIDER: list[tuple[str, dict[str, Any], str]] = [
         {"budget__daily_usd": None, "guardrails__sub_agent_depth": 0},
         "budget.daily_usd",
     ),
-    ("approval", {"approval__tools": []}, "approval.tools"),
     ("schedules", {"scheduling__max_schedules": 50}, "scheduling.max_schedules"),
     # An empty control list permits every service that is not indirect.
     (

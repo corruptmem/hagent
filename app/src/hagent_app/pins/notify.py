@@ -9,10 +9,7 @@ what the agent needs. The notification has no action buttons.
 The targets come from the setting ``pin_notify``:
 
 - ``users``: HA user IDs. The notice goes to their phones through the
-  person chain of the phone notifier (``approvals/notifier.py``,
-  ``MobileAppNotifier``). The app uses that path for now. When TASK-159
-  removes the approvals area, the path moves here and this interface
-  stays.
+  person chain of the phone path (``pins/phones.py``, ``MobileAppPhones``).
 - ``services``: notify services of HA (``notify.<service>``). The notice
   goes to each one directly.
 
@@ -30,12 +27,12 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
-from hagent_app.approvals.notifier import ApprovalMessage
 from hagent_app.ha.client import HAError
+from hagent_app.pins.phones import PhoneMessage
 
 if TYPE_CHECKING:
-    from hagent_app.approvals.notifier import Notifier
     from hagent_app.ha import HAClient
+    from hagent_app.pins.phones import Phones
 
 _LOG = logging.getLogger(__name__)
 TAG_PREFIX = "hagent_pin_"
@@ -82,7 +79,7 @@ class HaPinNotifier:
         self,
         ha: HAClient,
         targets: Callable[[], PinTargets],
-        phones: Callable[[], Notifier | None],
+        phones: Callable[[], Phones | None],
     ) -> None:
         self._ha = ha
         self._targets = targets
@@ -115,17 +112,9 @@ class HaPinNotifier:
     ) -> None:
         phones = self._phones()
         if phones is None:
-            _LOG.warning("pin notice: the phone notifier does not run")
+            _LOG.warning("pin notice: the phone path does not run")
             return
-        message = ApprovalMessage(
-            request_id=notice.pin_id,
-            tag=tag,
-            title=heading,
-            message=text,
-            accept_action="",
-            reject_action="",
-            buttons=False,
-        )
+        message = PhoneMessage(tag=tag, title=heading, message=text)
         try:
             delivery = await phones.send(message, users)
         except Exception:

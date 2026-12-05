@@ -37,13 +37,13 @@ from hagent_app.code import turn_rows
 from hagent_app.http.errors import ApiError
 from hagent_app.pins import store
 from hagent_app.pins.notify import HaPinNotifier, PinNotice, PinNotifier, PinTargets
+from hagent_app.pins.phones import MobileAppPhones, Phones
 from hagent_app.storage.database import transaction
 from hagent_app.tools.base import TURN_SOURCE, ToolContext, ToolUnavailableError
 from hagent_app.tools.stores import StoreError
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
-    from hagent_app.approvals.notifier import Notifier
     from hagent_app.chat.component import ChatComponent
     from hagent_app.http.events import ChangeEvents
     from hagent_app.storage import Database
@@ -97,10 +97,10 @@ class PinsComponent:
         self.trust_any_peer = trust_any_peer
         # The notice of a new pin. ``start`` builds ``HaPinNotifier`` from
         # ``targets`` (the setting ``pin_notify``) and ``phones`` (the phone
-        # path) when no test set a notifier.
+        # path, by default ``MobileAppPhones``) when no test set a notifier.
         self.notifier: PinNotifier | None = None
         self.targets: Callable[[], PinTargets] | None = None
-        self.phones: Callable[[], Notifier | None] = lambda: None
+        self.phones: Phones | None = None
         self._db: Database | None = None
         self._reader: AgentReader | None = None
         self._tasks: set[asyncio.Task[None]] = set()
@@ -118,7 +118,8 @@ class PinsComponent:
         """Bind the database and build the notifier."""
         self.bind(ctx.db)
         if self.notifier is None and self.targets is not None:
-            self.notifier = HaPinNotifier(ctx.ha, self.targets, self.phones)
+            phones = self.phones or MobileAppPhones(ctx.ha, ctx.states)
+            self.notifier = HaPinNotifier(ctx.ha, self.targets, lambda: phones)
 
     def bind(self, db: Database) -> None:
         """Bind the database (``start``, and tests without an app)."""
@@ -271,6 +272,41 @@ class PinsComponent:
             "pins": [_for_agent(p) for p in pins],
             "limit": store.MAX_OPEN_PINS,
         }
+
+    # ------------------------------------------------------------ goal
+
+    async def ask(
+        self, agent: Agent, invocation_id: str | None, text: str, title: str
+    ) -> str:
+        """Post ``text`` of the app in the chat of ``agent`` and pin it: the
+        stall question of a goal (TASK-159). Return the pin ID. Raise
+        ``StoreError``, for example at the pin limit."""
+        ctx = ToolContext(agent, invocation_id=invocation_id, source=TURN_SOURCE)
+        pinned = await self.pin(ctx, message_id=None, text=text, title=title)
+        return str(pinned["pin_id"])
+
+    async def withdraw(self, agent_id: str, pin_id: str) -> None:
+        """Unpin a stall pin for the agent. An unknown ID changes nothing."""
+        now = _now()
+
+        def run(conn: Any) -> bool:
+            try:
+                return store.unpin(conn, agent_id, pin_id, store.AGENT_UNPIN, now)
+            except store.PinError:
+                return False
+
+        if await self.db().run(run):
+            self._publish(agent_id, "unpinned")
+
+    async def answered(self, agent_id: str, pin_id: str) -> bool:
+        """True if the operator replied to the pin or unpinned it. An
+        unknown ID gives False."""
+        found = await self.db().run(lambda c: store.get(c, agent_id, pin_id))
+        if found is None:
+            return False
+        if found["reply_count"] > 0:
+            return True
+        return not found["open"] and found["unpinned_by"] != store.AGENT_UNPIN
 
     # ------------------------------------------------------------ link
 

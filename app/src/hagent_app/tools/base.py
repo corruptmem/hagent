@@ -6,14 +6,14 @@ A tool has two steps:
    ``Prepared`` request. It must not change anything.
 2. ``run`` acts on the prepared request only, never on the raw arguments.
 
-The executor runs ``authorize``, the approval check and the audit write
-before ``run``. A tool reaches HA or a store only in ``run``.
+The executor runs ``authorize`` and the audit write before ``run``. A tool
+reaches HA or a store only in ``run``.
 """
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable, Callable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Protocol
 
@@ -36,7 +36,6 @@ if TYPE_CHECKING:
         HistoryStore,
         KnowledgeStore,
         ModelCaller,
-        OperatorAccess,
         OutputAccess,
         PeerAccess,
         PinAccess,
@@ -54,44 +53,9 @@ class Args(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
-# The denial codes of an approval gate. They live here, not in the
-# executor, so that the approvals package can import them without an
-# import cycle (tools.executor -> ha_tools -> ... -> approvals).
 # The source of each call of a code turn, also of a command of the turn
 # (``code/conversation.py`` ``SOURCE``, TASK-86).
 TURN_SOURCE = "code_turn"
-APPROVAL_DENIAL_CODES = frozenset(
-    {
-        "approval_rejected",
-        "approval_timeout",
-        "approval_unavailable",
-        "approval_stale",
-        # TASK-86: the gate filed an asynchronous request; the call did not
-        # run, and the decision reaches the agent later.
-        "approval_pending",
-        # TASK-86 review S1: the agent has too many open requests; the gate
-        # filed nothing.
-        "request_limit",
-    }
-)
-
-
-@dataclass(frozen=True, slots=True)
-class ApprovalOutcome:
-    """The answer of an approval gate.
-
-    ``accepted`` is True only if an approver accepted the call. For a
-    denial, ``code`` is one of ``APPROVAL_DENIAL_CODES``. The executor maps
-    any other code to ``approval_rejected``. For an accept, ``request_id``
-    and ``approver`` name the approval request and the HA user who
-    accepted it, if the gate knows them.
-    """
-
-    accepted: bool
-    code: str = "approval_rejected"
-    message: str = "the approver did not accept the call"
-    request_id: str | None = None
-    approver: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,15 +67,12 @@ class ToolContext:
     here, never from the model arguments. With ``dry_run``, the executor
     checks and records a change but does not make it (a test invocation,
     design section 7.2). ``source`` is the invocation source of the turn
-    (design section 9.1), from ``TurnInput.source`` only. The approval
-    gate sends a request of a ``chat`` turn to the chat, not to a phone.
-    ``origin`` is ``code`` for a call from the code of a code agent through
-    the client library (design-code-first 10.2), else ``None``. The
-    executor then records each call in the audit log, and it refuses a call
-    that needs approval with ``approval_required``: the code cannot wait for
-    a person. ``shadow`` marks a call of a code agent in shadow mode
-    (design-code-first 16): the executor runs the scope and approval checks,
-    and then acts on each call of a write tool as ``Tool.shadow_action``
+    (design section 9.1), from ``TurnInput.source`` only. ``origin`` is
+    ``code`` for a call from the code of a code agent through the client
+    library (design-code-first 10.2), else ``None``. The executor then
+    records each call in the audit log. ``shadow`` marks a call of a code
+    agent in shadow mode (design-code-first 16): the executor runs the
+    scope check, and then acts on each call of a write tool as ``Tool.shadow_action``
     says. ``shadow`` comes from the definition of the snapshot, so each
     context of a shadow agent is a shadow context, also one that a caller
     makes without the flag (fail closed). ``force_shadow`` makes a shadow
@@ -122,14 +83,7 @@ class ToolContext:
     of a command of the conversation (design-code-first 10.4) changes no
     data. ``live`` is the choice of such a call (``hagent --live`` or
     ``HAGENT_LIVE=1``), or ``None`` for every other call. The audit request
-    of the call keeps it.
-
-    Asynchronous approvals (TASK-86): with ``deferred``, the approval gate
-    files a request and returns ``approval_pending`` at once, so that a code
-    turn goes on. ``tool_call_id`` is the call ID of the model, and
-    ``arguments`` the raw arguments of the call (the executor sets it for
-    the gate). ``approved_request`` names the accepted request when the app
-    runs an accepted call again: the gate accepts only that call.
+    of the call keeps it. ``tool_call_id`` is the call ID of the model.
     """
 
     agent: Agent
@@ -140,10 +94,7 @@ class ToolContext:
     force_shadow: bool = False
     record_own: bool = False
     live: bool | None = None
-    deferred: bool = False
     tool_call_id: str | None = None
-    arguments: Mapping[str, Any] | None = None
-    approved_request: str | None = None
 
     @property
     def definition(self) -> AgentDefinition:
@@ -267,7 +218,6 @@ class ToolEnv:
     models: ModelCaller | None = None
     sub_agents: SubAgentAccess | None = None
     peers: PeerAccess | None = None
-    operator: OperatorAccess | None = None
     # The pins of chat messages of code agents (TASK-158).
     pins: PinAccess | None = None
     forks: ForkAccess | None = None
@@ -281,30 +231,17 @@ class Prepared:
     """A request that passed the scope check.
 
     ``request`` is the JSON form for the audit log. ``payload`` is what
-    ``run`` uses. ``services`` and ``entities`` are for the approval check.
-    ``previous`` is the previous version of an ``admin`` change.
-    ``approval_required`` marks a writing call for approval, for example
-    when the entity scan of an ``admin`` call could not finish.
+    ``run`` uses. ``services`` and ``entities`` are the HA services and
+    entities that the call names. ``previous`` is the previous version of an
+    ``admin`` change.
 
     ``diff`` is the change of a ``manage`` change tool against the current
-    state (task-31.2). The approval request stores it, so the approver sees
-    the change that ``run`` makes. ``recheck`` returns why the target of
-    the call changed after ``authorize``, or ``None``. The approval flow
-    runs it after an accept: a reason denies the call with
-    ``approval_stale``. The executor sets ``approval_id`` and
-    ``approved_by`` after an accept. They do not change ``payload``.
+    state (task-31.2). A dry run returns it.
 
     ``read_only`` marks one call of a tool that ``writes`` as a read, for
     example a response-only service on the read path of
     ``ha.call_service``. The executor then handles it as a read: no audit
-    row as a change, and a dry run runs it. Service and entity approval
-    still applies to it.
-
-    ``recorded_only`` (TASK-147) marks the request to the approver of a
-    shadow call that the app records and does not carry out. The executor
-    sets it before the approval. The approval request tells the approver,
-    and the run of an accepted request stays recorded only. The agent
-    never sees it.
+    row as a change, and a dry run runs it.
     """
 
     request: Mapping[str, Any]
@@ -313,13 +250,8 @@ class Prepared:
     entities: frozenset[str] = frozenset()
     previous: Any = None
     previous_note: str | None = None
-    approval_required: bool = False
     diff: Any = None
-    recheck: Callable[[], Awaitable[str | None]] | None = None
-    approval_id: str | None = None
-    approved_by: str | None = None
     read_only: bool = False
-    recorded_only: bool = False
     # The path that the call took, for the audit log. ``None`` keeps the
     # level of the tool (``Tool.level``).
     audit_level: str | None = None
@@ -408,10 +340,6 @@ class Tool(ABC):
     # True if the audit log records each permitted call, also a read. The
     # executor then writes the audit row before ``run``, as for a change.
     audited: ClassVar[bool] = False
-    # Other tool groups and tool names whose approval rules also apply to
-    # this tool, for example ``knowledge.write`` for a tool that writes to
-    # a store from another group.
-    approval_refs: ClassVar[tuple[str, ...]] = ()
 
     def audit_request(self, arguments: Mapping[str, Any]) -> dict[str, Any] | None:
         """The audit form of the raw arguments of a call, before the scope

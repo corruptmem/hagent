@@ -10,7 +10,6 @@ definition writer.
 
 from hagent_app.tools.audit import AuditEntry, AuditLog
 from hagent_app.tools.base import (
-    ApprovalOutcome,
     Prepared,
     ServiceCallObserver,
     StateView,
@@ -22,7 +21,6 @@ from hagent_app.tools.base import (
 from hagent_app.tools.component import ToolsComponent
 from hagent_app.tools.executor import (
     ALL_TOOLS,
-    ApprovalGate,
     ToolExecutor,
 )
 from hagent_app.tools.registry import HARegistry, RegistrySnapshot
@@ -30,8 +28,6 @@ from hagent_app.tools.scope import ScopeDeniedError
 
 __all__ = [
     "ALL_TOOLS",
-    "ApprovalGate",
-    "ApprovalOutcome",
     "AuditEntry",
     "AuditLog",
     "HARegistry",

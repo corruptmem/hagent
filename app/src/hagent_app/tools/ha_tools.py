@@ -563,7 +563,6 @@ class CallService(Tool):
             raise ScopeDeniedError("registry_unavailable", str(err)) from err
         previous = None
         note = None
-        approval_required = False
         entities = call.entities | call.data_entities
         if call.path == "admin":
             found = admin_entities(reg, known, args.data, args.target, members)
@@ -572,8 +571,6 @@ class CallService(Tool):
             note = "the states of the named entities before the call"
             if not found.complete:
                 note += "; the entity scan did not finish, so the list can be short"
-                # Fail closed: the approval check cannot see every entity.
-                approval_required = bool(ctx.definition.approval.entities)
         return Prepared(
             call.request(),
             call,
@@ -581,7 +578,6 @@ class CallService(Tool):
             entities=entities,
             previous=previous,
             previous_note=note,
-            approval_required=approval_required,
             read_only=call.path == "read",
             audit_level=call.path,
         )

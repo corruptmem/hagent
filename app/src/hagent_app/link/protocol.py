@@ -31,7 +31,10 @@ from hagent_app.turns.models import Attachment
 # adds no field, so an integration of each revision reads it; TASK-152:
 # revision 9 adds the output field ``attributes``; TASK-153: revision 10
 # adds the run durations ``last_invocation`` and ``last_turn``; TASK-158:
-# revision 11 adds the open pins ``pins`` of a code agent).
+# revision 11 adds the open pins ``pins`` of a code agent. TASK-159 removed
+# the approvals: the app sends an empty approval delivery list in each
+# ``hello``, so that an integration clears its delivery repair issue; the
+# revision stays).
 PROTOCOL_VERSION = 1
 PROTOCOL_REVISION = 11
 # The snapshot field of the open pins of a code agent (revision 11).
@@ -39,13 +42,9 @@ PINS = "pins"
 # The snapshot fields of the run durations (revision 10, TASK-153).
 LAST_INVOCATION = "last_invocation"
 LAST_TURN = "last_turn"
-# The ``hello`` field and the message type of the approval delivery
-# problems (revision 7, TASK-138).
+# The ``hello`` field of the approval delivery problems (revision 7,
+# TASK-138). The app always sends an empty list now (TASK-159).
 APPROVAL_DELIVERY = "approval_delivery"
-# The most problems and the longest problem text that the link sends. The
-# management API has the full list.
-MAX_DELIVERY_PROBLEMS = 20
-MAX_PROBLEM_CHARS = 500
 LINK_PATH = "/api/link/ws"
 # Attachments travel as base64 inside an invoke command. The app accepts
 # 8 MiB of attachments (``ATTACHMENT_MAX_BYTES``), which is 11 MiB as base64.
@@ -225,12 +224,6 @@ def last_result_data(result: InvocationResult, finished_at: str) -> dict[str, An
     if result.error_code is not None:
         data["error"] = {"code": result.error_code, "message": result.error}
     return data
-
-
-def delivery_problems(problems: tuple[str, ...]) -> list[str]:
-    """The ``problems`` list of the approval delivery (revision 7), with
-    the bounds of the link."""
-    return [p[:MAX_PROBLEM_CHARS] for p in problems[:MAX_DELIVERY_PROBLEMS]]
 
 
 def agent_snapshot(  # noqa: PLR0913

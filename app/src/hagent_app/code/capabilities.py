@@ -11,12 +11,13 @@ Safety rules:
   background tools and the tool search call the tools of the turn on
   another path. These tools are the functions of ``ConversationTools`` and
   of the file tools, so each call still goes through ``ToolExecutor.
-  execute``: the scope check, the approval check, shadow mode, the tool
+  execute``: the scope check, shadow mode, the tool
   call count and the audit log. The helper agent of the sub-agents and of
   the dynamic workflow gets the same functions (``CapabilityParts.tools``),
   never a tool of its own.
 - **Deferred calls.** ``HandleDeferredToolCalls`` refuses each deferred
-  call. The approvals of hagent stay in the tool executor.
+  call: hagent has no approvals (TASK-159), and the tool executor decides
+  each call.
 - **Model calls.** Each model call of a capability (advisor, judge, smart
   search, file understanding) goes to the model of its job in the
   definition (``models.jobs``, else the chat model, TASK-143) through the
@@ -262,7 +263,7 @@ GOAL_RETRIES = 50
 TOOL_RETRIES = 25
 DEFERRED_REFUSAL = (
     "This call needs an approval outside the tool executor, and a code turn "
-    "has none. The tool executor applies the approval rules of the agent."
+    "has none. The tool executor decides each call by the scope of the agent."
 )
 HELPER_INSTRUCTIONS = (
     "You are a helper of a code agent of hagent. Do the task that you get, "

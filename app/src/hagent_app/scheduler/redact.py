@@ -1,11 +1,11 @@
-"""Remove approval secrets from event data before an agent sees it.
+"""Remove old approval secrets from event data before an agent sees it.
 
-An approval notification carries action IDs (``HAGENT_ACCEPT_<id>`` and
+An approval notification carried action IDs (``HAGENT_ACCEPT_<id>`` and
 ``HAGENT_REJECT_<id>``) and a tag (``hagent-approval-<id>``). An agent that
-saw an action ID could answer its own approval request (task-16). No agent
-can subscribe to ``call_service`` events, but other events, for example the
-action event or a state attribute, can carry these strings too. This is a
-second barrier: the scheduler redacts every delivered payload.
+saw an action ID could answer its own approval request (task-16). TASK-159
+removed the approvals, so no new notification carries these strings. The
+app still redacts them: old notifications, history and audit rows can hold
+them, and the redaction costs nothing.
 """
 
 from __future__ import annotations
@@ -13,8 +13,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from hagent_app.approvals.service import ACTION_ID
-
+ACTION_ID = re.compile(r"HAGENT_(ACCEPT|REJECT)_([0-9a-f]{32})")
 APPROVAL_TAG = re.compile(r"hagent-approval-[0-9a-f]{32}")
 REDACTED = "[redacted]"
 

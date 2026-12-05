@@ -22,7 +22,6 @@ import pytest
 from hagent_app.agents import store
 from hagent_app.agents.definition import REMOVED_TURN_FIELDS, TurnLimits
 from hagent_app.agents.models import Agent
-from hagent_app.approvals.delivery import mark_delivered
 from hagent_app.code import wake_store
 from hagent_app.code.contract import (
     MAX_FINGERPRINT_PART,
@@ -888,18 +887,12 @@ async def test_an_operator_decision_merges_once_with_its_mark(env: Env) -> None:
     """TASK-86 AC #4: the decision of an operator request and the mark of
     its delivery commit together. The decision starts a turn that shows it.
     A second delivery of the same request finds the mark and merges
-    nothing."""
+    nothing. TASK-159 removed the approval requests: a test table holds the
+    mark."""
     agent = await env.agent()
     request_id = "d" * 32
     await env.db.run(
-        lambda c: c.execute(
-            "INSERT INTO approval_requests (id, created_at, expires_at, agent_id, "
-            "agent_version, tool, summary, request, approvers, status, mode, "
-            "kind, origin) VALUES (?, '2026-12-02T10:00:00+00:00', '9999', ?, ?, "
-            "'operator.ask', 's', '{}', '[]', 'answered', 'async', 'question', "
-            "'turn')",
-            (request_id, agent.id, agent.version),
-        )
+        lambda c: c.execute("CREATE TABLE test_marks (id TEXT PRIMARY KEY)")
     )
     decision = {
         "kind": "operator_question",
@@ -908,18 +901,19 @@ async def test_an_operator_decision_merges_once_with_its_mark(env: Env) -> None:
     }
 
     def mark(conn: Any) -> bool:
-        return mark_delivered(conn, request_id)
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO test_marks (id) VALUES (?)", (request_id,)
+        )
+        return bool(cur.rowcount == 1)
 
     assert await env.waker.operator_decision(agent.id, decision, mark)
     await env.waker.idle()
     [(_, wake, _)] = env.starter.turns
     assert wake.request_decisions == [decision]
-    delivered = await env.db.run(
-        lambda c: c.execute(
-            "SELECT delivered_at FROM approval_requests WHERE id = ?", (request_id,)
-        ).fetchone()[0]
+    marked = await env.db.run(
+        lambda c: c.execute("SELECT count(*) FROM test_marks").fetchone()[0]
     )
-    assert delivered is not None
+    assert marked == 1
     # The same request again: the mark fails, so the merge rolls back.
     assert not await env.waker.operator_decision(agent.id, decision, mark)
     await env.waker.idle()

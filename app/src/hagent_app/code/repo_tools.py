@@ -7,7 +7,7 @@ module puts the tool executor in front of each of their calls:
 
 - ``GatedToolset`` wraps the toolset of each capability. Each call goes to
   ``ToolExecutor.execute`` with the executor tool of the harness tool
-  (``tools/tree_tools.py``): the scope check, the approval check, the
+  (``tools/tree_tools.py``): the scope check, the
   audit log and the shadow step. The harness tool runs only in the ``run``
   step of the executor. The call counts as a tool call of the turn, and the
   turn reads the current mode before it (``ConversationTools``).

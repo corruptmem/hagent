@@ -18,8 +18,8 @@
    is the handler type (``rules/spec.py``, ``handler_type``).
 7. Render the result template. ``decline`` passes the invocation to the
    next handler, and at the end to the fallback (an agent turn).
-8. Check every write again, then make each write through the tool executor,
-   with no approval gate.
+8. Check every write again, then make each write through the tool
+   executor.
 9. Record the outcome in the statistics of the rule version.
 
 A rule that fails records an error, and the next handler or the fallback
@@ -403,7 +403,7 @@ class RuleEngine:
         rules = active.rules
         if not rules:
             return replace(NO_RULE_MATCHED, rules_version=active.pipeline_version)
-        executor = self._executor().without_approval()
+        executor = self._executor()
         env = executor.env
         view = self.scoped_states(agent, env.states, env.registry.last())
         engine = TemplateEngine(
@@ -607,7 +607,7 @@ class RuleEngine:
             [
                 rule.id,
                 rule.version,
-                # A new definition version (scope, approval) starts empty.
+                # A new definition version (scope) starts empty.
                 request.agent.version,
                 # The visible entities. A registry change that moves an
                 # entity out of the scope starts empty too.
@@ -624,7 +624,7 @@ class RuleEngine:
 
     async def _answer(self, rule: ActiveRule, spec: RuleSpec, run: _Run) -> _Answer:
         request, engine, ctx, executor = run.request, run.engine, run.ctx, run.executor
-        # A rule whose writes now need approval, or left the scope, fails
+        # A rule whose writes left the scope fails
         # before any part of it runs, also on a cache hit.
         check_writes(ctx, executor.env, spec)
 
@@ -856,7 +856,7 @@ class RuleEngine:
 
         The fork runs the handler as the handler stage does: the same
         model, instructions, skills, tools and limits, the scope of the
-        agent, and an executor with no approval gate. It starts from the
+        agent, and the tool executor. It starts from the
         agent snapshot of the fork, so a change of the core between the
         start and the run applies. Decline if the fork cannot start (the
         limit of forks) or if the caller needs a structured result.
@@ -886,7 +886,7 @@ class RuleEngine:
         started_by = request.invocation_id
 
         async def body(fork_agent: Agent, fork_id: str) -> ForkOutcome:
-            executor = self._executor().without_approval()
+            executor = self._executor()
             ctx = ToolContext(fork_agent, invocation_id=fork_id, source="fork")
             try:
                 result = await self.models.run_handler(

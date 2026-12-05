@@ -16,8 +16,9 @@ current state, computes the diff and returns a ``ChangePlan``. ``apply``
 checks the base token of the plan again and writes the frozen payload.
 Where the service takes a base version (agents, files), the check and the
 write use one transaction. Then ``apply`` writes a row of
-``manage_changes`` with the acting agent and, for an approved call, the
-approver.
+``manage_changes`` with the acting agent. The columns
+``approval_request_id`` and ``approved_by`` stay for old rows; the app no
+longer fills them (TASK-159).
 
 The component is the only handle of the tool services that holds a
 definition writer. The executor gives it to a tool only when the
@@ -68,7 +69,7 @@ if TYPE_CHECKING:
 _LOG = logging.getLogger(__name__)
 
 # A string change with a line break, or longer than this, also gets a
-# unified diff, so that the approver sees the changed lines.
+# unified diff, so that the audit log shows the changed lines.
 UNIFIED_FROM = 200
 # The base token keys of an item, by kind.
 _RULE_BASE = ("state", "current_version", "latest_version", "spec")
@@ -206,10 +207,10 @@ def _stale(message: str) -> StoreError:
 
 
 def _refuse_builtin_store(store: Mapping[str, Any]) -> None:
-    """Refuse a change of a built-in store before the approval (task-31.3).
+    """Refuse a change of a built-in store in the plan step (task-31.3).
 
     The knowledge service refuses the write too. This check gives the agent
-    the error before a person sees an approval request.
+    the error before the change runs.
     """
     if store.get("builtin"):
         raise StoreError(
@@ -389,17 +390,6 @@ class ManageWriterComponent:
             target={"id": agent_id, "name": agent.name, "version": agent.version},
         )
 
-    async def _agent_stale(self, plan: ChangePlan) -> str | None:
-        agent = await self._find(plan.target_id or "")
-        if agent is None:
-            return "the agent was deleted"
-        base = plan.base
-        if agent.version != base.get("version"):
-            return "the agent definition changed"
-        if "enabled" in base and agent.enabled != base["enabled"]:
-            return "the agent was turned on or off"
-        return None
-
     async def _apply_agent(
         self, plan: ChangePlan
     ) -> tuple[dict[str, Any], str | None, int | None]:
@@ -456,7 +446,7 @@ class ManageWriterComponent:
         """The definition version of the agent and the item fields.
 
         The spec passed the scope of that definition version. A change of
-        the definition during the approval makes the plan stale.
+        the definition after the plan step makes the plan stale.
         """
         base: dict[str, Any] = {"agent_version": agent.version}
         if item is not None:
@@ -627,15 +617,6 @@ class ManageWriterComponent:
 
         return guard
 
-    async def _item_stale(self, plan: ChangePlan) -> str | None:
-        if self._db is None:
-            return None
-        try:
-            await self._db.run(self._item_guard(plan))
-        except StoreError as err:
-            return err.message
-        return None
-
     async def _apply_item(
         self, plan: ChangePlan
     ) -> tuple[dict[str, Any], str | None, int | None]:
@@ -755,22 +736,6 @@ class ManageWriterComponent:
             path=path,
         )
 
-    async def _store_stale(self, plan: ChangePlan) -> str | None:
-        service = self._knowledge_service()
-        try:
-            current = await service.store(plan.target_id or "")
-        except StoreError:
-            return "the store was deleted"
-        if plan.target_kind == "store":
-            if {k: current[k] for k in _STORE_BASE} != plan.base:
-                return "the store changed"
-            return None
-        state = await service.file_state(plan.target_id or "", plan.target_path or "")
-        version = None if state is None else state["version"]
-        if version != plan.base.get("version"):
-            return "the file changed"
-        return None
-
     async def _apply_knowledge(
         self, plan: ChangePlan, record: ChangeRecord
     ) -> tuple[dict[str, Any], str | None, int | None]:
@@ -849,14 +814,6 @@ class ManageWriterComponent:
             target={},
         )
 
-    def _settings_stale(self, plan: ChangePlan) -> str | None:
-        service = self._settings.service()
-        base: dict[str, Any] = plan.base
-        for name, value in base.items():
-            if _text(service.stored(name)) != _text(value):
-                return f"the setting {name} changed"
-        return None
-
     async def _apply_settings(
         self, plan: ChangePlan, record: ChangeRecord
     ) -> tuple[dict[str, Any], int | None]:
@@ -879,16 +836,6 @@ class ManageWriterComponent:
         return {"changed": sorted(values)}, entry_id
 
     # ------------------------------------------------------------ apply
-
-    async def stale(self, plan: ChangePlan) -> str | None:
-        """Why the target changed since the plan step, or ``None``."""
-        if plan.target_kind == "agent":
-            return None if plan.target_id is None else await self._agent_stale(plan)
-        if plan.target_kind in {"rule", "schedule", "subscription"}:
-            return await self._item_stale(plan)
-        if plan.target_kind in {"store", "file"}:
-            return None if plan.target_id is None else await self._store_stale(plan)
-        return self._settings_stale(plan)
 
     async def apply(self, plan: ChangePlan, record: ChangeRecord) -> dict[str, Any]:
         """Make the change of the plan, then record it."""
@@ -936,16 +883,14 @@ class ManageWriterComponent:
             plan.target_path,
             version,
             entry_id,
-            record.approval_id,
-            record.approved_by,
         )
 
         def run(conn: Any) -> int | None:
             cur = conn.execute(
                 "INSERT INTO manage_changes (changed_at, actor_agent_id, "
                 "invocation_id, tool, action, target_kind, target_id, target_path, "
-                "target_version, settings_entry_id, approval_request_id, "
-                "approved_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "target_version, settings_entry_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 values,
             )
             return int(cur.lastrowid) if cur.lastrowid is not None else None

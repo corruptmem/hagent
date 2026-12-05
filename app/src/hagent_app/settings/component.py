@@ -11,7 +11,6 @@ Other areas use three things:
 - ``providers_config(base)``: ``base`` with the user's budgets, price
   overrides, auto-update choice, decision models and cache lifetime
   settings in place of the option values.
-- ``approvals()``: the approval settings, or ``None``.
 - ``prompt_text(name)``: the stored review prompt or summary instructions,
   or ``None``.
 
@@ -28,7 +27,6 @@ from aiohttp import web
 
 from hagent_app.agents.definition import ModelRef
 from hagent_app.agents.prompts import PromptName
-from hagent_app.approvals.config import ApprovalsConfig
 from hagent_app.pins.notify import PinTargets
 from hagent_app.providers.allowed_models import DEFAULT_ALLOWED_MODELS, model_allowed
 from hagent_app.providers.config import ProvidersConfig
@@ -40,7 +38,6 @@ from hagent_app.settings.model import (
     DEFAULT_REPO_GIT_WARNING_MB,
     DEFAULT_RULE_BACKTEST_CASES,
     DEFAULT_RULE_BACKTEST_SECONDS,
-    Approvals,
 )
 from hagent_app.settings.service import Listener, SettingsService
 from hagent_app.skills_library import DEFAULT_LIBRARY_SKILLS
@@ -70,7 +67,6 @@ class SettingsComponent:
         self._service: SettingsService | None = None
         self._keys: SettingsKeySource | None = None
         self._base: ProvidersConfig | None = None
-        self._approvals_base: ApprovalsConfig | None = None
         self._pending: list[Listener] = []
         self._ha_token = ""
         # Whether the app knows a model (the providers component, TASK-157).
@@ -84,7 +80,6 @@ class SettingsComponent:
     async def start(self, ctx: AppContext) -> None:
         self._ha_token = ctx.config.ha_token
         self._base = ctx.config.section("providers", ProvidersConfig)
-        self._approvals_base = ctx.config.section("approvals", ApprovalsConfig)
         service = SettingsService(ctx.db)
         await service.load()
         for listener in self._pending:
@@ -125,23 +120,12 @@ class SettingsComponent:
             raise SettingsNotStartedError(self.name)
         return self._base
 
-    @property
-    def approvals_base(self) -> ApprovalsConfig:
-        """The ``approvals`` option section: the default of ``approvals``."""
-        if self._approvals_base is None:
-            raise SettingsNotStartedError(self.name)
-        return self._approvals_base
-
     def subscribe(self, listener: Listener) -> Callable[[], None]:
         """Call ``listener`` with the changed names after each change."""
         if self._service is None:
             self._pending.append(listener)
             return lambda: self._pending.remove(listener)
         return self._service.subscribe(listener)
-
-    def approvals(self) -> Approvals | None:
-        """The approval settings, or ``None`` when the user set none."""
-        return self.service().approvals()
 
     def prompt_text(self, name: PromptName) -> str | None:
         """The stored text of a prompt (``agents/prompts.py``), or ``None``.

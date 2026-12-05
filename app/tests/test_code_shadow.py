@@ -9,8 +9,8 @@ The tests prove the acceptance criteria:
   write tool without a case fails ``test_each_write_code_tool_has_a_case``.
 - AC3: each would-be write and each shadow output value has a row with the
   time, the invocation ID and the arguments, and the API lists the rows.
-- AC4: the scope check and the approval refusal still apply in shadow mode.
-  A call that can wait for the approver waits as in live mode (TASK-147).
+- AC4: the scope check still applies in shadow mode. The app has no
+  approvals (TASK-159).
 - AC5: a shadow agent has no output entity in HA (``test_link.py``) and the
   outputs of its results are not set.
 """
@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +31,7 @@ from hagent_app.code.calls import CodeCalls
 from hagent_app.code.contract import invocation_data
 from hagent_app.outputs.spec import OutputSpec
 from hagent_app.repos.render import core_block
-from hagent_app.tools.base import Prepared, ShadowEntry, ToolContext
+from hagent_app.tools.base import ShadowEntry, ToolContext
 from hagent_app.tools.executor import ALL_TOOLS, CODE_TOOL_NAMES, ToolExecutor
 from hagent_app.tools.shadow import (
     MAX_ARGUMENT_CHARS,
@@ -78,28 +78,9 @@ ADMIN_UPDATE = {
 }
 
 
-@dataclass
-class SpyGate:
-    """An approval gate that records each request and accepts it."""
-
-    requests: list[tuple[str, str]] = field(default_factory=list)
-    # ``Prepared.recorded_only`` of each request (TASK-147).
-    recorded: list[bool] = field(default_factory=list)
-
-    async def request(self, ctx: ToolContext, tool: str, prepared: Prepared) -> bool:
-        self.requests.append((ctx.agent.id, tool))
-        self.recorded.append(prepared.recorded_only)
-        return True
-
-
 @pytest.fixture
-async def gate() -> SpyGate:
-    return SpyGate()
-
-
-@pytest.fixture
-async def h(tmp_path: Path, gate: SpyGate) -> AsyncIterator[Harness]:
-    async with harness(tmp_path, approval=gate) as value:
+async def h(tmp_path: Path) -> AsyncIterator[Harness]:
+    async with harness(tmp_path) as value:
         value.agents._code_agents = lambda: True
         yield value
 
@@ -318,11 +299,9 @@ WRITE_CASES = RECORD_CASES + OWN_CASES + STORE_CASES
 # The model tools are writes for a dry run (they cost money), and run for
 # real in shadow mode: ``test_model_calls_run_for_real``.
 MODEL_TOOLS = {"llm.ask", "llm.decide"}
-# The operator tools (TASK-86) run for real in shadow mode: a question is an
-# interaction with the operator, not a change of HA (lead decision). The
-# inner call of operator.request_call takes its own shadow step:
-# ``test_operator_tools_run_for_real``.
-OPERATOR_TOOLS = {"operator.ask", "operator.request_call"}
+# The retired operator tools (TASK-158, TASK-159) refuse each call, so they
+# neither read nor write.
+RETIRED_TOOLS = {"operator.ask", "operator.request_call"}
 # The pin tools (TASK-158) run for real too: a pin reaches the operator
 # (test_operator_tools_run_for_real).
 PIN_TOOLS = {"self.pin", "self.unpin"}
@@ -331,9 +310,7 @@ PIN_TOOLS = {"self.pin", "self.unpin"}
 def test_each_write_code_tool_has_a_case() -> None:
     """A new write tool of the code set needs a shadow case here (AC2)."""
     writes = {t.name for t in ALL_TOOLS if t.name in CODE_TOOL_NAMES and t.writes}
-    assert writes == (
-        {c.tool for c in WRITE_CASES} | MODEL_TOOLS | OPERATOR_TOOLS | PIN_TOOLS
-    )
+    assert writes == ({c.tool for c in WRITE_CASES} | MODEL_TOOLS | PIN_TOOLS)
 
 
 async def test_operator_tools_run_for_real(h: Harness) -> None:
@@ -347,14 +324,13 @@ async def test_operator_tools_run_for_real(h: Harness) -> None:
     assert unpinned.ok, unpinned.error
     assert unpinned.data["changed"] is True
     assert await _rows(h, agent) == []
-    # The inner write takes the shadow step: recorded, no HA call.
+    # TASK-159: operator.request_call is retired. Its inner call never runs.
     inner = await calls.run(
         "operator.request_call", {"tool": "ha.call_service", "arguments": args}
     )
-    assert inner.ok, inner.error
-    assert set(inner.data["result"]) == {"context_id", "response"}
+    assert inner.error_code == "tool_removed"
     assert h.ha.ha_commands() == []
-    assert [r["tool"] for r in await _rows(h, agent)] == ["ha.call_service"]
+    assert await _rows(h, agent) == []
 
 
 # The tools of the code set without ``writes``. Each runs for real in
@@ -383,7 +359,7 @@ def test_each_tool_that_changes_ha_writes() -> None:
 
 def test_the_code_reads_are_listed() -> None:
     reads = {t.name for t in ALL_TOOLS if t.name in CODE_TOOL_NAMES and not t.writes}
-    assert reads == CODE_READS
+    assert reads == CODE_READS | RETIRED_TOOLS
 
 
 @pytest.mark.parametrize("case", RECORD_CASES, ids=lambda c: c.name)
@@ -845,7 +821,7 @@ async def test_a_failed_record_fails_the_call(h: Harness) -> None:
     "case", one_per_code(CODE_CASES), ids=lambda c: f"{c.tool}-{c.code}"
 )
 async def test_an_out_of_scope_call_in_shadow_mode_is_refused(
-    h: Harness, gate: SpyGate, case: Case
+    h: Harness, case: Case
 ) -> None:
     """A sample of the cases of ``test_code_calls.py``, with the mode
     shadow."""
@@ -865,97 +841,18 @@ async def test_an_out_of_scope_call_in_shadow_mode_is_refused(
     assert result.error_code == case.code, result.error
     assert _effects(h) == NO_EFFECTS
     assert h.ha.ha_commands() == []
-    assert gate.requests == []
     assert await _all_rows(h) == 0
 
 
-@pytest.mark.parametrize("ref", ["services", "tools", "entities"])
-async def test_a_write_that_needs_approval_takes_the_live_flow_in_shadow_mode(
-    h: Harness, gate: SpyGate, ref: str
-) -> None:
-    """TASK-147 AC4: a call that needs approval gets the same results in
-    both modes. A call from code fails with ``approval_required``. A call
-    that can wait goes to the approver, who sees that a shadow write is
-    recorded only. After the accept, the shadow write is recorded and does
-    not reach HA."""
-    rules: dict[str, Any] = {
-        "services": {"approval__services": ["light.turn_on"]},
-        "tools": {"approval__tools": ["ha.call_service"]},
-        "entities": {"approval__entities": ["light.kitchen"]},
-    }[ref]
-    seen: dict[str, list[Any]] = {}
-    for mode in ("live", "shadow"):
-        agent = await h.agent(
-            kind="code", mode=mode, tools__ha=CONTROL_KITCHEN, **rules
-        )
-        h.reset()
-        gate.requests.clear()
-        gate.recorded.clear()
-        coded = await _calls(h, agent, shadow=mode == "shadow").run(
-            "ha.call_service", TURN_ON
-        )
-        assert coded.error_code == "approval_required"
-        assert gate.requests == []
-        waited = await h.executor.execute(
-            ToolContext(agent, invocation_id=INVOCATION), "ha.call_service", TURN_ON
-        )
-        assert waited.ok, waited.error
-        assert gate.requests == [(agent.id, "ha.call_service")]
-        assert gate.recorded == [mode == "shadow"]
-        seen[mode] = [
-            coded.error_code,
-            coded.error,
-            sorted(waited.to_data()),
-            sorted(waited.data),
-        ]
-        if mode == "shadow":
-            assert _effects(h) == NO_EFFECTS
-            [row] = await _rows(h, agent)
-            assert row["target"] == "light.turn_on"
-            assert waited.recorded is not None
-        else:
-            assert len(h.ha.commands_of("call_service")) == 1
-            assert await _rows(h, agent) == []
-    assert seen["live"] == seen["shadow"]
-
-
-async def test_an_output_write_that_needs_approval_waits_in_shadow_mode(
-    h: Harness, gate: SpyGate
-) -> None:
-    """TASK-147 AC4 and the TASK-150 review: output.set runs for real in
-    shadow mode, so its approval is a real approval. The approver is not
-    told that it is recorded only."""
-    assert h.outputs is not None
-    agent, args = await _output_set(h)
-    agent = await _set_definition(h, agent, approval__tools=["output.set"])
-    h.reset()
-    coded = await _calls(h, agent).run("output.set", args)
-    assert coded.error_code == "approval_required"
-    assert gate.requests == []
-    waited = await h.executor.execute(
-        ToolContext(agent, invocation_id=INVOCATION), "output.set", args
-    )
-    assert waited.ok, waited.error
-    assert gate.requests == [(agent.id, "output.set")]
-    assert gate.recorded == [False]
-    assert [c[:2] for c in h.outputs.calls] == [("set_values", agent.id)]
-    assert await _rows(h, agent) == []
-
-
-async def test_a_refused_shadow_write_reaches_no_approver(
-    h: Harness, gate: SpyGate
-) -> None:
-    """A shadow write that fails (a shared store is read-only) fails
-    before the approval: the approver never gets a request that cannot
-    run."""
+async def test_a_refused_shadow_write_has_no_effect(h: Harness) -> None:
+    """A shadow write that fails (a shared store is read-only) has no
+    effect."""
     agent, args = await _write_shared(h)
-    agent = await _set_definition(h, agent, approval__tools=["knowledge.*"])
     h.reset()
     result = await h.executor.execute(
         ToolContext(agent, invocation_id=INVOCATION), "knowledge.write", args
     )
     assert result.error_code == "read_only"
-    assert gate.requests == []
     assert _effects(h) == NO_EFFECTS
 
 
@@ -995,18 +892,15 @@ async def test_a_pipeline_agent_write_is_unchanged(h: Harness) -> None:
     assert entry.status == "ok"
 
 
-async def test_a_pipeline_test_invocation_keeps_its_dry_run(
-    h: Harness, gate: SpyGate
-) -> None:
-    """The approval refusal of code moved before the dry run. A pipeline
-    test invocation still gets the dry-run answer with needs_approval."""
-    agent = await h.agent(tools__ha=CONTROL_KITCHEN, approval__services=["light.*"])
+async def test_a_pipeline_test_invocation_keeps_its_dry_run(h: Harness) -> None:
+    """A pipeline test invocation gets the dry-run answer and reaches
+    nothing."""
+    agent = await h.agent(tools__ha=CONTROL_KITCHEN)
     h.reset()
     result = await h.call(agent, "ha.call_service", TURN_ON, dry_run=True)
     assert result.ok, result.error
     assert result.data["dry_run"] is True
-    assert result.data["needs_approval"] is True
-    assert gate.requests == []
+    assert "needs_approval" not in result.data
     assert h.ha.commands_of("call_service") == []
     assert await _all_rows(h) == 0
 

@@ -34,7 +34,6 @@ import pytest
 from hagent_app.agents import store as agent_store
 from hagent_app.agents.definition import Capabilities
 from hagent_app.agents.models import Agent
-from hagent_app.approvals.service import Filed
 from hagent_app.code import records, turn_rows, wake_store
 from hagent_app.code.agent_toml import Declarations
 from hagent_app.code.calls import CodeCalls
@@ -47,7 +46,6 @@ from hagent_app.code.conversation import (
     LOOP_STOP_REPEATS,
     MAX_UPDATE_CHARS,
     OPEN_PINS_HEAD,
-    OPEN_REQUESTS_HEAD,
     OPERATOR_SOURCE,
     PREAMBLE,
     RAN_TEXT,
@@ -65,6 +63,7 @@ from hagent_app.code.declarations import APPLIED, _put_last_valid
 from hagent_app.code.goal import (
     DISTIL_GAP,
     PURPOSE_GOAL_VERIFY,
+    STALL_TITLE,
     WAYS_OUT,
     operator_sha,
 )
@@ -420,9 +419,8 @@ def test_the_preamble_tells_the_agent_to_ask_the_operator_once() -> None:
     ):
         assert part in PREAMBLE
     assert "operator__ask" not in PREAMBLE
-    # TASK-114: the "do not repeat" rule is in the open-requests section of
-    # each prompt that has an open request.
-    assert "do not repeat them in the final text" in OPEN_REQUESTS_HEAD
+    # TASK-114: the "do not repeat" rule is in the open-pins section of
+    # each prompt that has an open pin.
     assert "do not repeat it in the final text" in OPEN_PINS_HEAD
 
 
@@ -748,8 +746,7 @@ async def test_a_hidden_tool_is_not_offered_to_the_model(rig: Rig) -> None:
 
 def _conversation_case(case: Case) -> Case | None:
     """The form of a case of ``test_tool_executor.py`` for the conversation
-    of a code agent. The conversation is no code origin: a call that needs
-    approval goes to the gate (here none: ``approval_unavailable``)."""
+    of a code agent."""
     tool = {"self.ask_model": "llm.ask", "self.decide": "llm.decide"}.get(
         case.tool, case.tool
     )
@@ -787,8 +784,8 @@ def test_each_conversation_tool_has_an_out_of_scope_case() -> None:
 
 
 async def test_a_turn_has_no_request_call(rig: Rig) -> None:
-    """TASK-86: a call of a turn files its approval by itself, so the turn
-    does not get operator.request_call."""
+    """TASK-159: operator.request_call is retired. A turn does not get it,
+    and a command of the turn cannot call it."""
     agent = await rig.agent()
     tools = _tools(rig.h, agent)
     assert "operator.ask" not in tools.allowed
@@ -801,7 +798,7 @@ async def test_a_turn_has_no_request_call(rig: Rig) -> None:
     command = CodeCalls(rig.h.executor.for_code(), agent, "turn-1", "code_turn")
     held = {"tool": "ha.get_state", "arguments": {"entity_id": "light.kitchen"}}
     refused = await command.run("operator.request_call", held)
-    assert refused.error_code == "tool_off"
+    assert refused.error_code == "tool_removed"
     assert rig.h.store_calls() == []
 
 
@@ -2371,11 +2368,11 @@ async def test_a_stalled_goal_escalates_to_the_operator(rig: Rig) -> None:
     """AC4, TASK-109 and TASK-86: after ``goal_stall_turns`` turns with no
     milestone progress the app pauses the goal: no follow-up, the goal file
     holds the reason, and the app asks the operator one question. The
-    "Resume goal" of the operator ends the pause and withdraws the
-    question."""
+    "Resume goal" of the operator ends the pause and unpins the question
+    (TASK-159: the question is a pin)."""
     agent = await rig.agent(capabilities=GOAL_CAPABILITIES, turns__goal_stall_turns=2)
     _write_goal(rig, agent)
-    approvals = _stall_approvals(rig)
+    pins = _stall_pins(rig)
     # A turn that the loop stop ends while the verifier rejects its answer
     # is an idle turn (TASK-118).
     rig.script.reply = _steps()
@@ -2387,10 +2384,11 @@ async def test_a_stalled_goal_escalates_to_the_operator(rig: Rig) -> None:
     assert goal["status"] == "escalated"
     assert goal["escalation_reason"] == "no milestone progress in 2 turns"
     assert goal["history"][-1]["event"] == "escalated"
-    [asked] = approvals.asked
-    assert (asked["agent_id"], asked["origin"]) == (agent.id, "turn")
-    assert "no milestone progress in 2 turns" in asked["question"]["question"]
-    assert asked["question"]["options"] == []
+    [(asked_agent, text, title)] = pins.asked
+    assert asked_agent == agent.id
+    assert "no milestone progress in 2 turns" in text
+    assert "Your reply to this pin resumes the goal." in text
+    assert title == STALL_TITLE
     assert goal["escalation_request"] == f"{1:032x}"
     # The next turn reports what blocks the goal: the claim tool refuses,
     # and the verifier accepts the final text with no retry.
@@ -2400,7 +2398,7 @@ async def test_a_stalled_goal_escalates_to_the_operator(rig: Rig) -> None:
     assert third.goal is None
     prompt = _turn_prompt(rig)
     assert "Status: escalated" in prompt
-    assert "asked the operator about it in the Requests tab" in prompt
+    assert "asked the operator about it in a pinned chat message" in prompt
     assert "requests/OPERATOR.md" not in prompt
     before = len(_retries(rig.script.requests[start][0]))
     assert len(_retries(rig.script.requests[-1][0])) == before
@@ -2421,20 +2419,20 @@ async def test_a_stalled_goal_escalates_to_the_operator(rig: Rig) -> None:
     assert goal["history"][-1]["event"] == "resumed"
     assert goal["status"] == "active"
     assert goal["escalation_reason"] == ""
-    assert approvals.withdrawn == [f"{1:032x}"]
-    assert len(approvals.asked) == 1
+    assert pins.withdrawn == [f"{1:032x}"]
+    assert len(pins.asked) == 1
 
 
 async def test_a_decision_and_a_chat_in_one_wake_end_the_escalation(
     rig: Rig,
 ) -> None:
-    """TASK-127 and TASK-86 review S3: a turn with the Decline of the stall
-    question and a chat message resumes the escalated goal before the
-    prompt is built."""
+    """TASK-127 and TASK-86 review S3: a turn with a reply to the stall pin
+    and a chat message resumes the escalated goal before the prompt is
+    built (TASK-159: the reply to the pin is the decision)."""
     agent = await rig.agent(capabilities=GOAL_CAPABILITIES)
     _write_goal(rig, agent, status="escalated", escalation_request=STALL)
     wake = _chat("I rejected it, go on")
-    wake.add_request_decision(_question_decision(STALL, "rejected"))
+    wake.add_chat(_pin_reply(STALL))
     rig.script.reply = _steps()
     outcome = await rig.turn(agent, wake)
     assert outcome.ok, outcome.error
@@ -2453,7 +2451,7 @@ async def test_a_decision_that_joins_a_chat_turn_ends_the_escalation(
     the next request shows it active."""
     agent = await rig.agent(capabilities=GOAL_CAPABILITIES)
     _write_goal(rig, agent, status="escalated", escalation_request=STALL)
-    rig.runner.parts.inbox = _late(_question_decision(STALL, "answered"))
+    rig.runner.parts.inbox = _late(_pin_reply(STALL))
     rig.script.reply = _steps(("read_plan", {}))
     outcome = await rig.turn(agent, _chat("I rejected it, go on"))
     assert outcome.ok, outcome.error
@@ -2470,43 +2468,66 @@ STALL = "s" * 32
 
 
 @pytest.mark.parametrize(
-    ("request_id", "status"),
+    "message",
     [
-        # The answer of another question of the agent (review S3).
-        ("other", "answered"),
-        # An expiry is no decision of the operator (review S2).
-        (STALL, "expired"),
-        (STALL, "cancelled"),
+        # A reply to another pin of the agent (review S3).
+        {"text": "go on", "reply_to": {"pin_id": "o" * 32}},
+        # A chat message that is no reply to a pin.
+        {"text": "go on"},
+        # A request decision of an older release is no reply to the pin.
+        None,
     ],
 )
-async def test_only_a_decision_of_the_stall_question_ends_the_escalation(
-    rig: Rig, request_id: str, status: str
+async def test_only_a_reply_to_the_stall_pin_ends_the_escalation(
+    rig: Rig, message: dict[str, Any] | None
 ) -> None:
     agent = await rig.agent(capabilities=GOAL_CAPABILITIES)
     _write_goal(rig, agent, status="escalated", escalation_request=STALL)
     wake = Wake()
-    wake.add_request_decision(_question_decision(request_id, status))
+    if message is None:
+        wake.add_request_decision({"request_id": STALL, "status": "answered"})
+    else:
+        wake.add_chat(message)
     rig.script.reply = _steps()
     await rig.turn(agent, wake)
     goal = _goal_file(rig, agent)
     assert (goal["status"], goal["escalation_request"]) == ("escalated", STALL)
 
 
-def _question_decision(request_id: str, status: str) -> dict[str, Any]:
-    """The ``request_decision`` wake data of a question to the operator."""
+@pytest.mark.parametrize("replied", [True, False])
+async def test_an_answered_stall_pin_ends_the_escalation_at_turn_start(
+    rig: Rig, replied: bool
+) -> None:
+    """TASK-159: the operator can answer the stall pin with no wake that
+    reaches the goal (an unpin, or a reply that an older turn took). At
+    turn start the goal reads the pin. A pin that the store does not know
+    reads as not answered: the goal stays paused and the turn runs."""
+    agent = await rig.agent(capabilities=GOAL_CAPABILITIES)
+    _write_goal(rig, agent, status="escalated", escalation_request=STALL)
+    pins = _stall_pins(rig)
+    if replied:
+        pins.replied.add(STALL)
+    rig.script.reply = _steps()
+    outcome = await rig.turn(agent, _chat("status?"))
+    assert outcome.ok, outcome.error
+    assert pins.read == [STALL]
+    goal = _goal_file(rig, agent)
+    assert goal["status"] == ("active" if replied else "escalated")
+
+
+def _pin_reply(pin_id: str) -> dict[str, Any]:
+    """The ``chat`` wake data of a reply of the operator to a pin."""
     return {
-        "kind": "operator_question",
-        "request_id": request_id,
-        "status": status,
-        "question": {"question": "What now?", "options": []},
-        "answer": {"selected": [], "text": "go on"} if status == "answered" else None,
+        "text": "go on",
+        "operator": True,
+        "reply_to": {"pin_id": pin_id, "title": STALL_TITLE},
     }
 
 
-def _late(decision: dict[str, Any]) -> Callable[[str, int], Awaitable[Wake | None]]:
-    """An inbox that delivers one decision before the first request."""
+def _late(message: dict[str, Any]) -> Callable[[str, int], Awaitable[Wake | None]]:
+    """An inbox that delivers one chat message before the first request."""
     late = Wake()
-    late.add_request_decision(decision)
+    late.add_chat(message)
     calls: list[int] = []
 
     async def inbox(agent_id: str, turn_id: int) -> Wake | None:
@@ -3043,27 +3064,35 @@ async def _pinned(rig: Rig, agent_id: str) -> list[str]:
     )
 
 
-class StallApprovals:
-    """The approval service of the stall pause (TASK-86): it records each
-    question and each withdrawal."""
+class StallPins:
+    """The pins of the stall pause (TASK-159): it records each question,
+    each withdrawal and each read. ``replied`` holds the pins that the
+    operator answered or unpinned."""
 
     def __init__(self) -> None:
-        self.asked: list[dict[str, Any]] = []
+        self.asked: list[tuple[str, str, str]] = []
         self.withdrawn: list[str] = []
+        self.replied: set[str] = set()
+        self.read: list[str] = []
 
-    async def ask(self, **fields: Any) -> Filed:
-        self.asked.append(fields)
-        return Filed(f"{len(self.asked):032x}", new=True)
+    async def ask(
+        self, agent: Agent, invocation_id: str | None, text: str, title: str
+    ) -> str:
+        self.asked.append((agent.id, text, title))
+        return f"{len(self.asked):032x}"
 
-    async def withdraw(self, request_id: str, reason: str) -> bool:
-        self.withdrawn.append(request_id)
-        return True
+    async def withdraw(self, agent_id: str, pin_id: str) -> None:
+        self.withdrawn.append(pin_id)
+
+    async def answered(self, agent_id: str, pin_id: str) -> bool:
+        self.read.append(pin_id)
+        return pin_id in self.replied
 
 
-def _stall_approvals(rig: Rig) -> StallApprovals:
-    approvals = StallApprovals()
-    rig.runner.parts.approvals = lambda: approvals  # type: ignore[assignment,return-value]
-    return approvals
+def _stall_pins(rig: Rig) -> StallPins:
+    pins = StallPins()
+    rig.runner.parts.pins = pins
+    return pins
 
 
 async def _resume(rig: Rig, agent: Agent) -> None:

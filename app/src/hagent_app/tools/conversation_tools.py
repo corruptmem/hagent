@@ -2,7 +2,7 @@
 11.4): ``git.*``, ``logs.*``, ``code.reload`` and ``code.test_invoke``.
 
 Each tool is an executor tool, so each call gets the scope check, the
-approval check, the audit log and the shadow step (``ToolExecutor``):
+audit log and the shadow step (``ToolExecutor``):
 
 - **Scope.** The services of the turn (``TurnServices``) come from the
   runner of the turn, never from the arguments, and name one agent.

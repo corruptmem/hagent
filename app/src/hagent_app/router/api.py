@@ -105,7 +105,6 @@ def _planned(call: ToolCallRecord) -> dict[str, Any] | None:
     planned = dict(data.get("request") or {})
     if call.tool != "ha.call_service":
         planned["tool"] = call.tool
-    planned["needs_approval"] = bool(data.get("needs_approval"))
     return planned
 
 

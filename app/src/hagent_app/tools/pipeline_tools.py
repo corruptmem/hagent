@@ -330,15 +330,6 @@ class SelfChangePipeline(Tool):
     )
     args_model = ChangePipelineArgs
     writes = True
-    # Each change is a change of one of these tools: their approval rules
-    # apply to this tool too, so it cannot bypass them.
-    approval_refs = (
-        "self.create",
-        "self.update",
-        "self.delete",
-        "self.set_rule_state",
-        "self.reorder_rules",
-    )
 
     async def authorize(
         self, ctx: ToolContext, env: ToolEnv, args: ChangePipelineArgs
@@ -542,14 +533,12 @@ class LlmAsk(SelfAskModel):
 
     The client library calls it as ``hagent.llm.ask`` (design-code-first
     10.3). The scope check, the guard and the budget are the same as for
-    ``self.ask_model``. The approval rules of ``self.ask_model`` also apply.
+    ``self.ask_model``.
     It is on for each code agent, and off for each pipeline agent.
     """
 
     name = "llm.ask"
     group = "llm"
-    # The rules of the self group and of self.ask_model apply.
-    approval_refs = ("self", "self.ask_model")
 
     def available(self, definition: AgentDefinition) -> bool:
         return definition.kind == "code"
@@ -558,8 +547,7 @@ class LlmAsk(SelfAskModel):
 class LlmDecide(SelfDecide):
     """``llm.decide``: ``self.decide`` for the code of a code agent.
 
-    The same rules as ``LlmAsk``, with the approval rules of
-    ``self.decide``.
+    The same rules as ``LlmAsk``.
     """
 
     name = "llm.decide"
@@ -576,7 +564,6 @@ class LlmDecide(SelfDecide):
         "model of your pipeline settings applies. The call counts towards "
         "your budget."
     )
-    approval_refs = ("self", "self.decide")
 
     def available(self, definition: AgentDefinition) -> bool:
         return definition.kind == "code"
@@ -692,7 +679,6 @@ class LlmListModels(SelfListModels):
 
     name = "llm.list_models"
     group = "llm"
-    approval_refs = ("self", "self.list_models")
 
     def available(self, definition: AgentDefinition) -> bool:
         return definition.kind == "code"

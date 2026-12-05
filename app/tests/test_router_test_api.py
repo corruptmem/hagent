@@ -150,7 +150,6 @@ async def test_test_invocation_plans_calls_and_never_reaches_ha(env: Env) -> Non
             "target": {"entity_id": ["light.kitchen"]},
             "data": {"brightness": 100},
             "return_response": False,
-            "needs_approval": False,
         }
     ]
     [denied] = body["denied_calls"]

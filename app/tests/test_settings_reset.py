@@ -20,12 +20,7 @@ from hagent_app.settings.api import request_actor
 from test_settings import APPROVER, NEW_KEY, Env, _start, _stop
 
 BUDGETS = {"installation_daily_budget_usd": 3.0, "agent_daily_budget_usd": 0.2}
-APPROVALS = {
-    "approvers": [APPROVER],
-    "api_approvers": [],
-    "notify_services": {},
-    "timeout_seconds": 60.0,
-}
+PIN_NOTIFY = {"users": [APPROVER], "services": []}
 
 
 @pytest.fixture
@@ -41,7 +36,7 @@ async def _seed(env: Env) -> dict[str, Any]:
     status, body = await env.request(
         "PATCH",
         "/api/settings",
-        {**BUDGETS, "genai_prices_auto_update": True, "approvals": APPROVALS},
+        {**BUDGETS, "genai_prices_auto_update": True, "pin_notify": PIN_NOTIFY},
     )
     assert status == 200, body
     status, body = await env.request(
@@ -51,21 +46,15 @@ async def _seed(env: Env) -> dict[str, Any]:
     return body  # type: ignore[no-any-return]
 
 
-async def test_defaults_hold_every_setting_and_the_approvals_option(
-    tmp_path: Path,
-) -> None:
+async def test_defaults_hold_every_setting(tmp_path: Path) -> None:
     started, db = await _start(tmp_path / "b", {}, {})
     try:
         _, body = await started.request("GET", "/api/settings")
     finally:
         await _stop(started, db)
     assert set(body["defaults"]) == set(body["settings"])
-    assert body["defaults"]["approvals"] == {
-        "approvers": [],
-        "api_approvers": [],
-        "notify_services": {},
-        "timeout_seconds": 300.0,
-    }
+    # TASK-159 removed the approval settings and the guard judge model.
+    assert not {"approvals", "guard_judge_model"} & set(body["defaults"])
 
 
 async def test_reset_one_setting(env: Env) -> None:
@@ -90,7 +79,7 @@ async def test_reset_many_settings(env: Env) -> None:
     assert status == 200, body
     assert body["settings"]["installation_daily_budget_usd"] is None
     assert body["settings"]["agent_daily_budget_usd"] is None
-    assert body["settings"]["approvals"] == APPROVALS
+    assert body["settings"]["pin_notify"] == PIN_NOTIFY
 
 
 async def test_reset_all_keeps_api_keys_by_default(env: Env) -> None:
@@ -110,7 +99,7 @@ async def test_reset_all_with_api_keys_deletes_only_settings_keys(env: Env) -> N
     assert status == 200, preview
     assert preview["api_keys"] == ["openai"]
     names = {c["name"] for c in preview["changes"]}
-    assert names == {*BUDGETS, "genai_prices_auto_update", "approvals"}
+    assert names == {*BUDGETS, "genai_prices_auto_update", "pin_notify"}
     # A preview changes nothing.
     assert env.settings.service().key("openai") is not None
 
@@ -142,8 +131,8 @@ async def test_history_records_each_change_without_key_values(env: Env) -> None:
     assert [e["action"] for e in entries] == ["reset", "key_set", "change"]
     reset, key_set, change = entries
     assert change["actor"] == {"kind": "person", "id": None}
-    assert change["before"]["approvals"] is None
-    assert change["after"]["approvals"] == APPROVALS
+    assert change["before"]["pin_notify"] is None
+    assert change["after"]["pin_notify"] == PIN_NOTIFY
     assert key_set["names"] == ["api_key.openai"]
     assert key_set["keys_before"] == {"openai": False, "openrouter": False}
     assert key_set["keys_after"] == {"openai": True, "openrouter": False}
@@ -167,7 +156,7 @@ async def test_restore_undoes_a_reset_but_never_a_key(env: Env) -> None:
     )
     assert status == 200, body
     assert body["settings"]["installation_daily_budget_usd"] == 3.0
-    assert body["settings"]["approvals"] == APPROVALS
+    assert body["settings"]["pin_notify"] == PIN_NOTIFY
     assert body["settings"]["genai_prices_auto_update"] is True
     # The key stays deleted: a restore never changes keys.
     assert env.settings.service().key("openai") is None
@@ -221,7 +210,7 @@ async def test_concurrent_changes_keep_each_other(env: Env) -> None:
     await asyncio.gather(
         service.update({"installation_daily_budget_usd": 1.0}),
         service.update({"agent_daily_budget_usd": 2.0}),
-        service.reset(["approvals"]),
+        service.reset(["pin_notify"]),
     )
     stored = service.stored_values()
     assert stored["installation_daily_budget_usd"] == 1.0

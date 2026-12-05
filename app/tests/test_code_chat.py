@@ -527,7 +527,7 @@ async def test_a_test_invocation_runs_as_a_dry_run_on_a_one_off_worker(
     [planned] = body["planned_calls"]
     assert (planned["domain"], planned["service"]) == ("light", "turn_on")
     assert planned["target"] == {"entity_id": ["light.kitchen"]}
-    assert planned["needs_approval"] is False
+    assert "needs_approval" not in planned
     assert body["denied_calls"] == []
     assert body["code"]["status"] == "ok"
     assert "mode test call" in body["code"]["stdout"]

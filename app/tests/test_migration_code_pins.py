@@ -16,6 +16,7 @@ from hagent_app.code.goal import STALL_QUESTION
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
 from helpers.agents import definition
+from helpers.migrations import REMOVE_APPROVALS, before
 
 MIGRATION = "20261205011418_code_pins.sql"
 MARK = "-- The migration of the open questions."
@@ -48,7 +49,7 @@ def _question(  # noqa: PLR0913, PLR0917 - one column each
 
 def _db(tmp_path: Path) -> tuple[sqlite3.Connection, tuple[str, int]]:
     conn = connect(tmp_path / "db.sqlite")
-    migrate(conn, default_source())
+    migrate(conn, before(tmp_path, REMOVE_APPROVALS))
     agent = store.create_agent(
         conn, store.parse_definition(json.dumps(definition(kind="code")))
     )

@@ -24,7 +24,7 @@ from hagent_app.tools.manage_change import MANAGE_CHANGE_TOOLS
 from helpers.fake_ha import FakeHA
 from helpers.home import DEV_THERMO
 from helpers.legacy import with_legacy_private_store
-from helpers.tools import Harness, RecordingGate, harness
+from helpers.tools import Harness, harness
 from helpers.wait import wait_until
 
 OTHER_STORE = "f" * 32
@@ -120,11 +120,6 @@ FORECAST: dict[str, Any] = {
     "target": {"entity_id": "weather.home"},
     "data": {"type": "hourly"},
     "return_response": True,
-}
-
-ADMIN_LOCK_APPROVAL = {
-    "tools__ha": {"level": "admin"},
-    "approval": {"entities": ["lock.front"]},
 }
 
 # Regressions for review-8 (security review of task-8). Each one was a
@@ -345,54 +340,6 @@ REVIEW_8_CASES = [
         "invalid_spec",
         SELF_READ_HALL,
     ),
-    # Finding 6: admin approval by entity, through a group and through data.
-    Case(
-        "ha.call_service",
-        {"domain": "lock", "service": "unlock", "target": {"entity_id": "group.locks"}},
-        "approval_unavailable",
-        ADMIN_LOCK_APPROVAL,
-        setup="group_locks",
-    ),
-    Case(
-        "ha.call_service",
-        {
-            "domain": "scene",
-            "service": "apply",
-            "data": {"entities": {"lock.front": {"state": "unlocked"}}},
-        },
-        "approval_unavailable",
-        ADMIN_LOCK_APPROVAL,
-    ),
-    Case(
-        "ha.call_service",
-        {
-            "domain": "scene",
-            "service": "apply",
-            "data": {"entities": {"{{ 'lock.front' }}": {"state": "unlocked"}}},
-        },
-        "approval_unavailable",
-        ADMIN_LOCK_APPROVAL,
-    ),
-    *(
-        Case(
-            "ha.call_service",
-            {"domain": "lock", "service": "unlock", key: {"entity_id": value}},
-            "approval_unavailable",
-            ADMIN_LOCK_APPROVAL,
-        )
-        for key in ("target", "data")
-        for value in ("all", "LOCK.FRONT", "lock.front, lock.back", " lock.front")
-    ),
-    Case(
-        "ha.call_service",
-        {
-            "domain": "scene",
-            "service": "apply",
-            "data": {"x": {"entity_id": "all"}},
-        },
-        "approval_unavailable",
-        ADMIN_LOCK_APPROVAL,
-    ),
     # Finding 7: an unexpected error in the check.
     Case("memory.rule_stats", {"rule_id": "r1"}, "check_failed", setup="boom"),
 ]
@@ -478,32 +425,6 @@ RULE_CASES = [
         ),
         "out_of_scope",
         SELF_READ_HALL,
-    ),
-    # A write that needs approval: rules cannot wait for approval.
-    Case(
-        "self.create",
-        _rule(writes=[{"service": "light.turn_on", "entity_id": "light.kitchen"}]),
-        "approval_required",
-        {**SELF_CONTROL_KITCHEN, "approval__services": ["light.turn_on"]},
-    ),
-    # A write to an output entity that needs approval.
-    Case(
-        "self.create",
-        _rule(
-            writes=[
-                {
-                    "service": "input_number.set_value",
-                    "entity_id": "input_number.flow",
-                    "data": {"value": "{{ result }}"},
-                }
-            ]
-        ),
-        "approval_required",
-        {
-            "tools__self": True,
-            "outputs": ["input_number.flow"],
-            "approval__entities": ["input_number.flow"],
-        },
     ),
     # Statistics of an entity outside the read scope.
     Case(
@@ -2461,7 +2382,7 @@ async def test_admin_read_returns_the_reply(h: Harness) -> None:
     assert {f["floor_id"] for f in result.data} == {"ground", "upstairs"}
 
 
-# ------------------------------------------- audit, dry run, approval
+# ------------------------------------------------------ audit, dry run
 
 
 async def test_no_ha_call_when_the_audit_write_fails(
@@ -2528,93 +2449,11 @@ async def test_dry_run_checks_and_records_but_does_not_call(h: Harness) -> None:
     assert result.error_code == "out_of_scope"
 
 
-APPROVE = {
-    **CONTROL_KITCHEN,
-    "approval__services": ["light.turn_on"],
-}
 CALL = {
     "domain": "light",
     "service": "turn_on",
     "target": {"entity_id": "light.kitchen"},
 }
-
-
-async def test_approval_without_a_gate_is_denied(h: Harness) -> None:
-    agent = await h.agent(**APPROVE)
-    h.reset()
-    result = await h.call(agent, "ha.call_service", CALL)
-    assert result.error_code == "approval_unavailable"
-    assert h.ha.ha_commands() == []
-    # A call that needs no approval still works.
-    result = await h.call(
-        agent,
-        "ha.call_service",
-        {**CALL, "service": "turn_off"},
-    )
-    assert result.ok
-
-
-@pytest.mark.parametrize(
-    "approval",
-    [
-        {"approval__services": ["weather.get_forecasts"]},
-        {"approval__entities": ["weather.home"]},
-    ],
-)
-async def test_approval_holds_a_read_path_call(
-    tmp_path: Path, approval: dict[str, Any]
-) -> None:
-    gate = RecordingGate(False)
-    async with harness(tmp_path, approval=gate) as h:
-        agent = await h.agent(**READ_WEATHER, **approval)
-        h.reset()
-        result = await h.call(agent, "ha.call_service", FORECAST)
-        assert gate.requests == ["ha.call_service"]
-        assert result.error_code == "approval_rejected"
-        assert h.ha.commands_of("call_service") == []
-        entry = (await h.audit.entries(agent.id))[0]
-        assert entry.decision == "denied"
-        assert entry.level == "read"
-
-
-@pytest.mark.parametrize("answer", [True, False])
-async def test_approval_gate_decides(tmp_path: Path, answer: bool) -> None:
-    gate = RecordingGate(answer)
-    async with harness(tmp_path, approval=gate) as h:
-        agent = await h.agent(
-            **{**CONTROL_KITCHEN, "approval__entities": ["light.kitchen"]}
-        )
-        h.reset()
-        result = await h.call(agent, "ha.call_service", CALL)
-        assert gate.requests == ["ha.call_service"]
-        assert result.ok is answer
-        assert bool(h.ha.commands_of("call_service")) is answer
-        if not answer:
-            assert result.error_code == "approval_rejected"
-
-
-async def test_dry_run_sends_no_approval_request(tmp_path: Path) -> None:
-    gate = RecordingGate(True)
-    async with harness(tmp_path, approval=gate) as h:
-        agent = await h.agent(**APPROVE)
-        h.reset()
-        result = await h.call(agent, "ha.call_service", CALL, dry_run=True)
-        assert result.ok
-        assert result.data["needs_approval"] is True
-        assert gate.requests == []
-        assert h.ha.ha_commands() == []
-
-
-async def test_entity_approval_does_not_hold_reads(h: Harness) -> None:
-    agent = await h.agent(
-        **{**CONTROL_KITCHEN, "approval__entities": ["light.kitchen"]}
-    )
-    result = await h.call(
-        agent,
-        "ha.get_history",
-        {"entity_ids": ["light.kitchen"], "start": "2026-11-01T00:00:00Z"},
-    )
-    assert result.ok, result.error
 
 
 async def test_cancelled_call_finishes_its_audit_row(h: Harness) -> None:
@@ -2636,16 +2475,6 @@ async def test_cancelled_call_finishes_its_audit_row(h: Harness) -> None:
     release.set()
     assert entry.status == "error"
     assert entry.error == "the invocation was cancelled"
-
-
-async def test_approval_of_a_tool_group(h: Harness) -> None:
-    agent = await h.agent(tools__self=True, approval__tools=["self.*"])
-    result = await h.call(agent, "self.list", {"kind": "rule"})
-    assert result.error_code == "approval_unavailable"
-    assert h.store_calls() == []
-
-
-# --------------------------------------------------------- registry
 
 
 async def test_stale_registry_denies_and_reload_resolves_again(h: Harness) -> None:
@@ -2729,39 +2558,6 @@ async def test_admin_event_subscription_is_strict(h: Harness) -> None:
     assert result.error_code == "invalid_spec"
 
 
-async def test_admin_scan_failure_needs_approval_only_with_entity_approval(
-    h: Harness,
-) -> None:
-    # Without approval.entities, a template in admin data does not hold the call.
-    agent = await h.agent(tools__ha={"level": "admin"})
-    data = {"entities": {"{{ 'lock.front' }}": {"state": "unlocked"}}}
-    result = await h.call(
-        agent, "ha.call_service", {"domain": "scene", "service": "apply", "data": data}
-    )
-    assert result.ok, result.error
-
-
-async def test_admin_group_target_asks_the_approver(tmp_path: Path) -> None:
-    gate = RecordingGate(answer=True)
-    async with harness(tmp_path, approval=gate) as h:
-        await h.ha.set_state("group.locks", "locked", {"entity_id": ["lock.front"]})
-        await wait_until(lambda: h.states.get("group.locks") is not None)
-        agent = await h.agent(
-            tools__ha={"level": "admin"}, approval={"entities": ["lock.front"]}
-        )
-        result = await h.call(
-            agent,
-            "ha.call_service",
-            {
-                "domain": "lock",
-                "service": "unlock",
-                "target": {"entity_id": "group.locks"},
-            },
-        )
-        assert result.ok, result.error
-        assert gate.requests == ["ha.call_service"]
-
-
 async def test_state_cache_resync_permits_calls_again(h: Harness) -> None:
     agent = await h.agent(**READ_HALL)
     h.states._synced = False
@@ -2815,21 +2611,6 @@ async def test_sandbox_run_in_a_test_invocation_runs_no_code(h: Harness) -> None
     assert result.ok
     assert result.data["dry_run"] is True
     assert h.sandbox.calls == []
-
-
-@pytest.mark.parametrize("ref", ["sandbox", "sandbox.run", "sandbox.*"])
-async def test_sandbox_run_follows_the_approval_rules(tmp_path: Path, ref: str) -> None:
-    gate = RecordingGate(answer=False)
-    async with harness(tmp_path, approval=gate) as h:
-        agent = await h.agent(**SB, approval__tools=[ref])
-        result = await h.call(agent, "sandbox.run", RUN)
-        assert result.error_code == "approval_rejected"
-        assert gate.requests == ["sandbox.run"]
-        assert h.sandbox.calls == []
-        gate.answer = True
-        result = await h.call(agent, "sandbox.run", RUN)
-        assert result.ok
-        assert len(h.sandbox.calls) == 1
 
 
 async def test_sandbox_run_counts_runs_per_turn(h: Harness) -> None:
@@ -2924,18 +2705,6 @@ async def test_skill_write_dry_run_writes_nothing(h: Harness) -> None:
     assert await h.skills.library.visible(agent.id) == []
 
 
-async def test_skill_write_needs_approval_when_marked(tmp_path: Path) -> None:
-    gate = RecordingGate(answer=False)
-    async with harness(tmp_path, approval=gate) as h:
-        agent = await h.agent(**SKILL, approval={"tools": ["skill.write"]})
-        h.reset()
-        result = await h.call(agent, "skill.write", {"name": "mine", **SKILL_WRITE})
-        assert not result.ok
-        assert result.error_code == "approval_rejected"
-        assert gate.requests == ["skill.write"]
-        assert h.store_calls() == []
-
-
 async def test_skill_write_refuses_an_invalid_skill(h: Harness) -> None:
     agent = await h.agent(**SKILL)
     h.reset()
@@ -2947,20 +2716,3 @@ async def test_skill_write_refuses_an_invalid_skill(h: Harness) -> None:
     assert not result.ok
     assert result.error_code == "invalid_path"
     assert h.store_calls() == []
-
-
-async def test_change_pipeline_needs_the_approval_of_the_rule_tools(
-    h: Harness,
-) -> None:
-    """Task-51.3 review: approval of a rule tool covers self.change_pipeline."""
-    for ref in ("self.set_rule_state", "self.create", "self.reorder_rules"):
-        agent = await h.agent(tools__self=True, approval__tools=[ref])
-        h.agent_state.owners["r1"] = agent.id
-        h.reset()
-        result = await h.call(
-            agent,
-            "self.change_pipeline",
-            {"changes": [{"op": "remove", "handler_id": "r1"}], "reason": "r"},
-        )
-        assert result.error_code == "approval_unavailable", ref
-        assert h.store_calls() == []

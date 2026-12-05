@@ -6,9 +6,9 @@ one-off worker (``code/oneoff.py``), as ``code.test_invoke`` does for the
 conversation. It never uses the warm worker of the agent:
 
 - **Dry run.** Each call of the code goes through ``CodeCalls`` with
-  ``dry_run``: the executor runs the scope check and the approval check,
-  and then returns the request that it would send. No call reaches HA, no
-  output is set, and LLM calls do not run. The executor is the copy of
+  ``dry_run``: the executor runs the scope check, and then returns the
+  request that it would send. No call reaches HA, no output is set, and
+  LLM calls do not run. The executor is the copy of
   ``ToolExecutor.for_code`` with a shadow recorder that keeps nothing
   (``MemoryShadow``), so a test adds no row to ``code_shadow_writes``.
 - **Sample states.** With sample states, the executor reads them in place
@@ -69,7 +69,6 @@ class PlannedCapture:
                 planned = dict(data.get("request") or {})
                 if frame.tool != "ha.call_service":
                     planned["tool"] = frame.tool
-                planned["needs_approval"] = bool(data.get("needs_approval"))
                 self.planned.append(planned)
         elif not ok and len(self.denied) < MAX_CALLS:
             denied = dict(frame.args) if isinstance(frame.args, Mapping) else {}
