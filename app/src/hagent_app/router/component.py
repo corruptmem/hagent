@@ -46,6 +46,7 @@ from hagent_app.agents.models import AgentNotFoundError, DefinitionInvalidError
 from hagent_app.agents.prompts import PromptSettings, effective_prompt
 from hagent_app.agents.service import DefinitionCheck
 from hagent_app.code.contract import invocation_kind
+from hagent_app.code.wakes import merge_trigger
 from hagent_app.guardrails.runtime import (
     InvocationGuard,
     ancestor_guards,
@@ -202,6 +203,24 @@ def _set_merge(
         lane.coalesce = frozenset()
         return
     lane.coalesce = frozenset(concurrency.coalesce_sources) & coalesce.MERGEABLE_SOURCES
+
+
+def _join_trigger_fire(job: _Job, request: InvocationRequest) -> None:
+    """Merge a further fire of a conversation trigger into the waiting
+    review ``job`` (TASK-160): its changes or events, its count and its
+    missed count join the trigger block, as a code agent merges them in
+    its pending wake (``merge_trigger``). Only memory changes, as for a
+    merge of the router (``_add_part``): the stored row of the waiting job
+    keeps the first block, so a restart loses the joined fires."""
+    head = job.request.data.get(REVIEW_KEY)
+    fire = request.data.get(REVIEW_KEY)
+    if not (isinstance(head, Mapping) and isinstance(fire, Mapping)):
+        return
+    mine, data = head.get("trigger"), fire.get("trigger")
+    if not (isinstance(mine, Mapping) and isinstance(data, Mapping)):
+        return
+    review = {**head, "trigger": merge_trigger(mine, data)}
+    job.request = replace(job.request, data={**job.request.data, REVIEW_KEY: review})
 
 
 def _agent_refusal(agent: Agent, request: InvocationRequest) -> tuple[str, str] | None:
@@ -785,9 +804,11 @@ class RouterComponent:
             if self._stopping:
                 msg = "the router is not running"
                 raise RouterNotRunningError(msg)
-            same = (
-                self._same_follow_up(request) if follow_up else None
-            ) or self._waiting_trigger_turn(request)
+            same = self._same_follow_up(request) if follow_up else None
+            if same is None and (same := self._waiting_trigger_turn(request)):
+                # Synchronous, so the job cannot start between the look-up
+                # and the merge.
+                _join_trigger_fire(same, request)
             if same is not None:
                 return InvocationHandle(same.id, same.future)
             agent = await self._agents().get(request.agent_id)

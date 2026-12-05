@@ -468,17 +468,7 @@ class Wake:
                 return
             self.triggers[key] = _clip_changes(dict(data))
             return
-        merged = {**mine, **{k: v for k, v in data.items() if k != "due_at"}}
-        merged["due_at"] = mine.get("due_at", data.get("due_at"))
-        merged["missed_count"] = int(mine.get("missed_count", 1)) + int(
-            data.get("missed_count", 1)
-        )
-        for name in ("changes", "events"):
-            if name in mine or name in data:
-                merged[name] = [*(mine.get(name) or ()), *(data.get(name) or ())]
-        if "count" in mine or "count" in data:
-            merged["count"] = int(mine.get("count", 0)) + int(data.get("count", 0))
-        self.triggers[key] = _clip_changes(merged)
+        self.triggers[key] = merge_trigger(mine, data)
 
     def add_commit_reminder(self, data: dict[str, Any]) -> None:
         """Set the dirty state. A newer state replaces the old one."""
@@ -689,6 +679,24 @@ class Wake:
             resume=data.get("resume"),
             dropped=int(data.get("dropped", 0)),
         )
+
+
+def merge_trigger(mine: Mapping[str, Any], data: Mapping[str, Any]) -> dict[str, Any]:
+    """Merge a further fire ``data`` of one conversation trigger into the
+    block ``mine``: the first due time stays, the counts add up, and the
+    newest ``MAX_TRIGGER_CHANGES`` changes or events stay. The code wake
+    and the router (a waiting review of a pipeline agent) use it."""
+    merged = {**mine, **{k: v for k, v in data.items() if k != "due_at"}}
+    merged["due_at"] = mine.get("due_at", data.get("due_at"))
+    merged["missed_count"] = int(mine.get("missed_count", 1)) + int(
+        data.get("missed_count", 1)
+    )
+    for name in ("changes", "events"):
+        if name in mine or name in data:
+            merged[name] = [*(mine.get(name) or ()), *(data.get(name) or ())]
+    if "count" in mine or "count" in data:
+        merged["count"] = int(mine.get("count", 0)) + int(data.get("count", 0))
+    return _clip_changes(merged)
 
 
 def _clip_changes(data: dict[str, Any]) -> dict[str, Any]:
