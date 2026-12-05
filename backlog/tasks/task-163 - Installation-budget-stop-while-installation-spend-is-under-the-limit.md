@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-05 18:16'
-updated_date: '2026-12-05 18:36'
+updated_date: '2026-12-05 18:38'
 labels:
   - bug
   - budget
@@ -16,7 +16,7 @@ ordinal: 206000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-On 2026-12-05 at 17:28 UTC a conversation turn of the Heating Controller (code) agent ended with 'budget: BudgetExceededError: daily budget of the installation is spent', although api/inspect/cost showed about 53 USD spent of the 120 USD installation budget that day. A resume turn then started 24 s later, which also contradicts a spent budget. Find the cause (reservation size, day boundary, which meter, or a wrong error label) and fix it.
+On 2026-12-05 at 17:28 UTC a conversation turn of a code agent ended with 'budget: BudgetExceededError: daily budget of the installation is spent', although api/inspect/cost later showed about 53 USD spent of the 120 USD installation budget that day. A resume turn started 24 s later, which also looked like a contradiction. Find the cause (reservation size, day boundary, which meter, or a wrong error label) and fix it.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
