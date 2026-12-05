@@ -132,6 +132,11 @@ COMMANDS: tuple[Command, ...] = (
         '\'[{"type": "yes_no", "name": "occupied", "text": "Occupied?"}]\'',
     ),
     Command(
+        ("llm", "list-models"),
+        "llm.list_models",
+        "hagent llm list-models --provider openai --reasoning true",
+    ),
+    Command(
         ("output", "set"),
         "output.set",
         "hagent output set --values '{\"comfort_index\": 21.5}' --live",
@@ -204,7 +209,7 @@ MODEL_TOOLS = frozenset({"llm.ask", "llm.decide"})
 GROUPS = {
     "ha": "Read and control Home Assistant.",
     "knowledge": "Read and write the knowledge stores.",
-    "llm": "Ask a chat model or a decision model.",
+    "llm": "Ask a chat model or a decision model, or list the models.",
     "output": "Set the values of an output of the agent.",
     "peer": "List the peer agents and send them a message.",
     "operator": "Ask the operator for an approved call.",
