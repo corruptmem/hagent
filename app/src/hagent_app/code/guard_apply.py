@@ -30,8 +30,11 @@ from typing import TYPE_CHECKING
 from hagent_app.code.guard import Change
 from hagent_app.code.guard_service import ENV_PYPROJECT, Applied
 from hagent_app.envs.builder import BuildError
-from hagent_app.envs.files import normalize
-from hagent_app.envs.requirements import RequirementError, parse_requirement
+from hagent_app.envs.requirements import (
+    RequirementError,
+    parse_requirement,
+    requirement_name,
+)
 from hagent_app.repos.render import AGENT_TOML
 
 if TYPE_CHECKING:
@@ -56,11 +59,12 @@ def wanted_requirements(change: Change) -> dict[str, str | None]:
     requirement that breaks the rules (``envs/requirements.py``)."""
     old = _dependencies(change.old or b"")
     new = _dependencies(change.new or b"")
-    before = {_name(item): item.strip() for item in old}
+    before = {requirement_name(item): item.strip() for item in old}
+    unchanged = set(before.values())
     after: dict[str, str] = {}
     for index, item in enumerate(new):
-        if item.strip() in old:
-            after[_name(item)] = item.strip()
+        if item.strip() in unchanged:
+            after[requirement_name(item)] = item.strip()
             continue
         parsed = parse_requirement(index, item)
         after[parsed.name] = parsed.requirement
@@ -69,14 +73,6 @@ def wanted_requirements(change: Change) -> dict[str, str | None]:
     }
     wanted |= {name: None for name in before if name not in after}
     return wanted
-
-
-def _name(item: str) -> str:
-    text = item.strip()
-    end = 0
-    while end < len(text) and (text[end].isalnum() or text[end] in "._-"):
-        end += 1
-    return normalize(text[:end])
 
 
 @dataclass

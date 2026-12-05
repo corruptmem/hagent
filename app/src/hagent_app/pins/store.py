@@ -26,8 +26,14 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
-# The most open pins of one agent. It only stops a runaway agent.
+# The most open pins of one agent. It only stops a runaway agent. The
+# stall pin of the app does not count against it (TASK-159 review N3).
 MAX_OPEN_PINS = 20
+# The title of the stall pin: the pin that the app posts when a goal stops
+# with no progress (``code/goal.py``). Only the app uses this title. The
+# agent cannot unpin such a pin: the operator unpins it, replies to it or
+# resumes the goal.
+STALL_TITLE = "Goal paused: the agent needs the operator"
 MAX_TITLE_CHARS = 120
 MAX_POST_CHARS = 8000
 # The most replies of one pin in a list. The newest replies stay.
@@ -147,13 +153,20 @@ def open_pin_of(conn: sqlite3.Connection, agent_id: str, message_id: str) -> str
     return None if row is None else str(row[0])
 
 
-def pin(
-    conn: sqlite3.Connection, agent_id: str, message_id: str, title: str, at: str
+def pin(  # noqa: PLR0913 - one argument per column, and the limit switch
+    conn: sqlite3.Connection,
+    agent_id: str,
+    message_id: str,
+    title: str,
+    at: str,
+    *,
+    limit: bool = True,
 ) -> tuple[str, bool]:
     """Pin one chat message of the agent. Return the pin ID and True for a
     new pin. An open pin of the message stays, with its title: the result
     is its ID and False. Raise ``PinError``: ``not_found`` or
-    ``pin_limit``."""
+    ``pin_limit``. ``limit=False``: a pin of the app that may go over
+    ``MAX_OPEN_PINS``."""
     if message(conn, agent_id, message_id) is None:
         raise PinError(
             "not_found", f"you have no chat message with the ID {message_id!r}"
@@ -162,7 +175,7 @@ def pin(
     if found is not None:
         return found, False
     count = open_count(conn, agent_id)
-    if count >= MAX_OPEN_PINS:
+    if limit and count >= MAX_OPEN_PINS:
         raise PinError(
             "pin_limit",
             f"you have {count} open pins; the limit is {MAX_OPEN_PINS}. Unpin "

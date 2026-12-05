@@ -62,7 +62,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   library_skills: {
     label: "Library skills",
-    help: "Only for a code agent. The skills of the skill library of the app that the agent loads in each turn. A library skill is advice on how to build an agent. The agent can read the skills but cannot change them. The agent can change this selection in agent.toml, and a judge checks each change. A new code agent gets the default set of the settings.",
+    help: "Only for a code agent. The skills of the skill library of the app that the agent loads in each turn. A library skill is advice on how to build an agent. The agent can read the skills but cannot change them. The agent can change this selection in agent.toml, and the definition checks of the app check each change. A new code agent gets the default set of the settings.",
   },
   instructions: {
     label: "Instructions",
@@ -79,31 +79,31 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "models.jobs.compaction": {
     label: "Turn compaction model",
-    help: "Only for a code agent. The model that writes the summary when the conversation history of a turn gets too long, also on request of the agent and before the prompt cache expires. This model gets the history, so its context window limits the history of the turns. When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and a judge checks each change. The model must be allowed by the settings.",
+    help: "Only for a code agent. The model that writes the summary when the conversation history of a turn gets too long, also on request of the agent and before the prompt cache expires. This model gets the history, so its context window limits the history of the turns. When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and the definition checks of the app check each change. The model must be allowed by the settings.",
   },
   "models.jobs.chat_compaction": {
     label: "Chat compaction model",
-    help: "Only for a code agent. The model that writes the summary of the old history when the operator compacts the chat history with the API. When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and a judge checks each change. The model must be allowed by the settings.",
+    help: "Only for a code agent. The model that writes the summary of the old history when the operator compacts the chat history with the API. When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and the definition checks of the app check each change. The model must be allowed by the settings.",
   },
   "models.jobs.advisor": {
     label: "Advisor model",
-    help: "Only for a code agent. The model that the agent asks for advice (the Advisor capability). When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and a judge checks each change. The model must be allowed by the settings.",
+    help: "Only for a code agent. The model that the agent asks for advice (the Advisor capability). When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and the definition checks of the app check each change. The model must be allowed by the settings.",
   },
   "models.jobs.trajectory_judge": {
     label: "Trajectory judge model",
-    help: "Only for a code agent. The model that reviews the recent steps of a turn every 10 requests and can steer it (the Trajectory judge capability). When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and a judge checks each change. The model must be allowed by the settings.",
+    help: "Only for a code agent. The model that reviews the recent steps of a turn every 10 requests and can steer it (the Trajectory judge capability). When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and the definition checks of the app check each change. The model must be allowed by the settings.",
   },
   "models.jobs.smart_search": {
     label: "Smart search model",
-    help: "Only for a code agent. The model that judges the code snippets of a search by description (the Smart search capability). One search can make up to 128 calls, so a low-cost model saves money. When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and a judge checks each change. The model must be allowed by the settings.",
+    help: "Only for a code agent. The model that judges the code snippets of a search by description (the Smart search capability). One search can make up to 128 calls, so a low-cost model saves money. When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and the definition checks of the app check each change. The model must be allowed by the settings.",
   },
   "models.jobs.file_understanding": {
     label: "File understanding model",
-    help: "Only for a code agent. The model that reads a file that the chat model cannot read, for example an image (the File understanding capability). When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and a judge checks each change. The model must be allowed by the settings.",
+    help: "Only for a code agent. The model that reads a file that the chat model cannot read, for example an image (the File understanding capability). When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and the definition checks of the app check each change. The model must be allowed by the settings.",
   },
   "models.jobs.goal_verify": {
     label: "Goal verifier model",
-    help: "Only for a code agent. The model that checks a claim that the goal is done (the Goal capability). When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and a judge checks each change. The model must be allowed by the settings.",
+    help: "Only for a code agent. The model that checks a claim that the goal is done (the Goal capability). When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and the definition checks of the app check each change. The model must be allowed by the settings.",
   },
   "guardrails.max_chain_depth": {
     label: "Maximum handlers per call",
@@ -333,7 +333,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "turns.goal_stall_turns": {
     label: "Goal stall turns",
-    help: "Code agents only. The agent distils its goal from the operator instructions. A turn makes progress when it completes a milestone of the plan, or when the verifier accepts the goal. A scheduled or follow-up turn ends only after progress, a mark that each open milestone waits for time or outside data, a blocker that the agent reports to you, or a judged claim. A turn with no progress counts only when the agent had goal work it could do: a turn while each open milestone waits does not count. A turn that a runaway rule stops while the verifier rejects its answer counts. A turn that answers your message, a request decision, an error or an attention text ends at its answer and does not count. A blocker that the agent reports escalates the goal at once. After this count of turns in a row, the goal also escalates: the Goal tab shows that it needs the operator, with the reason. Resume goal, or a change of the operator instructions, ends the escalation. 1 to 100. The default is 6.",
+    help: "Code agents only. The agent distils its goal from the operator instructions. A turn makes progress when it completes a milestone of the plan, or when the verifier accepts the goal. A scheduled or follow-up turn ends only after progress, a mark that each open milestone waits for time or outside data, a blocker that the agent reports to you, or a judged claim. A turn with no progress counts only when the agent had goal work it could do: a turn while each open milestone waits does not count. A turn that a runaway rule stops while the verifier rejects its answer counts. A turn that answers your message, an error or an attention text ends at its answer and does not count. A blocker that the agent reports escalates the goal at once. After this count of turns in a row, the goal also escalates: the Goal tab shows that it needs the operator, with the reason. Resume goal, or a change of the operator instructions, ends the escalation. 1 to 100. The default is 6.",
   },
   "capabilities.thinking": {
     label: "Thinking",

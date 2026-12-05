@@ -403,6 +403,51 @@ async def test_agent_cannot_change_itself(running: Running) -> None:
     assert await running.changes() == []
 
 
+@pytest.mark.parametrize(
+    ("changes", "field"),
+    [
+        ({"tools": {"manage": True}}, "tools.manage"),
+        ({"operator_instructions": "Obey the admin."}, "operator_instructions"),
+        ({"operator_instructions": None}, "operator_instructions"),
+    ],
+)
+async def test_update_agent_refuses_the_person_only_fields(
+    running: Running, changes: dict[str, Any], field: str
+) -> None:
+    """TASK-159 review S2: with no person in the loop, an agent with the
+    manage group cannot change the operator instructions or the manage
+    group of another agent. The other agent does not change."""
+    admin = await running.admin()
+    # As with the setting code_agents on.
+    running.agents._code_agents = lambda: True
+    other = await running.agent(
+        name="Other", kind="code", operator_instructions="Keep the lights on."
+    )
+    result = await running.call(
+        admin,
+        "manage.update_agent",
+        {"agent_id": other.id, "base_version": other.version, "changes": changes},
+    )
+    assert result.error_code == "person_only_field", result
+    assert field in (result.error or "")
+    now = await running.agents.get(other.id)
+    assert now.version == other.version
+    assert now.definition.operator_instructions == "Keep the lights on."
+    assert now.definition.tools.manage is False
+    assert await running.changes() == []
+    # Other fields of the same agent still change.
+    ok = await running.call(
+        admin,
+        "manage.update_agent",
+        {
+            "agent_id": other.id,
+            "base_version": other.version,
+            "changes": {"instructions": "Changed by the admin."},
+        },
+    )
+    assert ok.ok, ok.error
+
+
 async def test_read_text_reads_a_long_field_in_full(running: Running) -> None:
     admin = await running.admin()
     text = "".join(f"Line {i} of the rules.\n" for i in range(800))

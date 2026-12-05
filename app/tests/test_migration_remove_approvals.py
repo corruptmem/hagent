@@ -247,3 +247,12 @@ def test_the_revert_builds_the_old_tables_again(tmp_path: Path) -> None:
     migrate(conn, default_source())
     assert "approval_requests" not in _tables(conn)
     assert _count(conn, "SELECT count(*) FROM approval_requests_backup") == 5
+    # N4 of the TASK-159 review: the second run writes no second audit row
+    # for a request that is still pending.
+    assert (
+        _count(
+            conn,
+            "SELECT count(*) FROM tool_audit WHERE reason_code = 'approvals_removed'",
+        )
+        == 4
+    )

@@ -281,13 +281,16 @@ def flags(change: Change, base: AgentDefinition | None = None) -> tuple[str, ...
     """The flags of a change, from the parsed data before and after:
     ``reach`` (``wider_reach``), ``core`` (another core) and
     ``operator_section`` (the app rejects such a change). ``base``: the
-    definition of the agent, which fills each key that a core leaves out."""
+    definition of the agent, which fills each key that a core leaves out.
+    The ``core`` flag compares the parsed cores: a change that the
+    definition ignores (for example an old ``[core.approval]`` table, or a
+    key set to its default) is no new core (TASK-159 review N6)."""
     found: list[str] = []
     if change.path == AGENT_TOML:
-        if core_of(change.old or b"") != core_of(change.new or b""):
-            found.append("core")
         old = parsed_core(change.old, base)
         new = parsed_core(change.new, base)
+        if old != new:
+            found.append("core")
         if wider_reach(old, new):
             found.append("reach")
     elif change.path == AGENTS_MD:

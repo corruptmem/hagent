@@ -18,13 +18,16 @@ The rules reject these changes:
 - A file that the read rules refuse (a link, a folder, a large file).
 - ``agent.toml`` that goes away, that is not valid TOML, or whose
   ``[core]`` is not a valid definition or fails the definition checks of
-  the app (for example the installation budget, the allowed models and the
-  scheduling limits).
+  the app (for example the allowed models, the known models and the
+  library skills). The meter caps the installation budget at run time.
 - A change of the operator section of ``AGENTS.md`` (the text between the
   operator markers), a removal of a marker, or a removal of ``AGENTS.md``.
   Only the operator changes the operator instructions.
 - A change of ``env/uv.lock``, or of a part of ``env/pyproject.toml`` other
   than ``[project].dependencies``.
+- An added, removed or changed entry of a reserved package (the client
+  library ``hagent``, ``pip`` or ``uv``) in ``[project].dependencies``. The
+  app sets these entries (``envs/requirements.py``).
 - A private skill with the name of a library skill or an app skill.
 
 Each other change is accepted. The brain folder ``.hagent/`` is not a
@@ -61,6 +64,7 @@ from hagent_app.agents.store import parse_definition
 from hagent_app.code import guard
 from hagent_app.code.goal import operator_sha as goal_operator_sha
 from hagent_app.code.guard import Change, GuardConfig
+from hagent_app.envs.requirements import RESERVED_PACKAGES, reserved_entries
 from hagent_app.repos.accepted import (
     MAX_FILES,
     AcceptedView,
@@ -162,6 +166,19 @@ def env_problem(change: Change) -> str | None:
     deps = new.get("project", {}).get("dependencies")
     if not isinstance(deps, list) or not all(isinstance(d, str) for d in deps):
         return "[project].dependencies of env/pyproject.toml must be a list of texts"
+    old_project = old.get("project")
+    old_deps = (
+        old_project.get("dependencies") if isinstance(old_project, dict) else None
+    )
+    if not isinstance(old_deps, list):
+        old_deps = []
+    old_texts = [d for d in old_deps if isinstance(d, str)]
+    if reserved_entries(old_texts) != reserved_entries(deps):
+        names = ", ".join(sorted(RESERVED_PACKAGES))
+        return (
+            f"the entries of {names} in [project].dependencies belong to the "
+            "app: keep them as they are"
+        )
     for data in (old, new):
         project = data.get("project")
         if isinstance(project, dict):

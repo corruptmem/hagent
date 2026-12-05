@@ -681,7 +681,9 @@ reload. The rules (`code/guard_service.py`, `GuardChecker.deterministic`):
   markers. Only the operator changes it, through the management UI.
 - `env/uv.lock` does not change. In `env/pyproject.toml` only
   `[project].dependencies` changes, and each entry passes the
-  requirement rules (section 8.3).
+  requirement rules (section 8.3). The entries of the client library
+  `hagent`, `pip` and `uv` belong to the app: the agent cannot add,
+  remove or change them.
 - A private skill does not take the name of a library skill or an app
   skill.
 
@@ -1904,8 +1906,10 @@ the pin ID (`escalation_request`). An escalated goal gets no follow-up
 turn. The prompt of the next turns tells the agent to stop the goal work
 and not to ask again. A reply of the operator to the stall pin, a "Resume
 goal", or a change of the operator instructions ends the escalation. An
-unpin of the operator ends it too. A reply to another pin and an unpin by
-the agent do not end it. Without the pins component the stall pause pins nothing, and
+unpin of the operator ends it too. A reply to another pin does not end
+it. The agent cannot unpin the stall pin (`stall_pin`), and cannot pin a
+message with the title of the stall pin. The stall pin can go over the
+limit of 20 open pins. Without the pins component the stall pause pins nothing, and
 only "Resume goal" or an instruction change ends it.
 
 The plan persists in the brain folder (`.hagent/plan.json`). Each turn
@@ -2720,6 +2724,7 @@ work of the agent and replies there.
 - The turn prompt lists the open pins (`## Your open pins`). An open pin
   is a turn-end state of the goal, as an open request is.
 - An agent has at most 20 open pins. This limit only stops a runaway.
+  The stall pin of the app can go over it.
 - The app keeps the pins in its database (`code_pins`, `code_chat_posts`,
   `code_pin_replies`), not in the repository of the agent: they are
   operations records (section 3).

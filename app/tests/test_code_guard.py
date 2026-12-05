@@ -33,6 +33,7 @@ from hagent_app.code.guard_service import (
     GuardCheckError,
     GuardHooks,
     GuardRecord,
+    env_problem,
 )
 from hagent_app.code.runtree import CODE_DIR, copy_tree
 from hagent_app.code.test_runs import copy_tree_for_test
@@ -782,6 +783,61 @@ async def test_the_lock_file_and_other_project_tables_are_refused(env: Env) -> N
     reasons = {r.path: r.reason for r in records}
     assert "the app writes env/uv.lock" in reasons["env/uv.lock"]
     assert "only [project].dependencies" in reasons["env/pyproject.toml"]
+
+
+@pytest.mark.parametrize("edit", ["remove", "change", "add_pip"])
+async def test_a_reserved_entry_of_the_dependencies_is_refused(
+    env: Env, edit: str
+) -> None:
+    """S1 of the TASK-159 review: the agent cannot remove or change the
+    entry of the client library, and cannot add pip or uv. The package
+    steps never run, and the accepted bytes stay."""
+    agent = await env.agent()
+    tree = env.service.paths(agent.id).tree
+    path = tree / "env/pyproject.toml"
+    accepted = path.read_bytes()
+    lines = accepted.decode().splitlines(keepends=True)
+    [index] = [i for i, line in enumerate(lines) if line.strip().startswith('"hagent')]
+    if edit == "remove":
+        del lines[index]
+    elif edit == "change":
+        lines[index] = '    "hagent>=0",\n'
+    else:
+        lines.insert(index, '    "pip",\n')
+    path.write_text("".join(lines))
+    envs = FakeEnvs([])
+    checker = env.checker(envs)
+    [record] = await checker.check(agent, source="command")
+    assert not record.accepted
+    assert "belong to the app" in record.reason
+    assert envs.wanted == []
+    assert path.read_bytes() == accepted
+    snap, _config = await checker.snapshot(agent.id)
+    assert await snap.read("env/pyproject.toml") == accepted
+
+
+def test_env_problem_accepts_a_reserved_entry_with_other_spaces() -> None:
+    old = b'[project]\ndependencies = [\n    "hagent==1.0",\n    "numpy",\n]\n'
+    spaced = old.replace(b'"hagent==1.0"', b'" hagent==1.0 "')
+    assert env_problem(Change("env/pyproject.toml", old, spaced)) is None
+    assert wanted_requirements(Change("env/pyproject.toml", old, spaced)) == {}
+    removed = old.replace(b'    "hagent==1.0",\n', b"")
+    assert env_problem(Change("env/pyproject.toml", old, removed)) is not None
+
+
+async def test_an_ignored_core_table_makes_no_new_version(env: Env) -> None:
+    """N6 of the TASK-159 review: an old ``[core.approval]`` table changes
+    no field of the definition, so the change has no ``core`` flag and the
+    app writes no new definition version."""
+    agent = await env.agent()
+    path = env.service.paths(agent.id).tree / AGENT_TOML
+    path.write_text(path.read_text() + '\n[core.approval]\ntools = ["ha.*"]\n')
+    checker = env.checker()
+    [record] = await checker.check(agent, source="command")
+    assert record.accepted, record
+    assert "core" not in record.flags
+    await env.repos.idle()
+    assert (await env.reread(agent)).version == agent.version
 
 
 def test_wanted_requirements_refuses_a_url_and_the_client_library() -> None:

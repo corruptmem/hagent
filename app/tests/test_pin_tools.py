@@ -173,6 +173,50 @@ async def test_the_limit_of_open_pins(tmp_path: Path) -> None:
         assert len(await _rows(h, "code_chat_posts")) == store.MAX_OPEN_PINS
 
 
+async def test_the_stall_pin_goes_over_the_limit(tmp_path: Path) -> None:
+    """TASK-159 review N3: at the pin limit, the app still pins the stall
+    question of a goal."""
+    async with _harness(tmp_path) as h:
+        assert h.pins is not None
+        agent = await h.agent(kind="code")
+        for n in range(store.MAX_OPEN_PINS):
+            done = await h.call(agent, "self.pin", {"text": f"Q{n}", "title": "t"})
+            assert done.ok
+        pin_id = await h.pins.ask(agent, None, "Stalled. Go on?", store.STALL_TITLE)
+        open_pins = [r for r in await _rows(h, "code_pins") if r["unpinned_at"] is None]
+        assert len(open_pins) == store.MAX_OPEN_PINS + 1
+        assert pin_id in {r["id"] for r in open_pins}
+
+
+async def test_the_agent_cannot_unpin_the_stall_pin(tmp_path: Path) -> None:
+    """TASK-159 review N3: only the operator (an unpin or a reply) or
+    "Resume goal" ends the stall pin. The agent cannot use its title."""
+    async with _harness(tmp_path) as h:
+        assert h.pins is not None
+        agent = await h.agent(kind="code")
+        pin_id = await h.pins.ask(agent, None, "Stalled. Go on?", store.STALL_TITLE)
+        refused = await h.call(agent, "self.unpin", {"pin_id": pin_id})
+        assert not refused.ok
+        assert refused.error_code == "stall_pin"
+        [row] = await _rows(h, "code_pins")
+        assert row["unpinned_at"] is None
+        assert await h.pins.answered(agent.id, pin_id) is False
+        # The operator unpins it.
+        await h.pins.unpin_by_operator(agent.id, pin_id, None)
+        assert await h.pins.answered(agent.id, pin_id) is True
+        # "Resume goal" withdraws a second stall pin.
+        second = await h.pins.ask(agent, None, "Stalled again.", store.STALL_TITLE)
+        await h.pins.withdraw(agent.id, second)
+        rows = {r["id"]: r for r in await _rows(h, "code_pins")}
+        assert rows[second]["unpinned_at"] is not None
+        # The agent cannot make a pin with the stall title.
+        fake = await h.call(
+            agent, "self.pin", {"text": "Q?", "title": store.STALL_TITLE}
+        )
+        assert not fake.ok
+        assert fake.error_code == "invalid_arguments"
+
+
 async def test_a_dry_run_pins_nothing(tmp_path: Path) -> None:
     async with _harness(tmp_path) as h:
         agent = await h.agent(kind="code")

@@ -226,7 +226,9 @@ budget when the definition sets no budget of its own. An agent therefore cannot 
 outputs, store access, budget or other guardrails through any tool. An agent with the `manage` group can still
 change the definitions of other agents. No person approves such a change
 (TASK-159): the `manage` tool group is the scope, and the audit log
-records each change (section 8).
+records each change (section 8). `manage.update_agent` refuses a change
+of `operator_instructions` or `tools.manage` of another agent with
+`person_only_field`: only a person changes these fields.
 
 The installation settings belong to the user. Only the user changes the
 API keys. An agent with the `manage` group can change the other settings.

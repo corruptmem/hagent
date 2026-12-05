@@ -27,6 +27,9 @@ MAX_SPECIFIER_CHARS = 200
 REFUSED_PACKAGES = frozenset({"pip", "uv"})
 # Packages that the app installs itself: the client library of code agents.
 APP_PACKAGES = frozenset({"hagent"})
+# The packages whose entries belong to the app: an agent may not add,
+# remove or change an entry of these names (TASK-159).
+RESERVED_PACKAGES = REFUSED_PACKAGES | APP_PACKAGES
 # PEP 508 name.
 PACKAGE_NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?")
 # PEP 440 version specifiers, comma-separated: no URL, no marker, no extra.
@@ -60,6 +63,24 @@ class Package:
 
 def _invalid(text: str) -> RequirementError:
     return RequirementError([text])
+
+
+def requirement_name(text: str) -> str:
+    """The normalized package name at the start of the entry ``text``. The
+    function does not check the rest of the entry."""
+    text = text.strip()
+    end = 0
+    while end < len(text) and (text[end].isalnum() or text[end] in "._-"):
+        end += 1
+    return normalize(text[:end])
+
+
+def reserved_entries(entries: list[str]) -> list[str]:
+    """The entries of ``RESERVED_PACKAGES`` in ``entries``, stripped and
+    sorted."""
+    return sorted(
+        e.strip() for e in entries if requirement_name(e) in RESERVED_PACKAGES
+    )
 
 
 def parse_requirement(index: int, text: str) -> Package:

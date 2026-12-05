@@ -22,7 +22,9 @@
 --    migration moved the other pending questions already.
 -- 3. Write one denied row of tool_audit for each other pending request
 --    (held calls and questions) and for each pending change request, with
---    the reason code 'approvals_removed'. The audit log keeps them.
+--    the reason code 'approvals_removed'. The audit log keeps them. A
+--    request with such a row already (a second run after the revert) gets
+--    no second row.
 -- 4. Drop the tables approval_answers, approval_requests and code_requests.
 -- 5. Copy the settings 'approvals' and 'guard_judge_model' to
 --    settings_backup_task159, then delete them.
@@ -98,7 +100,13 @@ SELECT
     CASE WHEN r.origin = 'code' THEN 'code' END
 FROM approval_requests AS r
 WHERE r.status = 'pending'
-    AND r.id NOT IN (SELECT id FROM code_pins);
+    AND r.id NOT IN (SELECT id FROM code_pins)
+    -- A second run after the revert writes no second row.
+    AND NOT EXISTS (
+        SELECT 1 FROM tool_audit AS a
+        WHERE a.reason_code = 'approvals_removed'
+            AND json_extract(a.request, '$.approval_request_id') = r.id
+    );
 
 INSERT INTO tool_audit (created_at, finished_at, agent_id, agent_version,
                         invocation_id, tool, level, request, decision,
@@ -128,7 +136,13 @@ SELECT
     NULL
 FROM code_requests AS q
 WHERE q.status IN ('pending', 'applying')
-    AND EXISTS (SELECT 1 FROM agent_versions AS v WHERE v.agent_id = q.agent_id);
+    AND EXISTS (SELECT 1 FROM agent_versions AS v WHERE v.agent_id = q.agent_id)
+    -- A second run after the revert writes no second row.
+    AND NOT EXISTS (
+        SELECT 1 FROM tool_audit AS a
+        WHERE a.reason_code = 'approvals_removed'
+            AND json_extract(a.request, '$.change_request_id') = q.id
+    );
 
 -- 4. The removed tables.
 DROP TABLE approval_answers;

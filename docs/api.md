@@ -2082,6 +2082,8 @@ The rules reject:
   operator markers), or a removed marker;
 - a change of `env/uv.lock`, and a change of `env/pyproject.toml` outside
   `[project].dependencies`;
+- an added, removed or changed entry of `hagent`, `pip` or `uv` in
+  `[project].dependencies`: the app sets these entries;
 - a private skill with the name of a library skill or an app skill.
 
 When the guarded paths hold more than 2,000 files, the diff check accepts
@@ -5171,6 +5173,10 @@ Only code agents have these tools, in a turn (`self__pin`,
   `not_found`, as a missing ID does.
 - An agent has at most 20 open pins. A pin past the limit fails with
   `pin_limit` and posts nothing.
+- The stall pin of a goal (title "Goal paused: the agent needs the
+  operator") belongs to the app. The app pins it also past the limit.
+  `self.unpin` of the stall pin fails with `stall_pin`. `self.pin` with
+  its title fails with `invalid_arguments`.
 - A dry run (a test invocation) pins nothing. A shadow agent pins for
   real: a pin reaches the operator, not HA.
 - Each new pin sends one notice (see "Pin notice settings") and a `pins`

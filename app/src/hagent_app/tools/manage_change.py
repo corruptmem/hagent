@@ -26,10 +26,16 @@ Terms:
 - **Base token**: the part of the current state that the change depends
   on, for example the definition version.
 
-Limits: an agent cannot change its own core (``_own_core``), and only a
-person can change the settings of ``PERSON_ONLY_SETTINGS`` and
-``OPERATOR_ONLY_SETTINGS``. A change tool can change any other agent and
-the other installation settings.
+Limits: an agent cannot change its own core (``_own_core``). In another
+agent, it cannot change the fields of ``PERSON_ONLY_FIELDS``
+(``operator_instructions`` and ``tools.manage``). Only a person can change
+the settings of ``PERSON_ONLY_SETTINGS`` and ``OPERATOR_ONLY_SETTINGS``. A
+change tool can change the other fields of any other agent and the other
+installation settings.
+
+Remaining risk (TASK-159): no person checks a change before it takes
+effect. The audit log records each change. The automatic rollback does not
+watch a change of another agent.
 """
 
 from __future__ import annotations
@@ -328,6 +334,29 @@ def _own_core(ctx: ToolContext, agent_id: str) -> None:
         )
 
 
+# The definition fields that only a person changes in another agent
+# (TASK-159 review S2). ``operator_instructions`` is the protected
+# operator section of a code agent. ``tools.manage`` turns on the change
+# tools: two agents with it could otherwise widen each other.
+PERSON_ONLY_FIELDS = ("operator_instructions", "tools.manage")
+
+
+def _no_person_only_fields(plan: ChangePlan) -> None:
+    """Refuse a plan that changes a field of ``PERSON_ONLY_FIELDS``."""
+    paths = {str(c.get("path", "")) for c in plan.diff.get("changes", [])}
+    hit = sorted(
+        name
+        for name in PERSON_ONLY_FIELDS
+        if any(p == name or p.startswith(f"{name}.") for p in paths)
+    )
+    if hit:
+        raise ScopeDeniedError(
+            "person_only_field",
+            f"only a person changes {' and '.join(hit)} of an agent: "
+            "a person changes it in the management UI",
+        )
+
+
 def inherited_core_settings(definition: AgentDefinition) -> frozenset[str]:
     """The settings that would widen a guardrail of the agent's own core.
 
@@ -390,7 +419,10 @@ class UpdateAgent(ManageChangeTool):
         "change; null returns a field to its default; a list replaces the "
         "whole list. base_version is the version that you read. The change "
         "also covers the tool scopes. You cannot "
-        "change your own definition: a person owns it. "
+        "change your own definition: a person owns it. You cannot change "
+        "operator_instructions or tools.manage of another agent: only a "
+        "person changes them. No person checks your other changes before "
+        "they take effect; the audit log records each one. "
         "Send whole text values: read long text with manage.read_text."
     )
     args_model = UpdateAgentArgs
@@ -400,9 +432,11 @@ class UpdateAgent(ManageChangeTool):
     ) -> ChangePlan:
         _own_core(ctx, args.agent_id)
         _no_cut_text(args.changes, "changes")
-        return await writer.plan_update_agent(
+        plan = await writer.plan_update_agent(
             args.agent_id, args.base_version, args.changes
         )
+        _no_person_only_fields(plan)
+        return plan
 
 
 class CopyAgentArgs(Args):

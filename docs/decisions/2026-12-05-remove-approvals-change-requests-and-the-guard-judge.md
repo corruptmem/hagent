@@ -80,9 +80,20 @@ changes, the audit log and the pins.
 Tradeoffs:
 
 - An agent with the `manage` group changes other agents with no person in
-  between. The audit log and the rollback of pipeline changes stay. The
-  rollback still treats a `manage` change of another agent like a user
-  change and does not watch it.
+  between. Two limits stay:
+  - `manage.update_agent` refuses a change of `operator_instructions` or
+    of `tools.manage` of another agent (`person_only_field`). Only a
+    person changes these fields. So two agents with `manage` cannot
+    widen each other, and an agent cannot rewrite the operator section
+    of a code agent.
+  - An agent cannot change its own core (`core_owned_by_user`).
+- The remaining risk: each other `manage` change (for example a wider
+  scope of another agent) takes effect with no person in the loop. The
+  audit log records each change. The rollback still treats a `manage`
+  change of another agent like a user change and does not watch it.
+  `manage.create_agent` and `manage.copy_agent` can still make an agent
+  with the `manage` group. The operator gives the `manage` group only to
+  agents that the operator trusts.
 - A change of `[core]` that widens the reach of the agent is in force at
   once. The operator instructions ask the agent not to do this. The
   `reach` flag shows it after the fact.

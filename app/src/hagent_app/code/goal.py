@@ -85,6 +85,7 @@ from pydantic_ai.exceptions import ModelAPIError, UnexpectedModelBehavior
 from pydantic_ai.framing import register_tag, wrap
 from pydantic_ai_harness.planning import TaskStatus
 
+from hagent_app.pins import store as pin_store
 from hagent_app.providers.retry import agent_model
 from hagent_app.repos import brain
 from hagent_app.repos.tree import Refusal, read_file
@@ -487,7 +488,7 @@ STALL_QUESTION = (
     "do now? Your reply to this pin resumes the goal."
 )
 # The title of the stall pin (TASK-159).
-STALL_TITLE = "Goal paused: the agent needs the operator"
+STALL_TITLE = pin_store.STALL_TITLE
 STALL_NO_GOAL = "(no goal distilled yet)."
 # The repository event of an operator action that ends an escalation.
 RESUMED_EVENT = "goal_resumed"

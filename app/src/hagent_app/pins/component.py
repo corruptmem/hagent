@@ -205,11 +205,16 @@ class PinsComponent:
         message_id: str | None,
         text: str | None,
         title: str,
+        app: bool = False,
     ) -> dict[str, Any]:
         """Pin a chat message of the context agent, or post ``text`` and pin
-        it. Raise ``StoreError``."""
+        it. Raise ``StoreError``. ``app``: a pin of the app (the stall pin),
+        which may go over the pin limit and may use the stall title."""
         agent = ctx.agent
         clean = _checked(store.clean_title, title)
+        if not app and clean == store.STALL_TITLE:
+            msg = "the app keeps this title for its stall pin: use another title"
+            raise StoreError("invalid_arguments", msg)
         now = _now()
         turn_id = turn_of(agent.id, ctx.invocation_id)
         origin = "turn" if ctx.source == TURN_SOURCE else "code"
@@ -218,7 +223,8 @@ class PinsComponent:
             with transaction(conn):
                 target = message_id
                 if text is not None:
-                    if store.open_count(conn, agent.id) >= store.MAX_OPEN_PINS:
+                    full = store.open_count(conn, agent.id) >= store.MAX_OPEN_PINS
+                    if full and not app:
                         # Post nothing when the pin cannot follow.
                         raise store.PinError("pin_limit", _limit_text())
                     target = store.add_post(
@@ -231,7 +237,9 @@ class PinsComponent:
                         at=now,
                     )
                 assert target is not None  # noqa: S101 - the tool checks it
-                pin_id, new = store.pin(conn, agent.id, target, clean, now)
+                pin_id, new = store.pin(
+                    conn, agent.id, target, clean, now, limit=not app
+                )
                 return pin_id, target, new
 
         try:
@@ -249,13 +257,28 @@ class PinsComponent:
         }
 
     async def unpin_own(self, ctx: ToolContext, pin_id: str) -> dict[str, Any]:
-        """Unpin a pin of the context agent. Raise ``StoreError``."""
+        """Unpin a pin of the context agent. Raise ``StoreError``. The agent
+        cannot unpin the stall pin: the operator unpins it, replies to it or
+        resumes the goal (TASK-159 review N3)."""
         agent_id = ctx.agent.id
         now = _now()
+
+        def run(conn: Any) -> bool:
+            with transaction(conn):
+                found = conn.execute(
+                    "SELECT title FROM code_pins WHERE id = ? AND agent_id = ?",
+                    (pin_id, agent_id),
+                ).fetchone()
+                if found is not None and found[0] == store.STALL_TITLE:
+                    raise store.PinError(
+                        "stall_pin",
+                        "the stall pin waits for the operator: only the operator "
+                        "unpins it, replies to it or resumes the goal",
+                    )
+                return store.unpin(conn, agent_id, pin_id, store.AGENT_UNPIN, now)
+
         try:
-            changed = await self.db().run(
-                lambda c: store.unpin(c, agent_id, pin_id, store.AGENT_UNPIN, now)
-            )
+            changed = await self.db().run(run)
         except store.PinError as err:
             raise StoreError(err.code, err.message) from None
         if changed:
@@ -279,10 +302,10 @@ class PinsComponent:
         self, agent: Agent, invocation_id: str | None, text: str, title: str
     ) -> str:
         """Post ``text`` of the app in the chat of ``agent`` and pin it: the
-        stall question of a goal (TASK-159). Return the pin ID. Raise
-        ``StoreError``, for example at the pin limit."""
+        stall question of a goal (TASK-159). Return the pin ID. The pin may
+        go over the pin limit. Raise ``StoreError``."""
         ctx = ToolContext(agent, invocation_id=invocation_id, source=TURN_SOURCE)
-        pinned = await self.pin(ctx, message_id=None, text=text, title=title)
+        pinned = await self.pin(ctx, message_id=None, text=text, title=title, app=True)
         return str(pinned["pin_id"])
 
     async def withdraw(self, agent_id: str, pin_id: str) -> None:
