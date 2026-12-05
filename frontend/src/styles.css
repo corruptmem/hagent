@@ -6148,11 +6148,13 @@ button.turn-steps-toggle:hover:not(:disabled) {
   font-weight: var(--hg-font-weight-medium);
 }
 
+/* The rows line up with the title, after the icon tile. */
 .start-rows {
   display: flex;
   flex-direction: column;
   gap: 8px;
   margin: 0;
+  padding-left: 32px;
 }
 
 /* A label above its value, at every width. */
@@ -6164,9 +6166,12 @@ button.turn-steps-toggle:hover:not(:disabled) {
 }
 
 .start-row dt {
-  font-size: var(--hg-font-size-xs);
-  letter-spacing: var(--hg-letter-spacing-caps);
-  text-transform: uppercase;
+  font-size: var(--hg-font-size-s);
+}
+
+.start-row dt code {
+  padding: 0;
+  background: none;
 }
 
 .start-row dd {
@@ -6196,13 +6201,13 @@ button.turn-steps-toggle:hover:not(:disabled) {
   white-space: pre-wrap;
 }
 
+/* The case of an error: plain code text, as on the boards. */
 .start-case {
   max-height: 14em;
   margin: 0;
-  padding: 8px 10px;
+  padding: 0;
   overflow: auto;
-  border-radius: var(--hg-radius-m);
-  background: var(--hg-color-surface-code);
+  background: none;
   font-size: var(--hg-font-size-code);
   white-space: pre-wrap;
 }
@@ -6278,9 +6283,7 @@ button.turn-steps-toggle:hover:not(:disabled) {
 }
 
 .trigger-row dt {
-  font-size: var(--hg-font-size-xs);
-  letter-spacing: var(--hg-letter-spacing-caps);
-  text-transform: uppercase;
+  font-size: var(--hg-font-size-s);
 }
 
 /* A stopped or failed turn: one plain sentence in a red box. */
@@ -6568,6 +6571,10 @@ button.status-button[aria-expanded="true"] {
     padding: 2px 12px;
   }
 
+  .start-rows {
+    padding-left: 0;
+  }
+
   .status-pop {
     position: fixed;
     right: 12px;
@@ -6583,6 +6590,13 @@ button.status-button[aria-expanded="true"] {
   }
 
   .status-budget .meter-bar {
+    display: none;
+  }
+
+  /* At phone width the model name has the room. The picker shows the
+   * effort when it opens. */
+  .composer-row .model-chip > .dot,
+  .composer-row .model-chip > .dot + span {
     display: none;
   }
 }

@@ -369,7 +369,11 @@ function OldScheduleSection({ source }: { source: TranscriptSource }) {
       icon="clock"
       tone="neutral"
       label="Schedule from before triggers"
-      title="Schedule"
+      title={
+        <>
+          Schedule <code>schedule</code>
+        </>
+      }
       chips={<Chip>{TURN_TEXT.oldSchedule}</Chip>}
       meta={
         data.at ? (
