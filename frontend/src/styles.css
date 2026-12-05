@@ -6783,3 +6783,21 @@ button.status-button[aria-expanded="true"] {
     padding-inline: var(--hg-space-2);
   }
 }
+
+/* The chat text fades out above the composer. A mask fades the text
+ * itself, so no fill covers the page background. The bottom padding is
+ * as tall as the fade: at the end of the chat the last line is clear. */
+.chat-scroll {
+  --chat-fade: 28px;
+  padding-bottom: var(--chat-fade);
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    #000 calc(100% - var(--chat-fade)),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    #000 calc(100% - var(--chat-fade)),
+    transparent
+  );
+}
