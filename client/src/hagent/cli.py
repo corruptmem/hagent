@@ -3,8 +3,8 @@
 A command of a code turn (the ``run_command`` tool) runs ``hagent``. Each
 subcommand sends one call over the channel of the command
 (``hagent._socket``). The app runs it through its tool executor, as a call
-from code: the scope check, the audit log and the budget apply, and a call
-that needs approval fails with ``approval_required``.
+from code: the scope check, the audit log and the budget apply. The app
+has no approvals (TASK-159).
 
 The safe defaults:
 
@@ -172,9 +172,8 @@ COMMANDS: tuple[Command, ...] = (
     Command(
         ("operator", "request-call"),
         "operator.request_call",
-        "hagent operator request-call --tool ha.call_service --arguments "
-        '\'{"domain": "light", "service": "turn_on", "target": {"entity_id": '
-        '"light.room_a"}}\' --live',
+        "hagent operator request-call --tool ha.call_service --live",
+        summary="Removed (TASK-159): each call fails. Call the tool directly.",
     ),
     Command(
         ("logs", "invocations"),
@@ -212,15 +211,14 @@ GROUPS = {
     "llm": "Ask a chat model or a decision model, or list the models.",
     "output": "Set the values of an output of the agent.",
     "peer": "List the peer agents and send them a message.",
-    "operator": "Ask the operator for an approved call.",
+    "operator": "Removed tools. Use hagent self pin to ask the operator.",
     "self": "Pin a chat message for the operator, and list or unpin your pins.",
     "logs": "Read the invocation records of the agent code.",
 }
 LIVE_RULE = (
     "Live rule: this command writes. Without --live (or HAGENT_LIVE=1) it is a "
     "dry run: the app checks and records the write and does not make it. With "
-    "--live the write is real, under the normal checks. A call that needs "
-    "approval fails with approval_required."
+    "--live the write is real, under the normal checks."
 )
 READ_RULE = "This command only reads. It has no --live option."
 MODEL_RULE = (

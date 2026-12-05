@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import ConfigDict
+from pydantic import Field, JsonValue
 
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.tools.base import Args, Prepared, Tool, ToolContext, ToolEnv
@@ -39,23 +39,33 @@ REQUEST_CALL_REMOVED = (
 )
 
 
-class RemovedArgs(Args):
-    """Any arguments: a retired tool refuses each call with its message."""
+class AskArgs(Args):
+    """The old arguments of ``operator.ask``. The client library keeps the
+    old function signature, so old handler code gets ``tool_removed`` and
+    not a ``TypeError``. The app reads no field."""
 
-    model_config = ConfigDict(extra="allow", frozen=True)
+    question: str
+    options: list[JsonValue] = Field(default_factory=list)
+    multi_select: bool = False
+    allow_text: bool = True
+
+
+class RequestCallArgs(Args):
+    """The old arguments of ``operator.request_call``, for the same reason
+    as ``AskArgs``. The app never runs the inner call."""
+
+    tool: str
+    arguments: dict[str, JsonValue] = Field(default_factory=dict)
 
 
 class _Retired(Tool):
     group = "operator"
-    args_model = RemovedArgs
     message = ""
 
     def available(self, definition: AgentDefinition) -> bool:
         return definition.kind == "code"
 
-    async def authorize(
-        self, ctx: ToolContext, env: ToolEnv, args: RemovedArgs
-    ) -> Prepared:
+    async def authorize(self, ctx: ToolContext, env: ToolEnv, args: Args) -> Prepared:
         raise ScopeDeniedError("tool_removed", self.message)
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
@@ -66,6 +76,7 @@ class Ask(_Retired):
     """Retired (TASK-158): each call fails and names ``self.pin``."""
 
     name = ASK
+    args_model = AskArgs
     description = (
         "Removed. Do not call it: each call fails. To ask the operator, post "
         "the question in the chat and pin it with self.pin."
@@ -77,6 +88,7 @@ class RequestCall(_Retired):
     """Retired (TASK-159): each call fails and says to call the tool."""
 
     name = REQUEST_CALL
+    args_model = RequestCallArgs
     description = (
         "Removed. Do not call it: each call fails. Call the tool directly: "
         "the app has no approvals."

@@ -58,8 +58,6 @@ from test_tool_executor import (
     _resolve_args,
 )
 
-# The retired operator tools: each call fails with tool_removed.
-RETIRED = {"operator.ask", "operator.request_call"}
 # The refusals of an output file that come after the kind check.
 WORKSPACE_CODES = {"workspace_off", "output_format", "workspace_path"}
 # The self tools whose code form is an llm tool.
@@ -261,9 +259,7 @@ async def test_the_identity_comes_from_the_channel_not_the_arguments(
         for key in ("agent_id", "invocation_id"):
             h.reset()
             result = await calls.run(name, {key: "other"})
-            # A retired tool refuses each call (TASK-158, TASK-159).
-            expected = "tool_removed" if name in RETIRED else "invalid_arguments"
-            assert result.error_code == expected, (name, key)
+            assert result.error_code == "invalid_arguments", (name, key)
             assert h.store_calls() == []
     assert {e.invocation_id for e in await h.audit.entries(agent.id, 1000)} == {
         "inv-code"
