@@ -626,10 +626,12 @@ export const api = {
     ),
   /** Stop the running turn of a code agent (TASK-161). */
   stopTurn: (agentId: string) =>
-    request<{ agent_id: string; stopped: boolean }>(
-      "POST",
-      `${agentPath(agentId)}/conversation/stop`,
-    ),
+    request<{
+      agent_id: string;
+      stopped: boolean;
+      /** Why nothing stopped (docs/api.md). */
+      reason?: "idle" | "ending" | "compacting";
+    }>("POST", `${agentPath(agentId)}/conversation/stop`),
   chatReview: (agentId: string) =>
     request<{ invocation_id: string }>(
       "POST",

@@ -2973,16 +2973,29 @@ A different model does not use the prompt cache of the agent model.
 `POST api/agents/{id}/conversation/stop`
 
 Stops the running conversation turn of a code agent (TASK-161). The app
-cancels the turn. It does not queue the turn again. The chat messages of
-the turn end with the error `the operator stopped the turn`. Response
-(status 200):
+cancels the turn. It does not queue the turn again. The chat messages that
+started the turn end with the error `the operator stopped the turn`. A chat
+message that joined the turn after its start goes back to the pending wake
+and starts the next turn. Thus a pin reply that joined the turn is not
+lost. Response (status 200):
 
 ```json
 {"agent_id": "<32 hex>", "stopped": true}
 ```
 
-`stopped` is false when no turn runs. Errors: 404 `agent_not_found`; 409
-`not_code_agent`.
+When nothing stops, `stopped` is false and `reason` tells why:
+
+| `reason` | Meaning |
+| --- | --- |
+| `idle` | No turn runs. |
+| `ending` | The turn returned, and the app stores its result. The turn ends normally. |
+| `compacting` | Only a cache expiry compaction runs. A Stop does not cancel it. |
+
+```json
+{"agent_id": "<32 hex>", "stopped": false, "reason": "ending"}
+```
+
+Errors: 404 `agent_not_found`; 409 `not_code_agent`.
 
 #### Run a review now
 

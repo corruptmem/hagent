@@ -20,10 +20,12 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import pytest
+from hagent_app.agents.models import Agent
 from hagent_app.chat import component as chat_component
 from hagent_app.chat.model_choice import Choice, ModelChoiceCheck, parse
 from hagent_app.code.message_model import (
@@ -33,14 +35,21 @@ from hagent_app.code.message_model import (
     wake_model,
     with_chat_model,
 )
-from hagent_app.code.waker import OPERATOR_STOPPED, TurnOutcome
+from hagent_app.code.waker import (
+    OPERATOR_STOPPED,
+    STOP_COMPACTING,
+    STOP_ENDING,
+    STOP_IDLE,
+    TurnOutcome,
+)
 from hagent_app.code.wakes import Wake
 from hagent_app.http.errors import ApiError
 from hagent_app.storage import Database
+from helpers.wait import wait_until
 from test_chat import Env as ChatEnv
 from test_chat import chat_env
 from test_code_conversation import Rig, rig
-from test_code_wakes import Env, _inbox, _make_env
+from test_code_wakes import Env, InboxStarter, _inbox, _make_env
 
 __all__ = ["rig"]
 
@@ -341,9 +350,130 @@ async def test_the_operator_stop_ends_the_turn_and_puts_nothing_back(
     future = await wenv.waker.send_chat(agent.id, "inv-1", "one")
     await asyncio.sleep(0)
     assert wenv.waker.running(agent.id)
-    assert await wenv.waker.stop_by_operator(agent.id)
+    assert await wenv.waker.stop_by_operator(agent.id) is None
     reply = await asyncio.wait_for(future, 5)
     assert (reply.ok, reply.error) == (False, OPERATOR_STOPPED)
     assert (await wenv.pending(agent)).empty()
     assert not wenv.waker.running(agent.id)
-    assert not await wenv.waker.stop_by_operator(agent.id)
+    assert await wenv.waker.stop_by_operator(agent.id) == STOP_IDLE
+
+
+@dataclass
+class _JoinThenWait(InboxStarter):
+    """The first turn takes the new reasons once (``deliver``), then waits
+    for ``hold``. The later turns end at once."""
+
+    hold: asyncio.Event = field(default_factory=asyncio.Event)
+
+    async def __call__(self, agent: Agent, wake: Wake, turn_id: int) -> TurnOutcome:
+        outcome = await super().__call__(agent, wake, turn_id)
+        if len(self.turns) == 1:
+            await self.hold.wait()
+        return outcome
+
+
+async def test_the_operator_stop_puts_back_a_message_that_joined(wenv: Env) -> None:
+    """Review nit 4: a message that joined the running turn after its start
+    (a pin reply, for example) goes back and starts the next turn. The
+    message that started the stopped turn ends with the stop error."""
+    starter = _JoinThenWait(outcome=TurnOutcome(reply="the answer"), waker=wenv.waker)
+    wenv.waker.starter = starter
+    agent = await wenv.agent()
+    first = await wenv.waker.send_chat(agent.id, "inv-1", "one")
+    await asyncio.sleep(0)
+    assert wenv.waker.running(agent.id)
+    second = await wenv.waker.send_chat(agent.id, "inv-2", "two")
+    starter.ready.set()
+    await wait_until(lambda: bool(starter.joined))
+    [joined] = starter.joined
+    assert joined is not None
+    assert [m["invocation_id"] for m in joined.chat] == ["inv-2"]
+    assert await wenv.waker.stop_by_operator(agent.id) is None
+    reply = await asyncio.wait_for(first, 5)
+    assert (reply.ok, reply.error) == (False, OPERATOR_STOPPED)
+    reply = await asyncio.wait_for(second, 5)
+    assert (reply.ok, reply.text) == (True, "the answer")
+    await wenv.waker.idle()
+    assert [[m["invocation_id"] for m in t[1].chat] for t in starter.turns] == [
+        ["inv-1", "inv-2"],
+        ["inv-2"],
+    ]
+    assert (await wenv.pending(agent)).empty()
+
+
+async def test_the_operator_stop_does_not_stop_an_ending_turn(wenv: Env) -> None:
+    """Review S3: a turn that returned and stores its result ends normally.
+    The stop says ``ending`` and cancels nothing."""
+    wenv.starter.gate = asyncio.Event()
+    agent = await wenv.agent()
+    future = await wenv.waker.send_chat(agent.id, "inv-1", "one")
+    await asyncio.sleep(0)
+    state = wenv.waker._state(agent.id)
+    state.ending = True
+    assert await wenv.waker.stop_by_operator(agent.id) == STOP_ENDING
+    assert state.stop is None
+    state.ending = False
+    wenv.starter.gate.set()
+    reply = await asyncio.wait_for(future, 5)
+    assert reply.ok
+
+
+async def test_the_operator_stop_does_not_cancel_a_compaction(wenv: Env) -> None:
+    """Review S3: only a cache expiry compaction runs. The stop says
+    ``compacting`` and does not cancel it."""
+    wenv.starter.gate = asyncio.Event()
+    agent = await wenv.agent()
+    future = await wenv.waker.send_chat(agent.id, "inv-1", "one")
+    await asyncio.sleep(0)
+    state = wenv.waker._state(agent.id)
+    state.compacting = True
+    assert await wenv.waker.stop_by_operator(agent.id) == STOP_COMPACTING
+    assert state.task is not None
+    assert not state.task.cancelled()
+    state.compacting = False
+    wenv.starter.gate.set()
+    assert (await asyncio.wait_for(future, 5)).ok
+
+
+async def test_the_stop_route(wenv: Env) -> None:
+    """Review S3: 404 for an unknown agent, 409 for a pipeline agent,
+    ``stopped: false`` with the reason ``idle`` when no turn runs, and
+    ``stopped: true`` for a running turn."""
+    from aiohttp.test_utils import TestClient, TestServer  # noqa: PLC0415
+    from hagent_app.code.api import CodeApi  # noqa: PLC0415
+    from hagent_app.http import HttpServer  # noqa: PLC0415
+
+    agent = await wenv.agent()
+    pipeline = await wenv.agent(kind="pipeline", name="Pipeline")
+    http = HttpServer(host="127.0.0.1", port=0)
+    http.add_routes(CodeApi(lambda: wenv.db, lambda: wenv.waker).routes())
+    path = f"/api/agents/{agent.id}/conversation/stop"
+    async with TestClient(TestServer(http.make_app())) as client:
+        resp = await client.post(f"/api/agents/{'0' * 32}/conversation/stop")
+        assert resp.status == 404
+        resp = await client.post(f"/api/agents/{pipeline.id}/conversation/stop")
+        assert resp.status == 409
+        assert (await resp.json())["error"]["code"] == "not_code_agent"
+        resp = await client.post(path)
+        assert resp.status == 200
+        assert await resp.json() == {
+            "agent_id": agent.id,
+            "stopped": False,
+            "reason": "idle",
+        }
+        wenv.starter.gate = asyncio.Event()
+        future = await wenv.waker.send_chat(agent.id, "inv-1", "one")
+        await asyncio.sleep(0)
+        state = wenv.waker._state(agent.id)
+        state.ending = True
+        resp = await client.post(path)
+        assert await resp.json() == {
+            "agent_id": agent.id,
+            "stopped": False,
+            "reason": "ending",
+        }
+        state.ending = False
+        resp = await client.post(path)
+        assert await resp.json() == {"agent_id": agent.id, "stopped": True}
+        reply = await asyncio.wait_for(future, 5)
+        assert reply.error == OPERATOR_STOPPED

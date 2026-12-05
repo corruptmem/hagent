@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
@@ -178,8 +178,11 @@ class CodeApi:
     async def stop_turn(self, request: web.Request) -> web.Response:
         """Stop the running turn of one code agent (TASK-161)."""
         agent_id = await self._code_agent(request)
-        stopped = await self._wake_service().stop_by_operator(agent_id)
-        return json_response({"agent_id": agent_id, "stopped": stopped})
+        reason = await self._wake_service().stop_by_operator(agent_id)
+        body: dict[str, Any] = {"agent_id": agent_id, "stopped": reason is None}
+        if reason is not None:
+            body["reason"] = reason
+        return json_response(body)
 
     def _database(self) -> Database:
         db = self._db()

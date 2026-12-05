@@ -392,6 +392,9 @@ class _Started:
     # An operator turn (TASK-142): chat messages only, while the budget of
     # the agent is spent. Its calls skip the budget of the agent.
     operator: bool = False
+    # The chat messages that started the turn. The others joined it later
+    # (``deliver``): an operator stop puts those back (TASK-161).
+    first_chat: frozenset[str] = frozenset()
 
 
 @dataclass(slots=True)
@@ -881,6 +884,10 @@ def _chat_ids(wake: Wake) -> list[str]:
 # messages of the stopped turn.
 OPERATOR_STOP = "operator"
 OPERATOR_STOPPED = "the operator stopped the turn"
+# Why an operator stop stopped nothing.
+STOP_IDLE = "idle"
+STOP_ENDING = "ending"
+STOP_COMPACTING = "compacting"
 
 
 class Waker:
@@ -1259,13 +1266,35 @@ class Waker:
         self._publish(agent_id, "turn_ended")
         return True
 
-    async def stop_by_operator(self, agent_id: str) -> bool:
+    async def stop_by_operator(self, agent_id: str) -> str | None:
         """Stop the running turn of an agent for the operator (TASK-161,
         the Stop button of the chat). The turn ends ``interrupted``. Unlike
-        ``stop_turn`` for an app stop, it puts no reason back and does not
-        resume: its chat messages end with the error ``OPERATOR_STOPPED``.
-        Return True if a turn stopped."""
-        return await self.stop_turn(agent_id, OPERATOR_STOP)
+        ``stop_turn`` for an app stop, it does not resume, and it puts back
+        only the chat messages that joined the turn after its start: they
+        start the next turn. The messages that started the turn end with
+        the error ``OPERATOR_STOPPED``.
+
+        Return ``None`` if the turn stopped, else the reason why nothing
+        stopped: ``idle`` (no turn runs), ``ending`` (the turn returned and
+        the app stores its result) or ``compacting`` (only a cache expiry
+        compaction runs: an operator stop does not cancel it)."""
+        state = self._states.get(agent_id)
+        if state is None:
+            return STOP_IDLE
+        async with state.lock:
+            task = state.task
+            if task is None or task.done():
+                return STOP_IDLE
+            if state.compacting:
+                return STOP_COMPACTING
+            if state.ending:
+                return STOP_ENDING
+            state.stop = OPERATOR_STOP
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        _LOG.info("code agent %s: the operator stopped the running turn", agent_id)
+        self._publish(agent_id, "turn_ended")
+        return None
 
     async def stop_turns(self, cause: str) -> int:
         """Stop the running turn of each agent (``stop_turn``). Each agent
@@ -1430,7 +1459,12 @@ class Waker:
                     # here.
                     return None
                 turn_id = wake_store.start_turn(conn, agent_id, now.isoformat(), turn)
-                return _Started(turn_id, turn, operator=operator)
+                return _Started(
+                    turn_id,
+                    turn,
+                    operator=operator,
+                    first_chat=frozenset(_chat_ids(turn)),
+                )
 
         state = self._state(agent_id)
         async with state.lock:
@@ -1560,10 +1594,15 @@ class Waker:
                         reloaded=False,
                         error=None if stop is None else f"stopped: {stop}",
                     )
-                    # The operator stop (TASK-161) puts nothing back: the
-                    # operator asked for the end of this work.
-                    kept = stop != OPERATOR_STOP and _requeue(
-                        conn, agent.id, _without(wake, dropped), ended
+                    # The operator stop (TASK-161) puts back only the chat
+                    # messages that joined the turn after its start: the
+                    # operator asked for the end of the work that runs, not
+                    # of a later message (a pin reply, for example).
+                    back = _without(wake, dropped)
+                    if stop == OPERATOR_STOP:
+                        back = _without(back, started.first_chat)
+                    kept = _requeue(conn, agent.id, back, ended) and (
+                        stop != OPERATOR_STOP or bool(back.chat)
                     )
                     if stop is None:
                         _resume(
@@ -1585,7 +1624,15 @@ class Waker:
                 state.reloaded = False
             state.stop = None
             error = OPERATOR_STOPPED if stop == OPERATOR_STOP else "interrupted"
-            self._settle_chat(started, TurnOutcome(ok=False, error=error), kept)
+            self._settle_chat(
+                started,
+                TurnOutcome(ok=False, error=error),
+                kept,
+                ended=started.first_chat if stop == OPERATOR_STOP else None,
+            )
+            if stop == OPERATOR_STOP and kept:
+                # The put-back messages start the next turn.
+                self._spawn(self._after(agent.id))
             raise
         except Exception as err:
             _LOG.exception("code agent %s: the conversation turn failed", agent.id)
@@ -1684,15 +1731,24 @@ class Waker:
                 # waits for it too, and frees the chat queue (TASK-151).
                 self._mark_held(agent.id, BUDGET_HELD)
 
-    def _settle_chat(self, started: _Started, outcome: TurnOutcome, kept: bool) -> None:
+    def _settle_chat(
+        self,
+        started: _Started,
+        outcome: TurnOutcome,
+        kept: bool,
+        *,
+        ended: frozenset[str] | None = None,
+    ) -> None:
         """End or reopen the chat tickets of a turn that ended. ``kept``: a
-        failed turn put its chat messages back into the pending wake."""
+        failed turn put its chat messages back into the pending wake.
+        ``ended``: only these messages end; the others went back (an
+        operator stop)."""
         for ident in _chat_ids(started.wake):
             wait = self._chats.get(ident)
             if wait is None or wait.future.done():
                 self._chats.pop(ident, None)
                 continue
-            if outcome.ok or not kept:
+            if outcome.ok or not kept or (ended is not None and ident in ended):
                 del self._chats[ident]
                 error = None
                 if outcome.error == OPERATOR_STOPPED:
