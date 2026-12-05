@@ -1,0 +1,1 @@
+- The message box lines up with the text column of the chat on desktop and on a phone.
