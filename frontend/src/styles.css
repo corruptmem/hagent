@@ -5907,3 +5907,93 @@ button.turn-steps-toggle:hover:not(:disabled) {
   font-size: 13px;
   white-space: pre-wrap;
 }
+
+/* Touch targets of 44 px on a phone. A transparent border grows the tap
+ * area of a small pill or a round button; the visible shape stays. */
+@media (max-width: 720px) {
+  button.marker-pill,
+  .composer .composer-send {
+    border: 9px solid transparent;
+    background-clip: padding-box;
+    min-height: 44px;
+    margin-block: -9px;
+  }
+
+  .composer .composer-send {
+    width: 50px;
+    min-width: 50px;
+    height: 50px;
+    margin: -9px -9px -9px 0;
+    border-width: 9px;
+  }
+
+  button.turn-steps-toggle,
+  .turn-steps-bar .steps-stop,
+  .pinned-bar-actions button,
+  .pin-actions button,
+  button.pinned-bar-title,
+  button.reply-line {
+    min-height: 44px;
+  }
+
+  .pinned-bar-actions .icon-only,
+  .pin-actions .icon-only {
+    min-width: 44px;
+  }
+}
+
+/* The pinned bar on a phone: the head with the pin steps on the first
+ * row; the title with Reply and Unpin on the second row. */
+@media (max-width: 720px) {
+  .pinned-bar {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      "icon head head"
+      "icon title actions"
+      "icon missing missing";
+    align-items: center;
+    column-gap: 10px;
+    row-gap: 0;
+  }
+
+  .pinned-bar > .pin-icon {
+    grid-area: icon;
+    align-self: start;
+  }
+
+  .pinned-bar-main {
+    display: contents;
+  }
+
+  .pinned-bar-head {
+    grid-area: head;
+    flex-wrap: nowrap;
+  }
+
+  .pinned-bar-head .pinned-bar-step {
+    margin-left: auto;
+  }
+
+  .pinned-bar-head .pinned-bar-step button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  button.pinned-bar-title {
+    grid-area: title;
+    display: block;
+    overflow: hidden;
+    text-align: left;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .pinned-bar .pin-missing {
+    grid-area: missing;
+  }
+
+  .pinned-bar-actions {
+    grid-area: actions;
+  }
+}

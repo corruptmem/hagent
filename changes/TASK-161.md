@@ -1,6 +1,9 @@
 - The management UI has a new frame. One top bar holds the logo, an agent drop-down (mode, kind and today's cost), the Chat, Code and Report tabs, the connection status and a settings gear. The sidebar, the Inspect area and the Test screen are gone.
 - The Goal, Outputs, Triggers, Definition, Permissions, Knowledge and Skills tabs are slash commands in the chat. `/shadow`, `/live`, `/enable`, `/disable` and `/compact` run from the composer. The old routes redirect.
 - The Report tab replaces the Invocations and Cost tabs: the totals of the last 24 hours, the cost of each day and the runs with their traces.
-- The chat shows what started each turn ("Responding to operator", "Trigger", "Resumed"), a trigger card with the full trigger details, and a Stop button while a turn runs. A reply to a pin has "Unpin after sending".
+- The chat shows what started each turn ("Responding to operator", "Trigger", "Resumed") as a marker. The trigger marker opens a card with the full trigger details.
+- The steps of a turn are one bar: the work time, the step count, the failed steps, the model and the cost. Open, the bar shows groups of steps with their durations, the changed files, the failed tests and the running command. While a turn runs, the bar shows the current step, the cost so far and Stop.
+- The pinned bar shows one pin at a time with Reply and Unpin. A pinned message has a ring and its own Reply and Unpin. A reply to a pin has a reply line, and "Unpin after sending" is in the composer toolbar.
+- The transcript gives each step the time of its response and of its result (`at`, `ended_at`), and the reply source of a pin reply gives the pin time and whether the reply closed the pin.
 - The operator can choose the model and the reasoning effort of a chat message. The app checks the choice: an unknown or disallowed model, or an effort that the model does not take, gets 422.
 - Settings has a theme setting: Light, Dark or System, kept in each browser.

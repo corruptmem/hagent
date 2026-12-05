@@ -566,11 +566,63 @@ shows the model and the reasoning effort of the next messages.
   message"). The transcript shows the model of a message under its
   bubble.
 
-### Pins in the composer
+### Turns of a code agent
 
-"Reply" on a pin puts the composer in reply mode. The reply strip names
-the pin and has "Unpin after sending". A sent reply shows a "Reply to"
-line that scrolls to the pin.
+The chat of a code agent (`src/screens/chat/Transcript.tsx`) follows the
+design boards Refined-Chat, Refined-States and Refined-Triggers
+(TASK-161). A **step** is one tool call, tool result, compaction or note
+of a turn. Thinking is not a step: it shows only in the calls of a group
+and in the trace.
+
+- A **marker** is a centred pill on a divider line. It says what started
+  the turn: "Responding to operator", "Trigger `id`" or "Resumed".
+- The trigger marker opens the **trigger card** (`TriggerCard.tsx`): the
+  type and the delivery, the schedule or the watched entities, the fire
+  time with the due and next due time, the merged changes, the
+  instructions and the data. "Edit in /triggers" opens the triggers
+  view.
+- The texts of the agent show as paragraphs. Under them, one **steps
+  bar** (`TurnSteps.tsx`) shows the work time, the step count, the
+  failed steps, the model and the cost. The bar is closed by default.
+- Open, the bar shows **groups**: runs of consecutive steps of one kind
+  (`stepGroups.ts`), with a friendly name, a count, a status mark and a
+  duration. A group shows detail lines only when it has them: the files
+  with their added and removed lines, the failed test and its
+  assertion, the running command. A click on a group shows its calls
+  with their arguments and results. "Open trace" links to the trace.
+- A `run_command` result that ends with a non-zero `[exit code: N]` is a
+  failed step.
+- The durations come from the step times of the transcript (`at` and
+  `ended_at` of a part, `docs/api.md`). A turn stored before these
+  fields shows no durations.
+- While a turn runs, the bar shows a spinner, the current step, the step
+  count, the cost so far and Stop.
+- A quiet line under the turn shows the agent name and the start and end
+  time.
+- A message of the operator is a card bubble with "You · time" under
+  it. The line names the model only when it is not the agent default.
+
+### Pins in the chat
+
+- The **pinned bar** shows one open pin at a time: "Waiting for you",
+  its age, "1 of N", the title, Reply and Unpin. The title scrolls to
+  the pinned message. When the chat does not show the message, the bar
+  shows its text.
+- A pinned message has an accent ring, the badge "Pinned · Waiting for
+  you", and Reply and Unpin under it.
+- Reply puts the composer in reply mode. The reply strip says "Replying
+  to pin · title" and has Cancel. "Unpin after sending" is in the
+  composer toolbar and is on by default.
+- A sent reply has a reply line above its bubble: "Reply to pin" and the
+  pin with its title, author and time. It scrolls to the pin. The line
+  under the bubble says "pin closed" when the reply closed the pin.
+
+### Composer
+
+The composer is one rounded box: the text on top, the toolbar under it.
+The toolbar has "/" (the command palette), the model chip, the context
+ring with its percentage, and the round send button. Ctrl+Enter
+(Cmd+Enter on a Mac) sends; the placeholder and the send tooltip say so.
 
 ### Code view
 
