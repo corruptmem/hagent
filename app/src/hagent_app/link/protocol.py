@@ -1,4 +1,4 @@
-"""Messages of the integration link, version 1, revision 10. See ``docs/link.md``.
+"""Messages of the integration link, version 1, revision 11. See ``docs/link.md``.
 
 Each message is one JSON object in one WebSocket text frame. ``type`` names
 the message. A command from the integration has an integer ``id``. The app
@@ -30,9 +30,12 @@ from hagent_app.turns.models import Attachment
 # outputs and devices of a code agent in shadow mode as in live mode. It
 # adds no field, so an integration of each revision reads it; TASK-152:
 # revision 9 adds the output field ``attributes``; TASK-153: revision 10
-# adds the run durations ``last_invocation`` and ``last_turn``).
+# adds the run durations ``last_invocation`` and ``last_turn``; TASK-158:
+# revision 11 adds the open pins ``pins`` of a code agent).
 PROTOCOL_VERSION = 1
-PROTOCOL_REVISION = 10
+PROTOCOL_REVISION = 11
+# The snapshot field of the open pins of a code agent (revision 11).
+PINS = "pins"
 # The snapshot fields of the run durations (revision 10, TASK-153).
 LAST_INVOCATION = "last_invocation"
 LAST_TURN = "last_turn"
@@ -243,6 +246,7 @@ def agent_snapshot(  # noqa: PLR0913
     budgets: list[dict[str, Any]] | None = None,
     devices: list[dict[str, Any]] | None = None,
     durations: Mapping[str, Mapping[str, Any] | None] | None = None,
+    pins: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The ``agent`` object of the ``hello`` and ``agent`` messages.
 
@@ -275,6 +279,10 @@ def agent_snapshot(  # noqa: PLR0913
     ``last_turn`` to their duration objects or ``None`` (revision 10,
     TASK-153, ``link/durations.py``). A key that is not in the map stays
     out of the snapshot: the app could not read it.
+
+    ``pins`` holds the open pins of a code agent (revision 11, TASK-158):
+    ``open`` (the count) and ``titles``. ``None`` leaves the field out: the
+    agent is not a code agent, or the app could not read the pins.
     """
     definition = agent.definition
     snapshot = {
@@ -302,6 +310,8 @@ def agent_snapshot(  # noqa: PLR0913
         snapshot["budgets"] = [dict(b) for b in budgets]
     for key, value in (durations or {}).items():
         snapshot[key] = None if value is None else dict(value)
+    if pins is not None and definition.kind == "code":
+        snapshot[PINS] = dict(pins)
     return snapshot
 
 

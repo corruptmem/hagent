@@ -36,8 +36,9 @@ Terms:
   request to the operator, or the verifier judged a claim. Without one,
   the verifier rejects the answer and names these ways out. No count of
   rejections ends a turn ok.
-- **Open request** (TASK-86): a question of the agent to the operator
-  (``operator__ask``) or a held call that waits for a decision. It does
+- **Open request** (TASK-86): an open pin of the agent (TASK-158,
+  ``self__pin``), a question of the app to the operator, or a held call
+  that waits for a decision. It does
   not pause the goal: the agent goes on with the other work. The agent
   does not ask again in each turn: an open request is a turn-end state.
   A turn that only waits on an open request is still an idle turn, unless
@@ -532,13 +533,14 @@ WAYS_OUT = (
     "The turn ends only after one of these: complete a milestone of the plan "
     "(mark it completed); mark each open milestone that waits for time or "
     "outside data with `wait_for_milestone`; call `claim_goal_done` when each "
-    "criterion is met; or, when you cannot go on without the operator, ask "
-    "with `operator__ask` (once: an open question also ends the turn)."
+    "criterion is met; or, when you cannot go on without the operator, post "
+    "the question in the chat and pin it with `self__pin` (once: an open pin "
+    "also ends the turn)."
 )
 DISTIL_WAYS_OUT = (
     "The turn ends only after `set_goal`. When the operator instructions give "
-    "no goal that you can distil, ask the operator with `operator__ask` "
-    "(once: an open question also ends the turn)."
+    "no goal that you can distil, post a question to the operator in the chat "
+    "and pin it with `self__pin` (once: an open pin also ends the turn)."
 )
 NUDGE_GAP = "No milestone of the plan was completed in this turn. " + WAYS_OUT
 CLAIM_JUDGED = (

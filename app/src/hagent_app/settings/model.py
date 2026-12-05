@@ -36,6 +36,8 @@ from hagent_app.skills_library import unknown_names
 
 USER_ID = re.compile(r"[0-9a-f]{32}")
 MOBILE_SERVICE = re.compile(r"mobile_app_[a-z0-9_]+")
+# A notify service of HA, without the ``notify.`` domain (TASK-158).
+NOTIFY_SERVICE = re.compile(r"[a-z0-9_]{1,128}")
 PRICE_KEY = re.compile(r"[a-z0-9_-]+:\S+")
 MAX_APPROVAL_TIMEOUT = 3600.0
 # The default quota of an agent workspace in MiB (design section 13.5).
@@ -113,6 +115,7 @@ SETTING_NAMES = (
     "allowed_models",
     "guard_judge_model",
     "library_skills_default",
+    "pin_notify",
 )
 # The settings that only a person changes (design-code-first section 17).
 # An agent cannot change them, also with the manage group and approval.
@@ -128,6 +131,8 @@ OPERATOR_ONLY_SETTINGS = frozenset(
         "allowed_models",
         "guard_judge_model",
         "library_skills_default",
+        # TASK-158: the targets of the pin notices.
+        "pin_notify",
     }
 )
 
@@ -260,6 +265,43 @@ class ApprovalSettings(_Strict):
             raise ValueError(msg)
 
 
+class PinNotifySettings(_Strict):
+    """The targets of the notice of a new pin of a code agent (TASK-158).
+
+    - ``users``: HA user IDs (32 hexadecimal characters). The notice goes
+      to their phones (the person chain of the phone notifier).
+    - ``services``: notify services of HA, with or without the domain
+      ``notify.``. The notice goes to each one directly.
+
+    Both lists empty: the app sends no notice.
+    """
+
+    users: list[str] = Field(default_factory=list, max_length=50)
+    services: list[str] = Field(default_factory=list, max_length=50)
+
+    @model_validator(mode="after")
+    def _check(self) -> PinNotifySettings:
+        for user_id in self.users:
+            if not USER_ID.fullmatch(user_id):
+                msg = f"users: {user_id!r} is not an HA user ID"
+                raise ValueError(msg)
+        if len(set(self.users)) != len(self.users):
+            msg = "users: each user can appear once"
+            raise ValueError(msg)
+        names = []
+        for service in self.services:
+            name = service.removeprefix("notify.")
+            if not NOTIFY_SERVICE.fullmatch(name):
+                msg = f"services: {service!r} is not a notify service of HA"
+                raise ValueError(msg)
+            names.append(name)
+        if len(set(names)) != len(names):
+            msg = "services: each service can appear once"
+            raise ValueError(msg)
+        object.__setattr__(self, "services", names)
+        return self
+
+
 class SettingsPatch(_Strict):
     """A change to the settings. A field set to ``null`` returns to the default."""
 
@@ -311,6 +353,8 @@ class SettingsPatch(_Strict):
     library_skills_default: (
         Annotated[list[SkillName], Field(max_length=MAX_LIBRARY_SKILLS)] | None
     ) = None
+    # TASK-158: the targets of the pin notices. ``None``: no notice.
+    pin_notify: PinNotifySettings | None = None
 
     @model_validator(mode="after")
     def _check(self) -> SettingsPatch:

@@ -128,16 +128,30 @@ class ChatComponent:
 
     # ------------------------------------------------------------ actions
 
-    async def send(self, agent_id: str, text: str) -> dict[str, Any]:
+    async def send(
+        self,
+        agent_id: str,
+        text: str,
+        *,
+        reply_to: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         """Submit one chat message. Return the invocation ID at once, and
-        for a code agent the state of its turn (``turn``)."""
+        for a code agent the state of its turn (``turn``).
+
+        ``reply_to`` marks a reply of the operator to a pin of a code agent
+        (TASK-158, ``pins/component.py``): the pin, its title and the quoted
+        message. The caller data keeps it, so the turn input names the pin.
+        """
         agent = await self.enabled_agent(agent_id)
+        caller: dict[str, Any] = {"chat": True}
+        if reply_to is not None:
+            caller[queries.REPLY_TO] = reply_to
         request = InvocationRequest(
             agent_id,
             queries.CHAT_SOURCE,
             text=text,
             conversation_id=queries.CHAT_CONVERSATION,
-            caller={"chat": True},
+            caller=caller,
             # A person sent the message (TASK-142): the turn runs while the
             # daily budget of the agent is spent.
             operator=True,

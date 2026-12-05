@@ -98,6 +98,7 @@ from hagent_app.tools.manage_change import MANAGE_CHANGE_TOOLS
 from hagent_app.tools.operator_tools import OPERATOR_TOOLS
 from hagent_app.tools.output_tools import OUTPUT_TOOLS
 from hagent_app.tools.peer_tools import PEER_TOOLS
+from hagent_app.tools.pin_tools import PIN_TOOLS
 from hagent_app.tools.pipeline_tools import PIPELINE_TOOLS
 from hagent_app.tools.registry import RegistryUnavailableError
 from hagent_app.tools.sandbox_tools import SANDBOX_TOOLS
@@ -137,6 +138,7 @@ ALL_TOOLS: tuple[Tool, ...] = (
     + FORK_TOOLS
     + OUTPUT_TOOLS
     + OPERATOR_TOOLS
+    + PIN_TOOLS
 )
 # The tools that the code of a code agent can call through the client
 # library (design-code-first 10.3). The app enforces this set: the worker is
@@ -162,9 +164,14 @@ CODE_TOOL_NAMES: frozenset[str] = frozenset(
         "output.set",
         "peer.list",
         "peer.send",
-        # TASK-86: asynchronous requests to the operator.
+        # TASK-86: asynchronous requests to the operator. TASK-158 retired
+        # operator.ask: each call fails and names self.pin.
         "operator.ask",
         "operator.request_call",
+        # TASK-158: the pins of chat messages for the operator.
+        "self.pin",
+        "self.unpin",
+        "self.list_pins",
     }
 )
 # The origin of a call from code (``ToolContext.origin``). ``code/calls.py``

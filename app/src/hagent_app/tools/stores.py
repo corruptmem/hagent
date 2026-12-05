@@ -421,14 +421,32 @@ class OperatorAccess(Protocol):
     method acts; a tool calls it only in ``run``. A refusal raises
     ``ToolUnavailableError``."""
 
-    async def ask(self, ctx: Any, question: dict[str, Any]) -> dict[str, Any]:
-        """File a question of the context agent. Never wait for the answer."""
-        ...
-
     async def request_call(
         self, ctx: Any, tool: str, arguments: dict[str, Any]
     ) -> dict[str, Any]:
         """Run one call of the code tool set with a deferred approval."""
+        ...
+
+
+class PinAccess(Protocol):
+    """The pins of chat messages of the context agent, for the pin tools
+    (TASK-158). ``pins/component.py`` (``PinsComponent``) implements it.
+    Each method takes the agent from the tool context, never from the model
+    arguments. A tool calls it only in ``run``. A refusal raises
+    ``StoreError`` with a stable code (``not_found``, ``pin_limit``)."""
+
+    async def pin(
+        self, ctx: Any, *, message_id: str | None, text: str | None, title: str
+    ) -> dict[str, Any]:
+        """Pin a message of the agent, or post ``text`` and pin it."""
+        ...
+
+    async def unpin_own(self, ctx: Any, pin_id: str) -> dict[str, Any]:
+        """Unpin a pin of the agent."""
+        ...
+
+    async def list_own(self, ctx: Any) -> dict[str, Any]:
+        """The open pins of the agent with their replies."""
         ...
 
 

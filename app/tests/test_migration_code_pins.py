@@ -1,0 +1,147 @@
+"""The migration of the pins (TASK-158): the open operator questions become
+pinned chat messages, and the setting pin_notify gets the phone approvers.
+
+The tables exist after ``migrate``. The test runs the data part of the file
+again on rows that an older release wrote.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+
+from hagent_app.agents import store
+from hagent_app.storage import connect, migrate
+from hagent_app.storage.migrate import default_source
+from helpers.agents import definition
+
+MIGRATION = "20261205011418_code_pins.sql"
+MARK = "-- The migration of the open questions."
+USER_A = "a" * 32
+USER_B = "b" * 32
+USER_C = "c" * 32
+
+
+def _data_part() -> str:
+    text = (default_source() / MIGRATION).read_text()
+    return text[text.index(MARK) :]
+
+
+def _question(  # noqa: PLR0913 - one column each
+    conn: sqlite3.Connection,
+    agent: tuple[str, int],
+    ident: str,
+    status: str,
+    question: dict[str, object],
+    kind: str = "question",
+) -> None:
+    conn.execute(
+        "INSERT INTO approval_requests (id, created_at, expires_at, agent_id, "
+        "agent_version, tool, summary, request, approvers, status, mode, kind, "
+        "question) VALUES (?, '2026-12-01T10:00:00+00:00', 't', ?, ?, "
+        "'operator.ask', 's', '{}', '[]', ?, 'async', ?, ?)",
+        (ident, *agent, status, kind, json.dumps(question)),
+    )
+
+
+def _db(tmp_path: Path) -> tuple[sqlite3.Connection, tuple[str, int]]:
+    conn = connect(tmp_path / "db.sqlite")
+    migrate(conn, default_source())
+    agent = store.create_agent(
+        conn, store.parse_definition(json.dumps(definition(kind="code")))
+    )
+    return conn, (agent.id, agent.version)
+
+
+def test_open_questions_become_pinned_posts(tmp_path: Path) -> None:
+    conn, agent = _db(tmp_path)
+    long = "Which room\nis cold? " + "x" * 200
+    _question(conn, agent, "1" * 32, "pending", {"question": long, "options": []})
+    _question(
+        conn,
+        agent,
+        "2" * 32,
+        "pending",
+        {
+            "question": "Heat the bath?",
+            "options": [{"label": "yes"}, {"label": "no"}],
+        },
+    )
+    _question(conn, agent, "3" * 32, "answered", {"question": "Old?", "options": []})
+    conn.executescript(_data_part())
+
+    posts = {
+        r["id"]: r for r in conn.execute("SELECT * FROM code_chat_posts").fetchall()
+    }
+    assert set(posts) == {"1" * 32, "2" * 32}
+    assert posts["2" * 32]["text"] == "Heat the bath?\n\nOptions: yes, no"
+    assert posts["1" * 32]["text"] == long
+    assert posts["1" * 32]["origin"] == "migration"
+    assert posts["1" * 32]["agent_id"] == agent[0]
+    pins = {
+        r["message_id"]: r for r in conn.execute("SELECT * FROM code_pins").fetchall()
+    }
+    assert set(pins) == {"post-" + "1" * 32, "post-" + "2" * 32}
+    title = pins["post-" + "1" * 32]["title"]
+    assert len(title) == 120
+    assert "\n" not in title
+    assert title.startswith("Which room is cold?")
+    assert pins["post-" + "2" * 32]["unpinned_at"] is None
+    # The questions end, and the delivery gives no decision to the agent.
+    rows = {
+        r["id"]: (r["status"], r["delivered_at"] is not None)
+        for r in conn.execute("SELECT id, status, delivered_at FROM approval_requests")
+    }
+    assert rows["1" * 32] == ("cancelled", True)
+    assert rows["2" * 32] == ("cancelled", True)
+    assert rows["3" * 32] == ("answered", False)
+
+
+def test_pending_calls_stay(tmp_path: Path) -> None:
+    conn, agent = _db(tmp_path)
+    _question(conn, agent, "4" * 32, "pending", {}, kind="call")
+    conn.executescript(_data_part())
+    assert conn.execute("SELECT COUNT(*) FROM code_pins").fetchone()[0] == 0
+    status = conn.execute("SELECT status FROM approval_requests").fetchone()[0]
+    assert status == "pending"
+
+
+def test_pin_notify_gets_the_phone_approvers(tmp_path: Path) -> None:
+    conn, _ = _db(tmp_path)
+    approvals = {
+        "approvers": [USER_A, USER_B],
+        "api_approvers": [USER_C],
+        "notify_services": {USER_B: ["mobile_app_one", "mobile_app_two"]},
+        "timeout_seconds": 300,
+    }
+    conn.execute(
+        "INSERT INTO app_settings (key, value, updated_at) VALUES "
+        "('approvals', ?, 't')",
+        (json.dumps(approvals),),
+    )
+    conn.executescript(_data_part())
+    raw = conn.execute(
+        "SELECT value FROM app_settings WHERE key = 'pin_notify'"
+    ).fetchone()[0]
+    assert json.loads(raw) == {
+        "users": [USER_A],
+        "services": ["mobile_app_one", "mobile_app_two"],
+    }
+    # A second run keeps the stored value.
+    conn.execute(
+        "UPDATE app_settings SET value = '{\"users\":[],\"services\":[]}' "
+        "WHERE key = 'pin_notify'"
+    )
+    conn.executescript(_data_part())
+    raw = conn.execute(
+        "SELECT value FROM app_settings WHERE key = 'pin_notify'"
+    ).fetchone()[0]
+    assert json.loads(raw) == {"users": [], "services": []}
+
+
+def test_no_approvals_no_pin_notify(tmp_path: Path) -> None:
+    conn, _ = _db(tmp_path)
+    conn.executescript(_data_part())
+    found = conn.execute("SELECT 1 FROM app_settings WHERE key = 'pin_notify'")
+    assert found.fetchone() is None

@@ -7,9 +7,11 @@ handler code gets an invocation with the source ``operator``.
 
 The tools:
 
-- ``operator.ask`` asks one question: free text, or 2 to 6 options with an
-  optional free-text answer. A second call with the same question while
-  the first one is open gets the same request.
+- ``operator.ask`` is retired (TASK-158). Each call fails with
+  ``tool_removed``, and the error names ``self.pin``: the agent posts the
+  question in the chat and pins it. The tool stays in the registry, so the
+  client library keeps the function and old handler code gets the clear
+  error, not an unknown name. A turn does not get the tool.
 - ``operator.request_call`` (handler code only) runs one tool call of the
   code tool set. A call that needs approval does not fail with
   ``approval_required``: the approval gate files an asynchronous request,
@@ -19,10 +21,9 @@ The tools:
   audit log.
 
 Scope: the agent is the invocation agent, never a model argument. The tools
-never reach HA or a store themselves: ``operator.ask`` files a row of the
-approval service, and the inner call of ``operator.request_call`` goes
-through the executor. Only code agents have them. A dry run (test
-invocation) files nothing.
+never reach HA or a store themselves: the inner call of
+``operator.request_call`` goes through the executor. Only code agents have
+them. A dry run (test invocation) files nothing.
 """
 
 from __future__ import annotations
@@ -33,11 +34,7 @@ from pydantic import Field, JsonValue
 from pydantic_ai_harness.ask_user import QuestionOption
 
 from hagent_app.agents.definition import AgentDefinition
-from hagent_app.approvals.questions import (
-    MAX_OPTIONS,
-    MAX_QUESTION_CHARS,
-    OperatorQuestion,
-)
+from hagent_app.approvals.questions import MAX_OPTIONS, MAX_QUESTION_CHARS
 from hagent_app.tools.base import (
     TURN_SOURCE,
     Args,
@@ -87,45 +84,30 @@ class AskArgs(Args):
     allow_text: bool = True
 
 
+ASK_REMOVED = (
+    "operator.ask was removed. Post the question in the chat and pin it with "
+    "self.pin (text and title; in a turn: self__pin). Keep working: the reply "
+    "of the operator arrives as a chat message that names the pin"
+)
+
+
 class Ask(_OperatorTool):
-    """Ask the operator a question."""
+    """Retired (TASK-158): each call fails and names ``self.pin``."""
 
     name = ASK
     description = (
-        "Ask the operator a short question, when you need a decision or a "
-        "fact that only the operator has. Give no options for a free-text "
-        "answer, or 2 to 6 options (a short label each, and an optional "
-        "description); the operator can add a short text to a choice unless "
-        "allow_text is false. It does not wait: you get the request_id at "
-        "once. The answer arrives later as a request_decision wake reason "
-        "(kind operator_question). Go on with the work that does not need "
-        "the answer. Do not ask again while the question is open, and do not "
-        "repeat it in each final text: the operator sees it in the Requests "
-        "tab."
+        "Removed. Do not call it: each call fails. To ask the operator, post "
+        "the question in the chat and pin it with self.pin."
     )
     args_model = AskArgs
 
     async def authorize(
         self, ctx: ToolContext, env: ToolEnv, args: AskArgs
     ) -> Prepared:
-        try:
-            question = OperatorQuestion(
-                question=args.question,
-                options=tuple(args.options),
-                multi_select=args.multi_select,
-                allow_text=args.allow_text,
-            )
-        except ValueError as err:
-            raise ScopeDeniedError("invalid_arguments", str(err)) from None
-        data = question.data()
-        request = {
-            "question_chars": len(question.question),
-            "options": [o["label"] for o in data["options"]],
-        }
-        return Prepared(request, data)
+        raise ScopeDeniedError("tool_removed", ASK_REMOVED)
 
     async def run(self, ctx: ToolContext, env: ToolEnv, prepared: Prepared) -> Any:
-        return await _access(env).ask(ctx, dict(prepared.payload))
+        raise ScopeDeniedError("tool_removed", ASK_REMOVED)
 
 
 class RequestCallArgs(Args):

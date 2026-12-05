@@ -11,21 +11,12 @@ from collections.abc import Callable
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
-from hagent_app.approvals.service import REQUEST_LIMIT, request_origin
-from hagent_app.tools.base import ApprovalOutcome, ToolContext, ToolUnavailableError
+from hagent_app.tools.base import ToolContext
 from hagent_app.tools.stores import StoreError
 
 if TYPE_CHECKING:
     from hagent_app.approvals.component import ApprovalsComponent
     from hagent_app.tools.executor import ToolExecutor
-
-ASKED = (
-    "The operator gets the question. The answer arrives later as a "
-    "request_decision wake reason (or, for the handler code, as an "
-    "invocation with source 'operator'). Go on with other work; do not ask "
-    "again."
-)
-OPEN = "The same question is already open. Do not ask again."
 
 
 class OperatorDesk:
@@ -36,31 +27,6 @@ class OperatorDesk:
     ) -> None:
         self._approvals = approvals
         self._executor = executor
-
-    async def ask(self, ctx: ToolContext, question: dict[str, Any]) -> dict[str, Any]:
-        """File a question of the context agent."""
-        service = self._approvals.service_or_none()
-        if service is None:
-            msg = "the approvals component is not running"
-            raise ToolUnavailableError(msg)
-        filed = await service.ask(
-            agent_id=ctx.agent.id,
-            agent_version=ctx.agent.version,
-            agent_name=ctx.agent.name,
-            invocation_id=ctx.invocation_id,
-            origin=request_origin(ctx),
-            tool_call_id=ctx.tool_call_id,
-            question=question,
-        )
-        if isinstance(filed, ApprovalOutcome):
-            if filed.code == REQUEST_LIMIT:
-                raise StoreError(REQUEST_LIMIT, filed.message)
-            raise ToolUnavailableError(filed.message)
-        return {
-            "request_id": filed.request_id,
-            "status": "pending",
-            "note": ASKED if filed.new else OPEN,
-        }
 
     async def request_call(
         self, ctx: ToolContext, tool: str, arguments: dict[str, Any]
