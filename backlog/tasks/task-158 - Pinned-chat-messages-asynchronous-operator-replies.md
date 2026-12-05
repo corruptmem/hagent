@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-05 01:09'
-updated_date: '2026-12-05 01:13'
+updated_date: '2026-12-05 01:57'
 labels: []
 dependencies: []
 ordinal: 201000
@@ -19,10 +19,10 @@ Replace operator questions with pins. A code agent pins a chat message that need
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Agents pin and unpin their own chat messages (or post and pin in one call) through a self tool and the client library, with a short title
-- [ ] #2 The chat shows pinned messages in a pinned bar; the operator replies to a pinned message in place, and can reply and unpin in one action; the agent wakes with the reply and the message it answers
+- [x] #1 Agents pin and unpin their own chat messages (or post and pin in one call) through a self tool and the client library, with a short title
+- [x] #2 The chat shows pinned messages in a pinned bar; the operator replies to a pinned message in place, and can reply and unpin in one action; the agent wakes with the reply and the message it answers
 - [ ] #3 API routes list pins per agent and across all agents, reply to a pin and unpin; an HA notification without model text tells the operator about a new pin; a per-agent HA sensor counts open pins
-- [ ] #4 Open operator questions migrate to pins; operator.ask is removed with a clear error that points to the pin tool; docs and skill texts updated
+- [x] #4 Open operator questions migrate to pins; operator.ask is removed with a clear error that points to the pin tool; docs and skill texts updated
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -37,3 +37,13 @@ Replace operator questions with pins. A code agent pins a chat message that need
 7. Frontend: pinned bar, reply actions, overview badge and list.
 8. Docs, changelog fragment.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Built on branch pins (7 commits from impl2 2b492bcb). Verification: app tests touched by the branch plus chat, approvals, settings, wakes, transcript and app wiring suites: 1364 + 289 passed (pytest-slot b158). Integration: 114 passed (HA 2026.10.4), 21 passed tests_ha2611, mypy clean. Frontend: npm run check, 574 vitest passed. pre-commit over impl2..HEAD: all hooks pass. Lead still runs the full check after merge.
+
+AC #3 is not checked: the brief asks for the agent name and the pin title in the notice; the AC says 'without model text'. The build follows the brief: the title (model text, one line, 120 characters) is in the notice. docs/api.md 'Pin notice settings' and design-code-first 11.7 record the exception. Routes, user header and the 'Open pins' sensor are done and tested. Lead decides: accept the exception, or drop the title from the notice.
+
+Decisions: message IDs post-<hex> / turn-<id>; a reply goes through ChatComponent.send with reply_to, rendered in a <hagent_data kind="pin"> frame; link revision 11 field 'pins'; operator.ask kept as a registry tombstone (tool_removed); migrated questions marked delivered, so no request_decision burst; pin_notify copied once from phone approvers. The goal stall question still uses the approval service (TASK-159).
+<!-- SECTION:NOTES:END -->
