@@ -118,7 +118,9 @@ class Env:
     starter: Starter
     base: Path
     repos: RepoService | None = None
-    cron: dict[str, str] = field(default_factory=dict)
+    # The next due time of the conversation triggers of each agent: the
+    # scheduler gives it to the waker (TASK-160).
+    due: dict[str, datetime] = field(default_factory=dict)
 
     async def agent(self, **changes: Any) -> Agent:
         data = json.loads(json.dumps(CODE_DEFINITION)) | changes
@@ -167,10 +169,10 @@ def _make_env(db: Database, base: Path, *, bind: bool = True) -> Env:
     hub = ChangeEvents()
     seen: list[ChangeEvent] = []
     hub.subscribe(seen.append)
-    cron: dict[str, str] = {}
+    due: dict[str, datetime] = {}
 
-    async def wake_cron(agent_id: str) -> str | None:
-        return cron.get(agent_id)
+    async def next_conversation(agent_id: str) -> datetime | None:
+        return due.get(agent_id)
 
     repos = RepoService(db, base / "agents")
     waker = Waker(
@@ -178,7 +180,7 @@ def _make_env(db: Database, base: Path, *, bind: bool = True) -> Env:
             db=db,
             enabled=lambda: flag[0],
             repos=lambda: repos,
-            wake_cron=wake_cron,
+            next_conversation=next_conversation,
             events=hub,
             now=clock,
         )
@@ -186,7 +188,7 @@ def _make_env(db: Database, base: Path, *, bind: bool = True) -> Env:
     starter = Starter(clock=clock)
     if bind:
         waker.starter = starter
-    return Env(db, waker, clock, flag, seen, starter, base, repos, cron)
+    return Env(db, waker, clock, flag, seen, starter, base, repos, due)
 
 
 @pytest.fixture
@@ -214,7 +216,8 @@ async def test_with_the_flag_off_nothing_merges_and_no_turn_starts(env: Env) -> 
     await env.waker.attention(agent.id, "look", START.isoformat(), "inv-1")
     await env.waker.request_decision(agent.id, {"request_id": "r1"})
     await env.waker.chat(agent.id, {"message_id": "m1"})
-    await env.waker.check_schedules()
+    await env.waker.trigger(agent.id, {"id": "wake", "due_at": START.isoformat()})
+    await env.waker.check_attempts()
     await env.waker.check_dirty()
     assert await env.turn() == []
     assert (await env.pending(agent)).empty()
@@ -468,13 +471,13 @@ async def test_reasons_during_a_turn_merge_into_the_next_one(env: Env) -> None:
 def test_admit_keeps_the_failures_pending_when_only_other_reasons_pass() -> None:
     wake = Wake()
     wake.add_failure(Failure("f", "error", START.isoformat()))
-    wake.add_schedule({"at": START.isoformat()})
+    wake.add_trigger({"id": "wake", "due_at": START.isoformat()})
     recent = [PastTurn(START - timedelta(minutes=5), frozenset({"error"}))]
     admission = admit(wake, {}, recent, START)
     assert admission.start
     assert not admission.failures
     turn, rest = wake.split(failures=admission.failures)
-    assert turn.kinds() == ["schedule"]
+    assert turn.kinds() == ["trigger"]
     assert rest.kinds() == ["error"]
     only = Wake(failures=wake.failures)
     waiting = admit(only, {}, recent, START)
@@ -521,7 +524,7 @@ def test_a_warnings_only_turn_starts_at_most_once_a_day() -> None:
     assert not later.start
     assert later.retry_at == START + timedelta(hours=1)
     # They join a turn of another reason, and a running turn.
-    wake.add_schedule({"at": START.isoformat()})
+    wake.add_trigger({"id": "wake", "due_at": START.isoformat()})
     assert admit(wake, {}, alone, START).warnings
     only = Wake(warnings=wake.warnings)
     assert admit(only, {}, alone, START, joining=True).warnings
@@ -630,10 +633,10 @@ async def test_a_quiet_day_clears_the_repair_issue(env: Env) -> None:
     await _fail_attempts(env, agent, fp, 3)
     assert env.waker.blocked(agent.id) == (fp,)
     env.clock.advance(hours=20)
-    await env.waker.check_schedules()
+    await env.waker.check_attempts()
     assert env.waker.blocked(agent.id) == (fp,)
     env.clock.advance(hours=3)
-    await env.waker.check_schedules()
+    await env.waker.check_attempts()
     assert env.waker.blocked(agent.id) == ()
     assert "unblocked" in [e.action for e in env.events if e.topic == "code_wakes"]
     assert await env.db.run(lambda c: wake_store.fingerprints(c, agent.id)) == []
@@ -927,95 +930,62 @@ async def test_an_operator_decision_merges_once_with_its_mark(env: Env) -> None:
     assert (await env.pending(agent)).request_decisions == []
 
 
-async def test_a_schedule_comes_24_hours_after_the_last_turn(env: Env) -> None:
-    agent = await env.agent()
-    env.clock.now = datetime.fromisoformat(agent.created_at) + timedelta(hours=23)
-    await env.waker.check_schedules()
-    assert (await env.pending(agent)).empty()
-    env.clock.advance(hours=1, minutes=1)
-    await env.waker.check_schedules()
-    [(_, wake, _)] = await env.turn()
-    assert wake.kinds() == ["schedule"]
-    assert wake.schedule is not None and wake.schedule["every_hours"] == 24
-    # The next one comes 24 h after this turn.
-    env.clock.advance(hours=23)
-    await env.waker.check_schedules()
-    assert (await env.pending(agent)).empty()
-
-
-async def test_the_wake_cron_adds_a_schedule(env: Env) -> None:
-    agent = await env.agent()
-    env.cron[agent.id] = "0 9 * * *"
-    await env.waker.check_schedules()  # the first check only records the time
-    assert (await env.pending(agent)).empty()
-    env.clock.advance(minutes=30)
-    await env.waker.check_schedules()
-    assert (await env.pending(agent)).empty()
-    env.clock.advance(minutes=31)
-    await env.waker.check_schedules()
-    wake = await env.pending(agent)
-    assert wake.schedule == {"at": "2026-11-01T09:00:00+00:00", "cron": "0 9 * * *"}
-
-
-async def test_a_restart_just_before_a_cron_fire_still_wakes_once(
-    tmp_path: Path,
+async def test_a_conversation_trigger_starts_a_turn_with_its_instructions(
+    env: Env,
 ) -> None:
-    """TASK-128: an app restart puts the first check of the new process in
-    the last second before a fire (start + 60 s). That check must not skip
-    the fire, and the fire gives one wake, not two. The clock has
-    microseconds, as the real clock has."""
-    db = await Database.open(tmp_path / "hagent.db")
-    try:
-        old = _make_env(db, tmp_path)
-        await old.waker.load()
-        agent = await old.agent()
-        old.cron[agent.id] = "0 * * * *"
-        old.clock.now = datetime(2026, 12, 2, 10, 57, 30, 250000, tzinfo=UTC)
-        await old.waker.check_schedules()
-        old.clock.advance(minutes=1)
-        await old.waker.check_schedules()
-        await old.waker.close()
-        # The new process starts at 10:58:59.4 and checks 60 s later.
-        new = _make_env(db, tmp_path)
-        new.cron[agent.id] = "0 * * * *"
-        await new.waker.load()
-        new.clock.now = datetime(2026, 12, 2, 10, 59, 59, 400000, tzinfo=UTC)
-        await new.waker.check_schedules()
-        assert (await new.pending(agent)).empty()
-        assert await new.waker._wake_before(
-            agent, datetime(2026, 12, 2, 11, 0, 30, tzinfo=UTC)
-        )
-        new.clock.advance(minutes=1)
-        await new.waker.check_schedules()
-        [(_, wake, _)] = await new.turn()
-        assert wake.schedule == {"at": "2026-12-02T11:00:00+00:00", "cron": "0 * * * *"}
-        for minutes in (1, 29):
-            new.clock.advance(minutes=minutes)
-            await new.waker.check_schedules()
-            assert (await new.pending(agent)).empty()
-        await new.waker.close()
-    finally:
-        await db.close()
-
-
-async def test_a_check_at_the_fire_second_counts_the_fire_once(env: Env) -> None:
-    """TASK-128: a check at exactly the fire time counts the fire. The next
-    check does not count it again."""
+    """TASK-160: the scheduler gives each fire of a conversation trigger to
+    the waker. The fire is a ``trigger`` wake reason."""
     agent = await env.agent()
-    env.cron[agent.id] = "0 * * * *"
-    env.clock.now = datetime(2026, 12, 2, 10, 59, 59, 999999, tzinfo=UTC)
-    await env.waker.check_schedules()
-    assert (await env.pending(agent)).empty()
-    env.clock.now = datetime(2026, 12, 2, 11, 0, tzinfo=UTC)
-    await env.waker.check_schedules()
+    block = {
+        "id": "wake",
+        "item_id": "i1",
+        "type": "time",
+        "deliver": "conversation",
+        "instructions": "Check your code.",
+        "due_at": START.isoformat(),
+        "missed_count": 1,
+    }
+    await env.waker.trigger(agent.id, block)
     [(_, wake, _)] = await env.turn()
-    assert wake.schedule == {"at": "2026-12-02T11:00:00+00:00", "cron": "0 * * * *"}
-    env.clock.advance(minutes=1)
-    await env.waker.check_schedules()
-    assert (await env.pending(agent)).empty()
-    assert not await env.waker._wake_before(
-        agent, datetime(2026, 12, 2, 11, 59, 59, tzinfo=UTC)
+    assert wake.kinds() == ["trigger"]
+    assert wake.triggers == {"wake": block}
+
+
+async def test_fires_of_conversation_triggers_merge_into_one_turn(env: Env) -> None:
+    """Two fires of one trigger merge (first due time, summed count). Two
+    triggers share one turn."""
+    agent = await env.agent()
+    later = (START + timedelta(hours=1)).isoformat()
+    await env.waker.trigger(agent.id, {"id": "a", "due_at": START.isoformat()})
+    await env.waker.trigger(agent.id, {"id": "a", "due_at": later})
+    await env.waker.trigger(
+        agent.id, {"id": "b", "due_at": later, "changes": [{"entity_id": "x"}]}
     )
+    [(_, wake, _)] = await env.turn()
+    assert set(wake.triggers) == {"a", "b"}
+    assert wake.triggers["a"]["due_at"] == START.isoformat()
+    assert wake.triggers["a"]["missed_count"] == 2
+    assert wake.triggers["b"]["changes"] == [{"entity_id": "x"}]
+
+
+async def test_the_cache_check_reads_the_next_conversation_trigger(env: Env) -> None:
+    """A conversation trigger due before the cache expires holds the
+    compaction: the turn reads the warm cache."""
+    agent = await env.agent()
+    at = datetime(2026, 12, 2, 11, 0, 30, tzinfo=UTC)
+    assert not await env.waker._wake_before(agent, at)
+    env.due[agent.id] = datetime(2026, 12, 2, 11, 0, tzinfo=UTC)
+    assert await env.waker._wake_before(agent, at)
+    assert not await env.waker._wake_before(
+        agent, datetime(2026, 12, 2, 10, 59, tzinfo=UTC)
+    )
+
+
+def test_a_stored_schedule_reason_reads_as_a_trigger() -> None:
+    """A wake row of the release before TASK-160 holds ``schedule``."""
+    wake = Wake.from_data({"schedule": {"at": START.isoformat(), "every_hours": 24}})
+    assert wake.kinds() == ["trigger"]
+    assert wake.triggers["schedule"]["at"] == START.isoformat()
 
 
 async def test_a_dirty_tree_adds_a_commit_reminder_merged_with_others(
@@ -1465,10 +1435,10 @@ async def test_a_quiet_fix_attempt_ends_as_a_success(env: Env) -> None:
     await env.turn()
     assert (await _row(env, agent)).attempt_at is not None
     env.clock.advance(hours=23)
-    await env.waker.check_schedules()
+    await env.waker.check_attempts()
     assert len(await env.db.run(lambda c: wake_store.fingerprints(c, agent.id))) == 1
     env.clock.advance(hours=2)
-    await env.waker.check_schedules()
+    await env.waker.check_attempts()
     assert await env.db.run(lambda c: wake_store.fingerprints(c, agent.id)) == []
     # A failed attempt with no new attempt after it ages out too: its count
     # does not add to an incident a month later.
@@ -1482,7 +1452,7 @@ async def test_a_quiet_fix_attempt_ends_as_a_success(env: Env) -> None:
     env.clock.advance(hours=2)
     await env.turn()  # no reload: no new attempt
     env.clock.advance(hours=25)
-    await env.waker.check_schedules()
+    await env.waker.check_attempts()
     assert await env.db.run(lambda c: wake_store.fingerprints(c, agent.id)) == []
 
 
@@ -1741,7 +1711,7 @@ def test_a_merge_adds_the_reasons_of_another_wake() -> None:
     other.add_failure(Failure("b", "invalid_result", "2026-11-01T09:00:00+00:00"))
     other.add_attention("look", "2026-11-01T09:00:00+00:00", "i2")
     other.add_chat({"invocation_id": "c1"})
-    other.add_schedule({"at": "x"})
+    other.add_trigger({"id": "wake", "due_at": "x"})
     mine.merge(other)
     assert mine.failures["a"].count == 2
     assert mine.failures["a"].case == "new"
@@ -1749,7 +1719,7 @@ def test_a_merge_adds_the_reasons_of_another_wake() -> None:
     assert mine.attention["look"].count == 2
     assert mine.attention["look"].invocation_ids == ["i1", "i2"]
     assert mine.kinds() == [
-        "schedule",
+        "trigger",
         "error",
         "invalid_result",
         "attention",
@@ -1797,7 +1767,7 @@ async def test_a_crash_during_a_turn_resumes_it(tmp_path: Path) -> None:
     env = _make_env(db, tmp_path)
     agent = await env.agent()
     wake = Wake()
-    wake.add_schedule({"at": START.isoformat()})
+    wake.add_trigger({"id": "wake", "due_at": START.isoformat()})
     turn_id = await db.run(
         lambda c: wake_store.start_turn(c, agent.id, START.isoformat(), wake)
     )

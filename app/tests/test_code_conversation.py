@@ -283,7 +283,7 @@ class Rig:
 
 def _scheduled() -> Wake:
     wake = Wake()
-    wake.add_schedule({"at": "2026-12-02T06:00:00+00:00"})
+    wake.add_trigger({"id": "wake", "due_at": "2026-12-02T06:00:00+00:00"})
     return wake
 
 
@@ -3221,3 +3221,36 @@ async def test_an_attached_library_skill_is_in_the_catalogue(rig: Rig) -> None:
     # request, not in the instructions.
     messages, _info = rig.script.requests[-1]
     assert "PRIVATE_NOTES_MARK" in str(messages[-1])
+
+
+async def test_an_old_tool_name_is_refused_with_the_new_name(rig: Rig) -> None:
+    """TASK-160: an old tool name fails with an error that names the new
+    tool, and never reaches a store."""
+    agent = await rig.agent()
+    tools = _tools(rig.h, agent)
+    result = await tools.run("manage.list_schedules", {"agent_id": agent.id})
+    assert result.error_code == "renamed"
+    assert "manage.list_triggers" in (result.error or "")
+    assert rig.h.store_calls() == []
+
+
+def test_the_wake_text_holds_the_instructions_of_a_trigger() -> None:
+    """TASK-160: the wake message of a conversation trigger names the
+    trigger and holds its instructions."""
+    from hagent_app.code.conversation import wake_text  # noqa: PLC0415
+
+    wake = Wake()
+    wake.add_trigger(
+        {
+            "id": "wake",
+            "type": "time",
+            "deliver": "conversation",
+            "instructions": "Check the logs of the last day.",
+            "due_at": "2026-12-02T06:00:00+00:00",
+        }
+    )
+    text = wake_text(wake)
+    assert "### trigger wake" in text
+    assert "your code did not run for it" in text
+    assert "Check the logs of the last day." in text
+    assert "2026-12-02T06:00:00+00:00" in text
