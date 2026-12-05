@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.51
+
+- The chat composer has no fill around its box any more. The fill showed as a dark strip behind the message box in the dark theme.
+
 ## 0.5.50
 
 - Fixed: the composer box was 16 px wider than the chat column on each side on a desktop, and 8 px on a phone. It now lines up with the text column (TASK-162).
