@@ -1074,9 +1074,7 @@ async def test_the_open_pins_are_in_the_snapshot(env: Env) -> None:
     pipeline = await env.agent(name="Heating")
     titles: list[str] = []
 
-    async def source(agent_id: str) -> dict[str, Any]:
-        if agent_id == "broken":
-            raise RuntimeError
+    async def source(_agent_id: str) -> dict[str, Any]:
         return {"open": len(titles), "titles": list(titles)}
 
     env.link.pins = source
@@ -1090,6 +1088,18 @@ async def test_the_open_pins_are_in_the_snapshot(env: Env) -> None:
     while snap["agent"]["id"] != agent.id:
         snap = await receive_type(ws, "agent")
     assert snap["agent"]["pins"] == {"open": 1, "titles": ["Room order"]}
+
+    async def broken(_agent_id: str) -> dict[str, Any]:
+        raise RuntimeError
+
+    # A failed read leaves the field out and keeps the rest of the snapshot.
+    env.link.pins = broken
+    env.events.publish("pins", "pinned", agent.id)
+    snap = await receive_type(ws, "agent")
+    while snap["agent"]["id"] != agent.id:
+        snap = await receive_type(ws, "agent")
+    assert "pins" not in snap["agent"]
+    assert snap["agent"]["blocked"] == []
     await ws.close()
 
 
