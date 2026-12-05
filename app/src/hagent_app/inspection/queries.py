@@ -990,8 +990,13 @@ def list_audit(conn: sqlite3.Connection, filters: AuditFilter) -> list[dict[str,
 # ------------------------------------------------- schedules and subscriptions
 
 
-def schedules(conn: sqlite3.Connection, agent_id: str | None) -> dict[str, Any]:
-    """Schedules and subscriptions, each with its last run or event."""
+def triggers(conn: sqlite3.Connection, agent_id: str | None) -> dict[str, Any]:
+    """The triggers, each with its last run or event (TASK-160).
+
+    Each item has the type (time or event), the delivery and the
+    instructions from its spec. ``runs`` and ``events`` hold the newest
+    rows; ``scheduler_runs`` rows of the minimum wake-up before TASK-160
+    (no item) stay in ``runs``. The caller adds ``next_due_at``."""
     where, args = ("WHERE agent_id = ?", [agent_id]) if agent_id else ("", [])
     items = []
     for r in conn.execute(
@@ -1010,12 +1015,16 @@ def schedules(conn: sqlite3.Connection, agent_id: str | None) -> dict[str, Any]:
             " ORDER BY id DESC LIMIT 1",
             (r["id"],),
         ).fetchone()
+        spec = redact(_load(r["spec"]))
         items.append(
             {
                 "id": r["id"],
                 "agent_id": r["agent_id"],
-                "kind": r["kind"],
-                "spec": redact(_load(r["spec"])),
+                "declared_id": r["declared_id"],
+                "type": spec.get("type"),
+                "deliver": spec.get("deliver", "code"),
+                "instructions": spec.get("instructions"),
+                "spec": spec,
                 "enabled": bool(r["enabled"]),
                 "run_at": r["run_at"],
                 "created_at": r["created_at"],
@@ -1024,15 +1033,6 @@ def schedules(conn: sqlite3.Connection, agent_id: str | None) -> dict[str, Any]:
                 "last_event": dict(last_event) if last_event else None,
             }
         )
-    # The last run of the definition review of each agent. SQLite takes
-    # the other columns from the row with the highest ``at``.
-    review_sql = (
-        "SELECT agent_id, MAX(at) AS at, due_at, status, invocation_id"
-        " FROM scheduler_runs WHERE item_id IS NULL"
-    )
-    if agent_id:
-        review_sql += " AND agent_id = ?"
-    reviews = [dict(r) for r in conn.execute(review_sql + " GROUP BY agent_id", args)]
     runs = [
         dict(r)
         for r in conn.execute(
@@ -1047,7 +1047,7 @@ def schedules(conn: sqlite3.Connection, agent_id: str | None) -> dict[str, Any]:
             args,
         )
     ]
-    return {"items": items, "reviews": reviews, "runs": runs, "events": events}
+    return {"items": items, "runs": runs, "events": events}
 
 
 # ---------------------------------------------------------------- cost

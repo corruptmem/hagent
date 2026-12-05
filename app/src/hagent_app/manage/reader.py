@@ -5,7 +5,7 @@ that shows the same data (``docs/api.md``):
 
 - agents: ``AgentReader`` (read only) and the JSON forms of the agents API;
 - rules: the rule store, and the backtest store functions;
-- schedules, invocations, traces, the audit log and cost: the inspect
+- triggers, invocations, traces, the audit log and cost: the inspect
   queries;
 - history: ``TurnHistory``, filtered by the agent ID;
 - knowledge: ``KnowledgeService``;
@@ -31,7 +31,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from hagent_app.agents import AgentReader
@@ -75,6 +75,10 @@ class ManageComponent:
         rules: RuleStore,
     ) -> None:
         self._settings = settings
+        # The next due times of the triggers (TASK-160). The app sets it.
+        self.next_due: (
+            Callable[[str | None], Awaitable[dict[str, str | None]]] | None
+        ) = None
         self._catalog = catalog
         self._knowledge = knowledge
         self._history = history
@@ -226,8 +230,11 @@ class ManageComponent:
 
     # ---------------------------------------------------------- inspect
 
-    async def schedules(self, agent_id: str | None) -> dict[str, Any]:
-        data: dict[str, Any] = await self._run(lambda c: queries.schedules(c, agent_id))
+    async def triggers(self, agent_id: str | None) -> dict[str, Any]:
+        data: dict[str, Any] = await self._run(lambda c: queries.triggers(c, agent_id))
+        due = {} if self.next_due is None else await self.next_due(agent_id)
+        for item in data["items"]:
+            item["next_due_at"] = due.get(item["id"])
         return data
 
     async def list_invocations(

@@ -19,9 +19,7 @@ from hagent_app.pipeline import store
 from hagent_app.pipeline.store import PipelineError
 from hagent_app.storage import Database, transaction
 
-# The minimum wake-up of an agent (``SchedulerComponent.wake_up``).
-type WakeUpSource = Callable[[str], Awaitable[Mapping[str, Any]]]
-# The schedules and subscriptions of an agent (``list_public``).
+# The triggers of an agent (``list_public``).
 type ItemSource = Callable[[str, str], Awaitable[list[dict[str, Any]]]]
 # A listener for each new version: the agent ID and the version number.
 type ChangeListener = Callable[[str, int], None]
@@ -32,7 +30,6 @@ class PipelineService:
 
     def __init__(self) -> None:
         self._db: Database | None = None
-        self.wake_up: WakeUpSource | None = None
         self.items: ItemSource | None = None
         self.on_change: ChangeListener | None = None
 
@@ -48,9 +45,8 @@ class PipelineService:
     async def get(self, agent_id: str) -> dict[str, Any]:
         """The current version with its configuration and the live state.
 
-        ``schedules`` and ``subscriptions`` are the live scheduler items of
-        the agent. They are not versioned. ``wake_up`` is the minimum
-        wake-up of the core and its next time. ``handlers`` lists the live
+        ``triggers`` are the live triggers of the agent (TASK-160). They
+        are not versioned. ``handlers`` lists the live
         handlers in order with their type (rule, decision or model), name,
         version, state and model.
         """
@@ -70,10 +66,7 @@ class PipelineService:
 
         data = await self._database().run(run)
         if self.items is not None:
-            data["schedules"] = await self.items(agent_id, "schedule")
-            data["subscriptions"] = await self.items(agent_id, "subscription")
-        if self.wake_up is not None:
-            data["wake_up"] = dict(await self.wake_up(agent_id))
+            data["triggers"] = await self.items(agent_id, "trigger")
         return data
 
     async def stats(self, agent_id: str) -> list[dict[str, Any]]:

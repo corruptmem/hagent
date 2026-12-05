@@ -1,24 +1,24 @@
 """The parser of ``agent.toml`` (design-code-first section 6).
 
 ``agent.toml`` belongs to the agent. It declares the entry function, the
-subscriptions, the schedules, the managed outputs and devices (TASK-137),
-the own wake schedule,
-the tools hidden from the LLM, the index excludes and the
-declared inputs (TASK-83). This module checks
-the form of the file only. ``declarations.py`` checks it against the core
-and syncs it.
+triggers (TASK-160), the managed outputs and devices (TASK-137), the tools
+hidden from the LLM, the index excludes and the declared inputs (TASK-83).
+This module checks the form of the file only. ``declarations.py`` checks
+it against the core and syncs it.
 
 Terms:
 
-- **Declared ID**: the ID of a subscription or a schedule in the file, for
-  example ``tick``. The code of the agent matches on it.
+- **Declared ID**: the ID of a trigger in the file, for example ``tick``.
+  The code of the agent matches on it.
 - **Spec**: the checked JSON form that the current stores keep. A declared
-  subscription becomes a ``StateSubscriptionSpec`` or an
-  ``EventSubscriptionSpec``, a schedule a ``CronScheduleSpec`` or an
-  ``IntervalScheduleSpec``, an output an ``OutputSpec``, and a device a
-  ``DeviceSpec``. These are the
+  trigger becomes a ``TimeTriggerSpec`` or an ``EventTriggerSpec``, an
+  output an ``OutputSpec``, and a device a ``DeviceSpec``. These are the
   spec models of the ``self`` tools, so one check serves both. An input
   becomes an ``InputSpec`` (``inputs/spec.py``).
+- **Old names**: ``[[schedules]]``, ``[[subscriptions]]`` and ``[wake]``
+  of the versions before TASK-160. The parser reads them as triggers with
+  the same IDs and adds a note (``OLD_NAMES_NOTE``). The repository sync
+  rewrites them as ``[[triggers]]`` (``repos/trigger_rewrite.py``).
 
 The parser reads only the copy in the run tree. The copy follows the read
 rules of design-code-first 5.4, so a symlink or a hard link never reaches
@@ -61,13 +61,26 @@ from hagent_app.agents.definition import Cron
 from hagent_app.inputs.spec import parse_spec as parse_input_spec
 from hagent_app.outputs.spec import MAX_DEVICES, DeviceSpec, OutputSpec
 from hagent_app.repos.render import CORE_KEY, JUDGE_KEY
+from hagent_app.repos.trigger_rewrite import (
+    OLD_NAMES,
+    WAKE_EVERY_SECONDS,
+    WAKE_ID,
+    WAKE_INSTRUCTIONS,
+    WAKE_NOTE,
+    before_triggers,
+    event_id,
+    old_names,
+)
 from hagent_app.tools.store_tools import (
-    CronScheduleSpec,
+    AwareTime,
     Debounce,
-    EventSubscriptionSpec,
-    IntervalScheduleSpec,
+    Delivery,
+    EventTriggerSpec,
+    EventType,
+    Instructions,
     Note,
-    StateSubscriptionSpec,
+    TimeTriggerSpec,
+    trigger_dump,
 )
 
 FILE_NAME = "agent.toml"
@@ -137,6 +150,12 @@ GOAL_NOTE = (
     "note: the [goal] table is ignored. Distil your goal from the operator "
     "instructions with set_goal, and remove the table"
 )
+# The note of the old names of TASK-160.
+OLD_NAMES_NOTE = (
+    "note: [[schedules]], [[subscriptions]] and [wake] are old names. The app "
+    "reads them as [[triggers]]. Write each one as a [[triggers]] table: type "
+    '= "time" or "event", deliver = "code" or "conversation"'
+)
 
 type InvocationForm = Literal["dict", "typed"]
 
@@ -198,26 +217,30 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
 
-class Wake(_Strict):
-    """The own conversation schedule (C7). No section: one turn each 24 h."""
-
-    cron: Cron
-
-
-class Subscription(_Strict):
-    """One subscription: ``kind`` ``state`` (entities) or ``event``."""
+class Trigger(_Strict):
+    """One trigger (TASK-160). ``type`` is ``time`` (exactly one of
+    ``cron``, ``every_seconds`` and ``at``) or ``event`` (exactly one of
+    ``entities`` and ``event_type``, with ``debounce_seconds``)."""
 
     id: DeclaredId
-    kind: Literal["state", "event"] = "state"
+    type: Literal["time", "event"]
+    cron: Cron | None = None
+    every_seconds: int | None = None
+    at: AwareTime | None = None
     entities: (
         Annotated[
             list[EntityId], Field(min_length=1, max_length=50), AfterValidator(_unique)
         ]
         | None
     ) = None
-    event_type: str | None = None
+    event_type: EventType | None = None
     debounce_seconds: Debounce | None = None
     include_own_writes: bool | None = None
+    instructions: Instructions | None = None
+    deliver: Delivery = "code"
+    note: Note | None = None
+    data: dict[str, JsonValue] | None = None
+    enabled: bool = True
 
     @model_validator(mode="before")
     @classmethod
@@ -231,74 +254,33 @@ class Subscription(_Strict):
         return data
 
     @model_validator(mode="after")
-    def _check_kind(self) -> Self:
-        if self.kind == "state":
-            if self.entities is None:
-                msg = "a state subscription needs entities"
-                raise ValueError(msg)
-            if self.event_type is not None:
-                msg = "a state subscription has no event_type"
-                raise ValueError(msg)
-        else:
-            if self.event_type is None:
-                msg = "an event subscription needs event_type"
-                raise ValueError(msg)
-            if self.event_type == "state_changed":
-                msg = 'for state_changed use kind = "state" with entities'
-                raise ValueError(msg)
-            if self.entities is not None or self.include_own_writes is not None:
-                msg = "an event subscription has no entities and no include_own_writes"
-                raise ValueError(msg)
-        return self
-
-    def spec(self) -> dict[str, Any]:
-        """The spec of the scheduler (the ``self`` tool form)."""
-        model: StateSubscriptionSpec | EventSubscriptionSpec
-        if self.kind == "state":
-            model = StateSubscriptionSpec(
-                entity_ids=list(self.entities or ()),
-                debounce_seconds=self.debounce_seconds,
-                include_own_writes=bool(self.include_own_writes),
-            )
-        else:
-            model = EventSubscriptionSpec.model_validate(
-                {
-                    "event_type": self.event_type,
-                    "debounce_seconds": self.debounce_seconds,
-                }
-            )
-        return model.model_dump(exclude_none=True)
-
-
-class Schedule(_Strict):
-    """One schedule: ``cron`` or ``every_seconds``, with a note and data."""
-
-    id: DeclaredId
-    cron: Cron | None = None
-    every_seconds: int | None = None
-    note: Note | None = None
-    data: dict[str, JsonValue] | None = None
-
-    @model_validator(mode="after")
-    def _check_time(self) -> Self:
-        if (self.cron is None) == (self.every_seconds is None):
-            msg = "set exactly one of cron and every_seconds"
+    def _check_type(self) -> Self:
+        time_fields = {"cron": self.cron, "every_seconds": self.every_seconds}
+        time_fields["at"] = self.at
+        event_fields = {
+            "entities": self.entities,
+            "event_type": self.event_type,
+            "debounce_seconds": self.debounce_seconds,
+            "include_own_writes": self.include_own_writes,
+        }
+        other = event_fields if self.type == "time" else time_fields
+        wrong = sorted(k for k, v in other.items() if v is not None)
+        if wrong:
+            article = "a" if self.type == "time" else "an"
+            msg = f"{article} {self.type} trigger has no {', '.join(wrong)}"
+            raise ValueError(msg)
+        if self.event_type == "state_changed":
+            msg = "for state changes set entities, not event_type"
             raise ValueError(msg)
         return self
 
     def spec(self) -> dict[str, Any]:
-        """The spec of the scheduler. The spec model checks the data size."""
-        extra: dict[str, Any] = {"note": self.note, "data": self.data}
-        model: CronScheduleSpec | IntervalScheduleSpec
-        if self.cron is not None:
-            model = CronScheduleSpec.model_validate(
-                {"type": "cron", "cron": self.cron, **extra}
-            )
-        else:
-            model = IntervalScheduleSpec.model_validate(
-                {"type": "interval", "every_seconds": self.every_seconds, **extra}
-            )
-        return model.model_dump(exclude_none=True)
+        """The spec of the scheduler (the ``self`` tool form)."""
+        fields = self.model_dump(exclude_none=True, exclude={"id", "enabled"})
+        if "entities" in fields:
+            fields["entity_ids"] = fields.pop("entities")
+        model = TimeTriggerSpec if self.type == "time" else EventTriggerSpec
+        return trigger_dump(model.model_validate(fields))
 
 
 class ToolsSection(_Strict):
@@ -337,11 +319,7 @@ class AgentToml(_Strict):
 
     entry: Entry = DEFAULT_ENTRY
     invocation: Literal["dict", "typed"] = "dict"
-    wake: Wake | None = None
-    subscriptions: Annotated[list[Subscription], Field(max_length=MAX_ITEMS)] = Field(
-        default_factory=list
-    )
-    schedules: Annotated[list[Schedule], Field(max_length=MAX_ITEMS)] = Field(
+    triggers: Annotated[list[Trigger], Field(max_length=MAX_ITEMS)] = Field(
         default_factory=list
     )
     outputs: Annotated[
@@ -359,15 +337,11 @@ class AgentToml(_Strict):
 
     @model_validator(mode="after")
     def _check_ids(self) -> Self:
-        for name, items in (
-            ("subscriptions", self.subscriptions),
-            ("schedules", self.schedules),
-        ):
-            ids = [i.id for i in items]
-            twice = sorted({i for i in ids if ids.count(i) > 1})
-            if twice:
-                msg = f"each id in {name} must be unique: {', '.join(twice)}"
-                raise ValueError(msg)
+        ids = [i.id for i in self.triggers]
+        twice = sorted({i for i in ids if ids.count(i) > 1})
+        if twice:
+            msg = f"each id in triggers must be unique: {', '.join(twice)}"
+            raise ValueError(msg)
         return self
 
 
@@ -375,17 +349,15 @@ class AgentToml(_Strict):
 class Declarations:
     """A valid ``agent.toml`` in its checked form.
 
-    ``subscriptions`` and ``schedules`` map each declared ID to its spec,
-    ``outputs``, ``inputs`` and ``devices`` each key to its spec.
-    ``sha256`` is the hash of the bytes.
+    ``triggers`` maps each declared ID to its spec, ``outputs``, ``inputs``
+    and ``devices`` each key to its spec. ``disabled_triggers`` holds the
+    IDs with ``enabled = false``. ``sha256`` is the hash of the bytes.
     """
 
     sha256: str
     entry: str
     invocation: InvocationForm
-    wake_cron: str | None
-    subscriptions: Mapping[str, Mapping[str, Any]]
-    schedules: Mapping[str, Mapping[str, Any]]
+    triggers: Mapping[str, Mapping[str, Any]]
     outputs: Mapping[str, Mapping[str, Any]]
     llm_hidden: tuple[str, ...]
     index_exclude: tuple[str, ...]
@@ -399,6 +371,7 @@ class Declarations:
     output_stale_after: Mapping[str, int] = field(default_factory=dict)
     # The managed devices (TASK-137). An output names one by key.
     devices: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    disabled_triggers: tuple[str, ...] = ()
     # Notes for the agent about a valid file, for example an ignored table.
     # The stored form leaves them out.
     notes: tuple[str, ...] = field(default=(), compare=False)
@@ -418,9 +391,8 @@ class Declarations:
         return {
             "entry": self.entry,
             "invocation": self.invocation,
-            "wake": None if self.wake_cron is None else {"cron": self.wake_cron},
-            "subscriptions": {k: dict(v) for k, v in self.subscriptions.items()},
-            "schedules": {k: dict(v) for k, v in self.schedules.items()},
+            "triggers": {k: dict(v) for k, v in self.triggers.items()},
+            "disabled_triggers": list(self.disabled_triggers),
             "outputs": {k: dict(v) for k, v in self.outputs.items()},
             "tools": {"llm_hidden": list(self.llm_hidden)},
             "index": {"exclude": list(self.index_exclude)},
@@ -436,16 +408,18 @@ class Declarations:
         """The stored form back. The app wrote it, so it is trusted. A form
         from before TASK-126 has no ``optional_outputs``: each output is
         required, with the default duration. Its ``required_outputs`` (the
-        invocation kinds of TASK-108) no longer counts."""
-        wake = data.get("wake")
+        invocation kinds of TASK-108) no longer counts. A form from before
+        TASK-160 holds ``subscriptions``, ``schedules`` and ``wake``: they
+        read as triggers, as the old-name alias reads a file."""
         freshness = data.get("freshness") or {}
         return cls(
             sha256=sha256,
             entry=str(data.get("entry") or DEFAULT_ENTRY),
             invocation="typed" if data.get("invocation") == "typed" else "dict",
-            wake_cron=None if not isinstance(wake, Mapping) else str(wake["cron"]),
-            subscriptions=dict(data.get("subscriptions") or {}),
-            schedules=dict(data.get("schedules") or {}),
+            triggers=_stored_triggers(data),
+            disabled_triggers=tuple(
+                str(k) for k in data.get("disabled_triggers") or ()
+            ),
             outputs=dict(data.get("outputs") or {}),
             llm_hidden=tuple((data.get("tools") or {}).get("llm_hidden") or ()),
             index_exclude=tuple((data.get("index") or {}).get("exclude") or ()),
@@ -458,6 +432,59 @@ class Declarations:
             },
             devices=dict(data.get("devices") or {}),
         )
+
+
+def _stored_triggers(data: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """The triggers of a stored form, also of one from before TASK-160."""
+    if "triggers" in data:
+        return {str(k): dict(v) for k, v in (data.get("triggers") or {}).items()}
+    found: dict[str, dict[str, Any]] = {}
+    for key, spec in (data.get("schedules") or {}).items():
+        found[str(key)] = legacy_spec("schedule", spec)
+    subscriptions = data.get("subscriptions") or {}
+    taken = {*found, *(str(k) for k in subscriptions)}
+    for key, spec in subscriptions.items():
+        name = str(key) if str(key) not in found else event_id(str(key), taken)
+        found[name] = legacy_spec("subscription", spec)
+    wake = data.get("wake")
+    # Key presence, not a value: the release before TASK-160 stored each
+    # key, also empty, and each such agent had a wake (the default 24 h).
+    if any(key in data for key in ("subscriptions", "schedules", "wake")):
+        time = (
+            {"cron": str(wake["cron"])}
+            if isinstance(wake, Mapping)
+            else {"every_seconds": WAKE_EVERY_SECONDS}
+        )
+        key = WAKE_ID if WAKE_ID not in found else f"{WAKE_ID}_turn"
+        found[key] = {
+            "type": "time",
+            **time,
+            "deliver": "conversation",
+            "instructions": WAKE_INSTRUCTIONS,
+        }
+    return found
+
+
+def legacy_spec(kind: str, spec: Mapping[str, Any]) -> dict[str, Any]:
+    """The trigger spec of a stored schedule or subscription spec from
+    before TASK-160. A schedule with ``review: true`` delivers to the
+    conversation. ``protected`` (the review handover) stays."""
+    old = dict(spec)
+    if kind == "subscription":
+        event_type = old.pop("event_type", "state_changed")
+        new: dict[str, Any] = {"type": "event"}
+        if event_type != "state_changed":
+            new["event_type"] = event_type
+        new.update(old)
+        new.setdefault("deliver", "code")
+        return new
+    old.pop("type", None)
+    review = bool(old.pop("review", False))
+    return {
+        "type": "time",
+        **old,
+        "deliver": "conversation" if review else "code",
+    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -576,7 +603,7 @@ def _times(value: Any, path: tuple[str | int, ...]) -> list[Message]:
 _DEEP = f"the file nests arrays or tables deeper than {MAX_DEPTH} levels"
 
 
-def parse(data: bytes) -> Declarations | Invalid:  # noqa: PLR0911 - one return for each refusal
+def parse(data: bytes) -> Declarations | Invalid:  # noqa: PLR0911, PLR0912 - one return for each refusal
     """Check the bytes of ``agent.toml``. Return the declarations or the
     messages."""
     digest = sha256(data)
@@ -614,7 +641,14 @@ def parse(data: bytes) -> Declarations | Invalid:  # noqa: PLR0911 - one return 
         # The [core] table is the core of the definition: the app reads it
         # with its own rules, not as declarations. An old [judge] table
         # (TASK-109, removed by TASK-159) is ignored.
+        # A file before TASK-160 (its core holds wake_up) keeps the default
+        # wake of 24 hours, also with no old name.
+        before = before_triggers(raw)
         raw = {k: v for k, v in raw.items() if k not in (CORE_KEY, JUDGE_KEY)}
+        named = any(name in raw for name in OLD_NAMES)
+        raw, old = old_names(raw, before)
+        if old:
+            notes = (*notes, OLD_NAMES_NOTE if named else WAKE_NOTE)
         try:
             model = AgentToml.model_validate(raw)
         except ValidationError as err:
@@ -630,18 +664,12 @@ def parse(data: bytes) -> Declarations | Invalid:  # noqa: PLR0911 - one return 
 def _checked(digest: str, model: AgentToml) -> Declarations | Invalid:
     """Map the file to the specs. Each spec model checks its part again."""
     found: list[Message] = []
-    subscriptions: dict[str, dict[str, Any]] = {}
-    for index, sub in enumerate(model.subscriptions):
+    triggers: dict[str, dict[str, Any]] = {}
+    for index, trigger in enumerate(model.triggers):
         try:
-            subscriptions[sub.id] = sub.spec()
+            triggers[trigger.id] = trigger.spec()
         except ValidationError as err:
-            found += messages_of(err, ("subscriptions", index))
-    schedules: dict[str, dict[str, Any]] = {}
-    for index, schedule in enumerate(model.schedules):
-        try:
-            schedules[schedule.id] = schedule.spec()
-        except ValidationError as err:
-            found += messages_of(err, ("schedules", index))
+            found += messages_of(err, ("triggers", index))
     devices = _devices_of(model, found)
     outputs = _outputs_of(model, found)
     inputs: dict[str, dict[str, Any]] = {}
@@ -659,9 +687,8 @@ def _checked(digest: str, model: AgentToml) -> Declarations | Invalid:
         sha256=digest,
         entry=model.entry,
         invocation=model.invocation,
-        wake_cron=None if model.wake is None else model.wake.cron,
-        subscriptions=subscriptions,
-        schedules=schedules,
+        triggers=triggers,
+        disabled_triggers=tuple(t.id for t in model.triggers if not t.enabled),
         outputs=outputs.specs,
         llm_hidden=tuple(dict.fromkeys(model.tools.llm_hidden)),
         index_exclude=tuple(dict.fromkeys(model.index.exclude)),

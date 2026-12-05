@@ -193,10 +193,10 @@ describe("cost", () => {
   });
 });
 
-describe("schedules", () => {
-  it("shows what is active and when each one last ran", async () => {
+describe("triggers", () => {
+  it("shows the type, the delivery, the instructions and the times", async () => {
     fakeApi((call) =>
-      call.path.startsWith("/api/inspect/schedules")
+      call.path.startsWith("/api/inspect/triggers")
         ? {
             status: 200,
             body: {
@@ -204,9 +204,15 @@ describe("schedules", () => {
                 {
                   id: "s1",
                   agent_id: AGENT_ID,
-                  kind: "schedule",
-                  spec: { cron: "0 * * * *" },
+                  declared_id: null,
+                  type: "time",
+                  deliver: "conversation",
+                  instructions:
+                    "Check the rules of the hall against the instructions. " +
+                    "Then report what changed since the last check.",
+                  spec: { type: "time", cron: "0 * * * *" },
                   enabled: true,
+                  next_due_at: "2026-11-15T11:00:00+00:00",
                   run_at: null,
                   created_at: "2026-11-15T00:00:00+00:00",
                   updated_at: "2026-11-15T00:00:00+00:00",
@@ -221,9 +227,13 @@ describe("schedules", () => {
                 {
                   id: "b1",
                   agent_id: AGENT_ID,
-                  kind: "subscription",
-                  spec: { entities: ["light.test_lamp"] },
+                  declared_id: "rooms",
+                  type: "event",
+                  deliver: "code",
+                  instructions: null,
+                  spec: { type: "event", entity_ids: ["light.test_lamp"] },
                   enabled: false,
+                  next_due_at: null,
                   run_at: null,
                   created_at: "2026-11-15T00:00:00+00:00",
                   updated_at: "2026-11-15T00:00:00+00:00",
@@ -231,65 +241,36 @@ describe("schedules", () => {
                   last_event: null,
                 },
               ],
-              reviews: [
-                {
-                  agent_id: AGENT_ID,
-                  at: "2026-11-15T04:00:00+00:00",
-                  due_at: "2026-11-15T04:00:00+00:00",
-                  status: "submitted",
-                  invocation_id: null,
-                },
-              ],
-            },
-          }
-        : undefined,
-    );
-    renderApp("/inspect/schedules");
-    const table = await screen.findByRole("table", {
-      name: "Schedules and subscriptions",
-    });
-    const rows = within(table).getAllByRole("row").slice(1);
-    expect(rows[0]).toHaveTextContent("submitted");
-    expect(rows[0]).toHaveTextContent("0 * * * *");
-    expect(rows[1]).toHaveTextContent("never");
-    expect(rows[1]).toHaveTextContent("no");
-    expect(screen.getByLabelText("Wake-ups")).toHaveTextContent("last wake-up");
-  });
-
-  it("shows the minimum wake-up of each agent", async () => {
-    fakeApi((call) =>
-      call.path.startsWith("/api/inspect/schedules")
-        ? {
-            status: 200,
-            body: {
-              items: [],
-              reviews: [],
               runs: [],
               events: [],
-              wake_ups: [
-                {
-                  agent_id: AGENT_ID,
-                  min_interval_seconds: 86400,
-                  last_fallback_at: "2026-11-22T10:00:00+00:00",
-                  next_wake_up_at: "2026-11-23T10:00:00+00:00",
-                },
-                {
-                  agent_id: "b".repeat(32),
-                  min_interval_seconds: null,
-                  last_fallback_at: null,
-                  next_wake_up_at: null,
-                },
-              ],
             },
           }
         : undefined,
     );
-    renderApp("/inspect/schedules");
-    const table = await screen.findByRole("table", { name: "Minimum wake-up" });
+    renderApp("/inspect/triggers");
+    const table = await screen.findByRole("table", { name: "Triggers" });
     const rows = within(table).getAllByRole("row").slice(1);
-    expect(rows[0]).toHaveTextContent("after 1 d with no fallback invocation");
-    expect(rows[1]).toHaveTextContent("off");
-    expect(rows[1]).toHaveTextContent("none");
-    expect(screen.getByText("No schedules or subscriptions.")).toBeVisible();
+    expect(rows[0]).toHaveTextContent("time");
+    expect(rows[0]).toHaveTextContent("cron 0 * * * *");
+    expect(rows[0]).toHaveTextContent("conversation");
+    expect(rows[0]).toHaveTextContent("Check the rules of the hall");
+    expect(rows[0]).toHaveTextContent("…");
+    expect(rows[0]).toHaveTextContent("submitted");
+    expect(rows[1]).toHaveTextContent("rooms");
+    expect(rows[1]).toHaveTextContent("event");
+    expect(rows[1]).toHaveTextContent("light.test_lamp");
+    expect(rows[1]).toHaveTextContent("code");
+    expect(rows[1]).toHaveTextContent("never");
+    expect(rows[1]).toHaveTextContent("no");
+  });
+
+  it("shows an empty list, and the old path goes to the triggers", async () => {
+    fakeApi((call) =>
+      call.path.startsWith("/api/inspect/triggers")
+        ? { status: 200, body: { items: [], runs: [], events: [] } }
+        : undefined,
+    );
+    renderApp("/inspect/schedules");
+    expect(await screen.findByText("No triggers.")).toBeVisible();
   });
 });

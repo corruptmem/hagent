@@ -46,6 +46,7 @@ from hagent_app.agents.models import AgentNotFoundError, DefinitionInvalidError
 from hagent_app.agents.prompts import PromptSettings, effective_prompt
 from hagent_app.agents.service import DefinitionCheck
 from hagent_app.code.contract import invocation_kind
+from hagent_app.code.wakes import merge_trigger
 from hagent_app.guardrails.runtime import (
     InvocationGuard,
     ancestor_guards,
@@ -112,7 +113,15 @@ from hagent_app.router.rules import (
     RuleStage,
 )
 from hagent_app.turns.epochs import review_epoch
-from hagent_app.turns.models import FollowUp, TurnInput, TurnRecord, TurnResult
+from hagent_app.turns.models import (
+    REVIEW_KEY,
+    TRIGGER_REVIEW,
+    WAKE_UP_SOURCE,
+    FollowUp,
+    TurnInput,
+    TurnRecord,
+    TurnResult,
+)
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -194,6 +203,24 @@ def _set_merge(
         lane.coalesce = frozenset()
         return
     lane.coalesce = frozenset(concurrency.coalesce_sources) & coalesce.MERGEABLE_SOURCES
+
+
+def _join_trigger_fire(job: _Job, request: InvocationRequest) -> None:
+    """Merge a further fire of a conversation trigger into the waiting
+    review ``job`` (TASK-160): its changes or events, its count and its
+    missed count join the trigger block, as a code agent merges them in
+    its pending wake (``merge_trigger``). Only memory changes, as for a
+    merge of the router (``_add_part``): the stored row of the waiting job
+    keeps the first block, so a restart loses the joined fires."""
+    head = job.request.data.get(REVIEW_KEY)
+    fire = request.data.get(REVIEW_KEY)
+    if not (isinstance(head, Mapping) and isinstance(fire, Mapping)):
+        return
+    mine, data = head.get("trigger"), fire.get("trigger")
+    if not (isinstance(mine, Mapping) and isinstance(data, Mapping)):
+        return
+    review = {**head, "trigger": merge_trigger(mine, data)}
+    job.request = replace(job.request, data={**job.request.data, REVIEW_KEY: review})
 
 
 def _agent_refusal(agent: Agent, request: InvocationRequest) -> tuple[str, str] | None:
@@ -726,6 +753,34 @@ class RouterComponent:
                     return job
         return None
 
+    def _waiting_trigger_turn(self, request: InvocationRequest) -> _Job | None:
+        """The waiting job of the same conversation trigger, or ``None``
+        (TASK-160). A conversation delivery to a pipeline agent is a review,
+        and reviews never merge, so a further fire of the same trigger
+        joins the job that waits: the agent gets one turn, not a stack of
+        them. A running job does not take a new fire, so the fire runs after
+        it."""
+        caller = request.caller
+        trigger_id = caller.get("trigger_id")
+        if (
+            request.source != WAKE_UP_SOURCE
+            or caller.get(REVIEW_KEY) != TRIGGER_REVIEW
+            or not isinstance(trigger_id, str)
+        ):
+            return None
+        for lane in self._lanes.values():
+            for job in lane.waiting:
+                other = job.request
+                if (
+                    job.cancel_reason is None
+                    and other.agent_id == request.agent_id
+                    and other.source == WAKE_UP_SOURCE
+                    and other.caller.get(REVIEW_KEY) == TRIGGER_REVIEW
+                    and other.caller.get("trigger_id") == trigger_id
+                ):
+                    return job
+        return None
+
     async def _submit(
         self,
         request: InvocationRequest,
@@ -749,7 +804,12 @@ class RouterComponent:
             if self._stopping:
                 msg = "the router is not running"
                 raise RouterNotRunningError(msg)
-            if follow_up and (same := self._same_follow_up(request)) is not None:
+            same = self._same_follow_up(request) if follow_up else None
+            if same is None and (same := self._waiting_trigger_turn(request)):
+                # Synchronous, so the job cannot start between the look-up
+                # and the merge.
+                _join_trigger_fire(same, request)
+            if same is not None:
                 return InvocationHandle(same.id, same.future)
             agent = await self._agents().get(request.agent_id)
             if agent is not None:
@@ -1939,9 +1999,9 @@ class RouterComponent:
 
         A review invocation (``InvocationRequest.review``) with no text gets
         the effective wake-up note of the agent as its request text (design
-        section 14). This covers the minimum wake-up, schedules with
-        ``review: true``, the manual review and the review after a change of
-        instructions. The schedule data and the reason stay in the data.
+        section 14). This covers a conversation trigger without instructions
+        (TASK-160), the manual review and the review after a change of
+        instructions. The trigger data and the reason stay in the data.
         """
         data = request.turn_data
         if request.review is not None and request.text is None:

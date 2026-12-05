@@ -144,7 +144,7 @@ every default value.
 | `tools.self` | true or false | `false` | |
 | `tools.knowledge` | true or false | `true` | |
 | `tools.memory` | true or false | `true` | |
-| `tools.manage` | true or false | `false` | Read and change the management data of the whole installation (design section 8): other agents (no agent changes its own core), rules, schedules and subscriptions of any agent, knowledge stores and files, and the settings except API keys. The `ha` level does not limit it. |
+| `tools.manage` | true or false | `false` | Read and change the management data of the whole installation (design section 8): other agents (no agent changes its own core), rules and triggers of any agent, knowledge stores and files, and the settings except API keys. The `ha` level does not limit it. |
 | `tools.workspace` | true or false | `false` | The workspace tools and the `output_file` argument of the data tools (see "Workspaces"). |
 | `tools.sandbox` | true or false | `false` | `sandbox.run`: bash and Python code in the isolated sandbox (see "Code sandbox"). It needs `tools.workspace`. |
 | `tools.skill` | true or false | `false` | `skill.list`, `skill.load` and `skill.write`: the skills that the agent sees, and its own skills (see "Skills"). |
@@ -168,10 +168,8 @@ every default value.
 | `on_failure.mode` | `last_result`, `fixed`, `no_change` or `error` | `last_result` | The result when the fallback cannot give one (design section 9.7). The response path of this result stays `fallback`. |
 | `on_failure.value` | any JSON value | `null` | Needed for `fixed`. Not permitted for the other modes. |
 | `scheduling.min_interval_seconds` | integer | 60 | 1 to 86,400. |
-| `scheduling.max_schedules` | integer | 20 | 0 to 1000. Schedules and subscriptions together. |
+| `scheduling.max_schedules` | integer | 20 | 0 to 1000. The most triggers of the agent (time and event triggers together). |
 | `scheduling.debounce_seconds` | number | 5 | 0 to 3600. The default for each subscription. |
-| `wake_up.min_interval_seconds` | integer or `null` | `null` | 300 to 2,592,000. The **minimum wake-up**: if the fallback had no invocation for this time, the app invokes it once (see "Minimum wake-up"). `null` turns it off. The app supplies no global value. |
-| `wake_up.note` | text or `null` | `null` | 1 to 20,000 characters, not blank. The request text of each wake-up invocation, and of each review that reaches the fallback with no text. `null` uses the wake-up note of the settings (`review_prompt`), or else the built-in default (see "Prompts"). |
 | `summary.instructions` | text or `null` | `null` | 1 to 20,000 characters, not blank. The instructions of the summary model. `null` uses the summary instructions of the settings, or else the built-in default (see "Prompts"). |
 | `history.reasoning_turn_max_chars` | integer | `20000` | 0 to 1,000,000. The carried reasoning (design section 13.1): a turn whose stored final response (JSON with the encrypted reasoning) has more characters keeps no reasoning. `0` turns the carried reasoning off, also for the reasoning that is already stored. Characters, not tokens. The app checks a non-zero value when it writes the entry. |
 | `history.reasoning_epoch_max_chars` | integer | `100000` | 0 to 10,000,000. When the stored reasoning of the current epoch would go over this many characters, later turns of the epoch keep none. Stored reasoning stays until the epoch ends. `0` turns the carried reasoning off, also for the reasoning that is already stored. |
@@ -275,10 +273,15 @@ and the stored built-in definition of the admin agent of earlier versions.
 | the rules of the agent | The rule handlers of pipeline version 1, in their order, versions and states. |
 | reviews on (a live agent) | Also a cron schedule item with `review: true` at the old cadence, owned by the agent: mode `cron` keeps its expression; mode `flexible` gets a cron expression for `review.default_interval_seconds`, rounded to the nearest minute, hour or day, and moved up a unit at 60 minutes or 24 hours: under an hour, every n minutes; under a day, every n hours (21,600 gives `0 */6 * * *`); else daily at 04:00 or every n days. The cron form is an approximation: a step that does not divide 60 minutes or 24 hours restarts at the full hour or at midnight, and "every n days" restarts on the first day of each month. The migration makes it, so it works without `tools.self`. The agent can change or delete it with the `self` tools. Its review turns get the wake-up note. |
 
+TASK-160 changes the result of this migration again: each
+`wake_up.min_interval_seconds` becomes a conversation trigger, and each
+schedule item with `review: true` becomes a time trigger with
+`deliver = "conversation"` (see "Conversation triggers").
+
 The table `review_next` and the tools `self.get_next_review` and
 `self.set_next_review` are gone. An agent whose instructions still name one
 of these tools sees it in its tool list, and each call fails with
-`tool_removed` and a text that names `self.create` with `review: true`.
+`tool_removed` and a text that names `self.create` with a time trigger.
 
 A definition from before task-57 has no `concurrency.coalesce`,
 `concurrency.coalesce_sources` and `concurrency.coalesce_max_changes`. It loads with the defaults, so the merge
@@ -287,11 +290,43 @@ is on for each agent in mode `queued`. Set `concurrency.coalesce` to
 
 ### Event and schedule data
 
-A subscription makes an invocation with the source `event`. A timer or a
-cron schedule makes an invocation with the source `schedule`. Rules,
-pipeline handlers and agent turns receive this caller data as `data`.
+A **trigger** (TASK-160, design section 12) has `type` `time` or `event`,
+and `deliver` `code` (the default) or `conversation`. A trigger that
+delivers to the code makes an invocation with the source `event` (an event
+trigger) or `schedule` (a time trigger). Rules, pipeline handlers and
+agent turns receive this caller data as `data`. A trigger that delivers to
+the conversation makes a turn without the code (see "Conversation
+triggers").
 
-An `event` invocation of a `state_changed` subscription:
+Each code delivery has the block `trigger`:
+
+```json
+{"trigger": {"id": "<declared ID or item ID>", "item_id": "<item ID>",
+             "type": "time", "deliver": "code", "due_at": "...",
+             "missed_count": 1, "note": "...",
+             "instructions": "the instructions of the trigger, or absent",
+             "every_seconds": 300, "data": {"purpose": "control step"}}}
+```
+
+The block also repeats the spec of the trigger, so that a receiver (and
+the trigger card of the chat) needs no other request. Each field is absent
+when the spec does not set it:
+
+- A time trigger: `cron`, `every_seconds`, or `at` (the run time of a
+  one-run trigger, ISO 8601).
+- An event trigger: `entity_ids` or `event_type`, and `debounce_seconds`
+  (the effective debounce period: the spec value, at least the
+  `scheduling.debounce_seconds` of the definition).
+- Each trigger: `data`, the spec data.
+
+`due_at` and `missed_count` belong to a time trigger. An event trigger
+has no `due_at` in a code delivery.
+
+The blocks `subscription` and `schedule` below are the forms before
+TASK-160. They stay, so a rule that matches on them still matches. The
+client library gives `invocation.trigger` and `invocation.instructions`.
+
+An `event` invocation of a state change trigger:
 
 ```json
 {"subscription": {"id": "<item ID>", "event_type": "state_changed"},
@@ -316,7 +351,7 @@ An `event` invocation of a `state_changed` subscription:
 - A backtest replays stored invocations. An invocation stored before
   0.5.38 has only `last_changed`. Read `last_updated` and `last_reported`
   with `.get()`.
-- A subscription to another event type gives `events` in place of
+- An event trigger of another event type gives `events` in place of
   `changes`. Each entry has `origin`, `own`, `time` and `data`.
 
 A `schedule` invocation:
@@ -327,12 +362,10 @@ A `schedule` invocation:
  "data": {"...": "the data of the schedule item"}}
 ```
 
-A schedule item with `review: true` makes the same invocation with one
-more key, `"review": {"reason": "schedule"}` (task-59). The source stays
-`schedule`, so the handlers see the invocation first. If no handler
-answers, the fallback gets the effective wake-up note as the request text.
-Such an invocation never merges (see below). A handler that must not
-answer reviews adds `and data.review is not defined` to its match.
+Before TASK-160, a schedule item with `review: true` added
+`"review": {"reason": "schedule"}`. Migration `20261205122555_triggers`
+changes each such item into a time trigger with `deliver =
+"conversation"`. Old invocations keep the reason `schedule`.
 
 **Reviews (task-59).** A **review** is a convention, not a source. A
 review is an invocation whose caller data has `review.reason`. Only the
@@ -340,14 +373,13 @@ app writes this key, and only for these sources:
 
 | Trigger | Source | `review.reason` | Handlers |
 |---|---|---|---|
-| Minimum wake-up | `review` | `wake_up` | Skipped: always the fallback |
+| Trigger with `deliver = "conversation"` | `review` | `trigger` | Skipped: always the fallback |
 | Change of instructions | `system` | `instructions_changed` | Yes |
 | "Run a review now" | `system` | `manual` | Yes |
-| Schedule with `review: true` | `schedule` | `schedule` | Yes |
 
-The link refuses the sources `review` and `system`. A schedule invocation
-is a review only when the scheduler set `data.review` from `review: true`.
-The app drops a `data.review` key from the caller data of every other
+The link refuses the sources `review` and `system`. Invocations from
+before TASK-160 can also have the reasons `wake_up` (the minimum wake-up)
+and `schedule` (a schedule with `review: true`). The app drops a `data.review` key from the caller data of every other
 invocation, for example from `hagent.invoke`, an AI Task or a parent agent,
 as it does for `data.peer` and `data.fork`. So such a caller cannot make a
 review, and a handler guard `data.review is not defined` holds. When no handler answers a review, the fallback
@@ -363,11 +395,10 @@ Invocations from before task-59 keep the source `review` for every review.
 
 **Coalesced invocations (task-57).** In mode `queued`, the router merges
 waiting invocations of one agent that have the same **merge key**. The
-merge key is the source and the item that made the invocation: the
-subscription ID for `event`, the schedule ID for `schedule`. Only a source
+merge key is the source and the trigger that made the invocation (`event`
+or `schedule`). Only a source
 in `concurrency.coalesce_sources` merges. A follow-up (for example a review
-after a change of instructions), a review (`data.review`, also from a
-schedule with `review: true`) and an Assist or chat message never merge.
+after a change of instructions), a review (`data.review`) and an Assist or chat message never merge.
 The rules:
 
 - A new invocation merges into the waiting invocation with the same merge
@@ -390,7 +421,7 @@ The rules:
     again then.
 - No model call and no rule run happens for a part, and the integration
   gets no result event for it.
-- Two subscriptions, two schedules, or an event and a schedule never merge.
+- Two triggers, or an event and a schedule, never merge.
   Invocations of other sources never merge and keep their places in the
   queue. A head runs at its own place, so it can run before a
   non-mergeable invocation that arrived after the head and before a part.
@@ -415,32 +446,61 @@ entity first, then the newest other entries. `count` and `latest` stay
 complete. The trace of the head lists the parts (see "Read an invocation
 trace").
 
-Migration path for rules. A merged invocation has the source, the
-subscription or the schedule of each of its parts, so a rule that matches
-on `source`, `data.subscription` or `data.schedule` still matches. A rule
+Migration path for rules. A merged invocation has the source and the
+trigger of each of its parts, so a rule that matches on `source`,
+`data.trigger`, `data.subscription` or `data.schedule` still matches. A rule
 that reads `data.changes` sees every change of the burst, so a match on
 any change still works. A rule that reads only the first or the last entry
 of `changes` reads `data.latest` instead. A rule that must see each event
 alone needs an agent with `concurrency.coalesce` set to `false`, or a
 `coalesce_sources` list without its source.
 
-### Minimum wake-up
+### Conversation triggers
 
-The scheduler keeps one wake-up job for each agent that sets
-`wake_up.min_interval_seconds` (design section 14). A **fallback
-invocation** is an invocation with the path `agent_turn` or `fallback` that
-is not a dry run, from any source. An invocation that a handler answers
-does not count. The job is due at the last fallback invocation plus the
-interval. When it fires and the fallback had no invocation since, the app
-submits one invocation with the source `review`. Its caller data holds
-`{"review": {"reason": "wake_up", "min_interval_seconds", "last_fallback_at",
-"due_at", "missed_count"}}`, and its request text is the effective wake-up
-note. The wake-up is the one special trigger: it skips every handler and
-always goes to the fallback (task-59). Every other review goes through the
-handlers (see "Event and schedule data"). A wake-up that the app fires counts as a fallback invocation, so a
-refused wake-up does not repeat at once. On start, the app reads the last
-fallback invocation from the invocation records. An overdue wake-up fires
-at once.
+A trigger with `deliver = "conversation"` (TASK-160) starts a turn of the
+agent model. The code does not run.
+
+- A pipeline agent gets one invocation with the source `review`. It skips
+  every handler and always goes to the fallback. Its caller data holds
+  `{"review": {"reason": "trigger", "trigger": <the trigger block>}}`.
+  Its request text is the instructions of the trigger, else the effective
+  wake-up note (see "Prompts").
+- A code agent gets a turn with the wake reason `trigger`. The
+  instructions of the trigger are the request of the turn.
+- The trigger block is the block of "Event and schedule data", with the
+  time or the event of the trigger and its `data`. A fire of an event
+  trigger adds `count` and `changes` (state changes) or `events` (another
+  event type), and `due_at` is the time of the delivery.
+- The minimum interval and the skip of a turned-off agent apply as for a
+  code delivery, to time and event triggers. A fire of an event trigger
+  that comes too soon waits in the buffer of the trigger; further events
+  join it, and one turn gets them when the slot is free. `count` counts
+  all changes, and `changes` holds the newest
+  `scheduler.max_changes_per_delivery`. `scheduler_runs` records each run
+  with the source `review`: `deferred` for the first wait, `submitted`
+  for a delivered fire, `skipped_unavailable` when the delivery failed.
+- Missed runs: a conversation trigger that was due while the app was
+  stopped runs once when the app starts, whatever the delay. Its
+  `missed_count` counts the missed due times. A code delivery keeps the
+  grace period of 10 minutes.
+- A further fire of the same trigger joins its review that still waits in
+  the queue of a pipeline agent: its changes join the trigger block (the
+  newest 10 stay), `count` and `missed_count` add up, and the first
+  `due_at` stays. The run row names the same invocation. The join is in
+  memory only: after a restart the waiting review has the first block. A
+  fire while that review runs waits for its own turn. A code agent merges
+  the fires of one trigger in its pending wake in the same way.
+
+**Minimum wake-up (removed).** Before TASK-160, the core field
+`wake_up.min_interval_seconds` invoked the fallback when it had no
+invocation for the interval. Migration `20261205122555_triggers` gives
+each live pipeline agent with this field the trigger
+`wakeup-<agent ID>`: a time trigger with `every_seconds` of the interval
+and `deliver = "conversation"`, with `wake_up.note` as its instructions
+when the core set one (cut to 4,000 characters). A schedule with
+`review: true` gets the same instructions. A definition that still holds `wake_up` loads, and
+the app drops the field. The interval now counts from the start of the
+app and from each fire, not from the last fallback invocation.
 
 ### HA scope
 
@@ -846,25 +906,31 @@ than one link, so a link never reaches the parser.
 entry = "agent:handle"          # module:function in src/
 invocation = "typed"            # "typed" or "dict" (the default)
 
-[wake]
-cron = "0 5 * * *"              # own conversation schedule; default 24 h
+[[triggers]]
+id = "wake"
+type = "time"
+every_seconds = 86400           # or cron = "0 5 * * *"
+deliver = "conversation"        # a turn of the model; handle() does not run
+instructions = "Check and improve the code. Report what you changed."
 
-[[subscriptions]]
+[[triggers]]
 id = "rooms"
-kind = "state"                  # state | event
+type = "event"
 entities = ["sensor.room_a_temperature"]
 debounce_seconds = 30
-include_own_writes = false
+include_own_writes = false      # deliver = "code" is the default
 
-[[subscriptions]]
+[[triggers]]
 id = "door"
-kind = "event"
+type = "event"
 event_type = "door_opened"      # admin level only
 
-[[schedules]]
+[[triggers]]
 id = "tick"
-every_seconds = 300             # or cron = "*/5 * * * *"
+type = "time"
+every_seconds = 300             # or cron = "*/5 * * * *", or at = "..."
 note = "control step"
+instructions = "Run one control step."
 data = { purpose = "control step" }
 
 [outputs.flow_target]           # the table name is the output key
@@ -904,12 +970,14 @@ initial = "eco"
 
 - **Form.** Unknown keys fail. An `id` is 1 to 64 characters of `a-z`,
   `0-9` and `_`, and starts with a letter. Each `id` is unique within
-  `subscriptions` and within `schedules`. `entities` holds exact entity
-  IDs: a pattern such as `sensor.room_*` fails, and each ID occurs once.
-  `kind = "event"` with `event_type = "state_changed"` fails: use
-  `kind = "state"` with `entities`. A schedule sets exactly
-  one of `cron` (5 fields, local time zone) and `every_seconds` (1 to
-  31622400). An output has the fields of the `self.create` output spec
+  `triggers`. `type` is `time` or `event`. `deliver` is `code` (the
+  default) or `conversation`. `instructions` holds 1 to 4,000 characters.
+  `entities` holds exact entity IDs: a pattern such as `sensor.room_*`
+  fails, and each ID occurs once. `event_type = "state_changed"` fails:
+  set `entities`. A time trigger sets exactly one of `cron` (5 fields,
+  local time zone), `every_seconds` (1 to 31622400) and `at` (a time with
+  a time zone). A time trigger has no event field, and an event trigger
+  has no time field. An output has the fields of the `self.create` output spec
   without `key`, and the optional field `required` (see "Required
   outputs" below). An output `device` names a `[devices]` table of the
   same file (location `outputs.<key>.device`). A device has the fields of
@@ -925,39 +993,37 @@ initial = "eco"
   and tables at most 32 levels deep, and holds no NaN, no infinite number
   and no TOML date or time.
 - **Core.** The declarations stay inside the core of the agent. A
-  subscription passes the scope check of `self.create` (the read scope;
+  event trigger passes the scope check of `self.create` (the read scope;
   another event type only at the `admin` level; never `call_service`).
-  Subscriptions and schedules together count toward
-  `scheduling.max_schedules`. A schedule fires at most each
-  `scheduling.min_interval_seconds`. `scheduling.debounce_seconds` is the
+  The triggers count toward `scheduling.max_schedules`. A time trigger
+  fires at most each `scheduling.min_interval_seconds`. `scheduling.debounce_seconds` is the
   floor of each debounce. The outputs count toward
   `guardrails.max_outputs` and pass the outputs allowlist
   (`guardrails.output_keys`, `guardrails.output_platforms`). The platform
   of an existing output cannot change. The declared inputs count toward
   `guardrails.max_outputs` together with the outputs, and pass the same
   allowlist. The link form of the inputs has at most 1 MiB
-  (`inputs_too_large`). The `[wake]` schedule fires at most
-  each 300 seconds. Each name in `llm_hidden` is a tool that the core
+  (`inputs_too_large`). Each name in `llm_hidden` is a tool that the core
   turns on.
 - **Sync.** A valid file starts the worker with its entry function. After
   the new worker imported the entry function, the app deletes, then
-  changes, then creates each subscription, schedule and managed output
-  that differs from the file. The managed devices (TASK-137) wrap this
+  changes, then creates each trigger and managed output that differs from
+  the file. The managed devices (TASK-137) wrap this
   step: first the app deletes each device that the file does not declare
   and no output names, then it creates and changes the declared devices,
   and after the outputs it deletes the other devices that the file does
   not declare. So no output names a missing device, and no delete fails
   with `device_in_use`. A start with no change writes nothing. The
-  file owns each subscription, schedule, output and device of a code
-  agent: an item that the file does not declare goes. `self.create`
-  refuses the kinds `subscription`, `schedule`, `output` and `device` for
-  a code agent with `declared_in_agent_toml`. `[devices]` and
-  `[outputs]` are not in `[core]`, so a new device sets no `reach` flag. The app stores the file as the
+  file owns each trigger, output and device of a code agent: an item that
+  the file does not declare goes. `self.create` refuses the kinds
+  `trigger`, `output` and `device` for a code agent with
+  `declared_in_agent_toml`. `[devices]` and `[outputs]` are not in
+  `[core]`, so a new device sets no `reach` flag. The app stores the file as the
   **last valid version**. The declared inputs have no store of their own:
   the last valid version holds them. When it adds, changes or removes an
   input, the app deletes the stored value of each removed input and each
   value that the new declaration refuses, and sends the agent snapshot to
-  the integration. The integration then adds or removes the entities. `[wake]`, `llm_hidden` and `exclude` are stored
+  the integration. The integration then adds or removes the entities. `llm_hidden` and `exclude` are stored
   only; the conversation and the index use them in later versions.
 - **Invalid file.** A file that fails a check, a missing file and a file
   that the copy refused change nothing. The worker starts with the entry
@@ -968,9 +1034,16 @@ initial = "eco"
 - **Waiting check.** When the HA registry or states are not ready, the app
   applies nothing and records no event. The worker starts with the entry
   function of the last valid version, or of the file for a new agent.
-- **Interval schedules.** The `interval` schedule type (`every_seconds`)
-  exists only for `agent.toml`. `self.create` refuses it with
-  `invalid_spec`.
+- **Old names.** TASK-160. `[[schedules]]`, `[[subscriptions]]` (with
+  `kind`) and `[wake]` read as triggers with the same IDs, and the
+  `agent_toml_applied` event has a note line. A file of an earlier
+  release (its `[core]` has the table `wake_up`) with no `[wake]` gets the
+  wake trigger (`every_seconds = 86400`, `deliver = "conversation"`), so
+  the default wake of 24 hours stays. The core sync removes `wake_up`, so
+  this happens once. A subscription whose ID is also a schedule ID gets the suffix
+  `_event`. At the next repository sync, the app writes the file again
+  with `[[triggers]]` tables, in the app commit of the sync. A new
+  repository has the wake trigger.
 - **Required outputs.** TASK-126. A **required output** is a managed
   output that the agent must keep up to date. Each output in `[outputs]`
   is required. `required = false` makes it **optional**. `required = true`
@@ -2165,12 +2238,14 @@ A list returns the same object without `definition` and `prompts`.
 
 ### Prompts
 
-The wake-up note and the summary instructions each have three levels
+The summary instructions have three levels, and the wake-up note has two
 (design section 7.1). The wake-up note keeps the name `review_prompt` in
 the API and the settings. The first level that sets a text supplies the
 **effective text**. The `level` names that level:
 
-1. `agent`: `wake_up.note` or `summary.instructions` of the definition.
+1. `agent`: `summary.instructions` of the definition. The wake-up note has
+   no agent level since TASK-160: the instructions of a conversation
+   trigger take its place.
 2. `settings`: `review_prompt` or `summary_instructions` of the settings.
 3. `default`: the built-in text of the app.
 
@@ -2337,7 +2412,7 @@ current definition, the app adds no version. `base_version` works as in
 - `GET api/agents/defaults` returns `{"definition": <definition>,
   "prompts": <prompts>}` with every default value, for a new-agent form.
   `budget.daily_usd` is the current default agent budget of the settings.
-  `wake_up.note` and `summary.instructions` stay `null`. `prompts` holds
+  `summary.instructions` stays `null`. `prompts` holds
   the texts that apply when a definition sets none: the settings text
   (`level` `settings`) or the built-in default (`level` `default`).
 - `GET api/agents/{id}/defaults` returns
@@ -2772,8 +2847,8 @@ with `type` `epoch` marks the start of a history epoch.
   shows a fork as its own thread, closed by default. A fork always shows
   in the timeline.
 - `review` is the review reason of a review (task-59, see "Event and
-  schedule data"): `wake_up`, `instructions_changed`, `manual` or
-  `schedule`. It is null for every other invocation. The UI labels the
+  schedule data"): `trigger`, `instructions_changed` or `manual`, and
+  for an old row also `wake_up` or `schedule`. It is null for every other invocation. The UI labels the
   row with it, so an old row with the source `review` shows its real
   reason.
 - `code_turn` is set only on a chat message of a code agent that has not
@@ -2920,9 +2995,8 @@ routes) adds a version in the same transaction, with a reason and an
 author. A change that changes nothing adds no version. The **author** is
 `agent` (the agent itself, through a `self` tool), `agent:<agent ID>`
 (another agent through the `manage` tools), `user`, `migration` or `app`
-(any other caller). Schedules and subscriptions
-are live scheduler state: the pipeline view shows them, but they have no
-versions.
+(any other caller). Triggers are live scheduler state: the pipeline view
+shows them, but they have no versions.
 
 Errors of the pipeline routes:
 
@@ -2946,9 +3020,7 @@ Errors of the pipeline routes:
  "handlers": [{"id": "<32 hex>", "type": "model", "name": "review",
                "version": 2, "state": "shadow",
                "model": {"provider": "openai", "model": "gpt-..."}}],
- "schedules": [], "subscriptions": [],
- "wake_up": {"agent_id": "<32 hex>", "min_interval_seconds": 86400,
-             "last_fallback_at": "...", "next_wake_up_at": "..."}}
+ "triggers": []}
 ```
 
 `handlers` lists the live handlers in order (task-51.3). `type` is the
@@ -2956,9 +3028,9 @@ Errors of the pipeline routes:
 decision-model handler), `model` (a model-call handler) or `sub_agent` (a
 sub-agent handler, design section 7.6). The action type
 of the current version sets it (design section 10). `model` is the model
-that the action names, or `null`. `schedules` and `subscriptions` are the
-items of `self.list`. `wake_up` is the minimum wake-up of the core and its
-next time.
+that the action names, or `null`. `triggers` are the items of `self.list`
+with the kind `trigger` (TASK-160). The keys `schedules`, `subscriptions`
+and `wake_up` are gone.
 
 ### Read the handler statistics
 
@@ -3062,7 +3134,7 @@ invocation.
 
 | Tool | Arguments | Result |
 |---|---|---|
-| `self.get_pipeline` | none | "Read the pipeline", and `core` with the read-only `guardrails`, `wake_up` and `skills` of the core. |
+| `self.get_pipeline` | none | "Read the pipeline", and `core` with the read-only `guardrails` and `skills` of the core. |
 | `self.pipeline_history` | `limit` (1 to 200, default 20) | `{"versions": [...]}` as "List pipeline versions". |
 | `self.diff_pipeline` | `from_version`, `to_version` (optional) | As "Compare two pipeline versions". |
 | `self.rollback_pipeline` | `version`, `reason` (1 to 500 characters) | As "Roll the pipeline back", with the author `agent`. |
@@ -3178,7 +3250,7 @@ invocation ID.
   apply to a fork: a fork that fails ends with the status `error` and a
   `fallback_reason`. After a restart, a fork that did not end ends so with
   the reason `app_restart`, and the main history gets its marker.
-- A fork does not move the minimum wake-up, does not count in the status
+- A fork does not count in the status
   sensor, and sends no `hagent_result` event. The integration link
   refuses the source `fork`. A fork does not take the pending rollback
   notices. A peer message from a fork has the depth of the invocation
@@ -3298,7 +3370,7 @@ field `attributes`: an object, empty for none.
 | Tool | Arguments | Result |
 |---|---|---|
 | `self.list` | `kind: "output"` | Each output: `id`, `agent_id`, `key`, `name`, `platform`, `spec`, `value`, `attributes`, `value_at`, `last_confirmed`, `unique_id`, `created_at`, `updated_at`. |
-| `self.create` | `kind: "output"`, `spec` | The output. Errors: `invalid_spec`, `sub_agent` (a sub-agent has no HA entities), `parallel_agent` (concurrency `parallel`), `limit_reached` (`guardrails.max_outputs`), `not_allowed` (the outputs allowlist, `guardrails.output_keys` and `guardrails.output_platforms`), `declared_in_agent_toml` (a code agent declares its outputs, devices, subscriptions and schedules in `agent.toml`), `key_in_use`, `unknown_device`, `outputs_too_large` (see below). |
+| `self.create` | `kind: "output"`, `spec` | The output. Errors: `invalid_spec`, `sub_agent` (a sub-agent has no HA entities), `parallel_agent` (concurrency `parallel`), `limit_reached` (`guardrails.max_outputs`), `not_allowed` (the outputs allowlist, `guardrails.output_keys` and `guardrails.output_platforms`), `declared_in_agent_toml` (a code agent declares its outputs, devices and triggers in `agent.toml`), `key_in_use`, `unknown_device`, `outputs_too_large` (see below). |
 | `self.update` | `kind: "output"`, `item_id`, `spec` | The output. An unchanged spec changes nothing and sends no snapshot. Errors: `not_owner`, `invalid_spec`, `fixed_field`, `unknown_device`, `outputs_too_large`. |
 | `self.delete` | `kind: "output"`, `item_id` | `{"deleted": "<item ID>"}`. HA removes the entity. Error: `not_owner`. |
 | `self.set_enabled` | `kind: "output"` | Always `not_supported`: an output has no on and off state. |
@@ -4924,7 +4996,7 @@ The settings:
 | `price_overrides` | Prices in USD per million tokens, keyed by `"<price provider>:<model>"`, for example `"openai:gpt-6"`. Each value has `input`, and can have `output`, `cache_read`, `cache_write` and `cache_write_lifetimes`. `cache_write_lifetimes` maps a cache lifetime to its cache-write rate, for example `{"12h": 5.0}`. An override wins over the other price sources. |
 | `genai_prices_auto_update` | `true` lets genai-prices fetch its newest price data from GitHub once an hour. The model catalogue then lists a new OpenAI model without an app release. The default is `true`. |
 | `decision_models` | Extra decision models, as `{"provider": ..., "model": ...}` objects. They extend `built_in_decision_models`. |
-| `review_prompt` | Text, 1 to 20,000 characters, not blank. The wake-up note: the request text of each wake-up and review invocation. It replaces the built-in text for all agents. A definition with `wake_up.note` replaces it for one agent (see "Prompts"). |
+| `review_prompt` | Text, 1 to 20,000 characters, not blank. The wake-up note: the request text of each conversation trigger without instructions and of each review invocation. It replaces the built-in text for all agents. The instructions of a conversation trigger replace it for one trigger (see "Prompts"). |
 | `summary_instructions` | Text, 1 to 20,000 characters, not blank. It replaces the built-in summary instructions for all agents. A definition with `summary.instructions` replaces it for one agent (see "Prompts"). |
 | `default_cache_lifetime` | The prompt cache lifetime for agents whose definition sets none. It applies only to models that support it. `null` uses the provider default. |
 | `cache_lifetime_overrides` | Entries of the lifetime table (see "Cache lifetimes"), keyed by `"<provider>:<model>"`. Each value is `{"form": ..., "lifetimes": {<lifetime>: <write multiplier>}, "default": <lifetime> or null, "default_needs_markers": true or false}`. The form must suit the provider, and each lifetime and the default must suit the form. An entry adds a model or replaces a built-in entry. An entry with no lifetimes removes the choice for a model. |
@@ -5680,7 +5752,7 @@ with status 200.
 
 The inspect routes are read-only (design section 7.2, "Inspect"). They
 read the records that the runtime writes: invocations, agent turns, the
-tool audit log, provider calls, schedules and subscriptions. The UI reads
+tool audit log, provider calls and triggers. The UI reads
 rules, backtests and trials through the rule routes.
 
 Terms:
@@ -6230,33 +6302,34 @@ denied calls of the agent (`limit`, default 100):
 
 Error: 404 `agent_not_found`.
 
-### Schedules and subscriptions
+### Triggers
 
-`GET api/inspect/schedules?agent_id=`
+`GET api/inspect/triggers?agent_id=`
+
+TASK-160. The route `api/inspect/schedules` is gone (404).
 
 ```json
 {"items": [{"id": "<item ID>", "agent_id": "<32 hex>",
-   "kind": "schedule", "spec": {}, "enabled": true, "run_at": null,
+   "declared_id": null, "type": "time", "deliver": "conversation",
+   "instructions": "Check the rules of the hall.",
+   "spec": {"type": "time", "cron": "0 4 * * *", "deliver": "conversation"},
+   "enabled": true, "run_at": null, "next_due_at": "...",
    "created_at": "...", "updated_at": "...",
    "last_run": {"due_at": "...", "at": "...", "status": "submitted",
                 "missed_count": 1, "invocation_id": "<32 hex>",
                 "result_status": "ok", "result_code": null},
    "last_event": null}],
- "reviews": [{"agent_id": "<32 hex>", "at": "...", "due_at": "...",
-              "status": "submitted", "invocation_id": "<32 hex>"}],
- "wake_ups": [{"agent_id": "<32 hex>", "min_interval_seconds": 86400,
-   "last_fallback_at": "...", "next_wake_up_at": "..."}],
  "runs": [], "events": []}
 ```
 
-- `kind` is `schedule` or `subscription`. `last_run` is for a schedule,
-  `last_event` for a subscription.
-- `reviews` gives the last run of the minimum wake-up of each agent.
-- `wake_ups` gives the minimum wake-up of each live agent (or of
-  `agent_id`): the interval (`null`: off), the last fallback invocation
-  and the next wake-up time (see "Minimum wake-up").
-- `runs` and `events` list the newest 50 schedule runs and subscription
-  events (design section 12).
+- `type` is `time` or `event`. `deliver` is `code` or `conversation`.
+  `instructions` is `null` when the trigger has none. `declared_id` is the
+  ID in `agent.toml` of a code agent, else `null`.
+- `next_due_at` is the next run of an enabled time trigger, else `null`.
+- `last_run` is for a time trigger, `last_event` for an event trigger.
+- `runs` and `events` list the newest 50 trigger runs and events (design
+  section 12). A run of a conversation delivery has the source `review`.
+  Runs of the minimum wake-up from before TASK-160 have no `item_id`.
 
 ### Cost
 

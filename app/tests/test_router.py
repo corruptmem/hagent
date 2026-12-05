@@ -22,6 +22,7 @@ from hagent_app.agents import Agent, AgentDefinition
 from hagent_app.agents import store as agents_store
 from hagent_app.agents.models import DefinitionInvalidError
 from hagent_app.app import AppContext
+from hagent_app.code.wakes import MAX_TRIGGER_CHANGES
 from hagent_app.config import Config
 from hagent_app.providers import (
     BudgetExceededError,
@@ -190,6 +191,89 @@ async def started(turns: FakeTurns, count: int) -> None:
 
 
 # ---------------------------------------------------- AC1: concurrency modes
+
+
+def _trigger_turn(agent: Agent, trigger_id: str, **extra: Any) -> InvocationRequest:
+    block = {"id": trigger_id, "type": "time", "deliver": "conversation", **extra}
+    return InvocationRequest(
+        agent.id,
+        "review",
+        data={"review": {"reason": "trigger", "trigger": block}},
+        caller={"review": "trigger", "trigger_id": trigger_id},
+    )
+
+
+async def test_a_waiting_conversation_trigger_takes_its_next_fire(
+    env: Env,
+) -> None:
+    """TASK-160: fires of one conversation trigger do not stack up behind a
+    busy agent. Another trigger, and a fire while the turn runs, still get
+    their own turn."""
+    agent = await env.agent(concurrency={"mode": "queued"})
+    env.turns.gated = True
+    user = await env.router.submit(req(agent, "user work"))
+    await started(env.turns, 1)
+    first = await env.router.submit(_trigger_turn(agent, "t1"))
+    again = await env.router.submit(_trigger_turn(agent, "t1"))
+    other = await env.router.submit(_trigger_turn(agent, "t2"))
+    assert again.invocation_id == first.invocation_id
+    assert other.invocation_id != first.invocation_id
+    env.turns.calls[0].release.set()
+    assert (await user.result()).status == "ok"
+    await started(env.turns, 2)
+    # t1 runs now: a new fire of t1 waits for its own turn.
+    later = await env.router.submit(_trigger_turn(agent, "t1"))
+    assert later.invocation_id != first.invocation_id
+    for n in range(1, 4):
+        env.turns.calls[n].release.set()
+        if n < 3:
+            await started(env.turns, n + 2)
+    for handle in (first, other, later):
+        assert (await handle.result()).status == "ok"
+    assert len(env.turns.calls) == 4
+
+
+async def test_a_joined_trigger_fire_merges_its_changes(env: Env) -> None:
+    """TASK-160: a fire that joins the waiting review of its trigger adds
+    its changes and counts to the trigger block. The first due time stays,
+    and at most ``MAX_TRIGGER_CHANGES`` changes stay, the newest."""
+    agent = await env.agent(concurrency={"mode": "queued"})
+    env.turns.gated = True
+    user = await env.router.submit(req(agent, "user work"))
+    await started(env.turns, 1)
+    first = await env.router.submit(
+        _trigger_turn(
+            agent,
+            "t1",
+            type="event",
+            due_at="2026-12-01T00:00:00+00:00",
+            missed_count=1,
+            count=6,
+            changes=[{"n": n} for n in range(6)],
+        )
+    )
+    again = await env.router.submit(
+        _trigger_turn(
+            agent,
+            "t1",
+            type="event",
+            due_at="2026-12-01T00:05:00+00:00",
+            missed_count=1,
+            count=6,
+            changes=[{"n": n} for n in range(6, 12)],
+        )
+    )
+    assert again.invocation_id == first.invocation_id
+    env.turns.calls[0].release.set()
+    await started(env.turns, 2)
+    env.turns.calls[1].release.set()
+    assert (await first.result()).status == "ok"
+    assert (await user.result()).status == "ok"
+    block = env.turns.calls[1].turn.data["review"]["trigger"]
+    assert block["count"] == 12
+    assert block["missed_count"] == 2
+    assert block["due_at"] == "2026-12-01T00:00:00+00:00"
+    assert block["changes"] == [{"n": n} for n in range(12 - MAX_TRIGGER_CHANGES, 12)]
 
 
 async def test_queued_runs_in_order_and_refuses_when_full(env: Env) -> None:
@@ -1077,8 +1161,9 @@ async def test_a_review_gets_the_default_review_prompt(env: Env) -> None:
     assert turn.data["data"] == {"k": 1}
 
 
-async def test_the_review_prompt_follows_the_three_levels(env: Env) -> None:
-    """Task-26 AC4, AC5, AC10: agent, then settings, then default."""
+async def test_the_review_prompt_follows_the_two_levels(env: Env) -> None:
+    """Task-26 AC4, AC5, AC10: settings, then default. TASK-160 removed the
+    agent level: the instructions of a trigger take its place."""
     from hagent_app.agents.prompts import DEFAULT_REVIEW_PROMPT  # noqa: PLC0415
 
     stored: dict[str, str] = {}
@@ -1091,12 +1176,6 @@ async def test_the_review_prompt_follows_the_three_levels(env: Env) -> None:
 
     assert await review_text() == DEFAULT_REVIEW_PROMPT
     stored["review_prompt"] = "Settings review."
-    assert await review_text() == "Settings review."
-    agent = await env.edit(
-        agent, wake_up={"min_interval_seconds": 3600, "note": "Own review."}
-    )
-    assert await review_text() == "Own review."
-    agent = await env.edit(agent, wake_up={"min_interval_seconds": 3600, "note": None})
     assert await review_text() == "Settings review."
     del stored["review_prompt"]
     assert await review_text() == DEFAULT_REVIEW_PROMPT

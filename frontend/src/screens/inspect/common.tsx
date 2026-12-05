@@ -123,8 +123,8 @@ export function InspectShell() {
         <Link to="/inspect/rules" {...tab}>
           Rules
         </Link>
-        <Link to="/inspect/schedules" {...tab}>
-          Schedules
+        <Link to="/inspect/triggers" {...tab}>
+          Triggers
         </Link>
         <Link to="/inspect/permissions" {...tab}>
           Permissions

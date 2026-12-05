@@ -202,7 +202,7 @@ export const TOOL_NAMES: Record<string, ToolName> = {
   },
   manage__list_items: { label: "List store items", group: "manage" },
   manage__list_rules: { label: "List rules", group: "manage" },
-  manage__list_schedules: { label: "List schedules", group: "manage" },
+  manage__list_triggers: { label: "List triggers", group: "manage" },
   manage__list_stores: { label: "List stores", group: "manage" },
   manage__list_trials: { label: "List trials", group: "manage" },
   manage__list_versions: { label: "List versions", group: "manage" },

@@ -481,6 +481,9 @@ async def test_state_changes_go_into_the_history_as_update_entries(
     base = chat.calls[0].info.instructions or ""
     for part in ("Keep the rooms warm.", "- a.md", "Old main.", "Rules (0):"):
         assert part in base
+    # TASK-160: one list of triggers, no schedules or subscriptions.
+    assert "Triggers (0):" in base
+    assert "Schedules" not in base and "Subscriptions" not in base
     # The tools are part of the base prompt settings.
     assert chat.calls[0].tools
 
@@ -754,7 +757,7 @@ async def test_instruction_change_queues_one_review(h: Harness) -> None:
         )
     ]
     assert "the instructions of the agent changed" in summary.calls[0].user_prompt
-    # Rules, schedules and subscriptions are not touched.
+    # Rules and triggers are not touched.
     assert all(c[0] == "list_items" for c in h.agent_state.calls)
     # The review stays pending: each turn asks for it again (the router
     # drops a copy of a queued review), also after a change of another

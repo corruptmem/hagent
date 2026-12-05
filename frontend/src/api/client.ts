@@ -35,10 +35,10 @@ import type {
   RuleDetail,
   RuleState,
   RuleSummary,
-  Schedules,
   ShadowRun,
   Trace,
   Trial,
+  Triggers,
   AgentDefinition,
   AgentSummary,
   DeleteChoice,
@@ -491,10 +491,10 @@ export const api = {
       "GET",
       `api/inspect/audit${query({ ...filters })}`,
     ).then((r) => r.entries),
-  schedules: (agentId?: string) =>
-    request<Schedules>(
+  triggers: (agentId?: string) =>
+    request<Triggers>(
       "GET",
-      `api/inspect/schedules${query({ agent_id: agentId })}`,
+      `api/inspect/triggers${query({ agent_id: agentId })}`,
     ),
   cost: (days: number, agentId?: string) =>
     request<CostReport>(

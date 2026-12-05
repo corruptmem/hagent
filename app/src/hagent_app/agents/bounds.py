@@ -420,7 +420,8 @@ def _check_rollback(
 def _check_runs(
     child: AgentDefinition, parent: AgentDefinition, name: str
 ) -> list[dict[str, Any]]:
-    """Concurrency and the minimum wake-up: no more runs than the parent."""
+    """Concurrency: no more runs than the parent. (The minimum wake-up
+    bound went with TASK-160.)"""
     errors: list[dict[str, Any]] = []
     if child.concurrency.mode == "parallel" and parent.concurrency.mode != "parallel":
         errors.append(
@@ -435,17 +436,6 @@ def _check_runs(
         parent.concurrency.queue_size,
         name,
     )
-    own, top = child.wake_up.min_interval_seconds, parent.wake_up.min_interval_seconds
-    if own is not None:
-        if top is None:
-            errors.append(
-                _error(
-                    ["wake_up", "min_interval_seconds"],
-                    f"the minimum wake-up of {name} is off; leave it off",
-                )
-            )
-        else:
-            errors += _not_below(["wake_up", "min_interval_seconds"], own, top, name)
     return errors
 
 
@@ -515,7 +505,7 @@ def child_definition_data(
 
     It takes the core of the parent and narrows it: the manage and peer
     groups, the peer lists, Assist,
-    the outputs, the inputs and the minimum wake-up are off, the nesting
+    the outputs and the inputs are off, the nesting
     depth is one less, and the private store of the parent is not attached
     (the sub-agent gets its own). The caller sets
     the name, the instructions, the model and the skills.
@@ -528,7 +518,6 @@ def child_definition_data(
     data["assist"] = {"enabled": False}
     data["outputs"] = []
     data["inputs"] = {"entities": [], "devices": []}
-    data["wake_up"] = {"min_interval_seconds": None, "note": None}
     data["guardrails"]["sub_agent_depth"] = max(
         parent.guardrails.sub_agent_depth - 1, 0
     )

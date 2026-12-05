@@ -41,6 +41,7 @@ from hagent.types import (
     Result,
     ScheduleInvocation,
     TestInvocation,
+    TriggerRef,
     parse_invocation,
 )
 
@@ -56,6 +57,7 @@ __all__ = [
     "ScheduleInvocation",
     "TestInvocation",
     "ToolError",
+    "TriggerRef",
     "files",
     "ha",
     "knowledge",

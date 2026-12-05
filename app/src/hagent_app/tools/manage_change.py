@@ -1,6 +1,6 @@
 """The change tools of the ``manage`` group (task-31.2).
 
-The change tools change agents, the rules, schedules and subscriptions of
+The change tools change agents, the rules and triggers of
 any agent, knowledge stores and files, and the installation settings. They
 use the same service code as the management API. They run without
 approval (TASK-159): the ``manage`` tool group of the definition is the
@@ -59,17 +59,32 @@ from hagent_app.tools.base import (
 )
 from hagent_app.tools.manage import GROUP, HexId, ShortText, Version
 from hagent_app.tools.scope import ScopeDeniedError
-from hagent_app.tools.store_tools import SPEC_CHECKS, PathArg, Text
+from hagent_app.tools.store_tools import (
+    SPEC_CHECKS,
+    PathArg,
+    Text,
+    require_current_kind,
+)
 from hagent_app.tools.stores import StoreError
 
 if TYPE_CHECKING:
     from hagent_app.agents.definition import AgentDefinition
     from hagent_app.agents.models import Agent
 
+# ``schedule`` and ``subscription`` are the kinds before TASK-160: old
+# ``manage_changes`` rows keep them, and a call with one fails with
+# ``renamed``.
 type TargetKind = Literal[
-    "agent", "rule", "schedule", "subscription", "store", "file", "settings"
+    "agent",
+    "rule",
+    "trigger",
+    "schedule",
+    "subscription",
+    "store",
+    "file",
+    "settings",
 ]
-type ItemKind = Literal["rule", "schedule", "subscription"]
+type ItemKind = Literal["rule", "trigger", "schedule", "subscription"]
 
 # The marker that ``fit`` adds to clipped text, and the placeholder that
 # replaces a secret in a read result. A change must not write either back.
@@ -165,19 +180,19 @@ class ManageWriter(Protocol):
     async def plan_create_item(
         self, agent: Agent, kind: ItemKind, spec: Mapping[str, Any]
     ) -> ChangePlan:
-        """A new rule, schedule or subscription with a checked spec."""
+        """A new rule or trigger with a checked spec."""
         ...
 
     async def plan_update_item(
         self, agent: Agent, kind: ItemKind, item_id: str, spec: Mapping[str, Any]
     ) -> ChangePlan:
-        """A new spec for a rule, schedule or subscription."""
+        """A new spec for a rule or trigger."""
         ...
 
     async def plan_item_enabled(
         self, agent: Agent, kind: ItemKind, item_id: str, enabled: bool
     ) -> ChangePlan:
-        """Turn a rule, schedule or subscription on or off."""
+        """Turn a rule or trigger on or off."""
         ...
 
     async def plan_rule_state(
@@ -189,7 +204,7 @@ class ManageWriter(Protocol):
     async def plan_delete_item(
         self, agent: Agent, kind: ItemKind, item_id: str
     ) -> ChangePlan:
-        """Delete a rule, schedule or subscription."""
+        """Delete a rule or trigger."""
         ...
 
     async def plan_create_store(
@@ -510,7 +525,7 @@ class DeleteAgent(ManageChangeTool):
         return await writer.plan_delete_agent(args.agent_id, args.private_store)
 
 
-# ---------------------------------------------- rules, schedules and more
+# ----------------------------------------------- rules and triggers
 
 
 async def _target(writer: ManageWriter, agent_id: str) -> tuple[Agent, ToolContext]:
@@ -527,6 +542,7 @@ def _check_spec(
     tctx: ToolContext, env: ToolEnv, kind: ItemKind, spec: Spec
 ) -> dict[str, Any]:
     _no_cut_text(spec, "spec")
+    require_current_kind(kind)
     check = SPEC_CHECKS.get(kind)
     if check is None:
         raise StoreError("not_supported", f"{kind} specs are not supported")
@@ -542,11 +558,11 @@ class CreateItemArgs(Args):
 
 
 class CreateAgentItem(ManageChangeTool):
-    """Create a rule, schedule or subscription for any agent."""
+    """Create a rule or trigger for any agent."""
 
     name = "manage.create_agent_item"
     description = (
-        "Create a rule, a schedule or a subscription for an agent. The spec "
+        "Create a rule or a trigger for an agent. The spec "
         "has the form of self.create, and it must pass the scope of that "
         "agent, not of the calling agent."
     )
@@ -570,11 +586,11 @@ class UpdateItemArgs(Args):
 
 
 class UpdateAgentItem(ManageChangeTool):
-    """Change a rule, schedule or subscription of any agent."""
+    """Change a rule or trigger of any agent."""
 
     name = "manage.update_agent_item"
     description = (
-        "Replace the spec of a rule, a schedule or a subscription of an "
+        "Replace the spec of a rule or a trigger of an "
         "agent. A rule gets a new version in the state draft. The spec must "
         "pass the scope of that agent."
     )
@@ -612,11 +628,11 @@ class ItemEnabledArgs(Args):
 
 
 class SetAgentItemEnabled(ManageChangeTool):
-    """Turn a rule, schedule or subscription of any agent on or off."""
+    """Turn a rule or trigger of any agent on or off."""
 
     name = "manage.set_agent_item_enabled"
     description = (
-        "Turn a rule, a schedule or a subscription of an agent on or off. "
+        "Turn a rule or a trigger of an agent on or off. "
         "A rule that is turned on becomes active. For a rule, give "
         "rule_state instead of enabled to set active, shadow or off: a "
         "shadow rule runs next to the agent turn with no effect."
@@ -626,6 +642,7 @@ class SetAgentItemEnabled(ManageChangeTool):
     async def plan(
         self, writer: ManageWriter, ctx: ToolContext, env: ToolEnv, args: Any
     ) -> ChangePlan:
+        require_current_kind(args.kind)
         agent, _ = await _target(writer, args.agent_id)
         if args.rule_state is not None:
             return await writer.plan_rule_state(agent, args.item_id, args.rule_state)
@@ -643,15 +660,16 @@ class DeleteItemArgs(Args):
 
 
 class DeleteAgentItem(ManageChangeTool):
-    """Delete a rule, schedule or subscription of any agent."""
+    """Delete a rule or trigger of any agent."""
 
     name = "manage.delete_agent_item"
-    description = "Delete a rule, a schedule or a subscription of an agent."
+    description = "Delete a rule or a trigger of an agent."
     args_model = DeleteItemArgs
 
     async def plan(
         self, writer: ManageWriter, ctx: ToolContext, env: ToolEnv, args: Any
     ) -> ChangePlan:
+        require_current_kind(args.kind)
         agent, _ = await _target(writer, args.agent_id)
         return await writer.plan_delete_item(agent, args.kind, args.item_id)
 

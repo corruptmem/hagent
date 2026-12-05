@@ -70,7 +70,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "models.chat": {
     label: "Fallback model",
-    help: "The model of every agent turn. An invocation that no handler of the pipeline answers goes to this model. Each wake-up goes to this model, and each review that no handler answers. Select the provider and type the model name.",
+    help: "The model of every agent turn. An invocation that no handler of the pipeline answers goes to this model. Each conversation trigger goes to this model, and each review that no handler answers. Select the provider and type the model name.",
     example: "openai · gpt-5-mini",
   },
   "models.summary": {
@@ -209,7 +209,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "tools.self": {
     label: "Let the agent manage its own rules and schedules",
-    help: "On: the agent can write, test, turn on and turn off its rules, and set timers, cron schedules and event subscriptions. Off: the agent has none of these tools, but its active rules, schedules and subscriptions continue to run. A change starts a new history epoch.",
+    help: "On: the agent can write, test, turn on and turn off its rules, and create, change and delete its triggers. Off: the agent has none of these tools, but its active rules and triggers continue to run. A change starts a new history epoch.",
   },
   "tools.knowledge": {
     label: "Let the agent use its knowledge stores",
@@ -548,7 +548,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "concurrency.coalesce": {
     label: "Merge waiting events and schedules",
-    help: "Only for the queued mode. A new event or schedule call joins the call of the same subscription or schedule that already waits, so one rule run or one agent turn answers the whole burst. Two subscriptions or two schedules never merge. The joined call ends with the call that answered it, with the status coalesced and a link to it. It costs nothing and takes no place in the queue. If the app stops during the answer, the joined calls run again after the start. Calls from other sources never merge.",
+    help: "Only for the queued mode. A new event or schedule call joins the call of the same trigger that already waits, so one rule run or one agent turn answers the whole burst. Two triggers never merge. The joined call ends with the call that answered it, with the status coalesced and a link to it. It costs nothing and takes no place in the queue. If the app stops during the answer, the joined calls run again after the start. Calls from other sources never merge.",
   },
   "concurrency.coalesce_max_changes": {
     label: "Most changes in a merged call",
@@ -556,7 +556,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "concurrency.coalesce_sources": {
     label: "Sources that merge",
-    help: "The sources of the calls that merge: event (subscriptions) and schedule (timers and cron schedules). Remove a source to run each of its calls alone.",
+    help: "The sources of the calls that merge: event (event triggers) and schedule (time triggers). Remove a source to run each of its calls alone.",
   },
   "on_failure.mode": {
     label: "Result when the agent cannot run",
@@ -572,21 +572,12 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     help: "A timer must be at least this time in the future. A cron schedule must not run more often. 1 to 86,400.",
   },
   "scheduling.max_schedules": {
-    label: "Maximum schedules and subscriptions",
-    help: "The maximum number of timers, cron schedules and event subscriptions that the agent can have at one time. 0 to 1000.",
+    label: "Maximum triggers",
+    help: "The maximum number of time and event triggers that the agent can have at one time. 0 to 1000.",
   },
   "scheduling.debounce_seconds": {
     label: "Wait time for event changes (seconds)",
-    help: "After an event or a state change, a subscription waits for this time and collects more changes. Then it starts one invocation with all of them. A subscription can set a longer time, but not a shorter one. 0 to 3600.",
-  },
-  "wake_up.min_interval_seconds": {
-    label: "Minimum wake-up (seconds)",
-    help: "If the fallback had no invocation for this time, the app invokes it once with a wake-up turn. An invocation that a rule answers does not count. In a wake-up turn, the agent checks its pipeline, schedules and store files against its instructions. Empty: no wake-up. The app sets no value for you. 300 to 2,592,000 (30 days).",
-    example: "86400  (one day)",
-  },
-  "wake_up.note": {
-    label: "Wake-up note",
-    help: "The request text of each wake-up turn, and of each review that no handler answers. When it is not set, the agent uses the wake-up note of the settings, or else the built-in text.",
+    help: "After an event or a state change, an event trigger waits for this time and collects more changes. Then it starts one invocation with all of them. A trigger can set a longer time, but not a shorter one. 0 to 3600.",
   },
   "summary.instructions": {
     label: "Summary instructions",
@@ -604,7 +595,7 @@ export const DEFINITION_SECTIONS = {
   limits: "Assist, budget and limits",
   guardrails: "Guardrails",
   peers: "Peer agents",
-  scheduling: "Scheduling and wake-up",
+  scheduling: "Triggers",
   prompts: "Prompts",
 } as const;
 
@@ -786,7 +777,7 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   },
   review_prompt: {
     label: "Wake-up note",
-    help: "The request text of each wake-up turn, and of each review that no handler answers, of all agents. An agent definition can replace it for one agent (wake-up note).",
+    help: "The request text of each conversation trigger without instructions, and of each review that no handler answers, of all agents. The instructions of a trigger replace it for that trigger.",
   },
   summary_instructions: {
     label: "Summary instructions",
@@ -990,7 +981,7 @@ export const PIPELINE_FIELDS = {
 export const PIPELINE_TEXT = {
   core: "Core",
   coreNote:
-    "The agent cannot change the core: the fallback instructions and model, the guardrails and the minimum wake-up.",
+    "The agent cannot change the core: the fallback instructions and model and the guardrails.",
   editCore: "See the definition",
   current: "Current version",
   noVersion:
@@ -998,9 +989,8 @@ export const PIPELINE_TEXT = {
   handlers: "Handlers",
   noHandlers:
     "The pipeline has no handlers. The fallback answers each invocation.",
-  scheduler: "Schedules and subscriptions",
-  schedulerNote:
-    "Schedules and subscriptions are live scheduler state, with no versions.",
+  scheduler: "Triggers",
+  schedulerNote: "Triggers are live scheduler state, with no versions.",
   outputs: "Managed outputs",
   outputsNote:
     "HA entities that the agent defines and sets: a delete here removes the entity from HA.",
@@ -1153,9 +1143,10 @@ export const INTROS = {
   rule: {
     all: "One rule with its versions, statistics and tests.",
   },
-  schedules: {
-    all: "The timers, schedules and event subscriptions of the agents.",
-    agent: "The timers, schedules and event subscriptions of this agent.",
+  triggers: {
+    all: "The time and event triggers of the agents, and where each one delivers.",
+    agent:
+      "The time and event triggers of this agent, and where each one delivers.",
   },
   permissions: {
     all: "The effective scope, the tools and the denied calls of an agent.",
@@ -1232,7 +1223,7 @@ export const TERMS = {
   },
   "invocation.source": {
     name: "Source",
-    text: "What started the invocation. invoke: an automation called hagent.invoke. ai_task and ai_task_evaluate: an HA AI Task action. schedule: a timer or cron schedule of the agent. event: an event subscription of the agent. review: the minimum wake-up, which always goes to the fallback. Older invocations use it for every review. system: an invocation that the app makes, such as the review after a change of instructions or a manual review. A review is a convention: its caller data has review.reason, and the handlers see it first. assist: an Assist conversation. chat: the Chat tab. test: the Test tab. parent: a message of a parent agent to its sub-agent. wake: a conversation turn of a code agent, with its wake reasons, for example wake:chat+schedule.",
+    text: "What started the invocation. invoke: an automation called hagent.invoke. ai_task and ai_task_evaluate: an HA AI Task action. schedule: a time trigger of the agent that delivers to the code. event: an event trigger of the agent that delivers to the code. review: a trigger that delivers to the conversation, which always goes to the fallback (before TASK-160, the minimum wake-up). Older invocations use it for every review. system: an invocation that the app makes, such as the review after a change of instructions or a manual review. A review is a convention: its caller data has review.reason, and the handlers see it first. assist: an Assist conversation. chat: the Chat tab. test: the Test tab. parent: a message of a parent agent to its sub-agent. wake: a conversation turn of a code agent, with its wake reasons, for example wake:chat+trigger.",
   },
   "invocation.path": {
     name: "Path",
@@ -1240,7 +1231,7 @@ export const TERMS = {
   },
   "invocation.result": {
     name: "Result",
-    text: "queued: the invocation waits. running: it runs now. ok: it finished. fallback: the fallback result applied; the reason follows. error: it failed; the error code follows. cancelled: it stopped before the end and wrote nothing more. coalesced: it merged into another waiting invocation of the same subscription or schedule; that invocation answered both, and this one cost nothing.",
+    text: "queued: the invocation waits. running: it runs now. ok: it finished. fallback: the fallback result applied; the reason follows. error: it failed; the error code follows. cancelled: it stopped before the end and wrote nothing more. coalesced: it merged into another waiting invocation of the same trigger; that invocation answered both, and this one cost nothing.",
   },
   "tokens.uncached": {
     name: "Uncached input",
@@ -1334,10 +1325,6 @@ export const TERMS = {
     name: "Previous version",
     text: "For an admin change, the app saves the item before the change. Use it to restore the item in HA.",
   },
-  "wake.next": {
-    name: "Next wake-up",
-    text: "When the app invokes the fallback of the agent if it has no other fallback invocation before then: the last fallback invocation plus the minimum wake-up interval. An invocation that a rule answers does not move it.",
-  },
   "pipeline.handler_type": {
     name: "Type",
     text: "rule: a rule with a template or python action. It answers with no model call. decision: a rule that asks the decision model of the pipeline a fixed set of questions. model: a model-call handler. It runs one model turn with a model that the app knows and allows. The action of the current version sets the type.",
@@ -1366,9 +1353,13 @@ export const TERMS = {
     name: "Told the agent",
     text: "The fallback invocation that received the reason of the rollback. Empty while the notice waits for the next fallback invocation.",
   },
-  "schedule.kind": {
-    name: "Kind",
-    text: "schedule: a timer (one run) or a cron schedule (repeated runs). The spec says which. subscription: a run when an HA event or a state change matches the filter. Active says whether the item is on.",
+  "trigger.type": {
+    name: "Type",
+    text: "time: a cron expression, an interval or one run at a time. event: a state change of the named entities, or another HA event type. Active says whether the trigger is on.",
+  },
+  "trigger.deliver": {
+    name: "Delivery",
+    text: "code: the trigger starts an invocation of the code: the handlers of a pipeline agent, or handle() of a code agent. conversation: the trigger starts a turn of the agent model with the instructions of the trigger, and the code does not run. A conversation trigger with no instructions uses the wake-up note.",
   },
   "permissions.reason": {
     name: "Reason",
@@ -1563,7 +1554,7 @@ export const NOTES = {
   transcriptWaiting:
     "The message waits for a turn. A turn starts when no other turn runs and the budget of the agent allows it.",
   chatActions:
-    "A review runs the wake-up note of the agent now. A compaction starts a new history epoch: the summary model replaces the history with a summary, and keeps the latest conversation messages in full. Both count against the budget of the agent.",
+    "A review runs the wake-up note now. A compaction starts a new history epoch: the summary model replaces the history with a summary, and keeps the latest conversation messages in full. Both count against the budget of the agent.",
   settingsUndo:
     "The reset is a settings change. Undo it with the Undo action in the settings history below.",
   embeddingReset:

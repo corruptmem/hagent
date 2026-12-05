@@ -32,9 +32,9 @@ version is checked when it is at least a quarter of the window old and
 both sets hold ``min_invocations``. Each set counts only invocations that
 pass the handler stage and whose outcome the pipeline caused:
 
-- no dry run, and no source of ``NO_RULE_SOURCES`` (chat, Assist, the
-  wake-up with the source ``review``, test, fork): a wake-up always goes
-  to the fallback;
+- no dry run, and no source of ``NO_RULE_SOURCES`` (chat, Assist, a
+  conversation trigger with the source ``review``, test, fork): such an
+  invocation always goes to the fallback;
 - the reviews of task-59 count in the failure rate and the fallback rate.
   The mean cost leaves out the reviews that the agent cannot choose: the
   review after a change of instructions and the manual review (source

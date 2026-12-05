@@ -2,7 +2,11 @@
 
 ``Invocation`` is a discriminated union on ``kind``: ``EventInvocation``,
 ``ScheduleInvocation``, ``CallInvocation``, ``PeerInvocation``,
-``InputInvocation``, ``OperatorInvocation`` and ``TestInvocation``. With
+``InputInvocation``, ``OperatorInvocation`` and ``TestInvocation``. A
+trigger of ``agent.toml`` (``[[triggers]]``) with ``deliver = "code"``
+starts an ``EventInvocation`` (an event trigger) or a
+``ScheduleInvocation`` (a time trigger). ``trigger`` gives the trigger,
+and ``instructions`` its instructions. With
 ``invocation = "typed"`` in ``agent.toml``, the entry function gets one of
 these values. Without it, the entry function gets the plain JSON object;
 ``parse_invocation`` gives the typed value::
@@ -54,10 +58,46 @@ class _Base(_Model):
     caller: dict[str, Any] = Field(default_factory=dict)
     result_schema: dict[str, Any] | None = None
     inputs: dict[str, Any] = Field(default_factory=dict)
+    instructions: str | None = None
+
+    @property
+    def trigger(self) -> TriggerRef | None:
+        """The trigger that started the invocation, or ``None``."""
+        found = self.data.get("trigger")
+        return None if found is None else TriggerRef.model_validate(found)
+
+
+class TriggerRef(_Model):
+    """A trigger of ``agent.toml``: ``id`` is its ID in the file, ``type``
+    is ``time`` or ``event``, ``deliver`` is ``code`` here. ``due_at`` and
+    ``missed_count`` belong to a time trigger; ``missed_count`` counts the
+    merged due times.
+
+    The trigger also gives its spec: a time trigger ``cron``,
+    ``every_seconds`` or ``at`` (a one-off time), an event trigger
+    ``entity_ids`` or ``event_type`` and the effective
+    ``debounce_seconds``, and each trigger its ``data``."""
+
+    id: str
+    type: str
+    deliver: str = "code"
+    item_id: str | None = None
+    instructions: str | None = None
+    note: str | None = None
+    due_at: str | None = None
+    missed_count: int = 1
+    cron: str | None = None
+    every_seconds: int | None = None
+    at: str | None = None
+    entity_ids: list[str] | None = None
+    event_type: str | None = None
+    debounce_seconds: float | None = None
+    data: dict[str, Any] | None = None
 
 
 class SubscriptionRef(_Model):
-    """The subscription of an event: ``id`` is its ID in ``agent.toml``."""
+    """The event trigger of an event in the form before TASK-160: ``id`` is
+    its ID in ``agent.toml``. ``trigger`` gives the same and more."""
 
     id: str
     event_type: str = "state_changed"
@@ -86,19 +126,19 @@ class Change(_Model):
 
 
 class EventInvocation(_Base):
-    """A subscription fired. ``data`` holds the merged changes."""
+    """An event trigger fired. ``data`` holds the merged changes."""
 
     kind: Literal["event"]
 
     @property
     def subscription(self) -> SubscriptionRef | None:
-        """The subscription, or ``None``."""
+        """The event trigger in the old form, or ``None``."""
         found = self.data.get("subscription")
         return None if found is None else SubscriptionRef.model_validate(found)
 
     @property
     def changes(self) -> list[Change]:
-        """The merged state changes (a ``state_changed`` subscription)."""
+        """The merged state changes (an event trigger on entities)."""
         return [Change.model_validate(c) for c in self.data.get("changes") or ()]
 
     @property
@@ -108,8 +148,9 @@ class EventInvocation(_Base):
 
 
 class ScheduleRef(_Model):
-    """The schedule of a schedule invocation: ``id`` is its ID in
-    ``agent.toml``. ``missed_count`` counts the merged due times."""
+    """The time trigger of a schedule invocation in the form before
+    TASK-160: ``id`` is its ID in ``agent.toml``, ``type`` is ``cron``,
+    ``interval`` or ``timer``. ``trigger`` gives the same and more."""
 
     id: str
     type: str
@@ -122,19 +163,19 @@ class ScheduleRef(_Model):
 
 
 class ScheduleInvocation(_Base):
-    """A schedule fired."""
+    """A time trigger fired."""
 
     kind: Literal["schedule"]
 
     @property
     def schedule(self) -> ScheduleRef | None:
-        """The schedule, or ``None``."""
+        """The time trigger in the old form, or ``None``."""
         found = self.data.get("schedule")
         return None if found is None else ScheduleRef.model_validate(found)
 
     @property
     def schedule_data(self) -> dict[str, JsonValue]:
-        """The ``data`` of the schedule in ``agent.toml``."""
+        """The ``data`` of the time trigger in ``agent.toml``."""
         return dict(self.data.get("data") or {})
 
 

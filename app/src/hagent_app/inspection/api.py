@@ -227,7 +227,7 @@ class InspectApi:
             web.get(f"{_BASE}/invocations/summary", self.summary),
             web.get(f"{_BASE}/invocations/{_INVOCATION}", self.trace),
             web.get(f"{_BASE}/audit", self.audit),
-            web.get(f"{_BASE}/schedules", self.schedules),
+            web.get(f"{_BASE}/triggers", self.triggers),
             web.get(f"{_BASE}/cost", self.cost),
             web.get(f"{_BASE}/agents/{_ID}/permissions", self.permissions),
         ]
@@ -341,16 +341,19 @@ class InspectApi:
 
         return self._json({"entries": await self._run(run)})
 
-    async def schedules(self, request: web.Request) -> web.Response:
-        """Schedules and subscriptions, with their last runs and events."""
+    async def triggers(self, request: web.Request) -> web.Response:
+        """The triggers, with their last runs and events and their next due
+        times (TASK-160)."""
         agent_id = _agent_id(request)
 
         def run(conn: sqlite3.Connection) -> dict[str, Any]:
-            return queries.schedules(conn, agent_id)
+            return queries.triggers(conn, agent_id)
 
         data = await self._run(run)
-        source = self._component.wake_ups
-        data["wake_ups"] = [] if source is None else await source(agent_id)
+        source = self._component.next_due
+        due = {} if source is None else await source(agent_id)
+        for item in data["items"]:
+            item["next_due_at"] = due.get(item["id"])
         return self._json(data)
 
     async def cost(self, request: web.Request) -> web.Response:

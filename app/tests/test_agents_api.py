@@ -294,9 +294,9 @@ async def test_a_definition_from_before_reasoning_effort_loads_and_saves_unchang
 
 
 async def test_the_core_fields_round_trip_through_the_api(api: Api) -> None:
-    """Task-51.1: skills, guardrails and the wake-up save and load. TASK-157:
-    an old client that still sends the model allowlist is accepted, and the
-    app drops the field."""
+    """Task-51.1: skills and guardrails save and load. TASK-157 and
+    TASK-160: an old client that still sends the model allowlist or the
+    minimum wake-up is accepted, and the app drops the field."""
     agent = await api.create(
         skills=[{"name": "heating-review", "version": 2}],
         guardrails={
@@ -320,10 +320,8 @@ async def test_the_core_fields_round_trip_through_the_api(api: Api) -> None:
     )
     assert status == 200, again
     assert "models" not in again["definition"]["guardrails"]
-    assert d["wake_up"] == {"min_interval_seconds": 7200, "note": "Check the pipeline."}
-    assert agent["prompts"]["review_prompt"]["level"] == "agent"
-    status, bad = await api.put(agent, wake_up__min_interval_seconds=10)
-    assert status == 422, bad
+    assert "wake_up" not in d
+    assert agent["prompts"]["review_prompt"]["level"] == "default"
     status, bad = await api.put(agent, review={"enabled": True})
     assert status == 422, bad
 

@@ -82,8 +82,8 @@ class SelfGetPipeline(Tool):
         "Read your pipeline: the current version, its handlers in order "
         "(each with its version and state; 'handlers' adds the type: rule, "
         "decision or model, the name and the model), the settings (the decision "
-        "model of your decision rules), your schedules and subscriptions, "
-        "and your minimum wake-up. 'core' shows the parts of your core that "
+        "model of your decision rules) and your triggers. 'core' "
+        "shows the parts of your core that "
         "limit the pipeline (read only): the guardrails. An invocation "
         "passes the handlers in order; the first that answers ends it; the "
         "rest goes to you. The app enforces the guardrails: it refuses a "
@@ -102,7 +102,6 @@ class SelfGetPipeline(Tool):
         core = ctx.definition
         data["core"] = {
             "guardrails": core.guardrails.model_dump(mode="json"),
-            "wake_up": core.wake_up.model_dump(mode="json"),
             "skills": [s.model_dump(mode="json") for s in core.skills],
         }
         return data
@@ -571,11 +570,10 @@ class LlmDecide(SelfDecide):
 
 REMOVED_MESSAGE = (
     "{name} was removed with the flexible review (task-51.1). For a review "
-    "at a time you choose, use self.create with a timer or cron schedule and "
-    'review: true, for example {{"type": "timer", "delay_seconds": 3600, '
-    '"review": true}}. The invocation has the source schedule and '
-    "data.review; your handlers see it first. The minimum wake-up of your "
-    "core also invokes you when you had no invocation for its interval."
+    "at a time you choose, use self.create with kind trigger, a time spec "
+    'and deliver conversation, for example {{"type": "time", '
+    '"delay_seconds": 3600, "deliver": "conversation", "instructions": '
+    '"..."}}. The turn gets the instructions; your handlers do not run.'
 )
 
 

@@ -1,4 +1,4 @@
-"""SQL for the scheduler tables (migrations 0800 and 1160).
+"""SQL for the scheduler tables (migrations 0800, 1160 and TASK-160).
 
 Each function takes a ``sqlite3.Connection`` and runs inside ``db.run``.
 """
@@ -16,12 +16,13 @@ from typing import Any, Literal
 from hagent_app import json_text
 from hagent_app.storage import transaction
 
-type ItemKind = Literal["schedule", "subscription"]
+# Each item is a trigger since TASK-160: ``spec.type`` is time or event.
+type ItemKind = Literal["trigger"]
 
 
 @dataclass(frozen=True, slots=True)
 class Item:
-    """One schedule or subscription of an agent."""
+    """One trigger of an agent."""
 
     id: str
     agent_id: str
@@ -37,7 +38,7 @@ class Item:
 
 
 class LimitError(Exception):
-    """The agent has the maximum number of schedules and subscriptions."""
+    """The agent has the maximum number of triggers."""
 
 
 _COLUMNS = (
@@ -187,7 +188,7 @@ def insert_run(  # noqa: PLR0913
     invocation_id: str | None = None,
     result_code: str | None = None,
 ) -> int:
-    """Record one due time of a schedule. Return the row ID."""
+    """Record one due time of a time trigger. Return the row ID."""
     cursor = conn.execute(
         "INSERT INTO scheduler_runs (agent_id, item_id, source, due_at, at, "
         "status, missed_count, invocation_id, result_code) "
@@ -228,9 +229,10 @@ def finish_run(
 
 
 def last_scheduled_run(conn: sqlite3.Connection, agent_id: str) -> str | None:
-    """The time of the last submitted agent schedule run of an agent.
+    """The time of the last submitted trigger run of an agent.
 
-    Runs of the minimum wake-up (``item_id IS NULL``) do not count.
+    Runs of the minimum wake-up before TASK-160 (``item_id IS NULL``) do
+    not count.
     """
     row = conn.execute(
         "SELECT MAX(at) FROM scheduler_runs WHERE agent_id = ? "
@@ -253,7 +255,8 @@ def list_runs(conn: sqlite3.Connection, agent_id: str) -> list[dict[str, Any]]:
 
 @dataclass(frozen=True, slots=True)
 class EventRow:
-    """One event that matched a subscription."""
+    """One event that matched an event trigger. ``subscription_id`` is the
+    item ID of the trigger (the column name predates TASK-160)."""
 
     subscription_id: str
     agent_id: str
@@ -269,7 +272,7 @@ class EventRow:
 
 
 def insert_events(conn: sqlite3.Connection, rows: Iterable[EventRow]) -> None:
-    """Record events that matched a subscription."""
+    """Record events that matched an event trigger."""
     conn.executemany(
         "INSERT INTO scheduler_events (subscription_id, agent_id, event_type, "
         "entity_id, context_id, origin, origin_agent_id, received_at, outcome, "
@@ -307,37 +310,3 @@ def prune(conn: sqlite3.Connection, before: datetime) -> None:
     cutoff = before.isoformat()
     conn.execute("DELETE FROM scheduler_runs WHERE at < ?", (cutoff,))
     conn.execute("DELETE FROM scheduler_events WHERE received_at < ?", (cutoff,))
-
-
-# ------------------------------------------------------------ wake-up
-
-
-def last_fallback_times(conn: sqlite3.Connection) -> dict[str, str]:
-    """The time of the last fallback invocation of each agent (task-51.1).
-
-    A fallback invocation has the path ``agent_turn`` or ``fallback`` and is
-    not a dry run. A fork (task-58) does not count. A wake-up that the
-    scheduler fired counts too (a run with the source ``review`` and no
-    item), so that a refused wake-up does not fire again after each start.
-    """
-    times: dict[str, str] = {}
-    rows = conn.execute(
-        "SELECT agent_id, MAX(COALESCE(started_at, created_at)) FROM invocations"
-        " WHERE path IN ('agent_turn', 'fallback') AND dry_run = 0"
-        " AND source != 'fork' GROUP BY agent_id"
-    ).fetchall()
-    for agent_id, at in rows:
-        times[str(agent_id)] = str(at)
-    rows = conn.execute(
-        "SELECT agent_id, MAX(at) FROM scheduler_runs"
-        " WHERE source = 'review' AND item_id IS NULL GROUP BY agent_id"
-    ).fetchall()
-    for agent_id, at in rows:
-        key = str(agent_id)
-        if key not in times or _later(str(at), times[key]):
-            times[key] = str(at)
-    return times
-
-
-def _later(a: str, b: str) -> bool:
-    return datetime.fromisoformat(a) > datetime.fromisoformat(b)

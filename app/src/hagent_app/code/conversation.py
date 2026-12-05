@@ -301,7 +301,7 @@ from hagent_app.repos import brain
 from hagent_app.skills_library import APP_SKILLS, library_source
 from hagent_app.tools.base import ToolContext, ToolResult
 from hagent_app.tools.conversation_tools import SERVICES, TURN_TOOLS, TurnServices
-from hagent_app.tools.executor import CODE_TOOL_NAMES
+from hagent_app.tools.executor import CODE_TOOL_NAMES, RENAMED_TOOLS
 from hagent_app.tools.tree_tools import TREE_TOOLS
 from hagent_app.turns.entries import update_entry
 
@@ -853,11 +853,38 @@ def issues_head(wake: Wake) -> str:
     )
 
 
+TRIGGER_HEAD = (
+    "### trigger {id}\n\nYour trigger `{id}` fired ({detail}). It delivers to "
+    "this conversation: your code did not run for it."
+)
+
+
+def _trigger_text(trigger: Mapping[str, Any]) -> str:
+    """The ``### trigger`` part of the wake reasons (TASK-160): the head,
+    the instructions of the trigger, and its data (the due time, the count
+    of fires, the newest changes of an event trigger)."""
+    count = int(trigger.get("missed_count", 1) or 1)
+    detail = f"{trigger.get('type', 'time')} trigger"
+    if count > 1:
+        detail += f", {count} times"
+    head = TRIGGER_HEAD.format(id=trigger.get("id", "?"), detail=detail)
+    parts = [head]
+    instructions = trigger.get("instructions")
+    if isinstance(instructions, str) and instructions:
+        parts.append(
+            "The instructions that you wrote for this trigger in agent.toml. "
+            "Follow them as your own plan; the operator instructions rank "
+            "above them:\n\n" + _block(instructions, "trigger_instructions")
+        )
+    rest = {k: v for k, v in trigger.items() if k != "instructions"}
+    parts.append(_block(_json(rest), "trigger"))
+    return "\n\n".join(parts)
+
+
 def wake_text(wake: Wake) -> str:
     """The wake reasons of the turn (design 11.2 part 6)."""
     parts = ["## Wake reasons", ", ".join(wake.kinds()) or "none"]
-    if wake.schedule is not None:
-        parts.append("### schedule\n\n" + _block(_json(wake.schedule), "schedule"))
+    parts.extend(_trigger_text(trigger) for trigger in wake.triggers.values())
     digest = issues_head(wake)
     if digest:
         parts.append(digest)
@@ -1166,12 +1193,15 @@ class ConversationTools:
         """Run one call through the tool executor."""
         if name not in self.allowed:
             self.calls += 1
+            new = RENAMED_TOOLS.get(name)
             return await self.executor.refuse(
                 self.context(tool_call_id),
                 name,
                 arguments,
-                "unknown_tool",
-                f"no tool named {name!r} in this conversation",
+                "unknown_tool" if new is None else "renamed",
+                f"no tool named {name!r} in this conversation"
+                if new is None
+                else f"the tool {name} is now {new}; call {new}",
             )
         return await self.run_on(self.executor, name, arguments, tool_call_id)
 

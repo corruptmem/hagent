@@ -25,7 +25,7 @@ export function useAgentFilter(): [string, (id: string) => void] {
 
 /** The list screens. Each one is a tab in the inspect area and the agent view. */
 export type InspectTab =
-  "invocations" | "rules" | "schedules" | "permissions" | "changes" | "cost";
+  "invocations" | "rules" | "triggers" | "permissions" | "changes" | "cost";
 
 /** Go to a list screen, in the agent view or the inspect area. */
 export function useOpenList(): (tab: InspectTab) => Promise<void> {

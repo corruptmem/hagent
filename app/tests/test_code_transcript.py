@@ -285,7 +285,7 @@ def test_a_running_turn_shows_the_calls_that_did_not_end() -> None:
 
 def test_the_wake_sources_name_each_reason() -> None:
     wake = Wake()
-    wake.add_schedule({"at": "2026-11-29T06:00:00+00:00", "cause": "wake"})
+    wake.add_trigger({"id": "wake", "due_at": "2026-11-29T06:00:00+00:00"})
     wake.add_failure(
         Failure(
             kind="error",
@@ -316,7 +316,7 @@ def test_the_wake_sources_name_each_reason() -> None:
     sources = wake_sources(wake.to_data())
     kinds = [s["kind"] for s in sources]
     assert kinds == [
-        "schedule",
+        "trigger",
         "error",
         "attention",
         "warning",

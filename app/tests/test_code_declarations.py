@@ -16,6 +16,7 @@ import os
 import sqlite3
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +39,7 @@ from hagent_app.http.events import ChangeEvent, ChangeEvents
 from hagent_app.inputs import InputsComponent
 from hagent_app.outputs import OutputsComponent
 from hagent_app.scheduler import store as sched_store
+from hagent_app.scheduler.component import trigger_block
 from hagent_app.storage import Database
 from helpers.code import Rig, make_rig
 from helpers.fake_ha import FakeHA
@@ -49,18 +51,21 @@ SCOPE = {"level": "read", "scope": {"entities": ["sensor.lounge_temp"]}}
 FIRST = """
 entry = "agent:handle"
 
-[[subscriptions]]
+[[triggers]]
 id = "rooms"
+type = "event"
 entities = ["sensor.lounge_temp"]
 debounce_seconds = 0
 
-[[schedules]]
+[[triggers]]
 id = "tick"
+type = "time"
 every_seconds = 300
 data = { purpose = "control step" }
 
-[[schedules]]
+[[triggers]]
 id = "daily"
+type = "time"
 cron = "0 4 * * *"
 
 [outputs.flow_target]
@@ -72,18 +77,21 @@ device_class = "temperature"
 SECOND = """
 entry = "agent:handle"
 
-[[subscriptions]]
+[[triggers]]
 id = "rooms"
+type = "event"
 entities = ["sensor.lounge_temp"]
 debounce_seconds = 10
 
-[[schedules]]
+[[triggers]]
 id = "tick"
+type = "time"
 every_seconds = 300
 data = { purpose = "control step" }
 
-[[schedules]]
+[[triggers]]
 id = "hourly"
+type = "time"
 cron = "0 * * * *"
 
 [outputs.flow_target]
@@ -226,43 +234,43 @@ async def test_a_valid_change_creates_changes_and_deletes_exactly_the_difference
     agent = await s.agent()
     lines = await s.apply(agent, FIRST)
     assert lines == [
-        "- subscription added: rooms (state_changed sensor.lounge_temp)",
-        "- schedule added: tick (every 300 s)",
-        "- schedule added: daily (cron 0 4 * * *)",
+        "- trigger added: rooms (event state_changed sensor.lounge_temp)",
+        "- trigger added: tick (every 300 s)",
+        "- trigger added: daily (cron 0 4 * * *)",
         "- output added: flow_target (sensor 'Flow target')",
     ]
     first = await s.items(agent)
     assert set(first) == {
-        ("subscription", "rooms"),
-        ("schedule", "tick"),
-        ("schedule", "daily"),
+        ("trigger", "rooms"),
+        ("trigger", "tick"),
+        ("trigger", "daily"),
     }
-    assert first["schedule", "tick"].spec == {
-        "type": "interval",
+    assert first["trigger", "tick"].spec == {
+        "type": "time",
         "every_seconds": 300,
-        "review": False,
+        "deliver": "code",
         "data": {"purpose": "control step"},
     }
     assert set(await s.output_specs(agent)) == {"flow_target"}
 
     lines = await s.apply(agent, SECOND)
     assert lines == [
-        "- schedule removed: daily",
-        "- subscription changed: rooms (state_changed sensor.lounge_temp)",
+        "- trigger removed: daily",
+        "- trigger changed: rooms (event state_changed sensor.lounge_temp)",
         "- output changed: flow_target (sensor 'Flow target value')",
-        "- schedule added: hourly (cron 0 * * * *)",
+        "- trigger added: hourly (cron 0 * * * *)",
         "- output added: heating (binary_sensor 'Heating on')",
     ]
     second = await s.items(agent)
     assert set(second) == {
-        ("subscription", "rooms"),
-        ("schedule", "tick"),
-        ("schedule", "hourly"),
+        ("trigger", "rooms"),
+        ("trigger", "tick"),
+        ("trigger", "hourly"),
     }
     # An unchanged item keeps its row; a changed item keeps its ID.
-    assert second["schedule", "tick"] == first["schedule", "tick"]
-    assert second["subscription", "rooms"].id == first["subscription", "rooms"].id
-    assert second["subscription", "rooms"].spec["debounce_seconds"] == 10.0
+    assert second["trigger", "tick"] == first["trigger", "tick"]
+    assert second["trigger", "rooms"].id == first["trigger", "rooms"].id
+    assert second["trigger", "rooms"].spec["debounce_seconds"] == 10.0
     outputs = await s.output_specs(agent)
     assert outputs["flow_target"]["name"] == "Flow target value"
     assert outputs["heating"]["platform"] == "binary_sensor"
@@ -270,9 +278,9 @@ async def test_a_valid_change_creates_changes_and_deletes_exactly_the_difference
     applied = await s.events(agent, APPLIED)
     assert [e["detail"]["changes"] for e in applied] == [
         [
-            "- subscription added: rooms (state_changed sensor.lounge_temp)",
-            "- schedule added: tick (every 300 s)",
-            "- schedule added: daily (cron 0 4 * * *)",
+            "- trigger added: rooms (event state_changed sensor.lounge_temp)",
+            "- trigger added: tick (every 300 s)",
+            "- trigger added: daily (cron 0 4 * * *)",
             "- output added: flow_target (sensor 'Flow target')",
         ],
         lines,
@@ -281,7 +289,7 @@ async def test_a_valid_change_creates_changes_and_deletes_exactly_the_difference
     assert applied[-1]["detail"]["commit"] == "c0ffee"
     last = await s.sync.last_valid(agent.id)
     assert last is not None
-    assert set(last.schedules) == {"tick", "hourly"}
+    assert set(last.triggers) == {"rooms", "tick", "hourly"}
 
 
 async def test_a_reload_with_no_change_writes_nothing(s: Sync) -> None:
@@ -302,7 +310,7 @@ async def test_a_declared_schedule_and_subscription_reach_the_code_by_their_ids(
     agent = await s.agent()
     await s.apply(agent, FIRST)
     items = await s.items(agent)
-    tick = items["schedule", "tick"]
+    tick = items["trigger", "tick"]
     job = s.env.job(f"item:{tick.id}")
     assert isinstance(job.trigger, IntervalTrigger)
     assert job.trigger.interval.total_seconds() == 300
@@ -312,12 +320,18 @@ async def test_a_declared_schedule_and_subscription_reach_the_code_by_their_ids(
     assert (schedule["id"], schedule["item_id"]) == ("tick", tick.id)
     assert schedule["type"] == "interval"
     assert schedule["every_seconds"] == 300
+    trigger = request.data["trigger"]
+    assert (trigger["id"], trigger["type"], trigger["deliver"]) == (
+        "tick",
+        "time",
+        "code",
+    )
     assert request.data["data"] == {"purpose": "control step"}
 
     await home.set_state("sensor.lounge_temp", "19.5")
     await wait_until(lambda: len(s.env.router.of("event")) == 1, 4.0)
     event = s.env.router.of("event")[0]
-    rooms = items["subscription", "rooms"]
+    rooms = items["trigger", "rooms"]
     assert event.data["subscription"] == {
         "id": "rooms",
         "item_id": rooms.id,
@@ -329,11 +343,11 @@ async def test_a_declared_schedule_and_subscription_reach_the_code_by_their_ids(
 async def test_an_item_that_the_file_does_not_declare_is_removed(s: Sync) -> None:
     agent = await s.agent()
     await s.env.scheduler.create_item(
-        agent.id, "schedule", {"type": "cron", "cron": "0 3 * * *"}
+        agent.id, "trigger", {"type": "time", "cron": "0 3 * * *"}
     )
     lines = await s.apply(agent, "")
     assert len(lines) == 1
-    assert lines[0].startswith("- schedule removed: ")
+    assert lines[0].startswith("- trigger removed: ")
     assert await s.items(agent) == {}
 
 
@@ -408,21 +422,32 @@ async def _refused(s: Sync, agent: Agent, text: str) -> list[tuple[str, str]]:
     ("changes", "text", "loc", "part"),
     [
         ({"scheduling__max_schedules": 2},
-         "[[schedules]]\nid='a'\nevery_seconds=600\n[[schedules]]\nid='b'\n"
-         "every_seconds=600\n[[subscriptions]]\nid='c'\n"
-         "entities=['sensor.lounge_temp']",
-         "subscriptions", "at most 2 (scheduling.max_schedules)"),
+         "[[triggers]]\nid='a'\ntype='time'\nevery_seconds=600\n"
+         "[[triggers]]\nid='b'\ntype='time'\nevery_seconds=600\n"
+         "[[triggers]]\nid='c'\ntype='event'\nentities=['sensor.lounge_temp']",
+         "triggers", "at most 2 (scheduling.max_schedules)"),
         ({"scheduling__min_interval_seconds": 120},
-         "[[schedules]]\nid='a'\nevery_seconds=60", "schedules.a", "min_interval"),
+         "[[triggers]]\nid='a'\ntype='time'\nevery_seconds=60", "triggers.a",
+         "min_interval"),
         ({"scheduling__min_interval_seconds": 120},
-         "[[schedules]]\nid='a'\ncron='* * * * *'", "schedules.a", "min_interval"),
-        ({}, "[[subscriptions]]\nid='hall'\nentities=['light.hall']",
-         "subscriptions.hall", "out_of_scope"),
-        ({}, "[[subscriptions]]\nid='e'\nkind='event'\nevent_type='door_opened'",
-         "subscriptions.e", "event_not_permitted"),
+         "[[triggers]]\nid='a'\ntype='time'\ncron='* * * * *'", "triggers.a",
+         "min_interval"),
+        # The minimum interval holds for a conversation trigger too.
+        ({"scheduling__min_interval_seconds": 120},
+         "[[triggers]]\nid='a'\ntype='time'\ncron='* * * * *'\n"
+         "deliver='conversation'", "triggers.a", "min_interval"),
+        # Scope: an out-of-scope event trigger is refused, so it never
+        # reaches HA (no subscription).
+        ({}, "[[triggers]]\nid='hall'\ntype='event'\nentities=['light.hall']",
+         "triggers.hall", "out_of_scope"),
+        ({}, "[[triggers]]\nid='e'\ntype='event'\nevent_type='door_opened'",
+         "triggers.e", "event_not_permitted"),
         ({"tools__ha": {"level": "admin"}},
-         "[[subscriptions]]\nid='e'\nkind='event'\nevent_type='call_service'",
-         "subscriptions.e", "event_not_permitted"),
+         "[[triggers]]\nid='e'\ntype='event'\nevent_type='call_service'",
+         "triggers.e", "event_not_permitted"),
+        # The old names are read as triggers, with the same checks.
+        ({}, "[[subscriptions]]\nid='hall'\nentities=['light.hall']",
+         "triggers.hall", "out_of_scope"),
         ({"guardrails__max_outputs": 1},
          "[outputs.a]\nplatform='sensor'\nname='A'\n"
          "[outputs.b]\nplatform='sensor'\nname='B'",
@@ -446,7 +471,6 @@ async def _refused(s: Sync, agent: Agent, text: str) -> list[tuple[str, str]]:
         ({"guardrails__output_platforms": ["sensor", "select"]},
          "[inputs.flow]\nplatform='button'\nname='A'",
          "inputs.flow", "guardrails.output_platforms"),
-        ({}, "[wake]\ncron='*/2 * * * *'", "wake.cron", "minimum is 300 seconds"),
         ({}, "[tools]\nllm_hidden=['ha.nothing']", "tools.llm_hidden",
          "not a tool of the core: ha.nothing"),
     ],
@@ -471,35 +495,42 @@ async def test_the_platform_of_an_output_stays_fixed(s: Sync) -> None:
     assert (await s.output_specs(agent))["flow"]["platform"] == "sensor"
 
 
-async def test_a_hidden_tool_inside_the_core_and_the_wake_schedule_are_kept(
+async def test_a_hidden_tool_inside_the_core_and_a_wake_trigger_are_kept(
     s: Sync,
 ) -> None:
     agent = await s.agent()
     await s.apply(
         agent,
-        "[wake]\ncron='0 5 * * *'\n[tools]\nllm_hidden=['ha.get_history']\n"
+        "[[triggers]]\nid='wake'\ntype='time'\ncron='0 5 * * *'\n"
+        "deliver='conversation'\ninstructions='Check your code.'\n"
+        "[tools]\nllm_hidden=['ha.get_history']\n"
         "[index]\nexclude=['workspace/raw/**']",
     )
     last = await s.sync.last_valid(agent.id)
     assert last is not None
-    assert last.wake_cron == "0 5 * * *"
+    assert last.triggers["wake"]["deliver"] == "conversation"
     assert last.llm_hidden == ("ha.get_history",)
     assert last.index_exclude == ("workspace/raw/**",)
-    # The sync schedules no wake job and submits nothing: TASK-66.8 runs
-    # the conversation.
+    # The wake trigger is a scheduler item like any other trigger. The sync
+    # submits nothing.
     assert s.env.router.requests == []
-    assert await s.items(agent) == {}
+    wake = (await s.items(agent))["trigger", "wake"]
+    assert wake.spec["instructions"] == "Check your code."
 
 
-async def test_the_self_tools_still_refuse_an_interval_schedule(s: Sync) -> None:
+@pytest.mark.parametrize("kind", ["schedule", "subscription"])
+async def test_the_self_tools_refuse_an_old_kind_and_name_the_new_one(
+    s: Sync, kind: str
+) -> None:
     agent = await s.env.agent(tools__self=True)
     result = await s.env.call(
         agent,
         "self.create",
-        {"kind": "schedule", "spec": {"type": "interval", "every_seconds": 600}},
+        {"kind": kind, "spec": {"type": "time", "every_seconds": 600}},
     )
     assert not result.ok
-    assert result.error_code == "invalid_spec"
+    assert result.error_code == "renamed"
+    assert "trigger" in (result.error or "")
 
 
 async def test_the_outputs_allowlist_also_holds_for_the_self_tools(s: Sync) -> None:
@@ -561,6 +592,17 @@ def _schedule_request(item: sched_store.Item) -> dict[str, Any]:
             "missed_count": 1,
             "every_seconds": 300,
         },
+        "trigger": {
+            "id": item.declared_id,
+            "item_id": item.id,
+            "type": "time",
+            "deliver": "code",
+            "instructions": "Step the control loop.",
+            "every_seconds": 300,
+            "data": {"purpose": "control step"},
+            "due_at": "2026-11-28T00:00:00+00:00",
+            "missed_count": 1,
+        },
         "data": {"purpose": "control step"},
     }
 
@@ -573,7 +615,8 @@ async def test_a_reload_applies_the_file_and_the_typed_entry_function(b: Both) -
         "from hagent import Invocation\n"
         "def run(inv: Invocation):\n"
         "    return {'log': [type(inv).__name__, inv.schedule.id,"
-        " inv.schedule_data]}\n",
+        " inv.schedule_data, inv.trigger.id, inv.trigger.type,"
+        " inv.instructions, inv.trigger.every_seconds, inv.trigger.data]}\n",
     )
     b.rig.write(
         agent,
@@ -586,17 +629,26 @@ async def test_a_reload_applies_the_file_and_the_typed_entry_function(b: Both) -
     )
     items = await b.s.items(agent)
     assert set(items) == {
-        ("subscription", "rooms"),
-        ("schedule", "tick"),
-        ("schedule", "daily"),
+        ("trigger", "rooms"),
+        ("trigger", "tick"),
+        ("trigger", "daily"),
     }
-    outcome = await b.rig.invoke(
-        agent, source="schedule", data=_schedule_request(items["schedule", "tick"])
-    )
+    request = _schedule_request(items["trigger", "tick"])
+    # The block is the one that the scheduler builds (the file gives the
+    # trigger no instructions; the request adds them).
+    due = datetime(2026, 11, 28, tzinfo=UTC)
+    built = trigger_block(items["trigger", "tick"], due)
+    assert built | {"instructions": "Step the control loop."} == request["trigger"]
+    outcome = await b.rig.invoke(agent, source="schedule", data=request)
     assert outcome.ok, outcome.record
     assert outcome.record.log == [
         "ScheduleInvocation",
         "tick",
+        {"purpose": "control step"},
+        "tick",
+        "time",
+        "Step the control loop.",
+        300,
         {"purpose": "control step"},
     ]
 
@@ -727,7 +779,7 @@ async def test_a_deep_file_of_one_agent_does_not_stop_the_prestart_of_another(
     await b.s.db.run(_seed_invocations([first, second]))
     assert await b.rig.runtime.prestart() == 2
     assert set(b.rig.runtime.live_workers()) == {first.id, second.id}
-    assert ("schedule", "tick") in await b.s.items(first)
+    assert ("trigger", "tick") in await b.s.items(first)
     assert len(await b.s.events(second, INVALID)) == 1
 
 
@@ -768,18 +820,21 @@ async def test_a_waiting_check_of_a_new_agent_uses_the_entry_of_the_file(
     assert plan.declarations is None
 
 
-@pytest.mark.parametrize("kind", ["schedule", "subscription", "output", "device"])
+@pytest.mark.parametrize("kind", ["time", "event", "output", "device"])
 async def test_a_code_agent_cannot_create_an_item_that_agent_toml_owns(
     s: Sync, kind: str
 ) -> None:
     agent = await s.agent(tools__self=True)
     specs = {
-        "schedule": {"type": "cron", "cron": "0 4 * * *"},
-        "subscription": {"entity_ids": ["sensor.lounge_temp"]},
+        "time": {"type": "time", "cron": "0 4 * * *"},
+        "event": {"type": "event", "entity_ids": ["sensor.lounge_temp"]},
         "output": {"key": "x", "name": "X", "platform": "sensor"},
         "device": {"key": "x", "name": "X"},
     }
-    result = await s.env.call(agent, "self.create", {"kind": kind, "spec": specs[kind]})
+    item_kind = "trigger" if kind in {"time", "event"} else kind
+    result = await s.env.call(
+        agent, "self.create", {"kind": item_kind, "spec": specs[kind]}
+    )
     assert not result.ok
     assert result.error_code == "declared_in_agent_toml"
     assert await s.items(agent) == {}
@@ -896,10 +951,11 @@ async def test_with_code_agents_off_the_app_reads_and_syncs_nothing(
 
 def test_the_stored_form_holds_only_checked_values() -> None:
     decl = Declarations.from_data(
-        "x", {"entry": "agent:handle", "invocation": "typed", "schedules": {}}
+        "x", {"entry": "agent:handle", "invocation": "typed", "triggers": {}}
     )
     assert decl.invocation == "typed"
-    assert decl.to_data()["wake"] is None
+    assert decl.triggers == {}
+    assert "wake" not in decl.to_data()
 
 
 # ------------------------------------------------------ TASK-83: inputs
@@ -1057,9 +1113,7 @@ def test_the_link_size_of_the_inputs_has_a_bound() -> None:
         sha256="0",
         entry="agent:handle",
         invocation="dict",
-        wake_cron=None,
-        subscriptions={},
-        schedules={},
+        triggers={},
         outputs={},
         llm_hidden=(),
         index_exclude=(),

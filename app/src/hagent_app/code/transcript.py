@@ -570,7 +570,11 @@ def wake_sources(wake: Mapping[str, Any]) -> list[dict[str, Any]]:
     The caller redacts ``wake`` first: this function cuts texts."""
     sources: list[dict[str, Any]] = []
     if wake.get("schedule") is not None:
+        # The ``schedule`` reason of a turn before TASK-160.
         sources.append({"kind": "schedule", "data": wake["schedule"]})
+    sources.extend(
+        {"kind": "trigger", "data": trigger} for trigger in wake.get("triggers") or ()
+    )
     sources.extend(
         {
             "kind": str(entry.get("kind", "error")),

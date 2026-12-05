@@ -107,7 +107,6 @@ def test_the_default_sub_agent_core_stays_inside_the_parent() -> None:
     assert child.guardrails.sub_agent_depth == 1
     assert child.tools.manage is False
     assert child.outputs == ()
-    assert child.wake_up.min_interval_seconds is None
     assert child.approval is None
 
 
@@ -193,11 +192,6 @@ WIDER: list[tuple[str, dict[str, Any], str]] = [
     ("parallel", {"concurrency__mode": "parallel"}, "concurrency.mode"),
     ("queue", {"concurrency__queue_size": 50}, "concurrency.queue_size"),
     (
-        "wake-up",
-        {"wake_up__min_interval_seconds": 3600},
-        "wake_up.min_interval_seconds",
-    ),
-    (
         "debounce",
         {"scheduling__debounce_seconds": 1},
         "scheduling.debounce_seconds",
@@ -254,20 +248,17 @@ def test_the_services_list_of_a_sub_agent_is_inside_the_parents(
     assert (bound_errors(child, parent) == []) is ok
 
 
-def test_a_wider_wake_up_and_workspace_inside_the_parent_pass() -> None:
+def test_a_smaller_workspace_inside_the_parent_passes() -> None:
+    """TASK-160 removed the wake-up bound: a trigger of the sub-agent counts
+    against its own scheduling limits."""
     parent = _defn(
         name="P",
         guardrails__sub_agent_depth=1,
         budget__daily_usd=1.0,
-        wake_up__min_interval_seconds=3600,
         workspace__quota_mb=100,
     )
-    child = _child(parent, wake_up__min_interval_seconds=7200, workspace__quota_mb=50)
+    child = _child(parent, workspace__quota_mb=50)
     assert bound_errors(child, parent) == []
-    child = _child(parent, wake_up__min_interval_seconds=600)
-    assert [e["loc"] for e in bound_errors(child, parent)] == [
-        ["wake_up", "min_interval_seconds"]
-    ]
 
 
 def test_an_agent_that_can_have_sub_agents_needs_a_daily_budget() -> None:

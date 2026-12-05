@@ -43,6 +43,7 @@ from hagent_app.code.goal import operator_sha
 from hagent_app.config import Config
 from hagent_app.http import ChangeEvent, HttpServer
 from hagent_app.repos import ReposComponent, RepoService, render
+from hagent_app.repos import service as repo_service
 from hagent_app.repos.git import APP, BRANCH_REF, BranchRefusedError, Git, GitError
 from hagent_app.repos.render import (
     AGENT_TOML,
@@ -363,6 +364,51 @@ async def test_the_sync_removes_the_mode_of_an_old_core(
     status, data = await api.call("GET", f"/api/agents/{agent['id']}")
     assert status == 200, data
     assert data["definition"]["mode"] == "shadow"
+
+
+async def test_the_sync_writes_the_default_wake_of_an_old_file_once(
+    api: Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-160: an agent of an older release has no [wake], no schedule
+    and no subscription, and its core holds wake_up. It had the default wake
+    of 24 hours. The next sync writes the wake trigger and the core without
+    wake_up, once."""
+    await api.flag(True)
+    old_toml = b'entry = "agent:handle"\ninvocation = "typed"\n'
+    old_core = render.core_data
+
+    def core_before(definition: AgentDefinition) -> dict[str, Any]:
+        return {**old_core(definition), "wake_up": {}}
+
+    with monkeypatch.context() as patch:
+        patch.setattr(render, "_AGENT_TOML", old_toml)
+        patch.setattr(render, "core_data", core_before)
+        # The old release had no rewrite.
+        patch.setattr(repo_service, "rewrite_triggers", lambda data: data)
+        agent = await api.create(kind="code")
+    tree = api.tree(agent)
+    git = api.git(agent)
+    before = tomllib.loads((tree / AGENT_TOML).read_text())
+    assert "wake_up" in before["core"]
+    assert "triggers" not in before
+    report = await api.service.sync(agent["id"])
+    assert report is not None
+    assert report.commit is not None
+    assert report.restored == ()
+    after = tomllib.loads((tree / AGENT_TOML).read_text())
+    assert "wake_up" not in after["core"]
+    assert [(t["id"], t["deliver"]) for t in after["triggers"]] == [
+        ("wake", "conversation")
+    ]
+    committed = tomllib.loads(await git.text("show", f"{BRANCH_REF}:{AGENT_TOML}"))
+    assert committed["triggers"] == after["triggers"]
+    assert not await git.dirty()
+    # A second sync changes nothing: the core has no wake_up any more, so
+    # the signal is gone (the rewrite tests cover a deleted wake trigger).
+    count = len(await _log(git))
+    again = await api.service.sync(agent["id"])
+    assert again is None or again.commit is None
+    assert len(await _log(git)) == count
 
 
 async def test_operator_commit_holds_no_agent_work(api: Api) -> None:

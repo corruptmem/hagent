@@ -26,7 +26,6 @@ function codeAgent(): Agent {
       kind: "code",
       operator_instructions: "Keep the house warm.",
       retrieval: { ...agent.definition.retrieval, result_count: 7 },
-      wake_up: { min_interval_seconds: 3600, note: "Look again." },
       tools: { ...agent.definition.tools, memory: false, sandbox: true },
     },
   };

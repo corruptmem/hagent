@@ -361,7 +361,7 @@ def test_every_reference_part_is_in_the_documents() -> None:
     assert '"tools"' in schema
     # TASK-159: the schema has no approval rules.
     assert '"approval"' not in schema
-    assert "Self-scheduling" not in docs["design-rules.md"]
+    assert "## 12. Triggers" not in docs["design-rules.md"]
     assert "### 13.1" in docs["design-knowledge-history-epochs-caching.md"]
     assert "### 13.2 Caching" in docs["design-knowledge-history-epochs-caching.md"]
 

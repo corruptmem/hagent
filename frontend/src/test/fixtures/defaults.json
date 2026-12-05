@@ -105,10 +105,6 @@
       "max_schedules": 20,
       "debounce_seconds": 5.0
     },
-    "wake_up": {
-      "min_interval_seconds": null,
-      "note": null
-    },
     "summary": {
       "instructions": null
     },
@@ -188,7 +184,7 @@
   },
   "prompts": {
     "review_prompt": {
-      "text": "This is a wake-up turn: you had no invocation for your minimum wake-up interval, or a review was asked for. Check that your pipeline (your rule handlers), schedules and store files still serve your current instructions. Do these steps:\n\n1. Read the statistics of your rules: how often each rule answered, failed or passed the invocation on to the next handler or to you.\n2. Read your recent history: what you did, the results, errors and corrections from the user.\n3. Compare your rules, schedules, subscriptions and store files with your current instructions. Find what is wrong, missing, out of date or not used.\n4. Change, add or remove rules, schedules and store files where necessary. Do not make a change that the evidence does not support.\n5. Return a short report: what you checked, what you changed and why, and the open items for the next wake-up.",
+      "text": "This is a review turn: one of your triggers delivers to this conversation, or a review was asked for. Check that your pipeline (your rule handlers), triggers and store files still serve your current instructions. Do these steps:\n\n1. Read the statistics of your rules: how often each rule answered, failed or passed the invocation on to the next handler or to you.\n2. Read your recent history: what you did, the results, errors and corrections from the user.\n3. Compare your rules, triggers and store files with your current instructions. Find what is wrong, missing, out of date or not used.\n4. Change, add or remove rules, triggers and store files where necessary. Do not make a change that the evidence does not support.\n5. Return a short report: what you checked, what you changed and why, and the open items for the next review.",
       "level": "default"
     },
     "summary_instructions": {

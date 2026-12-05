@@ -1,28 +1,29 @@
-"""The scheduler: timers, cron schedules, wake-ups and event subscriptions.
+"""The scheduler: time triggers and event triggers (TASK-160).
 
-Design sections 12 and 14. Terms:
+Design section 12. Terms:
 
-- **Schedule**: a timer (one invocation at a time) or a cron schedule that
-  an agent creates with the ``self`` tools. It invokes the agent with the
-  source ``schedule``. If the spec sets ``review``, the caller data also
-  gets ``review`` with the reason ``schedule`` (task-59): a review is a
-  convention, and the invocation goes through the handlers.
-- **Minimum wake-up**: the ``wake_up`` section of the core (task-51.1). If
-  the fallback of the agent had no invocation for the interval, the
-  scheduler invokes it once, with the source ``review`` and the reason
-  ``wake_up``. It is the one special trigger: it skips the handlers and
-  goes to the fallback. A fallback invocation is an invocation with the path
-  ``agent_turn`` or ``fallback`` that is not a dry run. An invocation that
-  a handler answers does not count. It is one date job for each agent, at
-  the last fallback invocation plus the interval. It replaces the review
-  schedule.
-- **Subscription**: a filter on HA events or state changes that an agent
-  creates with the ``self`` tools. A match invokes the agent with the source
-  ``event``.
+- **Trigger**: an item of an agent that starts an invocation of it. A
+  pipeline agent makes one with the ``self`` tools; ``agent.toml`` declares
+  the triggers of a code agent. A **time trigger** fires at a cron
+  expression, at a fixed interval, or once (a one-off time). An **event
+  trigger** fires on HA state changes of named entities or on an HA event
+  type, after its debounce.
+- **Delivery**: where the invocation of a trigger goes. ``code`` invokes
+  the code: the source ``schedule`` (a time trigger) or ``event`` (an
+  event trigger) goes to handle() of a code agent or to the handlers of a
+  pipeline agent. ``conversation`` starts an LLM turn without the code: a
+  code agent gets a ``trigger`` wake reason (``conversation``, set by the
+  app); a pipeline agent gets an invocation with the source ``review`` and
+  the review reason ``trigger``, which skips the handlers. The
+  ``instructions`` of the trigger travel with each delivery.
 - **Job**: one APScheduler entry. The job ID is ``item:<item ID>`` for a
-  schedule, and ``wake:<agent ID>`` for the minimum wake-up.
+  time trigger.
 - **Own write**: a state change that a service call of the subscriber
   caused. ``OwnWriteTracker`` finds it through the HA context ID.
+
+The limits of the core apply to each trigger and each delivery: the
+minimum interval, the maximum count and the debounce. A turned-off agent
+gets no delivery: the scheduler records the skip.
 
 APScheduler 3 runs the jobs. Its SQLAlchemy job store keeps the jobs in a
 separate SQLite file. The table ``scheduler_items`` is the source of truth:
@@ -69,6 +70,8 @@ from hagent_app.tools.store_tools import (
     DENIED_EVENT_TYPES,
     MAX_TIMER_DELAY,
     SPEC_CHECKS,
+    event_type_of,
+    time_kind,
 )
 from hagent_app.tools.stores import (
     AgentStateStore,
@@ -77,7 +80,7 @@ from hagent_app.tools.stores import (
     StateKind,
     StoreError,
 )
-from hagent_app.turns.models import REVIEW_KEY, WAKE_UP_SOURCE
+from hagent_app.turns.models import REVIEW_KEY, TRIGGER_REVIEW, WAKE_UP_SOURCE
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -89,6 +92,9 @@ _LOG = logging.getLogger(__name__)
 
 type Clock = Callable[[], datetime]
 type Payload = tuple[Mapping[str, Any], str]
+# The conversation delivery of a code agent (TASK-160): the agent, the
+# trigger block of the wake reason. The app sets it to the wake service.
+type ConversationSink = Callable[[Agent, dict[str, Any]], Awaitable[None]]
 
 JOB_FUNC = "hagent_app.scheduler.component:fire_job"
 TICK_SECONDS = 0.5
@@ -100,8 +106,6 @@ _CATCH_UP_LIMIT = 100_000
 # its component through this map after a restart. Tests run several apps in
 # one process, each with its own installation ID.
 _RUNNING: dict[str, SchedulerComponent] = {}
-# The review reason of a schedule with ``review: true`` (task-59).
-SCHEDULE_REVIEW = "schedule"
 
 
 async def fire_job(key: str, job_id: str) -> None:
@@ -129,14 +133,81 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+# The fields of a trigger spec that the trigger block repeats, so that a
+# receiver (and the trigger card of the chat) sees the time or the event
+# without another request.
+_TIME_FIELDS = ("cron", "every_seconds")
+_EVENT_FIELDS = ("entity_ids", "event_type")
+
+
+def spec_block(
+    item_id: str,
+    declared_id: str | None,
+    spec: Mapping[str, Any],
+    *,
+    run_at: str | None = None,
+    debounce: float | None = None,
+) -> dict[str, Any]:
+    """The trigger block of a spec: the ID (the declared ID of a code
+    agent), the type, the delivery, the instructions, the note, the time
+    (``cron``, ``every_seconds``, or ``at`` for a one-off) or the event
+    (``entity_ids`` or ``event_type``, and the effective
+    ``debounce_seconds``), and the spec ``data``."""
+    block: dict[str, Any] = {
+        "id": declared_id or item_id,
+        "item_id": item_id,
+        "type": spec["type"],
+        "deliver": spec.get("deliver", "code"),
+    }
+    for key in ("instructions", "note"):
+        if spec.get(key):
+            block[key] = spec[key]
+    for key in _TIME_FIELDS if spec["type"] == "time" else _EVENT_FIELDS:
+        if key in spec:
+            block[key] = spec[key]
+    if spec["type"] == "time" and not any(k in spec for k in _TIME_FIELDS):
+        at = run_at or spec.get("at")
+        if at is not None:
+            block["at"] = at
+    if spec["type"] == "event":
+        block["debounce_seconds"] = (
+            debounce if debounce is not None else spec.get("debounce_seconds")
+        )
+        if block["debounce_seconds"] is None:
+            del block["debounce_seconds"]
+    if "data" in spec:
+        block["data"] = spec["data"]
+    return block
+
+
+def trigger_block(
+    item: store.Item,
+    due: datetime | None = None,
+    count: int = 1,
+    *,
+    debounce: float | None = None,
+) -> dict[str, Any]:
+    """The trigger block of a delivery (``spec_block``) with the due time
+    and the count of merged due times."""
+    block = spec_block(
+        item.id, item.declared_id, item.spec, run_at=item.run_at, debounce=debounce
+    )
+    if due is not None:
+        block["due_at"] = _iso(due)
+        block["missed_count"] = count
+    return block
+
+
 def _schedule_request(
     item: store.Item, source: str, due: datetime, count: int
 ) -> InvocationRequest:
-    """The invocation of one run of a schedule item."""
+    """The code delivery of one run of a time trigger. The data keeps the
+    ``schedule`` block of the versions before TASK-160, so that handlers
+    and agent code that match on it keep working."""
     spec = item.spec
     schedule = {
         "id": item.id,
-        "type": spec["type"],
+        "type": time_kind(spec),
         "due_at": _iso(due),
         "missed_count": count,
     }
@@ -147,16 +218,41 @@ def _schedule_request(
     for key in ("cron", "every_seconds", "note"):
         if key in spec:
             schedule[key] = spec[key]
-    data: dict[str, Any] = {"schedule": schedule}
+    data: dict[str, Any] = {
+        "schedule": schedule,
+        "trigger": trigger_block(item, due, count),
+    }
     if "data" in spec:
         data["data"] = spec["data"]
-    if spec.get("review"):
-        data[REVIEW_KEY] = {"reason": SCHEDULE_REVIEW}
-    caller: dict[str, Any] = {"schedule_id": item.id}
-    if spec.get("review"):
-        # The mark that the app wrote ``data.review`` (task-59).
-        caller[REVIEW_KEY] = SCHEDULE_REVIEW
+    caller: dict[str, Any] = {"schedule_id": item.id, "trigger_id": item.id}
     return InvocationRequest(item.agent_id, source, data=data, caller=caller)
+
+
+def _review_request(
+    item: store.Item,
+    due: datetime,
+    count: int,
+    extra: Mapping[str, Any] | None,
+    *,
+    debounce: float | None = None,
+) -> InvocationRequest:
+    """The conversation delivery of a trigger to a pipeline agent: the
+    source ``review`` with the reason ``trigger`` skips the handlers. The
+    instructions are the request text; without them the effective wake-up
+    note applies (``agents/prompts.py``)."""
+    block = trigger_block(item, due, count, debounce=debounce)
+    if extra:
+        block.update(extra)
+    data: dict[str, Any] = {REVIEW_KEY: {"reason": TRIGGER_REVIEW, "trigger": block}}
+    if "data" in item.spec:
+        data["data"] = item.spec["data"]
+    return InvocationRequest(
+        item.agent_id,
+        WAKE_UP_SOURCE,
+        text=item.spec.get("instructions"),
+        data=data,
+        caller={REVIEW_KEY: TRIGGER_REVIEW, "trigger_id": item.id},
+    )
 
 
 def _iso(value: datetime) -> str:
@@ -203,6 +299,10 @@ class _Sub:
     declared_id: str | None = None
     pending: list[Classified[Payload]] = field(default_factory=list)
     timer: asyncio.TimerHandle | None = None
+    # A conversation delivery waits for the minimum interval (TASK-160):
+    # the buffer is held, and ``extra`` counts the changes that it dropped.
+    held: bool = False
+    extra: int = 0
 
 
 class _CallObserver:
@@ -375,7 +475,7 @@ class SchedulerStateStore:
 
 
 class SchedulerComponent:
-    """Runs schedules, wake-ups and subscriptions (design sections 12, 14).
+    """Runs the time triggers and the event triggers (design section 12).
 
     ``default_components()`` sets ``tools.agent_state`` to ``state_store``
     and ``tools.calls`` to ``calls``. Start the component after the router:
@@ -407,9 +507,9 @@ class SchedulerComponent:
         self._key = ""
         self._scheduler: AsyncIOScheduler | None = None
         self._agents: dict[str, Agent] = {}
-        # The time of the last fallback invocation of each agent.
-        self._last_fallback: dict[str, datetime] = {}
-        self._listening = False
+        # The conversation delivery of a code agent (TASK-160). Without it,
+        # such a delivery records ``skipped_unavailable``.
+        self.conversation: ConversationSink | None = None
         self._subs: dict[str, _Sub] = {}
         self._by_entity: dict[str, set[str]] = {}
         self._ha_subs: dict[str, Subscription] = {}
@@ -460,14 +560,11 @@ class SchedulerComponent:
         await self._prune()
         agents = await self._reader.list_agents()
         self._agents = {a.id: a for a in agents}
-        await self._load_wake_ups()
         await self._reconcile()
         await self._catch_up()
         self._scheduler.resume()
-        for item in await self._db.run(
-            lambda c: store.list_items(c, kind="subscription")
-        ):
-            if item.enabled:
+        for item in await self._db.run(store.list_items):
+            if item.enabled and _is_event(item):
                 self._index(item)
         await self._sync_ha()
         self._loops = [
@@ -539,42 +636,20 @@ class SchedulerComponent:
 
     def _trigger(self, item: store.Item) -> tuple[BaseTrigger, str]:
         spec = item.spec
-        if spec["type"] == "timer":
+        kind = time_kind(spec)
+        if kind == "timer":
             assert item.run_at is not None  # noqa: S101 - set for each timer
             return DateTrigger(run_date=_parse(item.run_at)), f"timer {item.run_at}"
-        if spec["type"] == "interval":
+        if kind == "interval":
             every = int(spec["every_seconds"])
             trigger = IntervalTrigger(seconds=every, timezone=self._tz)
             return trigger, f"interval {every}"
         return cron_trigger(spec["cron"], self._tz), f"cron {spec['cron']} {self._tz}"
 
-    def _wake_trigger(self, agent: Agent) -> tuple[BaseTrigger, str] | None:
-        """The trigger of the wake-up job, or ``None`` for no job.
-
-        The job is due at the last fallback invocation plus the interval,
-        and never in the past: an overdue wake-up fires at once. A code
-        agent has no job: the router refuses the source ``review`` for it,
-        so each fire would only store a refused invocation.
-        """
-        interval = agent.definition.wake_up.min_interval_seconds
-        if interval is None or agent.definition.kind == "code":
-            return None
-        base = self._last_fallback.get(agent.id) or _parse(agent.created_at)
-        due = max(base + timedelta(seconds=interval), self._clock())
-        return DateTrigger(run_date=due), f"wake {_iso(due)}"
-
-    def _sync_wake_job(self, agent: Agent) -> None:
-        """Make the wake-up job of the agent match its core."""
-        trigger = self._wake_trigger(agent)
-        if trigger is None:
-            self._drop_job(f"wake:{agent.id}")
-        else:
-            self._put_job(f"wake:{agent.id}", *trigger)
-
     def _wanted(self, items: list[store.Item]) -> dict[str, tuple[BaseTrigger, str]]:
         wanted: dict[str, tuple[BaseTrigger, str]] = {}
         for item in items:
-            if not item.enabled:
+            if not item.enabled or not _is_time(item):
                 continue
             try:
                 wanted[f"item:{item.id}"] = self._trigger(item)
@@ -582,14 +657,10 @@ class SchedulerComponent:
                 # One bad item (for example a cron expression that the
                 # trigger refuses) must never stop the other schedules.
                 _LOG.exception(
-                    "skipping schedule %s of agent %s: its trigger fails",
+                    "skipping time trigger %s of agent %s: its trigger fails",
                     item.id,
                     item.agent_id,
                 )
-        for agent in self._agents.values():
-            trigger = self._wake_trigger(agent)
-            if trigger is not None:
-                wanted[f"wake:{agent.id}"] = trigger
         return wanted
 
     def _put_job(self, job_id: str, trigger: BaseTrigger, signature: str) -> None:
@@ -612,8 +683,10 @@ class SchedulerComponent:
             self._scheduler.remove_job(job_id)
 
     async def _reconcile(self) -> None:
-        """Make the job store match ``scheduler_items`` and the definitions."""
-        items = await self._db.run(lambda c: store.list_items(c, kind="schedule"))
+        """Make the job store match ``scheduler_items``. A job of an older
+        version that no item wants goes, for example a ``wake:`` job of the
+        minimum wake-up that TASK-160 removed."""
+        items = await self._db.run(store.list_items)
         wanted = self._wanted(items)
         for job in self._jobs.get_jobs():
             if job.id not in wanted:
@@ -627,22 +700,21 @@ class SchedulerComponent:
         A job that was due while the app was stopped runs once if its last
         due time is less than ``missed_run_grace_seconds`` late. Otherwise
         the component records a skip. Several missed due times of one job
-        count as one run.
+        count as one run. A conversation trigger runs once whatever the
+        delay (TASK-160): a late turn is better than a lost wake-up, and the
+        turn merges the missed due times.
         """
         now = self._clock()
         grace = self._config.missed_run_grace_seconds
+        items = {i.id: i for i in await self._db.run(store.list_items)}
         for job in self._jobs.get_jobs():
             due: datetime | None = job.next_run_time
             if due is None or due > now:
                 continue
             latest, upcoming, count = self._missed(job, due, now)
             late = (now - latest).total_seconds()
-            if job.id.startswith("wake:"):
-                # The reconcile put each wake-up job at now or later, so it
-                # is never late. The fire sets the next job.
-                await self.fire(job.id, due=latest, missed_count=count)
-                continue
-            if late < grace:
+            item = items.get(job.id.partition(":")[2])
+            if late < grace or (item is not None and _to_conversation(item)):
                 await self.fire(job.id, due=latest, missed_count=count)
             else:
                 await self._skip_missed(job.id, latest, count)
@@ -694,20 +766,18 @@ class SchedulerComponent:
         _LOG.info("skipped job %s: %d missed due times", job_id, count)
 
     async def _job_owner(self, job_id: str) -> tuple[str, str | None, str] | None:
-        kind, _, ident = job_id.partition(":")
-        if kind == "wake":
-            return ident, None, WAKE_UP_SOURCE
+        _, _, ident = job_id.partition(":")
         item = await self._db.run(lambda c: store.get_item(c, ident))
         if item is None:
             return None
-        return item.agent_id, item.id, "schedule"
+        return item.agent_id, item.id, _run_source(item)
 
     async def _timer_done(self, job_id: str) -> None:
         kind, _, ident = job_id.partition(":")
         if kind != "item":
             return
         item = await self._db.run(lambda c: store.get_item(c, ident))
-        if item is not None and item.spec.get("type") == "timer":
+        if item is not None and _is_time(item) and time_kind(item.spec) == "timer":
             await self._db.run(lambda c: store.delete_item(c, ident))
 
     def _on_missed(self, event: JobExecutionEvent) -> None:
@@ -716,13 +786,6 @@ class SchedulerComponent:
 
     async def _missed_at_runtime(self, job_id: str, due: datetime) -> None:
         await self._skip_missed(job_id, due, 1)
-        kind, _, ident = job_id.partition(":")
-        if kind == "wake":
-            agent = self._agents.get(ident)
-            if agent is not None:
-                self._last_fallback[ident] = self._clock()
-                self._sync_wake_job(agent)
-            return
         if self._scheduler is not None and self._scheduler.get_job(job_id) is None:
             await self._timer_done(job_id)
 
@@ -732,22 +795,20 @@ class SchedulerComponent:
         """Run one job: submit its invocation, or record why not."""
         due = due or self._clock()
         kind, _, ident = job_id.partition(":")
-        if kind == "wake":
-            await self._fire_wake(ident, due, missed_count)
-        elif kind == "item":
+        if kind == "item":
             await self._fire_item(ident, due, missed_count)
+        else:
+            # A job of an older version, for example ``wake:`` (TASK-160).
+            self._drop_job(job_id)
 
     async def _fire_item(self, item_id: str, due: datetime, count: int) -> None:
         item = await self._db.run(lambda c: store.get_item(c, item_id))
-        if item is None or not item.enabled or item.kind != "schedule":
+        if item is None or not item.enabled or not _is_time(item):
             self._drop_job(f"item:{item_id}")
             self._unwait(item_id)
             return
         spec = item.spec
-        # A schedule with ``review: true`` keeps the source ``schedule``
-        # (task-59). The flag only adds ``data.review``: the invocation goes
-        # through the handlers, and the fallback gets the wake-up note.
-        source = "schedule"
+        source = _run_source(item)
         agent = await self._reader.get(item.agent_id)
         waits = False
         try:
@@ -774,12 +835,65 @@ class SchedulerComponent:
                 # takes it over, with the earlier due time.
                 waiting.pop(item.id, None)
                 due, count = min(due, held.due), count + held.count
-            request = _schedule_request(item, source, due, count)
-            await self._submit(request, item.id, source, due, count)
+            await self._deliver_time(agent, item, due, count)
         finally:
-            if spec.get("type") == "timer" and not waits:
+            if time_kind(spec) == "timer" and not waits:
                 self._drop_job(f"item:{item.id}")
                 await self._db.run(lambda c: store.delete_item(c, item.id))
+
+    async def _deliver_time(
+        self, agent: Agent, item: store.Item, due: datetime, count: int
+    ) -> None:
+        """Deliver one run of a time trigger to the code or the
+        conversation."""
+        source = _run_source(item)
+        if not _to_conversation(item):
+            request = _schedule_request(item, source, due, count)
+            await self._submit(request, item.id, source, due, count)
+        elif agent.definition.kind == "code":
+            await self._wake(agent, item, trigger_block(item, due, count), due, count)
+        else:
+            request = _review_request(item, due, count, None)
+            await self._submit(request, item.id, source, due, count)
+
+    async def _wake(
+        self,
+        agent: Agent,
+        item: store.Item,
+        block: dict[str, Any],
+        due: datetime,
+        count: int,
+    ) -> tuple[str, str | None]:
+        """Give a trigger to the conversation of a code agent: a
+        ``trigger`` wake reason. Return the status of the run row and the
+        error code. The run counts as submitted, so the minimum interval
+        applies to it as to a code delivery."""
+        at = _iso(self._clock())
+        status = "submitted"
+        code: str | None = None
+        sink = self.conversation
+        try:
+            if sink is None:
+                status, code = "skipped_unavailable", "no_conversation"
+            else:
+                await sink(agent, block)
+        except Exception as err:
+            _LOG.warning("cannot wake agent %s for a trigger: %s", agent.id, err)
+            status, code = "skipped_unavailable", type(err).__name__
+        await self._db.run(
+            lambda c: store.insert_run(
+                c,
+                agent_id=agent.id,
+                item_id=item.id,
+                source=_run_source(item),
+                due_at=_iso(due),
+                at=at,
+                status=status,
+                missed_count=count,
+                result_code=code,
+            )
+        )
+        return status, code
 
     async def _wait_for_slot(self, agent: Agent) -> float | None:
         """The seconds until the agent may have its next schedule run.
@@ -897,7 +1011,9 @@ class SchedulerComponent:
         source: str,
         due: datetime,
         count: int,
-    ) -> None:
+    ) -> tuple[Handle | None, str | None]:
+        """Submit one run and record its row. Return the handle, or
+        ``None`` and the error code."""
         at = _iso(self._clock())
         try:
             handle: Handle = await self._router.submit(request)
@@ -917,7 +1033,7 @@ class SchedulerComponent:
                     result_code=code,
                 )
             )
-            return
+            return None, code
         run_id = await self._db.run(
             lambda c: store.insert_run(
                 c,
@@ -932,6 +1048,7 @@ class SchedulerComponent:
             )
         )
         self._spawn(self._await_result(handle, run_id))
+        return handle, None
 
     async def _skip_agent_off(
         self,
@@ -964,106 +1081,40 @@ class SchedulerComponent:
             )
         )
 
-    # ---------------------------------------------------- minimum wake-up
-
-    async def _load_wake_ups(self) -> None:
-        """Read the last fallback invocation of each agent on start."""
-        rows = await self._db.run(store.last_fallback_times)
-        self._last_fallback = {
-            agent_id: _parse(at) for agent_id, at in rows.items() if at
-        }
-        add = getattr(self._router, "add_result_listener", None)
-        if add is not None and not self._listening:
-            add(self._on_result)
-            self._listening = True
-
-    def _on_result(self, result: InvocationResult) -> None:
-        """A fallback invocation ended: move the wake-up of its agent."""
-        if result.dry_run or result.path not in {"agent_turn", "fallback"}:
-            return
-        if result.source == "fork":
-            # A fork (task-58) runs off the main thread: it is no fallback
-            # invocation, so it never moves the minimum wake-up.
-            return
+    async def next_due(self, agent_id: str | None = None) -> dict[str, str | None]:
+        """The next due time of each time trigger, of one agent or of all
+        agents, by item ID. An item with no job (off, or an event trigger)
+        is missing."""
+        found: dict[str, str | None] = {}
         if self._scheduler is None:
-            return
-        self._last_fallback[result.agent_id] = self._clock()
-        agent = self._agents.get(result.agent_id)
-        if agent is not None:
-            self._sync_wake_job(agent)
+            return found
+        for job in self._scheduler.get_jobs():
+            kind, _, ident = job.id.partition(":")
+            if kind != "item":
+                continue
+            when = job.next_run_time
+            found[ident] = None if when is None else _iso(when)
+        if agent_id is None:
+            return found
+        items = await self._db.run(lambda c: store.list_items(c, agent_id=agent_id))
+        own = {item.id for item in items}
+        return {k: v for k, v in found.items() if k in own}
 
-    async def _fire_wake(self, agent_id: str, due: datetime, count: int) -> None:
-        """Invoke the fallback if it had no invocation for the interval.
-
-        A fallback invocation since the job was set moves the job instead.
-        The fire counts as a fallback invocation, so a refused wake-up does
-        not fire again at once. A turned-off agent gets no submit: the fire
-        records a ``skipped_agent_off`` run, which counts as a wake-up too.
-        """
-        agent = await self._reader.get(agent_id)
-        interval = (
-            None if agent is None else agent.definition.wake_up.min_interval_seconds
-        )
-        if agent is None or interval is None or agent.definition.kind == "code":
-            # A stored job of a code agent (an older version made it) goes.
-            self._drop_job(f"wake:{agent_id}")
-            return
-        self._agents[agent_id] = agent
-        now = self._clock()
-        last = self._last_fallback.get(agent_id)
-        base = last or _parse(agent.created_at)
-        if (now - base).total_seconds() < interval:
-            self._sync_wake_job(agent)
-            return
-        self._last_fallback[agent_id] = now
-        self._sync_wake_job(agent)
-        if not agent.enabled:
-            # The skip counts as a wake-up too, so the next one comes an
-            # interval later, also after a restart (TASK-78).
-            await self._skip_agent_off(agent_id, None, WAKE_UP_SOURCE, due, count)
-            return
-        review: dict[str, Any] = {
-            "reason": "wake_up",
-            "min_interval_seconds": interval,
-            "last_fallback_at": None if last is None else _iso(last),
-            "due_at": _iso(due),
-            "missed_count": count,
-        }
-        request = InvocationRequest(
-            agent_id,
-            WAKE_UP_SOURCE,
-            data={REVIEW_KEY: review},
-            caller={"review": "wake_up"},
-        )
-        await self._submit(request, None, WAKE_UP_SOURCE, due, count)
-
-    def _wake_view(self, agent: Agent) -> dict[str, Any]:
-        """The minimum wake-up of the agent and its next time."""
-        last = self._last_fallback.get(agent.id)
-        view: dict[str, Any] = {
-            "agent_id": agent.id,
-            "min_interval_seconds": agent.definition.wake_up.min_interval_seconds,
-            "last_fallback_at": None if last is None else _iso(last),
-            "next_wake_up_at": None,
-        }
-        job = (
-            None
-            if self._scheduler is None
-            else self._scheduler.get_job(f"wake:{agent.id}")
-        )
-        if job is not None and job.next_run_time is not None:
-            view["next_wake_up_at"] = _iso(job.next_run_time)
-        return view
-
-    async def wake_up(self, agent_id: str) -> dict[str, Any]:
-        """The minimum wake-up of one agent (``self.get_pipeline``)."""
-        agent = await self._agent(agent_id)
-        return self._wake_view(agent)
-
-    async def wake_ups(self, agent_id: str | None) -> list[dict[str, Any]]:
-        """The minimum wake-up of each live agent, or of one agent."""
-        agents = await self._reader.list_agents()
-        return [self._wake_view(a) for a in agents if agent_id in (None, a.id)]
+    async def next_conversation(self, agent_id: str) -> datetime | None:
+        """The earliest next due time of the enabled time triggers of the
+        agent that deliver to the conversation, or ``None``. The cache
+        check of the wake service uses it (TASK-160)."""
+        if self._scheduler is None:
+            return None
+        items = await self._db.run(lambda c: store.list_items(c, agent_id=agent_id))
+        times: list[datetime] = []
+        for item in items:
+            if not (item.enabled and _is_time(item) and _to_conversation(item)):
+                continue
+            job = self._scheduler.get_job(f"item:{item.id}")
+            if job is not None and job.next_run_time is not None:
+                times.append(job.next_run_time)
+        return min(times, default=None)
 
     # ---------------------------------------------------- agent changes
 
@@ -1075,8 +1126,6 @@ class SchedulerComponent:
         agent = None if action == "deleted" else await self._reader.get(agent_id)
         if agent is None:
             self._agents.pop(agent_id, None)
-            self._drop_job(f"wake:{agent_id}")
-            self._last_fallback.pop(agent_id, None)
             ids = await self._db.run(lambda c: store.delete_agent_items(c, agent_id))
             for item_id in ids:
                 self._drop_job(f"item:{item_id}")
@@ -1084,7 +1133,6 @@ class SchedulerComponent:
             await self._sync_ha()
             return
         self._agents[agent_id] = agent
-        self._sync_wake_job(agent)
 
     # ------------------------------------------------------ the store
 
@@ -1093,7 +1141,7 @@ class SchedulerComponent:
         return await self._db.run(lambda c: store.get_item(c, item_id))
 
     async def agent_items(self, agent_id: str) -> list[store.Item]:
-        """Each schedule and subscription of one agent, oldest first."""
+        """Each trigger of one agent, oldest first."""
         return await self._db.run(lambda c: store.list_items(c, agent_id=agent_id))
 
     def tool_env(self) -> ToolEnv | None:
@@ -1102,7 +1150,7 @@ class SchedulerComponent:
         return self._tool_env()
 
     def check_schedule(self, agent: Agent, spec: Mapping[str, Any]) -> None:
-        """Check the time limits of a schedule of the definition of ``agent``:
+        """Check the time limits of a time trigger for the definition of ``agent``:
         the minimum interval, and a cron expression that fires. Raise
         ``StoreError``."""
         self._check_schedule(agent, spec)
@@ -1113,18 +1161,27 @@ class SchedulerComponent:
             raise StoreError("not_owner", f"the {kind} does not belong to the agent")
         return item
 
+    def _check_spec(self, agent: Agent, spec: Mapping[str, Any]) -> str | None:
+        """The time limits of a time trigger, or nothing for an event
+        trigger. Return the due time of a one-off trigger."""
+        if spec.get("type") != "time":
+            return None
+        return self._check_schedule(agent, spec)
+
     def _public(self, item: store.Item) -> dict[str, Any]:
         data: dict[str, Any] = {
             "id": item.id,
             "item_id": item.id,
             "kind": item.kind,
             "description": _describe(item),
+            "type": item.spec.get("type"),
+            "deliver": item.spec.get("deliver", "code"),
             "enabled": item.enabled,
             "spec": item.spec,
             "created_at": item.created_at,
             "updated_at": item.updated_at,
         }
-        if item.kind == "schedule":
+        if _is_time(item):
             job = (
                 None
                 if self._scheduler is None
@@ -1154,7 +1211,8 @@ class SchedulerComponent:
         """Check the time limits of a schedule. Return the timer due time."""
         now = self._clock()
         minimum = agent.definition.scheduling.min_interval_seconds
-        if spec["type"] == "timer":
+        kind = time_kind(spec)
+        if kind == "timer":
             if "delay_seconds" in spec:
                 run_at = now + timedelta(seconds=int(spec["delay_seconds"]))
             else:
@@ -1163,17 +1221,20 @@ class SchedulerComponent:
             if ahead < minimum:
                 raise StoreError(
                     "min_interval",
-                    f"a timer must be at least {minimum} seconds in the future",
+                    f"a one-off trigger must be at least {minimum} seconds in the "
+                    "future",
                 )
             if ahead > MAX_TIMER_DELAY:
-                raise StoreError("too_far", "a timer must be at most 366 days ahead")
+                raise StoreError(
+                    "too_far", "a one-off trigger must be at most 366 days ahead"
+                )
             return _iso(run_at)
-        if spec["type"] == "interval":
+        if kind == "interval":
             every = int(spec["every_seconds"])
             if every < minimum:
                 raise StoreError(
                     "min_interval",
-                    f"the schedule fires {every} seconds apart; the minimum "
+                    f"the trigger fires {every} seconds apart; the minimum "
                     f"interval is {minimum} seconds",
                 )
             return None
@@ -1184,7 +1245,7 @@ class SchedulerComponent:
         if gap is not None and gap < minimum:
             raise StoreError(
                 "min_interval",
-                f"the schedule fires {gap:.0f} seconds apart; the minimum "
+                f"the trigger fires {gap:.0f} seconds apart; the minimum "
                 f"interval is {minimum} seconds",
             )
         return None
@@ -1198,13 +1259,13 @@ class SchedulerComponent:
         guard: Guard | None = None,
         declared_id: str | None = None,
     ) -> dict[str, Any]:
-        """Create a schedule or a subscription, within the definition limits.
+        """Create a trigger, within the definition limits.
 
         ``guard`` runs in the same database call as the insert.
         ``declared_id`` is the ID of the item in agent.toml (task-66.6).
         """
         agent = await self._agent(agent_id)
-        run_at = self._check_schedule(agent, spec) if kind == "schedule" else None
+        run_at = self._check_spec(agent, spec)
         limit = agent.definition.scheduling.max_schedules
         now = _iso(self._clock())
 
@@ -1227,7 +1288,7 @@ class SchedulerComponent:
         except store.LimitError:
             raise StoreError(
                 "limit_reached",
-                f"the agent can have at most {limit} schedules and subscriptions",
+                f"the agent can have at most {limit} triggers",
             ) from None
         await self._activate(item)
         return self._public(item)
@@ -1255,12 +1316,12 @@ class SchedulerComponent:
         if current.spec.get("protected") is True and change_author.get() == "agent":
             raise StoreError(
                 "protected",
-                "this schedule runs a model-call handler that the upgrade made "
+                "this trigger runs a model-call handler that the upgrade made "
                 "from your old review loop; only the user can change its "
                 "cadence. You can turn it off or delete it.",
             )
         agent = await self._agent(agent_id)
-        run_at = self._check_schedule(agent, spec) if kind == "schedule" else None
+        run_at = self._check_spec(agent, spec)
         now = _iso(self._clock())
 
         def update(conn: Any) -> store.Item | None:
@@ -1327,30 +1388,30 @@ class SchedulerComponent:
     async def _activate(self, item: store.Item) -> None:
         if not item.enabled:
             return
-        if item.kind == "schedule":
+        if _is_time(item):
             self._put_job(f"item:{item.id}", *self._trigger(item))
         else:
             self._index(item)
             await self._sync_ha()
 
     async def _deactivate(self, item: store.Item) -> None:
-        if item.kind == "schedule":
+        if _is_time(item):
             self._drop_job(f"item:{item.id}")
         else:
             self._unindex(item.id)
             await self._sync_ha()
 
-    # --------------------------------------------------- subscriptions
+    # -------------------------------------------------- event triggers
 
     def _debounce(self, agent_id: str, spec: Mapping[str, Any]) -> float:
-        """The debounce of a subscription: the definition value is a floor."""
+        """The debounce of an event trigger: the definition value is a floor."""
         agent = self._agents.get(agent_id)
         floor = 0.0 if agent is None else agent.definition.scheduling.debounce_seconds
         return max(float(spec.get("debounce_seconds") or 0.0), floor)
 
     def _index(self, item: store.Item) -> None:
         spec = item.spec
-        event_type = str(spec.get("event_type", "state_changed"))
+        event_type = event_type_of(spec)
         if event_type in DENIED_EVENT_TYPES:
             return  # Defence in depth: the tools refuse these specs.
         self._unindex(item.id)
@@ -1452,6 +1513,7 @@ class SchedulerComponent:
                     ignored.append(self._row(sub, classified, "own_write"))
                     continue
                 sub.pending.append(classified)
+                self._trim(sub)
                 if sub.timer is None:
                     delay = self._debounce(sub.agent_id, sub.spec)
                     sub.timer = loop.call_later(delay, self._flush, sub.item_id)
@@ -1463,8 +1525,9 @@ class SchedulerComponent:
         if sub is None:
             return
         changes, sub.pending, sub.timer = sub.pending, [], None
+        extra, sub.extra, sub.held = sub.extra, 0, False
         if changes:
-            self._spawn(self._deliver(sub, changes))
+            self._spawn(self._deliver(sub, changes, extra))
 
     @staticmethod
     def _row(
@@ -1499,17 +1562,20 @@ class SchedulerComponent:
         return ToolEnv(ha=self._ctx.ha, states=self._ctx.states, registry=registry)
 
     def _recheck(self, agent: Agent, sub: _Sub) -> str | None:
-        """Check the subscription against the current scope. Return a denial."""
+        """Check the event trigger against the current scope. Return a
+        denial."""
         env = self._tool_env()
         if env is None:
             return "registry_unavailable"
         try:
-            SPEC_CHECKS["subscription"](ToolContext(agent), env, sub.spec)
+            SPEC_CHECKS["trigger"](ToolContext(agent), env, sub.spec)
         except ScopeDeniedError as err:
             return err.code
         return None
 
-    async def _deliver(self, sub: _Sub, changes: list[Classified[Payload]]) -> None:
+    async def _deliver(
+        self, sub: _Sub, changes: list[Classified[Payload]], extra: int = 0
+    ) -> None:
         agent = await self._reader.get(sub.agent_id)
 
         async def record(
@@ -1528,9 +1594,24 @@ class SchedulerComponent:
         if denial is not None:
             await record("denied", denial)
             return
+        item = await self._db.run(lambda c: store.get_item(c, sub.item_id))
+        if item is None or not item.enabled:
+            await record("dropped", "trigger_gone")
+            return
+        if _to_conversation(item):
+            wait = await self._wait_for_slot(agent)
+            if wait is not None:
+                await self._hold_event(item, changes, extra, wait)
+                return
+            data = redact(self._payload(sub, changes, extra))
+            await self._deliver_event_turn(agent, item, data, record)
+            return
         data = redact(self._payload(sub, changes))
         request = InvocationRequest(
-            agent.id, "event", data=data, caller={"subscription_id": sub.item_id}
+            agent.id,
+            "event",
+            data=data,
+            caller={"subscription_id": sub.item_id, "trigger_id": sub.item_id},
         )
         try:
             handle: Handle = await self._router.submit(request)
@@ -1539,7 +1620,95 @@ class SchedulerComponent:
             return
         await record("delivered", invocation_id=handle.invocation_id)
 
-    def _payload(self, sub: _Sub, changes: list[Classified[Payload]]) -> dict[str, Any]:
+    async def _deliver_event_turn(
+        self,
+        agent: Agent,
+        item: store.Item,
+        data: dict[str, Any],
+        record: Callable[..., Awaitable[None]],
+    ) -> None:
+        """Deliver an event trigger to the conversation: the changes go
+        with the trigger block (TASK-160)."""
+        changes: dict[str, Any] = {
+            k: data[k] for k in ("count", "changes", "events") if k in data
+        }
+        now = self._clock()
+        debounce = self._debounce(agent.id, item.spec)
+        if agent.definition.kind == "code":
+            block = trigger_block(item, now, debounce=debounce) | changes
+            status, code = await self._wake(agent, item, block, now, 1)
+            if status == "submitted":
+                await record("delivered")
+            else:
+                await record("dropped", code)
+            return
+        request = _review_request(item, now, 1, changes, debounce=debounce)
+        handle, code = await self._submit(request, item.id, WAKE_UP_SOURCE, now, 1)
+        if handle is None:
+            await record("dropped", code)
+            return
+        await record("delivered", invocation_id=handle.invocation_id)
+
+    async def _hold_event(
+        self,
+        item: store.Item,
+        changes: list[Classified[Payload]],
+        extra: int,
+        wait: float,
+    ) -> None:
+        """Keep the changes of a conversation event trigger that comes
+        before the minimum interval of its agent (TASK-160).
+
+        The changes go back to the front of the buffer of the trigger, and
+        one timer flushes the buffer when the slot is free. Further events
+        join the buffer, so the agent gets one turn for all of them. The
+        buffer keeps the newest ``max_changes_per_delivery`` changes (a
+        delivery shows no more) and counts the others in ``count``. The
+        first hold of a buffer records a ``deferred`` run. A hold lives in
+        memory: a restart drops it.
+        """
+        sub = self._subs.get(item.id)
+        if sub is None:
+            return
+        # Two deliveries of the trigger can hold in either order: keep the
+        # order of arrival.
+        sub.pending = sorted([*changes, *sub.pending], key=lambda c: c.payload[1])
+        sub.extra += extra
+        self._trim(sub)
+        if sub.timer is not None:
+            sub.timer.cancel()
+        loop = asyncio.get_running_loop()
+        sub.timer = loop.call_later(
+            wait + DEFER_MARGIN_SECONDS, self._flush, sub.item_id
+        )
+        if sub.held:
+            return
+        sub.held = True
+        now = self._clock()
+        await self._db.run(
+            lambda c: store.insert_run(
+                c,
+                agent_id=item.agent_id,
+                item_id=item.id,
+                source=WAKE_UP_SOURCE,
+                due_at=_iso(now),
+                at=_iso(now),
+                status="deferred",
+                missed_count=1,
+            )
+        )
+        _LOG.info("event trigger %s comes too soon; it waits %.0f s", item.id, wait)
+
+    def _trim(self, sub: _Sub) -> None:
+        """Keep the newest changes of a held buffer; count the others."""
+        keep = self._config.max_changes_per_delivery
+        if sub.held and len(sub.pending) > keep:
+            sub.extra += len(sub.pending) - keep
+            sub.pending = sub.pending[-keep:]
+
+    def _payload(
+        self, sub: _Sub, changes: list[Classified[Payload]], extra: int = 0
+    ) -> dict[str, Any]:
         shown = changes[-self._config.max_changes_per_delivery :]
         items: list[dict[str, Any]] = []
         for classified in shown:
@@ -1561,11 +1730,35 @@ class SchedulerComponent:
         if sub.declared_id is not None:
             # A code agent matches on the ID of its agent.toml.
             subscription |= {"id": sub.declared_id, "item_id": sub.item_id}
+        trigger = spec_block(
+            sub.item_id, sub.declared_id, sub.spec, debounce=sub.debounce
+        )
         return {
+            # ``subscription`` is the block of the versions before TASK-160.
             "subscription": subscription,
-            "count": len(changes),
+            "trigger": trigger,
+            "count": len(changes) + extra,
             "changes" if sub.event_type == "state_changed" else "events": items,
         }
+
+
+def _is_time(item: store.Item) -> bool:
+    return item.spec.get("type") == "time"
+
+
+def _is_event(item: store.Item) -> bool:
+    return item.spec.get("type") == "event"
+
+
+def _to_conversation(item: store.Item) -> bool:
+    return item.spec.get("deliver") == "conversation"
+
+
+def _run_source(item: store.Item) -> str:
+    """The source of a row of ``scheduler_runs``: ``schedule`` for a code
+    delivery, ``review`` for a conversation delivery. Rows of the minimum
+    wake-up before TASK-160 have ``review`` and no item."""
+    return WAKE_UP_SOURCE if _to_conversation(item) else "schedule"
 
 
 def _describe(item: store.Item) -> str:
@@ -1574,18 +1767,20 @@ def _describe(item: store.Item) -> str:
     The prompt builder puts it into the stable part of the prompt.
     """
     spec = item.spec
-    if item.kind == "subscription":
-        event_type = spec.get("event_type", "state_changed")
+    if _is_event(item):
+        event_type = event_type_of(spec)
         entities = ", ".join(spec.get("entity_ids") or ())
-        text = f"{event_type} {entities}".strip()
-    elif spec.get("type") == "timer":
-        text = f"timer at {item.run_at}"
-    elif spec.get("type") == "interval":
-        text = f"every {spec.get('every_seconds')} s"
+        text = f"event {event_type} {entities}".strip()
     else:
-        text = f"cron {spec.get('cron')}"
-    if spec.get("review"):
-        text += " (review)"
+        kind = time_kind(spec)
+        if kind == "timer":
+            text = f"once at {item.run_at}"
+        elif kind == "interval":
+            text = f"every {spec.get('every_seconds')} s"
+        else:
+            text = f"cron {spec.get('cron')}"
+    if spec.get("deliver") == "conversation":
+        text += " (to the conversation)"
     if spec.get("note"):
         text += f": {spec['note']}"
     return text

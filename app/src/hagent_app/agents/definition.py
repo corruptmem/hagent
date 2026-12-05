@@ -782,27 +782,6 @@ PromptText = Annotated[
 ]
 
 
-MIN_WAKE_UP_INTERVAL = 300
-MAX_WAKE_UP_INTERVAL = 30 * 86_400
-WakeUpInterval = Annotated[int, Field(ge=MIN_WAKE_UP_INTERVAL, le=MAX_WAKE_UP_INTERVAL)]
-
-
-class WakeUp(_Model):
-    """The minimum wake-up (design section 14). It replaces the review.
-
-    If the fallback had no invocation for ``min_interval_seconds``, the
-    scheduler invokes it once (source ``review``, reason ``wake_up``).
-    ``None`` turns the wake-up off. The app supplies no global value.
-
-    ``note`` is the request text of each wake-up and review invocation. It
-    replaces the wake-up note of the settings and the built-in default for
-    this agent. ``None`` uses them (``agents/prompts.py``).
-    """
-
-    min_interval_seconds: WakeUpInterval | None = None
-    note: PromptText | None = None
-
-
 class Peers(_Model):
     """Messages between peer agents (task-55, ADR 2026-11-24).
 
@@ -1050,7 +1029,8 @@ class AgentDefinition(_Model):
     concurrency: Concurrency = Concurrency()
     on_failure: OnFailure = OnFailure()
     scheduling: Scheduling = Scheduling()
-    wake_up: WakeUp = WakeUp()
+    # Removed by TASK-160: read and dropped (``_drop_wake_up``).
+    wake_up: SkipJsonSchema[Any] = Field(default=None, exclude=True, repr=False)
     summary: Summary = Summary()
     history: History = History()
     workspace: WorkspaceConfig = WorkspaceConfig()
@@ -1074,6 +1054,15 @@ class AgentDefinition(_Model):
         """Drop the removed approval rules (TASK-159) from old data."""
         if self.approval is not None:
             object.__setattr__(self, "approval", None)
+        return self
+
+    @model_validator(mode="after")
+    def _drop_wake_up(self) -> Self:
+        """Drop the removed minimum wake-up (TASK-160) from old data: an
+        old client, an old definition version or an old ``[core]`` table.
+        A time trigger with ``deliver = "conversation"`` replaces it."""
+        if self.wake_up is not None:
+            object.__setattr__(self, "wake_up", None)
         return self
 
     @model_validator(mode="after")

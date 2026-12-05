@@ -35,9 +35,10 @@ type Path = Literal["rule", "agent_turn", "fallback", "code", "conversation"]
 # makes it, and the link refuses it. ``fork`` is a forked turn of an agent
 # (task-58, ADR 2026-11-24 forked turns): only the router makes it, for the
 # ``self.fork`` tool and for a model-call handler with ``fork: true``.
-# ``review`` is the minimum wake-up (task-59, ADR 2026-11-24 "Make reviews a
-# convention"): the one special trigger. Older versions also used it for the
-# other reviews; their history rows and queued rows keep it. ``system`` is
+# ``review`` is a conversation delivery of a trigger (TASK-160; before it,
+# the minimum wake-up, task-59, ADR 2026-11-24 "Make reviews a convention"):
+# it skips the handlers. Older versions also used it for the other reviews;
+# their history rows and queued rows keep it. ``system`` is
 # an invocation that the app makes on its own or for a request of the
 # management UI: the review after a change of instructions and the manual
 # review. Only the app makes it; the link refuses it.
