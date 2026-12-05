@@ -307,10 +307,7 @@ function extraSource(n: number, at: number): TranscriptSource | null {
         invocation_ids: [hexId(0xa771, n)],
       };
     case 3:
-      return {
-        kind: "request_decision",
-        data: { request: 4, decision: "accepted" },
-      };
+      return { kind: "commit_reminder", data: { count: 2 } };
     case 5:
       return {
         kind: "agent_toml",

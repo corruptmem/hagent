@@ -613,10 +613,6 @@ def wake_sources(wake: Mapping[str, Any]) -> list[dict[str, Any]]:
     )
     if wake.get("commit_reminder") is not None:
         sources.append({"kind": "commit_reminder", "data": wake["commit_reminder"]})
-    sources.extend(
-        {"kind": "request_decision", "data": decision}
-        for decision in wake.get("request_decisions") or []
-    )
     sources.extend(_chat_source(message) for message in wake.get("chat") or [])
     if wake.get("resume") is not None:
         sources.append({"kind": "resume", "data": wake["resume"]})

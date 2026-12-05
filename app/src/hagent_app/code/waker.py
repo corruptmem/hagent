@@ -5,8 +5,7 @@ conversation turn only for them:
 
 - **Intake.** The runtime reports each invocation record (``record``), each
   reload point that did not start (``failure``), each invalid
-  ``agent.toml`` and each restored protected file. The change requests
-  report each decision (``request_decision``, TASK-66.9), the chat each
+  ``agent.toml`` and each restored protected file. The chat reports each
   message (``chat``), and the scheduler each fire of a trigger with
   ``deliver = "conversation"`` (``trigger``, TASK-160). No invocation
   starts a turn: an intake only merges a reason into the pending wake of
@@ -60,7 +59,7 @@ conversation turn only for them:
   when the row goes after 24 quiet hours, or when the operator clears it
   (``unblock``).
 - **Lost turns.** A turn that fails or that the app stop interrupts puts
-  its request decisions and chat messages back into the pending wake: they
+  its chat messages back into the pending wake: they
   come only once. The next tick retries them, not the end of the failed
   turn. After ``MAX_REQUEUES`` failed turns in a row with such items, the
   app drops them and logs a warning, so a provider that is down cannot
@@ -99,7 +98,7 @@ conversation turn only for them:
   messages only, and ``deliver`` adds only flagged chat messages to it. A
   message with no flag (for example from before the upgrade) waits. Each
   other reason (an event, a schedule, an error, a ``resume``, a goal
-  follow-up, a request decision) stays pending until
+  follow-up) stays pending until
   the budget is free. The turn runs under ``current_operator`` of the
   meter, so its calls skip the budget of the agent and of its ancestors.
   The meter still records them. Each turn and each compaction sets the
@@ -729,19 +728,18 @@ def _follow_goal(  # noqa: PLR0913 - one argument for each part of the reason
 
 
 def _requeue(conn: sqlite3.Connection, agent_id: str, wake: Wake, now: str) -> bool:
-    """Put the request decisions and the chat messages of a turn that failed
-    or was interrupted back into the pending wake. The caller ended the turn
-    first and holds a transaction. Return False if the app dropped them."""
-    if not wake.request_decisions and not wake.chat:
+    """Put the chat messages of a turn that failed or was interrupted back
+    into the pending wake. The caller ended the turn first and holds a
+    transaction. Return False if the app dropped them."""
+    if not wake.chat:
         return True
     streak = wake_store.failed_streak(conn, agent_id, MAX_REQUEUES + 1)
     if streak > MAX_REQUEUES:
         _LOG.warning(
             "code agent %s: %d turns in a row did not end; the app drops %d "
-            "request decisions and %d chat messages",
+            "chat messages",
             agent_id,
             streak,
-            len(wake.request_decisions),
             len(wake.chat),
         )
         return False
@@ -889,8 +887,8 @@ class Waker:
 
     async def load(self) -> None:
         """Read the blocks, and mark each turn of the last app run that did
-        not end as ``interrupted``. Such a turn puts its request decisions
-        and chat messages back into the pending wake."""
+        not end as ``interrupted``. Such a turn puts its chat messages
+        back into the pending wake."""
         now = self._iso()
 
         def read(conn: sqlite3.Connection) -> tuple[int, dict[str, list[str]]]:
@@ -1024,35 +1022,6 @@ class Waker:
         await self._merge(
             agent_id, lambda wake: wake.add_attention(text, at, invocation_id)
         )
-
-    async def request_decision(
-        self, agent_id: str, decision: Mapping[str, Any]
-    ) -> None:
-        """Merge one decision of a change request (design-code-first 7.3)."""
-        await self._merge(
-            agent_id, lambda wake: wake.add_request_decision(dict(decision))
-        )
-
-    async def operator_decision(
-        self,
-        agent_id: str,
-        decision: Mapping[str, Any],
-        mark: Callable[[sqlite3.Connection], object],
-    ) -> bool:
-        """Merge the decision of an asynchronous operator request (TASK-86)
-        as a ``request_decision`` reason. ``mark`` runs in the same
-        transaction, so the delivery and the reason commit together. When
-        ``mark`` returns False (another delivery marked the request first),
-        the transaction rolls back and adds no reason. The operator
-        answered, so a turn starts soon when none runs; a running turn
-        takes the reason before its next model request. False: the wake
-        service took no reason."""
-        merged = await self._merge(
-            agent_id, lambda wake: wake.add_request_decision(dict(decision)), mark
-        )
-        if merged:
-            self._kick(agent_id)
-        return merged
 
     async def trigger(self, agent_id: str, block: Mapping[str, Any]) -> None:
         """Merge one fire of a trigger with ``deliver = "conversation"``
@@ -1217,7 +1186,7 @@ class Waker:
     async def stop_turn(self, agent_id: str, cause: str) -> bool:
         """Cancel the running turn of an agent on purpose (review B3): the
         agent went off or away, or ``code_agents`` went off. The turn ends
-        ``interrupted`` and puts its chat messages and request decisions
+        ``interrupted`` and puts its chat messages
         back, but it does not resume. A turn whose starter has returned
         ends as it is (review S-R2). The lock orders the stop with the start
         of a turn (review S-R1). Return True if a turn stopped."""
@@ -1570,7 +1539,7 @@ class Waker:
         # Reasons that arrived after the last model request of the turn
         # start the next one. After a
         # failed turn the next tick (30 s) retries, so that an outage does
-        # not spend the retries of its request decisions and chat at once.
+        # not spend the retries of its chat at once.
         if outcome.ok:
             self._spawn(self._after(agent.id))
 

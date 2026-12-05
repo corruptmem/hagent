@@ -2474,7 +2474,8 @@ STALL = "s" * 32
         {"text": "go on", "reply_to": {"pin_id": "o" * 32}},
         # A chat message that is no reply to a pin.
         {"text": "go on"},
-        # A request decision of an older release is no reply to the pin.
+        # A request decision of an older release (TASK-159 removed the
+        # reason): the wake ignores it, so it is no reply to the pin.
         None,
     ],
 )
@@ -2483,10 +2484,12 @@ async def test_only_a_reply_to_the_stall_pin_ends_the_escalation(
 ) -> None:
     agent = await rig.agent(capabilities=GOAL_CAPABILITIES)
     _write_goal(rig, agent, status="escalated", escalation_request=STALL)
-    wake = Wake()
     if message is None:
-        wake.add_request_decision({"request_id": STALL, "status": "answered"})
+        wake = Wake.from_data(
+            {"request_decisions": [{"request_id": STALL, "status": "answered"}]}
+        )
     else:
+        wake = Wake()
         wake.add_chat(message)
     rig.script.reply = _steps()
     await rig.turn(agent, wake)

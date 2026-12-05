@@ -911,10 +911,6 @@ def wake_text(wake: Wake) -> str:
             "Commit them, revert them, or add `.gitignore` entries.\n\n"
             + _block(_json(wake.commit_reminder), "commit_reminder")
         )
-    parts.extend(
-        "### request_decision\n\n" + _block(_json(decision), "request_decision")
-        for decision in wake.request_decisions
-    )
     if wake.resume is not None:
         parts.append(_resume_text(wake.resume))
     parts.extend(_chat_text(message) for message in wake.chat)
@@ -2177,7 +2173,8 @@ class ConversationRunner:
         capability off. It loads ``.hagent/goal.json``: a change of the
         operator instructions (``operator``, the operator section of
         ``AGENTS.md``) marks the goal stale. A "Resume goal" of the
-        operator or a request decision (``decided``) ends an escalation."""
+        operator or a reply to the stall pin (``decided``) ends an
+        escalation."""
         definition = agent.definition
         if not definition.capabilities.goal:
             return None

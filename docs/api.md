@@ -1336,7 +1336,9 @@ An unknown agent gives 404 `agent_not_found`. A bad parameter gives 400
 TASK-66.8.1, design-code-first 11.1, 12 and 13. A **wake reason** is a
 cause for a conversation turn of a code agent. The kinds are `schedule`,
 `error`, `invalid_result`, `attention`, `warning`, `commit_reminder`,
-`request_decision`, `chat` and `resume`. No invocation starts a turn. The app merges
+`chat` and `resume`. TASK-159 removed the kind `request_decision`
+together with the change requests. The app ignores the
+`request_decisions` of a wake that it stored before. No invocation starts a turn. The app merges
 the wake reasons of one agent into one **pending wake**:
 
 - A failure merges by its **fingerprint** (the failure class): a count,
@@ -1508,7 +1510,7 @@ drops them and logs a warning. Failed turns of other reasons do not count.
 
 | Field | Meaning |
 |---|---|
-| `pending` | The pending wake. `schedule`, `failures` (one object for each fingerprint: `fingerprint`, `kind`, `count`, `first_at`, `last_at`, `source`, `commit`, `dirty`, `case`, `validation_errors`, `result`, `invocation_ids`), `attention` (one object for each text: `text`, `count`, `first_at`, `last_at`, `invocation_ids`), `warnings` (one object for each fingerprint: `fingerprint`, `kind` (`log` or `warning`), `source`, `level`, `file`, `function`, `text`, `count`, `first_at`, `last_at`, `invocation_ids`), `commit_reminder` (`dirty_since`, `count`, `files`), `request_decisions`, `chat`, `resume` (`turn_id`, `cause`: `interrupted`, `budget` or `goal`, `at`, `attempt`) and `dropped` (the failures and texts past the limit of 50 entries). A field with no content is left out. |
+| `pending` | The pending wake. `schedule`, `failures` (one object for each fingerprint: `fingerprint`, `kind`, `count`, `first_at`, `last_at`, `source`, `commit`, `dirty`, `case`, `validation_errors`, `result`, `invocation_ids`), `attention` (one object for each text: `text`, `count`, `first_at`, `last_at`, `invocation_ids`), `warnings` (one object for each fingerprint: `fingerprint`, `kind` (`log` or `warning`), `source`, `level`, `file`, `function`, `text`, `count`, `first_at`, `last_at`, `invocation_ids`), `commit_reminder` (`dirty_since`, `count`, `files`), `chat`, `resume` (`turn_id`, `cause`: `interrupted`, `budget` or `goal`, `at`, `attempt`) and `dropped` (the failures and texts past the limit of 50 entries). A field with no content is left out. |
 | `reasons` | The wake reason kinds of `pending`. |
 | `dirty_since` | The first time when the 15-minute check saw a dirty tree, or `null`. |
 | `fingerprints` | The fix attempts of each blocked fingerprint, then of the 100 other fingerprints with the newest `last_at`: `fingerprint`, `failed_attempts`, `attempt_at`, `attempt_turn`, `adopted_at` (the time when the new worker of the attempt took over), `blocked_at`, `blocked_count`, `last_at`, `attempt_code` (the code identity at the reload point of the open attempt), `failed_code` (the code identity of the last failed attempt), `shown_count` (the count of deliveries) and `shown_at` (the start of the last delivery). A code identity is one git object ID for each of `src`, `agent.toml` and `env`, with the changes that no commit holds. A fingerprint has a row only from its first delivery on. The row of an attention text has the fingerprint `attention:<hash of the text>`. `blocked_at` is the time of the repair issue. Each part of a fingerprint (a class, file or function name, a result path) has at most 120 characters: a longer part ends with `~` and a hash. |
@@ -1683,7 +1685,7 @@ A **source** is one wake reason of the turn. `kind` is one of:
 | `chat` | `text` (at most 16,000 characters), `at`, `invocation_id`: a message of the operator. A reply to a pin (TASK-158) also has `reply_to`: `pin_id`, `message_id`, `title` and `quote` (the start of the pinned message). The title and the quote are text of the agent. |
 | `error`, `invalid_result` | `fingerprint`, `count`, `first_at`, `last_at`, `source`, `case` (at most 4000 characters), `validation_errors`, `invocation_ids`. |
 | `attention` | `text` (at most 4000 characters), `count`, `last_at`, `invocation_ids`. |
-| `schedule`, `commit_reminder`, `request_decision`, `resume` | `data`: the reason as in "Show the wake state". |
+| `schedule`, `commit_reminder`, `resume` | `data`: the reason as in "Show the wake state". |
 | `agent_toml` | `events`: the update entries of the prompt, each `{"id", "kind", "at", "lines", "error"}`. `kind` is `agent_toml_applied`, `agent_toml_apply_failed` or `client_updated` (an app note about a new client wheel, TASK-93). |
 | `dropped` | `count`: the failures and texts that did not fit. |
 

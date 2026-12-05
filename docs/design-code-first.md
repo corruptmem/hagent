@@ -1557,7 +1557,6 @@ these wake reasons:
 | `invalid_result` | A result that is not valid (section 9.1). |
 | `attention` | A `Result.attention` text. |
 | `commit_reminder` | A dirty tree for too long (section 13). |
-| `request_decision` | The operator decided a change request (section 7.3). |
 | `chat` | A message of the user in the management UI chat. |
 | `resume` | An app stop, a crash or a budget stopped a turn (TASK-80.4), or a turn ended with its goal open and made milestone progress (`cause` `goal`, section 11.2). |
 
@@ -2713,7 +2712,9 @@ starts a sandbox process.
 TASK-86 gave code agents **operator requests**: a question or a held tool
 call that waited for the operator in the approvals and did not block the
 agent. The decision came back as a `request_decision` wake reason or as
-an invocation of the kind `operator`. TASK-158 replaced the questions
+an invocation of the kind `operator`. TASK-159 removed the wake reason
+`request_decision` too: nothing makes it. The app ignores it in a wake
+that it stored before, and the transcript does not show it. TASK-158 replaced the questions
 with pins (section 11.7). TASK-159 removed the held calls and the rest of
 the approvals.
 

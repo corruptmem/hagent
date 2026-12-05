@@ -453,7 +453,6 @@ describe("chat of a code agent", () => {
           turn({
             sources: [
               { kind: "schedule", data: { at } },
-              { kind: "request_decision", data: { id: 3 } },
               {
                 kind: "attention",
                 text: "Look at me",
@@ -503,7 +502,6 @@ describe("chat of a code agent", () => {
     ]);
     expect(kinds.map((k) => k[0])).toEqual([
       "schedule",
-      "request_decision",
       "attention",
       "agent_toml",
       "app_note",

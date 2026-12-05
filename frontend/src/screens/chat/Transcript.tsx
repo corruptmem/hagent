@@ -660,7 +660,6 @@ type WakeKind =
   | "schedule"
   | "error"
   | "attention"
-  | "request_decision"
   | "agent_toml"
   | "app_note"
   | "other";
@@ -670,7 +669,6 @@ const WAKE_ICON: Record<WakeKind, IconName | null> = {
   schedule: "clock",
   error: "cross",
   attention: "spark",
-  request_decision: "check",
   agent_toml: "code",
   app_note: "code",
   other: "spark",
@@ -818,23 +816,17 @@ function SourceBubble({
       );
     case "schedule":
     case "commit_reminder":
-    case "request_decision":
     case "resume": {
       const label = {
         schedule: "Scheduled wake",
         commit_reminder: "Commit reminder",
-        request_decision: "Request decision",
         resume: "Resumed turn",
       }[source.kind];
       return (
         <WakeBubble
           label={label}
           at={at}
-          kind={
-            source.kind === "schedule" || source.kind === "request_decision"
-              ? source.kind
-              : "other"
-          }
+          kind={source.kind === "schedule" ? source.kind : "other"}
         >
           <LazyDetails className="chat-tool" summary="Details">
             {() => <CodeBlock>{json(source.data)}</CodeBlock>}

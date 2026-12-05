@@ -311,7 +311,6 @@ def test_the_wake_sources_name_each_reason() -> None:
             invocation_ids=["d" * 32],
         )
     )
-    wake.add_request_decision({"request_id": "r1", "decision": "approved"})
     wake.add_chat({"text": "hello", "invocation_id": "c" * 32, "at": "x"})
     sources = wake_sources(wake.to_data())
     kinds = [s["kind"] for s in sources]
@@ -320,7 +319,6 @@ def test_the_wake_sources_name_each_reason() -> None:
         "error",
         "attention",
         "warning",
-        "request_decision",
         "chat",
     ]
     assert sources[1]["invocation_ids"] == ["a" * 32]
@@ -331,10 +329,19 @@ def test_the_wake_sources_name_each_reason() -> None:
         "log:agent:WARNING:a.py:f",
     )
     assert len(sources[3]["text"]) <= 4000
-    assert sources[5]["text"] == "hello"
+    assert sources[4]["text"] == "hello"
 
 
 # ------------------------------------------------------------ the routes
+
+
+def test_an_old_request_decision_gives_no_wake_source() -> None:
+    """TASK-159: a turn stored before holds ``request_decisions`` in its
+    wake. The transcript leaves it out and shows the other reasons."""
+    sources = wake_sources(
+        {"request_decisions": [{"request_id": "r1"}], "chat": [{"text": "hi"}]}
+    )
+    assert [s["kind"] for s in sources] == ["chat"]
 
 
 @dataclass

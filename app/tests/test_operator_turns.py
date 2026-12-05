@@ -230,7 +230,7 @@ async def test_a_chat_message_runs_while_the_agent_budget_is_spent(
     chat. The request decision waits for the budget, also after the turn."""
     agent = await env.agent()
     meter, starter = _bind(env, agent_daily_budget_usd=0.10)
-    await env.waker.request_decision(agent.id, {"request_id": "r1"})
+    await env.waker.trigger(agent.id, {"id": "r1"})
     with pytest.raises(BudgetExceededError):
         await _spend(meter, agent.id)
     assert await env.turn() == []
@@ -249,12 +249,12 @@ async def test_a_chat_message_runs_while_the_agent_budget_is_spent(
     env.clock.advance(minutes=30)
     assert await env.turn() == []
     pending = await env.pending(agent)
-    assert pending.kinds() == ["request_decision"]
+    assert pending.kinds() == ["trigger"]
     # The budget is free again: the decision gets its turn, with no
     # operator value.
     meter.set_agent_budgets({agent.id: 5.0})
     [(_, wake, _)] = await env.turn()
-    assert wake.kinds() == ["request_decision"]
+    assert wake.kinds() == ["trigger"]
     assert starter.operators[-1] is None
 
 
@@ -400,7 +400,7 @@ async def test_an_operator_turn_takes_only_chat_reasons_during_its_run(
     state = env.waker.chat_state("inv-1")
     assert state is not None
     assert (state["state"], state["reason"]) == ("running", OPERATOR_RUNS)
-    await env.waker.request_decision(agent.id, {"request_id": "r1"})
+    await env.waker.trigger(agent.id, {"id": "r1"})
     await env.waker.send_chat(agent.id, "inv-2", "second", operator=True)
     starter.ready.set()
     await env.waker.idle()
@@ -408,7 +408,7 @@ async def test_an_operator_turn_takes_only_chat_reasons_during_its_run(
     assert joined is not None
     assert joined.kinds() == ["chat"]
     assert [m["invocation_id"] for m in joined.chat] == ["inv-2"]
-    assert (await env.pending(agent)).kinds() == ["request_decision"]
+    assert (await env.pending(agent)).kinds() == ["trigger"]
 
 
 async def test_a_turn_never_inherits_the_operator_value(env: Env) -> None:
@@ -417,7 +417,7 @@ async def test_a_turn_never_inherits_the_operator_value(env: Env) -> None:
     gives a normal turn, with no operator value."""
     agent = await env.agent()
     _, starter = _bind(env, agent_daily_budget_usd=5.0)
-    await env.waker.request_decision(agent.id, {"request_id": "r1"})
+    await env.waker.trigger(agent.id, {"id": "r1"})
     token = current_operator.set(OperatorTurn(agent.id))
     try:
         await env.waker.send_chat(agent.id, "inv-1", "hello", operator=True)
@@ -425,7 +425,7 @@ async def test_a_turn_never_inherits_the_operator_value(env: Env) -> None:
         current_operator.reset(token)
     await env.waker.idle()
     [(_, wake, _)] = starter.turns
-    assert wake.kinds() == ["request_decision", "chat"]
+    assert wake.kinds() == ["trigger", "chat"]
     assert starter.operators == [None]
 
 

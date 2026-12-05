@@ -47,7 +47,7 @@ Terms:
   rejects its answer: the output retries (``GOAL_RETRIES``) run out, or
   ``DetectLoops`` stops a repeated answer. The turn is not ok.
 - **Answer turn**: a turn that a reason outside the goal woke: a chat
-  message, a request decision, an error or an attention text
+  message, an error or an attention text
   (``ANSWER_REASONS``). The verifier accepts its answer with no turn-end
   state (lead decision, TASK-118), and it is no idle turn. A claim of the
   turn is still judged. A goal follow-up or a scheduled turn keeps the
@@ -102,9 +102,7 @@ _LOG = logging.getLogger(__name__)
 # The wake reasons outside the goal: a turn with one of them is an answer
 # turn. A schedule, a goal follow-up (``resume``) and a commit reminder are
 # not.
-ANSWER_REASONS = frozenset(
-    {"chat", "request_decision", "error", "invalid_result", "attention"}
-)
+ANSWER_REASONS = frozenset({"chat", "error", "invalid_result", "attention"})
 # The meter purpose of the judge model of the verifier.
 PURPOSE_GOAL_VERIFY = "code_goal_verify"
 GoalStatus = Literal["active", "stale", "done", "escalated"]

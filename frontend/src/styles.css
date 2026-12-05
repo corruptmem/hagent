@@ -3828,11 +3828,6 @@ td.token-cell .formula {
   --wake-tint: var(--hg-color-warning-tint);
 }
 
-.wake-request_decision {
-  --wake-text: var(--hg-color-success-text);
-  --wake-tint: var(--hg-color-success-tint);
-}
-
 .wake-agent_toml {
   --wake-text: var(--hg-color-accent-text);
   --wake-tint: color-mix(in srgb, var(--hg-color-accent-text) 12%, transparent);

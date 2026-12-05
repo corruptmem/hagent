@@ -551,9 +551,10 @@ async def test_a_manual_review_that_no_handler_answers_reaches_the_fallback(
     row = await _finished(env, body["invocation_id"])
     assert row["source"] == "system"
     assert row["path"] == "agent_turn"
-    # The fallback gets the wake-up note as the request text.
+    # The fallback gets the wake-up note as the request text (TASK-160
+    # changed its default first line).
     prompt = str(env.model.calls[-1])
-    assert "This is a wake-up turn" in prompt
+    assert "This is a review turn" in prompt
 
 
 async def test_review_now_waits_for_a_busy_single_agent(env: Env) -> None:

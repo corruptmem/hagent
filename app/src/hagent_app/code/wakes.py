@@ -60,7 +60,6 @@ type ReasonKind = Literal[
     "attention",
     "warning",
     "commit_reminder",
-    "request_decision",
     "chat",
     "resume",
 ]
@@ -71,7 +70,6 @@ REASONS: tuple[ReasonKind, ...] = (
     "attention",
     "warning",
     "commit_reminder",
-    "request_decision",
     "chat",
     "resume",
 )
@@ -90,7 +88,7 @@ MAX_RESULT_CHARS = 4000
 # The most entries of each kind in one pending wake. More distinct
 # fingerprints or texts merge into the counter ``dropped``.
 MAX_ENTRIES = 50
-# The most request decisions, chat messages and triggers in one pending
+# The most chat messages and triggers in one pending
 # wake.
 MAX_ITEMS = 50
 # The most changes or events that the entry of one event trigger keeps: the
@@ -403,7 +401,6 @@ class Wake:
     - ``attention``: one entry for each text.
     - ``warnings``: one entry for each warning fingerprint (TASK-82.4).
     - ``commit_reminder``: the dirty state, or ``None``.
-    - ``request_decisions``: the new decisions of change requests.
     - ``chat``: the chat messages that wait.
     - ``resume``: the stopped turn to continue (``turn_id``, ``cause``:
       ``interrupted`` or ``budget``, ``at``, ``attempt``), or ``None``.
@@ -416,7 +413,6 @@ class Wake:
     attention: dict[str, AttentionEntry] = field(default_factory=dict)
     warnings: dict[str, WarningEntry] = field(default_factory=dict)
     commit_reminder: dict[str, Any] | None = None
-    request_decisions: list[dict[str, Any]] = field(default_factory=list)
     chat: list[dict[str, Any]] = field(default_factory=list)
     resume: dict[str, Any] | None = None
     dropped: int = 0
@@ -474,10 +470,6 @@ class Wake:
         """Set the dirty state. A newer state replaces the old one."""
         self.commit_reminder = dict(data)
 
-    def add_request_decision(self, data: dict[str, Any]) -> None:
-        """Add one decision of a change request."""
-        self.request_decisions = [*self.request_decisions, dict(data)][-MAX_ITEMS:]
-
     def add_chat(self, data: dict[str, Any]) -> None:
         """Add one chat message."""
         self.chat = [*self.chat, dict(data)][-MAX_ITEMS:]
@@ -516,24 +508,16 @@ class Wake:
             self.add_warning(warning)
         if other.commit_reminder is not None:
             self.commit_reminder = dict(other.commit_reminder)
-        self.request_decisions = [
-            *self.request_decisions,
-            *other.request_decisions,
-        ][-MAX_ITEMS:]
         self.chat = [*self.chat, *other.chat][-MAX_ITEMS:]
         if other.resume is not None:
             self.resume = dict(other.resume)
         self.dropped += other.dropped
 
     def requeue(self, turn: Wake) -> int:
-        """Put the request decisions and the chat messages of a turn that
-        did not end back in front of the ones that wait. Return the count of
-        items put back."""
-        self.request_decisions = [*turn.request_decisions, *self.request_decisions][
-            -MAX_ITEMS:
-        ]
+        """Put the chat messages of a turn that did not end back in front of
+        the ones that wait. Return the count of items put back."""
         self.chat = [*turn.chat, *self.chat][-MAX_ITEMS:]
-        return len(turn.request_decisions) + len(turn.chat)
+        return len(turn.chat)
 
     def drop_chat(self, invocation_id: str) -> bool:
         """Remove the chat message ``invocation_id``. Return True if the
@@ -575,8 +559,6 @@ class Wake:
             found.add("warning")
         if self.commit_reminder is not None:
             found.add("commit_reminder")
-        if self.request_decisions:
-            found.add("request_decision")
         if self.chat:
             found.add("chat")
         if self.resume is not None:
@@ -605,7 +587,6 @@ class Wake:
         turn = Wake(
             triggers=self.triggers,
             commit_reminder=self.commit_reminder,
-            request_decisions=self.request_decisions,
             chat=self.chat,
             resume=self.resume,
         )
@@ -645,8 +626,6 @@ class Wake:
             data["warnings"] = [e.to_data() for e in self.warnings.values()]
         if self.commit_reminder is not None:
             data["commit_reminder"] = self.commit_reminder
-        if self.request_decisions:
-            data["request_decisions"] = list(self.request_decisions)
         if self.chat:
             data["chat"] = list(self.chat)
         if self.resume is not None:
@@ -657,7 +636,9 @@ class Wake:
 
     @classmethod
     def from_data(cls, data: Mapping[str, Any]) -> Wake:
-        """The wake of its JSON form."""
+        """The wake of its JSON form. The key ``request_decisions`` of a
+        wake stored before the removal of the change requests (TASK-159)
+        has no producer any more: the app ignores it."""
         failures = [FailureEntry.from_data(e) for e in data.get("failures", [])]
         attention = [AttentionEntry.from_data(e) for e in data.get("attention", [])]
         warnings = [WarningEntry.from_data(e) for e in data.get("warnings", [])]
@@ -674,7 +655,6 @@ class Wake:
             attention={e.text: e for e in attention},
             warnings={e.fingerprint: e for e in warnings},
             commit_reminder=data.get("commit_reminder"),
-            request_decisions=list(data.get("request_decisions", [])),
             chat=list(data.get("chat", [])),
             resume=data.get("resume"),
             dropped=int(data.get("dropped", 0)),
@@ -780,7 +760,7 @@ def admit(
     A failure or an attention request is due when its fingerprint has no
     delivery or its backoff is over. Due items go into a turn only when no
     issues turn started in ``ISSUE_INTERVAL``. The other reasons
-    (trigger, commit reminder, request decision, chat, resume) start a turn
+    (trigger, commit reminder, chat, resume) start a turn
     alone, and the warnings join any turn. A turn of warnings alone starts
     at most once in ``WARNING_TURN_EVERY``.
     """
