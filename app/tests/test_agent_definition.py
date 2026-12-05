@@ -37,9 +37,8 @@ def test_defaults_match_the_design() -> None:
     assert d.on_failure.mode == "last_result"
     assert d.scheduling.min_interval_seconds == 60
     assert d.scheduling.max_schedules == 20
-    # The app supplies no global wake-up interval (ADR 2026-11-22).
-    assert d.wake_up.min_interval_seconds is None
-    assert d.wake_up.note is None
+    # TASK-160 removed the minimum wake-up: a time trigger replaces it.
+    assert "wake_up" not in d.to_data()
 
 
 def test_the_old_review_and_model_fields_are_gone() -> None:
@@ -138,7 +137,8 @@ VALID: list[tuple[str, dict[str, Any]]] = [
         definition(outputs=["climate.x"], approval__entities=["climate.x"]),
     ),
     ("budget float", definition(budget__daily_usd=2)),
-    ("wake-up", definition(wake_up={"min_interval_seconds": 3600, "note": "Check."})),
+    # TASK-160: an old wake_up loads, and the app drops it.
+    ("old wake-up", definition(wake_up={"min_interval_seconds": 60, "note": " "})),
 ]
 
 
@@ -337,18 +337,6 @@ INVALID: list[tuple[str, dict[str, Any], str]] = [
         definition(scheduling__debounce_seconds=-1),
         "scheduling.debounce_seconds",
     ),
-    # Minimum wake-up
-    (
-        "short wake-up",
-        definition(wake_up__min_interval_seconds=60),
-        "wake_up.min_interval_seconds",
-    ),
-    (
-        "long wake-up",
-        definition(wake_up__min_interval_seconds=31 * 86_400),
-        "wake_up.min_interval_seconds",
-    ),
-    ("blank note", definition(wake_up__note="  "), "wake_up.note"),
     # Skills and guardrails
     ("bad skill name", definition(skills=[{"name": "Bad Name"}]), "skills.0.name"),
     (

@@ -34,7 +34,7 @@ async def _changed_agent(api: Api) -> dict[str, Any]:
     await _shared_store(api)
     agent = await api.create(
         retrieval={"mode": "all", "result_count": 9, "token_limit": 1000},
-        wake_up={"min_interval_seconds": 7200, "note": None},
+        concurrency={"mode": "parallel", "queue_size": 5},
     )
     knowledge = [
         *agent["definition"]["knowledge"],
@@ -68,7 +68,7 @@ async def test_preview_lists_changes_and_saves_nothing(api: Api) -> None:
     assert {
         "retrieval.mode",
         "retrieval.result_count",
-        "wake_up.min_interval_seconds",
+        "concurrency.mode",
     } <= paths
     assert "name" not in paths
     assert "knowledge" not in paths
@@ -88,7 +88,7 @@ async def test_reset_keeps_name_store_and_attachments(api: Api) -> None:
     d = data["definition"]
     assert d["name"] == "Heating"
     assert d["retrieval"]["mode"] == "off"
-    assert d["wake_up"]["min_interval_seconds"] is None
+    assert d["concurrency"]["mode"] == "queued"
     assert d["budget"]["daily_usd"] is None
     assert d["knowledge"] == agent["definition"]["knowledge"]
     assert data["private_store"] == agent["private_store"]
