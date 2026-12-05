@@ -1698,7 +1698,7 @@ A **source** is one wake reason of the turn. `kind` is one of:
 | `error`, `invalid_result` | `fingerprint`, `count`, `first_at`, `last_at`, `source`, `case` (at most 4000 characters), `validation_errors`, `invocation_ids`. |
 | `attention` | `text` (at most 4000 characters), `count`, `last_at`, `invocation_ids`. |
 | `schedule`, `commit_reminder`, `resume` | `data`: the reason as in "Show the wake state". |
-| `agent_toml` | `events`: the update entries of the prompt, each `{"id", "kind", "at", "lines", "error"}`. `kind` is `agent_toml_applied`, `agent_toml_apply_failed` or `client_updated` (an app note about a new client wheel, TASK-93). |
+| `agent_toml` | `events`: the update entries of the prompt, each `{"id", "kind", "at", "lines", "error"}`. `kind` is `agent_toml_applied`, `agent_toml_apply_failed` or `client_updated` (an app note about a new client wheel, TASK-93). An event of an apply also has `items` and `commit` (TASK-162). `items` holds each change of `lines` as fields, in the same order: `op` (`added`, `changed`, `removed`, `turned on` or `turned off`), `kind` (`trigger`, `output`, `device` or `input`), `name` (the key in `agent.toml`), and for an added or changed entry `detail` (a short text, for example `cron 0 * * * *, to the conversation` or `sensor 'Flow target'`). A trigger item also has `trigger_type` (`time` or `event`), and an event trigger has `entity_ids` (the watched entities). A note of the file (a line with no change) has no item. `commit` is the commit of the applied tree. An event from before TASK-162 has only `lines`. |
 | `dropped` | `count`: the failures and texts that did not fit. |
 
 A **part** has `kind` and `index`, and the fields of its kind:

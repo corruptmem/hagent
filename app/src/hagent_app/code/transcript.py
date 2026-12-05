@@ -689,15 +689,22 @@ def update_source(
         error = detail.get("error")
         if not lines and row[1] != APPLY_FAILED:
             continue
-        events.append(
-            {
-                "id": int(row[0]),
-                "kind": str(row[1]),
-                "at": str(row[3]),
-                "lines": lines,
-                "error": error if isinstance(error, str) else None,
-            }
-        )
+        event: dict[str, Any] = {
+            "id": int(row[0]),
+            "kind": str(row[1]),
+            "at": str(row[3]),
+            "lines": lines,
+            "error": error if isinstance(error, str) else None,
+        }
+        # The changes as fields (TASK-162). An event from before has only
+        # its lines.
+        items = detail.get("items")
+        if isinstance(items, list):
+            event["items"] = [i for i in items if isinstance(i, dict)]
+        commit = detail.get("commit")
+        if isinstance(commit, str):
+            event["commit"] = commit
+        events.append(event)
     return {"kind": "agent_toml", "events": events} if events else None
 
 

@@ -27,7 +27,8 @@ from typing import Any
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents.models import Agent
-from hagent_app.code import wake_store
+from hagent_app.code import records, wake_store
+from hagent_app.code.declarations import APPLIED
 from hagent_app.code.history import (
     conversation_id,
     history_store,
@@ -675,6 +676,31 @@ async def test_the_updates_of_agent_toml_are_a_source(api: Api) -> None:
     assert update["kind"] == "agent_toml"
     assert update["events"][0]["lines"] == ["- schedule morning: created"]
     assert all(s["kind"] != "agent_toml" for s in by_id[second]["sources"])
+
+
+async def test_an_update_event_passes_its_items_and_commit(api: Api) -> None:
+    """TASK-162: the items of an apply reach the source as fields. An
+    event from before has only its lines (test above)."""
+    rig = api.rig
+    agent = await rig.agent()
+    items = [{"op": "added", "kind": "trigger", "name": "wake",
+              "trigger_type": "time", "detail": "cron 0 * * * *"}]  # fmt: skip
+    detail = {
+        "sha256": "x",
+        "changes": ["- trigger added: wake (cron 0 * * * *)"],
+        "items": [*items, "not an item"],
+        "commit": "c0ffee",
+        "dirty": False,
+    }
+    await rig.h.db.run(
+        lambda c: records.insert_event(c, agent.id, APPLIED, "agent.toml", detail)
+    )
+    first = await api.turn(agent)
+    data = await api.get(_path(agent))
+    [event] = {t["id"]: t for t in data["turns"]}[first]["sources"][0]["events"]
+    assert event["items"] == items
+    assert event["commit"] == "c0ffee"
+    assert event["lines"] == ["- trigger added: wake (cron 0 * * * *)"]
 
 
 async def test_a_new_client_wheel_is_an_app_note_source(api: Api) -> None:

@@ -292,6 +292,55 @@ async def test_a_valid_change_creates_changes_and_deletes_exactly_the_difference
     assert set(last.triggers) == {"rooms", "tick", "hourly"}
 
 
+async def test_each_change_line_has_an_item_with_fields(s: Sync) -> None:
+    """TASK-162: the event holds each change as an item for the chat, in
+    the order of the lines. The lines stay as they were."""
+    agent = await s.agent()
+    await s.apply(agent, FIRST)
+    lines = await s.apply(agent, SECOND)
+    applied = await s.events(agent, APPLIED)
+    first, second = (e["detail"] for e in applied)
+    assert first["items"] == [
+        {
+            "op": "added",
+            "kind": "trigger",
+            "name": "rooms",
+            "trigger_type": "event",
+            "detail": "state changes of 1 entities",
+            "entity_ids": ["sensor.lounge_temp"],
+        },
+        {
+            "op": "added",
+            "kind": "trigger",
+            "name": "tick",
+            "trigger_type": "time",
+            "detail": "every 300 s",
+        },
+        {
+            "op": "added",
+            "kind": "trigger",
+            "name": "daily",
+            "trigger_type": "time",
+            "detail": "cron 0 4 * * *",
+        },
+        {
+            "op": "added",
+            "kind": "output",
+            "name": "flow_target",
+            "detail": "sensor 'Flow target'",
+        },
+    ]
+    assert second["changes"] == lines
+    assert [(i["op"], i["kind"], i["name"]) for i in second["items"]] == [
+        ("removed", "trigger", "daily"),
+        ("changed", "trigger", "rooms"),
+        ("changed", "output", "flow_target"),
+        ("added", "trigger", "hourly"),
+        ("added", "output", "heating"),
+    ]
+    assert "detail" not in second["items"][0]
+
+
 async def test_a_reload_with_no_change_writes_nothing(s: Sync) -> None:
     agent = await s.agent()
     await s.apply(agent, FIRST)

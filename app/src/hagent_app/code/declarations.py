@@ -316,6 +316,57 @@ def _describe(kind: str, spec: Mapping[str, Any]) -> str:
     return text
 
 
+def _item_detail(kind: str, spec: Mapping[str, Any]) -> dict[str, Any]:
+    """The short fields of one change item (TASK-162): a detail text for
+    a list row, the type of a trigger, and the watched entities apart."""
+    if kind != TRIGGER:
+        return {"detail": _describe(kind, spec)}
+    found: dict[str, Any] = {"trigger_type": spec.get("type") or "time"}
+    if spec.get("type") == "event":
+        entities = [str(e) for e in spec.get("entity_ids") or ()]
+        event = str(spec.get("event_type", "state_changed"))
+        what = "state changes" if event == "state_changed" else f"{event} events"
+        text = f"{what} of {len(entities)} entities" if entities else what
+        found["entity_ids"] = entities
+    elif "every_seconds" in spec:
+        text = f"every {spec.get('every_seconds')} s"
+    elif "at" in spec:
+        text = f"once at {spec.get('at')}"
+    else:
+        text = f"cron {spec.get('cron')}"
+    if spec.get("deliver") == "conversation":
+        text += ", to the conversation"
+    found["detail"] = text
+    return found
+
+
+class ChangeLines(list[str]):
+    """The change lines of one apply, and the same changes as items.
+
+    A line is the text of the update entry of the prompt (``- trigger
+    added: wake (cron 0 * * * *)``). An item (TASK-162) holds the same
+    change as fields for the chat: ``op``, ``kind``, ``name``, and for an
+    added or changed entry ``detail``, plus ``trigger_type`` and
+    ``entity_ids`` for a trigger.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.items: list[dict[str, Any]] = []
+
+    def add(
+        self, kind: str, op: str, name: str, spec: Mapping[str, Any] | None = None
+    ) -> None:
+        """Add one change: its line and its item."""
+        line = f"- {kind} {op}: {name}"
+        item: dict[str, Any] = {"op": op, "kind": kind, "name": name}
+        if spec is not None:
+            line += f" ({_describe(kind, spec)})"
+            item.update(_item_detail(kind, spec))
+        self.append(line)
+        self.items.append(item)
+
+
 def _passed(spec: Mapping[str, Any], now: datetime) -> bool:
     """True for a one-off time trigger whose time has passed."""
     at = spec.get("at")
@@ -557,13 +608,14 @@ class DeclarationSync:
         outputs = self._outputs()
         if scheduler is None or outputs is None:
             return []
-        lines: list[str] = []
+        lines = ChangeLines()
         try:
             await self._apply_items(agent, decl, scheduler, outputs, lines)
         except (StoreError, ScopeDeniedError) as err:
             detail = {
                 "sha256": decl.sha256,
-                "changes": lines,
+                "changes": list(lines),
+                "items": lines.items,
                 "error": f"{err.code}: {err.message}"[:500],
                 "commit": run_tree.commit,
             }
@@ -580,7 +632,8 @@ class DeclarationSync:
             return lines
         applied: dict[str, Any] = {
             "sha256": decl.sha256,
-            "changes": lines,
+            "changes": list(lines),
+            "items": lines.items,
             "commit": run_tree.commit,
             "dirty": run_tree.dirty,
         }
@@ -617,7 +670,7 @@ class DeclarationSync:
         decl: Declarations,
         scheduler: Scheduler,
         outputs: Outputs,
-        lines: list[str],
+        lines: ChangeLines,
     ) -> None:
         diff = _Diff.of(decl, await scheduler.agent_items(agent.id))
         rows = await outputs.specs(agent.id)
@@ -627,40 +680,37 @@ class DeclarationSync:
         # 1. Deletes.
         for item in diff.stray:
             await scheduler.delete_item(agent.id, item.kind, item.id)
-            lines.append(f"- trigger removed: {item.declared_id or item.id}")
+            lines.add("trigger", "removed", item.declared_id or item.id)
         for out_key, row in rows.items():
             if out_key not in decl.outputs:
                 await outputs.delete(agent.id, "output", row.id)
-                lines.append(f"- output removed: {out_key}")
+                lines.add("output", "removed", out_key)
         # 2. Changes.
         await self._changes(agent, diff, decl, scheduler, lines)
         for out_key, spec in decl.outputs.items():
             found = rows.get(out_key)
             if found is not None and dict(spec) != found.spec:
                 await outputs.update(agent.id, "output", found.id, spec)
-                text = _describe("output", spec)
-                lines.append(f"- output changed: {out_key} ({text})")
+                lines.add("output", "changed", out_key, spec)
         # 3. Creates.
         for item_id, spec in diff.wanted.items():
             if item_id not in diff.current:
                 await scheduler.create_item(
                     agent.id, TRIGGER, spec, declared_id=item_id
                 )
-                text = _describe(TRIGGER, spec)
-                lines.append(f"- trigger added: {item_id} ({text})")
+                lines.add(TRIGGER, "added", item_id, spec)
                 if item_id in decl.disabled_triggers:
                     await _set_enabled(agent, scheduler, item_id, False, lines)
         for out_key, spec in decl.outputs.items():
             if out_key not in rows:
                 await outputs.create(agent.id, "output", spec)
-                text = _describe("output", spec)
-                lines.append(f"- output added: {out_key} ({text})")
+                lines.add("output", "added", out_key, spec)
         # 4. The stray devices that outputs named before the sync.
         for dev_key, device in stray.items():
             await outputs.delete(agent.id, "device", device.id)
-            lines.append(f"- device removed: {dev_key}")
+            lines.add("device", "removed", dev_key)
         last = await self.last_valid(agent.id)
-        lines += _input_lines({} if last is None else last.inputs, decl.inputs)
+        _input_lines({} if last is None else last.inputs, decl.inputs, lines)
 
     @staticmethod
     async def _changes(
@@ -668,29 +718,32 @@ class DeclarationSync:
         diff: _Diff,
         decl: Declarations,
         scheduler: Scheduler,
-        lines: list[str],
+        lines: ChangeLines,
     ) -> None:
         for item_id, item in diff.current.items():
             spec = diff.wanted[item_id]
             if dict(spec) != item.spec:
                 await scheduler.update_item(agent.id, TRIGGER, item.id, spec)
-                text = _describe(TRIGGER, spec)
-                lines.append(f"- trigger changed: {item_id} ({text})")
+                lines.add(TRIGGER, "changed", item_id, spec)
             enabled = item_id not in decl.disabled_triggers
             if item.enabled != enabled:
                 await scheduler.set_item_enabled(agent.id, TRIGGER, item.id, enabled)
                 state = "on" if enabled else "off"
-                lines.append(f"- trigger turned {state}: {item_id}")
+                lines.add(TRIGGER, f"turned {state}", item_id)
 
 
 async def _set_enabled(
-    agent: Agent, scheduler: Scheduler, item_id: str, enabled: bool, lines: list[str]
+    agent: Agent,
+    scheduler: Scheduler,
+    item_id: str,
+    enabled: bool,
+    lines: ChangeLines,
 ) -> None:
     """Turn a new trigger off (``enabled = false``)."""
     for item in await scheduler.agent_items(agent.id):
         if item.declared_id == item_id:
             await scheduler.set_item_enabled(agent.id, TRIGGER, item.id, enabled)
-            lines.append(f"- trigger turned off: {item_id}")
+            lines.add(TRIGGER, "turned off", item_id)
             return
 
 
@@ -710,7 +763,7 @@ async def _sync_devices(
     decl: Declarations,
     outputs: Outputs,
     rows: Mapping[str, OutputRow],
-    lines: list[str],
+    lines: ChangeLines,
 ) -> dict[str, DeviceRow]:
     """Delete the stray devices that no output names now, then create and
     change the declared devices (TASK-137). Return the stray devices that
@@ -720,15 +773,15 @@ async def _sync_devices(
     used = {r.spec.get("device") for r in rows.values()}
     for key in [k for k in stray if k not in used]:
         await outputs.delete(agent.id, "device", stray.pop(key).id)
-        lines.append(f"- device removed: {key}")
+        lines.add("device", "removed", key)
     for key, spec in decl.devices.items():
         device = devices.get(key)
         if device is None:
             await outputs.create(agent.id, "device", spec)
-            lines.append(f"- device added: {key} ({_describe('device', spec)})")
+            lines.add("device", "added", key, spec)
         elif dict(spec) != device.spec:
             await outputs.update(agent.id, "device", device.id, spec)
-            lines.append(f"- device changed: {key} ({_describe('device', spec)})")
+            lines.add("device", "changed", key, spec)
     return stray
 
 
@@ -769,20 +822,21 @@ def _check_inputs(decl: Declarations, guardrails: Guardrails) -> list[Message]:
 
 
 def _input_lines(
-    old: Mapping[str, Mapping[str, Any]], new: Mapping[str, Mapping[str, Any]]
-) -> list[str]:
-    """The change lines of the declared inputs: removed, changed, added."""
-    lines = [f"- input removed: {key}" for key in old if key not in new]
+    old: Mapping[str, Mapping[str, Any]],
+    new: Mapping[str, Mapping[str, Any]],
+    lines: ChangeLines,
+) -> None:
+    """The changes of the declared inputs: removed, changed, added."""
+    for key in old:
+        if key not in new:
+            lines.add("input", "removed", key)
     for key, spec in new.items():
         before = old.get(key)
         if before is not None and dict(before) != dict(spec):
-            lines.append(f"- input changed: {key} ({_describe('input', spec)})")
-    lines += [
-        f"- input added: {key} ({_describe('input', spec)})"
-        for key, spec in new.items()
-        if key not in old
-    ]
-    return lines
+            lines.add("input", "changed", key, spec)
+    for key, spec in new.items():
+        if key not in old:
+            lines.add("input", "added", key, spec)
 
 
 @dataclass(frozen=True, slots=True)
