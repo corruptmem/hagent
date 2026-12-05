@@ -437,17 +437,6 @@ def _check_runs(
         parent.concurrency.queue_size,
         name,
     )
-    own, top = child.wake_up.min_interval_seconds, parent.wake_up.min_interval_seconds
-    if own is not None:
-        if top is None:
-            errors.append(
-                _error(
-                    ["wake_up", "min_interval_seconds"],
-                    f"the minimum wake-up of {name} is off; leave it off",
-                )
-            )
-        else:
-            errors += _not_below(["wake_up", "min_interval_seconds"], own, top, name)
     return errors
 
 
@@ -570,7 +559,6 @@ def child_definition_data(
     data["assist"] = {"enabled": False}
     data["outputs"] = []
     data["inputs"] = {"entities": [], "devices": []}
-    data["wake_up"] = {"min_interval_seconds": None, "note": None}
     data["guardrails"]["sub_agent_depth"] = max(
         parent.guardrails.sub_agent_depth - 1, 0
     )

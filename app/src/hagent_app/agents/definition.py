@@ -801,27 +801,6 @@ PromptText = Annotated[
 ]
 
 
-MIN_WAKE_UP_INTERVAL = 300
-MAX_WAKE_UP_INTERVAL = 30 * 86_400
-WakeUpInterval = Annotated[int, Field(ge=MIN_WAKE_UP_INTERVAL, le=MAX_WAKE_UP_INTERVAL)]
-
-
-class WakeUp(_Model):
-    """The minimum wake-up (design section 14). It replaces the review.
-
-    If the fallback had no invocation for ``min_interval_seconds``, the
-    scheduler invokes it once (source ``review``, reason ``wake_up``).
-    ``None`` turns the wake-up off. The app supplies no global value.
-
-    ``note`` is the request text of each wake-up and review invocation. It
-    replaces the wake-up note of the settings and the built-in default for
-    this agent. ``None`` uses them (``agents/prompts.py``).
-    """
-
-    min_interval_seconds: WakeUpInterval | None = None
-    note: PromptText | None = None
-
-
 class Peers(_Model):
     """Messages between peer agents (task-55, ADR 2026-11-24).
 
@@ -1065,7 +1044,6 @@ class AgentDefinition(_Model):
     concurrency: Concurrency = Concurrency()
     on_failure: OnFailure = OnFailure()
     scheduling: Scheduling = Scheduling()
-    wake_up: WakeUp = WakeUp()
     summary: Summary = Summary()
     history: History = History()
     workspace: WorkspaceConfig = WorkspaceConfig()
@@ -1083,6 +1061,16 @@ class AgentDefinition(_Model):
         Annotated[tuple[SkillName, ...], Field(max_length=MAX_LIBRARY_SKILLS)] | None
     ) = None
     peers: Peers = Peers()
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_wake_up(cls, data: Any) -> Any:
+        """Drop the removed minimum wake-up (TASK-160) from old data: an
+        old client, an old definition version or an old ``[core]`` table.
+        A time trigger with ``deliver = "conversation"`` replaces it."""
+        if isinstance(data, dict) and "wake_up" in data:
+            data = {k: v for k, v in data.items() if k != "wake_up"}
+        return data
 
     @model_validator(mode="after")
     def _check_library(self) -> Self:
