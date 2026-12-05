@@ -152,6 +152,11 @@ export function fakeApi(handler: Handler = () => undefined, base = "") {
         return { status: 200, body: agent };
       case `GET /api/agents/${AGENT_ID}/versions`:
         return { status: 200, body: { versions: VERSIONS } };
+      // No open pins (TASK-158).
+      case "GET /api/pins":
+        return { status: 200, body: { pins: [] } };
+      case `GET /api/agents/${AGENT_ID}/pins?state=open`:
+        return { status: 200, body: { agent_id: AGENT_ID, pins: [] } };
       default:
         return {
           status: 404,

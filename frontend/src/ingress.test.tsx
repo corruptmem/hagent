@@ -15,7 +15,12 @@ describe("the UI under the Ingress base path", () => {
     renderApp("/agents", BASE);
     const link = await screen.findByRole("link", { name: "Test agent" });
     expect(link).toHaveAttribute("href", `${BASE}/agents/${AGENT_ID}/chat`);
-    expect(api.calls[0]?.path).toBe(`${BASE}/api/agents`);
+    // Each call goes under the base path; the home screen also reads the
+    // open pins (TASK-158).
+    expect(api.calls.map((c) => c.path)).toContain(`${BASE}/api/agents`);
+    expect(api.calls.every((c) => c.path.startsWith(`${BASE}/api/`))).toBe(
+      true,
+    );
     expect(FakeWebSocket.instances[0]?.url).toMatch(
       new RegExp(`${BASE}/api/events$`),
     );

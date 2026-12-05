@@ -159,7 +159,12 @@ export const TOOL_NAMES: Record<string, ToolName> = {
   output__set: { label: "Set output", group: "output" },
   peer__list: { label: "List peers", group: "peer" },
   peer__send: { label: "Message peer", group: "peer" },
+  // Removed by TASK-158: a call fails and names self__pin.
   operator__ask: { label: "Ask operator", group: "operator" },
+  // The pins (TASK-158).
+  self__pin: { label: "Pin for operator", group: "operator" },
+  self__unpin: { label: "Unpin message", group: "operator" },
+  self__list_pins: { label: "List pins", group: "operator" },
   operator__request_call: { label: "Ask for approval", group: "operator" },
   // The web.
   web_search: { label: "Web search", group: "web_search" },
