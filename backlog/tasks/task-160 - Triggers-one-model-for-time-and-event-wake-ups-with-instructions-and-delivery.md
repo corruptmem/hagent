@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-05 12:08'
-updated_date: '2026-12-05 13:39'
+updated_date: '2026-12-05 14:03'
 labels:
   - scheduler
   - code
@@ -52,6 +52,15 @@ UI: the Triggers tab is read-only; turn off and delete exist only in the self an
 Validation: app touched tests pass (scheduler, migrations, agent.toml, declarations, wakes, conversation, tool executor scope cases, inspect, manage, turns, builtin, api doc, fixtures; 509 + 214 + 155 in the last runs); ruff and strict mypy clean; frontend npm run check 579 tests pass; integration tests 114 + 21 pass.
 
 Review fixes (advisor): (1) a pre-160 code agent file with no old names kept no wake: the signal is now the wake_up table in [core] (every earlier core sync wrote it; the TASK-160 core sync removes it), so the wake trigger is added once and not again after the agent deletes it; the pre-160 stored form counts by key presence. (2) review:true items now get the old wake_up.note as instructions; notes are cut to 4,000 characters. (3) Router: a further fire of a conversation trigger joins its waiting review (one turn per trigger in the queue). (4) Missed-run test covers both sides of the grace period. Validation after the fixes: 789 passed, 1 skipped (agent.toml, declarations, repos, migrations, handlers, router, scheduler, wakes, reviews, tool executor, inspect); ruff and mypy clean.
+
+Review fixes (S1-S4, N2, late conversation fire, fuller trigger block):
+- S1: the rewrite returns the file unchanged when a value has no TOML form (a date). The sync goes on.
+- S2: only a file before TASK-160 ([core.wake_up] and no triggers key) gets the default wake. The stored-row heuristic stays in _stored_triggers.
+- N2: event_id picks the first free of x_event, x_event_2 ... in the alias, the stored-row reader and the migration (SQL up to _event_9, then _event_<item ID>).
+- S3: a conversation delivery of an event trigger waits for the minimum interval. Its changes stay in the trigger buffer (newest max_changes_per_delivery, count keeps all); one deferred run row per hold; each delivered fire records a run row. The event rows record the real status.
+- S4: a joined pipeline fire merges changes and counts into the waiting review (merge_trigger, shared with Wake.add_trigger). Memory only.
+- An overdue conversation trigger fires once at start, whatever the delay. Code delivery keeps the 10-minute grace.
+- The trigger block carries cron/every_seconds/at or entity_ids/event_type/debounce_seconds, and data. TriggerRef mirrors it; template lock updated.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
