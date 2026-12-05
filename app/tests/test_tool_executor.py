@@ -275,46 +275,46 @@ REVIEW_8_CASES = [
     # Schedule specs (task-15): strict model, limits from the definition.
     Case(
         "self.create",
-        {"kind": "schedule", "spec": {"cron": "* * * * *"}},
+        {"kind": "trigger", "spec": {"cron": "* * * * *"}},
         "invalid_spec",
         SELF_READ_HALL,
     ),
     Case(
         "self.create",
         {
-            "kind": "schedule",
-            "spec": {"type": "cron", "cron": "0 4 * * *", "entity_id": "lock.front"},
+            "kind": "trigger",
+            "spec": {"type": "time", "cron": "0 4 * * *", "entity_id": "lock.front"},
         },
         "invalid_spec",
         SELF_READ_HALL,
     ),
     Case(
         "self.create",
-        {"kind": "schedule", "spec": {"type": "timer", "delay_seconds": 5}},
+        {"kind": "trigger", "spec": {"type": "time", "delay_seconds": 5}},
         "min_interval",
         SELF_READ_HALL,
     ),
     Case(
         "self.create",
         {
-            "kind": "schedule",
-            "spec": {"type": "timer", "at": "2030-01-01T00:00:00"},
+            "kind": "trigger",
+            "spec": {"type": "time", "at": "2030-01-01T00:00:00"},
         },
         "invalid_spec",
         SELF_READ_HALL,
     ),
     Case(
         "self.create",
-        {"kind": "schedule", "spec": {"type": "cron", "cron": "0 4 1 * 1"}},
+        {"kind": "trigger", "spec": {"type": "time", "cron": "0 4 1 * 1"}},
         "invalid_spec",
         SELF_READ_HALL,
     ),
     Case(
         "self.update",
         {
-            "kind": "schedule",
+            "kind": "trigger",
             "item_id": "r1",
-            "spec": {"type": "cron", "cron": "0 4 * * *"},
+            "spec": {"type": "time", "cron": "0 4 * * *"},
         },
         "not_owner",
         SELF_READ_HALL,
@@ -330,8 +330,12 @@ REVIEW_8_CASES = [
     Case(
         "self.create",
         {
-            "kind": "subscription",
-            "spec": {"entity_ids": ["light.hall"], "entity_globs": ["*"]},
+            "kind": "trigger",
+            "spec": {
+                "type": "event",
+                "entity_ids": ["light.hall"],
+                "entity_globs": ["*"],
+            },
         },
         "invalid_spec",
         SELF_READ_HALL,
@@ -339,8 +343,12 @@ REVIEW_8_CASES = [
     Case(
         "self.create",
         {
-            "kind": "subscription",
-            "spec": {"entity_ids": ["light.hall"], "domains": ["lock"]},
+            "kind": "trigger",
+            "spec": {
+                "type": "event",
+                "entity_ids": ["light.hall"],
+                "domains": ["lock"],
+            },
         },
         "invalid_spec",
         SELF_READ_HALL,
@@ -1513,22 +1521,45 @@ CASES = [
     ),
     Case(
         "self.create",
-        {"kind": "subscription", "spec": {"entity_ids": ["lock.front"]}},
+        {"kind": "trigger", "spec": {"type": "event", "entity_ids": ["lock.front"]}},
         "out_of_scope",
         SELF_READ_HALL,
     ),
+    # TASK-160: the delivery does not change the scope check.
     Case(
         "self.create",
-        {"kind": "subscription", "spec": {"event_type": "call_service"}},
+        {
+            "kind": "trigger",
+            "spec": {
+                "type": "event",
+                "entity_ids": ["lock.front"],
+                "deliver": "conversation",
+                "instructions": "Look at the lock.",
+            },
+        },
+        "out_of_scope",
+        SELF_READ_HALL,
+    ),
+    # TASK-160: an old kind fails with an error that names the new kind.
+    Case(
+        "self.create",
+        {"kind": "subscription", "spec": {"entity_ids": ["light.hall"]}},
+        "renamed",
+        SELF_READ_HALL,
+    ),
+
+    Case(
+        "self.create",
+        {"kind": "trigger", "spec": {"type": "event", "event_type": "call_service"}},
         "event_not_permitted",
         SELF_READ_HALL,
     ),
     Case(
         "self.update",
         {
-            "kind": "subscription",
+            "kind": "trigger",
             "item_id": "r1",
-            "spec": {"entity_ids": ["light.hall"]},
+            "spec": {"type": "event", "entity_ids": ["light.hall"]},
         },
         "not_owner",
         SELF_READ_HALL,
@@ -1537,9 +1568,9 @@ CASES = [
     Case(
         "self.update",
         {
-            "kind": "subscription",
+            "kind": "trigger",
             "item_id": "s1",
-            "spec": {"entity_ids": ["light.kitchen"]},
+            "spec": {"type": "event", "entity_ids": ["light.kitchen"]},
         },
         "out_of_scope",
         SELF_READ_HALL,
@@ -1547,7 +1578,7 @@ CASES = [
     ),
     Case(
         "self.set_enabled",
-        {"kind": "schedule", "item_id": "r1", "enabled": False},
+        {"kind": "trigger", "item_id": "r1", "enabled": False},
         "not_owner",
         {"tools__self": True},
         setup="other_owner",
@@ -2701,19 +2732,20 @@ async def test_registry_stays_stale_until_the_reload_ends(h: Harness) -> None:
 # ------------------------------------------------ review-8 regressions
 
 
-async def test_subscription_stores_the_checked_spec(h: Harness) -> None:
+async def test_an_event_trigger_stores_the_checked_spec(h: Harness) -> None:
     agent = await h.agent(**SELF_READ_HALL)
     result = await h.call(
         agent,
         "self.create",
-        {"kind": "subscription", "spec": {"entity_ids": ["light.hall"]}},
+        {"kind": "trigger", "spec": {"type": "event", "entity_ids": ["light.hall"]}},
     )
     assert result.ok, result.error
     assert h.agent_state.specs == [
         {
-            "event_type": "state_changed",
+            "type": "event",
             "entity_ids": ["light.hall"],
             "include_own_writes": False,
+            "deliver": "code",
         }
     ]
 
@@ -2721,11 +2753,19 @@ async def test_subscription_stores_the_checked_spec(h: Harness) -> None:
 async def test_admin_event_subscription_is_strict(h: Harness) -> None:
     agent = await h.agent(tools__self=True, tools__ha={"level": "admin"})
     # call_service is denied at every level (task-16 review, M3).
-    spec = {"event_type": "automation_triggered", "debounce_seconds": 5}
-    result = await h.call(agent, "self.create", {"kind": "subscription", "spec": spec})
+    spec = {
+        "type": "event",
+        "event_type": "automation_triggered",
+        "debounce_seconds": 5,
+    }
+    result = await h.call(agent, "self.create", {"kind": "trigger", "spec": spec})
     assert result.ok, result.error
-    spec = {"event_type": "automation_triggered", "entity_globs": ["*"]}
-    result = await h.call(agent, "self.create", {"kind": "subscription", "spec": spec})
+    spec = {
+        "type": "event",
+        "event_type": "automation_triggered",
+        "entity_globs": ["*"],
+    }
+    result = await h.call(agent, "self.create", {"kind": "trigger", "spec": spec})
     assert result.error_code == "invalid_spec"
 
 
@@ -2964,3 +3004,16 @@ async def test_change_pipeline_needs_the_approval_of_the_rule_tools(
         )
         assert result.error_code == "approval_unavailable", ref
         assert h.store_calls() == []
+
+
+async def test_an_old_kind_and_an_old_tool_name_name_the_new_ones(h: Harness) -> None:
+    """TASK-160: ``schedule`` and ``subscription`` are now ``trigger``, and
+    ``manage.list_schedules`` is now ``manage.list_triggers``."""
+    agent = await h.agent(**SELF_READ_HALL)
+    for kind in ("schedule", "subscription"):
+        result = await h.call(agent, "self.list", {"kind": kind})
+        assert result.error_code == "renamed"
+        assert "trigger" in (result.error or "")
+    result = await h.call(agent, "manage.list_schedules", {"agent_id": agent.id})
+    assert result.error_code == "renamed"
+    assert "manage.list_triggers" in (result.error or "")
