@@ -1404,7 +1404,11 @@ message already joined still acts on it. While a daily budget that the agent pay
 the budget of the installation), no turn starts: the pending wake stays,
 and the next check (every 30 seconds) tries again. A budget is spent while
 its rest is 0 or less. After a refusal of a model call, it stays spent
-while its rest is smaller than the refused call (TASK-131). A turn that
+while its rest is smaller than the refused call (TASK-131), for at most 30
+minutes from the refusal. Then the next check starts one turn. If the call
+still does not fit, the meter refuses it again before any provider request,
+and the new refusal holds the budget for 30 more minutes. An app start
+deletes all refusals (TASK-164). A turn that
 the budget stops during the run fails with an `error` that starts with
 `budget: `. It puts its chat messages back without a count toward the
 limit of failed turns. No other turn row starts while the budget stays

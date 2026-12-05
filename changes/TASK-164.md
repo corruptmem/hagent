@@ -1,0 +1,1 @@
+- A budget refusal no longer holds a code agent for the rest of the day while its budget has money left. A refusal now holds the budget for 30 minutes. Then one turn tries again, and a new refusal holds the budget again at no provider cost. An app start deletes all refusals, so a release with a new cost estimate does not inherit old ones.

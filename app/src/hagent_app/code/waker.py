@@ -86,7 +86,10 @@ conversation turn only for them:
   ``budget: ``). The refusal of the meter keeps the budget spent until
   it is free again (TASK-131): a new budget day, a higher budget or freed
   reservations. So no turn row starts while the budget stays spent, and
-  the ``resume`` of the stopped turn starts one turn when it is free. A
+  the ``resume`` of the stopped turn starts one turn when it is free.
+  While the rest is above 0, a refusal holds the budget for
+  ``meter.HOLD_TTL`` only (TASK-164). Then one turn tries again, and a new
+  refusal holds the budget again. A
   change of an agent or of the settings checks the pending wakes at once
   (``code/component.py``), so a budget increase does not wait for the
   tick.

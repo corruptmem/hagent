@@ -57,8 +57,8 @@ from hagent_app.http.events import ChangeEvent, ChangeEvents
 from hagent_app.link.protocol import agent_snapshot
 from hagent_app.providers import BudgetExceededError, CallSpec, TokenUsage
 from hagent_app.providers.config import ProvidersConfig
-from hagent_app.providers.meter import Meter
-from hagent_app.providers.prices import PriceTable
+from hagent_app.providers.meter import HOLD_TTL, Meter
+from hagent_app.providers.prices import PriceTable, to_pusd
 from hagent_app.repos.service import RepoService
 from hagent_app.storage import Database
 from helpers.code import CODE_DEFINITION, Rig, make_rig
@@ -1819,7 +1819,8 @@ async def test_a_small_budget_rest_starts_no_failed_turns(env: Env) -> None:
     await env.waker.trigger(agent.id, {"id": "r1"})
     assert len(await env.turn()) == 1
     assert (await env.pending(agent)).resume is not None
-    for _ in range(12):
+    # Within ``HOLD_TTL`` (TASK-164).
+    for _ in range(5):
         env.clock.advance(minutes=5)
         assert await env.turn() == []
     assert await _turn_rows(env, agent) == 1
@@ -1845,7 +1846,8 @@ async def test_a_spent_installation_budget_starts_no_failed_turns(
         call.complete(_MILLION)
     await env.waker.trigger(agent.id, {"id": "r1"})
     assert len(await env.turn()) == 1
-    for _ in range(12):
+    # Within ``HOLD_TTL`` (TASK-164).
+    for _ in range(5):
         env.clock.advance(minutes=5)
         assert await env.turn() == []
     assert await _turn_rows(env, agent) == 1
@@ -1854,6 +1856,103 @@ async def test_a_spent_installation_budget_starts_no_failed_turns(
     assert "resume" in wake.kinds()
     assert await env.turn() == []
     assert await _turn_rows(env, agent) == 2
+
+
+async def _stale_hold(env: Env, meter: Meter, agent: Agent, needed_usd: str) -> None:
+    """Store a refusal of the agent budget that needed ``needed_usd``, as a
+    refusal under an older, higher estimate did (TASK-164)."""
+    day = meter.today()
+    now = env.clock().isoformat()
+    needed = to_pusd(Decimal(needed_usd))
+    await env.db.run(
+        lambda c: c.execute(
+            "INSERT INTO budget_holds (payer, budget_day, needed_pusd, held_at)"
+            " VALUES (?, ?, ?, ?)",
+            (f"agent:{agent.id}", day, needed, now),
+        )
+    )
+
+
+async def test_a_stale_refusal_holds_a_turn_for_hold_ttl_only(env: Env) -> None:
+    """TASK-164: a refusal of today needed more than the whole rest (USD
+    0.85), but a turn now needs USD 0.15. The budget holds the turn for
+    ``HOLD_TTL`` only. Then the turn starts and fits."""
+    agent = await env.agent()
+    meter = _meter_env(env, agent_daily_budget_usd=1.0)
+    async with meter.call(_meter_spec(agent.id), _MILLION) as call:
+        call.complete(_MILLION)  # USD 0.15 of 1.00
+    await _stale_hold(env, meter, agent, "2.00")
+    await env.waker.trigger(agent.id, {"id": "r1"})
+    for _ in range(5):
+        assert await env.turn() == []
+        env.clock.advance(minutes=5)
+    assert await env.turn() == []
+    assert await _turn_rows(env, agent) == 0
+    env.clock.advance(seconds=int(HOLD_TTL.total_seconds()) - 25 * 60)
+    [(_, wake, _)] = await env.turn()
+    assert wake.kinds() == ["trigger"]
+    assert (await env.pending(agent)).empty()
+    assert await meter.spent_budgets(agent.id) == []
+
+
+async def test_a_held_turn_tries_again_after_hold_ttl_and_is_held_again(
+    env: Env,
+) -> None:
+    """TASK-164: the call still does not fit after ``HOLD_TTL``. One turn
+    tries, the meter refuses it at no provider cost, and the new refusal
+    holds the budget again."""
+    agent = await env.agent()
+    meter = _meter_env(env, agent_daily_budget_usd=0.20)
+    async with meter.call(_meter_spec(agent.id), _MILLION) as call:
+        call.complete(_MILLION)  # USD 0.15 of 0.20
+    await env.waker.trigger(agent.id, {"id": "r1"})
+    assert len(await env.turn()) == 1
+    env.clock.advance(seconds=int(HOLD_TTL.total_seconds()))
+    assert len(await env.turn()) == 1
+    assert await _turn_rows(env, agent) == 2
+    assert len(await meter.spent_budgets(agent.id)) == 1
+    env.clock.advance(minutes=5)
+    assert await env.turn() == []
+    assert (await env.pending(agent)).resume is not None
+
+
+async def test_a_held_chat_message_outlives_more_retries_than_max_requeues(
+    env: Env,
+) -> None:
+    """TASK-164: each ``HOLD_TTL`` one turn tries again and the meter refuses
+    it. A budget stop does not count toward ``MAX_REQUEUES``, so the chat
+    message stays pending and gets its turn when the budget is free."""
+    agent = await env.agent()
+    meter = _meter_env(env, agent_daily_budget_usd=0.20)
+    async with meter.call(_meter_spec(agent.id), _MILLION) as call:
+        call.complete(_MILLION)  # USD 0.15 of 0.20
+    future = await env.waker.send_chat(agent.id, "inv-1", "hello")
+    await env.waker.idle()
+    assert await _turn_rows(env, agent) == 1
+    for _ in range(MAX_REQUEUES + 3):
+        env.clock.advance(seconds=int(HOLD_TTL.total_seconds()))
+        assert len(await env.turn()) == 1
+    assert await _turn_rows(env, agent) == MAX_REQUEUES + 4
+    assert not future.done()
+    assert len((await env.pending(agent)).chat) == 1
+    meter.set_agent_budgets({agent.id: 1.0})
+    [(_, wake, _)] = await env.turn()
+    assert "chat" in wake.kinds()
+    reply = await future
+    assert reply.ok
+
+
+async def test_a_restart_clears_a_hold_of_today(env: Env) -> None:
+    """TASK-164: the start of the app (``clear_reservations``) deletes the
+    refusals of today, so the turn starts at once."""
+    agent = await env.agent()
+    meter = _meter_env(env, agent_daily_budget_usd=1.0)
+    await _stale_hold(env, meter, agent, "2.00")
+    await env.waker.trigger(agent.id, {"id": "r1"})
+    assert await env.turn() == []
+    await meter.clear_reservations()
+    [(_, wake, _)] = await env.turn()
+    assert wake.kinds() == ["trigger"]
 
 
 async def test_a_turn_that_fails_for_another_reason_does_not_resume(

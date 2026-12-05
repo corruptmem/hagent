@@ -357,6 +357,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         # 0 while a budget that the agent pays from is spent: its own, an
         # ancestor's or the installation's (TASK-131). A refusal of today
         # counts, so a turn does not start only to fail at its first call.
+        # It counts for ``HOLD_TTL`` only (TASK-164).
         if await providers.meter.spent_budgets(agent_id):
             return Decimal(0)
         return (await agent_cost(agent_id))[1]

@@ -270,7 +270,8 @@ async def test_an_unflagged_chat_message_waits_for_a_spent_budget(env: Env) -> N
     await env.waker.send_chat(agent.id, "inv-1", "no flag")
     await env.waker.chat(agent.id, {"invocation_id": "inv-old", "text": "old row"})
     await env.waker.idle()
-    env.clock.advance(minutes=30)
+    # Within ``HOLD_TTL`` of the refusal (TASK-164).
+    env.clock.advance(minutes=25)
     assert await env.turn() == []
     assert starter.turns == []
     assert starter.operators == []

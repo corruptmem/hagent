@@ -25,7 +25,7 @@ from hagent_app.providers import (
     YesNoQuestion,
 )
 from hagent_app.providers.api import UsageApi
-from hagent_app.providers.meter import Meter
+from hagent_app.providers.meter import HOLD_TTL, Meter
 from helpers.fake_providers import Reply, fixture, route
 from helpers.providers_env import ProvidersEnv
 from helpers.wait import wait_until
@@ -324,7 +324,9 @@ async def test_a_budget_with_no_rest_is_spent_without_a_refusal(
     assert spent.needed_usd is None
 
 
-async def test_start_clears_refusals_of_older_days(providers_env: StartEnv) -> None:
+async def test_start_clears_every_refusal(providers_env: StartEnv) -> None:
+    """TASK-164: the refusals of the last run do not survive a restart, also
+    those of today. A new release can change the estimate."""
     clock = Clock()
     env = await providers_env(clock=clock, agent_daily_budget_usd=0.10)
     meter = env.component.meter
@@ -336,11 +338,67 @@ async def test_start_clears_refusals_of_older_days(providers_env: StartEnv) -> N
         return int(conn.execute("SELECT COUNT(*) FROM budget_holds").fetchone()[0])
 
     assert await env.db.run(count) == 1
-    await meter.clear_reservations()
-    assert await env.db.run(count) == 1
-    clock.now += timedelta(days=1)
+    assert len(await meter.spent_budgets("a1")) == 1
     await meter.clear_reservations()
     assert await env.db.run(count) == 0
+    assert await meter.spent_budgets("a1") == []
+
+
+async def test_a_refusal_holds_a_budget_with_rest_for_hold_ttl_only(
+    providers_env: StartEnv,
+) -> None:
+    """TASK-164: a refusal that needed more than the rest holds the budget
+    for ``HOLD_TTL``. Then the gate lets a call try again, and a new refusal
+    sets the hold again from its own time."""
+    clock = Clock()
+    env = await providers_env(clock=clock, agent_daily_budget_usd=0.20)
+    meter = env.component.meter
+    async with meter.call(_spec("a1"), MILLION_INPUT) as call:
+        call.complete(MILLION_INPUT)  # USD 0.15, the rest is USD 0.05
+    with pytest.raises(BudgetExceededError):
+        async with meter.call(_spec("a1"), MILLION_INPUT):
+            pass
+    assert len(await meter.spent_budgets("a1")) == 1
+    clock.now += HOLD_TTL - timedelta(seconds=1)
+    assert len(await meter.spent_budgets("a1")) == 1
+    clock.now += timedelta(seconds=1)
+    assert await meter.spent_budgets("a1") == []
+    # The call still does not fit: the refusal sets the hold again.
+    refused_at = clock.now
+    with pytest.raises(BudgetExceededError):
+        async with meter.call(_spec("a1"), MILLION_INPUT):
+            pass
+    [spent] = await meter.spent_budgets("a1")
+    assert spent.needed_usd == Decimal("0.15")
+
+    def held_at(conn: sqlite3.Connection) -> str:
+        return str(conn.execute("SELECT held_at FROM budget_holds").fetchone()[0])
+
+    assert await env.db.run(held_at) == refused_at.isoformat()
+    clock.now += HOLD_TTL - timedelta(seconds=1)
+    assert len(await meter.spent_budgets("a1")) == 1
+    # A smaller call fits after the hold ends.
+    clock.now += timedelta(seconds=1)
+    assert await meter.spent_budgets("a1") == []
+    async with meter.call(_spec("a1"), TokenUsage(input_tokens=100_000)) as call:
+        call.complete(TokenUsage(input_tokens=100_000))
+
+
+async def test_a_budget_with_no_rest_stays_spent_after_hold_ttl(
+    providers_env: StartEnv,
+) -> None:
+    """TASK-164: the end of a hold does not free a budget with no rest."""
+    clock = Clock()
+    env = await providers_env(clock=clock, agent_daily_budget_usd=0.15)
+    meter = env.component.meter
+    async with meter.call(_spec("a1"), MILLION_INPUT) as call:
+        call.complete(MILLION_INPUT)
+    with pytest.raises(BudgetExceededError):
+        async with meter.call(_spec("a1"), MILLION_INPUT):
+            pass
+    clock.now += HOLD_TTL * 4
+    [spent] = await meter.spent_budgets("a1")
+    assert spent.needed_usd is None
 
 
 def test_resets_at_uses_the_zone_offset_across_a_clock_change() -> None:

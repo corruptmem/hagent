@@ -76,6 +76,13 @@ from hagent_app.storage import Database, transaction
 
 _LOG = logging.getLogger(__name__)
 
+# The time that a refusal of a daily budget (``budget_holds``) holds the
+# budget while its rest is more than 0 (TASK-164). After it, the gate lets a
+# turn try again. A new refusal sets the hold again at no provider cost. So
+# a hold from an older, higher estimate cannot hold an agent for the rest of
+# the day.
+HOLD_TTL = timedelta(minutes=30)
+
 # The invocation that causes the current provider calls (task-12). The
 # router sets it inside each invocation task. ``Meter`` records it in
 # ``provider_calls.invocation_id``, so that the router can report the cost
@@ -461,11 +468,13 @@ class Meter:
     async def spent_budgets(self, agent_id: str) -> list[SpentBudget]:
         """The spent daily budgets that stop the calls of ``agent_id``
         (TASK-131): the budget of the agent, of each ancestor and of the
-        installation. A budget is spent while its rest is 0 or less, or
-        while a refusal of today (``budget_holds``) needed more than the
-        rest. A new budget day, a higher budget or freed reservations make
-        it free again. Empty when every budget is free."""
+        installation. A budget is spent while its rest is 0 or less. A new
+        budget day, a higher budget or freed reservations make it free
+        again. A budget is also spent while a refusal of today
+        (``budget_holds``) needed more than the rest, for ``HOLD_TTL`` from
+        the refusal (TASK-164). Empty when every budget is free."""
         day = self.today()
+        now = self._clock()
         payers = [
             agent_id,
             *await self._db.run(lambda c: _ancestors(c, agent_id)),
@@ -482,11 +491,13 @@ class Meter:
                 spent, held = _totals(conn, day, payer)
                 rest = budget - spent - held
                 row = conn.execute(
-                    "SELECT needed_pusd FROM budget_holds"
+                    "SELECT needed_pusd, held_at FROM budget_holds"
                     " WHERE payer = ? AND budget_day = ?",
                     (_payer_key(payer), day),
                 ).fetchone()
-                needed = None if row is None else int(row[0])
+                needed = None
+                if row is not None and _hold_live(row[1], now):
+                    needed = int(row[0])
                 if rest > 0 and (needed is None or rest >= needed):
                     continue
                 found.append(
@@ -517,14 +528,15 @@ class Meter:
         return naive.replace(tzinfo=now.tzinfo)
 
     async def clear_reservations(self) -> int:
-        """Delete all reservations. Call it on start: no call survives a restart."""
-
-        day = self.today()
+        """Delete all reservations and all refusals (``budget_holds``). Call
+        it on start: no call survives a restart. A refusal of the last run
+        can come from an older estimate (TASK-164): the next call refuses
+        again if it still does not fit."""
 
         def run(conn: sqlite3.Connection) -> int:
-            # The refusals of an older budget day have no effect (TASK-131).
-            conn.execute("DELETE FROM budget_holds WHERE budget_day != ?", (day,))
-            return conn.execute("DELETE FROM budget_reservations").rowcount
+            with transaction(conn):
+                conn.execute("DELETE FROM budget_holds")
+                return conn.execute("DELETE FROM budget_reservations").rowcount
 
         return await self._db.run(run)
 
@@ -700,6 +712,15 @@ def _payer_key(agent_id: str | None) -> str:
     """The ``budget_holds.payer`` of an agent budget, or of the installation
     (``None``)."""
     return "installation" if agent_id is None else f"agent:{agent_id}"
+
+
+def _hold_live(held_at: str, now: datetime) -> bool:
+    """True while a refusal of ``held_at`` holds its budget (``HOLD_TTL``).
+    A time that the app cannot read or compare holds nothing."""
+    try:
+        return now - datetime.fromisoformat(held_at) < HOLD_TTL
+    except TypeError, ValueError:
+        return False
 
 
 def _put_hold(

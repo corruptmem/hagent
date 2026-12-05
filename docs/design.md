@@ -3702,6 +3702,16 @@ keys to HA and never writes them to logs.
   the model (TASK-163).
 - A refused reservation names the budget that refused it, with its spend,
   its open reservations, its limit and the amount that did not fit.
+- A budget is spent while its rest is 0 or less. A refused reservation
+  also holds its budget: while the rest is smaller than the refused
+  amount, the budget counts as spent, and no turn starts only to fail at
+  its first call (TASK-131). The hold ends after 30 minutes
+  (`HOLD_TTL`). Then one turn tries again. If the call still does not fit,
+  the meter refuses it before any provider request, and the refusal holds
+  the budget again. An app start deletes all holds. So a hold from an
+  older, higher estimate cannot stop an agent for the rest of the day
+  (TASK-164). A budget with no rest stays spent until a new budget day, a
+  higher budget or freed reservations.
 - Limits on self-scheduled invocations prevent runaway cost.
 - The guardrails of the core limit the models of the handlers, their price
   per token and the model calls of one invocation (section 7.5).
