@@ -17,9 +17,10 @@ still has its migrated review schedule item, in one transaction:
    review prompt) as its instructions, and every tool that the core turns
    on (``tools: ["*"]``). It matches only the invocations of that schedule
    item (``data.schedule.id``).
-2. It changes the schedule item: no ``review: true`` (the source
-   ``review`` never reaches the handlers), and a note that names the
-   handover. The cron expression stays, so the cadence stays. The item is
+2. It changes the schedule item into a time trigger with ``deliver =
+   "code"`` (TASK-160; before it: no ``review: true``), because a
+   conversation delivery never reaches the handlers, and a note that
+   names the handover. The cron expression stays, so the cadence stays. The item is
    ``protected``: the agent cannot change its cadence, so it cannot make
    the expensive model run more often (``SchedulerComponent.update_item``).
 3. It records a pipeline version with the author ``migration``.
@@ -76,17 +77,22 @@ def review_item(conn: sqlite3.Connection, agent_id: str) -> tuple[str, str] | No
     """The ID and cron of the migrated review schedule item, or ``None``."""
     rows = conn.execute(
         "SELECT id, spec FROM scheduler_items WHERE agent_id = ?"
-        " AND kind = 'schedule' ORDER BY created_at",
+        " AND kind IN ('schedule', 'trigger') ORDER BY created_at",
         (agent_id,),
     ).fetchall()
     for item_id, text in rows:
         spec = json.loads(text)
-        if (
-            isinstance(spec, dict)
-            and spec.get("review") is True
-            and spec.get("note") == MIGRATED_NOTE
-            and spec.get("type") == "cron"
-        ):
+        if not isinstance(spec, dict) or spec.get("note") != MIGRATED_NOTE:
+            continue
+        # The form before TASK-160 (``review: true``) and the trigger form
+        # that the TASK-160 migration made of it.
+        old = spec.get("review") is True and spec.get("type") == "cron"
+        new = (
+            spec.get("type") == "time"
+            and spec.get("deliver") == "conversation"
+            and isinstance(spec.get("cron"), str)
+        )
+        if old or new:
             return str(item_id), str(spec["cron"])
     return None
 
@@ -164,13 +170,15 @@ async def hand_over_reviews(
                     conn, agent_id, spec, state="active", first=True
                 )
                 conn.execute(
-                    "UPDATE scheduler_items SET spec = ?, updated_at ="
+                    "UPDATE scheduler_items SET kind = 'trigger', spec = ?,"
+                    " updated_at ="
                     " strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now') WHERE id = ?",
                     (
                         json.dumps(
                             {
-                                "type": "cron",
+                                "type": "time",
                                 "cron": cron,
+                                "deliver": "code",
                                 "note": HANDED_OVER_NOTE,
                                 "protected": True,
                             },

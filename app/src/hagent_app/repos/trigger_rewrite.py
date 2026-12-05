@@ -1,0 +1,176 @@
+"""The old names of the triggers in ``agent.toml`` (TASK-160).
+
+Before TASK-160, ``agent.toml`` declared ``[[schedules]]`` (time),
+``[[subscriptions]]`` (HA events) and ``[wake]`` (the cron expression of
+the own conversation turns). With no ``[wake]``, a turn started 24 hours
+after the last turn. TASK-160 makes one concept of them: a **trigger**
+(``[[triggers]]``) with a type (``time`` or ``event``) and a delivery
+(``code`` or ``conversation``).
+
+Terms:
+
+- **Old names**: the tables ``schedules``, ``subscriptions`` and ``wake``.
+- **Wake trigger**: the time trigger that replaces ``[wake]`` and the
+  default wake of 24 hours. Its ID is ``WAKE_ID``, it delivers to the
+  conversation, and its instructions are ``WAKE_INSTRUCTIONS``.
+
+This module serves two readers:
+
+- ``old_names`` maps the old names of a parsed file to triggers with the
+  same IDs. The parser (``code/agent_toml.py``) uses it as a read-only
+  alias, so that a file that the app did not rewrite yet keeps each
+  wake-up.
+- ``rewrite`` changes the text of a file: it removes the tables of the old
+  names and adds the same triggers as ``[[triggers]]`` tables. The
+  repository sync runs it with the rendered core (``repos/service.py``),
+  so the change is an accepted app write and goes into the app commit of
+  the sync. It changes nothing when the file has no old name, or when the
+  result would not read as the same declarations.
+"""
+
+from __future__ import annotations
+
+import tomllib
+from typing import Any
+
+from hagent_app.repos.render import _header, _key, _value
+
+OLD_NAMES = ("schedules", "subscriptions", "wake")
+WAKE_ID = "wake"
+WAKE_EVERY_SECONDS = 86_400
+WAKE_INSTRUCTIONS = (
+    "This is your regular wake-up turn. Check that your code still serves "
+    "the operator instructions: read your recent invocations, errors, "
+    "warnings and outputs. Fix the causes of problems, improve the code where "
+    "the evidence supports it, test it and commit it. Keep your notes in "
+    "knowledge/ up to date. End with a short report of what you checked and "
+    "what you changed."
+)
+_COMMENT = (
+    "# Triggers (TASK-160): the app wrote these tables from [[schedules]],\n"
+    "# [[subscriptions]] and [wake]. The wake trigger replaces [wake] and the\n"
+    "# default wake of 24 hours; change or delete it like any other trigger.\n"
+)
+
+
+def old_names(raw: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Read the old names of a parsed file as triggers. Return the file and
+    True when it held an old name.
+
+    ``[[schedules]]`` become time triggers and ``[[subscriptions]]`` event
+    triggers (``kind`` goes), with the same IDs and the default delivery
+    ``code``. ``[wake]`` becomes the wake trigger with its cron expression.
+    A file with ``[[schedules]]`` or ``[[subscriptions]]`` and no
+    ``[wake]`` had the default wake of 24 hours: it gets the wake trigger
+    with ``every_seconds = 86400``. When ``wake`` is taken, the wake
+    trigger is ``wake_turn``. A wrong shape stays, so that the model check
+    of the parser names it.
+    """
+    if not any(name in raw for name in OLD_NAMES):
+        return raw, False
+    out = {k: v for k, v in raw.items() if k not in OLD_NAMES}
+    triggers: list[Any] = list(raw.get("triggers") or [])
+    triggers.extend(_converted(raw))
+    wake = raw.get("wake")
+    if wake is not None and not isinstance(wake, dict):
+        out["wake"] = wake
+    out["triggers"] = triggers
+    return out, True
+
+
+def _converted(raw: dict[str, Any]) -> list[Any]:
+    """The triggers of the old names of ``raw``, in file order: the
+    schedules, the subscriptions, then the wake trigger."""
+    found: list[Any] = [
+        {"type": "time", **item} if isinstance(item, dict) else item
+        for item in raw.get("schedules") or []
+    ]
+    times = {t.get("id") for t in found if isinstance(t, dict)}
+    for item in raw.get("subscriptions") or []:
+        if isinstance(item, dict):
+            fields = {k: v for k, v in item.items() if k != "kind"}
+            if fields.get("id") in times:
+                # One ID space for both kinds: the migration of the stored
+                # items gives the event trigger the same suffix.
+                fields["id"] = f"{fields['id']}_event"
+            found.append({"type": "event", **fields})
+        else:
+            found.append(item)
+    wake = raw.get("wake")
+    if wake is None and ("schedules" in raw or "subscriptions" in raw):
+        wake = {"every_seconds": WAKE_EVERY_SECONDS}
+    if isinstance(wake, dict):
+        listed = [*(raw.get("triggers") or []), *found]
+        taken = {t.get("id") for t in listed if isinstance(t, dict)}
+        found.append(
+            {
+                "id": WAKE_ID if WAKE_ID not in taken else f"{WAKE_ID}_turn",
+                "type": "time",
+                **wake,
+                "deliver": "conversation",
+                "instructions": WAKE_INSTRUCTIONS,
+            }
+        )
+    return found
+
+
+def _loads(text: str) -> dict[str, Any] | None:
+    try:
+        return tomllib.loads(text)
+    except tomllib.TOMLDecodeError, ValueError, RecursionError:
+        return None
+
+
+def _old_table(name: str) -> bool:
+    first = name.split(".", 1)[0].strip().strip('"').strip("'")
+    return first in OLD_NAMES
+
+
+def _without_old(text: str) -> str:
+    """``text`` without each table of an old name (its header, its body and
+    its sub-tables), up to the next table that is not one."""
+    out: list[str] = []
+    inside = False
+    for line in text.splitlines(keepends=True):
+        name = _header(line.rstrip("\r\n"))
+        if name is not None:
+            inside = _old_table(name)
+        if not inside:
+            out.append(line)
+    return "".join(out)
+
+
+def _table(trigger: dict[str, Any]) -> str:
+    first = {k: trigger[k] for k in ("id", "type") if k in trigger}
+    ordered = first | {k: v for k, v in trigger.items() if k not in first}
+    lines = ["[[triggers]]"]
+    lines += [f"{_key(k)} = {_value(v)}" for k, v in ordered.items() if v is not None]
+    return "\n".join(lines) + "\n"
+
+
+def rewrite(data: bytes) -> bytes:
+    """``agent.toml`` with the old names written as ``[[triggers]]``.
+
+    It returns ``data`` unchanged when the file is not UTF-8 or not valid
+    TOML, has no old name, holds an old name in a form that is not a table
+    (for example an inline array), or when the result does not read as the
+    same file through ``old_names``. The new tables go after the other
+    text; the core sync moves the core to the end again.
+    """
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data
+    before = _loads(text)
+    if before is None or not any(name in before for name in OLD_NAMES):
+        return data
+    added = _converted(before)
+    if not all(isinstance(t, dict) for t in added):
+        return data
+    rest = _without_old(text).rstrip()
+    blocks = "\n".join(_table(t) for t in added)
+    result = f"{rest}\n\n{_COMMENT}{blocks}" if rest else f"{_COMMENT}{blocks}"
+    after = _loads(result)
+    if after is None or old_names(before)[0] != after:
+        return data
+    return result.encode()

@@ -1044,6 +1044,8 @@ class AgentDefinition(_Model):
     concurrency: Concurrency = Concurrency()
     on_failure: OnFailure = OnFailure()
     scheduling: Scheduling = Scheduling()
+    # Removed by TASK-160: read and dropped (``_drop_wake_up``).
+    wake_up: SkipJsonSchema[Any] = Field(default=None, exclude=True, repr=False)
     summary: Summary = Summary()
     history: History = History()
     workspace: WorkspaceConfig = WorkspaceConfig()
@@ -1062,15 +1064,14 @@ class AgentDefinition(_Model):
     ) = None
     peers: Peers = Peers()
 
-    @model_validator(mode="before")
-    @classmethod
-    def _drop_wake_up(cls, data: Any) -> Any:
+    @model_validator(mode="after")
+    def _drop_wake_up(self) -> Self:
         """Drop the removed minimum wake-up (TASK-160) from old data: an
         old client, an old definition version or an old ``[core]`` table.
         A time trigger with ``deliver = "conversation"`` replaces it."""
-        if isinstance(data, dict) and "wake_up" in data:
-            data = {k: v for k, v in data.items() if k != "wake_up"}
-        return data
+        if self.wake_up is not None:
+            object.__setattr__(self, "wake_up", None)
+        return self
 
     @model_validator(mode="after")
     def _check_library(self) -> Self:

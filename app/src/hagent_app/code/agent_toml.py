@@ -17,8 +17,8 @@ Terms:
   becomes an ``InputSpec`` (``inputs/spec.py``).
 - **Old names**: ``[[schedules]]``, ``[[subscriptions]]`` and ``[wake]``
   of the versions before TASK-160. The parser reads them as triggers with
-  the same IDs and adds a note (``OLD_NAMES_NOTE``). The app rewrites them
-  once in each agent repository (``code/trigger_rewrite.py``).
+  the same IDs and adds a note (``OLD_NAMES_NOTE``). The repository sync
+  rewrites them as ``[[triggers]]`` (``repos/trigger_rewrite.py``).
 
 The parser reads only the copy in the run tree. The copy follows the read
 rules of design-code-first 5.4, so a symlink or a hard link never reaches
@@ -61,6 +61,12 @@ from hagent_app.agents.definition import Cron
 from hagent_app.inputs.spec import parse_spec as parse_input_spec
 from hagent_app.outputs.spec import MAX_DEVICES, DeviceSpec, OutputSpec
 from hagent_app.repos.render import CORE_KEY, JUDGE_KEY
+from hagent_app.repos.trigger_rewrite import (
+    WAKE_EVERY_SECONDS,
+    WAKE_ID,
+    WAKE_INSTRUCTIONS,
+    old_names,
+)
 from hagent_app.tools.store_tools import (
     AwareTime,
     Debounce,
@@ -145,19 +151,6 @@ OLD_NAMES_NOTE = (
     "note: [[schedules]], [[subscriptions]] and [wake] are old names. The app "
     "reads them as [[triggers]]. Write each one as a [[triggers]] table: type "
     '= "time" or "event", deliver = "code" or "conversation"'
-)
-# The ID and the instructions of the conversation trigger that replaces the
-# own wake schedule (``[wake]``) and the default wake of 24 hours
-# (TASK-160). The repository rewrite and the old-name alias use them.
-WAKE_ID = "wake"
-WAKE_EVERY_SECONDS = 86_400
-WAKE_INSTRUCTIONS = (
-    "This is your regular wake-up turn. Check that your code still serves "
-    "the operator instructions: read your recent invocations, errors, "
-    "warnings and outputs. Fix the causes of problems, improve the code where "
-    "the evidence supports it, test it and commit it. Keep your notes in "
-    "knowledge/ up to date. End with a short report of what you checked and "
-    "what you changed."
 )
 
 type InvocationForm = Literal["dict", "typed"]
@@ -281,53 +274,6 @@ class Trigger(_Strict):
             fields["entity_ids"] = fields.pop("entities")
         model = TimeTriggerSpec if self.type == "time" else EventTriggerSpec
         return trigger_dump(model.model_validate(fields))
-
-
-def _old_names(raw: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-    """Read the old names of TASK-160 as triggers. Return the file and True
-    when it held an old name.
-
-    ``[[schedules]]`` become time triggers and ``[[subscriptions]]`` event
-    triggers, with the same IDs and ``deliver = "code"``. ``[wake]`` becomes
-    the time trigger ``wake`` with its cron expression, ``deliver =
-    "conversation"`` and ``WAKE_INSTRUCTIONS``. A file with
-    ``[[schedules]]`` or ``[[subscriptions]]`` and no ``[wake]`` had the
-    default wake of 24 hours: it gets the same trigger with ``every_seconds
-    = 86400``. A wrong shape stays, so that the model check names it.
-    """
-    names = ("schedules", "subscriptions", "wake")
-    if not any(name in raw for name in names):
-        return raw, False
-    out = {k: v for k, v in raw.items() if k not in names}
-    triggers: list[Any] = list(raw.get("triggers") or [])
-    triggers.extend(
-        {"type": "time", **item} if isinstance(item, dict) else item
-        for item in raw.get("schedules") or []
-    )
-    for item in raw.get("subscriptions") or []:
-        if not isinstance(item, dict):
-            triggers.append(item)
-            continue
-        fields = {k: v for k, v in item.items() if k != "kind"}
-        triggers.append({"type": "event", **fields})
-    wake = raw.get("wake")
-    if wake is None and ("schedules" in raw or "subscriptions" in raw):
-        wake = {"every_seconds": WAKE_EVERY_SECONDS}
-    if isinstance(wake, dict):
-        taken = {t.get("id") for t in triggers if isinstance(t, dict)}
-        triggers.append(
-            {
-                "id": WAKE_ID if WAKE_ID not in taken else f"{WAKE_ID}_turn",
-                "type": "time",
-                **wake,
-                "deliver": "conversation",
-                "instructions": WAKE_INSTRUCTIONS,
-            }
-        )
-    elif wake is not None:
-        out["wake"] = wake
-    out["triggers"] = triggers
-    return out, True
 
 
 class ToolsSection(_Strict):
@@ -486,10 +432,11 @@ def _stored_triggers(data: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     if "triggers" in data:
         return {str(k): dict(v) for k, v in (data.get("triggers") or {}).items()}
     found: dict[str, dict[str, Any]] = {}
-    for key, spec in (data.get("subscriptions") or {}).items():
-        found[str(key)] = legacy_spec("subscription", spec)
     for key, spec in (data.get("schedules") or {}).items():
         found[str(key)] = legacy_spec("schedule", spec)
+    for key, spec in (data.get("subscriptions") or {}).items():
+        name = str(key) if str(key) not in found else f"{key}_event"
+        found[name] = legacy_spec("subscription", spec)
     wake = data.get("wake")
     if data.get("subscriptions") or data.get("schedules") or wake:
         time = (
@@ -684,7 +631,7 @@ def parse(data: bytes) -> Declarations | Invalid:  # noqa: PLR0911, PLR0912 - on
         # table configures the judge (TASK-109). The app reads them with
         # their own rules, not as declarations.
         raw = {k: v for k, v in raw.items() if k not in (CORE_KEY, JUDGE_KEY)}
-        raw, old = _old_names(raw)
+        raw, old = old_names(raw)
         if old:
             notes = (*notes, OLD_NAMES_NOTE)
         try:
