@@ -192,6 +192,46 @@ async def started(turns: FakeTurns, count: int) -> None:
 # ---------------------------------------------------- AC1: concurrency modes
 
 
+def _trigger_turn(agent: Agent, trigger_id: str) -> InvocationRequest:
+    block = {"id": trigger_id, "type": "time", "deliver": "conversation"}
+    return InvocationRequest(
+        agent.id,
+        "review",
+        data={"review": {"reason": "trigger", "trigger": block}},
+        caller={"review": "trigger", "trigger_id": trigger_id},
+    )
+
+
+async def test_a_waiting_conversation_trigger_takes_its_next_fire(
+    env: Env,
+) -> None:
+    """TASK-160: fires of one conversation trigger do not stack up behind a
+    busy agent. Another trigger, and a fire while the turn runs, still get
+    their own turn."""
+    agent = await env.agent(concurrency={"mode": "queued"})
+    env.turns.gated = True
+    user = await env.router.submit(req(agent, "user work"))
+    await started(env.turns, 1)
+    first = await env.router.submit(_trigger_turn(agent, "t1"))
+    again = await env.router.submit(_trigger_turn(agent, "t1"))
+    other = await env.router.submit(_trigger_turn(agent, "t2"))
+    assert again.invocation_id == first.invocation_id
+    assert other.invocation_id != first.invocation_id
+    env.turns.calls[0].release.set()
+    assert (await user.result()).status == "ok"
+    await started(env.turns, 2)
+    # t1 runs now: a new fire of t1 waits for its own turn.
+    later = await env.router.submit(_trigger_turn(agent, "t1"))
+    assert later.invocation_id != first.invocation_id
+    for n in range(1, 4):
+        env.turns.calls[n].release.set()
+        if n < 3:
+            await started(env.turns, n + 2)
+    for handle in (first, other, later):
+        assert (await handle.result()).status == "ok"
+    assert len(env.turns.calls) == 4
+
+
 async def test_queued_runs_in_order_and_refuses_when_full(env: Env) -> None:
     agent = await env.agent(concurrency={"mode": "queued", "queue_size": 2})
     env.turns.gated = True

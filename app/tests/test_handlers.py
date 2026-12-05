@@ -1392,6 +1392,8 @@ async def test_the_old_review_model_takes_over_its_review_schedule(
         assert spec["cron"] == "0 4 * * *"
         assert (spec["type"], spec["deliver"]) == ("time", "code")
         assert "review" not in spec
+        # The handler holds the old note; the rebuilt item has none.
+        assert "instructions" not in spec
         [stored] = await env.rows(
             "SELECT v.spec FROM rule_versions v WHERE v.rule_id = ?", handler["id"]
         )

@@ -459,6 +459,10 @@ agent model. The code does not run.
 - The minimum interval, the missed-run policy and the skip of a
   turned-off agent apply as for a code delivery. `scheduler_runs` records
   each run with the source `review`.
+- A further fire of the same trigger joins its review that still waits in
+  the queue of a pipeline agent: the run row names the same invocation.
+  A fire while that review runs waits for its own turn. A code agent
+  merges the fires of one trigger in its pending wake.
 
 **Minimum wake-up (removed).** Before TASK-160, the core field
 `wake_up.min_interval_seconds` invoked the fallback when it had no
@@ -466,7 +470,8 @@ invocation for the interval. Migration `20261205122555_triggers` gives
 each live pipeline agent with this field the trigger
 `wakeup-<agent ID>`: a time trigger with `every_seconds` of the interval
 and `deliver = "conversation"`, with `wake_up.note` as its instructions
-when the core set one. A definition that still holds `wake_up` loads, and
+when the core set one (cut to 4,000 characters). A schedule with
+`review: true` gets the same instructions. A definition that still holds `wake_up` loads, and
 the app drops the field. The interval now counts from the start of the
 app and from each fire, not from the last fallback invocation.
 
@@ -1027,10 +1032,11 @@ initial = "eco"
   function of the last valid version, or of the file for a new agent.
 - **Old names.** TASK-160. `[[schedules]]`, `[[subscriptions]]` (with
   `kind`) and `[wake]` read as triggers with the same IDs, and the
-  `agent_toml_applied` event has a note line. A file with schedules or
-  subscriptions and no `[wake]` gets the wake trigger (`every_seconds =
-  86400`, `deliver = "conversation"`), so the default wake of 24 hours
-  stays. A subscription whose ID is also a schedule ID gets the suffix
+  `agent_toml_applied` event has a note line. A file of an earlier
+  release (its `[core]` has the table `wake_up`) with no `[wake]` gets the
+  wake trigger (`every_seconds = 86400`, `deliver = "conversation"`), so
+  the default wake of 24 hours stays. The core sync removes `wake_up`, so
+  this happens once. A subscription whose ID is also a schedule ID gets the suffix
   `_event`. At the next repository sync, the app writes the file again
   with `[[triggers]]` tables, in the app commit of the sync. A new
   repository has the wake trigger.

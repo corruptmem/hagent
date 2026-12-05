@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@builder'
 created_date: '2026-12-05 12:08'
-updated_date: '2026-12-05 12:13'
+updated_date: '2026-12-05 13:24'
 labels:
   - scheduler
   - code
@@ -35,11 +35,19 @@ Operator decision (2026-12-05). Schedules and subscriptions become one concept: 
 
 <!-- SECTION:PLAN:BEGIN -->
 1. One TriggerSpec (store_tools) for self tools and agent.toml.
-2. agent.toml [[triggers]] parser + sync; old [[schedules]]/[[subscriptions]]/[wake] read as alias with a note, same declared IDs.
-3. Scheduler: one item kind trigger; deliver code keeps sources schedule/event plus trigger fields; deliver conversation goes to the waker (code agent) or the review/fallback path (pipeline agent).
-4. Waker/wakes: trigger reason map replaces schedule reason, DEFAULT_WAKE and wake_cron; cache expiry uses next conversation trigger.
-5. Remove core wake_up (tolerant before-validator), prompts read trigger instructions.
-6. DB migrations with backup tables: scheduler_items to trigger specs, wake_up to triggers.
-7. One-time agent repo rewrite of agent.toml.
-8. Tools, API, docs/api.md, client, frontend, integration strings, skills, docs, ADRs, changelog.
+2. agent.toml [[triggers]] parser + sync; old [[schedules]]/[[subscriptions]]/[wake] read as alias with a note, same declared IDs (a subscription that shares an ID with a schedule gets _event).
+3. Scheduler: one item kind trigger; deliver code keeps sources schedule/event plus a trigger block; deliver conversation goes to the waker (code agent, reason trigger) or the review/fallback path (pipeline agent, source review, reason trigger).
+4. Waker/wakes: trigger reason map replaces schedule reason, DEFAULT_WAKE and wake_cron; cache expiry uses the next conversation trigger.
+5. Remove core wake_up: an excluded field plus an after-validator drop it on load; the wake-up note has two levels (settings, default), trigger instructions take the agent level.
+6. DB migration 20261205122555_triggers with backup tables and a revert file: scheduler_items to trigger specs, wake_up to wakeup-<agent> conversation triggers, manage_changes accepts trigger.
+7. agent.toml rewrite at each repo sync (repos/trigger_rewrite.py); new repos get the wake trigger.
+8. Tools (renamed errors), API, docs/api.md, client, frontend Triggers tab, integration strings, skills, docs, superseding ADR, changelog fragment.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Behaviour changes for review: a migrated review:true schedule delivers to the conversation and now skips the handlers; the handed-over protected review schedules deliver to the code. A wake-up interval counts from the app start and each fire, not from the last fallback invocation. The sub-agent wake-up bound is gone. A migrated wakeup- trigger counts toward max_schedules. A code agent gets no wakeup- DB item: the agent.toml alias/rewrite gives the 24 h wake trigger.
+UI: the Triggers tab is read-only; turn off and delete exist only in the self and manage tools (no UI action existed before either).
+Validation: app touched tests pass (scheduler, migrations, agent.toml, declarations, wakes, conversation, tool executor scope cases, inspect, manage, turns, builtin, api doc, fixtures; 509 + 214 + 155 in the last runs); ruff and strict mypy clean; frontend npm run check 579 tests pass; integration tests 114 + 21 pass.
+<!-- SECTION:NOTES:END -->

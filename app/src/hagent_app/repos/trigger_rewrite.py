@@ -13,6 +13,13 @@ Terms:
 - **Wake trigger**: the time trigger that replaces ``[wake]`` and the
   default wake of 24 hours. Its ID is ``WAKE_ID``, it delivers to the
   conversation, and its instructions are ``WAKE_INSTRUCTIONS``.
+- **File before TASK-160**: a file whose ``[core]`` table holds
+  ``wake_up``. The core sync of each release before TASK-160 wrote that
+  table for every definition, and the sync of TASK-160 removes it. Such a
+  file had the default wake of 24 hours when it had no ``[wake]``, also
+  with no schedule and no subscription. The signal holds until the first
+  core sync, so the app adds the default wake once: an agent that deletes
+  its wake trigger later does not get it back.
 
 This module serves two readers:
 
@@ -36,6 +43,8 @@ from typing import Any
 from hagent_app.repos.render import _header, _key, _value
 
 OLD_NAMES = ("schedules", "subscriptions", "wake")
+CORE_KEY = "core"
+OLD_CORE_FIELD = "wake_up"
 WAKE_ID = "wake"
 WAKE_EVERY_SECONDS = 86_400
 WAKE_INSTRUCTIONS = (
@@ -46,14 +55,29 @@ WAKE_INSTRUCTIONS = (
     "knowledge/ up to date. End with a short report of what you checked and "
     "what you changed."
 )
+WAKE_NOTE = (
+    "note: the default wake of 24 hours is now the wake trigger. The app "
+    "writes it into agent.toml as [[triggers]]; change or delete it there."
+)
 _COMMENT = (
     "# Triggers (TASK-160): the app wrote these tables from [[schedules]],\n"
-    "# [[subscriptions]] and [wake]. The wake trigger replaces [wake] and the\n"
-    "# default wake of 24 hours; change or delete it like any other trigger.\n"
+    "# [[subscriptions]], [wake] or the default wake of 24 hours. Change or\n"
+    "# delete the wake trigger like any other trigger.\n"
 )
 
 
-def old_names(raw: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+def before_triggers(raw: dict[str, Any]) -> bool:
+    """True for a file before TASK-160: its ``[core]`` holds ``wake_up``,
+    and it has no ``triggers`` key. The parser before TASK-160 refused an
+    unknown key, so a file with ``triggers`` was written later: by the
+    rewrite, before the core sync removed ``wake_up``."""
+    core = raw.get(CORE_KEY)
+    return isinstance(core, dict) and OLD_CORE_FIELD in core and "triggers" not in raw
+
+
+def old_names(
+    raw: dict[str, Any], before: bool | None = None
+) -> tuple[dict[str, Any], bool]:
     """Read the old names of a parsed file as triggers. Return the file and
     True when it held an old name.
 
@@ -63,14 +87,17 @@ def old_names(raw: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     A file with ``[[schedules]]`` or ``[[subscriptions]]`` and no
     ``[wake]`` had the default wake of 24 hours: it gets the wake trigger
     with ``every_seconds = 86400``. When ``wake`` is taken, the wake
-    trigger is ``wake_turn``. A wrong shape stays, so that the model check
-    of the parser names it.
+    trigger is ``wake_turn``. A file before TASK-160 (``before``; by
+    default read from its ``[core]``) with no old name gets the wake trigger
+    too. A wrong shape stays, so that the model check of the parser names
+    it.
     """
-    if not any(name in raw for name in OLD_NAMES):
+    old = before_triggers(raw) if before is None else before
+    if not any(name in raw for name in OLD_NAMES) and not old:
         return raw, False
     out = {k: v for k, v in raw.items() if k not in OLD_NAMES}
     triggers: list[Any] = list(raw.get("triggers") or [])
-    triggers.extend(_converted(raw))
+    triggers.extend(_converted(raw, old))
     wake = raw.get("wake")
     if wake is not None and not isinstance(wake, dict):
         out["wake"] = wake
@@ -78,9 +105,11 @@ def old_names(raw: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     return out, True
 
 
-def _converted(raw: dict[str, Any]) -> list[Any]:
+def _converted(raw: dict[str, Any], before: bool = False) -> list[Any]:
     """The triggers of the old names of ``raw``, in file order: the
-    schedules, the subscriptions, then the wake trigger."""
+    schedules, the subscriptions, then the wake trigger. ``before`` marks a
+    file before TASK-160, which gets the default wake without an old
+    name."""
     found: list[Any] = [
         {"type": "time", **item} if isinstance(item, dict) else item
         for item in raw.get("schedules") or []
@@ -97,7 +126,7 @@ def _converted(raw: dict[str, Any]) -> list[Any]:
         else:
             found.append(item)
     wake = raw.get("wake")
-    if wake is None and ("schedules" in raw or "subscriptions" in raw):
+    if wake is None and (before or "schedules" in raw or "subscriptions" in raw):
         wake = {"every_seconds": WAKE_EVERY_SECONDS}
     if isinstance(wake, dict):
         listed = [*(raw.get("triggers") or []), *found]
@@ -151,26 +180,31 @@ def _table(trigger: dict[str, Any]) -> str:
 def rewrite(data: bytes) -> bytes:
     """``agent.toml`` with the old names written as ``[[triggers]]``.
 
-    It returns ``data`` unchanged when the file is not UTF-8 or not valid
-    TOML, has no old name, holds an old name in a form that is not a table
-    (for example an inline array), or when the result does not read as the
-    same file through ``old_names``. The new tables go after the other
-    text; the core sync moves the core to the end again.
+    A file before TASK-160 with no old name gets the wake trigger. It
+    returns ``data`` unchanged when the file is not UTF-8 or not valid
+    TOML, has no old name and is not a file before TASK-160, holds an old
+    name in a form that is not a table (for example an inline array), or
+    when the result does not read as the same file through ``old_names``.
+    The new tables go after the other text; the core sync moves the core to
+    the end again.
     """
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         return data
-    before = _loads(text)
-    if before is None or not any(name in before for name in OLD_NAMES):
+    parsed = _loads(text)
+    if parsed is None:
         return data
-    added = _converted(before)
+    old = before_triggers(parsed)
+    if not any(name in parsed for name in OLD_NAMES) and not old:
+        return data
+    added = _converted(parsed, old)
     if not all(isinstance(t, dict) for t in added):
         return data
     rest = _without_old(text).rstrip()
     blocks = "\n".join(_table(t) for t in added)
     result = f"{rest}\n\n{_COMMENT}{blocks}" if rest else f"{_COMMENT}{blocks}"
     after = _loads(result)
-    if after is None or old_names(before)[0] != after:
+    if after is None or old_names(parsed, old)[0] != after:
         return data
     return result.encode()

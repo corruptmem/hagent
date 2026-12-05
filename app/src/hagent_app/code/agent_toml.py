@@ -62,9 +62,12 @@ from hagent_app.inputs.spec import parse_spec as parse_input_spec
 from hagent_app.outputs.spec import MAX_DEVICES, DeviceSpec, OutputSpec
 from hagent_app.repos.render import CORE_KEY, JUDGE_KEY
 from hagent_app.repos.trigger_rewrite import (
+    OLD_NAMES,
     WAKE_EVERY_SECONDS,
     WAKE_ID,
     WAKE_INSTRUCTIONS,
+    WAKE_NOTE,
+    before_triggers,
     old_names,
 )
 from hagent_app.tools.store_tools import (
@@ -441,7 +444,9 @@ def _stored_triggers(data: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
         name = str(key) if str(key) not in found else f"{key}_event"
         found[name] = legacy_spec("subscription", spec)
     wake = data.get("wake")
-    if data.get("subscriptions") or data.get("schedules") or wake:
+    # Key presence, not a value: the release before TASK-160 stored each
+    # key, also empty, and each such agent had a wake (the default 24 h).
+    if any(key in data for key in ("subscriptions", "schedules", "wake")):
         time = (
             {"cron": str(wake["cron"])}
             if isinstance(wake, Mapping)
@@ -633,10 +638,14 @@ def parse(data: bytes) -> Declarations | Invalid:  # noqa: PLR0911, PLR0912 - on
         # The [core] table is the core of the definition, and the [judge]
         # table configures the judge (TASK-109). The app reads them with
         # their own rules, not as declarations.
+        # A file before TASK-160 (its core holds wake_up) keeps the default
+        # wake of 24 hours, also with no old name.
+        before = before_triggers(raw)
         raw = {k: v for k, v in raw.items() if k not in (CORE_KEY, JUDGE_KEY)}
-        raw, old = old_names(raw)
+        named = any(name in raw for name in OLD_NAMES)
+        raw, old = old_names(raw, before)
         if old:
-            notes = (*notes, OLD_NAMES_NOTE)
+            notes = (*notes, OLD_NAMES_NOTE if named else WAKE_NOTE)
         try:
             model = AgentToml.model_validate(raw)
         except ValidationError as err:

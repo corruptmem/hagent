@@ -1183,10 +1183,21 @@ async def test_a_conversation_trigger_of_a_turned_off_agent_is_skipped(
         assert request.caller["review"] == "trigger"
 
 
-async def test_an_overdue_conversation_trigger_fires_on_start(
-    home: FakeHA, tmp_path: Path
+@pytest.mark.parametrize(
+    ("stopped", "fires"),
+    [
+        # The due time at 1 h is 5 minutes late: inside the grace period.
+        (timedelta(hours=1, minutes=5), True),
+        # The due time at 1 h is 30 minutes late: outside it.
+        (timedelta(hours=1, minutes=30), False),
+    ],
+)
+async def test_the_missed_run_policy_applies_to_a_conversation_trigger(
+    home: FakeHA, tmp_path: Path, stopped: timedelta, fires: bool
 ) -> None:
-    """The missed-run policy applies to a conversation delivery too."""
+    """A conversation delivery has the missed-run policy of section 12: one
+    run when the last due time is less than 10 minutes late, else a skip.
+    (The minimum wake-up before TASK-160 always fired when overdue.)"""
     clock = Clock()
     async with scheduler_env(home, tmp_path, clock=clock) as env:
         agent = await env.agent(**READ_HALL)
@@ -1195,12 +1206,18 @@ async def test_an_overdue_conversation_trigger_fires_on_start(
             "trigger",
             {"type": "time", "every_seconds": 3600, "deliver": "conversation"},
         )
-    # The app stays stopped for two hours.
-    clock.offset = timedelta(hours=2)
+    clock.offset = stopped
     router, runs, _, _ = await _restart_with(home, tmp_path, clock)
-    assert [r.source for r in router.requests] == ["review"]
-    assert router.requests[0].caller == {"review": "trigger", "trigger_id": item}
-    assert [(r["source"], r["item_id"]) for r in runs] == [("review", item)]
+    if fires:
+        assert [r.source for r in router.requests] == ["review"]
+        assert router.requests[0].caller == {
+            "review": "trigger",
+            "trigger_id": item,
+        }
+        assert [(r["source"], r["item_id"]) for r in runs] == [("review", item)]
+    else:
+        assert router.requests == []
+        assert [(r["status"], r["item_id"]) for r in runs] == [("skipped_missed", item)]
 
 
 async def test_an_old_wake_up_job_is_dropped(home: FakeHA, tmp_path: Path) -> None:

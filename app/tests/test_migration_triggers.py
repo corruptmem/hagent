@@ -20,7 +20,11 @@ from hagent_app.agents import store
 from hagent_app.code.agent_toml import Declarations, parse
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
-from hagent_app.tools.store_tools import EventTriggerSpec, TimeTriggerSpec
+from hagent_app.tools.store_tools import (
+    MAX_INSTRUCTIONS_CHARS,
+    EventTriggerSpec,
+    TimeTriggerSpec,
+)
 from helpers.agents import definition, old_agent
 
 VERSION = 20261205122555
@@ -234,11 +238,14 @@ def test_items_become_triggers(tmp_path: Path) -> None:
         "deliver": "code",
     }
     assert rows["a1"]["run_at"] == "2026-12-01T00:10:00+00:00"
+    # A review: true schedule used the wake-up note of its agent. The note
+    # goes into the instructions, so its review turns keep that text.
     assert rows["a2"]["spec"] == {
         "type": "time",
         "cron": "0 4 * * *",
         "note": "review",
         "deliver": "conversation",
+        "instructions": "Check the heating rules.",
     }
     assert rows["a3"]["spec"] == {
         "type": "event",
@@ -311,6 +318,25 @@ def test_wake_up_becomes_a_conversation_trigger(tmp_path: Path) -> None:
     assert builtin is None
     for agent_id in (pipeline, plain, code):
         assert store.find_agent(conn, agent_id) is not None
+
+
+def test_a_long_note_is_cut_to_the_instructions_limit(tmp_path: Path) -> None:
+    """wake_up.note held up to 20,000 characters, trigger instructions hold
+    at most MAX_INSTRUCTIONS_CHARS."""
+    conn, pipeline, _, _ = _old_rows(tmp_path)
+    long = "Check the rules. " * 600
+    conn.execute(
+        "UPDATE agent_versions SET definition = json_set(definition,"
+        " '$.wake_up.note', ?) WHERE agent_id = ?",
+        (long, pipeline),
+    )
+    conn.commit()
+    _apply(conn)
+    rows = _rows(conn)
+    for item_id in (f"wakeup-{pipeline}", "a2"):
+        text = rows[item_id]["spec"]["instructions"]
+        assert text == long[:MAX_INSTRUCTIONS_CHARS]
+        TimeTriggerSpec.model_validate(rows[item_id]["spec"])
 
 
 def test_second_run_changes_nothing(tmp_path: Path) -> None:

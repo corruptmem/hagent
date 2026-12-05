@@ -57,8 +57,8 @@ minimum wake-up and the wake of a code agent.
   turned-off agent apply to both deliveries. Fires of one trigger merge:
   a code delivery through the merge of the router (coalesced
   invocations), a conversation delivery to a code agent in its pending
-  wake. A conversation delivery to a pipeline agent is a review, and a
-  review never merges, as before.
+  wake, and a conversation delivery to a pipeline agent in the router: a
+  further fire joins the turn of the same trigger that still waits.
 - The core has no wake-up field. The app has no special wake-up code
   path. A new code agent repository holds a wake trigger (24 hours,
   conversation, fixed instructions). The agent or the operator can

@@ -33,7 +33,11 @@
 --    wake_up.min_interval_seconds gets a time trigger with every_seconds
 --    of that interval and deliver 'conversation'. Its instructions are
 --    wake_up.note when the core sets one; else the wake-up note of the
---    settings or the default applies, as before. The ID is 'wakeup-' and
+--    settings or the default applies, as before. Each item that was a
+--    schedule with review: true gets the same instructions: its review
+--    turns used that note too. wake_up.note held up to 20,000 characters,
+--    and trigger instructions hold at most 4,000, so the text is cut to
+--    4,000 characters. The ID is 'wakeup-' and
 --    the agent ID, so the file adds it once. The trigger can pass the
 --    maximum count of the agent: the limit applies to the next create.
 --    The interval counts from the start of the app, not from the last
@@ -177,14 +181,21 @@ SET spec = json_set(
     spec,
     '$.instructions',
     (
-        SELECT json_extract(v.definition, '$.wake_up.note')
+        SELECT substr(json_extract(v.definition, '$.wake_up.note'), 1, 4000)
         FROM agents AS a
         JOIN agent_versions AS v
             ON v.agent_id = a.id AND v.version = a.current_version
         WHERE a.id = scheduler_items.agent_id
     )
 )
-WHERE id = 'wakeup-' || agent_id
+WHERE (
+        id = 'wakeup-' || agent_id
+        OR id IN (
+            SELECT b.id FROM trigger_items_backup AS b
+            WHERE b.kind = 'schedule' AND json_extract(b.spec, '$.review') = 1
+        )
+    )
+    AND json_extract(spec, '$.deliver') = 'conversation'
     AND json_type(spec, '$.instructions') IS NULL
     AND (
         SELECT json_type(v.definition, '$.wake_up.note')

@@ -112,7 +112,15 @@ from hagent_app.router.rules import (
     RuleStage,
 )
 from hagent_app.turns.epochs import review_epoch
-from hagent_app.turns.models import FollowUp, TurnInput, TurnRecord, TurnResult
+from hagent_app.turns.models import (
+    REVIEW_KEY,
+    TRIGGER_REVIEW,
+    WAKE_UP_SOURCE,
+    FollowUp,
+    TurnInput,
+    TurnRecord,
+    TurnResult,
+)
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -726,6 +734,34 @@ class RouterComponent:
                     return job
         return None
 
+    def _waiting_trigger_turn(self, request: InvocationRequest) -> _Job | None:
+        """The waiting job of the same conversation trigger, or ``None``
+        (TASK-160). A conversation delivery to a pipeline agent is a review,
+        and reviews never merge, so a further fire of the same trigger
+        joins the job that waits: the agent gets one turn, not a stack of
+        them. A running job does not take a new fire, so the fire runs after
+        it."""
+        caller = request.caller
+        trigger_id = caller.get("trigger_id")
+        if (
+            request.source != WAKE_UP_SOURCE
+            or caller.get(REVIEW_KEY) != TRIGGER_REVIEW
+            or not isinstance(trigger_id, str)
+        ):
+            return None
+        for lane in self._lanes.values():
+            for job in lane.waiting:
+                other = job.request
+                if (
+                    job.cancel_reason is None
+                    and other.agent_id == request.agent_id
+                    and other.source == WAKE_UP_SOURCE
+                    and other.caller.get(REVIEW_KEY) == TRIGGER_REVIEW
+                    and other.caller.get("trigger_id") == trigger_id
+                ):
+                    return job
+        return None
+
     async def _submit(
         self,
         request: InvocationRequest,
@@ -749,7 +785,10 @@ class RouterComponent:
             if self._stopping:
                 msg = "the router is not running"
                 raise RouterNotRunningError(msg)
-            if follow_up and (same := self._same_follow_up(request)) is not None:
+            same = (
+                self._same_follow_up(request) if follow_up else None
+            ) or self._waiting_trigger_turn(request)
+            if same is not None:
                 return InvocationHandle(same.id, same.future)
             agent = await self._agents().get(request.agent_id)
             if agent is not None:

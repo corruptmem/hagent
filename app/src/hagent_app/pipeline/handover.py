@@ -99,13 +99,16 @@ def review_item(conn: sqlite3.Connection, agent_id: str) -> tuple[str, str] | No
 
 
 def wake_instructions(conn: sqlite3.Connection, agent_id: str) -> str | None:
-    """The instructions of the wake trigger that the TASK-160 migration made
-    of the minimum wake-up, or ``None``. They hold the old review prompt
-    (the wake-up note), which the definition no longer holds."""
+    """The instructions that the TASK-160 migration took from the old
+    wake-up note, or ``None``: those of the migrated review item, else those
+    of the wake trigger. They hold the old review prompt, which the
+    definition no longer holds."""
     row = conn.execute(
         "SELECT json_extract(spec, '$.instructions') FROM scheduler_items"
-        " WHERE id = 'wakeup-' || agent_id AND agent_id = ?",
-        (agent_id,),
+        " WHERE agent_id = ? AND json_type(spec, '$.instructions') = 'text'"
+        " AND (json_extract(spec, '$.note') = ? OR id = 'wakeup-' || agent_id)"
+        " ORDER BY id = 'wakeup-' || agent_id LIMIT 1",
+        (agent_id, MIGRATED_NOTE),
     ).fetchone()
     return row[0] if row is not None and isinstance(row[0], str) else None
 

@@ -942,7 +942,7 @@ async def test_with_code_agents_off_the_app_reads_and_syncs_nothing(
 
 def test_the_stored_form_holds_only_checked_values() -> None:
     decl = Declarations.from_data(
-        "x", {"entry": "agent:handle", "invocation": "typed", "schedules": {}}
+        "x", {"entry": "agent:handle", "invocation": "typed", "triggers": {}}
     )
     assert decl.invocation == "typed"
     assert decl.triggers == {}

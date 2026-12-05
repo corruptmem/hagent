@@ -465,9 +465,12 @@ The schema reuses the current spec models where they exist:
 - **Old names.** Before TASK-160, the file had `[[schedules]]`,
   `[[subscriptions]]` (with `kind = "state"` or `"event"`) and `[wake]`.
   The parser reads them as triggers with the same IDs, and adds a note to
-  the `agent_toml_applied` event. A file with schedules or subscriptions
-  and no `[wake]` had a default wake of 24 hours: it gets the wake
-  trigger (`every_seconds = 86400`, delivery `conversation`). An event
+  the `agent_toml_applied` event. A file of an earlier release with no
+  `[wake]` had a default wake of 24 hours: it gets the wake trigger
+  (`every_seconds = 86400`, delivery `conversation`), also with no
+  schedule and no subscription. Such a file has the table `wake_up` in
+  its `[core]`, which the core sync of TASK-160 removes, so the app adds
+  the wake trigger once. An event
   trigger whose ID is also the ID of a schedule gets the suffix `_event`.
   At the next repository sync, the app writes the file again with
   `[[triggers]]` tables (`repos/trigger_rewrite.py`), as an app write in

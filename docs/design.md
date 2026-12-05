@@ -1227,7 +1227,10 @@ turn the merge off (`concurrency.coalesce`). Chat, Assist,
 `hagent.invoke`, AI Task, wake-up, peer, parent and test invocations carry
 a request that a person or another agent waits for, so they never merge.
 A review (an invocation with `data.review`, section 14) never merges
-either: each review runs on its own.
+either: each review runs on its own. One exception (TASK-160): a further
+fire of a conversation trigger joins the waiting review of the same
+trigger, so that a busy agent does not get a stack of the same turn. A
+fire while that review runs waits for its own turn.
 Follow-ups and approvals never merge either. A merge never crosses agents.
 The other modes never merge: `single` refuses, `restart` keeps only the
 newest, and `parallel` runs each one.
@@ -3211,19 +3214,27 @@ its last turn. Migration `20261205122555_triggers` gives each live
 pipeline agent with a minimum wake-up the trigger `wakeup-<agent ID>`: a
 time trigger with `every_seconds` of the old interval and
 `deliver = "conversation"`. Its instructions are the old `wake_up.note`,
-when the core set one. Each stored definition loses `wake_up`. Two
-differences follow:
+when the core set one, cut to 4,000 characters. A schedule with
+`review: true` gets the same instructions. Each stored definition loses
+`wake_up`. Three differences follow:
 
 - The interval counts from the start of the app and from each fire, not
   from the last fallback invocation. A busy fallback therefore still gets
   its wake-up turns.
 - The migrated trigger counts towards `scheduling.max_schedules`. The
   limit applies to the next create.
+- The missed-run policy of section 12 applies: a wake-up that is more than
+  10 minutes late at the start of the app is skipped until its next time.
+  The minimum wake-up fired at once.
 
 For a code agent, the app reads `[[schedules]]`, `[[subscriptions]]` and
 `[wake]` as triggers, and writes `agent.toml` again with `[[triggers]]` at
-the next repository sync. A file with schedules or subscriptions and no
-`[wake]` gets the wake trigger, so the default wake of 24 hours stays.
+the next repository sync. A file of an earlier release with no `[wake]`
+gets the wake trigger, so the default wake of 24 hours stays. The signal
+of such a file is the table `wake_up` in its `[core]`: each earlier
+release wrote it, and the core sync of TASK-160 removes it. So the app
+adds the wake trigger once, and an agent that deletes it later does not
+get it back.
 
 **A conversation trigger does not pass through the handlers.** For a
 pipeline agent, a conversation delivery keeps the source `review`, and the

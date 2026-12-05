@@ -7,6 +7,7 @@ tests the core check and the sync.
 from __future__ import annotations
 
 import tomllib
+from typing import Any
 
 import pytest
 from hagent_app.code.agent_toml import (
@@ -21,7 +22,7 @@ from hagent_app.code.agent_toml import (
     parse,
 )
 from hagent_app.repos.render import layout_files
-from hagent_app.repos.trigger_rewrite import WAKE_INSTRUCTIONS, rewrite
+from hagent_app.repos.trigger_rewrite import WAKE_INSTRUCTIONS, WAKE_NOTE, rewrite
 
 FULL = """
 entry = "control.main:handle"
@@ -421,7 +422,7 @@ def test_the_stored_form_before_task_160_reads_as_triggers() -> None:
     old = {
         "entry": "agent:handle",
         "invocation": "dict",
-        "wake_cron": "0 5 * * *",
+        "wake": {"cron": "0 5 * * *"},
         "subscriptions": {
             "tick": {"event_type": "door_opened"},
         },
@@ -441,6 +442,83 @@ def test_the_stored_form_before_task_160_reads_as_triggers() -> None:
         "event_type": "door_opened",
         "deliver": "code",
     }
+    assert decl.triggers["wake"]["cron"] == "0 5 * * *"
+    assert decl.triggers["wake"]["deliver"] == "conversation"
+
+
+def test_an_old_stored_form_with_no_items_keeps_the_default_wake() -> None:
+    """The release before TASK-160 stored empty maps and ``wake`` null for a
+    file with no schedule, no subscription and no ``[wake]``: that agent
+    had the default wake of 24 hours."""
+    old: dict[str, Any] = {
+        "entry": "agent:handle",
+        "invocation": "typed",
+        "wake": None,
+        "subscriptions": {},
+        "schedules": {},
+        "outputs": {},
+    }
+    decl = Declarations.from_data("sha", old)
+    assert decl.triggers == {
+        "wake": {
+            "type": "time",
+            "every_seconds": 86400,
+            "deliver": "conversation",
+            "instructions": WAKE_INSTRUCTIONS,
+        }
+    }
+
+
+# A file of the release before TASK-160 with no old name: the old template
+# had each example commented out. Its core still holds the table wake_up,
+# which the old render wrote for each definition.
+PRE_160_PLAIN = """\
+entry = "agent:handle"
+invocation = "typed"
+
+# [wake]
+# cron = "0 5 * * *"
+
+[outputs.flow_target]
+platform = "sensor"
+name = "Flow target"
+
+[core]
+name = "Coder"
+
+[core.wake_up]
+"""
+
+
+def test_a_file_before_task_160_with_no_old_name_keeps_the_default_wake() -> None:
+    decl = valid(PRE_160_PLAIN)
+    assert decl.triggers == {
+        "wake": {
+            "type": "time",
+            "every_seconds": 86400,
+            "deliver": "conversation",
+            "instructions": WAKE_INSTRUCTIONS,
+        }
+    }
+    assert WAKE_NOTE in decl.notes
+    # After TASK-160 the core has no wake_up: an agent that deleted its wake
+    # trigger gets no new one.
+    after = PRE_160_PLAIN.replace("\n[core.wake_up]\n", "")
+    assert valid(after).triggers == {}
+
+
+def test_the_rewrite_writes_the_default_wake_once() -> None:
+    text = rewrite(PRE_160_PLAIN.encode())
+    data = tomllib.loads(text.decode())
+    assert [t["id"] for t in data["triggers"]] == ["wake"]
+    after = parse(text)
+    assert isinstance(after, Declarations)
+    assert after.triggers == valid(PRE_160_PLAIN).triggers
+    # The core sync then writes the core without wake_up. When the agent
+    # deletes its wake trigger later, the file stays as it is.
+    gone = PRE_160_PLAIN.replace("\n[core.wake_up]\n", "").encode()
+    assert rewrite(gone) == gone
+    assert valid(gone.decode()).triggers == {}
 
 
 # ------------------------------------------------------------ goal (TASK-100)
