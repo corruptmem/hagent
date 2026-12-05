@@ -1077,8 +1077,9 @@ async def test_a_review_gets_the_default_review_prompt(env: Env) -> None:
     assert turn.data["data"] == {"k": 1}
 
 
-async def test_the_review_prompt_follows_the_three_levels(env: Env) -> None:
-    """Task-26 AC4, AC5, AC10: agent, then settings, then default."""
+async def test_the_review_prompt_follows_the_two_levels(env: Env) -> None:
+    """Task-26 AC4, AC5, AC10: settings, then default. TASK-160 removed the
+    agent level: the instructions of a trigger take its place."""
     from hagent_app.agents.prompts import DEFAULT_REVIEW_PROMPT  # noqa: PLC0415
 
     stored: dict[str, str] = {}
@@ -1091,12 +1092,6 @@ async def test_the_review_prompt_follows_the_three_levels(env: Env) -> None:
 
     assert await review_text() == DEFAULT_REVIEW_PROMPT
     stored["review_prompt"] = "Settings review."
-    assert await review_text() == "Settings review."
-    agent = await env.edit(
-        agent, wake_up={"min_interval_seconds": 3600, "note": "Own review."}
-    )
-    assert await review_text() == "Own review."
-    agent = await env.edit(agent, wake_up={"min_interval_seconds": 3600, "note": None})
     assert await review_text() == "Settings review."
     del stored["review_prompt"]
     assert await review_text() == DEFAULT_REVIEW_PROMPT

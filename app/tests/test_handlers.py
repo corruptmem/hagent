@@ -1210,14 +1210,14 @@ async def test_an_agent_rebuilds_its_review_on_a_stronger_model(env: Env) -> Non
     quarter = await env.ok(
         agent,
         "self.create",
-        {"kind": "schedule", "spec": {"type": "cron", "cron": "*/15 * * * *"}},
+        {"kind": "trigger", "spec": {"type": "time", "cron": "*/15 * * * *"}},
     )
     review = await env.ok(
         agent,
         "self.create",
         {
-            "kind": "schedule",
-            "spec": {"type": "cron", "cron": "5 */6 * * *", "note": "deep review"},
+            "kind": "trigger",
+            "spec": {"type": "time", "cron": "5 */6 * * *", "note": "deep review"},
         },
     )
     handler = await env.add_handler(
@@ -1434,9 +1434,9 @@ async def test_the_old_review_model_takes_over_its_review_schedule(
             heating,
             "self.update",
             {
-                "kind": "schedule",
+                "kind": "trigger",
                 "item_id": item["id"],
-                "spec": {"type": "cron", "cron": "*/5 * * * *"},
+                "spec": {"type": "time", "cron": "*/5 * * * *"},
             },
         )
         assert denied.error_code == "protected"
@@ -1587,7 +1587,7 @@ async def _review_handler_ignores_other_invocations(  # noqa: PLR0913, PLR0917
     other = await env.ok(
         heating,
         "self.create",
-        {"kind": "schedule", "spec": {"type": "cron", "cron": "*/15 * * * *"}},
+        {"kind": "trigger", "spec": {"type": "time", "cron": "*/15 * * * *"}},
     )
     env.scheduler._clock = lambda: datetime(2026, 11, 24, 4, 15, tzinfo=UTC)
     await env.scheduler.fire(f"item:{other['id']}")

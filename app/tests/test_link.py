@@ -1582,7 +1582,7 @@ def test_duration_data_gives_the_last_run_and_the_rolling_figures() -> None:
     data = durations.duration_data(rows)
     assert data == {
         "invocation_id": "i100",
-        "kind": "schedule",
+        "kind": "trigger",
         "status": "ok",
         "duration_s": 100.0,
         "ended_at": (base + timedelta(seconds=100)).isoformat(),

@@ -51,9 +51,10 @@ def _definition(**changes: Any) -> AgentDefinition:
     return AgentDefinition.from_json(json.dumps(definition(**changes)))
 
 
-def _with_agent_text(name: PromptName, text: str) -> AgentDefinition:
-    if name == "review_prompt":
-        return _definition(wake_up__note=text)
+def _with_agent_text(text: str) -> AgentDefinition:
+    """A definition that sets the summary instructions. The review prompt
+    has no agent level since TASK-160: the instructions of a trigger take
+    its place."""
     return _definition(summary__instructions=text)
 
 
@@ -65,12 +66,12 @@ def _settings(values: dict[str, str]) -> Any:
 
 
 def test_the_default_review_prompt_covers_the_review_steps() -> None:
-    """AC1: statistics, history, rules, schedules, store files, a report."""
+    """AC1: statistics, history, rules, triggers, store files, a report."""
     text = DEFAULT_REVIEW_PROMPT.lower()
     for words in (
         "statistics of your rules",
         "recent history",
-        "rules, schedules",
+        "rules, triggers",
         "store files",
         "current instructions",
         "change, add or remove",
@@ -87,9 +88,10 @@ def test_the_default_review_prompt_covers_the_review_steps() -> None:
 
 @pytest.mark.parametrize("name", PROMPT_NAMES)
 def test_each_level_and_the_fallback_order(name: PromptName) -> None:
-    """AC3, AC4, AC5, AC10: agent, then settings, then the default."""
+    """AC3, AC4, AC5, AC10: agent, then settings, then the default. The
+    review prompt has no agent level (TASK-160)."""
     plain = _definition()
-    own = _with_agent_text(name, AGENT_TEXT[name])
+    own = _with_agent_text(AGENT_TEXT["summary_instructions"])
     stored = _settings(SETTINGS_TEXT)
     empty = _settings({})
 
@@ -100,17 +102,20 @@ def test_each_level_and_the_fallback_order(name: PromptName) -> None:
     # Settings replace the default.
     got = effective_prompt(plain, name, stored)
     assert (got.text, got.level) == (SETTINGS_TEXT[name], "settings")
+    if name == "review_prompt":
+        # An old definition with wake_up.note loads, and the note is gone.
+        old = definition(wake_up={"min_interval_seconds": 3600, "note": "Old."})
+        loaded = AgentDefinition.from_json(json.dumps(old))
+        assert "wake_up" not in loaded.to_data()
+        assert effective_prompt(loaded, name, stored).level == "settings"
+        return
     # The agent replaces the settings and the default.
     for source in (None, empty, stored):
         got = effective_prompt(own, name, source)
         assert (got.text, got.level) == (AGENT_TEXT[name], "agent")
     # A cleared agent field falls back to the settings, then the default.
-    cleared = _with_agent_text(name, AGENT_TEXT[name])
-    data = cleared.to_data()
-    if name == "review_prompt":
-        data["wake_up"]["note"] = None
-    else:
-        data["summary"]["instructions"] = None
+    data = own.to_data()
+    data["summary"]["instructions"] = None
     cleared = AgentDefinition.from_json(json.dumps(data))
     assert effective_prompt(cleared, name, stored).level == "settings"
     assert effective_prompt(cleared, name, empty).level == "default"
@@ -118,12 +123,12 @@ def test_each_level_and_the_fallback_order(name: PromptName) -> None:
 
 def test_the_prompts_are_independent() -> None:
     """A text for one prompt does not change the other prompt."""
-    agent = _definition(wake_up__note="Only the review.")
+    agent = _definition()
     prompts = effective_prompts(
         agent, _settings({"summary_instructions": "Only the summary."})
     )
     assert prompts == {
-        "review_prompt": {"text": "Only the review.", "level": "agent"},
+        "review_prompt": {"text": DEFAULT_REVIEW_PROMPT, "level": "default"},
         "summary_instructions": {"text": "Only the summary.", "level": "settings"},
     }
     assert effective_prompts(None) == {
@@ -157,9 +162,6 @@ def test_the_runtime_adds_the_size_limit_to_every_text(text: str) -> None:
 @pytest.mark.parametrize(
     "changes",
     [
-        {"wake_up__note": ""},
-        {"wake_up__note": "   \n"},
-        {"wake_up__note": "x" * (MAX_PROMPT_CHARS + 1)},
         {"summary__instructions": ""},
         {"summary__instructions": "x" * (MAX_PROMPT_CHARS + 1)},
         {"summary__instructions": 5},
@@ -172,7 +174,7 @@ def test_invalid_definition_prompts_are_refused(changes: dict[str, Any]) -> None
 
 def test_definition_defaults_leave_both_prompts_unset() -> None:
     data = _definition().to_data()
-    assert data["wake_up"]["note"] is None
+    assert "wake_up" not in data
     assert data["summary"] == {"instructions": None}
 
 
@@ -267,7 +269,7 @@ async def test_the_api_shows_the_effective_text_and_its_level(api: Api) -> None:
     assert status == 200
     assert defaults["prompts"] == effective_prompts(None)
     # The new-agent definition keeps both fields null.
-    assert defaults["definition"]["wake_up"]["note"] is None
+    assert "wake_up" not in defaults["definition"]
     assert defaults["definition"]["summary"]["instructions"] is None
 
     agent = await api.create()
@@ -284,14 +286,12 @@ async def test_the_api_shows_the_effective_text_and_its_level(api: Api) -> None:
     status, defaults = await api.call("GET", "/api/agents/defaults")
     assert defaults["prompts"]["review_prompt"]["level"] == "settings"
 
-    agent = await api.put(
-        agent, wake_up={"min_interval_seconds": None, "note": "Own review."}
-    )
-    assert agent["prompts"]["review_prompt"] == {
-        "text": "Own review.",
+    agent = await api.put(agent, summary={"instructions": "Own summary."})
+    assert agent["prompts"]["summary_instructions"] == {
+        "text": "Own summary.",
         "level": "agent",
     }
-    assert agent["prompts"]["summary_instructions"]["level"] == "settings"
+    assert agent["prompts"]["review_prompt"]["level"] == "settings"
     # The list holds no prompts.
     status, listed = await api.call("GET", "/api/agents")
     assert "prompts" not in listed["agents"][0]
@@ -301,9 +301,7 @@ async def test_a_prompt_change_makes_a_new_version(api: Api) -> None:
     """AC8: as for each other definition field."""
     agent = await api.create()
     assert agent["version"] == 1
-    agent = await api.put(
-        agent, wake_up={"min_interval_seconds": None, "note": "Check the rules."}
-    )
+    agent = await api.put(agent, summary={"instructions": "Check the rules."})
     assert agent["version"] == 2
     agent = await api.put(agent, summary={"instructions": "Keep the errors."})
     assert agent["version"] == 3
@@ -317,4 +315,4 @@ async def test_a_prompt_change_makes_a_new_version(api: Api) -> None:
         [1, 2, 3, 4],
     )
     status, old = await api.call("GET", f"/api/agents/{agent['id']}/versions/2")
-    assert old["definition"]["wake_up"]["note"] == "Check the rules."
+    assert old["definition"]["summary"]["instructions"] == "Check the rules."

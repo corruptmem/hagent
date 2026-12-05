@@ -165,7 +165,7 @@ def test_the_types_of_the_entry_function() -> None:
     schedule = hagent.parse_invocation(
         base
         | {
-            "kind": "schedule",
+            "kind": "trigger",
             "data": {
                 "schedule": {
                     "id": "tick",

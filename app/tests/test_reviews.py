@@ -1,10 +1,11 @@
 """Tests of reviews as a convention (task-59).
 
 A review is an invocation whose caller data has ``review.reason``. The
-instruction-change review, the manual review (source ``system``) and a
-schedule with ``review: true`` (source ``schedule``) go through the handler
-chain. The minimum wake-up (source ``review``) is the one special trigger:
-it skips the handlers and goes to the fallback. The router fixtures come
+instruction-change review, the manual review (source ``system``) and an
+old queued schedule with ``review: true`` (source ``schedule``) go through
+the handler chain. A trigger with ``deliver = "conversation"`` (source
+``review``, reason ``trigger``, TASK-160) skips the handlers and goes to
+the fallback, as the old minimum wake-up did. The router fixtures come
 from ``test_router``: ``FakeTurns`` scripts the agent turns, so no test
 calls a provider or HA.
 """
@@ -26,13 +27,17 @@ from test_router import Env, env, req, started
 
 __all__ = ["env"]
 
-WAKE_UP = {
+TRIGGER = {
     "review": {
-        "reason": "wake_up",
-        "min_interval_seconds": 3600,
-        "last_fallback_at": None,
-        "due_at": "2026-11-24T10:00:00+00:00",
-        "missed_count": 1,
+        "reason": "trigger",
+        "trigger": {
+            "id": "t1",
+            "item_id": "t1",
+            "type": "time",
+            "deliver": "conversation",
+            "due_at": "2026-11-24T10:00:00+00:00",
+            "missed_count": 1,
+        },
     }
 }
 INSTRUCTIONS = {
@@ -89,7 +94,7 @@ async def _stage(env: Env, *, answer: bool) -> Stage:
 
 
 def test_review_reason_follows_the_convention() -> None:
-    assert review_reason("review", WAKE_UP) == "wake_up"
+    assert review_reason("review", TRIGGER) == "trigger"
     # An old queued wake-up row without data is still the wake-up.
     assert review_reason("review", {}) == "wake_up"
     assert review_reason("system", {"review": {"reason": "manual"}}) == "manual"
@@ -149,7 +154,8 @@ async def test_a_review_schedule_goes_through_the_handlers(env: Env) -> None:
 
 async def test_a_declined_review_schedule_gets_the_wake_up_note(env: Env) -> None:
     stage = await _stage(env, answer=False)
-    agent = await env.agent(wake_up={"min_interval_seconds": None, "note": "Look."})
+    env.router.prompt_settings = {"review_prompt": "Look."}.get
+    agent = await env.agent()
     result = await env.router.invoke(review_schedule(agent))
     assert result.path == "agent_turn"
     assert len(stage.seen) == 1
@@ -161,7 +167,8 @@ async def test_a_declined_review_schedule_gets_the_wake_up_note(env: Env) -> Non
 
 async def test_a_plain_schedule_gets_no_wake_up_note(env: Env) -> None:
     await _stage(env, answer=False)
-    agent = await env.agent(wake_up={"min_interval_seconds": None, "note": "Look."})
+    env.router.prompt_settings = {"review_prompt": "Look."}.get
+    agent = await env.agent()
     plain = review_schedule(agent)
     data = dict(plain.data)
     del data["review"]
@@ -173,7 +180,8 @@ async def test_a_plain_schedule_gets_no_wake_up_note(env: Env) -> None:
 @pytest.mark.parametrize("reason", ["manual", "instructions_changed"])
 async def test_a_system_review_goes_through_the_handlers(env: Env, reason: str) -> None:
     stage = await _stage(env, answer=False)
-    agent = await env.agent(wake_up={"min_interval_seconds": None, "note": "Look."})
+    env.router.prompt_settings = {"review_prompt": "Look."}.get
+    agent = await env.agent()
     data = (
         INSTRUCTIONS
         if reason == "instructions_changed"
@@ -228,7 +236,8 @@ async def test_a_forged_review_passes_the_review_guard(env: Env, source: str) ->
         ended.append((agent_id, epoch))
 
     env.router.clear_review = clear_review
-    agent = await env.agent(wake_up={"min_interval_seconds": None, "note": "Look."})
+    env.router.prompt_settings = {"review_prompt": "Look."}.get
+    agent = await env.agent()
     caller = {"parent_agent_id": "b" * 32} if source == "parent" else {}
     result = await env.router.invoke(
         InvocationRequest(agent.id, source, data=INSTRUCTIONS, caller=caller)
@@ -346,20 +355,43 @@ async def test_a_queued_old_review_is_not_queued_twice(env: Env) -> None:
 # ------------------------------------------------------------------- AC 2
 
 
-async def test_the_wake_up_skips_every_handler(env: Env) -> None:
+async def test_a_conversation_trigger_skips_every_handler(env: Env) -> None:
+    """TASK-160: the instructions of the trigger are the request text."""
     stage = await _stage(env, answer=True)
-    agent = await env.agent(wake_up={"min_interval_seconds": 3600, "note": "Look."})
+    env.router.prompt_settings = {"review_prompt": "Look."}.get
+    agent = await env.agent()
     result = await env.router.invoke(
         InvocationRequest(
-            agent.id, "review", data=WAKE_UP, caller={"review": "wake_up"}
+            agent.id,
+            "review",
+            text="Check the rules of the hall.",
+            data=TRIGGER,
+            caller={"review": "trigger", "trigger_id": "t1"},
         )
     )
     assert result.path == "agent_turn"
     assert stage.seen == []
     [call] = env.turns.calls
     assert call.turn.source == "review"
+    assert call.turn.data["text"] == "Check the rules of the hall."
+    assert call.turn.data["review"]["reason"] == "trigger"
+    assert call.turn.data["review"]["trigger"]["id"] == "t1"
+
+
+async def test_a_conversation_trigger_without_instructions_gets_the_note(
+    env: Env,
+) -> None:
+    """With no instructions, the wake-up note of the settings applies."""
+    await _stage(env, answer=True)
+    env.router.prompt_settings = {"review_prompt": "Look."}.get
+    agent = await env.agent()
+    await env.router.invoke(
+        InvocationRequest(
+            agent.id, "review", data=TRIGGER, caller={"review": "trigger"}
+        )
+    )
+    [call] = env.turns.calls
     assert call.turn.data["text"] == "Look."
-    assert call.turn.data["review"]["reason"] == "wake_up"
 
 
 # ------------------------------------------------------------- coalescing
