@@ -42,7 +42,8 @@ these:
 - a milestone completed in this turn;
 - each open milestone waits (`wait_for_milestone`);
 - a claim judged in this turn;
-- an open request to the operator (`operator__ask`).
+- an open pin for the operator (`self__pin`), or another open request to
+  the operator.
 
 A turn that a chat message, a request decision or an error woke can always
 end with its answer. After milestone progress, the next turn starts at

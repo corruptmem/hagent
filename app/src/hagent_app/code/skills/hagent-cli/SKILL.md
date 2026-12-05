@@ -126,4 +126,5 @@ EOF
 The program comes with the client library of your environment. The app
 updates the client library at its start, with no approval, and the next
 turn prompt shows a `client_updated` entry. When `hagent` is still
-missing, ask the operator once with `operator__ask`.
+missing, ask the operator once: post the question in the chat and pin it
+with `self__pin`.
