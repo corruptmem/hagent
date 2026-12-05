@@ -43,6 +43,13 @@ ATTRIBUTES_REVISION: Final = 9
 DURATIONS_REVISION: Final = 10
 LAST_INVOCATION: Final = "last_invocation"
 LAST_TURN: Final = "last_turn"
+# The link revision that added the open pins of a code agent (TASK-158): the
+# snapshot field ``pins`` (``open`` and ``titles``). An app before it sends
+# no field: the open pins sensor then shows unknown.
+PINS_REVISION: Final = 11
+PINS: Final = "pins"
+# The most pin titles that the sensor shows as an attribute.
+MAX_PIN_TITLES: Final = 20
 # The most output attributes that an entity shows, and the names that HA
 # sets itself. An output attribute with such a name could hide or replace
 # the value of HA, so the entity drops it (TASK-152). The app refuses them

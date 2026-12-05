@@ -55,6 +55,9 @@
       },
       "last_turn_duration": {
         "name": "Last turn duration"
+      },
+      "open_pins": {
+        "name": "Open pins"
       }
     },
     "switch": {
