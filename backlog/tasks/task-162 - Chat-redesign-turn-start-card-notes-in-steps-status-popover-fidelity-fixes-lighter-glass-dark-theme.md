@@ -3,11 +3,11 @@ id: TASK-162
 title: >-
   Chat redesign: turn-start card, notes in steps, status popover, fidelity
   fixes, lighter glass dark theme
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-05 18:16'
-updated_date: '2026-12-05 19:34'
+updated_date: '2026-12-05 19:38'
 labels:
   - frontend
   - ui
@@ -66,3 +66,9 @@ Review fixes (2026-12-05), commits 9ee2fdbe, 7dde872f, d9450598, 74a73baa:
 - N1: the popover is in a portal on the body, opaque in dark. N2: one clock read in usage_today. N3: tests for yesterday and a deleted agent. N4: inspect screens keep seconds. N5: "used", reserved part as a lighter bar segment. N6: all six items.
 - Lead check: inline code in the commit prompt, plain model meta in the step bar, Send inset at 390 px equals the left side.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Chat redesign per the dark design boards: turn-start pill and card for every source kind (structured agent.toml items and notes), notes in the opened steps, plain stop boxes, status popover with a new GET api/agents/{id}/usage/today route, bundled fonts, chatTime with the day, composer width, tool-call step counts, lighter frosted dark theme with blur limited to floating elements. Verified: builder screenshots at 390/1440 light/dark compared with the boards by the lead; review findings fixed; scroll frame time on 300 turns 33 ms -> 17 ms median; full mise run check on impl2 passed (4730 app, 561 frontend, 135 integration).
+<!-- SECTION:FINAL_SUMMARY:END -->
