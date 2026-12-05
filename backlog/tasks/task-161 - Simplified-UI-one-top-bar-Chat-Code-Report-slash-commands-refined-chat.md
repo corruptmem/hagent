@@ -1,9 +1,11 @@
 ---
 id: TASK-161
 title: 'Simplified UI: one top bar, Chat/Code/Report, slash commands, refined chat'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-05 12:29'
+updated_date: '2026-12-05 13:35'
 labels:
   - frontend
   - ui
@@ -31,3 +33,23 @@ Operator decision (2026-12-05). Rebuild the management UI to the approved design
 - [ ] #8 Theme setting light / dark / system, remembered per browser; every screen has light and dark tokens
 - [ ] #9 docs/api.md, frontend/README.md and design docs updated; frontend tests cover the new shell, palette, pins, trigger card and model picker
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Back end: per-message model and effort (validate known/allowed/effort, store on message, one model per turn) and operator stop route.
+2. Theme setting (localStorage, data-scheme).
+3. Top bar shell and routes; redirects for removed tabs; remove Inspect, Test, Approvals, Requests screens.
+4. Refined chat: turn markers, trigger card, auto-open running/failed steps, Stop, sticky composer, pin reply strip.
+5. Slash palette with inline views and sheets; mode, enable and compact actions.
+6. Report tab (24 h totals, cost by day, runs with trace panel).
+7. Model picker in the composer.
+8. Docs (api.md, design docs, frontend README), changelog fragment, tests, 390 px screenshots.
+9. After TASK-159 and TASK-160 merge: rebase and wire the trigger list and remove leftovers.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Commits 6ae57e4d (message model), 8818d482 (operator stop), c526c19e (UI). npm run check: 543 tests pass. Back-end touched tests pass (b161 slot). A message with a different model waits for the next turn instead of switching a running turn. Blocked on TASK-160 for the /triggers list (shows schedules for now) and on TASK-159 for the request_decision source and the Test back end overlap.
+<!-- SECTION:NOTES:END -->
