@@ -314,9 +314,10 @@ class PipelineStore(Protocol):
 class ModelCaller(Protocol):
     """Model calls for the ``self.ask_model`` and ``self.decide`` tools.
 
-    ``pipeline/models.py`` (``ModelAccess``) implements it. The tool checks
-    the model against the core in ``authorize``, before it calls a method
-    here. The calls are metered and count towards the budget of the agent.
+    ``pipeline/models.py`` (``ModelAccess``) implements it. The providers
+    component checks each model before the request (TASK-157). The calls
+    are metered and count towards the budget of the agent. ``list_models``
+    reads the model catalogue: no model call, no cost.
     """
 
     async def ask(
@@ -333,6 +334,21 @@ class ModelCaller(Protocol):
 
     async def decide(self, agent_id: str, request: Any) -> Any:
         """Send one decision request (``DecisionResult``)."""
+        ...
+
+    def list_models(
+        self,
+        *,
+        provider: str | None,
+        text: str | None,
+        reasoning: bool | None,
+        limit: int,
+    ) -> dict[str, Any]:
+        """The catalogue models that match (``catalogue_listing``)."""
+        ...
+
+    def model_known(self, provider: str, model: str, *, decision: bool = False) -> bool:
+        """True when the app knows the model (TASK-157)."""
         ...
 
 

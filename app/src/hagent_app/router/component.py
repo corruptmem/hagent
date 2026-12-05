@@ -1699,7 +1699,7 @@ class RouterComponent:
         if pipeline:
             data[PIPELINE_KEY] = pipeline
         # The fallback turn of a sub-agent runs under the guards of its
-        # ancestors: their allowlists and price limits, with no count.
+        # ancestors, with no count.
         ancestors = None if parent_guard is None else parent_guard.checks_only()
         try:
             with under(ancestors):

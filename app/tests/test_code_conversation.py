@@ -773,7 +773,11 @@ def test_each_conversation_tool_has_an_out_of_scope_case() -> None:
     # A turn has no operator.ask (retired, TASK-158) and no
     # operator.request_call. The pin tools filter by the invocation agent
     # (test_pin_tools.test_an_agent_cannot_touch_pins_of_another_agent).
+    # The providers component checks the model of llm.ask (TASK-157,
+    # test_code_llm.py); llm.list_models reads the catalogue only.
     assert CODE_TOOL_NAMES - covered == {
+        "llm.ask",
+        "llm.list_models",
         "peer.list",
         "operator.ask",
         "operator.request_call",

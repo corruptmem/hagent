@@ -8,6 +8,7 @@ import type {
   InvocationFilters,
   InvocationPage,
   InvocationSummaryParams,
+  Provider,
   SortOrder,
   StoreFolderSort,
   WorkspaceSort,
@@ -52,6 +53,8 @@ export const keys = {
   // Below "settings", so that a settings change event refreshes it.
   cacheLifetimes: ["settings", "cache-lifetimes"] as const,
   librarySkills: ["library-skills"] as const,
+  modelCatalogue: (provider: Provider) =>
+    ["models", "catalogue", provider] as const,
   inspect: ["inspect"] as const,
   invocations: (filters: InvocationFilters) =>
     ["inspect", "invocations", filters] as const,
@@ -197,6 +200,13 @@ export const cacheLifetimesQuery = () =>
     queryKey: keys.cacheLifetimes,
     queryFn: api.cacheLifetimes,
     staleTime: 60_000,
+  });
+
+export const modelCatalogueQuery = (provider: Provider) =>
+  queryOptions({
+    queryKey: keys.modelCatalogue(provider),
+    queryFn: () => api.modelCatalogue(provider),
+    staleTime: 10 * 60_000,
   });
 
 export const skillsQuery = (owner = "") =>

@@ -19,7 +19,7 @@ def test_defaults_match_the_design() -> None:
     d = _parse(definition())
     assert d.models.summary_model == d.models.chat
     assert d.skills == ()
-    assert d.guardrails.models == ()
+    assert "models" not in d.to_data()["guardrails"]
     assert d.guardrails.max_chain_depth == 10
     assert d.guardrails.max_model_calls is None
     assert d.guardrails.sub_agent_depth == 0
@@ -54,13 +54,21 @@ def test_the_old_review_and_model_fields_are_gone() -> None:
             _parse(data)
 
 
-def test_the_allowlist_answers_by_provider_and_model() -> None:
-    d = _parse(
-        definition(guardrails__models=[{"provider": "openai", "model": "gpt-6-luna"}])
+def test_an_old_model_allowlist_is_dropped() -> None:
+    """TASK-157: an old client, version or agent.toml can still send
+    guardrails.models. The definition loads and drops it."""
+    old = definition(
+        guardrails__models=[
+            {"provider": "openai", "model": "gpt-6-luna", "max_input_usd_per_mtok": 2},
+            {"provider": "acme", "model": " "},
+        ]
     )
-    assert d.guardrails.allows("openai", "gpt-6-luna")
-    assert not d.guardrails.allows("openrouter", "gpt-6-luna")
-    assert _parse(d.to_data()) == d
+    d = _parse(old)
+    assert d == _parse(definition())
+    assert "models" not in d.to_data()["guardrails"]
+    assert "max_input_usd_per_mtok" not in d.to_json()
+    schema = AgentDefinition.model_json_schema(by_alias=True, mode="validation")
+    assert "models" not in schema["$defs"]["Guardrails"]["properties"]
 
 
 def test_default_data_round_trips() -> None:
@@ -158,26 +166,6 @@ INVALID: list[tuple[str, dict[str, Any], str]] = [
         "empty model",
         definition(models__chat={"provider": "openai", "model": " "}),
         "models.chat.model",
-    ),
-    (
-        "bad allowlist provider",
-        definition(guardrails__models=[{"provider": "acme", "model": "m"}]),
-        "guardrails.models.0.provider",
-    ),
-    (
-        "empty allowlist model",
-        definition(guardrails__models=[{"provider": "openai", "model": " "}]),
-        "guardrails.models.0.model",
-    ),
-    (
-        "allowlist model twice",
-        definition(
-            guardrails__models=[
-                {"provider": "openai", "model": "m"},
-                {"provider": "openai", "model": "m"},
-            ]
-        ),
-        "guardrails.models",
     ),
     # Inputs
     (

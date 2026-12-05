@@ -27,6 +27,7 @@ No test calls a provider.
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -50,6 +51,7 @@ from hagent_app.code.refusal import (
     probe_settings,
 )
 from hagent_app.code.transcript import refusal_notes
+from hagent_app.providers.allowed_models import ModelNotAllowedError, ModelUnknownError
 from hagent_app.providers.cache import CacheTable
 from hagent_app.providers.chat import MeteredModel
 from hagent_app.providers.errors import BudgetExceededError
@@ -595,6 +597,40 @@ async def test_an_agent_can_name_its_own_fallback(rig: Rig) -> None:
     outcome = await rig.turn(agent, _chat("first"))
     assert outcome.ok, outcome.error
     assert outcome.reply == "own fallback"
+
+
+@pytest.mark.parametrize("error", [ModelUnknownError, ModelNotAllowedError])
+async def test_an_unusable_fallback_model_does_not_fail_the_turn(
+    rig: Rig, error: type[Exception], caplog: pytest.LogCaptureFixture
+) -> None:
+    """TASK-156 review S1: the fallback is optional. A fallback model that
+    the app does not know, or that allowed_models refuses, leaves the turn
+    with no fallback, and the app logs one warning."""
+    agent = await rig.agent()
+    primary = rig.script.model_for
+
+    def model_for(
+        ref: Any, agent_id: str, /, *, cache_lifetime: str | None = None
+    ) -> Model:
+        if ref.model == FALLBACK.model:
+            raise error(ref.provider, ref.model)
+        return primary(ref, agent_id, cache_lifetime=cache_lifetime)
+
+    rig.runner.parts.model_for = model_for
+    rig.runner.parts.refusal_fallback = lambda: FALLBACK
+    with caplog.at_level(logging.WARNING, logger="hagent_app.code.conversation"):
+        first = await rig.turn(agent, _chat("first"))
+        assert first.ok, first.error
+        second = await rig.turn(agent, _chat("second"))
+        assert second.ok, second.error
+    warnings = [r for r in caplog.records if "refusal fallback model" in r.message]
+    assert len(warnings) == 1
+    assert FALLBACK.model in warnings[0].getMessage()
+    # A refusal then fails the turn as with no fallback model.
+    _provider(rig).refuse_all = True
+    outcome = await rig.turn(agent, _chat("third"))
+    assert not outcome.ok
+    assert (outcome.error or "").startswith(REFUSAL_PREFIX)
 
 
 # ------------------------------------------------------------ no recovery

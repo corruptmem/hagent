@@ -50,6 +50,10 @@ from hagent_app.agents import Agent
 from hagent_app.agents.pipeline import PipelineSettings
 from hagent_app.guardrails.runtime import GuardrailError, InvocationGuard, current_guard
 from hagent_app.pipeline.models import HandlerRun, ModelAccess, ModelCallError
+from hagent_app.providers.allowed_models import (
+    ModelNotAllowedError,
+    ModelUnknownError,
+)
 from hagent_app.providers.decisions import (
     ChoiceAnswer,
     ChoiceQuestion,
@@ -226,19 +230,14 @@ def decision_model_of(
     """The decision model of a decision-model handler. Raise ``RuleFailure``.
 
     The handler's own model wins over the decision model of the pipeline
-    settings. The core must allow the model (``AgentDefinition.allows_model``).
+    settings. The providers component checks the model at the call
+    (TASK-157).
     """
     ref = action.model or settings.decision_model
     if ref is None:
         msg = (
             "the handler names no decision model and the pipeline has none "
             "(settings.decision_model)"
-        )
-        raise RuleFailure(msg)
-    if not agent.definition.allows_model(ref.provider, ref.model):
-        msg = (
-            f"the decision model {ref.provider}/{ref.model} is not in the "
-            "model allowlist of the core"
         )
         raise RuleFailure(msg)
     return DecisionModel(ref.provider, ref.model)
@@ -1080,6 +1079,13 @@ class RuleEngine:
                 # A guardrail of the core refused the call: a rule failure
                 # with the reason, not a decline (task-51.4).
                 raise RuleFailure(str(err)) from err
+            except ModelUnknownError as err:
+                # The app does not know the model (TASK-157). The message
+                # starts with the code.
+                raise RuleFailure(str(err)) from err
+            except ModelNotAllowedError as err:
+                reason = f"model_not_allowed: {err}"
+                raise RuleFailure(reason) from err
             except Exception as err:
                 if attempt < self._retry.attempts and retryable(err):
                     await self._sleep(self._retry.delay(attempt))

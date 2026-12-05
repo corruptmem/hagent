@@ -28,22 +28,50 @@ export interface DecisionModelRef {
   model: string;
 }
 
-/** One entry of the model allowlist of the core (task-51.1). */
-export interface AllowedModel {
-  provider: Provider;
-  model: string;
-  /** USD for one million input tokens; null: no limit. */
-  max_input_usd_per_mtok?: number | null;
-  /** USD for one million output tokens; null: no limit. */
-  max_output_usd_per_mtok?: number | null;
-}
-
 /** A prompt cache lifetime (design section 16). */
 export type CacheLifetime = "in_memory" | "5m" | "30m" | "1h" | "12h" | "24h";
 
 /** How a request names the cache lifetime. */
 export type CacheRequestForm =
   "openai_ttl" | "openai_retention" | "anthropic_cache_control";
+
+/** One model of the model catalogue (GET api/models/catalogue). */
+export interface CatalogueModel {
+  provider: Provider;
+  model: string;
+  name: string | null;
+  context_window: number | null;
+  /** USD per million tokens, or null when no source gives a price. */
+  prices: {
+    input: number | null;
+    output: number | null;
+    cache_read: number | null;
+    cache_write: number | null;
+  } | null;
+  /** False when the meter has no price for the model: a call then fails. */
+  price_known: boolean;
+  reasoning: boolean | null;
+  reasoning_efforts: string[];
+  first_seen: string | null;
+  sources: string[];
+  /** True when the allowed_models setting allows the model. */
+  allowed: boolean;
+}
+
+/** GET api/models/catalogue: the model catalogue. */
+export interface ModelCatalogue {
+  sources: {
+    genai_prices: { snapshot: string };
+    openrouter: {
+      refreshed_at: string | null;
+      error: string | null;
+      error_at: string | null;
+    };
+  };
+  refresh_enabled: boolean;
+  total: number;
+  models: CatalogueModel[];
+}
 
 /** GET api/agents/cache-lifetimes: the lifetime table. */
 export interface CacheLifetimeTable {
@@ -153,7 +181,6 @@ export interface AgentDefinition {
     jobs?: Partial<Record<ModelJob, ModelRef | null>>;
   };
   guardrails: {
-    models: AllowedModel[];
     max_chain_depth: number;
     /** null: no limit for one invocation (task-52). */
     max_model_calls: number | null;
@@ -1743,7 +1770,7 @@ export interface PipelineHandlerRef {
   state: RuleState;
 }
 
-/** The decision model of the pipeline: an entry of the allowlist. */
+/** The decision model of the pipeline. */
 export interface PipelineModel {
   provider: Provider;
   model: string;

@@ -90,7 +90,8 @@ class ProvidersConfig:
     - ``refresh_openrouter_prices``: fetch the OpenRouter price lists once a
       day.
     - ``genai_prices_auto_update``: let genai-prices fetch its newest price
-      data from GitHub once an hour. Off by default.
+      data from GitHub once an hour. On by default (TASK-156), so that the
+      model catalogue lists a new OpenAI model without a release.
     - ``default_cache_lifetime``: the prompt cache lifetime of chat models
       for agents whose definition sets none (``cache.py``). It applies only
       to models that support it. ``None`` uses the provider default.
@@ -116,7 +117,7 @@ class ProvidersConfig:
     chat_request_timeout_seconds: float = 900.0
     drift_warn_ratio: float = 0.05
     refresh_openrouter_prices: bool = True
-    genai_prices_auto_update: bool = False
+    genai_prices_auto_update: bool = True
     default_cache_lifetime: str | None = None
     cache_lifetime_overrides: Mapping[str, Mapping[str, Any]] = field(
         default_factory=dict

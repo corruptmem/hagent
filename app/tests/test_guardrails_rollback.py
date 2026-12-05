@@ -9,11 +9,9 @@ rows with known outcomes, then run the detection. They prove:
 - no rollback below the limits, with too few invocations, after a user
   change, after the watch window, or when the core turns it off;
 - chat, Assist, review, wake-up, test and dry-run invocations do not count;
-- the rollback never restores a model that the current core forbids;
 - the next fallback turn gets the reason, once;
 - the router result listener starts the detection, and the route lists the
   audit records;
-- a manual rollback refuses a version that the current core forbids;
 - in the default components, the router guard stops a handler model call
   past ``max_model_calls``.
 """
@@ -37,7 +35,6 @@ from hagent_app.guardrails.component import GuardrailsComponent
 from hagent_app.http import HttpServer
 from hagent_app.pipeline import store as pipeline_store
 from hagent_app.pipeline.service import PipelineService
-from hagent_app.pipeline.store import PipelineError
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.router import store as router_store
 from hagent_app.rules import AgentStateStores, RuleStore
@@ -45,7 +42,7 @@ from hagent_app.tools import ToolContext, ToolExecutor, ToolsComponent
 from hagent_app.turns import TurnInput, TurnResult
 from helpers.fake_ha import FakeHA
 from helpers.home import populate
-from helpers.tools import Harness, harness, set_decision_model
+from helpers.tools import Harness, harness
 from helpers.wait import wait_until
 
 LUNA = {"provider": "openai", "model": "gpt-6-luna"}
@@ -609,47 +606,6 @@ async def test_schedule_reviews_count_fully(env: Env) -> None:
     assert "mean cost per invocation rose" in record["reason"]
 
 
-async def test_the_rollback_leaves_out_a_model_that_the_core_forbids(
-    env: Env,
-) -> None:
-    agent = await env.agent(decision_model=LUNA)
-    # Version 1: the decision model, by the user.
-    assert (await env.current(agent))[0] == 1
-    await env.rule(agent, "a")
-    await env.made(agent, {1: env.now - 10 * DAY, 2: env.now - 12 * HOUR})
-    await _good(env, agent)
-    await _after(env, agent, 2, 30, failed=30)
-    # The user removes the model from the allowlist.
-    data = agent.definition.to_data()
-    data["guardrails"]["models"] = []
-    await env.h.agents.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
-    record = await env.evaluate(agent)
-    assert record is not None
-    assert record["outcome"] == "rolled_back"
-    assert "left out what the current core forbids" in record["reason"]
-    _, config = await env.current(agent)
-    assert config.settings.decision_model is None
-    assert config.handlers == ()
-
-
-async def test_a_manual_rollback_refuses_a_version_that_the_core_forbids(
-    env: Env,
-) -> None:
-    agent = await env.agent(decision_model=LUNA)
-    await set_decision_model(env.h.db, agent.id, None)
-    assert (await env.current(agent))[0] == 2
-    data = agent.definition.to_data()
-    data["guardrails"]["models"] = []
-    await env.h.agents.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
-    service = PipelineService()
-    service.bind(env.h.db)
-    for author in ("agent", "user"):
-        with pytest.raises(PipelineError) as err:
-            await service.rollback(agent.id, 1, reason="back", author=author)
-        assert err.value.code == "not_allowed"
-    assert (await env.current(agent))[0] == 2
-
-
 # ------------------------------------------------- notice and the listener
 
 
@@ -800,7 +756,7 @@ async def test_the_wired_router_limits_handler_model_calls(
             "instructions": "Keep warm.",
             "models": {"chat": {"provider": "openai", "model": "gpt-5-mini"}},
             "tools": {"self": True},
-            "guardrails": {"models": [LUNA], "max_model_calls": 0},
+            "guardrails": {"max_model_calls": 0},
         }
         agent = await service.create(AgentDefinition.from_json(json.dumps(data)))
 

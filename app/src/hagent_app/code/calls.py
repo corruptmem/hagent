@@ -19,9 +19,10 @@ handles the calls of one invocation:
   records the first refused call of each limit in one invocation. The
   next refused calls of that limit get the same error with no audit row,
   so a loop past a limit cannot fill the database. The guard of the
-  invocation applies to each model call as well: the model allowlist, the
-  price limits, the ``max_model_calls`` guardrail and the daily budget
-  (``guardrails/`` and the meter).
+  invocation applies to each model call as well: the ``max_model_calls``
+  guardrail and the daily budget (``guardrails/`` and the meter). The
+  providers component refuses a model that the app does not know or that
+  ``allowed_models`` does not allow (TASK-157).
 - **Mode.** In shadow mode (design-code-first 16, TASK-66.7) the context
   has ``shadow``. The executor runs the scope and approval checks, and then
   records each write as a would-be write and does not carry it out. Reads,

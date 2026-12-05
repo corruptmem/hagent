@@ -568,7 +568,7 @@ gives the rules. The rest of this section describes the earlier design.
 
 | Setting | Owner | Where |
 |---|---|---|
-| Models: conversation model, job models (TASK-143, before: summary model), allowlist for LLM and decision calls from Python, price limits | Operator | `core.toml` |
+| Models: conversation model, job models (TASK-143, before: summary model). LLM and decision calls from Python take any model that the app knows and that the installation setting `allowed_models` allows (TASK-157) | Operator | `core.toml` |
 | Budgets: daily cost, cost of one turn, cost of the LLM calls of one invocation | Operator | `core.toml` |
 | Limits: invocation wall time, CPU time and memory of the worker, tool calls per invocation, turns per day | Operator | `core.toml` |
 | Scopes: HA scope, tool groups, knowledge store attachments, peers | Operator | `core.toml` |
@@ -1411,8 +1411,9 @@ tool call of an agent turn, through the current tool executor:
   (section 11.6, TASK-86): it does not wait, and the decision comes back
   as an invocation of the kind `operator`.
 - **Budget.** LLM and decision calls go through the meter and the guard
-  of the invocation. The model allowlist and the price limits of the
-  core apply. The cost counts toward the daily budget of the agent.
+  of the invocation. The app must know the model, and the installation
+  setting `allowed_models` must allow it (TASK-157). The cost counts
+  toward the daily budget of the agent.
 - **Audit.** The audit log records each call, also a read, with the
   invocation ID and the origin `code` (column `tool_audit.origin`,
   migration 1420). The "Changes to HA" view leaves out the reads. Past a
@@ -3433,7 +3434,7 @@ is invisible to it.
 | Scheduler, subscriptions, own-write tracker | Reused. `agent.toml` is the source of the agent's schedules and subscriptions. The `self` scheduling tools are not offered to code agents: the file is the one way. |
 | Managed outputs | Reused. `agent.toml` defines them. `Result.outputs` and `output.set` set them. |
 | Tool executor, scopes, approvals, audit | Reused for every call from Python and from the conversation. |
-| Meter, guard, budgets, price limits | Reused. |
+| Meter, guard, budgets | Reused. |
 | Code sandbox | Reused, extended with the worker, the binds and the channel. |
 | Pipeline, rules, handlers, backtests, trials | Retired for code agents. Tests and shadow mode replace them. They stay for pipeline agents. |
 | Fallback and minimum wake-up | Replaced by the conversation and its wake reasons. |
@@ -3545,7 +3546,7 @@ turn from the flags. A pipeline agent ignores the table.
 | Pydantic AI `FileUnderstanding` | yes | `capabilities.file_understanding` | A file that the chat model cannot read goes to the job model `file_understanding` (purpose `code_file_understanding`). |
 | Pydantic AI `WebSearch` | yes | `capabilities.web_search` | Runs at the provider. The native tool is optional: a model without it leaves it out, and the turn does not fail. No local fallback. |
 | Pydantic AI `WebFetch` | yes | `capabilities.web_fetch` | As `WebSearch`. OpenAI and OpenRouter do not offer it today, so it has no effect there. |
-| harness `SubAgents` | yes | `capabilities.sub_agents` | `delegate_task` runs a helper agent on the chat model (purpose `code_sub_agent`) with the same tool functions as the turn, so each of its tool calls goes through the tool executor. A model menu lets the model pick another model for one delegation (TASK-123). The menu holds the chat model and each model of `guardrails.models`, each with a note. A job model is not on the menu unless `guardrails.models` names it (TASK-143). A model is on the menu only if the agent and the installation setting `allowed_models` allow it. An allowlist entry with a price limit stays off the menu, because the helper path does not check price limits. `delegate_task` refuses a key off the menu before any request. The meter records each delegation with its model, so the turn footer and the step show it. A menu with one model is no menu. Definition files of sub-agents stay off. At most 100 delegations, 1000 requests and 2 hours each, depth 2: runaway detectors only, the cost budget is the real limit. |
+| harness `SubAgents` | yes | `capabilities.sub_agents` | `delegate_task` runs a helper agent on the chat model (purpose `code_sub_agent`) with the same tool functions as the turn, so each of its tool calls goes through the tool executor. A model menu lets the model pick another model for one delegation (TASK-123). The menu holds the chat model and each job model of the agent, each with a note (TASK-157: the core has no model allowlist). A model is on the menu only if the app knows it and the installation setting `allowed_models` allows it. `delegate_task` refuses a key off the menu before any request. The meter records each delegation with its model, so the turn footer and the step show it. A menu with one model is no menu. Definition files of sub-agents stay off. At most 100 delegations, 1000 requests and 2 hours each, depth 2: runaway detectors only, the cost budget is the real limit. |
 | harness `DynamicWorkflow` | yes | `capabilities.dynamic_workflow` | `run_workflow` runs a Monty script that calls the helper agent on the chat model. The harness has no model menu for a workflow. At most 100 helper calls, sharing the 1000 requests of the helper. The same tool rule as `SubAgents`. |
 | harness `CodeMode` | yes | `capabilities.code_mode` | `run_code` runs a Monty script that calls the hagent tools of the core (`ha.*`, `knowledge.*`, `llm.*`, `output.set`). Monty has no files and no network. Each tool call goes through the tool executor. The harness `CodeMode` puts a tool either in `run_code` or on the wire. `DirectCodeMode` wraps its own copy of the core tools, so each core tool is also a direct tool (TASK-124). The tool search does not defer the functions of `run_code`. |
 | harness `TrajectoryJudge` | yes | `capabilities.trajectory_judge` | Every 10 requests, the job model `trajectory_judge` reviews the recent turn and can steer it (purpose `code_judge`). Its review focus states the mode: in shadow mode it steers towards delivery (`SHADOW_FOCUS`), in live mode it keeps its caution (`LIVE_FOCUS`, TASK-114). With an open goal, the focus also holds the goal, its criteria and the milestones. |
@@ -3609,11 +3610,10 @@ A code agent has no summary model: the definition check refuses
 
 Rules:
 
-- **Checks.** A job model passes the same checks as the summary model
-  did: the installation setting `allowed_models` at save and at each
-  call, the core of each ancestor of a sub-agent, and the judge of
-  `[core]`. A job model needs no entry in `guardrails.models`. It is not
-  on the model menu of `delegate_task` unless that list names it.
+- **Checks.** A job model passes the same checks as each model: the
+  installation setting `allowed_models` at save and at each call, the
+  check that the app knows the model at each call (TASK-157), and the
+  judge of `[core]`. A job model is on the model menu of `delegate_task`.
 - **Lazy build.** The turn builds a job model only when its capability
   runs. A job model of a capability that is off never stops a turn.
 - **Context limit.** Only the model of `compaction` gets the history, so

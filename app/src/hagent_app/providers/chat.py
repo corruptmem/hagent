@@ -122,7 +122,7 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx2
 from openai import AsyncOpenAI
@@ -173,6 +173,9 @@ from hagent_app.providers.errors import (
 )
 from hagent_app.providers.meter import CallSpec, Meter, MeteredCall
 from hagent_app.providers.prices import PriceTable, TokenUsage
+
+if TYPE_CHECKING:
+    from hagent_app.providers.catalogue import ModelCatalogue
 
 # A conservative estimate of characters per token, for the reservation.
 CHARS_PER_TOKEN = 3
@@ -407,8 +410,12 @@ class MeteredModel(WrapperModel):
         reasoning_effort_sent: bool = False,
         cache_form: str | None = None,
         stream: bool = False,
+        catalogue: ModelCatalogue | None = None,
     ) -> None:
         super().__init__(wrapped)
+        # The model catalogue: the context window of a model that the
+        # profile does not know (TASK-156).
+        self.catalogue = catalogue
         # Send each request as a streamed request (module docstring).
         self.stream = stream
         # The request form of the cache table entry (``cache.py``), or None.
@@ -420,6 +427,17 @@ class MeteredModel(WrapperModel):
         self._agent_id = agent_id
         self._max_output_tokens = max_output_tokens
         self.cache = cache
+
+    @property
+    def context_window(self) -> int | None:
+        """The context window of the profile (genai-prices). Else the
+        catalogue window of the model or its twin (TASK-156), or ``None``."""
+        window = super().context_window
+        if window is not None and window > 0:
+            return window
+        if self.catalogue is None:
+            return None
+        return self.catalogue.context_window(self._vendor, self.wrapped.model_name)
 
     @property
     def price_table(self) -> PriceTable:

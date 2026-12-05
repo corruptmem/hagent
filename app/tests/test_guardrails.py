@@ -3,12 +3,11 @@
 The tests prove that the app, not the agent, enforces each guardrail, and
 that an attempt past a limit never reaches the provider or the store:
 
-- the model allowlist and the price limits, in ``Meter.call``;
+- the model check of the providers component (TASK-157: a model that the
+  app does not know never reaches the provider);
 - the model calls per invocation, in ``Meter.call``;
 - the handler chain depth, in the rule stage;
 - the pipeline changes per day, in the pipeline store;
-- a rollback (by the agent or the user) never restores a model that the
-  current core forbids.
 
 ``test_guardrails_rollback.py`` tests the automatic rollback.
 """
@@ -28,10 +27,13 @@ from hagent_app.guardrails.runtime import (
     GuardrailError,
     current_guard,
     guarded,
-    model_allowed,
 )
 from hagent_app.pipeline import store as pipeline_store
 from hagent_app.providers import BudgetExceededError, DecisionModel, DecisionRequest
+from hagent_app.providers.allowed_models import (
+    ModelNotAllowedError,
+    ModelUnknownError,
+)
 from hagent_app.providers.retry import RetryPolicy, retryable
 from hagent_app.router import InvocationRequest
 from hagent_app.router import store as router_store
@@ -61,88 +63,67 @@ async def _rows(env: ProvidersEnv) -> tuple[int, int]:
     return len(await env.calls()), await env.reservations()
 
 
-# ------------------------------------------------ allowlist and price limits
+# ------------------------------------------------------------ model check
 
 
-async def test_a_handler_call_outside_the_allowlist_never_reaches_the_provider(
+async def test_an_unknown_model_never_reaches_the_provider(
     providers_env: StartEnv,
 ) -> None:
+    """TASK-157: the app refuses a model that it does not know before the
+    request, in a handler and outside it."""
     env = await providers_env()
     env.fake.reply(route("openai", "/decisions"), Reply("decision-openai"))
-    core = _core(guardrails__models=[])
-    with guarded("a1", core), pytest.raises(GuardrailError) as err:
+    with guarded("a1", _core()), pytest.raises(ModelUnknownError) as err:
         await env.component.decisions.decide(
-            _request("openai", "gpt-6-luna"), agent_id="a1"
+            _request("openai", "gpt-6-other"), agent_id="a1"
         )
-    assert err.value.code == "model_not_allowed"
-    assert env.fake.seen == []
-    assert await _rows(env) == (0, 0)
-    # The same call outside the handler stage (for example the fallback turn
-    # or a test) is not under the guard.
-    await env.component.decisions.decide(
-        _request("openai", "gpt-6-luna"), agent_id="a1"
-    )
-    assert len(env.fake.seen) == 1
-
-
-async def test_the_fallback_and_summary_models_are_always_allowed() -> None:
-    core = _core(models={"chat": LUNA, "summary": {"provider": "openai", "model": "s"}})
-    assert model_allowed(core, "openai", "gpt-6-luna")
-    assert model_allowed(core, "openai", "s")
-    assert not model_allowed(core, "openai", "other")
-    assert not model_allowed(core, "openrouter", "gpt-6-luna")
-
-
-async def test_a_price_over_the_limit_is_refused(providers_env: StartEnv) -> None:
-    env = await providers_env()
-    env.fake.reply(route("openai", "/decisions"), Reply("decision-openai"))
-    # gpt-6-luna decisions cost USD 0.10 per million input tokens.
-    cheap = _core(guardrails__models=[{**LUNA, "max_input_usd_per_mtok": 0.05}])
-    with guarded("a1", cheap), pytest.raises(GuardrailError) as err:
-        await env.component.decisions.decide(
-            _request("openai", "gpt-6-luna"), agent_id="a1"
-        )
-    assert err.value.code == "price_limit"
-    assert "0.05" in err.value.message
-    assert env.fake.seen == []
-    assert await _rows(env) == (0, 0)
-    enough = _core(guardrails__models=[{**LUNA, "max_input_usd_per_mtok": 0.2}])
-    with guarded("a1", enough):
-        await env.component.decisions.decide(
-            _request("openai", "gpt-6-luna"), agent_id="a1"
-        )
-    assert len(env.fake.seen) == 1
-
-
-async def test_a_price_limit_on_a_model_with_no_known_price_refuses(
-    providers_env: StartEnv,
-) -> None:
-    env = await providers_env(unknown_price_reserve_usd=0.01)
-    model = {"provider": "openrouter", "model": "vendor/unpriced"}
-    core = _core(guardrails__models=[{**model, "max_output_usd_per_mtok": 5}])
-    with guarded("a1", core), pytest.raises(GuardrailError) as err:
+    assert err.value.code == "model_unknown"
+    with pytest.raises(ModelUnknownError):
         await env.component.decisions.decide(
             _request("openrouter", "vendor/unpriced"), agent_id="a1"
         )
-    assert err.value.code == "price_unknown"
     assert env.fake.seen == []
     assert await _rows(env) == (0, 0)
+    # A known decision model goes through.
+    with guarded("a1", _core()):
+        await env.component.decisions.decide(
+            _request("openai", "gpt-6-luna"), agent_id="a1"
+        )
+    assert len(env.fake.seen) == 1
 
 
-async def test_an_unknown_price_is_logged_once(
-    providers_env: StartEnv, caplog: pytest.LogCaptureFixture
+class _OnlyOpenAI:
+    """Settings whose list of allowed models has the OpenAI models only."""
+
+    def allowed_models(self) -> tuple[str, ...]:
+        return ("openai/*",)
+
+
+@pytest.mark.parametrize(
+    ("provider", "model", "error", "settings"),
+    [
+        ("openai", "gpt-no-such-model", ModelUnknownError, None),
+        ("openrouter", "vendor/nothing", ModelUnknownError, None),
+        ("openrouter", "openai/gpt-5-mini", ModelNotAllowedError, _OnlyOpenAI()),
+    ],
+)
+async def test_a_refused_chat_model_is_never_built(
+    providers_env: StartEnv,
+    provider: str,
+    model: str,
+    error: type[Exception],
+    settings: Any,
 ) -> None:
-    env = await providers_env(unknown_price_reserve_usd=0.01)
-    model = {"provider": "openrouter", "model": "vendor/unlogged"}
-    core = _core(guardrails__models=[{**model, "max_input_usd_per_mtok": 1}])
-    for _ in range(3):
-        with guarded("a1", core), pytest.raises(GuardrailError):
-            await env.component.decisions.decide(
-                _request("openrouter", "vendor/unlogged"), agent_id="a1"
-            )
-    logged = [r for r in caplog.records if "vendor/unlogged" in r.getMessage()]
-    assert len(logged) == 1
-    assert "no known price" in logged[0].getMessage()
+    """TASK-157: each chat model of an agent (the chat model, a model
+    handler, self.ask_model, a job model, a sub-agent model) comes from
+    ``chat_model``. A refused model fails there, before any request."""
+    env = await providers_env()
+    if settings is not None:
+        env.component._settings = settings
+    with pytest.raises(error):
+        env.component.chat_model(provider, model, agent_id="a1")  # type: ignore[arg-type]
+    assert env.fake.seen == []
+    assert await _rows(env) == (0, 0)
 
 
 # ------------------------------------------------- model calls per invocation
@@ -153,7 +134,7 @@ async def test_the_model_calls_of_one_invocation_are_limited(
 ) -> None:
     env = await providers_env()
     env.fake.reply(route("openai", "/decisions"), Reply("decision-openai"))
-    core = _core(guardrails__models=[LUNA], guardrails__max_model_calls=2)
+    core = _core(guardrails__max_model_calls=2)
     with guarded("a1", core) as guard:
         for _ in range(2):
             await env.component.decisions.decide(
@@ -182,11 +163,11 @@ async def test_no_model_call_limit_is_the_default_and_the_budget_still_applies(
     providers_env: StartEnv,
 ) -> None:
     """task-52: ``max_model_calls`` is ``None`` by default. The guard sets no
-    limit for one invocation, but the allowlist, the price limits and the
-    daily budget still refuse a call before the provider gets it."""
+    limit for one invocation, but the model check and the daily budget
+    still refuse a call before the provider gets it."""
     env = await providers_env()
     env.fake.reply(route("openai", "/decisions"), Reply("decision-openai"))
-    core = _core(guardrails__models=[LUNA])
+    core = _core()
     assert core.guardrails.max_model_calls is None
     with guarded("a1", core) as guard:
         # More calls than the highest limit (200) that the core can set.
@@ -195,19 +176,11 @@ async def test_no_model_call_limit_is_the_default_and_the_budget_still_applies(
                 _request("openai", "gpt-6-luna"), agent_id="a1"
             )
         assert guard.model_calls == 201
-        with pytest.raises(GuardrailError) as err:
+        with pytest.raises(ModelUnknownError):
             await env.component.decisions.decide(
                 _request("openai", "gpt-6-other"), agent_id="a1"
             )
-        assert err.value.code == "model_not_allowed"
     assert len(env.fake.seen) == 201
-    cheap = _core(guardrails__models=[{**LUNA, "max_input_usd_per_mtok": 0.05}])
-    assert cheap.guardrails.max_model_calls is None
-    with guarded("a1", cheap), pytest.raises(GuardrailError) as err:
-        await env.component.decisions.decide(
-            _request("openai", "gpt-6-luna"), agent_id="a1"
-        )
-    assert err.value.code == "price_limit"
     env.component.meter.set_agent_budgets({"a1": 0})
     with guarded("a1", core), pytest.raises(BudgetExceededError):
         await env.component.decisions.decide(
@@ -238,7 +211,7 @@ async def test_embeddings_in_a_handler_are_not_handler_model_calls(
     the settings. The guard does not refuse it."""
     env = await providers_env()
     env.fake.reply(route("openai", "/embeddings"), Reply("embeddings-openai"))
-    core = _core(guardrails__models=[], guardrails__max_model_calls=0)
+    core = _core(guardrails__max_model_calls=0)
     with guarded("a1", core):
         await env.component.embeddings.embed(
             "openai", "text-embedding-3-small", ["a", "b"], agent_id="a1", dimensions=8

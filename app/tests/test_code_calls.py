@@ -180,7 +180,10 @@ def test_each_code_tool_has_an_out_of_scope_case_from_code() -> None:
     # (test_pin_tools.test_an_agent_cannot_touch_pins_of_another_agent).
     # operator.ask is retired: each call fails.
     pins = {"self.pin", "self.unpin", "self.list_pins"}
-    assert CODE_TOOL_NAMES - covered == filters | {"operator.ask"} | pins
+    # TASK-157: the providers component checks the model of llm.ask
+    # (test_code_llm.py); llm.list_models reads the catalogue only.
+    model_tools = {"llm.ask", "llm.list_models"}
+    assert CODE_TOOL_NAMES - covered == filters | {"operator.ask"} | pins | model_tools
     assert filters == {"peer.list"}
 
 
@@ -407,7 +410,6 @@ async def test_the_llm_tools_meet_the_approval_rules_of_the_self_tools(
     agent = await h.agent(
         kind="code",
         tools__self=True,
-        guardrails__models=[STRONG, DECIDER],
         approval__tools=[ref],
     )
     args = (
@@ -464,7 +466,6 @@ async def test_the_model_call_limit_of_one_invocation(h: Harness) -> None:
     agent = await h.agent(
         kind="code",
         tools__peer=True,
-        guardrails__models=[STRONG],
         worker={"model_calls": 2},
     )
     calls = _calls(h, agent)
@@ -482,7 +483,6 @@ async def test_a_loop_past_a_limit_writes_one_audit_row_per_limit(
     agent = await h.agent(
         kind="code",
         tools__peer=True,
-        guardrails__models=[STRONG],
         worker={"tool_calls": 30, "model_calls": 1},
     )
     calls = _calls(h, agent)
@@ -833,9 +833,7 @@ async def test_python_model_calls_meet_the_worker_limit_and_the_guard(
     """The calls run in the task of the invocation: the guard that the router
     starts for the invocation is the guard of each model call."""
     h, rig = hr
-    agent = await rig.add_agent(
-        guardrails={"models": [STRONG]}, worker={"model_calls": 2}
-    )
+    agent = await rig.add_agent(worker={"model_calls": 2})
     rig.handler(
         agent,
         code("""
@@ -941,7 +939,7 @@ def handle(inv):
 async def test_the_decision_tool_runs_from_python(hr: tuple[Harness, Rig]) -> None:
     h, rig = hr
     decider = {"provider": "openai", "model": "gpt-6-luna"}
-    agent = await rig.add_agent(guardrails={"models": [decider]})
+    agent = await rig.add_agent()
     questions = DECIDE_ACTION["questions"]
     rig.handler(
         agent,

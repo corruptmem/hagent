@@ -1,27 +1,25 @@
 """The guardrails of each handler model call (ADR 2026-11-22, task-51.4).
 
 The core of an agent sets limits that its pipeline cannot pass (design
-section 7.1). This module enforces three of them outside the agent:
+section 7.1). This module enforces one of them outside the agent:
 
-- **Model allowlist.** A handler can call only a model of
-  ``guardrails.models``, the fallback model, the summary model or a job
-  model.
-- **Price limit.** An allowlist entry can set a limit in USD for one
-  million input or output tokens. The call is refused when the price table
-  gives a higher rate for the model. When a limit is set and the price is
-  not known, the call is refused too.
 - **Model calls per invocation.** The handlers of one invocation make at
   most ``guardrails.max_model_calls`` model calls. Each retry is a call,
   because the provider bills it. When the value is ``None`` (the default,
   task-52), no limit applies for one invocation. The guard still counts
-  the calls, and the daily budget and the price limits still apply.
+  the calls, and the daily budget still applies.
+
+The core has no model allowlist and no price limits (TASK-157). The
+providers component checks each model call of an agent before any
+request: the app must know the model, and the installation setting
+``allowed_models`` must allow it (``providers/allowed_models.py``).
 
 A **guard** (``InvocationGuard``) holds the core of one invocation and its
 call counter. The router starts it for each invocation
 (``start_invocation``) and makes it current around the handler stage. The
 model tools of the fallback (``self.ask_model`` and ``self.decide``) make
-the same guard current around their calls, so they share the counter and
-the price limits. The fallback turn's own chat calls run without it.
+the same guard current around their calls, so they share the counter. The
+fallback turn's own chat calls run without it.
 Backtests and shadow runs set a guard that does not count calls.
 ``Meter.call`` (``providers/meter.py``) asks the guard before it reserves
 the cost of a chat or decision call. Embedding
@@ -38,9 +36,8 @@ retry (``providers/retry.py``).
 
 **Sub-agents** (task-51.5). The guard of a sub-agent invocation links to a
 guard of its parent (``InvocationGuard.parent``), and that one to the guard
-of its own parent. A call must pass every guard of the chain: the
-allowlist and the price limits of each ancestor, and the call count of
-each guard that counts. The link is the live guard of the parent
+of its own parent. A call must pass the call count of each guard of the
+chain that counts. The link is the live guard of the parent
 invocation when the parent waits for the sub-agent (a sub-agent handler or
 a message tool), so the calls count toward the parent invocation too.
 Else the router builds guards from the current cores of the ancestors
@@ -62,13 +59,12 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from decimal import Decimal
 from typing import TYPE_CHECKING
 
-from hagent_app.providers.errors import PriceUnknownError, ProviderError
+from hagent_app.providers.errors import ProviderError
 
 if TYPE_CHECKING:
-    from hagent_app.agents.definition import AgentDefinition, AllowedModel
+    from hagent_app.agents.definition import AgentDefinition
     from hagent_app.providers.prices import PriceTable, TokenUsage
 
 _LOG = logging.getLogger(__name__)
@@ -80,8 +76,7 @@ GUARDED_CALL_TYPES = frozenset({"chat", "decision"})
 class GuardrailError(ProviderError):
     """A guardrail of the core refused a call. ``code`` is stable.
 
-    Codes: ``model_not_allowed``, ``price_limit``, ``price_unknown`` and
-    ``model_call_limit``.
+    Code: ``model_call_limit``.
     """
 
     def __init__(self, code: str, message: str) -> None:
@@ -90,47 +85,12 @@ class GuardrailError(ProviderError):
         self.message = message
 
 
-def model_allowed(definition: AgentDefinition, provider: str, model: str) -> bool:
-    """True if a handler of the agent may use the model.
-
-    The fallback model, the summary model and the job models are always
-    allowed. Other
-    models must be in the allowlist of the core (``guardrails.models``).
-    ``AgentDefinition.allows_model`` holds the rule.
-    """
-    return definition.allows_model(provider, model)
-
-
-def allowlist_entry(
-    definition: AgentDefinition, provider: str, model: str
-) -> AllowedModel | None:
-    """The allowlist entry of the model, or ``None``."""
-    for entry in definition.guardrails.models:
-        if entry.provider == provider and entry.model == model:
-            return entry
-    return None
-
-
-def _rates(
-    prices: PriceTable, price_provider: str, model: str, usage: TokenUsage
-) -> tuple[Decimal, Decimal]:
-    """The input and output rates (USD per million tokens) of the call.
-
-    The estimate selects the price tier. Raise ``PriceUnknownError``.
-    """
-    priced = prices.cost(price_provider, model, usage)
-    if priced.rates is None:
-        msg = f"the price table gives no token rates for {price_provider}:{model}"
-        raise PriceUnknownError(msg)
-    return priced.rates.input, priced.rates.output
-
-
 @dataclass(slots=True)
 class InvocationGuard:
     """The guardrails of one invocation, and its count of model calls.
 
-    ``count_calls`` is false for backtests and shadow runs: they check the
-    allowlist and the price limits, but have no invocation to count.
+    ``count_calls`` is false for backtests and shadow runs: they have no
+    invocation to count.
     """
 
     agent_id: str
@@ -191,15 +151,8 @@ class InvocationGuard:
         distance: int = 0,
     ) -> None:
         """Check one model call against this guard only. Count nothing."""
+        del provider, model, price_provider, estimate, prices
         whose = "the core" if distance == 0 else "the core of a parent agent"
-        if not model_allowed(self.definition, provider, model):
-            raise GuardrailError(
-                "model_not_allowed",
-                f"{provider}/{model} is not in the model allowlist of {whose}",
-            )
-        entry = allowlist_entry(self.definition, provider, model)
-        if entry is not None:
-            _check_price(entry, price_provider, estimate, prices)
         if not self.count_calls:
             return
         limit = self.definition.guardrails.max_model_calls
@@ -249,66 +202,14 @@ class InvocationGuard:
         return min(rooms)
 
     def checks_only(self) -> InvocationGuard:
-        """A copy of the chain that checks models and prices, and counts
-        nothing. The fallback turn of a sub-agent runs under it."""
+        """A copy of the chain that counts nothing. The fallback turn of a
+        sub-agent runs under it."""
         return InvocationGuard(
             self.agent_id,
             self.definition,
             count_calls=False,
             parent=None if self.parent is None else self.parent.checks_only(),
         )
-
-
-def _check_price(
-    entry: AllowedModel,
-    price_provider: str,
-    estimate: TokenUsage,
-    prices: PriceTable,
-) -> None:
-    limits = (entry.max_input_usd_per_mtok, entry.max_output_usd_per_mtok)
-    if limits == (None, None):
-        return
-    try:
-        rate_in, rate_out = _rates(prices, price_provider, entry.model, estimate)
-    except PriceUnknownError as err:
-        _warn_unknown_price(price_provider, entry.model)
-        raise GuardrailError(
-            "price_unknown",
-            f"{entry.provider}/{entry.model} has a price limit, but its price "
-            "is not known",
-        ) from err
-    for kind, limit, rate in (
-        ("input", limits[0], rate_in),
-        ("output", limits[1], rate_out),
-    ):
-        if limit is not None and rate > Decimal(str(limit)):
-            raise GuardrailError(
-                "price_limit",
-                f"{entry.provider}/{entry.model} costs {rate} USD per million "
-                f"{kind} tokens; the core allows {limit}",
-            )
-
-
-# The models with a price limit whose price was unknown, logged once each.
-_UNKNOWN_PRICES: set[tuple[str, str]] = set()
-
-
-def _warn_unknown_price(price_provider: str, model: str) -> None:
-    """Log once per model that a price limit refuses calls for lack of a price.
-
-    For example the OpenRouter price list did not load yet. The rollback
-    does not count such a refusal as a pipeline failure.
-    """
-    key = (price_provider, model)
-    if key in _UNKNOWN_PRICES:
-        return
-    _UNKNOWN_PRICES.add(key)
-    _LOG.warning(
-        "guardrails: %s:%s has a price limit but no known price; handler calls "
-        "to it are refused until the price table knows it",
-        price_provider,
-        model,
-    )
 
 
 # The guard of the current task, or None outside the handler stage.
@@ -407,8 +308,8 @@ def guarded(
 def ancestor_guards(chain: list[tuple[str, AgentDefinition]]) -> InvocationGuard | None:
     """Check-only guards of the ancestors of a sub-agent.
 
-    ``chain`` lists the ancestors, the parent first. The guards check the
-    allowlists and the price limits, and count nothing.
+    ``chain`` lists the ancestors, the parent first. The guards count
+    nothing.
     """
     guard: InvocationGuard | None = None
     for agent_id, definition in reversed(chain):

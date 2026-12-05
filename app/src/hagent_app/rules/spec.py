@@ -187,9 +187,9 @@ class Include(_Spec):
 class DecisionAction(_Spec):
     """One decision request with one or more questions (design 10.3).
 
-    ``model`` is the decision model of this handler. It must be in the
-    model allowlist of the core. Without it, the handler uses the decision
-    model of the pipeline settings (``settings.decision_model``).
+    ``model`` is the decision model of this handler. Without it, the
+    handler uses the decision model of the pipeline settings
+    (``settings.decision_model``).
     """
 
     type: Literal["decision"]
@@ -269,8 +269,8 @@ class ModelAction(_Spec):
     agent. It ends with an answer (the action output) or a decline with a
     reason.
 
-    - ``model`` must be the fallback model, the summary model, or a model
-      in the model allowlist of the core.
+    - ``model`` can be any chat model that the app knows and that the
+      setting ``allowed_models`` allows (TASK-157).
     - ``tools`` names tools that the core of the agent turns on. ``["*"]``
       gives every tool that the core turns on at run time. A handler never
       gets a tool or a scope that the agent does not have.

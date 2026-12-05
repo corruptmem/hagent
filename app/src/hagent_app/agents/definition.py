@@ -14,6 +14,7 @@ The service layer checks the knowledge-store IDs against the database.
 from __future__ import annotations
 
 import fnmatch
+import logging
 import re
 from typing import Annotated, Any, Literal, Self
 
@@ -26,10 +27,13 @@ from pydantic import (
     StringConstraints,
     model_validator,
 )
+from pydantic.json_schema import SkipJsonSchema
 
 from hagent_app.agents.prompts import MAX_PROMPT_CHARS
 from hagent_app.providers.cache import CacheLifetime
 from hagent_app.providers.reasoning import ReasoningEffort
+
+_LOG = logging.getLogger(__name__)
 
 # Patterns. HA object IDs use lower-case letters, digits and underscores.
 _ENTITY_ID = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
@@ -161,6 +165,19 @@ class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
 
+_REMOVED_MODELS_NOTED: list[bool] = []
+
+
+def _note_removed_models() -> None:
+    """Log once per process that a definition held ``guardrails.models``."""
+    if not _REMOVED_MODELS_NOTED:
+        _REMOVED_MODELS_NOTED.append(True)
+        _LOG.info(
+            "a definition holds guardrails.models; TASK-157 removed the model "
+            "allowlist, so the field is ignored"
+        )
+
+
 # ---------------------------------------------------------------- models
 
 
@@ -275,8 +292,9 @@ class Models(_Model):
     the pipeline (``chat``).
 
     Other models (for example the decision model of rule handlers) are not
-    here. The core lists them in ``guardrails.models``, and the pipeline
-    chooses them (``agents/pipeline.py``).
+    here. The pipeline chooses them (``agents/pipeline.py``). Each model
+    call can use each model that the app knows and that the installation
+    setting ``allowed_models`` allows (TASK-157).
     """
 
     chat: ModelRef
@@ -827,30 +845,6 @@ class Peers(_Model):
     max_per_hour: int = Field(default=12, ge=1, le=120)
 
 
-class AllowedModel(_Model):
-    """One model that the pipeline of the agent may use (a guardrail).
-
-    The price limits are in USD for one million tokens. ``None`` sets no
-    limit. ``guardrails/runtime.py`` enforces them for each handler model
-    call. A limit on a model with no known price refuses the call.
-    """
-
-    provider: Literal["openai", "openrouter"]
-    model: ModelName
-    max_input_usd_per_mtok: float | None = Field(default=None, ge=0, le=10_000)
-    max_output_usd_per_mtok: float | None = Field(default=None, ge=0, le=10_000)
-
-
-def _distinct_models(
-    values: tuple[AllowedModel, ...],
-) -> tuple[AllowedModel, ...]:
-    keys = [(m.provider, m.model) for m in values]
-    if len(set(keys)) != len(keys):
-        msg = "the model allowlist names a model twice"
-        raise ValueError(msg)
-    return values
-
-
 class RollbackLimits(_Model):
     """The limits of the automatic pipeline rollback (task-51.4).
 
@@ -900,13 +894,14 @@ OutputKeyPattern = Annotated[str, _match(_OUTPUT_KEY_PATTERN, "output key patter
 class Guardrails(_Model):
     """The limits of the core that the agent cannot change (design 7.1).
 
-    - ``models``: the allowlist of models that handlers may use, with a
-      price limit for each. The fallback model, the summary model and the
-      job models are always allowed.
+    - ``models`` (removed, TASK-157): the old per-agent model allowlist.
+      An agent may call each model that the app knows and that the
+      installation setting ``allowed_models`` allows. A definition that
+      still holds the field loads: the field is dropped with one log line.
     - ``max_chain_depth``: the most handlers that one invocation passes.
     - ``max_model_calls``: the most model calls of handlers in one
       invocation. ``None`` (the default) sets no limit for one invocation:
-      the daily budget and the price limits still apply (task-52).
+      the daily budget still applies (task-52).
     - ``max_pipeline_changes_per_day``: the most pipeline versions that the
       agent makes in one day.
     - ``sub_agent_depth``: the nesting depth of sub-agents. 0 means that
@@ -928,9 +923,9 @@ class Guardrails(_Model):
     ``guardrails/``). Task-51.5 enforces ``sub_agent_depth``.
     """
 
-    models: Annotated[
-        tuple[AllowedModel, ...], Field(max_length=50), AfterValidator(_distinct_models)
-    ] = ()
+    # Removed (TASK-157). Old data can still hold it: the validator drops it,
+    # and no output (data, JSON, schema) shows it.
+    models: SkipJsonSchema[Any] = Field(default=None, exclude=True, repr=False)
     max_chain_depth: int = Field(default=10, ge=1, le=50)
     max_model_calls: int | None = Field(default=None, ge=0, le=100_000)
     max_pipeline_changes_per_day: int = Field(default=50, ge=0, le=1000)
@@ -970,9 +965,14 @@ class Guardrails(_Model):
             return f"the platform {platform} is not in guardrails.output_platforms"
         return None
 
-    def allows(self, provider: str, model: str) -> bool:
-        """True if the allowlist names the model."""
-        return any(m.provider == provider and m.model == model for m in self.models)
+    @model_validator(mode="after")
+    def _drop_models(self) -> Self:
+        """Drop the removed model allowlist (TASK-157) from old data: an old
+        client, an old definition version or an old agent.toml."""
+        if self.models is not None:
+            _note_removed_models()
+            object.__setattr__(self, "models", None)
+        return self
 
 
 class Summary(_Model):
@@ -1156,19 +1156,6 @@ class AgentDefinition(_Model):
             msg = "approval of services or entities needs HA read, control or outputs"
             raise ValueError(msg)
         return self
-
-    def allows_model(self, provider: str, model: str) -> bool:
-        """True if a handler may use the model (design section 7.1).
-
-        The model allowlist names it, or it is the fallback model, the
-        summary model or a job model of the core: these need no allowlist
-        entry.
-        """
-        if self.guardrails.allows(provider, model):
-            return True
-        own = [self.models.chat, self.models.summary_model]
-        own += [ref for _, ref in self.models.jobs.items()]
-        return any(m.provider == provider and m.model == model for m in own)
 
     def to_json(self) -> str:
         """The canonical JSON text, with field aliases."""

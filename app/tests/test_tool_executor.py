@@ -608,27 +608,6 @@ RULE_CASES = [
     # allowlist of the core never reaches the store.
     Case(
         "self.set_pipeline_settings",
-        {
-            "decision_model": {"provider": "openai", "model": "gpt-6-luna"},
-            "reason": "cheaper",
-        },
-        "model_not_allowed",
-        {"tools__self": True},
-    ),
-    Case(
-        "self.set_pipeline_settings",
-        {
-            "decision_model": {"provider": "openrouter", "model": "gpt-6-luna"},
-            "reason": "cheaper",
-        },
-        "model_not_allowed",
-        {
-            "tools__self": True,
-            "guardrails": {"models": [{"provider": "openai", "model": "gpt-6-luna"}]},
-        },
-    ),
-    Case(
-        "self.set_pipeline_settings",
         {"decision_model": None, "reason": "x", "agent_id": OTHER_STORE},
         "invalid_arguments",
         {"tools__self": True},
@@ -712,12 +691,6 @@ RULE_CASES = [
     # store (the fake model caller counts as a store here).
     Case(
         "self.create",
-        _rule(action=_model_action(model=STRONG)),
-        "model_not_allowed",
-        {"tools__self": True},
-    ),
-    Case(
-        "self.create",
         _rule(action=_model_action(tools=["ha.call_service"])),
         "tool_off",
         {"tools__self": True},
@@ -732,18 +705,6 @@ RULE_CASES = [
         "self.create",
         _rule(action=_model_action(skills=[{"name": "nowhere"}])),
         "skill_not_found",
-        {"tools__self": True},
-    ),
-    Case(
-        "self.create",
-        _rule(action={**DECIDE_ACTION, "model": DECIDER}),
-        "model_not_allowed",
-        {"tools__self": True},
-    ),
-    Case(
-        "self.change_pipeline",
-        {"changes": [{"op": "add", "spec": _model_rule(model=STRONG)}], "reason": "r"},
-        "model_not_allowed",
         {"tools__self": True},
     ),
     Case(
@@ -833,33 +794,20 @@ RULE_CASES = [
     ),
     Case(
         "self.ask_model",
-        {"model": STRONG, "question": "q"},
-        "model_not_allowed",
-        {"tools__self": True},
-    ),
-    # A model of the allowlist with another provider is not the same model.
-    Case(
-        "self.ask_model",
-        {
-            "model": {"provider": "openrouter", "model": STRONG["model"]},
-            "question": "q",
-        },
-        "model_not_allowed",
-        {"tools__self": True, "guardrails": {"models": [STRONG]}},
-    ),
-    Case(
-        "self.ask_model",
         {"model": STRONG, "question": "q", "agent_id": OTHER_STORE},
         "invalid_arguments",
-        {"tools__self": True, "guardrails": {"models": [STRONG]}},
-    ),
-    Case("self.ask_model", {"model": STRONG, "question": "q"}, "tool_off"),
-    Case(
-        "self.decide",
-        {"model": DECIDER, "values": {}, "questions": DECIDE_ACTION["questions"]},
-        "model_not_allowed",
         {"tools__self": True},
     ),
+    # TASK-157: the model list reads only the app catalogue, but the self
+    # group must still be on, and the arguments are checked.
+    Case("self.list_models", {}, "tool_off"),
+    Case(
+        "self.list_models",
+        {"limit": 201},
+        "invalid_arguments",
+        {"tools__self": True},
+    ),
+    Case("self.ask_model", {"model": STRONG, "question": "q"}, "tool_off"),
     Case(
         "self.decide",
         {"values": {}, "questions": DECIDE_ACTION["questions"]},
@@ -1116,12 +1064,6 @@ SUB_AGENT_CASES = [
     Case(
         "self.create_sub_agent",
         {"name": "A", "instructions": "x", "core": {"tools": {"manage": True}}},
-        "exceeds_parent",
-        PARENT_CORE,
-    ),
-    Case(
-        "self.create_sub_agent",
-        {"name": "A", "instructions": "x", "model": STRONG},
         "exceeds_parent",
         PARENT_CORE,
     ),
@@ -1651,7 +1593,11 @@ FILTER_TOOLS = {
     "self.pipeline_history": "test_pipeline_tools_use_the_invocation_agent",
     "self.diff_pipeline": "test_pipeline_tools_use_the_invocation_agent",
     "self.rollback_pipeline": "test_pipeline_tools_use_the_invocation_agent",
+    # TASK-157: it takes any decision model; the app checks the model at
+    # each call. Its scope is the invocation agent.
+    "self.set_pipeline_settings": "test_pipeline_tools_use_the_invocation_agent",
     "skill.list": "test_skill_list_uses_the_invocation_agent",
+    "self.list_models": "test_list_models_reads_the_catalogue_with_no_model_call",
     "self.list_sub_agents": "test_sub_agent_list_uses_the_invocation_agent",
     "peer.list": "test_peer_list_uses_the_invocation_agent",
 }
@@ -1662,6 +1608,7 @@ NOT_SCOPE_CODES = {"tool_off", "invalid_arguments", "unknown_tool"}
 CODE_ONLY_TOOLS = {
     "llm.ask",
     "llm.decide",
+    "llm.list_models",
     "operator.ask",
     "operator.request_call",
     # TASK-158: the pin tools. Their queries filter by the invocation agent;
@@ -1670,6 +1617,12 @@ CODE_ONLY_TOOLS = {
     "self.unpin",
     "self.list_pins",
 }
+# Tools whose model scope the providers component checks before each
+# request (TASK-157): an unknown model or a model out of allowed_models.
+# test_handlers.py (test_ask_model_and_decide_call_allowed_models_and_count_cost)
+# and test_guardrails.py (test_a_refused_chat_model_is_never_built) prove
+# that such a call never reaches the provider.
+MODEL_SCOPE_TOOLS = {"self.ask_model"}
 # Tools whose whole scope is their group: "tool_off" is their scope denial.
 GROUP_SCOPE_TOOLS = {tool.name for tool in MANAGE_TOOLS + MANAGE_CHANGE_TOOLS}
 
@@ -1677,7 +1630,9 @@ GROUP_SCOPE_TOOLS = {tool.name for tool in MANAGE_TOOLS + MANAGE_CHANGE_TOOLS}
 def test_every_tool_has_an_out_of_scope_case() -> None:
     names = {tool.name for tool in ALL_TOOLS}
     covered = {case.tool for case in CASES if case.code not in NOT_SCOPE_CODES}
-    assert names - covered == set(FILTER_TOOLS) | GROUP_SCOPE_TOOLS | CODE_ONLY_TOOLS
+    assert names - covered == (
+        set(FILTER_TOOLS) | GROUP_SCOPE_TOOLS | CODE_ONLY_TOOLS | MODEL_SCOPE_TOOLS
+    )
     for test in FILTER_TOOLS.values():
         assert test in globals()
     group_off = {case.tool for case in CASES if case.code == "tool_off"}
@@ -2321,15 +2276,14 @@ async def test_sub_agent_list_uses_the_invocation_agent(h: Harness) -> None:
 
 async def test_pipeline_tools_use_the_invocation_agent(h: Harness) -> None:
     """Task-51.1: the pipeline tools read and change the invocation agent only."""
-    agent = await h.agent(
-        tools__self=True,
-        guardrails__models=[{"provider": "openai", "model": "gpt-6-luna"}],
-    )
+    agent = await h.agent(tools__self=True, guardrails__max_chain_depth=7)
     h.reset()
     read = await h.call(agent, "self.get_pipeline", {})
     assert read.ok, read.error
-    # The tool adds the read-only parts of the core.
-    assert read.data["core"]["guardrails"]["models"][0]["model"] == "gpt-6-luna"
+    # The tool adds the read-only parts of the core (no model allowlist:
+    # TASK-157).
+    assert read.data["core"]["guardrails"]["max_chain_depth"] == 7
+    assert "models" not in read.data["core"]["guardrails"]
     assert (await h.call(agent, "self.pipeline_history", {"limit": 5})).ok
     assert (await h.call(agent, "self.diff_pipeline", {"from_version": 0})).ok
     rolled = await h.call(
@@ -2355,6 +2309,68 @@ async def test_pipeline_tools_use_the_invocation_agent(h: Harness) -> None:
     )
     assert dry.ok
     assert h.pipeline.calls == []
+
+
+async def test_a_pipeline_write_refuses_a_model_that_the_app_does_not_know(
+    h: Harness,
+) -> None:
+    """TASK-156 review S2: an unknown model fails at the write with
+    model_unknown, before the store, so that the agent can fix the ID."""
+    agent = await h.agent(tools__self=True)
+    typo = {"provider": "openai", "model": "gpt-6.2-sool"}
+    h.models.unknown = {"openai:gpt-6.2-sool"}
+    h.reset()
+    settings = await h.call(
+        agent, "self.set_pipeline_settings", {"decision_model": typo, "reason": "r"}
+    )
+    assert (settings.ok, settings.error_code) == (False, "model_unknown")
+    assert "gpt-6.2-sool" in (settings.error or "")
+    model_handler = await h.call(
+        agent,
+        "self.change_pipeline",
+        {
+            "changes": [{"op": "add", "spec": _model_rule(model=typo)}],
+            "reason": "r",
+        },
+    )
+    assert (model_handler.ok, model_handler.error_code) == (False, "model_unknown")
+    decision = _rule(
+        action={
+            "type": "decision",
+            "model": typo,
+            "questions": [{"type": "yes_no", "name": "cold", "text": "Cold?"}],
+        }
+    )
+    created = await h.call(agent, "self.create", decision)
+    assert (created.ok, created.error_code) == (False, "model_unknown")
+    assert h.pipeline.calls == []
+    assert h.store_calls() == []
+    # A known model passes.
+    h.models.unknown = set()
+    known = await h.call(
+        agent, "self.set_pipeline_settings", {"decision_model": typo, "reason": "r"}
+    )
+    assert known.ok, known.error
+
+
+async def test_list_models_reads_the_catalogue_with_no_model_call(
+    h: Harness,
+) -> None:
+    """TASK-157: the model list is read only. It passes the filters to the
+    catalogue and makes no model call."""
+    agent = await h.agent(tools__self=True)
+    h.reset()
+    result = await h.call(
+        agent,
+        "self.list_models",
+        {"provider": "openai", "text": "gpt-6", "reasoning": True, "limit": 5},
+    )
+    assert result.ok, result.error
+    assert result.data["models"][0]["model"] == "gpt-6-luna"
+    assert h.models.listed == [("openai", "gpt-6", True, 5)]
+    assert h.models.calls == []
+    assert h.store_calls() == []
+    assert h.ha.ha_commands() == []
 
 
 async def test_workspace_list_uses_the_invocation_agent(h: Harness) -> None:

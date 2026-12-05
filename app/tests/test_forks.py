@@ -529,7 +529,7 @@ def _fork_handler(**spec: Any) -> dict[str, Any]:
 async def test_a_fork_handler_answers_at_once_and_runs_in_a_fork(
     env: Env, brain: Brain
 ) -> None:
-    agent = await env.agent(guardrails__models=[STRONG])
+    agent = await env.agent()
     handler = await env.add_handler(agent, _fork_handler())
     strong = env.scripts[STRONG["model"]]
     gate = asyncio.Event()
@@ -612,7 +612,7 @@ async def _fork_step(env: Env, invocation_id: str) -> dict[str, Any]:
 async def test_a_failed_fork_handler_counts_as_a_failed_step(
     env: Env, brain: Brain
 ) -> None:
-    agent = await env.agent(guardrails__models=[STRONG])
+    agent = await env.agent()
     handler = await env.add_handler(agent, _fork_handler())
     strong = env.scripts[STRONG["model"]]
 
@@ -644,7 +644,7 @@ async def test_a_failed_fork_handler_counts_as_a_failed_step(
 
 async def test_a_handler_never_gets_the_fork_tool(env: Env, brain: Brain) -> None:
     # Review M2: a handler forks only with fork: true, under its own limits.
-    agent = await env.agent(guardrails__models=[STRONG])
+    agent = await env.agent()
     spec = _fork_handler()
     spec["action"] = {**spec["action"], "fork": False, "tools": ["*"]}
     spec["match"] = "{{ source == 'invoke' }}"
@@ -773,7 +773,7 @@ def test_a_fork_never_coalesces() -> None:
 
 
 async def test_a_fork_handler_over_the_limit_declines(env: Env, brain: Brain) -> None:
-    agent = await env.agent(guardrails__models=[STRONG])
+    agent = await env.agent()
     await env.add_handler(agent, _fork_handler())
     brain.gate = asyncio.Event()
     for _ in range(env.router.fork_room(agent.id)[1]):

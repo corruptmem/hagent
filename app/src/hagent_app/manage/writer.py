@@ -41,7 +41,7 @@ from hagent_app.agents.models import Agent, AgentError
 from hagent_app.agents.store import diff_definitions, flatten_paths, parse_definition
 from hagent_app.pipeline.author import authored
 from hagent_app.scheduler import store as scheduler_store
-from hagent_app.settings.api import apply_settings_change
+from hagent_app.settings.api import SettingsModelUnknownError, apply_settings_change
 from hagent_app.settings.model import Actor, parse_patch
 from hagent_app.settings.service import (
     SettingsConflictError,
@@ -874,6 +874,8 @@ class ManageWriterComponent:
             raise _stale(str(err)) from err
         except SettingsPersonOnlyError as err:
             raise StoreError("person_only_setting", str(err)) from err
+        except SettingsModelUnknownError as err:
+            raise StoreError(err.code, str(err)) from err
         return {"changed": sorted(values)}, entry_id
 
     # ------------------------------------------------------------ apply

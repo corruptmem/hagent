@@ -130,6 +130,15 @@ class LlmDecide(_Args):
     questions: list[Any]
 
 
+class LlmListModels(_Args):
+    """The arguments of ``llm.list_models``."""
+
+    provider: str | None = None
+    text: str | None = None
+    reasoning: bool | None = None
+    limit: int | None = None
+
+
 class OperatorAsk(_Args):
     """The arguments of ``operator.ask``."""
 

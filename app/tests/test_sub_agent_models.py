@@ -2,15 +2,16 @@
 
 The tests prove the acceptance criteria:
 
-- AC1: a model that the installation list or the agent list does not
-  allow is not on the menu. A delegation that names it is refused before
+- AC1: a model that the app does not know or that the installation list
+  does not allow is not on the menu. A delegation that names it is refused before
   any request: no model gets a call.
 - AC2: a delegation runs on the model that it picks, with the sub-agent
   meter purpose.
 - AC4: ``delegate_task`` takes a model from the menu. With no pick, the
   sub-agent runs on the chat model of the agent, not on the summary model.
-- TASK-143: a code agent has no summary model, and a job model is not on
-  the menu unless the allowlist names it.
+- TASK-143: a code agent has no summary model.
+- TASK-157: the core has no model allowlist. The menu holds the chat model
+  and each job model of the agent.
 """
 
 from __future__ import annotations
@@ -45,7 +46,6 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 CHAT = "openai/gpt-5-mini"
 SMALL = "openai/gpt-5-nano"
-JOB = "openai/gpt-5-job"
 DEEP = "openrouter/anthropic/claude-opus-5.5"
 BLOCKED = "openrouter/vendor/blocked-model"
 
@@ -53,14 +53,16 @@ BLOCKED = "openrouter/vendor/blocked-model"
 def _definition() -> AgentDefinition:
     data = definition(
         kind="code",
-        models__jobs={"advisor": {"provider": "openai", "model": "gpt-5-job"}},
-        guardrails__models=[
-            {"provider": "openai", "model": "gpt-5-nano"},
-            {"provider": "openrouter", "model": "anthropic/claude-opus-5.5"},
-            {"provider": "openrouter", "model": "vendor/blocked-model"},
+        models__jobs={
+            "compaction": {"provider": "openai", "model": "gpt-5-nano"},
+            "advisor": {"provider": "openrouter", "model": "anthropic/claude-opus-5.5"},
+            "trajectory_judge": {
+                "provider": "openrouter",
+                "model": "vendor/blocked-model",
+            },
             # The chat model again: the menu lists it once.
-            {"provider": "openai", "model": "gpt-5-mini"},
-        ],
+            "smart_search": {"provider": "openai", "model": "gpt-5-mini"},
+        },
     )
     return AgentDefinition.from_json(json.dumps(data))
 
@@ -87,17 +89,12 @@ class _Calls:
         return PurposeModel(self.model(key), PURPOSE_SUB_AGENT)
 
 
-def test_the_menu_holds_the_allowed_models_with_notes() -> None:
+def test_the_menu_holds_the_chat_and_job_models_with_notes() -> None:
     menu = model_menu(_definition(), _Calls().build)
     assert list(menu) == [CHAT, SMALL, DEEP]
     assert menu[CHAT].description == caps.MENU_NOTE_CHAT
-    assert menu[SMALL].description == caps.MENU_NOTE_ALLOWLIST
-    assert menu[DEEP].description == caps.MENU_NOTE_ALLOWLIST
-
-
-def test_a_job_model_is_not_on_the_menu() -> None:
-    """TASK-143: the advisor job model is not in the allowlist."""
-    assert JOB not in model_menu(_definition(), _Calls().build)
+    assert menu[SMALL].description == caps.MENU_NOTE_JOB.format(job="compaction")
+    assert menu[DEEP].description == caps.MENU_NOTE_JOB.format(job="advisor")
 
 
 def test_a_model_that_the_installation_refuses_is_not_on_the_menu() -> None:
@@ -115,21 +112,6 @@ def test_a_model_that_cannot_be_built_is_skipped() -> None:
         return calls.build(ref)
 
     assert list(model_menu(_definition(), build)) == [CHAT, SMALL]
-
-
-def test_an_allowlist_entry_with_a_price_limit_is_not_on_the_menu() -> None:
-    data = definition(
-        guardrails__models=[
-            {
-                "provider": "openrouter",
-                "model": "anthropic/claude-opus-5.5",
-                "max_output_usd_per_mtok": 10,
-            },
-            {"provider": "openai", "model": "gpt-5-nano"},
-        ],
-    )
-    agent = AgentDefinition.from_json(json.dumps(data))
-    assert list(model_menu(agent, _Calls().build)) == [CHAT, SMALL]
 
 
 def test_one_model_is_no_menu() -> None:

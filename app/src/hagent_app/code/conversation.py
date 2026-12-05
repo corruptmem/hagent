@@ -288,6 +288,7 @@ from hagent_app.code.waker import TurnOutcome
 from hagent_app.envs.store import CLIENT_UPDATED
 from hagent_app.guardrails.runtime import clear_context, start_invocation
 from hagent_app.pins import store as pin_store
+from hagent_app.providers.allowed_models import ModelNotAllowedError, ModelUnknownError
 from hagent_app.providers.cache import CacheTable
 from hagent_app.providers.chat import MeteredModel
 from hagent_app.providers.errors import (
@@ -339,6 +340,9 @@ PURPOSE_JOBS: dict[str, ModelJob] = {
 }
 
 _LOG = logging.getLogger(__name__)
+# The refusal fallback models that a turn could not build, by agent: the
+# warning of ``_refusal_model`` comes once for each of them.
+_WARNED_FALLBACKS: set[tuple[str, str]] = set()
 
 # The meter purpose of the model calls of a turn.
 PURPOSE = "code_turn"
@@ -2729,6 +2733,35 @@ class ConversationRunner:
             return None
         return own if own is not None else self.parts.refusal_fallback()
 
+    def _refusal_model(self, agent: Agent, *, thinking: bool = True) -> Model | None:
+        """The refusal fallback model of ``agent``, built, or ``None``.
+
+        The fallback is optional. So a fallback model that the app does not
+        know (``model_unknown``) or that ``allowed_models`` does not allow
+        does not fail the turn: the turn runs with no fallback, and the app
+        logs one warning for each agent and model. With ``thinking`` false,
+        the model gets no reasoning effort of the ``thinking`` capability
+        (``_limit`` reads only its context window)."""
+        ref = self._refusal_ref(agent)
+        if ref is None:
+            return None
+        try:
+            if thinking:
+                return self._model_of(agent, ref, cache_lifetime=None)
+            return self.parts.model_for(ref, agent.id, cache_lifetime=None)
+        except (ModelUnknownError, ModelNotAllowedError) as err:
+            key = (agent.id, f"{ref.provider}:{ref.model}")
+            if key not in _WARNED_FALLBACKS:
+                _WARNED_FALLBACKS.add(key)
+                _LOG.warning(
+                    "agent %s: the refusal fallback model %s is not usable, so "
+                    "its turns run with no fallback: %s",
+                    agent.id,
+                    key[1],
+                    err,
+                )
+            return None
+
     def _refusal(
         self, agent: Agent, chat: Model, model: Model, turn_id: int
     ) -> list[AbstractCapability[None]]:
@@ -2756,7 +2789,8 @@ class ConversationRunner:
                 )
             )
 
-        ref = self._refusal_ref(agent)
+        built = self._refusal_model(agent)
+        ref = self._refusal_ref(agent) if built is not None else None
         name = None if ref is None else f"{ref.provider}:{ref.model}"
         own = agent.definition.models.chat
         recovery = RefusalRecovery(
@@ -2766,9 +2800,8 @@ class ConversationRunner:
             primary_name=f"{own.provider}:{own.model}",
             probe_model=lambda probed: retrying_like(chat, probed),
         )
-        if ref is None:
+        if built is None:
             return [recovery]
-        built = self._model_of(agent, ref, cache_lifetime=None)
         fallback, _ = agent_model(built)
         return [
             recovery,
@@ -2911,9 +2944,9 @@ class ConversationRunner:
                 cache_lifetime=definition.models.cache_lifetime,
             )
         models = [chat, summary]
-        ref = self._refusal_ref(agent)
-        if ref is not None:
-            models.append(self.parts.model_for(ref, agent.id, cache_lifetime=None))
+        fallback = self._refusal_model(agent, thinking=False)
+        if fallback is not None:
+            models.append(fallback)
         return context_limit(models)
 
     def _compaction(  # noqa: PLR0913 - one argument for each part

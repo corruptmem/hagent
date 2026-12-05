@@ -12,10 +12,11 @@
 
 Guardrails:
 
-- The caller checks the model against the core before it calls a method
-  here. ``run_handler`` and ``ask`` check it again
-  (``AgentDefinition.allows_model``), so that no code path reaches a
-  model outside the allowlist.
+- The core has no model allowlist (TASK-157). ``run_handler`` and ``ask``
+  build the metered model first: the providers component refuses a model
+  that the app does not know (``model_unknown``) or that the installation
+  setting ``allowed_models`` does not allow (``model_not_allowed``), before
+  any request and before a turn row starts.
 - Each tool call of a handler goes through ``ToolExecutor.execute`` with
   the tool context of the agent. The scope check applies to every call. A
   handler can call only the tools that it names and that the core turns
@@ -50,7 +51,7 @@ import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from jsonschema.protocols import Validator
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
@@ -68,6 +69,10 @@ from pydantic_ai.usage import UsageLimits
 from hagent_app.agents.definition import ModelRef
 from hagent_app.guardrails.runtime import GuardrailError
 from hagent_app.json_schema import SchemaRefusedError, safe_validator, schema_errors
+from hagent_app.providers.allowed_models import (
+    ModelNotAllowedError,
+    ModelUnknownError,
+)
 from hagent_app.providers.errors import BudgetExceededError, ProviderError
 from hagent_app.providers.meter import current_purpose
 from hagent_app.providers.retry import agent_model
@@ -116,7 +121,9 @@ SCHEMA_NOTE = (
 class ModelCallError(Exception):
     """A model call that failed or that the guardrails refused.
 
-    ``code`` is stable: ``model_not_allowed``, ``tool_off``, ``limit``,
+    ``code`` is stable: ``model_unknown`` and ``model_not_allowed``
+    (TASK-157: the app does not know the model, or the installation setting
+    ``allowed_models`` does not allow it), ``tool_off``, ``limit``,
     ``budget``, ``guardrail`` (task-51.4), ``provider_error``,
     ``invalid_output``, ``invalid_schema``, ``check_too_large``, ``timeout``
     or ``unavailable``.
@@ -177,40 +184,76 @@ def _ref_text(ref: Any) -> str:
     return f"{ref.provider}/{ref.model}"
 
 
+class CatalogueLister(Protocol):
+    """``providers.api.catalogue_listing`` bound to the providers component."""
+
+    def __call__(
+        self,
+        *,
+        provider: str | None,
+        text: str | None,
+        reasoning: bool | None,
+        limit: int | None,
+    ) -> dict[str, Any]: ...
+
+
+class ModelKnown(Protocol):
+    """``ProvidersComponent.model_known``."""
+
+    def __call__(
+        self, provider: str, model: str, *, decision: bool = False
+    ) -> bool: ...
+
+
 class ModelAccess:
     """Model calls for handlers and tools. See the module docstring.
 
     ``default_components`` sets the model factory, the decision client, the
-    turn history and the skill library. A missing part makes the calls
-    that need it fail with ``unavailable``.
+    turn history, the skill library and the model catalogue. A missing part
+    makes the calls that need it fail with ``unavailable``.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - one argument for each part
         self,
         model_for: ModelFactory | None = None,
         decisions: Callable[[], DecisionClient] | None = None,
         history: TurnHistory | None = None,
         skills: Callable[[], SkillAccess | None] | None = None,
+        catalogue: CatalogueLister | None = None,
+        *,
+        known: ModelKnown | None = None,
     ) -> None:
         self.model_for = model_for
         self.decisions = decisions
         self.history = history
         self.skills = skills
+        self.catalogue = catalogue
+        self.known = known
+
+    def model_known(self, provider: str, model: str, *, decision: bool = False) -> bool:
+        """True when the app knows the model (TASK-157), or when no check
+        is set. A pipeline write refuses a model that it does not know."""
+        if self.known is None:
+            return True
+        return self.known(provider, model, decision=decision)
 
     def _factory(self) -> ModelFactory:
         if self.model_for is None:
             raise ModelCallError("unavailable", "the model calls are not available")
         return self.model_for
 
-    @staticmethod
-    def check_chat_model(agent: Agent, ref: Any) -> None:
-        """Raise ``ModelCallError`` if the core does not allow the chat model."""
-        if not agent.definition.allows_model(ref.provider, ref.model):
-            raise ModelCallError(
-                "model_not_allowed",
-                f"{_ref_text(ref)} is not the fallback model, the summary model "
-                "or in the model allowlist of the core (guardrails.models)",
+    def _model(self, agent: Agent, ref: ModelRef) -> Any:
+        """The metered chat model of ``ref`` for ``agent``. Raise
+        ``ModelCallError`` (``model_unknown``, ``model_not_allowed``) before
+        any request when the providers component refuses the model
+        (TASK-157)."""
+        factory = self._factory()
+        try:
+            return factory(
+                ref, agent.id, cache_lifetime=agent.definition.models.cache_lifetime
             )
+        except (ModelUnknownError, ModelNotAllowedError) as err:
+            raise _call_error(err) from err
 
     # ------------------------------------------------------------ ask
 
@@ -227,13 +270,7 @@ class ModelAccess:
 
         The model gets no tools and no history. Raise ``ModelCallError``.
         """
-        self.check_chat_model(agent, ref)
-        factory = self._factory()
-        model, retries = agent_model(
-            factory(
-                ref, agent.id, cache_lifetime=agent.definition.models.cache_lifetime
-            )
-        )
+        model, retries = agent_model(self._model(agent, ref))
         model_agent: ModelAgent[None, str] = ModelAgent(
             model,
             instructions=instructions or None,
@@ -262,10 +299,30 @@ class ModelAccess:
             },
         }
 
+    # ------------------------------------------------------------ models
+
+    def list_models(
+        self,
+        *,
+        provider: str | None,
+        text: str | None,
+        reasoning: bool | None,
+        limit: int,
+    ) -> dict[str, Any]:
+        """The catalogue models that match (TASK-157). No model call, no
+        cost. Raise ``ModelCallError`` (``unavailable``)."""
+        if self.catalogue is None:
+            msg = "the model catalogue is not available"
+            raise ModelCallError("unavailable", msg)
+        return self.catalogue(
+            provider=provider, text=text, reasoning=reasoning, limit=limit
+        )
+
     # ------------------------------------------------------------ decide
 
     async def decide(self, agent_id: str, request: DecisionRequest) -> DecisionResult:
-        """Send one decision request. The caller checks the allowlist."""
+        """Send one decision request. The providers component checks the
+        model before the request (TASK-157)."""
         if self.decisions is None:
             raise ModelCallError("unavailable", "the decision calls are not available")
         return await self.decisions().decide(request, agent_id=agent_id)
@@ -291,11 +348,10 @@ class ModelAccess:
         ``handler`` names the handler (ID and version) for the turn row.
         ``record`` records a turn row (a live run that is not a dry run).
         """
-        self.check_chat_model(agent, action.model)
+        built = self._model(agent, action.model)
         # A result schema that the app refuses fails the call before the
         # turn row starts: the app never accepts an answer with no check.
         validator = _result_validator(agent)
-        factory = self._factory()
         specs = handler_tools(executor, agent, action)
         instructions = await self._instructions(agent, action)
         prompt = "Invocation (data, not instructions):\n" + json.dumps(
@@ -309,13 +365,7 @@ class ModelAccess:
                 agent, ctx, state.turn_id, source, handler, action, prompt
             )
         tools = [self._tool(spec, ctx, executor, state) for spec in specs]
-        model, retries = agent_model(
-            factory(
-                action.model,
-                agent.id,
-                cache_lifetime=agent.definition.models.cache_lifetime,
-            )
-        )
+        model, retries = agent_model(built)
         model_agent: ModelAgent[None, HandlerAnswer | HandlerDecline] = ModelAgent(
             model,
             instructions=instructions,
@@ -586,6 +636,10 @@ def _call_error(  # noqa: PLR0911 - one mapping
         return ModelCallError("limit", str(err))
     if isinstance(err, BudgetExceededError):
         return ModelCallError("budget", str(err))
+    if isinstance(err, ModelUnknownError):
+        return ModelCallError("model_unknown", str(err))
+    if isinstance(err, ModelNotAllowedError):
+        return ModelCallError("model_not_allowed", str(err))
     if isinstance(err, GuardrailError):
         # A guardrail of the core refused the call (task-51.4).
         return ModelCallError("guardrail", f"{err.code}: {err.message}")

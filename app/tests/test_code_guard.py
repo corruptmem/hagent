@@ -266,10 +266,6 @@ def test_a_wider_reach_is_flagged(old: dict[str, Any], new: dict[str, Any]) -> N
             {"guardrails": {"output_platforms": ["sensor"]}},
             {"guardrails": {"output_platforms": []}},
         ),
-        (
-            {},
-            {"guardrails": {"models": [{"provider": "openai", "model": "gpt-x"}]}},
-        ),
         ({}, {"inputs": {"entities": ["sensor.x"]}}),
         ({"peers": {"max_depth": 2}}, {"peers": {"max_depth": 5}}),
         ({"peers": {"max_per_hour": 2}}, {"peers": {"max_per_hour": 50}}),

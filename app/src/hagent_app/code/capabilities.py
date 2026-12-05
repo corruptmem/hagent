@@ -132,9 +132,7 @@ PURPOSE_COMPACTION = "code_compaction"
 MENU_NOTE_CHAT = (
     "your own chat model, the default: tasks that need the same skill as you"
 )
-MENU_NOTE_ALLOWLIST = (
-    "a model of your allowlist (guardrails.models): pick it for the task that it suits"
-)
+MENU_NOTE_JOB = "your {job} job model: pick it for the task that it suits"
 # The most advisor calls of one turn.
 ADVISOR_MAX_USES = 100
 # The judge reviews the turn after each of so many model requests.
@@ -553,35 +551,31 @@ def model_menu(
     """The model menu of ``delegate_task`` (TASK-123), keyed by model key
     (``<provider>/<model>``).
 
-    The menu holds the chat model (the default of a sub-agent) and each
-    model of the agent allowlist (``guardrails.models``), each with a note.
-    A code agent has no summary model (TASK-143), and a job model is not on
-    the menu unless the allowlist names it. A model is on the menu only if
-    the agent allows it (``AgentDefinition.allows_model``) and ``build``
-    makes it. ``build`` gives the model with the sub-agent meter purpose.
-    It raises
-    ``ModelNotAllowedError`` when the installation list of allowed models
-    (TASK-109) does not allow the model, and another ``ProviderError`` when
-    it cannot make the model (for example, no API key). The menu then skips
-    the model, so one bad entry does not stop the turn. An allowlist entry
-    with a price limit stays off the menu: the helper path does not check
-    price limits (fail closed). So a model off the menu never gets a
-    request: the harness refuses its key before the delegation starts. A
-    menu with one model is no choice, so the result is then empty.
+    The menu holds the chat model (the default of a sub-agent) and each job
+    model of the agent (``models.jobs``), each with a note. The core has no
+    model allowlist (TASK-157), and the harness needs a closed menu, so the
+    menu holds the models that the agent chose in its core. A model is on
+    the menu only if ``build`` makes it. ``build`` gives the model with the
+    sub-agent meter purpose. It raises ``ModelUnknownError`` when the app
+    does not know the model, ``ModelNotAllowedError`` when the installation
+    list of allowed models (TASK-109) does not allow it, and another
+    ``ProviderError`` when it cannot make the model (for example, no API
+    key). The menu then skips the model, so one bad entry does not stop the
+    turn, and a model off the menu never gets a request: the harness refuses
+    its key before the delegation starts. A menu with one model is no
+    choice, so the result is then empty.
     """
     models = definition.models
     candidates: list[tuple[ModelRef, str]] = [
         (models.chat, MENU_NOTE_CHAT),
     ]
     candidates += [
-        (ModelRef(provider=e.provider, model=e.model), MENU_NOTE_ALLOWLIST)
-        for e in definition.guardrails.models
-        if e.max_input_usd_per_mtok is None and e.max_output_usd_per_mtok is None
+        (ref, MENU_NOTE_JOB.format(job=job)) for job, ref in models.jobs.items()
     ]
     menu: dict[str, ModelOption] = {}
     for ref, note in candidates:
         key = model_key(ref.provider, ref.model)
-        if key in menu or not definition.allows_model(ref.provider, ref.model):
+        if key in menu:
             continue
         try:
             model = build(ref)

@@ -2,6 +2,7 @@ import { appUrl } from "../base";
 import type {
   ManagedOutput,
   CacheLifetimeTable,
+  ModelCatalogue,
   LibrarySkill,
   WorkspaceFilePart,
   WorkspaceFolder,
@@ -247,6 +248,11 @@ export const api = {
   defaults: () => request<AgentDefaults>("GET", "api/agents/defaults"),
   cacheLifetimes: () =>
     request<CacheLifetimeTable>("GET", "api/agents/cache-lifetimes"),
+  modelCatalogue: (provider: Provider) =>
+    request<ModelCatalogue>(
+      "GET",
+      `api/models/catalogue?provider=${encodeURIComponent(provider)}`,
+    ),
   librarySkills: () =>
     request<{ skills: LibrarySkill[] }>(
       "GET",

@@ -369,6 +369,8 @@ CODE_READS = {
     "knowledge.list",
     "knowledge.read",
     "knowledge.search",
+    # TASK-157: reads the model catalogue of the app.
+    "llm.list_models",
     "peer.list",
     "self.list_pins",
 }
@@ -791,7 +793,9 @@ async def test_reads_run_for_real(h: Harness) -> None:
 @pytest.mark.parametrize("tool", sorted(MODEL_TOOLS))
 async def test_model_calls_run_for_real(h: Harness, tool: str) -> None:
     agent = await h.agent(
-        kind="code", mode="shadow", tools__self=True, guardrails__models=[DECIDER]
+        kind="code",
+        mode="shadow",
+        tools__self=True,
     )
     args = (
         {"model": agent.definition.models.chat.model_dump(), "question": "Warm?"}

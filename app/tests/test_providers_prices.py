@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -10,8 +11,10 @@ from typing import Any
 import httpx2
 import pytest
 from hagent_app.providers import PriceTable, PriceUnknownError, TokenUsage
-from hagent_app.providers.openrouter_prices import OpenRouterPriceRefresher
+from hagent_app.providers.catalogue import ModelCatalogue
+from hagent_app.providers.openrouter_prices import load_stored
 from hagent_app.providers.prices import Rates, from_pusd, to_pusd
+from hagent_app.providers.refresh import ModelListRefresher
 from helpers.fake_providers import OPENROUTER_BASE, OPENROUTER_KEY, Reply, route
 from helpers.providers_env import ProvidersEnv
 
@@ -113,8 +116,13 @@ async def test_refresh_stores_prices_and_updates_table(
     clock_value = [now]
     prices = env.component.meter.prices
     async with env.fake.client() as client:
-        refresher = OpenRouterPriceRefresher(
-            env.db, prices, OPENROUTER_BASE, client, clock=lambda: clock_value[0]
+        refresher = ModelListRefresher(
+            env.db,
+            prices,
+            ModelCatalogue(prices),
+            OPENROUTER_BASE,
+            client,
+            clock=lambda: clock_value[0],
         )
         assert await refresher.refresh_if_stale() is True
         assert prices.openrouter_version == now.isoformat()
@@ -142,8 +150,9 @@ async def test_refresh_rejects_empty_lists(providers_env: StartEnv) -> None:
         route("openrouter", "/embeddings/models"), Reply(json_body={"data": []})
     )
     async with env.fake.client() as client:
-        refresher = OpenRouterPriceRefresher(
-            env.db, env.component.meter.prices, OPENROUTER_BASE, client
+        prices = env.component.meter.prices
+        refresher = ModelListRefresher(
+            env.db, prices, ModelCatalogue(prices), OPENROUTER_BASE, client
         )
         with pytest.raises(ValueError, match="empty"):
             await refresher.refresh()
@@ -153,8 +162,9 @@ async def test_refresh_http_error_raises(providers_env: StartEnv) -> None:
     env = await providers_env()
     env.fake.reply(route("openrouter", "/models"), Reply(status=500, json_body={}))
     async with env.fake.client() as client:
-        refresher = OpenRouterPriceRefresher(
-            env.db, env.component.meter.prices, OPENROUTER_BASE, client
+        prices = env.component.meter.prices
+        refresher = ModelListRefresher(
+            env.db, prices, ModelCatalogue(prices), OPENROUTER_BASE, client
         )
         with pytest.raises(httpx2.HTTPStatusError):
             await refresher.refresh()
@@ -230,3 +240,28 @@ def test_uncached_input_never_goes_below_zero() -> None:
     usage = TokenUsage(input_tokens=10, cache_read_tokens=8, cache_write_tokens=5)
     assert usage.uncached_input_tokens == 0
     assert TokenUsage(input_tokens=10, cache_read_tokens=4).uncached_input_tokens == 6
+
+
+async def test_a_stored_embedding_price_needs_no_output_rate(
+    providers_env: StartEnv,
+) -> None:
+    """An embedding model has no output, so the list gives no completion
+    rate (TASK-156 review N5 applies to chat models only). A stored copy
+    prices it at the next start too."""
+    env = await providers_env()
+
+    def run(conn: Any) -> None:
+        conn.execute(
+            "INSERT INTO openrouter_prices (model, kind, pricing, fetched_at)"
+            " VALUES ('vendor/embed', 'embedding', ?, 'v'),"
+            " ('vendor/chat', 'chat', ?, 'v')",
+            (json.dumps({"prompt": "0.00000002"}), json.dumps({"prompt": "0.000002"})),
+        )
+
+    await env.db.run(run)
+    stored, _ = await load_stored(env.db)
+    prices = PriceTable(openrouter=stored, openrouter_version="v")
+    cost = prices.cost("openrouter", "vendor/embed", TokenUsage(input_tokens=1_000_000))
+    assert cost.usd == Decimal("0.02")
+    with pytest.raises(PriceUnknownError):
+        prices.cost("openrouter", "vendor/chat", TokenUsage(input_tokens=1000))

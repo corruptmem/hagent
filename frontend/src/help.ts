@@ -105,12 +105,6 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Goal verifier model",
     help: "Only for a code agent. The model that checks a claim that the goal is done (the Goal capability). When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and a judge checks each change. The model must be allowed by the settings.",
   },
-  "guardrails.models": {
-    label: "Allowed models (JSON)",
-    help: "The models that the handlers of the pipeline may use, as a JSON list. For example, the decision model of the decision rules must be in this list. Each item has a provider, a model and optional price limits in USD for one million input and output tokens. hagent refuses a handler call to a model that is not in the list, or that costs more than its limit. When a limit is set and hagent does not know the price of the model, it refuses the call too. The fallback model, the summary model and the job models are always allowed. The agent cannot change this list.",
-    example:
-      '[{"provider": "openai", "model": "gpt-6-luna", "max_input_usd_per_mtok": 2}]',
-  },
   "guardrails.max_chain_depth": {
     label: "Maximum handlers per call",
     help: "The most handlers that run in one invocation. A handler whose match is false does not count. When the limit is reached, the next handlers do not run and the fallback gets the invocation, with the reason. 1 to 50.",
@@ -419,7 +413,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "capabilities.sub_agents": {
     label: "Sub-agents",
-    help: "Code agents only. The model can give a self-contained task to a helper agent with the same tools. The helper runs on the chat model. The model can pick another allowed model for one task: the summary model or a model of the allowlist. Each tool call of the helper goes through the tool executor. The cost counts against the agent budget. On by default.",
+    help: "Code agents only. The model can give a self-contained task to a helper agent with the same tools. The helper runs on the chat model. The model can pick a job model of the agent for one task. Each tool call of the helper goes through the tool executor. The cost counts against the agent budget. On by default.",
   },
   "capabilities.dynamic_workflow": {
     label: "Dynamic workflow",
@@ -828,7 +822,7 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   },
   genai_prices_auto_update: {
     label: "Update the genai-prices data from GitHub once an hour",
-    help: "On: the app downloads the newest price data of the genai-prices project from GitHub each hour. Off: the app uses the genai-prices data that came with it. In both cases, the daily OpenRouter price list and your overrides also apply.",
+    help: "On: the app downloads the newest price data of the genai-prices project from GitHub each hour. Off: the app uses the genai-prices data that came with it. In both cases, the daily OpenRouter price list and your overrides also apply. The model list of the app also comes from this data, so with this off a new OpenAI model is known only after an app update. The default is on.",
   },
   decision_models: {
     label: "",
@@ -850,7 +844,7 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   },
   cache_lifetime_overrides: {
     label: "Lifetime table overrides",
-    help: "JSON, keyed by <provider>:<model>. An entry adds a model to the built-in table, or replaces its entry. form is openai_ttl (GPT-5.6 and later), openai_retention (earlier OpenAI models, provider openai only) or anthropic_cache_control (Anthropic models on OpenRouter). lifetimes maps each lifetime to the cache-write rate as a multiple of the input rate. default is the lifetime when the request names none. default_needs_markers is true when the provider caches with the default only at cache markers (Anthropic). An entry with no lifetimes removes the choice for a model.",
+    help: "JSON, keyed by <provider>:<model>. An entry adds a model that no family rule covers, or replaces the entry of its rule. form is openai_ttl (GPT-5.6 and later), openai_retention (earlier OpenAI models, provider openai only) or anthropic_cache_control (Anthropic models on OpenRouter). lifetimes maps each lifetime to the cache-write rate as a multiple of the input rate. default is the lifetime when the request names none. default_needs_markers is true when the provider caches with the default only at cache markers (Anthropic). An entry with no lifetimes removes the choice for a model.",
     example:
       '{"openai:<model>": {"form": "openai_ttl", "lifetimes": {"30m": 1.25, "12h": 2.5}, "default": "30m"}}',
   },
@@ -1482,7 +1476,7 @@ export const TERMS = {
   },
   "pipeline.handler_type": {
     name: "Type",
-    text: "rule: a rule with a template or python action. It answers with no model call. decision: a rule that asks the decision model of the pipeline a fixed set of questions. model: a model-call handler. It runs one model turn with a model from the allowlist of the core. The action of the current version sets the type.",
+    text: "rule: a rule with a template or python action. It answers with no model call. decision: a rule that asks the decision model of the pipeline a fixed set of questions. model: a model-call handler. It runs one model turn with a model that the app knows and allows. The action of the current version sets the type.",
   },
   "pipeline.handler_state": {
     name: "State",

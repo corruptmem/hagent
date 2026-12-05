@@ -1070,7 +1070,7 @@ async def test_the_stage_uses_one_pipeline_version_for_rules_and_model(
     version that the stage reads, also with a stale agent snapshot; the
     outcome names that version."""
     env.decisions.answers = {"cold": YesNoAnswer("cold", 0.9)}
-    stale = await env.agent(guardrails__models=[DECISION])
+    stale = await env.agent()
     assert stale.pipeline.settings.decision_model is None
     fresh = await set_decision_model(env.h.db, stale.id, DECISION)
     await env.rule(
@@ -1088,14 +1088,6 @@ async def test_the_stage_uses_one_pipeline_version_for_rules_and_model(
     assert outcome.rules_version == current.pipeline_version
     [request] = env.decisions.requests
     assert request.model.model == "gpt-6-luna"
-
-
-async def test_the_fallback_model_needs_no_allowlist_entry(env: Env) -> None:
-    """The fallback and summary models are allowed for handlers too."""
-    agent = await env.agent(guardrails__models=[])
-    chat = agent.definition.models.chat
-    assert agent.definition.allows_model(chat.provider, chat.model)
-    assert not agent.definition.allows_model("openai", "gpt-6-luna")
 
 
 async def test_the_author_is_app_unless_a_tool_sets_it(env: Env) -> None:

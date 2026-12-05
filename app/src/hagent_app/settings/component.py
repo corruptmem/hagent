@@ -74,6 +74,9 @@ class SettingsComponent:
         self._approvals_base: ApprovalsConfig | None = None
         self._pending: list[Listener] = []
         self._ha_token = ""
+        # Whether the app knows a model (the providers component, TASK-157).
+        # A save of a model setting refuses a model that it does not know.
+        self.model_known: Callable[[str, str], bool] | None = None
 
     def routes(self) -> list[web.RouteDef]:
         """The routes under ``/api/settings``."""

@@ -12,6 +12,7 @@ from hagent._call import UNSET, Unset, call
 __all__ = [
     "ask",
     "decide",
+    "list_models",
 ]
 
 
@@ -22,11 +23,10 @@ def ask(
     instructions: str | Unset | None = UNSET,
     max_output_tokens: int | Unset = UNSET,
 ) -> Any:
-    """Ask an allowed chat model one question and get its text answer. The model is your
-    chat (fallback) model, your summary model (pipeline agents), a job model (code
-    agents) or a model of your allowlist (self.get_pipeline shows
-    core.guardrails.models). It gets no tools and no history: put what it needs in
-    'question'. The call counts towards your budget.
+    """Ask a chat model one question and get its text answer. The model can be any model
+    that the app knows and that the installation setting allowed_models allows
+    (self.list_models lists them, with prices). It gets no tools and no history: put
+    what it needs in 'question'. The call counts towards your budget.
     """
     return call("llm.ask", _models.LlmAsk, locals())
 
@@ -41,7 +41,28 @@ def decide(
     rating or a score. Use it for each judgement, decision, classification or estimate.
     Each answer has a probability. Send typed questions (yes_no, choice, score) about
     'values' in one request, in the format of a decision action. The model is a decision
-    model of your allowlist; without 'model', the decision model of your pipeline
+    model that the app knows; without 'model', the decision model of your pipeline
     settings applies. The call counts towards your budget.
     """
     return call("llm.decide", _models.LlmDecide, locals())
+
+
+def list_models(
+    *,
+    provider: str | Unset | None = UNSET,
+    text: str | Unset | None = UNSET,
+    reasoning: bool | Unset | None = UNSET,
+    limit: int | Unset = UNSET,
+) -> Any:
+    """List the chat models that the app knows, for self.ask_model, a model handler or a
+    job model: provider, model ID, context window, prices in USD per million tokens
+    (input, output, cache read, cache write, or null), 'price_known' (false: a call
+    usually fails with provider_error PriceUnknownError), reasoning support and efforts,
+    the first-seen time, and 'allowed' (false: the installation setting allowed_models
+    refuses calls to it). Optional filters: provider (openai or openrouter), text
+    (matches the ID or the name), reasoning (true: only models that take a reasoning
+    effort), and limit (1 to 200, default 50). 'total' counts the matches before the
+    limit; 'sources' gives the refresh time of each source. Read only: no model call, no
+    cost.
+    """
+    return call("llm.list_models", _models.LlmListModels, locals())

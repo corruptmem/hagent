@@ -13,12 +13,13 @@ from typing import Any
 
 import pytest
 from hagent_app.providers.cache import (
-    BUILT_IN,
     CacheTable,
     CacheUse,
     entry_from_data,
     price_effect,
+    rule_entry,
 )
+from hagent_app.providers.catalogue import ModelCatalogue
 from hagent_app.providers.meter import CallSpec
 from hagent_app.providers.prices import PriceTable, TokenUsage, to_pusd
 from helpers.fake_providers import Reply, fixture, route
@@ -44,8 +45,16 @@ def test_built_in_table_covers_each_form() -> None:
     # No source confirms prompt_cache_retention through OpenRouter.
     assert table.supported("openrouter", "openai/gpt-5.5") == ()
     assert table.supported("openai", "unknown-model") == ()
-    # Each built-in entry is valid in its JSON form.
-    for key, entry in BUILT_IN.items():
+    # Each rule entry is valid in its JSON form.
+    for key in (
+        "openai:gpt-6-luna",
+        "openai:gpt-5-mini",
+        "openai:gpt-5.5",
+        "openrouter:anthropic/claude-sonnet-4.6",
+    ):
+        provider, _, model = key.partition(":")
+        entry = rule_entry(provider, model)
+        assert entry is not None
         assert (
             entry_from_data(
                 key,
@@ -60,10 +69,91 @@ def test_built_in_table_covers_each_form() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    ("provider", "model", "lifetimes"),
+    [
+        # A new model of a known family needs no code change (TASK-156).
+        ("openai", "gpt-6.2-sol", ("30m", "12h")),
+        ("openai", "gpt-6.9", ("30m", "12h")),
+        ("openai", "gpt-7-nova", ("30m", "12h")),
+        ("openai", "gpt-6.3-sol-2027-01-01", ("30m", "12h")),
+        # The version is compared as integers: 5.10 is after 5.6.
+        ("openai", "gpt-5.10", ("30m", "12h")),
+        ("openai", "gpt-5.6-sol", ("30m", "12h")),
+        ("openai", "gpt-5.4-mini", ("in_memory", "24h")),
+        ("openai", "gpt-5", ("in_memory", "24h")),
+        ("openai", "gpt-5.5-mini", ("24h",)),
+        ("openai", "gpt-4.1", ()),
+        # Only known shapes of an ID (TASK-156 review S3): the base model,
+        # the sizes, a one-word tier of GPT-5.6 and later, and a date.
+        ("openai", "gpt-6-luna-mini", ("30m", "12h")),
+        ("openai", "gpt-6.2-sol-2027-01-01", ("30m", "12h")),
+        ("openai", "gpt-5-mini-2025-08-07", ("in_memory", "24h")),
+        ("openai", "gpt-5.5-pro", ()),
+        ("openai", "gpt-5-pro", ()),
+        ("openai", "gpt-5-search-api", ()),
+        ("openai", "gpt-5-chat-latest", ()),
+        ("openai", "gpt-5-codex", ()),
+        ("openai", "gpt-5.1-codex-mini", ()),
+        ("openai", "gpt-5.5-cyber", ()),
+        ("openai", "gpt-6-cyber", ()),
+        ("openai", "gpt-6.2-sol-pro", ()),
+        ("openai", "gpt-6.2-sol-search-preview", ()),
+        ("openai", "gpt-6-audio", ()),
+        ("openai", "gpt-6-image-mini", ()),
+        # A tier before GPT-5.6 is not a known shape.
+        ("openai", "gpt-5.4-sol", ()),
+        ("openrouter", "openai/gpt-5.6-sol-pro:batch", ()),
+        ("openai", "o3", ()),
+        ("openai", "gpt-6-realtime", ()),
+        ("openai", "text-embedding-3-small", ()),
+        ("openrouter", "openai/gpt-6.2-sol", ("30m", "12h")),
+        ("openrouter", "openai/gpt-6-sol:free", ("30m", "12h")),
+        ("openrouter", "openai/gpt-5-mini", ()),
+        ("openrouter", "anthropic/claude-opus-5.5", ("5m", "1h")),
+        ("openrouter", "anthropic/claude-sonnet-9", ("5m", "1h")),
+        ("openrouter", "anthropic/claude-3-haiku", ("5m", "1h")),
+        ("openrouter", "anthropic/claude-3.5-sonnet:beta", ("5m", "1h")),
+        # Claude before 3 takes no cache_control (review N2).
+        ("openrouter", "anthropic/claude-2", ()),
+        ("openrouter", "anthropic/claude-2.1", ()),
+        ("openrouter", "anthropic/claude-instant-1", ()),
+        ("openrouter", "meta-llama/llama-4", ()),
+    ],
+)
+def test_family_rules(provider: str, model: str, lifetimes: tuple[str, ...]) -> None:
+    assert CacheTable().supported(provider, model) == lifetimes
+
+
+def test_a_rule_applies_only_to_a_catalogue_model() -> None:
+    """TASK-156 AC #2 (review S3): family rules plus catalogue membership.
+    The genai-prices snapshot is in the catalogue, so the built-in models
+    keep their entries with no OpenRouter list."""
+    table = CacheTable(catalogue=ModelCatalogue(PriceTable()))
+    assert table.supported("openai", "gpt-6.2-sol") == ("30m", "12h")
+    assert table.supported("openai", "gpt-6-luna") == ("30m", "12h")
+    # A dated snapshot of a catalogue model, and an OpenRouter variant.
+    assert table.supported("openai", "gpt-6.2-sol-2027-01-01") == ("30m", "12h")
+    assert table.supported("openrouter", "openai/gpt-6-sol:free") == ("30m", "12h")
+    assert table.supported("openrouter", "anthropic/claude-opus-5.5") == (
+        "5m",
+        "1h",
+    )
+    # A typing error matches the rule, but is not in the catalogue.
+    assert table.supported("openai", "gpt-6.2-sool") == ()
+    assert table.supported("openai", "gpt-6-lunaa") == ()
+    assert table.supported("openrouter", "anthropic/claude-opus-5.5-typo") == ()
+    # An override applies with no catalogue entry.
+    table.set_overrides(
+        {"openai:gpt-6.2-sool": {"form": "openai_ttl", "lifetimes": {"30m": 1.25}}}
+    )
+    assert table.supported("openai", "gpt-6.2-sool") == ("30m",)
+
+
 def test_overrides_add_replace_and_remove() -> None:
     table = CacheTable(
         {
-            "openai:gpt-6.9": {
+            "openai:custom-model": {
                 "form": "openai_ttl",
                 "lifetimes": {"30m": 1.25, "12h": 3},
                 "default": "30m",
@@ -75,13 +165,13 @@ def test_overrides_add_replace_and_remove() -> None:
             },
         }
     )
-    assert table.supported("openai", "gpt-6.9") == ("30m", "12h")
+    assert table.supported("openai", "custom-model") == ("30m", "12h")
     assert table.supported("openai", "gpt-6-luna") == ("30m",)
     assert table.supported("openrouter", "anthropic/claude-sonnet-4.6") == ()
     # set_overrides replaces the whole override layer.
     table.set_overrides({})
     assert table.supported("openai", "gpt-6-luna") == ("30m", "12h")
-    assert table.supported("openai", "gpt-6.9") == ()
+    assert table.supported("openai", "custom-model") == ()
 
 
 @pytest.mark.parametrize(
@@ -136,7 +226,7 @@ def test_price_effect_text() -> None:
     )
     assert price_effect("1h", Decimal(2)) == "1 hour: cache writes cost 2x input"
     assert price_effect("24h", Decimal(1)) == "24 hours: no cache-write charge"
-    data = CacheTable().to_data()
+    data = CacheTable(catalogue=ModelCatalogue(PriceTable())).to_data()
     luna = data["models"]["openai:gpt-6-luna"]
     assert luna["default"] == "30m"
     assert [x["effect"] for x in luna["lifetimes"]] == [
@@ -248,7 +338,9 @@ async def test_openrouter_anthropic_sends_cache_control_ttl(
         ("openrouter", "anthropic/claude-sonnet-4.6", None),
         # Not in the table, or not supported: nothing is sent.
         ("openrouter", "openai/gpt-5.5", "24h"),
-        ("openai", "unknown-model", "12h"),
+        # A known model with no cache rule (TASK-157: an unknown model now
+        # fails before the request).
+        ("openai", "gpt-4.1", "12h"),
         ("openai", "gpt-6-luna", "24h"),
     ],
 )

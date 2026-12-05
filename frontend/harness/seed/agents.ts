@@ -48,13 +48,6 @@ function definition(change: Partial<AgentDefinition>): AgentDefinition {
   return {
     ...DEFAULTS,
     models: { ...DEFAULTS.models, chat: MODEL },
-    guardrails: {
-      ...DEFAULTS.guardrails,
-      models: [
-        { provider: "openrouter", model: "vendor/model-large" },
-        { provider: "openrouter", model: "vendor/model-mini" },
-      ],
-    },
     tools: {
       ...DEFAULTS.tools,
       ha: { level: "read", scope: ALL, services: [] },

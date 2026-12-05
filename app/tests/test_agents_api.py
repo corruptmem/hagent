@@ -16,6 +16,8 @@ from hagent_app.app import App, AppContext
 from hagent_app.config import Config
 from hagent_app.http import ChangeEvent, HttpServer
 from hagent_app.providers.cache import CacheTable
+from hagent_app.providers.catalogue import ModelCatalogue
+from hagent_app.providers.prices import PriceTable
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
 
@@ -65,7 +67,12 @@ class Api:
 
 
 # The lifetime table of the cache tests (task-29).
-CACHE_TABLE = CacheTable()
+# The catalogue lists the models of the table (TASK-156).
+CACHE_TABLE = CacheTable(catalogue=ModelCatalogue(PriceTable()))
+
+
+# A model ID that the app does not know.
+TYPO = "gpt-6.2-sool"
 
 
 @pytest.fixture
@@ -78,6 +85,8 @@ async def api(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Api]:
         default_budget=lambda: 0.75,
         cache_table=CACHE_TABLE,
         default_cache_lifetime=lambda: "12h",
+        # The app knows each model but this typing error (TASK-157).
+        model_known=lambda _provider, model: model != TYPO,
     )
     http.add_routes(agents.routes())
     events: list[ChangeEvent] = []
@@ -121,6 +130,30 @@ async def test_create_rejects_invalid_definition(api: Api) -> None:
     assert data["error"]["code"] == "definition_invalid"
     assert data["error"]["details"][0]["msg"]
     assert await api.stores() == []
+
+
+async def test_a_save_refuses_a_model_that_the_app_does_not_know(api: Api) -> None:
+    """TASK-156 review S2: a typing error in a model fails at the save
+    (model_unknown), not at each turn."""
+    typo = {"provider": "openai", "model": TYPO}
+    status, data = await api.call(
+        "POST", "/api/agents", {"definition": definition(models={"chat": typo})}
+    )
+    assert status == 422
+    assert data["error"]["code"] == "definition_invalid"
+    assert data["error"]["details"] == [
+        {
+            "loc": ["models", "chat"],
+            "msg": data["error"]["details"][0]["msg"],
+            "type": "model_unknown",
+        }
+    ]
+    assert TYPO in data["error"]["details"][0]["msg"]
+    agent = await api.create()
+    status, data = await api.put(agent, models__summary=typo)
+    assert status == 422
+    assert data["error"]["details"][0]["type"] == "model_unknown"
+    assert data["error"]["details"][0]["loc"] == ["models", "summary"]
 
 
 async def test_create_rejects_unknown_store(api: Api) -> None:
@@ -261,7 +294,9 @@ async def test_a_definition_from_before_reasoning_effort_loads_and_saves_unchang
 
 
 async def test_the_core_fields_round_trip_through_the_api(api: Api) -> None:
-    """Task-51.1: skills, guardrails and the wake-up save and load."""
+    """Task-51.1: skills, guardrails and the wake-up save and load. TASK-157:
+    an old client that still sends the model allowlist is accepted, and the
+    app drops the field."""
     agent = await api.create(
         skills=[{"name": "heating-review", "version": 2}],
         guardrails={
@@ -278,8 +313,13 @@ async def test_the_core_fields_round_trip_through_the_api(api: Api) -> None:
     )
     d = agent["definition"]
     assert d["skills"] == [{"name": "heating-review", "version": 2}]
-    assert d["guardrails"]["models"][0]["max_input_usd_per_mtok"] == 1
+    assert "models" not in d["guardrails"]
     assert d["guardrails"]["max_chain_depth"] == 4
+    status, again = await api.put(
+        agent, guardrails__models=[{"provider": "acme", "model": "x"}]
+    )
+    assert status == 200, again
+    assert "models" not in again["definition"]["guardrails"]
     assert d["wake_up"] == {"min_interval_seconds": 7200, "note": "Check the pipeline."}
     assert agent["prompts"]["review_prompt"]["level"] == "agent"
     status, bad = await api.put(agent, wake_up__min_interval_seconds=10)
@@ -297,16 +337,6 @@ async def test_reasoning_effort_is_validated(api: Api) -> None:
     assert ["models", "chat", "reasoning_effort"] in [
         e["loc"] for e in data["error"]["details"]
     ]
-    status, data = await api.put(
-        agent,
-        guardrails__models=[
-            {"provider": "openai", "model": "gpt-6-luna", "reasoning_effort": "low"}
-        ],
-    )
-    assert status == 422
-    assert ["guardrails", "models", 0, "reasoning_effort"] in [
-        e["loc"] for e in data["error"]["details"]
-    ]
     for value in ("minimal", "low", "medium", "high", None):
         status, agent = await api.put(agent, models__chat__reasoning_effort=value)
         assert status == 200, agent
@@ -314,7 +344,8 @@ async def test_reasoning_effort_is_validated(api: Api) -> None:
     status, schema = await api.call("GET", "/api/agents/schema")
     ref = schema["$defs"]["ModelRef"]["properties"]["reasoning_effort"]
     assert ref["anyOf"][0]["enum"] == ["minimal", "low", "medium", "high"]
-    assert "reasoning_effort" not in schema["$defs"]["AllowedModel"]["properties"]
+    assert "AllowedModel" not in schema["$defs"]
+    assert "models" not in schema["$defs"]["Guardrails"]["properties"]
 
 
 async def test_edit_checks_base_version(api: Api) -> None:

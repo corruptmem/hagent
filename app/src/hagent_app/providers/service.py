@@ -9,6 +9,8 @@ start. Other components use it for model calls:
   config (TASK-76). A read timeout above the request limit is cut to the
   limit, with a warning at start.
 - ``cache_table`` is the prompt cache lifetime table (``cache.py``).
+- ``catalogue`` is the model catalogue (``catalogue.py``), and ``routes``
+  gives its management routes (``api.py``).
 - ``decisions.decide(request, agent_id=...)`` sends a decision request.
 - ``embeddings.embed(provider, model, texts, agent_id=...)`` creates
   embeddings.
@@ -27,11 +29,17 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Protocol, cast
 
 import httpx2
+from aiohttp import web
 from genai_prices import UpdatePrices
 from pydantic_ai.settings import ModelSettings
 
-from hagent_app.providers.allowed_models import ModelNotAllowedError, model_allowed
+from hagent_app.providers.allowed_models import (
+    ModelNotAllowedError,
+    ModelUnknownError,
+    model_allowed,
+)
 from hagent_app.providers.cache import CacheTable
+from hagent_app.providers.catalogue import ModelCatalogue
 from hagent_app.providers.chat import MeteredModel, build_chat_model
 from hagent_app.providers.config import (
     ConfigKeySource,
@@ -45,20 +53,18 @@ from hagent_app.providers.decisions import (
     decision_models,
 )
 from hagent_app.providers.embeddings import EmbeddingAdapter
+from hagent_app.providers.errors import PriceUnknownError
 from hagent_app.providers.http import DEFAULT_TIMEOUT, ProviderHTTP
 from hagent_app.providers.meter import BudgetLookup, Clock, Meter, local_now
-from hagent_app.providers.openrouter_prices import (
-    FIRST_CHECK_DELAY,
-    OpenRouterPriceRefresher,
-    load_stored,
-)
-from hagent_app.providers.prices import PriceTable
+from hagent_app.providers.openrouter_prices import load_facts, load_stored
+from hagent_app.providers.prices import PriceTable, TokenUsage
 from hagent_app.providers.reasoning import (
     SummaryFallbackModel,
     SummaryRefusals,
     effort_applies,
     reasoning_settings,
 )
+from hagent_app.providers.refresh import FIRST_CHECK_DELAY, ModelListRefresher
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -79,6 +85,19 @@ class PriceUpdater(Protocol):
     def stop(self) -> object: ...
 
 
+def _genai_updater() -> PriceUpdater:
+    """The genai-prices update. It reads ``UpdatePrices`` at each call, so
+    that the tests can replace it (``tests/conftest.py``): the auto-update
+    is on by default, and no test may fetch from GitHub."""
+    return UpdatePrices()
+
+
+def _vendor_price(source: str) -> bool:
+    """True for a genai-prices price of the vendor of an OpenRouter ID
+    (``genai-prices:<vendor>``), not of OpenRouter itself."""
+    return source.startswith("genai-prices:") and source != "genai-prices:openrouter"
+
+
 class ProvidersComponent:
     """Provider adapters, price table and budgets."""
 
@@ -92,14 +111,14 @@ class ProvidersComponent:
         clock: Clock = local_now,
         refresh_delay: float = FIRST_CHECK_DELAY,
         settings: SettingsComponent | None = None,
-        price_updater: Callable[[], PriceUpdater] = UpdatePrices,
+        price_updater: Callable[[], PriceUpdater] | None = None,
     ) -> None:
         self._external_client = http_client
         self._keys_override = keys
         self._clock = clock
         self._refresh_delay = refresh_delay
         self._client: httpx2.AsyncClient | None = None
-        self._refresher: OpenRouterPriceRefresher | None = None
+        self._refresher: ModelListRefresher | None = None
         self._config: ProvidersConfig | None = None
         self._meter: Meter | None = None
         self._decisions: DecisionAdapter | None = None
@@ -107,14 +126,17 @@ class ProvidersComponent:
         self._keys: KeySource | None = None
         self.decision_models: list[DecisionModel] = []
         self._settings = settings
-        self._make_updater = price_updater
+        self._make_updater = price_updater or _genai_updater
         self._updater: PriceUpdater | None = None
         self._prices: PriceTable | None = None
         self._base: ProvidersConfig | None = None
         self._unsubscribe: Callable[[], None] | None = None
         # Built-in entries before start, so the agents API can check a
         # definition at any time.
-        self.cache_table = CacheTable()
+        # The model catalogue (TASK-156). It lists models from genai-prices
+        # before start; the OpenRouter part loads at start.
+        self.catalogue = ModelCatalogue()
+        self.cache_table = CacheTable(catalogue=self.catalogue)
         self._default_cache_lifetime: str | None = None
         # The chat models that refused a reasoning summary (``reasoning.py``).
         self.summary_refusals = SummaryRefusals()
@@ -144,6 +166,8 @@ class ProvidersComponent:
         stored, version = await load_stored(ctx.db)
         prices = PriceTable(config.price_overrides, stored, version)
         self._prices = prices
+        self.catalogue.prices = prices
+        self.catalogue.set_openrouter(await load_facts(ctx.db))
         self._meter = Meter(ctx.db, config, prices, self._keys, self._clock)
         self._meter.budget_lookup = _definition_budgets(ctx)
         cleared = await self._meter.clear_reservations()
@@ -153,12 +177,15 @@ class ProvidersComponent:
             timeout=DEFAULT_TIMEOUT
         )
         http = ProviderHTTP(config, self._keys, self._client)
-        self._decisions = DecisionAdapter(http, self._meter, self.check_allowed)
+        self._decisions = DecisionAdapter(
+            http, self._meter, self.check_decision_allowed
+        )
         self._embeddings = EmbeddingAdapter(http, self._meter)
         if config.refresh_openrouter_prices:
-            self._refresher = OpenRouterPriceRefresher(
+            self._refresher = ModelListRefresher(
                 ctx.db,
                 prices,
+                self.catalogue,
                 config.base_url("openrouter"),
                 self._client,
                 clock=self._clock,
@@ -236,14 +263,99 @@ class ProvidersComponent:
             raise NotStartedError(self.name)
         return self._embeddings
 
-    def check_allowed(self, provider: str, model: str, agent_id: str | None) -> None:
-        """Raise ``ModelNotAllowedError`` when the installation list of
-        allowed models (TASK-109) does not allow a model call that the app
-        charges to an agent. A call of no agent passes."""
-        if agent_id is None or self._settings is None:
+    async def refresh_catalogue(self) -> bool:
+        """Fetch the OpenRouter model lists now. Return false when the
+        refresh is off (``refresh_openrouter_prices``) or failed; the
+        catalogue then records the failure."""
+        if self._refresher is None:
+            return False
+        return await self._refresher.refresh_safely()
+
+    @property
+    def catalogue_refresh_enabled(self) -> bool:
+        """True when the app fetches the OpenRouter model lists."""
+        return self._refresher is not None
+
+    def model_allowed(self, provider: str, model: str) -> bool:
+        """True when the installation list of allowed models allows the
+        model (no list: each model)."""
+        if self._settings is None:
+            return True
+        return model_allowed(self._settings.allowed_models(), provider, model)
+
+    def routes(self) -> list[web.RouteDef]:
+        """The model catalogue routes (``docs/api.md``, "Models")."""
+        from hagent_app.providers.api import CatalogueApi  # noqa: PLC0415
+
+        return CatalogueApi(self).routes()
+
+    def price_known(self, provider: str, model: str) -> bool:
+        """True when the price table prices a chat call to the model (an
+        unknown or dynamic price: false)."""
+        if self._prices is None:
+            return False
+        try:
+            self._prices.cost(provider, model, TokenUsage())
+        except PriceUnknownError:
+            return False
+        return True
+
+    def model_known(self, provider: str, model: str, *, decision: bool = False) -> bool:
+        """True when the app knows the model (``allowed_models.py``)."""
+        if self.catalogue.get(provider, model) is not None:
+            return True
+        if self.cache_table.has_override(provider, model):
+            return True
+        if decision and any(
+            m.provider == provider and m.model == model for m in self.decision_models
+        ):
+            return True
+        prices = self._prices
+        if prices is None:
+            return False
+        price_providers = [provider]
+        if decision and provider == "openai":
+            price_providers.insert(0, "openai-decisions")
+        for price_provider in price_providers:
+            try:
+                priced = prices.cost(price_provider, model, TokenUsage())
+            except PriceUnknownError:
+                continue
+            if provider == "openrouter" and _vendor_price(priced.source):
+                # genai-prices matches "<vendor>/<model>" under the vendor by
+                # a rule, so a near miss ("claude-opus-5.5-typo") gets the
+                # price of the vendor model. OpenRouter then has no such ID.
+                continue
+            return True
+        return False
+
+    def check_allowed(
+        self,
+        provider: str,
+        model: str,
+        agent_id: str | None,
+        *,
+        decision: bool = False,
+    ) -> None:
+        """Check a model call that the app charges to an agent, before any
+        request. Raise ``ModelUnknownError`` when the app does not know the
+        model (TASK-157), and ``ModelNotAllowedError`` when the installation
+        list of allowed models (TASK-109) does not allow it. A call of no
+        agent passes."""
+        if agent_id is None:
+            return
+        if not self.model_known(provider, model, decision=decision):
+            raise ModelUnknownError(provider, model)
+        if self._settings is None:
             return
         if not model_allowed(self._settings.allowed_models(), provider, model):
             raise ModelNotAllowedError(provider, model)
+
+    def check_decision_allowed(
+        self, provider: str, model: str, agent_id: str | None
+    ) -> None:
+        """``check_allowed`` for a decision model."""
+        self.check_allowed(provider, model, agent_id, decision=True)
 
     def chat_model(
         self,
@@ -316,6 +428,7 @@ class ProvidersComponent:
             reasoning_effort_sent=reasoning_effort is not None
             and effort_applies(inner),
             stream=True,
+            catalogue=self.catalogue,
         )
 
 

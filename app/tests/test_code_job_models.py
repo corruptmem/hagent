@@ -92,29 +92,22 @@ def test_a_pipeline_agent_keeps_its_summary_model() -> None:
     assert d.models.summary_model.model == "gpt-5-nano"
 
 
-def test_a_job_model_is_an_own_model_of_the_agent() -> None:
-    """As the summary model was: a job model needs no allowlist entry."""
-    d = _code(jobs={"smart_search": SMALL})
-    assert d.allows_model("openrouter", "vendor/small")
-    assert not d.allows_model("openrouter", "vendor/other")
-
-
 def test_the_installation_list_checks_each_job_model() -> None:
     d = _code(jobs={"advisor": SMALL, "goal_verify": NANO})
     errors = definition_errors(("openai/*",), d)
     assert [e["loc"] for e in errors] == [["models", "jobs", "advisor"]]
 
 
-def test_a_sub_agent_job_model_must_be_allowed_by_the_parent() -> None:
+def test_a_sub_agent_job_model_has_no_bound() -> None:
+    """TASK-157: models have no bound. The providers component checks each
+    model at each call."""
+
     def model_locs(errors: list[dict[str, Any]]) -> list[Any]:
         return [e["loc"] for e in errors if e["loc"][0] == "models"]
 
     parent = _code()
     child = _code(jobs={"trajectory_judge": SMALL})
-    errors = bound_errors(child, parent)
-    assert model_locs(errors) == [["models", "jobs", "trajectory_judge"]]
-    allowed = _code(jobs={"trajectory_judge": SMALL})
-    assert model_locs(bound_errors(child, allowed)) == []
+    assert model_locs(bound_errors(child, parent)) == []
 
 
 def test_the_chat_compaction_job_writes_the_epoch_summary() -> None:

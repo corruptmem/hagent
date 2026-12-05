@@ -10,6 +10,7 @@ from typing import Any
 
 import httpx2
 import pytest
+from hagent_app.providers import service as providers_service
 from hagent_app.storage import database
 from hagent_app.storage.migrate import migrate
 from helpers.fake_ha import FakeHA
@@ -45,6 +46,25 @@ def _migrate_from_template(conn: sqlite3.Connection) -> list[int]:
 def _template_database() -> Iterator[None]:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(database, "migrate", _migrate_from_template)
+        yield
+
+
+class _NoPriceUpdate:
+    """Stands in for genai-prices ``UpdatePrices``: it never fetches."""
+
+    def start(self) -> None:
+        return None
+
+    def stop(self) -> None:
+        return None
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _no_genai_prices_fetch() -> Iterator[None]:
+    """The setting ``genai_prices_auto_update`` is on by default, and no
+    test may fetch the genai-prices data from GitHub."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(providers_service, "UpdatePrices", _NoPriceUpdate)
         yield
 
 

@@ -61,7 +61,7 @@ backup_exclude:
 options:
   log_level: info
   providers:
-    genai_prices_auto_update: false
+    genai_prices_auto_update: true
   link:
     discovery: true
   states: {}

@@ -105,6 +105,7 @@ async def _start(
     providers = ProvidersComponent(
         http_client=fake.client(), settings=settings, price_updater=FakeUpdater
     )
+    settings.model_known = providers.model_known
     http = HttpServer()
     http.add_routes(settings.routes())
     await settings.start(ctx)
@@ -351,12 +352,42 @@ async def test_decision_models_extend_the_built_in_list(env: Env) -> None:
     assert len(env.providers.decision_models) == len(DEFAULT_DECISION_MODELS) + 1
 
 
+@pytest.mark.parametrize("name", ["refusal_fallback_model", "guard_judge_model"])
+async def test_a_model_setting_refuses_a_model_that_the_app_does_not_know(
+    env: Env, name: str
+) -> None:
+    """TASK-156 review S1: a typing error in a model setting fails at the
+    save, not at each turn."""
+    status, body = await env.request(
+        "PATCH",
+        "/api/settings",
+        {name: {"provider": "openai", "model": "gpt-6.2-sool"}},
+    )
+    assert status == 422
+    assert body["error"]["code"] == "model_unknown"
+    assert body["error"]["details"][0]["loc"] == [name]
+    _, view = await env.request("GET", "/api/settings")
+    assert view["settings"][name] is None
+    status, body = await env.request(
+        "PATCH", "/api/settings", {name: {"provider": "openai", "model": "gpt-6.2-sol"}}
+    )
+    assert status == 200
+    assert body["settings"][name] == {"provider": "openai", "model": "gpt-6.2-sol"}
+    # A reset names no model.
+    status, _ = await env.request("PATCH", "/api/settings", {name: None})
+    assert status == 200
+
+
 async def test_genai_auto_update_toggle(env: Env) -> None:
+    # On by default (TASK-156 review S5): the start began one update.
+    started = list(FakeUpdater.instances)
+    assert [u.running for u in started[-1:]] == [True]
     FakeUpdater.instances.clear()
+    await env.request("PATCH", "/api/settings", {"genai_prices_auto_update": False})
+    assert FakeUpdater.instances == []
+    assert started[-1].running is False
     await env.request("PATCH", "/api/settings", {"genai_prices_auto_update": True})
     assert [u.running for u in FakeUpdater.instances] == [True]
-    await env.request("PATCH", "/api/settings", {"genai_prices_auto_update": False})
-    assert [u.running for u in FakeUpdater.instances] == [False]
 
 
 @pytest.mark.parametrize(

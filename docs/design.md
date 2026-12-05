@@ -236,7 +236,7 @@ API keys. An agent with the `manage` group can change the other settings.
 |---|---|
 | Name and instructions | What the agent is for, in plain text. The instructions are the fallback instructions. |
 | Models | The fallback model (`models.chat`), and an optional low-cost model for compaction summaries. The summary model defaults to the fallback model. Only a pipeline agent has a summary model. A code agent has an optional model for each **job** instead (`models.jobs`, TASK-143). A job is a part of a code turn that makes model calls of its own: the turn compaction, the chat compaction, the advisor, the trajectory judge, the smart search, the file understanding and the goal verifier. A job with no model uses the fallback model (design-code-first section 19). Each model has a provider and an optional reasoning effort (section 16). The decision model of rule handlers is a pipeline setting (section 7.4). |
-| Guardrails | The model allowlist: the models that handlers may use, each with optional input and output price limits. The fallback model, the summary model and the job models are always allowed, also as handler models. The recursion limits: the handler chain depth (default 10), the model calls of handlers in one invocation (default: no limit, because the daily budget limits the cost), the pipeline changes in one day (default 50), and the nesting depth of sub-agents (default 0), and the number of managed outputs (default 100, section 11). The limits of the automatic pipeline rollback. The app enforces them outside the agent (section 7.5). The budget, scopes and approval rules are guardrails too. |
+| Guardrails | The recursion limits: the handler chain depth (default 10), the model calls of handlers in one invocation (default: no limit, because the daily budget limits the cost), the pipeline changes in one day (default 50), and the nesting depth of sub-agents (default 0), and the number of managed outputs (default 100, section 11). The limits of the automatic pipeline rollback. The app enforces them outside the agent (section 7.5). The budget, scopes and approval rules are guardrails too. |
 | Inputs | Entities or devices whose current values go into every invocation. |
 | Outputs | Entities that the agent may set. |
 | Result type | `none`, `text`, or `structured` with a JSON schema. |
@@ -399,7 +399,7 @@ configuration (table `pipeline_versions`, migration 1300):
 | Part | Content |
 |---|---|
 | Handlers | The ordered list of handlers. Each handler has a version and a state (`draft`, `shadow`, `active` or `off`). The action type of the handler sets its **handler type**: a rule handler (template or python action), a decision-model handler (decision action), a model-call handler (model action) or a sub-agent handler (sub_agent action, section 7.6). Section 10 describes them. |
-| Settings | The settings of the handlers. `decision_model` is the decision model of the decision actions of rule handlers (section 10.3). It must be in the model allowlist of the core. |
+| Settings | The settings of the handlers. `decision_model` is the decision model of the decision actions of rule handlers (section 10.3). It can be any decision model that the app knows (section 16). |
 
 The latest version is the current version. A version never changes. Each
 version records a reason and an author: `agent` (the agent itself),
@@ -415,11 +415,9 @@ A **rollback** makes the content of an older version current again, as a
 new version. Each rule of the target version gets back its order, rule
 version and state, and a deleted rule comes back. A rule that the target
 version does not hold is deleted; its versions and statistics stay, so a
-later rollback can bring it back. The settings come back too. A rollback
-never restores a model that the current core forbids: the app refuses a
-target version that breaks the current core, for example a decision model
-that the allowlist no longer holds, or an active or shadow handler whose own
-model it no longer holds (section 7.5).
+later rollback can bring it back. The settings come back too. The core
+has no model list (TASK-157), so a rollback does not check the models. The
+providers component checks each model at each call.
 
 The agent reads, compares and rolls back its pipeline, and changes its
 settings, with the `self` pipeline tools. `self.change_pipeline` applies
@@ -440,18 +438,16 @@ No tool and no handler can pass them.
 
 | Guardrail | Where the app enforces it | What happens past the limit |
 |---|---|---|
-| Model allowlist | The meter, before the cost reservation of each chat or decision call of a handler. | The app refuses the call before it reaches the provider. The handler fails with the reason `guardrail model_not_allowed`. |
-| Price limit | The same check. The price table gives the input and output rates of the model, in USD for one million tokens. | The app refuses a model with a higher rate (`price_limit`). It also refuses a model with a price limit but no known price (`price_unknown`). |
-| Model calls per invocation | The same check. A **guard** holds the core of the invocation and counts the model calls of its handlers and of the `self.ask_model` and `self.decide` tools. Each retry is a call. The limit is optional. With no limit (the default), the guard refuses no call for this reason. The budget and the price limits still apply. | The app refuses the call (`model_call_limit`). The handler fails, or the tool returns the error `guardrail`. |
+| Known and allowed model | The providers component, before each chat or decision request that the app charges to an agent (TASK-157). | The app refuses a model that it does not know (`model_unknown`) or that the setting `allowed_models` does not allow (`model_not_allowed`), before the request. The handler fails, or the tool returns the error. |
+| Model calls per invocation | The meter, before the cost reservation of each chat or decision call of a handler. A **guard** holds the core of the invocation and counts the model calls of its handlers and of the `self.ask_model` and `self.decide` tools. Each retry is a call. The limit is optional. With no limit (the default), the guard refuses no call for this reason. The budget still applies. | The app refuses the call (`model_call_limit`). The handler fails, or the tool returns the error `guardrail`. |
 | Handler chain depth | The handler chain. Only handlers that run count. A handler whose match is false does not count. | The next handler does not run. Its step has the outcome `skipped` with the reason. The fallback gets the invocation. |
 | Pipeline changes per day | The pipeline store, in the transaction of each change. The limit counts handler changes, not versions: one `self.change_pipeline` call with five changes counts five. Changes by the agent itself in the last 24 hours count: author `agent` (the `self` tools) and `agent:<its own ID>` (its `manage` item tools on itself). Changes by other agents through the `manage` tools (each under approval), the user and the app do not count. | The app refuses the change (`change_limit`), and nothing changes. A batch that would pass the limit is refused whole. |
 
 The router starts one guard for each invocation. It makes the guard current
 around the handler chain, and the `self.ask_model` and `self.decide` tools
 make the same guard current around their calls, so all of them share one
-call counter. The fallback turn's own chat calls run without it. The fallback model, the summary model and the job models are always
-allowed. Backtests and shadow runs check the allowlist and the price limits
-with a guard that counts no calls. Embedding calls are not handler model
+call counter. The fallback turn's own chat calls run without it. Backtests and shadow
+runs use a guard that counts no calls. Embedding calls are not handler model
 calls: knowledge search in a rule context makes them with the embedding
 model of the settings. The guards of sub-agents nest (section 7.6): a
 call of a sub-agent must pass its own guard and the guard of each ancestor.
@@ -554,7 +550,6 @@ write transaction of each create and copy (`sub_agent_limit`).
 | HA | The level is at most the ancestor's level. A `read` or `control` scope names only targets that the ancestor's scope names (an entity can also be in a domain of the ancestor). Each service that the sub-agent's services list permits is permitted for the ancestor. At `control`, an empty list permits every service that is not indirect, so a sub-agent needs a list when the ancestor has one; `<domain>.*` needs `<domain>.*` (or an empty list) at the ancestor. A sub-agent at `read` has the built-in response-only services, so it cannot be below an ancestor at `control` with a services list. |
 | Inputs and outputs | Inputs that the ancestor reads, and outputs of the ancestor. |
 | Knowledge | Only stores attached to the ancestor, with at most the same access. The private store of the sub-agent is its own. |
-| Models | The fallback model, the summary model, each job model and each allowlist entry are allowed for the ancestor. When the ancestor's entry has a price limit, the sub-agent entry has a limit that is not higher. |
 | Limits | The guardrail limits, the daily budget, the turn limits, the sandbox limits, the workspace quota, the queue size and the schedule limits (most schedules) are not higher. The schedule interval and the debounce are not shorter. A workspace quota is empty when the ancestor uses the quota of the settings. |
 | Runs | No `parallel` concurrency below an ancestor that does not run in parallel. No minimum wake-up below an ancestor without one; else an interval that is not shorter. |
 | Rollback | The automatic rollback is on when the ancestor's is on, and its limits are not looser. The window is free. |
@@ -582,8 +577,8 @@ agent deletes its sub-agents too.
   ancestor against the spend of its whole subtree, in the transaction of
   each reservation. The cost shown for an agent includes its sub-agents.
 - **Guards.** The guard of a sub-agent invocation links to a guard of its
-  parent (section 7.5). A model call must pass the allowlist, the price
-  limits and the call count of every guard in the chain. When the parent
+  parent (section 7.5). A model call must pass the call count of every
+  guard in the chain. When the parent
   waits for the sub-agent (a sub-agent handler or a message), the link is
   the live guard of the parent invocation: the handler model calls of the
   sub-agent count toward the parent invocation too. Each message to a
@@ -591,8 +586,7 @@ agent deletes its sub-agents too.
   call of the sender. Otherwise the router
   builds check-only guards from the current cores of the ancestors. The
   fallback turn of a sub-agent runs under check-only guards of its
-  ancestors: their allowlists and price limits apply, and its calls count
-  toward no limit of the parent.
+  ancestors: its calls count toward no limit of the parent.
 - **Chain depth.** Each handler of a sub-agent invocation counts toward the
   handler chain depth of each waiting ancestor invocation. A handler that
   the depth of an ancestor stops has the outcome `skipped`.
@@ -601,8 +595,7 @@ agent deletes its sub-agents too.
 
 An invocation task never inherits the guard of the task that submitted it:
 the router clears the guard at the start of each invocation, and passes
-the parent guard on the job. Backtests of a sub-agent handler check the
-allowlists and price limits of the ancestors too.
+the parent guard on the job.
 
 **Cancellation.** When an invocation stops (a cancel, a restart of a
 `restart` lane), the router cancels the queued and running sub-agent
@@ -1473,10 +1466,10 @@ Example: "Is anyone home?" computed from presence entities.
 
 The action sends one request to a decision model. The action can name its
 own decision model (`model`). Without it, the action uses the decision
-model of the pipeline (`settings.decision_model`, section 7.4). The model
-must be in the model allowlist of the core: `self.create` refuses another
-model with `model_not_allowed`, and at run time the rule fails and passes
-the invocation on. The request has one or more questions. Each question
+model of the pipeline (`settings.decision_model`, section 7.4). The app
+must know the model, and the setting `allowed_models` must allow it. Else
+the request fails before the provider (`model_unknown` or
+`model_not_allowed`), and the rule fails and passes the invocation on. The request has one or more questions. Each question
 has:
 
 - The question text, written by the agent.
@@ -1795,7 +1788,7 @@ event, and a strong model can run a periodic review (section 14).
 
 | Field | Content |
 |---|---|
-| `model` | The chat model and its optional reasoning effort. It must be the fallback model, the summary model or a model of the model allowlist of the core. |
+| `model` | The chat model and its optional reasoning effort. It can be any model that the app knows and that the setting `allowed_models` allows (section 16). |
 | `instructions` | The instructions of the handler, at most 20,000 characters. |
 | `skills` | Skill references (name and optional version), as in the core (section 13.7). Each one must resolve for the agent when the handler is written (`skill_not_found`). |
 | `tools` | At most 30 tool names. Each tool must be on in the core (`tool_off`). `["*"]` gives every tool that the core turns on at run time, as the fallback gets them. |
@@ -1846,9 +1839,10 @@ each of its model calls.
   does not allow. Rules cannot wait for approval: a call that needs
   approval is denied with `approval_unavailable`.
 - The runtime checks the model and the tools again before each run. A
-  core that removed the model from the allowlist, or turned a tool off,
-  makes the handler fail with `model_not_allowed` or `tool_off` before
-  any model call.
+  model that the app does not know or that `allowed_models` no longer
+  allows, or a tool that the core turned off, makes the handler fail with
+  `model_unknown`, `model_not_allowed` or `tool_off` before any model
+  call.
 - A run that exceeds a limit, finds the budget spent, gets a provider
   error or times out fails with `limit`, `budget`, `provider_error` or
   `timeout`. The invocation goes to the next handler.
@@ -1887,11 +1881,12 @@ ones. Before a shadow run, the runtime reads the budget, as for a
 decision rule.
 
 **Model tools.** The `self` group also has two tools that call models
-directly. `self.ask_model` sends one question to an allowed chat model
+directly. `self.ask_model` sends one question to a chat model
 (no tools, no history). `self.decide` sends one decision request to a
-decision model of the allowlist, or to the decision model of the pipeline.
-Both check the model before any call, and both count towards the agent
-budget.
+decision model, or to the decision model of the pipeline. The app checks
+the model before any call, and both tools count towards the agent budget.
+A third tool, `self.list_models`, lists the models that the app knows,
+with their prices. It is read only and costs nothing.
 
 ## 11. Outputs and results
 
@@ -3270,7 +3265,7 @@ invocation away from the handlers. Now it only adds `data.review`, so the
 handed-over schedule and its handler work as before.) The
 pipeline version has the author `migration`. The cadence and the model of
 the old review therefore stay. The reasoning effort of the old review
-model is not kept: the allowlist entry has none.
+model is not kept: the old allowlist entry had none.
 
 The handed-over schedule is **protected** (`spec.protected`): the agent
 itself cannot change its cadence with `self.update` (`protected`), so it
@@ -3287,7 +3282,8 @@ review loop from the generic parts, with its own model, instructions,
 skills and tools. For example, an agent that a schedule invokes every 15
 minutes can review its pipeline every 6 hours on a stronger model:
 
-1. The core lists the stronger model in `guardrails.models`.
+1. The app knows the stronger model, and `allowed_models` allows it
+   (`self.list_models` lists the models).
 2. The agent creates a cron schedule with a note, for example `{"type":
    "cron", "cron": "5 */6 * * *", "note": "deep review"}`. The source of
    its invocations is `schedule`. With `review: true`, the invocation also
@@ -3320,7 +3316,8 @@ definition: reviews off gives no wake-up; mode `cron` gives a minimum
 wake-up of 86,400 seconds, whatever the cron expression was; mode
 `flexible` gives its maximum interval, which keeps the old guarantee of one
 review in each maximum interval; the review prompt becomes the wake-up
-note; the review model becomes an entry of the model allowlist. Each live
+note; the review model becomes an entry of the model allowlist (a later
+migration of TASK-157 removes the allowlist). Each live
 agent with reviews on also gets a cron schedule item with `review: true`
 at its old cadence: the cron expression of mode `cron`, or a cron
 expression for the default interval of mode `flexible`. A fallback that
@@ -3430,6 +3427,48 @@ AI uses. A daily refresh from the OpenRouter models endpoint updates it. A
 person can override a price in the management UI. The runtime compares
 calculated costs with `usage.cost` and records a difference.
 
+Model catalogue (TASK-156). The **model catalogue** lists the chat models
+that the app knows for each provider, with their facts: name, context
+window, prices, reasoning support and first-seen time. It has no store of
+its own. It joins genai-prices (the OpenAI and OpenRouter models), the
+daily OpenRouter model list (the models that genai-prices does not list
+yet, and the context length, reasoning support and first-seen time) and
+the Pydantic AI model profiles (reasoning support and efforts). The app
+fetches no OpenAI model list: genai-prices lists the OpenAI models, and
+the OpenAI list gives only model IDs. A pattern rule on the model ID keeps
+only chat models. The catalogue fills two gaps. When genai-prices has no
+price for an OpenAI model, the price table uses the OpenRouter price of
+the same model (`openai/<model>`), but only a price with input and output
+rates above zero. Else the price stays unknown, so an unknown price never
+counts as zero cost. When the model profile gives no context window, the
+app uses the catalogue window before the fallback window. The catalogue
+only informs: the setting `allowed_models` permits a model.
+
+Known models (TASK-157). A **known model** is a model that the app can
+describe. It is in the model catalogue, it has a cache lifetime override,
+it is a decision model of the settings (for a decision call), or the price
+table has a price for it (an override, the OpenRouter list or
+genai-prices). A family rule of the cache lifetimes does not make a model
+known. An agent can call each known model that the setting
+`allowed_models` allows. The core has no model allowlist and no price
+limits. The providers component checks each chat and decision request
+that the app charges to an agent, before the request. It refuses an
+unknown model with `model_unknown` and a model out of `allowed_models`
+with `model_not_allowed`. The tool `self.list_models` (`hagent.llm.list_models`
+for code) lists the known models, with the `allowed` flag. A price that the
+app does not know never counts as zero: the meter refuses the call
+(`price_unknown`), unless the setting `unknown_price_reserve_usd` is set.
+Then it reserves that amount. For an OpenRouter ID, a genai-prices price of the
+vendor (`anthropic/<model>` priced under `anthropic`) does not make the
+model known: genai-prices matches such an ID by a rule, so a typing error
+would get a price. An OpenRouter price with no input or output rate counts
+as unknown, not as zero. A save also refuses a model that the app does
+not know (`model_unknown`): the definition check of each save, the
+pipeline writes of an agent, and the settings `refusal_fallback_model` and
+`guard_judge_model`. The call check stays, because a known model can
+leave the catalogue. The refusal fallback is optional: when a turn cannot
+build it, the turn runs with no fallback and the app logs one warning.
+
 Cache lifetime (task-29). Providers let the caller choose the lifetime of
 a prompt cache entry (section 13.2). The request form depends on the
 provider and on the model generation (checked 2026-11-21 in the OpenAI and
@@ -3438,7 +3477,7 @@ OpenRouter prompt caching guides):
 | Provider and models | Request form | Lifetimes | Cache-write price |
 |---|---|---|---|
 | OpenAI GPT-5.6 and later | `prompt_cache_options.ttl` | `30m` (default), `12h` | 1.25x input (30m), 2.5x (12h) |
-| OpenAI before GPT-5.6 | `prompt_cache_retention` | `in_memory`, `24h` (GPT-5.5 and GPT-5.5 Pro: `24h` only) | no cache-write charge |
+| OpenAI before GPT-5.6 | `prompt_cache_retention` | `in_memory`, `24h` (GPT-5.5: `24h` only) | no cache-write charge |
 | OpenRouter, OpenAI GPT-5.6 and later | `prompt_cache_options.ttl` | as OpenAI | as OpenAI |
 | OpenRouter, Anthropic models | `cache_control` with `ttl` | `5m`, `1h` | 1.25x input (5m), 2x (1h) |
 
@@ -3446,11 +3485,20 @@ A cache read costs 0.1x input (0.05x on some GPT-6.x models). The OpenRouter
 guide does not mention `prompt_cache_retention`, so the app never sends it
 through OpenRouter.
 
-The **lifetime table** holds these facts as data, keyed by
-`<provider>:<model>`: the request form, the lifetimes with their
-cache-write multiplier, and the provider default lifetime. Sources list
-different models, so the app does not parse model names. A person can add
-or replace entries in the management UI settings. The management UI shows
+The **lifetime table** holds these facts, keyed by `<provider>:<model>`:
+the request form, the lifetimes with their cache-write multiplier, and the
+provider default lifetime. Family rules on the model ID give the entry of
+each model (TASK-156), so a new model of a known family needs no code
+change. The app reads the GPT version as integers, so GPT-5.10 is after
+GPT-5.6. An OpenAI rule covers only known shapes of an ID: the base model,
+the `-mini` and `-nano` sizes, a one-word tier of GPT-5.6 and later (`-sol`,
+`-luna`), and a dated snapshot of each. Variants such as `-pro`, `-codex`,
+`-search-api` and `-chat-latest` can refuse the cache field, so they get no
+entry. The Anthropic rule covers Claude 3 and later. A rule applies only to
+a model of the model catalogue (or its twin), so a typing error gets no
+entry. Neither genai-prices nor the model profiles state the request
+form, so the rules stay app code. A person can add or replace entries in
+the management UI settings; an entry there wins over a rule. The management UI shows
 only the lifetimes that the table lists for the chat model, with the price
 effect of each. A save refuses a lifetime that the table does not list for
 the chat model, and a test invocation with a draft definition refuses it
@@ -3492,8 +3540,8 @@ So each chat, summary and job model reference of the definition has an
 optional `reasoning_effort`: `minimal`, `low`, `medium` or `high`. These
 values are provider-neutral. Not set (`null`) sends nothing, so the
 provider default applies. A summary model or a job model that is not set
-is the chat model with the chat effort. The decision model of the pipeline and the
-entries of the model allowlist take no effort, because the decision
+is the chat model with the chat effort. The decision model of the pipeline takes no
+effort, because the decision
 endpoints have no such parameter. A save refuses an effort there.
 
 The effort applies to each call of its model: the chat model (the fallback
