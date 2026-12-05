@@ -2867,8 +2867,18 @@ pins": the count, with the titles as an attribute.
 
 The migration of TASK-158 turned each pending question of a code agent
 into a pinned post and cancelled the question. It marked the question
-delivered, so the agent got no `request_decision` for it. It also copied
-the phone approvers into `pin_notify` one time.
+delivered, so the agent got no `request_decision` for it. A question
+about a paused goal stayed an open request: its answer ends the
+escalation, and a chat reply does not. The migration also copied the
+phone approvers into `pin_notify` one time.
+
+A post of handler code has no turn. The conversation page lists such
+posts in `posts`, and the chat shows each one between the turns in time
+order. The pinned bar shows the message text of each open pin, so the
+operator can read a pin when its message is in an older page.
+
+A runaway guard limits the pin notices to 10 for each agent in one hour.
+The pin itself works above the limit.
 
 The research note of TASK-86 compares this design with the deferred-tool
 features of Pydantic AI and the harness. `BackgroundTools` and

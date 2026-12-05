@@ -3,7 +3,11 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Pin } from "../../api/pins";
-import type { Conversation, TranscriptTurn } from "../../api/transcript";
+import type {
+  Conversation,
+  TranscriptTurn,
+  TurnPost,
+} from "../../api/transcript";
 import type { Agent } from "../../api/types";
 import { AGENT_ID, fakeApi, makeAgent, type Call } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
@@ -65,25 +69,30 @@ function turn(change: Partial<TranscriptTurn> = {}): TranscriptTurn {
   };
 }
 
-function page(turns: TranscriptTurn[]): Conversation {
+function page(turns: TranscriptTurn[], posts: TurnPost[] = []): Conversation {
   return {
     agent_id: AGENT_ID,
     running: false,
     pending_chat: [],
     turns,
+    posts,
     next_before: null,
     conversation_start: null,
     new_conversation_hint: false,
   };
 }
 
-function pinsApi(pins: Pin[], turns: TranscriptTurn[] = [turn()]) {
+function pinsApi(
+  pins: Pin[],
+  turns: TranscriptTurn[] = [turn()],
+  posts: TurnPost[] = [],
+) {
   return fakeApi((call: Call) => {
     const path = call.path.split("?")[0];
     const ok = (body: unknown, status = 200) => ({ status, body });
     if (call.method === "GET" && path === BASE) return ok(codeAgent());
     if (call.method === "GET" && path === `${BASE}/conversation`)
-      return ok(page(turns));
+      return ok(page(turns, posts));
     if (call.method === "GET" && path === `${BASE}/pins`)
       return ok({ agent_id: AGENT_ID, pins });
     if (call.method === "GET" && path === "/api/pins")
@@ -113,6 +122,8 @@ describe("pins in the chat of a code agent", () => {
       within(bar).getByRole("button", { name: "Room order" }),
     ).toBeInTheDocument();
     expect(within(bar).getByText("1 reply")).toBeInTheDocument();
+    // The bar shows the message text of the pin.
+    expect(within(bar).getByText("Which room first?")).toBeInTheDocument();
     const turns = screen.getByRole("list", { name: "Conversation turns" });
     expect(within(turns).getByText("Which room first?")).toBeInTheDocument();
     expect(within(turns).getByText("Pinned")).toBeInTheDocument();
@@ -125,7 +136,7 @@ describe("pins in the chat of a code agent", () => {
     renderApp(`/agents/${AGENT_ID}/chat`);
     const bar = await screen.findByRole("region", { name: "Pinned messages" });
     await userEvent.click(
-      within(bar).getByRole("button", { name: "Reply and unpin" }),
+      within(bar).getByRole("button", { name: "Reply and unpin: Room order" }),
     );
     expect(screen.getByRole("status")).toHaveTextContent(
       'Reply to the pin "Room order" and unpin it.',
@@ -144,7 +155,9 @@ describe("pins in the chat of a code agent", () => {
     const { calls } = pinsApi([pin()]);
     renderApp(`/agents/${AGENT_ID}/chat`);
     const bar = await screen.findByRole("region", { name: "Pinned messages" });
-    await userEvent.click(within(bar).getByRole("button", { name: "Unpin" }));
+    await userEvent.click(
+      within(bar).getByRole("button", { name: "Unpin: Room order" }),
+    );
     await waitFor(() => {
       expect(
         calls.some(
@@ -153,6 +166,94 @@ describe("pins in the chat of a code agent", () => {
         ),
       ).toBe(true);
     });
+  });
+
+  it("cuts a long message text in the bar and shows all of it on a click", async () => {
+    const long = `Which room first? ${"x".repeat(300)} end`;
+    pinsApi([pin({ message: { text: long, at: null, turn_id: null } })], []);
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const bar = await screen.findByRole("region", { name: "Pinned messages" });
+    expect(within(bar).queryByText(long)).not.toBeInTheDocument();
+    await userEvent.click(
+      within(bar).getByRole("button", { name: "Show all" }),
+    );
+    expect(within(bar).getByText(long)).toBeInTheDocument();
+    // The message is not in the chat: the title gives a note.
+    await userEvent.click(
+      within(bar).getByRole("button", { name: "Room order" }),
+    );
+    expect(
+      within(bar).getByText(
+        "The message is in older turns. The text is above.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the posts with no turn between the turns in time order", async () => {
+    const lone = `post-${"c".repeat(32)}`;
+    const later = `post-${"d".repeat(32)}`;
+    const second = turn({
+      id: 8,
+      started_at: "2026-12-01T12:00:00+00:00",
+      reply_message_id: "turn-8",
+      reply: "Second turn.",
+      posts: [],
+    });
+    pinsApi(
+      [
+        pin({
+          message_id: lone,
+          message: { text: "Heat the bath?", at: null, turn_id: null },
+        }),
+      ],
+      [turn(), second],
+      [
+        {
+          message_id: later,
+          text: "After all.",
+          at: "2026-12-01T13:00:00+00:00",
+        },
+        {
+          message_id: lone,
+          text: "Heat the bath?",
+          at: "2026-12-01T11:00:00+00:00",
+        },
+      ],
+    );
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const turns = await screen.findByRole("list", {
+      name: "Conversation turns",
+    });
+    await within(turns).findByText("After all.");
+    const items = within(turns)
+      .getAllByRole("listitem")
+      .filter((li) => li.parentElement === turns)
+      .map((li) => li.textContent);
+    const at = (text: string) => items.findIndex((t) => t.includes(text));
+    expect(at("Waiting for your answer.")).toBeLessThan(at("Heat the bath?"));
+    expect(at("Heat the bath?")).toBeLessThan(at("Second turn."));
+    expect(at("Second turn.")).toBeLessThan(at("After all."));
+    // The post has its anchor and its pin mark.
+    const anchor = document.getElementById(`chat-message-${lone}`);
+    expect(anchor).not.toBeNull();
+    expect(anchor?.className).toBe("pinned-message");
+  });
+
+  it("shows a post of an agent with no turns", async () => {
+    pinsApi(
+      [],
+      [],
+      [
+        {
+          message_id: POST_ID,
+          text: "Migrated question?",
+          at: "2026-12-01T09:00:00+00:00",
+        },
+      ],
+    );
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    expect(await screen.findByText("Migrated question?")).toBeInTheDocument();
+    expect(screen.queryByText("No messages yet.")).not.toBeInTheDocument();
   });
 
   it("shows the quoted pin of a reply of the operator", async () => {

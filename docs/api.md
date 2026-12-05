@@ -1710,6 +1710,7 @@ The page:
   "agent_id": "<agent ID>",
   "running": false,
   "pending_chat": [{"invocation_id": "<32 hex>", "text": "...", "at": "..."}],
+  "posts": [{"message_id": "post-<32 hex>", "text": "...", "at": "..."}],
   "next_before": 12,
   "turns": [
     {
@@ -1757,6 +1758,13 @@ The page:
   count again. The chat shows `number`. It is `null` for a turn that an
   older release stored: the chat then shows the turn ID.
 - `pending_chat` lists the chat messages that wait for a turn.
+- `posts` lists the chat messages of the agent with no turn (TASK-158),
+  oldest first. Handler code posts them with `self.pin`, and the migration
+  of TASK-158 makes them from the open operator questions. A page holds
+  each post from the start of its oldest turn to the start of the turn
+  `before`. The oldest page has no start, and the newest page has no end.
+  So each post is on one page. The chat shows each post before the first
+  turn that started after it. A post of a turn is in `posts` of the turn.
 - `next_before` is the `before` value of the next (older) page, or null
   on the oldest page.
 - `conversation_start` is the turn after which the current conversation
@@ -5180,8 +5188,11 @@ actions.
 The notification holds the agent name and the **pin title**. The title is
 text of the agent model. This is an exception to the rule that a
 notification holds no text of the model (see "Approvals"). The app cuts
-the title to 120 characters and puts it on one line. A failed send does
-not stop the pin. The app logs it.
+the title to 120 characters and puts it on one line. It replaces each
+secret value (an API key, the link secret) with `[redacted]`, also in the
+`titles` of the HA sensor. A failed send does not stop the pin. The app
+logs it. At most 10 notices go out for each agent in one hour (see
+"Pins").
 
 The migration of TASK-158 sets `pin_notify` one time from the stored
 `approvals` setting. `users` gets each phone approver without a
@@ -5281,7 +5292,9 @@ Only code agents have these tools, in a turn (`self__pin`,
 - A dry run (a test invocation) pins nothing. A shadow agent pins for
   real: a pin reaches the operator, not HA.
 - Each new pin sends one notice (see "Pin notice settings") and a `pins`
-  change event.
+  change event. A runaway guard limits the notices: at most 10 for each
+  agent in one hour. Above the limit, the app logs the pin and sends no
+  notice. The pin itself works.
 - The turn prompt lists the open pins of the agent. The goal verifier
   accepts the final text of a turn with an open pin (see
   `turns.goal_stall_turns`).
@@ -5314,7 +5327,7 @@ that exist, newest first. Each pin also has `agent_name`.
 
 `GET api/agents/{id}/pins` returns `{"agent_id", "pins"}`: the pins of
 one code agent, newest first. The query `state` is `open` (the default)
-or `all`. `limit` is 1 to 200 (default 100). A pipeline agent gets 404.
+or `all`. `limit` is 1 to 200 (default 50). A pipeline agent gets 404.
 
 ### Reply to a pin
 
@@ -5368,7 +5381,9 @@ An **operator request** (TASK-86) is an approval request in the mode
   answers in the Requests tab. Before TASK-158, a code agent also asked
   questions with `operator.ask`. TASK-158 removed that tool: a code agent
   now pins a chat message (see "Pins"). The migration of TASK-158 turned
-  each pending question of an agent into a pinned chat message.
+  each pending question of an agent into a pinned chat message. A pending
+  question about a paused goal stays in the Requests tab: its answer ends
+  the escalation of the goal, and a chat reply does not.
 
 The decision goes to the agent later. A code turn gets a
 `request_decision` wake reason. The handler code gets an invocation with

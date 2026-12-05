@@ -1211,6 +1211,10 @@ class TranscriptReader:
 
         return await self._db.run(read)
 
+    def redacted(self, value: Any) -> Any:
+        """``value`` with each secret replaced."""
+        return redact(value, self._forms)
+
     async def turn(self, row: dict[str, Any], *, full: bool = False) -> dict[str, Any]:
         """The API form of one turn. With ``full``, the parts keep their
         full texts (for ``part``). Each text is redacted before a cut."""
@@ -1255,6 +1259,35 @@ class TranscriptReader:
 
 
 # ------------------------------------------------------------ the routes
+
+_Page = tuple[
+    list[dict[str, Any]],
+    bool,
+    list[dict[str, Any]],
+    int | None,
+    bool,
+    list[dict[str, Any]],
+]
+
+
+def _posts_of_page(
+    conn: sqlite3.Connection,
+    agent_id: str,
+    rows: list[dict[str, Any]],
+    *,
+    more: bool,
+    before: int | None,
+) -> list[dict[str, Any]]:
+    """The posts with no turn in the time span of one page of turns. The
+    span starts at the start of the oldest turn of the page (no start when
+    the page holds the oldest turn), and it ends at the start of the turn
+    ``before`` (no end for the newest page). So each post is on one page."""
+    after = str(rows[0]["started_at"]) if more and rows else None
+    until = None
+    if before is not None:
+        newer = turn_row(conn, agent_id, before)
+        until = str(newer["started_at"]) if newer is not None else None
+    return pin_store.posts_without_turn(conn, agent_id, after, until)
 
 
 def _real_folders(root: Path) -> bool:
@@ -1448,15 +1481,14 @@ class TranscriptApi:
         db = self._db()
         assert db is not None  # noqa: S101 - checked in _reader
 
-        def read(
-            conn: sqlite3.Connection,
-        ) -> tuple[list[dict[str, Any]], bool, list[dict[str, Any]], int | None, bool]:
+        def read(conn: sqlite3.Connection) -> _Page:
             rows, more = turn_rows(conn, agent_id, before, limit)
             pending = load_wake(conn, agent_id).wake.chat
             start = conversation_start(conn, agent_id)
-            return rows, more, pending, start, refusal_hint(conn, agent_id)
+            posts = _posts_of_page(conn, agent_id, rows, more=more, before=before)
+            return rows, more, pending, start, refusal_hint(conn, agent_id), posts
 
-        rows, more, pending, start, hint = await db.run(read)
+        rows, more, pending, start, hint, posts = await db.run(read)
         turns = [await reader.turn(row) for row in rows]
         waker = self._waker()
         return await self._json(
@@ -1472,6 +1504,9 @@ class TranscriptApi:
                     for m in pending
                 ],
                 "turns": turns,
+                # The chat messages of the agent with no turn (TASK-158),
+                # in the time span of the page.
+                "posts": reader.redacted(posts),
                 "next_before": turns[0]["id"] if more and turns else None,
                 "conversation_start": start,
                 "new_conversation_hint": hint,

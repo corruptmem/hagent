@@ -1,4 +1,4 @@
-import { useContext, type ReactNode } from "react";
+import { useContext, useState, type ReactNode } from "react";
 import type { Pin } from "../../api/pins";
 import type { ReplyRef } from "../../api/transcript";
 import { ErrorMessage } from "../../components/ErrorMessage";
@@ -25,15 +25,21 @@ export function PinProvider({
   return <PinContext.Provider value={value}>{children}</PinContext.Provider>;
 }
 
-function jump(messageId: string) {
+/** Scroll to a chat message. False when the chat does not show it. */
+function jump(messageId: string): boolean {
   const el = document.getElementById(messageAnchor(messageId));
-  if (!el) return;
+  if (!el) return false;
   el.scrollIntoView({ block: "center", behavior: "smooth" });
   el.classList.add("pin-flash");
   setTimeout(() => {
     el.classList.remove("pin-flash");
   }, 1500);
+  return true;
 }
+
+// The most characters of the message text in the pinned bar before "Show
+// all".
+const BAR_QUOTE_CHARS = 200;
 
 /** Reply, Reply and unpin, and Unpin. */
 function PinActions({ pin }: { pin: Pin }) {
@@ -44,6 +50,7 @@ function PinActions({ pin }: { pin: Pin }) {
       <button
         type="button"
         className="small"
+        aria-label={PIN_TEXT.action(PIN_TEXT.reply, pin.title)}
         onClick={() => {
           ctx.reply({ pin, unpin: false });
         }}
@@ -53,6 +60,7 @@ function PinActions({ pin }: { pin: Pin }) {
       <button
         type="button"
         className="small"
+        aria-label={PIN_TEXT.action(PIN_TEXT.replyUnpin, pin.title)}
         onClick={() => {
           ctx.reply({ pin, unpin: true });
         }}
@@ -62,6 +70,7 @@ function PinActions({ pin }: { pin: Pin }) {
       <button
         type="button"
         className="small"
+        aria-label={PIN_TEXT.action(PIN_TEXT.unpin, pin.title)}
         onClick={() => {
           ctx.unpin(pin);
         }}
@@ -76,10 +85,68 @@ function replies(count: number): string {
   return count === 1 ? "1 reply" : `${String(count)} replies`;
 }
 
+/** The message text of a pin in the pinned bar, cut when it is long. */
+function BarQuote({ text }: { text: string }) {
+  const [all, setAll] = useState(false);
+  const long = text.length > BAR_QUOTE_CHARS;
+  const shown = long && !all ? `${text.slice(0, BAR_QUOTE_CHARS - 1)}…` : text;
+  return (
+    <div className="pin-bar-quote">
+      <span>{shown}</span>
+      {long ? (
+        <button
+          type="button"
+          className="link"
+          aria-expanded={all}
+          onClick={() => {
+            setAll(!all);
+          }}
+        >
+          {all ? PIN_TEXT.less : PIN_TEXT.more}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+/** One open pin in the pinned bar. */
+function BarPin({ pin }: { pin: Pin }) {
+  const [missing, setMissing] = useState(false);
+  const text = pin.message?.text ?? "";
+  return (
+    <li>
+      <Icon name="pin" size={14} />
+      <button
+        type="button"
+        className="link pin-title"
+        title={PIN_TEXT.jump}
+        onClick={() => {
+          setMissing(!jump(pin.message_id));
+        }}
+      >
+        {pin.title}
+      </button>
+      <span className="muted" title={when(pin.pinned_at)}>
+        {ago(pin.pinned_at)}
+      </span>
+      {pin.reply_count > 0 ? (
+        <span className="muted">{replies(pin.reply_count)}</span>
+      ) : null}
+      <PinActions pin={pin} />
+      {text ? <BarQuote text={text} /> : null}
+      {missing ? (
+        <p className="muted pin-missing" aria-live="polite">
+          {PIN_TEXT.notLoaded}
+        </p>
+      ) : null}
+    </li>
+  );
+}
+
 /**
- * The open pins of the agent above the chat: the title, the age and the
- * reply count. The title scrolls to the pinned message when the chat
- * shows it.
+ * The open pins of the agent above the chat: the title, the age, the
+ * reply count and the message text. The title scrolls to the pinned
+ * message when the chat shows it.
  */
 export function PinnedBar({ pins, error }: { pins: Pin[]; error: unknown }) {
   if (error) return <ErrorMessage error={error} />;
@@ -88,26 +155,7 @@ export function PinnedBar({ pins, error }: { pins: Pin[]; error: unknown }) {
     <section className="pinned-bar" aria-label={PIN_TEXT.bar}>
       <ul>
         {pins.map((pin) => (
-          <li key={pin.id}>
-            <Icon name="pin" size={14} />
-            <button
-              type="button"
-              className="link pin-title"
-              title={PIN_TEXT.jump}
-              onClick={() => {
-                jump(pin.message_id);
-              }}
-            >
-              {pin.title}
-            </button>
-            <span className="muted" title={when(pin.pinned_at)}>
-              {ago(pin.pinned_at)}
-            </span>
-            {pin.reply_count > 0 ? (
-              <span className="muted">{replies(pin.reply_count)}</span>
-            ) : null}
-            <PinActions pin={pin} />
-          </li>
+          <BarPin key={pin.id} pin={pin} />
         ))}
       </ul>
     </section>

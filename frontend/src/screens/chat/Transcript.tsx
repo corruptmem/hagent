@@ -32,6 +32,7 @@ import {
   type TranscriptTurn,
   type TranscriptUpdate,
   type TurnModel,
+  type TurnPost,
 } from "../../api/transcript";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { Markdown } from "../../components/Markdown";
@@ -48,7 +49,7 @@ import {
 } from "../../components/ui";
 import type { Tone } from "../../components/ui/StatusChip";
 import { useFillHeight } from "../../components/ui/useFillHeight";
-import { NOTES } from "../../help";
+import { NOTES, PIN_TEXT } from "../../help";
 import { toolName } from "../../toolNames";
 import { InvocationLink } from "../inspect/common";
 import { clockTime, formatUsd, when } from "../inspect/format";
@@ -124,6 +125,16 @@ export function Transcript({
       .filter((t) => !ids.has(t.id));
     return [...old, ...newest];
   }, [head.data, older.data, polled]);
+  // The chat messages of the agent with no turn (TASK-158), between the
+  // turns in time order.
+  const rows = useMemo(
+    () =>
+      timeline(turns, [
+        ...(older.data?.pages ?? []).flatMap((p) => p.posts ?? []),
+        ...(head.data?.posts ?? []),
+      ]),
+    [turns, head.data, older.data],
+  );
   const hasOlder =
     olderStart == null ? head.data?.next_before != null : older.hasNextPage;
   const loadOlder = () => {
@@ -189,6 +200,7 @@ export function Transcript({
   const atEnd = useRef(true);
   const size = JSON.stringify([
     turns.map((t) => [t.id, t.parts.length, t.status]),
+    rows.length,
     pending.length,
     sent?.id,
   ]);
@@ -204,7 +216,7 @@ export function Transcript({
 
   const empty =
     head.data &&
-    turns.length === 0 &&
+    rows.length === 0 &&
     pending.length === 0 &&
     !sent &&
     !send.isPending;
@@ -234,23 +246,29 @@ export function Transcript({
               >
                 Load older turns
               </button>
-            ) : head.data && turns.length > 0 ? (
+            ) : head.data && rows.length > 0 ? (
               <span className="muted">
                 This is the start of the conversation.
               </span>
             ) : null}
           </div>
           <ol className="transcript-turns" aria-label="Conversation turns">
-            {turns.map((turn) => (
-              <li key={turn.id}>
-                <TurnView agentId={agentId} turn={turn} />
-                {turn.id === head.data?.conversation_start ? (
-                  <p className="transcript-divider" role="separator">
-                    New conversation
-                  </p>
-                ) : null}
-              </li>
-            ))}
+            {rows.map((row) =>
+              row.kind === "post" ? (
+                <li key={row.post.message_id}>
+                  <PostView post={row.post} />
+                </li>
+              ) : (
+                <li key={row.turn.id}>
+                  <TurnView agentId={agentId} turn={row.turn} />
+                  {row.turn.id === head.data?.conversation_start ? (
+                    <p className="transcript-divider" role="separator">
+                      New conversation
+                    </p>
+                  ) : null}
+                </li>
+              ),
+            )}
             {pending
               .filter((p) => !turns.some((t) => hasChat(t, p.invocation_id)))
               .map((p) => (
@@ -292,6 +310,59 @@ export function Transcript({
         onSubmit={submit}
       />
     </section>
+  );
+}
+
+type Row =
+  { kind: "turn"; turn: TranscriptTurn } | { kind: "post"; post: TurnPost };
+
+/**
+ * The turns and the posts with no turn in time order: each post goes
+ * before the first turn that started after it. A post shows once.
+ */
+function timeline(turns: TranscriptTurn[], posts: TurnPost[]): Row[] {
+  const seen = new Set<string>();
+  const sorted = posts
+    .filter((p) => {
+      if (seen.has(p.message_id)) return false;
+      seen.add(p.message_id);
+      return true;
+    })
+    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  const rows: Row[] = [];
+  let next = 0;
+  for (const turn of turns) {
+    const start = Date.parse(turn.started_at);
+    for (const post of sorted.slice(next)) {
+      if (Date.parse(post.at) >= start) break;
+      rows.push({ kind: "post", post });
+      next += 1;
+    }
+    rows.push({ kind: "turn", turn });
+  }
+  for (const post of sorted.slice(next)) rows.push({ kind: "post", post });
+  return rows;
+}
+
+/** A chat message of the agent with no turn: handler code or a migrated
+ * question. */
+function PostView({ post }: { post: TurnPost }) {
+  return (
+    <div className="chat-message transcript-turn">
+      <PinnedMessage messageId={post.message_id}>
+        <div className="chat-bubble agent transcript-agent">
+          <span className="visually-hidden">Agent: </span>
+          <div className="chat-reply chat-post">
+            <Markdown text={post.text} />
+          </div>
+          <div className="chat-meta chat-foot">
+            <span title={when(post.at)}>
+              {PIN_TEXT.post}, {clockTime(post.at)}
+            </span>
+          </div>
+        </div>
+      </PinnedMessage>
+    </div>
   );
 }
 

@@ -663,6 +663,13 @@ class FakeModels:
         )
 
 
+class _NoChat:
+    """The chat of the pins in the harness: no secrets, no sends."""
+
+    def secrets(self) -> list[str]:
+        return []
+
+
 @dataclass
 class Harness:
     """Everything that a tool test needs."""
@@ -837,7 +844,7 @@ async def harness(tmp_path: Path, **executor_options: Any) -> AsyncIterator[Harn
             forks = FakeForks()
             operator = SpyOperator()
             outputs = SpyOutputs(db)
-            pins = PinsComponent(cast("ChatComponent", None))
+            pins = PinsComponent(cast("ChatComponent", _NoChat()))
             pins.bind(db)
             env = ToolEnv(
                 ha=client,

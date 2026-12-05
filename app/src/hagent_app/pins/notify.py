@@ -17,6 +17,10 @@ The targets come from the setting ``pin_notify``:
   goes to each one directly.
 
 A send never raises: a failure goes to the log.
+
+``PinsComponent`` replaces each secret value in the title before it builds
+the notice. It also applies the runaway guard: at most ``MAX_NOTICES``
+notices for each agent in one hour (``pins/component.py``).
 """
 
 from __future__ import annotations

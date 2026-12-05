@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
+from collections import deque
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -56,6 +58,13 @@ PINNED = (
     "another way."
 )
 ALREADY = "The message was already pinned. The open pin stays, with its title."
+# The runaway guard of the pin notices: at most MAX_NOTICES notices for each
+# agent in NOTICE_WINDOW seconds. Above that, the app logs the pin and sends
+# no notice. The pin itself works. The limit is far above normal use: it
+# only stops a loop of pins.
+MAX_NOTICES = 10
+NOTICE_WINDOW = 3600.0
+REDACTED = "[redacted]"
 
 
 def _now() -> str:
@@ -95,6 +104,9 @@ class PinsComponent:
         self._db: Database | None = None
         self._reader: AgentReader | None = None
         self._tasks: set[asyncio.Task[None]] = set()
+        # The guard of the notices: the send times of each agent.
+        self.clock: Callable[[], float] = time.monotonic
+        self._sent: dict[str, deque[float]] = {}
 
     def routes(self) -> list[web.RouteDef]:
         """The routes for ``HttpServer.add_routes``."""
@@ -137,11 +149,39 @@ class PinsComponent:
         if self._events is not None:
             self._events.publish(TOPIC, action, agent_id, {})
 
+    def redact(self, text: str) -> str:
+        """``text`` with each secret value replaced (for the notice and the
+        HA sensor, which do not go through the JSON redaction)."""
+        for secret in self.secrets():
+            if secret:
+                text = text.replace(secret, REDACTED)
+        return text
+
+    def _may_notify(self, agent_id: str) -> bool:
+        """Count one notice of the agent. ``False`` above the guard."""
+        now = self.clock()
+        sent = self._sent.setdefault(agent_id, deque())
+        while sent and now - sent[0] >= NOTICE_WINDOW:
+            sent.popleft()
+        if len(sent) >= MAX_NOTICES:
+            return False
+        sent.append(now)
+        return True
+
     def _notify(self, agent: Agent, pin_id: str, title: str) -> None:
         notifier = self.notifier
         if notifier is None:
             return
-        notice = PinNotice(agent.id, agent.name, pin_id, title)
+        if not self._may_notify(agent.id):
+            _LOG.warning(
+                "pin %s of agent %s: no notice, the agent sent %d pin notices "
+                "in the last hour (the limit)",
+                pin_id,
+                agent.id,
+                MAX_NOTICES,
+            )
+            return
+        notice = PinNotice(agent.id, agent.name, pin_id, self.redact(title))
         task = asyncio.create_task(notifier.pin_added(notice))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
@@ -238,7 +278,7 @@ class PinsComponent:
         """The open pins of an agent for its HA sensor: the count and the
         titles, oldest first."""
         titles = await self.db().run(lambda c: store.open_titles(c, agent_id))
-        return {"open": len(titles), "titles": titles}
+        return {"open": len(titles), "titles": [self.redact(t) for t in titles]}
 
     # ------------------------------------------------------------ prompt
 

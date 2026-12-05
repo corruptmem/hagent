@@ -216,6 +216,11 @@ export interface Conversation {
   running: boolean;
   pending_chat: PendingChat[];
   turns: TranscriptTurn[];
+  /**
+   * The chat messages of the agent with no turn (handler code, migrated
+   * questions) in the time span of the page, oldest first (TASK-158).
+   */
+  posts?: TurnPost[];
   next_before: number | null;
   /** The turn after which the current conversation starts (TASK-88). */
   conversation_start: number | null;

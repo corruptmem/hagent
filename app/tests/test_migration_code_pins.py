@@ -12,6 +12,7 @@ import sqlite3
 from pathlib import Path
 
 from hagent_app.agents import store
+from hagent_app.code.goal import STALL_QUESTION
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
 from helpers.agents import definition
@@ -145,3 +146,31 @@ def test_no_approvals_no_pin_notify(tmp_path: Path) -> None:
     conn.executescript(_data_part())
     found = conn.execute("SELECT 1 FROM app_settings WHERE key = 'pin_notify'")
     assert found.fetchone() is None
+
+
+def test_goal_stall_questions_stay(tmp_path: Path) -> None:
+    conn, agent = _db(tmp_path)
+    stall = STALL_QUESTION.format(reason="no progress", goal="Warm the hall.")
+    _question(conn, agent, "5" * 32, "pending", {"question": stall, "options": []})
+    _question(conn, agent, "6" * 32, "pending", {"question": "Ask?", "options": []})
+    conn.executescript(_data_part())
+
+    posts = {r[0] for r in conn.execute("SELECT id FROM code_chat_posts")}
+    assert posts == {"6" * 32}
+    pins = {r[0] for r in conn.execute("SELECT message_id FROM code_pins")}
+    assert pins == {"post-" + "6" * 32}
+    rows = dict(conn.execute("SELECT id, status FROM approval_requests").fetchall())
+    assert rows["5" * 32] == "pending"
+    assert rows["6" * 32] == "cancelled"
+
+
+def test_titles_are_one_clean_line(tmp_path: Path) -> None:
+    conn, agent = _db(tmp_path)
+    messy = "  Which\troom\r\n\n   is   cold?  "
+    _question(conn, agent, "7" * 32, "pending", {"question": messy, "options": []})
+    _question(conn, agent, "8" * 32, "pending", {"question": " \n\t ", "options": []})
+    conn.executescript(_data_part())
+
+    titles = dict(conn.execute("SELECT id, title FROM code_pins").fetchall())
+    assert titles["7" * 32] == "Which room is cold?"
+    assert titles["8" * 32] == "Question of the agent"

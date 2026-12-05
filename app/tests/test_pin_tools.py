@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from hagent_app.pins import store
+from hagent_app.pins import component, store
 from hagent_app.pins.notify import PinNotice
 from hagent_app.tools import ToolContext
 from helpers.tools import Harness, harness
@@ -223,3 +223,57 @@ async def test_operator_ask_is_retired(tmp_path: Path) -> None:
         assert not result.ok
         assert result.error_code == "tool_removed"
         assert "self.pin" in (result.error or "")
+
+
+async def test_a_pin_loop_sends_at_most_the_notice_limit(tmp_path: Path) -> None:
+    async with _harness(tmp_path) as h:
+        assert h.pins is not None
+        spy = SpyNotifier()
+        h.pins.notifier = spy
+        now = [1000.0]
+        h.pins.clock = lambda: now[0]
+        agent = await h.agent(kind="code", name="Loop")
+        other = await h.agent(kind="code", name="Calm")
+        for n in range(component.MAX_NOTICES + 1):
+            result = await h.call(
+                agent, "self.pin", {"text": f"Again {n}", "title": f"Loop {n}"}
+            )
+            # The pin itself works above the limit.
+            assert result.ok, result.error
+            assert result.data["new"] is True
+            unpinned = await h.call(
+                agent, "self.unpin", {"pin_id": result.data["pin_id"]}
+            )
+            assert unpinned.ok
+        await _settle()
+        assert len(spy.notices) == component.MAX_NOTICES
+        # The guard counts each agent apart.
+        calm = await h.call(other, "self.pin", {"text": "Hi", "title": "Calm"})
+        assert calm.ok
+        await _settle()
+        assert spy.notices[-1].agent_name == "Calm"
+        # After the window, the notices of the agent go out again.
+        now[0] += component.NOTICE_WINDOW
+        later = await h.call(agent, "self.pin", {"text": "Later", "title": "Later"})
+        assert later.ok
+        await _settle()
+        assert spy.notices[-1].title == "Later"
+
+
+async def test_the_title_hides_secrets_in_the_notice_and_the_sensor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with _harness(tmp_path) as h:
+        assert h.pins is not None
+        spy = SpyNotifier()
+        h.pins.notifier = spy
+        monkeypatch.setattr(h.pins, "secrets", lambda: ["sk-test-12345678"])
+        agent = await h.agent(kind="code", name="Leaky")
+        result = await h.call(
+            agent, "self.pin", {"text": "Key?", "title": "Is sk-test-12345678 ok"}
+        )
+        assert result.ok, result.error
+        await _settle()
+        assert [n.title for n in spy.notices] == ["Is [redacted] ok"]
+        link = await h.pins.link_pins(agent.id)
+        assert link == {"open": 1, "titles": ["Is [redacted] ok"]}

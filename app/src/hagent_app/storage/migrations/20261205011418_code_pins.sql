@@ -23,6 +23,12 @@
 -- The open operator questions (operator.ask, TASK-86) become pinned posts.
 -- The question requests then end with the status 'cancelled' and a
 -- delivered_at time, so that the delivery gives no decision to the agent.
+-- The goal-stall question of the app (code/goal.py, STALL_QUESTION) stays
+-- an open request. Its answer ends the escalation of the goal, and a chat
+-- message does not. The filter uses the fixed start of its text.
+-- The title is the question on one line: tabs and line breaks become
+-- spaces, runs of spaces become one space, and the ends are trimmed. An
+-- empty title becomes 'Question of the agent'.
 
 CREATE TABLE code_chat_posts (
     id TEXT PRIMARY KEY,
@@ -84,17 +90,26 @@ SELECT
     r.created_at
 FROM approval_requests AS r
 WHERE r.mode = 'async' AND r.kind = 'question' AND r.status = 'pending'
-    AND json_extract(r.question, '$.question') IS NOT NULL;
+    AND json_extract(r.question, '$.question') IS NOT NULL
+    AND json_extract(r.question, '$.question') NOT LIKE 'The agent paused its goal: %';
 
 INSERT INTO code_pins (id, agent_id, message_id, title, pinned_at)
 SELECT
     p.id,
     p.agent_id,
     'post-' || p.id,
-    substr(
-        replace(replace(json_extract(r.question, '$.question'), char(10), ' '),
-                char(13), ' '),
-        1, 120
+    coalesce(
+        nullif(
+            trim(substr(
+                trim(replace(replace(replace(replace(replace(replace(
+                    json_extract(r.question, '$.question'),
+                    char(9), ' '), char(10), ' '), char(13), ' '),
+                    '    ', ' '), '  ', ' '), '  ', ' ')),
+                1, 120
+            )),
+            ''
+        ),
+        'Question of the agent'
     ),
     p.created_at
 FROM code_chat_posts AS p

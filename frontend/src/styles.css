@@ -4138,6 +4138,37 @@ a.agent-name:hover {
   text-align: left;
 }
 
+/* A long title or text with no spaces (a URL, an entity ID) wraps at
+   phone width. */
+.pinned-bar .pin-title,
+.pinned-list a,
+.pin-mark strong,
+.pin-reply-strip span,
+.pin-bar-quote,
+.pin-quote span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The message text of a pin in the pinned bar: a full row under the
+   title. */
+.pinned-bar .pin-bar-quote,
+.pinned-bar .pin-missing {
+  flex-basis: 100%;
+  margin: 0;
+  padding-left: var(--hg-space-2);
+  font-size: var(--hg-font-size-s);
+  white-space: pre-wrap;
+}
+
+.pinned-bar .pin-bar-quote {
+  border-left: 3px solid var(--hg-color-warning);
+}
+
+.pin-bar-quote > button {
+  margin-left: var(--hg-space-1);
+}
+
 .pinned-list h2 {
   margin: 0 0 var(--hg-space-1);
   font-size: var(--hg-font-size-m);
@@ -4187,6 +4218,7 @@ a.agent-name:hover {
 
 .pin-reply-strip {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--hg-space-2);
   align-items: center;
   justify-content: space-between;

@@ -297,6 +297,32 @@ def posts_of_turns(
     return found
 
 
+def posts_without_turn(
+    conn: sqlite3.Connection,
+    agent_id: str,
+    after: str | None,
+    until: str | None,
+) -> list[dict[str, Any]]:
+    """The posts of the agent with no turn (handler code, migration), oldest
+    first: each one at or after ``after`` and before ``until``. ``None``
+    gives no bound."""
+    rows = conn.execute(
+        "SELECT id, text, created_at FROM code_chat_posts "
+        "WHERE agent_id = ? AND turn_id IS NULL "
+        "AND (? IS NULL OR created_at >= ?) AND (? IS NULL OR created_at < ?) "
+        "ORDER BY created_at, id",
+        (agent_id, after, after, until, until),
+    ).fetchall()
+    return [
+        {
+            "message_id": POST_PREFIX + row["id"],
+            "text": row["text"],
+            "at": row["created_at"],
+        }
+        for row in rows
+    ]
+
+
 def _pin(
     conn: sqlite3.Connection, row: sqlite3.Row, *, all_replies: bool
 ) -> dict[str, Any]:
