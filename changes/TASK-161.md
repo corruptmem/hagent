@@ -1,0 +1,6 @@
+- The management UI has a new frame. One top bar holds the logo, an agent drop-down (mode, kind and today's cost), the Chat, Code and Report tabs, the connection status and a settings gear. The sidebar, the Inspect area and the Test screen are gone.
+- The Goal, Outputs, Schedules, Definition, Permissions, Knowledge and Skills tabs are slash commands in the chat. `/shadow`, `/live`, `/enable`, `/disable` and `/compact` run from the composer. The Approvals and Requests tabs are gone. The old routes redirect.
+- The Report tab replaces the Invocations and Cost tabs: the totals of the last 24 hours, the cost of each day and the runs with their traces.
+- The chat shows what started each turn ("Responding to operator", "Trigger", "Resumed"), a trigger card with the full trigger details, and a Stop button while a turn runs. A reply to a pin has "Unpin after sending".
+- The operator can choose the model and the reasoning effort of a chat message. The app checks the choice: an unknown or disallowed model, or an effort that the model does not take, gets 422.
+- Settings has a theme setting: Light, Dark or System, kept in each browser.

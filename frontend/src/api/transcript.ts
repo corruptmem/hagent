@@ -19,6 +19,17 @@ export type TranscriptSource =
       invocation_id: string | null;
       /** The pin that the message replies to (TASK-158). */
       reply_to?: ReplyRef;
+      /** The model choice of the message (TASK-161), if any. */
+      model?: {
+        provider: string;
+        model: string;
+        reasoning_effort: string | null;
+      };
+    }
+  | {
+      /** One fire of a conversation trigger (TASK-160). */
+      kind: "trigger";
+      data: unknown;
     }
   | {
       kind: "error" | "invalid_result";

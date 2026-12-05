@@ -1,58 +1,34 @@
-import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, Outlet, useLocation, useParams } from "@tanstack/react-router";
-import { agentQuery } from "../api/queries";
-import type { Agent } from "../api/types";
+import { useQuery } from "@tanstack/react-query";
 import {
-  Icon,
-  PageHeader,
-  StatusChip,
-  TabGroup,
-  Tabs,
-  type IconName,
-} from "../components/ui";
-import { NOTES } from "../help";
-import { useChangeEvents } from "../events";
-import { agentTabGroups, agentTabOf } from "./agentTabs";
+  Link,
+  Outlet,
+  useLocation,
+  useNavigate,
+  useParams,
+} from "@tanstack/react-router";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { agentQuery, agentsQuery, costQuery } from "../api/queries";
+import type { AgentSummary } from "../api/types";
+import { Icon } from "../components/ui";
+import { useChangeEvents, type EventsStatus } from "../events";
+import { formatUsd } from "./inspect/format";
 import { InspectAgentScope } from "./inspect/common";
+import { agentMode, initials, MODE_WORD } from "./agentMode";
 
-/** The top-level screens: path, label and icon. */
-const NAV: [string, string, IconName][] = [
-  ["/agents", "Agents", "agents"],
-  ["/knowledge", "Knowledge", "knowledge"],
-  ["/skills", "Skills", "skills"],
-  ["/inspect", "Inspect", "inspect"],
-  ["/settings", "Settings", "settings"],
-];
-
-/** The page frame: navigation and the change-event status. */
+/**
+ * The page frame (TASK-161): one top bar and the page. The bar holds the
+ * logo, the agent drop-down, the tabs of the agent (Chat, Code, Report),
+ * the connection status and the settings gear. There is no sidebar.
+ */
 export function Shell() {
   const events = useChangeEvents();
+  const pathname = useLocation({ select: (l) => l.pathname });
+  const chat = /\/agents\/[^/]+\/chat\/?$/.test(pathname);
   return (
     <div className="shell">
-      <nav className="sidebar" aria-label="Main">
-        <div className="sidebar-inner">
-          <span className="brand">
-            <span className="brand-mark" aria-hidden="true" />
-            hagent
-          </span>
-          <div className="nav-links scroll-x">
-            {NAV.map(([to, label, icon]) => (
-              <Link key={to} to={to} activeProps={{ className: "active" }}>
-                <Icon name={icon} />
-                <span>{label}</span>
-              </Link>
-            ))}
-          </div>
-          <div className="sidebar-foot">
-            <span className={`status ${events}`} title="Change events">
-              {events === "open" ? "live" : events}
-            </span>
-            <RefreshButton />
-          </div>
-        </div>
-      </nav>
-      <main>
-        <div className="content">
+      <TopBar events={events} />
+      <main className={chat ? "main-chat" : undefined}>
+        <div className={chat ? undefined : "content"}>
           <Outlet />
         </div>
       </main>
@@ -60,98 +36,235 @@ export function Shell() {
   );
 }
 
-/**
- * Reload the data of the current view without a page reload (task-39).
- * A browser refresh reloads the whole HA page instead.
- */
-function RefreshButton() {
-  const queryClient = useQueryClient();
-  const fetching = useIsFetching() > 0;
+const STATUS_WORD: Record<EventsStatus, string> = {
+  open: "Connected",
+  connecting: "Connecting",
+  closed: "Offline",
+};
+
+function TopBar({ events }: { events: EventsStatus }) {
+  const params: Record<string, unknown> = useParams({ strict: false });
+  const raw = params.agentId;
+  const agentId = typeof raw === "string" && raw !== "new" ? raw : null;
   return (
-    <button
-      type="button"
-      className="refresh"
-      title={NOTES.refresh}
-      aria-label={fetching ? "Loading" : "Refresh"}
-      disabled={fetching}
-      onClick={() => {
-        void queryClient.invalidateQueries();
-      }}
-    >
-      <Icon name="refresh" />
-      <span className="refresh-label">{fetching ? "Loading" : "Refresh"}</span>
-    </button>
+    <header className="topbar">
+      <div className="topbar-start">
+        <Link to="/agents" className="brand" aria-label="hagent: all agents">
+          <span className="brand-mark" aria-hidden="true" />
+        </Link>
+        <span className="topbar-slash" aria-hidden="true">
+          /
+        </span>
+        <AgentMenu agentId={agentId} />
+      </div>
+      {agentId ? <AgentTabs agentId={agentId} /> : <span />}
+      <div className="topbar-end">
+        <span className={`status ${events}`} title="Change events from the app">
+          <span className="status-label">{STATUS_WORD[events]}</span>
+        </span>
+        <Link
+          to="/settings"
+          className="ghost icon-only"
+          aria-label="Settings"
+          title="Settings"
+        >
+          <Icon name="settings" size={18} />
+        </Link>
+      </div>
+    </header>
   );
 }
 
-/** The frame of one agent, with its location and its tabs. */
+/** The tabs of one agent. */
+function AgentTabs({ agentId }: { agentId: string }) {
+  const tab = { activeProps: { className: "active" } };
+  return (
+    <nav className="agent-tabs" aria-label="Agent">
+      <Link to="/agents/$agentId/chat" params={{ agentId }} {...tab}>
+        Chat
+      </Link>
+      <Link to="/agents/$agentId/code" params={{ agentId }} {...tab}>
+        Code
+      </Link>
+      <Link to="/agents/$agentId/report" params={{ agentId }} {...tab}>
+        Report
+      </Link>
+    </nav>
+  );
+}
+
+/** The agent drop-down: the agents with their mode and today's cost. */
+function AgentMenu({ agentId }: { agentId: string | null }) {
+  const [open, setOpen] = useState(false);
+  const menuId = useId();
+  const root = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const navigate = useNavigate();
+  const agents = useQuery(agentsQuery());
+  const current = useQuery({
+    ...agentQuery(agentId ?? ""),
+    enabled: agentId != null,
+  });
+  const cost = useQuery({ ...costQuery(1, ""), enabled: open });
+  const today = new Map(
+    (cost.data?.by_agent ?? []).map((row) => [row.agent_id, row.cost_usd]),
+  );
+  const list: AgentSummary[] = agents.data ?? [];
+  const summary = list.find((a) => a.id === agentId);
+  const name = current.data?.name ?? summary?.name ?? "Agent";
+  const mode = current.data
+    ? agentMode({
+        enabled: current.data.enabled,
+        mode: current.data.definition.mode,
+      })
+    : summary
+      ? agentMode(summary)
+      : null;
+
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => {
+      if (root.current && !root.current.contains(e.target as Node))
+        setOpen(false);
+    };
+    document.addEventListener("mousedown", close);
+    // Move the focus to the current agent, else the first item.
+    const first =
+      root.current?.querySelector<HTMLElement>(
+        "[role=menuitem][aria-current=page]",
+      ) ?? root.current?.querySelector<HTMLElement>("[role=menuitem]");
+    first?.focus();
+    return () => {
+      document.removeEventListener("mousedown", close);
+    };
+  }, [open]);
+
+  const onKey = (e: KeyboardEvent) => {
+    if (!open) return;
+    if (e.key === "Escape") {
+      setOpen(false);
+      button.current?.focus();
+      return;
+    }
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    e.preventDefault();
+    const items = Array.from(
+      root.current?.querySelectorAll<HTMLElement>("[role=menuitem]") ?? [],
+    );
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    const next =
+      e.key === "ArrowDown"
+        ? (at + 1) % items.length
+        : (at - 1 + items.length) % items.length;
+    items[next]?.focus();
+  };
+
+  const close = () => {
+    setOpen(false);
+  };
+
+  return (
+    <div className="agent-menu" ref={root} onKeyDown={onKey}>
+      <button
+        ref={button}
+        type="button"
+        className="ghost agent-menu-button"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
+        onClick={() => {
+          setOpen(!open);
+        }}
+      >
+        {agentId && mode ? (
+          <span className={`agent-avatar mode-${mode}`} aria-hidden="true">
+            {initials(name)}
+          </span>
+        ) : null}
+        <span className="agent-menu-name">{agentId ? name : "Agents"}</span>
+        {agentId && mode ? (
+          <span className={`mode-pill mode-${mode}`}>{MODE_WORD[mode]}</span>
+        ) : null}
+        <Icon name="updown" size={14} />
+      </button>
+      {open ? (
+        <div
+          className="menu-popover"
+          role="menu"
+          id={menuId}
+          aria-label="Agents"
+        >
+          <div className="menu-heading" aria-hidden="true">
+            Agents
+          </div>
+          {list.map((a) => {
+            const m = agentMode(a);
+            const kind = a.kind === "code" ? "Code" : "Pipeline";
+            const spent = today.get(a.id);
+            return (
+              <button
+                key={a.id}
+                type="button"
+                role="menuitem"
+                className="menu-item"
+                aria-current={a.id === agentId ? "page" : undefined}
+                onClick={() => {
+                  close();
+                  void navigate({
+                    to: "/agents/$agentId/chat",
+                    params: { agentId: a.id },
+                  });
+                }}
+              >
+                <span
+                  className={`agent-avatar large mode-${m}`}
+                  aria-hidden="true"
+                >
+                  {initials(a.name)}
+                </span>
+                <span className="menu-item-main">
+                  <span className="menu-item-name">{a.name}</span>
+                  <span className="menu-item-sub">
+                    {kind} · {MODE_WORD[m]}
+                  </span>
+                </span>
+                {spent != null ? (
+                  <span className="meta num" title="Cost today">
+                    {formatUsd(spent)}
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
+          <div className="menu-divider" role="separator" />
+          <Link
+            to="/agents"
+            role="menuitem"
+            className="menu-item small"
+            onClick={close}
+          >
+            All agents and pins
+          </Link>
+          <Link
+            to="/agents/new"
+            role="menuitem"
+            className="menu-item small"
+            onClick={close}
+          >
+            <Icon name="plus" size={14} /> New agent
+          </Link>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** The frame of one agent: its tabs are in the top bar. */
 export function AgentShell() {
   const { agentId } = useParams({ from: "/agents/$agentId" });
-  const agent = useQuery(agentQuery(agentId));
-  const pathname = useLocation({ select: (l) => l.pathname });
-  const place = agentTabOf(pathname, agentId);
-  const name = agent.data?.name ?? "Agent";
-  const chat = place?.label === "Chat";
   return (
-    <section className={chat ? "agent-view agent-view-chat" : "agent-view"}>
-      <nav className="breadcrumb" aria-label="Location">
-        <Link to="/agents">Agents</Link>
-        <span aria-hidden="true">›</span>
-        <span>{name}</span>
-        {place ? (
-          <>
-            <span aria-hidden="true">›</span>
-            <span aria-current="page">{place.label}</span>
-          </>
-        ) : null}
-      </nav>
-      <PageHeader
-        title={
-          <>
-            {name}{" "}
-            {agent.data && !agent.data.enabled ? (
-              <StatusChip>off</StatusChip>
-            ) : null}
-          </>
-        }
-      >
-        {agent.data ? <AgentKind agent={agent.data} /> : null}
-      </PageHeader>
-      <Tabs label="Agent">
-        {agentTabGroups(agent.data?.definition.kind).map((group) => (
-          <TabGroup key={group.label} label={group.label}>
-            {group.tabs.map(([path, label]) => (
-              <Link
-                key={path}
-                to={path ? `/agents/$agentId/${path}` : "/agents/$agentId"}
-                params={{ agentId }}
-                activeOptions={{ exact: !path }}
-                activeProps={{ className: "active" }}
-              >
-                {label}
-              </Link>
-            ))}
-          </TabGroup>
-        ))}
-      </Tabs>
-      <InspectAgentScope agentId={agentId}>
-        <Outlet />
-      </InspectAgentScope>
-    </section>
-  );
-}
-
-/** The kind and the mode of an agent, as quiet labels in its header. */
-function AgentKind({ agent }: { agent: Agent }) {
-  const code = agent.definition.kind === "code";
-  return (
-    <span className="agent-kind">
-      <StatusChip>{code ? "Code agent" : "Pipeline agent"}</StatusChip>
-      {code && agent.definition.mode === "shadow" ? (
-        <StatusChip tone="warning" title={NOTES.shadowMode}>
-          Shadow mode
-        </StatusChip>
-      ) : null}
-    </span>
+    <InspectAgentScope agentId={agentId}>
+      <Outlet />
+    </InspectAgentScope>
   );
 }

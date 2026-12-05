@@ -1682,7 +1682,7 @@ A **source** is one wake reason of the turn. `kind` is one of:
 
 | `kind` | Fields |
 |---|---|
-| `chat` | `text` (at most 16,000 characters), `at`, `invocation_id`: a message of the operator. A reply to a pin (TASK-158) also has `reply_to`: `pin_id`, `message_id`, `title` and `quote` (the start of the pinned message). The title and the quote are text of the agent. |
+| `chat` | `text` (at most 16,000 characters), `at`, `invocation_id`: a message of the operator. A reply to a pin (TASK-158) also has `reply_to`: `pin_id`, `message_id`, `title` and `quote` (the start of the pinned message). The title and the quote are text of the agent. A message with a model choice (TASK-161) also has `model`: `provider`, `model` and `reasoning_effort`. |
 | `error`, `invalid_result` | `fingerprint`, `count`, `first_at`, `last_at`, `source`, `case` (at most 4000 characters), `validation_errors`, `invocation_ids`. |
 | `attention` | `text` (at most 4000 characters), `count`, `last_at`, `invocation_ids`. |
 | `schedule`, `commit_reminder`, `resume` | `data`: the reason as in "Show the wake state". |
@@ -2885,7 +2885,7 @@ when the cursor names no invocation of the agent; 404 `agent_not_found`.
 {"text": "Is the <room> warm enough?"}
 ```
 
-`text` is 1 to 8000 characters. The app ignores other fields. The app
+`text` is 1 to 8000 characters. The app
 submits the invocation and returns at once with status 202:
 
 ```json
@@ -2903,6 +2903,68 @@ The turn runs in the background. The `invocations` change events and
 
 Errors: 400 `invalid_body`; 404 `agent_not_found`; 409 `agent_off`; 429
 `queue_full` when the chat queue of the agent is full; 503 `not_ready`.
+
+##### Model and effort of one message
+
+A message to a code agent can name its model and its reasoning effort
+(TASK-161). The two fields are optional:
+
+```json
+{"text": "...",
+ "model": {"provider": "openrouter", "model": "<model ID>"},
+ "reasoning_effort": "high"}
+```
+
+- `model`: `{"provider", "model"}` or `null`. `provider` is `openai` or
+  `openrouter`. `model` is 1 to 200 characters. `null` or no field uses
+  the chat model of the definition (`models.chat`).
+- `reasoning_effort`: `minimal`, `low`, `medium`, `high` or `null`. With
+  no `model`, the effort applies to the chat model of the definition.
+
+The app checks the choice before it accepts the message:
+
+- 400 `invalid_body`: a field has a wrong form.
+- 422 `model_choice_unsupported`: the agent is not a code agent.
+- 422 `model_unknown`: the app does not know the model (TASK-157).
+- 422 `model_not_allowed`: the installation setting `allowed_models`
+  does not allow the model.
+- 422 `effort_unsupported`: the profile of the model lists efforts, and
+  the effort is not one of them.
+
+A refused choice never reaches a provider. The app keeps an accepted
+choice on the message. The transcript shows it as `model` on the `chat`
+source.
+
+One turn runs on one model:
+
+- A turn that a message with a choice starts uses that model and effort
+  for each request of the turn. The jobs of the turn that use the chat
+  model use it too.
+- A new turn takes the choice of the oldest waiting message. The
+  messages with another choice wait for the next turn.
+- A message joins a running turn only when it has the same choice as the
+  turn. Another message waits for the next turn.
+- The turn checks the choice again when it starts. A choice that is no
+  longer known or allowed falls back to the chat model of the definition.
+  The app logs a warning.
+
+A different model does not use the prompt cache of the agent model.
+
+#### Stop the running turn
+
+`POST api/agents/{id}/conversation/stop`
+
+Stops the running conversation turn of a code agent (TASK-161). The app
+cancels the turn. It does not queue the turn again. The chat messages of
+the turn end with the error `the operator stopped the turn`. Response
+(status 200):
+
+```json
+{"agent_id": "<32 hex>", "stopped": true}
+```
+
+`stopped` is false when no turn runs. Errors: 404 `agent_not_found`; 409
+`not_code_agent`.
 
 #### Run a review now
 
@@ -5295,7 +5357,8 @@ or `all`. `limit` is 1 to 200 (default 50). A pipeline agent gets 404.
 
 `POST api/agents/{id}/pins/{pin_id}/reply` with
 `{"text": "...", "unpin": false}`. `text` is 1 to 8000 characters.
-`unpin` is optional.
+`unpin` is optional. `model` and `reasoning_effort` are optional, as in
+"Model and effort of one message" (TASK-161).
 
 The app sends the text as a chat message of the operator (see "Chat"),
 with `reply_to`: the pin ID, the message ID, the title and the quote. The

@@ -463,9 +463,8 @@ describe("Chat", () => {
       },
     });
     renderApp(`/agents/${AGENT_ID}/chat`);
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Run review now" }),
-    );
+    await userEvent.type(await screen.findByLabelText("Message"), "/review");
+    await userEvent.keyboard("{Enter}");
     expect(await screen.findByText("running")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Open trace" })).toHaveAttribute(
       "href",
@@ -502,10 +501,9 @@ describe("Chat", () => {
       },
     });
     renderApp(`/agents/${AGENT_ID}/chat`);
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Compact now" }),
-    );
-    await userEvent.click(screen.getByRole("button", { name: "Compact" }));
+    await userEvent.type(await screen.findByLabelText("Message"), "/compact");
+    await userEvent.keyboard("{Enter}");
+    await userEvent.click(screen.getByRole("button", { name: "/compact" }));
     expect(
       await screen.findByText("The person asked about the lamp."),
     ).toBeInTheDocument();
@@ -530,26 +528,34 @@ describe("Chat", () => {
           : undefined,
     });
     renderApp(`/agents/${AGENT_ID}/chat`);
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Compact now" }),
-    );
-    await userEvent.click(screen.getByRole("button", { name: "Compact" }));
+    await userEvent.type(await screen.findByLabelText("Message"), "/compact");
+    await userEvent.keyboard("{Enter}");
+    await userEvent.click(screen.getByRole("button", { name: "/compact" }));
     expect(
       await screen.findByText(/the budget blocks the compaction/),
     ).toBeInTheDocument();
   });
 
-  it("disables chat, review and compaction for an agent that is off", async () => {
-    chatApi({ enabled: false });
+  it("blocks Send for an agent that is off but keeps /enable", async () => {
+    const { calls } = chatApi({
+      enabled: false,
+      extra: (call) =>
+        call.method === "PUT" && call.path === `/api/agents/${AGENT_ID}/enabled`
+          ? { status: 200, body: makeAgent() }
+          : undefined,
+    });
     renderApp(`/agents/${AGENT_ID}/chat`);
-    expect(
-      await screen.findByText(/The agent is turned off/),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Run review now" }),
-    ).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Compact now" })).toBeDisabled();
-    expect(screen.getByLabelText("Message")).toBeDisabled();
+    expect(await screen.findByText(/The agent is off/)).toBeInTheDocument();
+    const box = screen.getByLabelText("Message");
+    await userEvent.type(box, "Hello");
     expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+    await userEvent.clear(box);
+    await userEvent.type(box, "/enable");
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(
+        calls.find((c) => c.path === `/api/agents/${AGENT_ID}/enabled`)?.body,
+      ).toEqual({ enabled: true });
+    });
   });
 });

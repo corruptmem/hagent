@@ -145,7 +145,7 @@ afterEach(() => {
 describe("Outputs tab", () => {
   it("lists each output with its type, required kinds, value, write and state", async () => {
     const api = fakeApi(reply([output(), ROOM]));
-    renderApp(`/agents/${AGENT_ID}/outputs`);
+    renderApp(`/agents/${AGENT_ID}/chat?view=outputs`);
     const table = await screen.findByRole("table", { name: "Outputs" });
     const rows = within(table).getAllByRole("row");
     expect(rows).toHaveLength(3);
@@ -225,7 +225,7 @@ describe("Outputs tab", () => {
         }),
       ]),
     );
-    renderApp(`/agents/${AGENT_ID}/outputs`);
+    renderApp(`/agents/${AGENT_ID}/chat?view=outputs`);
     const table = await screen.findByRole("table", { name: "Outputs" });
     const row = within(table).getAllByRole("row")[1];
     if (!row) throw new Error("no row");
@@ -254,7 +254,7 @@ describe("Outputs tab", () => {
         }),
       ]),
     );
-    renderApp(`/agents/${AGENT_ID}/outputs`);
+    renderApp(`/agents/${AGENT_ID}/chat?view=outputs`);
     const table = await screen.findByRole("table", { name: "Outputs" });
     const row = within(table).getAllByRole("row")[1];
     if (!row) throw new Error("no row");
@@ -267,12 +267,15 @@ describe("Outputs tab", () => {
     const api = fakeApi(
       reply([output({ last_shadow: write({ shadow: true }) })]),
     );
-    const { router } = renderApp(`/agents/${AGENT_ID}/outputs`);
+    const { router } = renderApp(`/agents/${AGENT_ID}/chat?view=outputs`);
     await userEvent.click(
       await screen.findByRole("button", { name: "Flow target" }),
     );
     await waitFor(() => {
-      expect(router.state.location.search).toEqual({ output: "flow" });
+      expect(router.state.location.search).toEqual({
+        view: "outputs",
+        output: "flow",
+      });
     });
     const history = await screen.findByRole("region", {
       name: "History of Flow target",
@@ -304,13 +307,13 @@ describe("Outputs tab", () => {
       within(history).getByRole("button", { name: "Close" }),
     );
     await waitFor(() => {
-      expect(router.state.location.search).toEqual({});
+      expect(router.state.location.search).toEqual({ view: "outputs" });
     });
   });
 
   it("shows a list and no chart for an output that is not numeric", async () => {
     fakeApi(reply([output({ spec: { key: "flow", platform: "sensor" } })]));
-    renderApp(`/agents/${AGENT_ID}/outputs?output=flow`);
+    renderApp(`/agents/${AGENT_ID}/chat?view=outputs&output=flow`);
     const history = await screen.findByRole("region", {
       name: "History of Flow target",
     });
@@ -330,7 +333,7 @@ describe("Outputs tab", () => {
         }),
       ]),
     );
-    renderApp(`/agents/${AGENT_ID}/outputs?output=flow`);
+    renderApp(`/agents/${AGENT_ID}/chat?view=outputs&output=flow`);
     const table = await screen.findByRole("table", { name: "Outputs" });
     expect(within(table).getByLabelText("Attributes")).toHaveTextContent(
       "confidence: 0.8 · source: survey",
@@ -357,7 +360,7 @@ describe("Outputs tab", () => {
         };
       return calls(call);
     });
-    renderApp(`/agents/${AGENT_ID}/outputs?output=flow`);
+    renderApp(`/agents/${AGENT_ID}/chat?view=outputs&output=flow`);
     const history = await screen.findByRole("region", {
       name: "History of Flow target",
     });
@@ -387,7 +390,7 @@ describe("Outputs tab", () => {
         }),
       ]),
     );
-    renderApp(`/agents/${AGENT_ID}/outputs`);
+    renderApp(`/agents/${AGENT_ID}/chat?view=outputs`);
     const cards = await screen.findByRole("list", { name: "Outputs" });
     expect(cards).toHaveTextContent("Flow target");
     expect(cards).toHaveTextContent("stale");
@@ -414,7 +417,7 @@ describe("Outputs tab", () => {
         [device("bed", "Bedroom", "bedroom"), device("hall", "Hall")],
       ),
     );
-    renderApp(`/agents/${AGENT_ID}/outputs`);
+    renderApp(`/agents/${AGENT_ID}/chat?view=outputs`);
     const bed = await screen.findByRole("region", { name: "Bedroom" });
     expect(bed).toHaveTextContent("suggested area bedroom");
     expect(
@@ -431,7 +434,8 @@ describe("Outputs tab", () => {
     fakeApi(reply([output()]));
     const { router } = renderApp(`/agents/${AGENT_ID}/changes`);
     await screen.findByRole("table", { name: "Outputs" });
-    expect(router.state.location.pathname).toBe(`/agents/${AGENT_ID}/outputs`);
+    expect(router.state.location.pathname).toBe(`/agents/${AGENT_ID}/chat`);
+    expect(router.state.location.search).toEqual({ view: "outputs" });
   });
 });
 

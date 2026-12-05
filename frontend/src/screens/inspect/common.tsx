@@ -1,9 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
-import { Intro } from "../../components/helpText";
-import { Link, Outlet } from "@tanstack/react-router";
+import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { agentsQuery } from "../../api/queries";
-import { CodeBlock, PageHeader, Tabs } from "../../components/ui";
+import { CodeBlock } from "../../components/ui";
 import { InspectAgent, useScopedAgent, type InspectTab } from "./scope";
 import { ShowRaw } from "../../components/ShowRaw";
 
@@ -20,7 +19,7 @@ export function InspectAgentScope({
   );
 }
 
-/** A link to an invocation trace. */
+/** A link to an invocation trace. Outside an agent: the text only. */
 export function InvocationLink({
   invocationId,
   children,
@@ -37,9 +36,7 @@ export function InvocationLink({
       {children}
     </Link>
   ) : (
-    <Link to="/inspect/invocations/$invocationId" params={{ invocationId }}>
-      {children}
-    </Link>
+    <>{children}</>
   );
 }
 
@@ -53,19 +50,17 @@ export function RuleLink({
   ruleId: string;
   children: ReactNode;
 }) {
-  const scoped = useScopedAgent();
-  return scoped ? (
+  return (
     <Link to="/agents/$agentId/rules/$ruleId" params={{ agentId, ruleId }}>
-      {children}
-    </Link>
-  ) : (
-    <Link to="/inspect/rules/$agentId/$ruleId" params={{ agentId, ruleId }}>
       {children}
     </Link>
   );
 }
 
-/** A link back to a list screen, in the agent view or the inspect area. */
+/**
+ * A link to a list of the agent (TASK-161): the rules, the report, or
+ * the triggers view of the chat.
+ */
 export function InspectListLink({
   tab,
   children,
@@ -74,70 +69,37 @@ export function InspectListLink({
   children: ReactNode;
 }) {
   const agentId = useScopedAgent();
-  return agentId ? (
-    <Link to={`/agents/$agentId/${tab}`} params={{ agentId }}>
+  if (!agentId) return <>{children}</>;
+  if (tab === "rules")
+    return (
+      <Link to="/agents/$agentId/rules" params={{ agentId }}>
+        {children}
+      </Link>
+    );
+  if (tab === "report")
+    return (
+      <Link to="/agents/$agentId/report" params={{ agentId }}>
+        {children}
+      </Link>
+    );
+  return (
+    <Link
+      to="/agents/$agentId/chat"
+      params={{ agentId }}
+      search={{ view: "triggers" }}
+    >
       {children}
     </Link>
-  ) : (
-    <Link to={`/inspect/${tab}`}>{children}</Link>
   );
 }
 
-/**
- * The name of an agent. In the inspect area, the name links to the same
- * tab in the agent view. An agent that does not exist (deleted, or no
- * agent) shows only its text.
- */
-export function AgentLink({
-  agentId,
-  tab,
-}: {
-  agentId: string | null;
-  tab: InspectTab;
-}) {
-  const scoped = useScopedAgent();
+/** The name of an agent, or "none". */
+export function AgentLink({ agentId }: { agentId: string | null }) {
   const agents = useQuery(agentsQuery());
   const agent =
     agentId === null ? undefined : agents.data?.find((a) => a.id === agentId);
-  const text = agentId === null ? "none" : (agent?.name ?? agentId.slice(0, 8));
-  return scoped || !agent ? (
-    <>{text}</>
-  ) : (
-    <Link to={`/agents/$agentId/${tab}`} params={{ agentId: agent.id }}>
-      {text}
-    </Link>
-  );
-}
-
-/** The frame of the inspect area, with its tabs (design section 7.2). */
-export function InspectShell() {
-  const tab = { activeProps: { className: "active" } };
   return (
-    <section>
-      <PageHeader title="Inspect" />
-      <Intro id="inspect" />
-      <Tabs label="Inspect">
-        <Link to="/inspect/invocations" {...tab}>
-          Invocations
-        </Link>
-        <Link to="/inspect/rules" {...tab}>
-          Rules
-        </Link>
-        <Link to="/inspect/triggers" {...tab}>
-          Triggers
-        </Link>
-        <Link to="/inspect/permissions" {...tab}>
-          Permissions
-        </Link>
-        <Link to="/inspect/changes" {...tab}>
-          Changes to HA
-        </Link>
-        <Link to="/inspect/cost" {...tab}>
-          Cost
-        </Link>
-      </Tabs>
-      <Outlet />
-    </section>
+    <>{agentId === null ? "none" : (agent?.name ?? agentId.slice(0, 8))}</>
   );
 }
 

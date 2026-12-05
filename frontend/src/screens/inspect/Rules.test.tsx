@@ -100,19 +100,17 @@ function rulesApi(extra: (call: Call) => unknown = () => undefined) {
 describe("rules", () => {
   it("lists the rules of the selected agent", async () => {
     rulesApi();
-    renderApp("/inspect/rules");
-    await screen.findByRole("option", { name: "Test agent" });
-    await userEvent.selectOptions(screen.getByLabelText("Agent"), AGENT_ID);
+    renderApp(`/agents/${AGENT_ID}/rules`);
     const link = await screen.findByRole("link", { name: "warm room" });
     expect(link).toHaveAttribute(
       "href",
-      `/inspect/rules/${AGENT_ID}/${RULE_ID}`,
+      `/agents/${AGENT_ID}/rules/${RULE_ID}`,
     );
   });
 
   it("shows versions, statistics, backtests and trial agreement", async () => {
     rulesApi();
-    renderApp(`/inspect/rules/${AGENT_ID}/${RULE_ID}`);
+    renderApp(`/agents/${AGENT_ID}/rules/${RULE_ID}`);
     const versions = await screen.findByRole("table", { name: "Versions" });
     const rows = within(versions).getAllByRole("row").slice(1);
     expect(rows[1]).toHaveTextContent("2 (current)");
@@ -133,7 +131,7 @@ describe("rules", () => {
           }
         : undefined,
     );
-    renderApp(`/inspect/rules/${AGENT_ID}/${RULE_ID}`);
+    renderApp(`/agents/${AGENT_ID}/rules/${RULE_ID}`);
     await userEvent.click(
       await screen.findByRole("button", { name: "Spec 1" }),
     );
@@ -160,7 +158,7 @@ describe("rules", () => {
           }
         : undefined,
     );
-    renderApp(`/inspect/rules/${AGENT_ID}/${RULE_ID}`);
+    renderApp(`/agents/${AGENT_ID}/rules/${RULE_ID}`);
     await userEvent.click(
       await screen.findByRole("button", { name: "Spec 1" }),
     );
@@ -196,7 +194,7 @@ describe("rules", () => {
           }
         : undefined,
     );
-    renderApp(`/inspect/rules/${AGENT_ID}/${RULE_ID}`);
+    renderApp(`/agents/${AGENT_ID}/rules/${RULE_ID}`);
     await userEvent.click(
       await screen.findByRole("button", { name: "Spec 1" }),
     );
@@ -220,7 +218,7 @@ describe("rules", () => {
       }
       return undefined;
     });
-    const { router } = renderApp(`/inspect/rules/${AGENT_ID}/${RULE_ID}`);
+    const { router } = renderApp(`/agents/${AGENT_ID}/rules/${RULE_ID}`);
     await userEvent.click(
       await screen.findByRole("button", { name: "Turn off" }),
     );
@@ -253,7 +251,7 @@ describe("rules", () => {
       });
     });
     await waitFor(() => {
-      expect(router.state.location.pathname).toBe("/inspect/rules");
+      expect(router.state.location.pathname).toBe(`/agents/${AGENT_ID}/rules`);
     });
   });
 
@@ -264,13 +262,13 @@ describe("rules", () => {
         ? { status: 200, body: rule }
         : undefined,
     );
-    const view = renderApp(`/inspect/rules/${AGENT_ID}/${RULE_ID}`);
+    const view = renderApp(`/agents/${AGENT_ID}/rules/${RULE_ID}`);
     expect(
       await screen.findByRole("button", { name: "Turn on" }),
     ).toBeInTheDocument();
     view.unmount();
     rule = makeRule({ deleted: true, state: "off" });
-    renderApp(`/inspect/rules/${AGENT_ID}/${RULE_ID}`);
+    renderApp(`/agents/${AGENT_ID}/rules/${RULE_ID}`);
     expect(await screen.findByText("deleted")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
     expect(screen.queryByRole("button", { name: /Roll back/ })).toBeNull();
@@ -278,9 +276,7 @@ describe("rules", () => {
 
   it("shows the rule coverage of the agent", async () => {
     rulesApi();
-    renderApp("/inspect/rules");
-    await screen.findByRole("option", { name: "Test agent" });
-    await userEvent.selectOptions(screen.getByLabelText("Agent"), AGENT_ID);
+    renderApp(`/agents/${AGENT_ID}/rules`);
     const block = await screen.findByLabelText("Rule coverage");
     expect(block).toHaveTextContent(
       "Rules answered 4 of 10 invocations in the last 7 days (40%)",
@@ -337,7 +333,7 @@ describe("rules", () => {
       }
       return undefined;
     });
-    renderApp(`/inspect/rules/${AGENT_ID}/${RULE_ID}`);
+    renderApp(`/agents/${AGENT_ID}/rules/${RULE_ID}`);
     const versions = await screen.findByRole("table", { name: "Versions" });
     const rows = within(versions).getAllByRole("row").slice(1);
     expect(rows[1]).toHaveTextContent("75% (6 matches");
@@ -364,7 +360,7 @@ describe("rules", () => {
         ? { status: 200, body: { id: RULE_ID, version: 2, state: "shadow" } }
         : undefined,
     );
-    renderApp(`/inspect/rules/${AGENT_ID}/${RULE_ID}`);
+    renderApp(`/agents/${AGENT_ID}/rules/${RULE_ID}`);
     await userEvent.click(
       await screen.findByRole("button", { name: "Shadow" }),
     );

@@ -1,0 +1,216 @@
+import {
+  useId,
+  useLayoutEffect,
+  useState,
+  type ReactNode,
+  type RefObject,
+  type SyntheticEvent,
+} from "react";
+import { ErrorMessage } from "../../components/ErrorMessage";
+import { Icon } from "../../components/ui";
+import { NOTES } from "../../help";
+import { exactCommand, matchCommands, type SlashCommand } from "./views";
+
+/**
+ * The sticky composer of the chat (TASK-161). A text that starts with "/"
+ * opens the slash palette. A command never goes to the agent. `tools`
+ * holds the model chip. While a turn runs, Stop shows next to Send.
+ * `disabled` (the agent is off) blocks Send but not the commands, so that
+ * the operator can type /enable.
+ */
+export function ChatComposer({
+  boxRef,
+  text,
+  setText,
+  kind,
+  disabled,
+  pending,
+  error,
+  onSubmit,
+  onCommand,
+  above,
+  tools,
+  onStop,
+  stopping,
+}: {
+  boxRef: RefObject<HTMLTextAreaElement | null>;
+  text: string;
+  setText: (text: string) => void;
+  /** The agent kind: it picks the commands. */
+  kind: string | undefined;
+  disabled: boolean;
+  pending: boolean;
+  error: Error | null;
+  onSubmit: (e: SyntheticEvent) => void;
+  onCommand: (command: SlashCommand) => void;
+  /** The reply strip of a pin, above the box. */
+  above?: ReactNode;
+  tools?: ReactNode;
+  /** Set while a turn runs. */
+  onStop?: (() => void) | null;
+  stopping?: boolean;
+}) {
+  const listId = useId();
+  const [active, setActive] = useState(0);
+  const slash = /^\/\S*$/.test(text);
+  const found = slash ? matchCommands(text, kind) : [];
+  const open = found.length > 0;
+  const at = Math.min(active, Math.max(found.length - 1, 0));
+
+  useLayoutEffect(() => {
+    const box = boxRef.current;
+    if (!box) return;
+    box.style.height = "";
+    if (box.scrollHeight > box.clientHeight)
+      box.style.height = `${String(box.scrollHeight + 2)}px`;
+  }, [boxRef, text]);
+
+  const run = (command: SlashCommand) => {
+    setText("");
+    setActive(0);
+    onCommand(command);
+  };
+  const submit = (e: SyntheticEvent) => {
+    const exact = exactCommand(text, kind);
+    if (exact) {
+      e.preventDefault();
+      run(exact);
+      return;
+    }
+    if (open) {
+      e.preventDefault();
+      const pick = found[at];
+      if (pick) run(pick);
+      return;
+    }
+    onSubmit(e);
+  };
+
+  return (
+    <form className="composer" onSubmit={submit}>
+      <ErrorMessage error={error} />
+      {open ? (
+        <ul
+          className="slash-palette"
+          id={listId}
+          role="listbox"
+          aria-label="Commands"
+        >
+          {found.map((c, i) => {
+            const head = i === 0 || found[i - 1]?.group !== c.group;
+            return (
+              <li key={c.name} role="presentation">
+                {head ? (
+                  <div className="slash-group" aria-hidden="true">
+                    {c.group}
+                  </div>
+                ) : null}
+                <button
+                  type="button"
+                  role="option"
+                  id={`${listId}-${c.name}`}
+                  aria-selected={i === at}
+                  className="slash-item"
+                  tabIndex={-1}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                  }}
+                  onClick={() => {
+                    run(c);
+                  }}
+                >
+                  <span className="slash-name">/{c.name}</span>
+                  <span className="meta">{c.help}</span>
+                  {c.view ? null : (
+                    <span className="slash-kind meta">action</span>
+                  )}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+      <div className="composer-box">
+        {above}
+        <label htmlFor="chat-text" className="visually-hidden">
+          Message
+        </label>
+        <textarea
+          ref={boxRef}
+          id="chat-text"
+          rows={1}
+          value={text}
+          maxLength={8000}
+          placeholder={
+            disabled
+              ? "The agent is off. Type /enable to turn it on."
+              : "Message the agent, or type / for commands"
+          }
+          aria-describedby="chat-text-help"
+          role={open ? "combobox" : undefined}
+          aria-expanded={open ? true : undefined}
+          aria-controls={open ? listId : undefined}
+          aria-activedescendant={
+            open && found[at] ? `${listId}-${found[at].name}` : undefined
+          }
+          onChange={(e) => {
+            setText(e.target.value);
+            setActive(0);
+          }}
+          onKeyDown={(e) => {
+            if (open && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+              e.preventDefault();
+              const n = found.length;
+              setActive(
+                e.key === "ArrowDown" ? (at + 1) % n : (at - 1 + n) % n,
+              );
+              return;
+            }
+            if (open && (e.key === "Enter" || e.key === "Tab") && !e.shiftKey) {
+              e.preventDefault();
+              const pick = found[at];
+              if (pick) run(pick);
+              return;
+            }
+            if (open && e.key === "Escape") {
+              e.preventDefault();
+              setText("");
+              return;
+            }
+            if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) submit(e);
+          }}
+        />
+        <div className="composer-row">
+          {tools}
+          <span className="composer-hint meta">
+            <kbd>/</kbd> commands · <kbd>Ctrl</kbd>+<kbd>Enter</kbd> send
+          </span>
+          {onStop ? (
+            <button
+              type="button"
+              className="small composer-stop"
+              disabled={stopping}
+              aria-busy={stopping}
+              onClick={onStop}
+            >
+              <span className="stop-square" aria-hidden="true" /> Stop
+            </button>
+          ) : null}
+          <button
+            type="submit"
+            className="primary composer-send"
+            aria-label="Send"
+            title="Send"
+            disabled={disabled || !text.trim() || pending}
+            aria-busy={pending}
+          >
+            <Icon name="send" size={16} />
+          </button>
+        </div>
+      </div>
+      <small className="visually-hidden" id="chat-text-help">
+        {NOTES.chatComposer}
+      </small>
+    </form>
+  );
+}

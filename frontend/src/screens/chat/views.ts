@@ -1,0 +1,166 @@
+// The slash commands of the chat composer (TASK-161). They replace the
+// removed tabs. A command opens a view in the chat or runs an action. A
+// view is local to the operator: the chat does not send it to the agent.
+
+/** A view that a slash command opens. */
+export type ChatView =
+  | "goal"
+  | "outputs"
+  | "triggers"
+  | "definition"
+  | "permissions"
+  | "knowledge"
+  | "skills";
+
+/** An action that a slash command runs. */
+export type ChatAction =
+  "shadow" | "live" | "disable" | "enable" | "compact" | "review";
+
+export interface SlashCommand {
+  /** The name after the slash. */
+  name: string;
+  /** One short phrase. */
+  help: string;
+  group: "Look" | "Configure" | "Mode" | "Context";
+  view?: ChatView;
+  action?: ChatAction;
+  /** Only for this agent kind. */
+  kind?: "code" | "pipeline";
+}
+
+export const COMMANDS: SlashCommand[] = [
+  {
+    name: "goal",
+    help: "Goal and milestones",
+    group: "Look",
+    view: "goal",
+    kind: "code",
+  },
+  {
+    name: "outputs",
+    help: "What the agent writes to Home Assistant",
+    group: "Look",
+    view: "outputs",
+  },
+  {
+    name: "triggers",
+    help: "Time and event triggers",
+    group: "Look",
+    view: "triggers",
+  },
+  {
+    name: "definition",
+    help: "Model, budget, limits and operator instructions",
+    group: "Configure",
+    view: "definition",
+  },
+  {
+    name: "permissions",
+    help: "Home Assistant scope and tools",
+    group: "Configure",
+    view: "permissions",
+  },
+  {
+    name: "knowledge",
+    help: "Knowledge stores",
+    group: "Configure",
+    view: "knowledge",
+  },
+  { name: "skills", help: "Skills", group: "Configure", view: "skills" },
+  {
+    name: "shadow",
+    help: "Record external writes, do not make them",
+    group: "Mode",
+    action: "shadow",
+    kind: "code",
+  },
+  {
+    name: "live",
+    help: "Make external writes",
+    group: "Mode",
+    action: "live",
+    kind: "code",
+  },
+  {
+    name: "disable",
+    help: "Turn the agent off",
+    group: "Mode",
+    action: "disable",
+  },
+  {
+    name: "enable",
+    help: "Turn the agent on",
+    group: "Mode",
+    action: "enable",
+  },
+  {
+    name: "compact",
+    help: "Compact the history now",
+    group: "Context",
+    action: "compact",
+  },
+  {
+    name: "review",
+    help: "Run a review now",
+    group: "Context",
+    action: "review",
+    kind: "pipeline",
+  },
+];
+
+/** The views that open inline in the chat; the others open in a sheet. */
+export const INLINE_VIEWS: ReadonlySet<ChatView> = new Set([
+  "goal",
+  "outputs",
+  "triggers",
+]);
+
+export const VIEW_TITLE: Record<ChatView, string> = {
+  goal: "Goal",
+  outputs: "Outputs",
+  triggers: "Triggers",
+  definition: "Definition",
+  permissions: "Permissions",
+  knowledge: "Knowledge",
+  skills: "Skills",
+};
+
+const VIEWS = new Set<string>(Object.keys(VIEW_TITLE));
+
+/**
+ * The search of the chat route: the open view, and the selected output of
+ * the outputs view.
+ */
+export function chatSearch(search: Record<string, unknown>): {
+  view?: ChatView;
+  output?: string;
+} {
+  const out: { view?: ChatView; output?: string } = {};
+  const view = search.view;
+  if (typeof view === "string" && VIEWS.has(view)) out.view = view as ChatView;
+  if (out.view === "outputs" && typeof search.output === "string")
+    out.output = search.output;
+  return out;
+}
+
+/** The commands of an agent of `kind` that match the typed `query`. */
+export function matchCommands(
+  query: string,
+  kind: string | undefined,
+): SlashCommand[] {
+  const q = query.replace(/^\//, "").trim().toLowerCase();
+  const own = kind === "code" ? "code" : "pipeline";
+  return COMMANDS.filter((c) => !c.kind || c.kind === own).filter(
+    (c) => !q || c.name.startsWith(q) || c.help.toLowerCase().includes(q),
+  );
+}
+
+/** The command that the text names exactly ("/goal"), or null. */
+export function exactCommand(
+  text: string,
+  kind: string | undefined,
+): SlashCommand | null {
+  const name = /^\/([a-z]+)\s*$/.exec(text.trim())?.[1];
+  if (!name) return null;
+  return matchCommands("", kind).find((c) => c.name === name) ?? null;
+}

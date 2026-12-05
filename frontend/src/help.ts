@@ -1028,6 +1028,9 @@ export const PIN_TEXT = {
   replyTo: (title: string) => `Reply to: ${title}`,
   replying: (title: string) => `Reply to the pin "${title}".`,
   replyingUnpin: (title: string) => `Reply to the pin "${title}" and unpin it.`,
+  replyMode: "Reply to a pin",
+  replyingTo: "Replying to",
+  unpinAfter: "Unpin after sending",
   marker: (count: number) => `${String(count)} pinned`,
   waiting: (count: number) =>
     count === 1

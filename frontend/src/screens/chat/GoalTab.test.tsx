@@ -62,12 +62,10 @@ function goalApi(agent: Agent, view: GoalView = goalView()) {
   });
 }
 
-const tabs = () => screen.getByRole("navigation", { name: "Agent" });
-
 describe("Goal tab", () => {
   it("shows the goal, the criteria, the status and the milestones", async () => {
     goalApi(codeAgent());
-    renderApp(`/agents/${AGENT_ID}/goal`);
+    renderApp(`/agents/${AGENT_ID}/chat?view=goal`);
     const goal = await screen.findByRole("region", { name: "Goal" });
     expect(within(goal).getByText("Keep the house warm")).toBeInTheDocument();
     expect(within(goal).getByText("escalated")).toBeInTheDocument();
@@ -81,10 +79,7 @@ describe("Goal tab", () => {
     ).toBeInTheDocument();
     const milestones = within(goal).getByRole("list", { name: "Milestones" });
     expect(within(milestones).getByText("Check a week")).toBeInTheDocument();
-    expect(within(tabs()).getByRole("link", { name: "Goal" })).toHaveAttribute(
-      "aria-current",
-      "page",
-    );
+    expect(screen.getByRole("region", { name: "/goal" })).toBeInTheDocument();
   });
 
   it("shows an empty state when the agent has no goal yet", async () => {
@@ -92,17 +87,17 @@ describe("Goal tab", () => {
       codeAgent(),
       goalView({ goal: null, milestones: [], progress: { total: 0 } }),
     );
-    renderApp(`/agents/${AGENT_ID}/goal`);
+    renderApp(`/agents/${AGENT_ID}/chat?view=goal`);
     expect(await screen.findByText(NOTES.goalNone)).toBeInTheDocument();
     expect(screen.getByText("no milestones")).toBeInTheDocument();
   });
 
-  it("opens the definition for a pipeline agent, with no goal request", async () => {
+  it("says that only a code agent has a goal, with no goal request", async () => {
     const { calls } = goalApi(makeAgent());
-    const { router } = renderApp(`/agents/${AGENT_ID}/goal`);
-    await screen.findByRole("button", { name: "Show raw" });
-    expect(router.state.location.pathname).toBe(`/agents/${AGENT_ID}`);
-    expect(within(tabs()).queryByRole("link", { name: "Goal" })).toBeNull();
+    renderApp(`/agents/${AGENT_ID}/chat?view=goal`);
+    expect(
+      await screen.findByText("Only a code agent has a goal."),
+    ).toBeInTheDocument();
     expect(calls.some((c) => c.path.includes("/conversation/goal"))).toBe(
       false,
     );
@@ -123,7 +118,7 @@ describe("goal outside the Goal tab", () => {
 
   it("keeps the goal on screen and loads it again when a turn ends", async () => {
     const { calls } = goalApi(codeAgent());
-    const { queryClient } = renderApp(`/agents/${AGENT_ID}/goal`);
+    const { queryClient } = renderApp(`/agents/${AGENT_ID}/chat?view=goal`);
     const goal = await screen.findByRole("region", { name: "Goal" });
     const goalCalls = () =>
       calls.filter((c) => c.path.split("?")[0] === `${BASE}/conversation/goal`)
@@ -134,7 +129,21 @@ describe("goal outside the Goal tab", () => {
       conversation = {
         ...conversation,
         turns: [
-          { ...({} as Conversation["turns"][number]), id: 7, status: "ok" },
+          {
+            id: 7,
+            run_id: `code-${AGENT_ID}-7`,
+            started_at: "2026-12-01T10:00:00+00:00",
+            ended_at: "2026-12-01T10:00:30+00:00",
+            reasons: ["schedule"],
+            status: "ok",
+            reloaded: false,
+            error: null,
+            reply: "Checked.",
+            history: "ok",
+            start_lost: false,
+            sources: [],
+            parts: [],
+          },
         ],
       };
       await queryClient.invalidateQueries({

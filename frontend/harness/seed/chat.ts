@@ -368,7 +368,24 @@ function source(kind: number, at: number, n: number): TranscriptSource {
         invocation_ids: [hexId(0xc001, n)],
       };
     case 3:
-      return { kind: "schedule", data: { name: "morning", at: "06:30" } };
+      // A state trigger with the conversation delivery (TASK-160).
+      return {
+        kind: "trigger",
+        data: {
+          id: "window_open",
+          type: "state",
+          deliver: "conversation",
+          instructions: "A window opened. Check if the heating must pause.",
+          due_at: iso(at - 2 * MINUTE),
+          missed_count: 1,
+          count: 2,
+          entities: ["binary_sensor.window_a", "binary_sensor.window_b"],
+          changes: [
+            { entity_id: "binary_sensor.window_a", old: "off", new: "on" },
+            { entity_id: "binary_sensor.window_b", old: "off", new: "on" },
+          ],
+        },
+      };
     default:
       return { kind: "commit_reminder", data: { uncommitted_hours: 6 } };
   }

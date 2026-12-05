@@ -20,11 +20,72 @@ const MARKER = "--primary-background-color";
 
 export type Scheme = "light" | "dark";
 
+/**
+ * The theme setting of the operator (TASK-161). `system` follows HA inside
+ * HA, else `prefers-color-scheme`. `light` and `dark` fix the scheme. The
+ * browser keeps the setting (`localStorage`), so each browser has its own.
+ */
+export type ThemePreference = "light" | "dark" | "system";
+
+export const THEME_PREFERENCES: ThemePreference[] = ["light", "dark", "system"];
+
+/** The `localStorage` key of the theme setting. */
+export const THEME_KEY = "hagent.theme";
+
+/** The event that a change of the setting sends on the window. */
+const THEME_EVENT = "hagent-theme";
+
 /** The scheme that the UI applies, and where it comes from. */
 export interface ThemeState {
-  /** `ha`: from the HA background of the parent. `system`: the fallback. */
-  source: "ha" | "system";
+  /**
+   * `user`: the theme setting. `ha`: from the HA background of the parent.
+   * `system`: the fallback.
+   */
+  source: "user" | "ha" | "system";
   scheme: Scheme;
+}
+
+/** The parts of a window that the theme setting uses. */
+interface StorageWindow {
+  localStorage?: Storage;
+}
+
+/** The stored theme setting, or `system`. A blocked storage gives `system`. */
+export function readThemePreference(
+  win: unknown = globalThis,
+): ThemePreference {
+  try {
+    const value = (win as StorageWindow).localStorage?.getItem(THEME_KEY);
+    return value === "light" || value === "dark" ? value : "system";
+  } catch {
+    return "system";
+  }
+}
+
+/**
+ * Store the theme setting and apply it at once. A blocked storage keeps the
+ * setting for this page only.
+ */
+export function setThemePreference(
+  preference: ThemePreference,
+  win: Window = window,
+): void {
+  try {
+    if (preference === "system") win.localStorage.removeItem(THEME_KEY);
+    else win.localStorage.setItem(THEME_KEY, preference);
+    override = null;
+  } catch {
+    // A blocked storage: the setting lasts for this page only.
+    override = preference;
+  }
+  win.dispatchEvent(new Event(THEME_EVENT));
+}
+
+/** The setting of this page when the storage is blocked. */
+let override: ThemePreference | null = null;
+
+function preferenceOf(win: ThemeWindow): ThemePreference {
+  return override ?? readThemePreference(win);
 }
 
 /** The parts of a window that the bridge uses. Tests give a fake. */
@@ -115,6 +176,8 @@ function systemScheme(win: ThemeWindow): Scheme {
 
 /** Find the scheme for `win`: from the parent HA theme, or the fallback. */
 export function resolveTheme(win: ThemeWindow): ThemeState {
+  const preference = preferenceOf(win);
+  if (preference !== "system") return { source: "user", scheme: preference };
   const parent = reachableParent(win);
   const background = parent ? readParentBackground(parent) : null;
   if (background) return { source: "ha", scheme: schemeOf(background) };
@@ -144,6 +207,13 @@ export function startTheme(win: ThemeWindow): () => void {
   update();
 
   const stops: (() => void)[] = [];
+  const target = win as unknown as Partial<EventTarget>;
+  if (typeof target.addEventListener === "function") {
+    target.addEventListener(THEME_EVENT, update);
+    stops.push(() => {
+      target.removeEventListener?.(THEME_EVENT, update);
+    });
+  }
   const query = win.matchMedia?.(DARK_QUERY);
   if (query) {
     query.addEventListener("change", update);

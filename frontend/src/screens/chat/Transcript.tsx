@@ -15,7 +15,7 @@ import {
 } from "react";
 import { api } from "../../api/client";
 import { agentPinsQuery, pinKeys, pinsApi } from "../../api/pins";
-import { traceQuery } from "../../api/queries";
+import { agentQuery, traceQuery } from "../../api/queries";
 import {
   POLL_MS,
   runningTurn,
@@ -56,7 +56,10 @@ import { clockTime, formatUsd, when } from "../inspect/format";
 import { ContextGauge } from "./ContextGauge";
 import { newestReading } from "./contextInfo";
 import { stepModel, summarize, turnItems, TURN_PURPOSE } from "./steps";
-import { Composer } from "./Thread";
+import { ChatComposer } from "./ChatComposer";
+import { ModelPicker } from "./ModelPicker";
+import { useModelChoice } from "./modelChoice";
+import type { SlashCommand } from "./views";
 import {
   PinnedBar,
   PinnedMessage,
@@ -65,6 +68,8 @@ import {
   ReplyStrip,
 } from "./Pins";
 import { useUnpin, type ReplyTarget } from "./pinInfo";
+import { TriggerCard } from "./TriggerCard";
+import { asTrigger } from "./trigger";
 
 /**
  * The chat of a code agent as a coding agent transcript (TASK-72). The
@@ -77,9 +82,11 @@ import { useUnpin, type ReplyTarget } from "./pinInfo";
 export function Transcript({
   agentId,
   disabled,
+  onCommand,
 }: {
   agentId: string;
   disabled: boolean;
+  onCommand: (command: SlashCommand) => void;
 }) {
   const client = useQueryClient();
   const panelRef = useRef<HTMLElement>(null);
@@ -171,6 +178,15 @@ export function Transcript({
     }),
     [pins.data, unpin.mutate],
   );
+  // The model and the effort of the next messages (TASK-161).
+  const [choice, setChoice] = useModelChoice(agentId);
+  const agent = useQuery(agentQuery(agentId));
+  const stop = useMutation({
+    mutationFn: () => api.stopTurn(agentId),
+    onSettled: () => {
+      void client.invalidateQueries({ queryKey: transcriptKeys.all });
+    },
+  });
   const send = useMutation({
     mutationFn: async ({
       message,
@@ -180,8 +196,8 @@ export function Transcript({
       target: ReplyTarget | null;
     }) =>
       target
-        ? pinsApi.reply(agentId, target.pin.id, message, target.unpin)
-        : api.sendChatMessage(agentId, message),
+        ? pinsApi.reply(agentId, target.pin.id, message, target.unpin, choice)
+        : api.sendChatMessage(agentId, message, choice),
     onSuccess: (result, { message, target }) => {
       setText("");
       setReplyTo(null);
@@ -292,22 +308,45 @@ export function Transcript({
       <ContextGauge
         reading={newestReading(turns, head.data?.conversation_start ?? null)}
       />
-      {replyTo ? (
-        <ReplyStrip
-          target={replyTo}
-          onCancel={() => {
-            setReplyTo(null);
-          }}
-        />
-      ) : null}
-      <Composer
+      <ChatComposer
         boxRef={boxRef}
         text={text}
         setText={setText}
+        kind="code"
         disabled={disabled}
         pending={send.isPending}
-        error={send.error}
+        error={send.error ?? stop.error}
         onSubmit={submit}
+        onCommand={onCommand}
+        above={
+          replyTo ? (
+            <ReplyStrip
+              target={replyTo}
+              onToggleUnpin={() => {
+                setReplyTo({ ...replyTo, unpin: !replyTo.unpin });
+              }}
+              onCancel={() => {
+                setReplyTo(null);
+              }}
+            />
+          ) : null
+        }
+        tools={
+          <ModelPicker
+            choice={choice}
+            onChoose={setChoice}
+            fallback={agent.data?.definition.models.chat ?? null}
+            disabled={disabled}
+          />
+        }
+        onStop={
+          runningId != null
+            ? () => {
+                stop.mutate();
+              }
+            : null
+        }
+        stopping={stop.isPending}
       />
     </section>
   );
@@ -374,7 +413,7 @@ function hasChat(turn: TranscriptTurn, id: string | null): boolean {
 function PendingBubble({ message }: { message: PendingChat }) {
   return (
     <div className="chat-message">
-      <WakeBubble label="From operator" at={message.at} kind="chat">
+      <WakeBubble label="You" at={message.at} kind="chat">
         <span className="chat-user-text">{message.text}</span>
         <p className="chat-meta" title={NOTES.transcriptWaiting}>
           <span className="spinner" aria-hidden="true" />
@@ -455,8 +494,15 @@ function TurnView({
       : turn.history === "unreadable"
         ? ["Steps unreadable", NOTES.transcriptUnreadable]
         : null;
+  const marker = turnMarker(turn);
   return (
     <div className="chat-message transcript-turn">
+      {marker ? (
+        <p className={`turn-marker marker-${marker.kind}`}>
+          <Icon name={marker.icon} size={12} />
+          {marker.text}
+        </p>
+      ) : null}
       {turn.sources.map((source, i) => (
         <SourceBubble key={i} source={source} at={turn.started_at} />
       ))}
@@ -548,6 +594,23 @@ function TurnView({
   );
 }
 
+/**
+ * The marker above a turn (TASK-161): what started it. A message of the
+ * operator wins over a trigger, and a trigger over a resume.
+ */
+function turnMarker(
+  turn: TranscriptTurn,
+): { kind: string; text: string; icon: IconName } | null {
+  const kinds = new Set(turn.sources.map((s) => s.kind));
+  if (kinds.has("chat"))
+    return { kind: "operator", text: "Responding to operator", icon: "reply" };
+  if (kinds.has("trigger") || kinds.has("schedule"))
+    return { kind: "trigger", text: "Trigger", icon: "bolt" };
+  if (kinds.has("resume"))
+    return { kind: "resume", text: "Resumed", icon: "resume" };
+  return null;
+}
+
 /** The name of each meter purpose of a side call of a turn. */
 const PURPOSE_LABEL: Record<string, string> = {
   code_sub_agent: "Sub-agent",
@@ -627,7 +690,10 @@ function StepGroup({
 }) {
   const summary = summarize(parts, turn.model, turn.models);
   return (
-    <details className="chat-tool transcript-group">
+    <details
+      className="chat-tool transcript-group"
+      open={summary.running || summary.failed > 0 || undefined}
+    >
       <summary>
         {summary.running ? (
           <span className="spinner" aria-hidden="true" />
@@ -739,11 +805,28 @@ function SourceBubble({
   switch (source.kind) {
     case "chat":
       return (
-        <WakeBubble label="From operator" at={source.at} kind="chat">
+        <WakeBubble label="You" at={source.at} kind="chat">
           {source.reply_to ? <ReplyQuote reply={source.reply_to} /> : null}
           <span className="chat-user-text">{source.text}</span>
+          {source.model ? (
+            <span className="turn-model" title="The model of this message">
+              <Icon name="spark" size={12} />
+              {source.model.model}
+              {source.model.reasoning_effort
+                ? ` · ${source.model.reasoning_effort}`
+                : ""}
+            </span>
+          ) : null}
         </WakeBubble>
       );
+    case "trigger": {
+      const trigger = asTrigger(source.data);
+      return trigger ? (
+        <TriggerCard trigger={trigger} at={at} />
+      ) : (
+        <WakeBubble label="Trigger" at={at} kind="schedule" />
+      );
+    }
     case "error":
     case "invalid_result": {
       const what = source.kind === "error" ? "error" : "invalid result";
@@ -814,11 +897,23 @@ function SourceBubble({
           ) : null}
         </WakeBubble>
       );
-    case "schedule":
+    case "schedule": {
+      // A wake of a schedule before TASK-160: the card when the data has
+      // the trigger fields.
+      const trigger = asTrigger(source.data);
+      if (trigger)
+        return <TriggerCard trigger={{ type: "time", ...trigger }} at={at} />;
+      return (
+        <WakeBubble label="Scheduled wake" at={at} kind="schedule">
+          <LazyDetails className="chat-tool" summary="Details">
+            {() => <CodeBlock>{json(source.data)}</CodeBlock>}
+          </LazyDetails>
+        </WakeBubble>
+      );
+    }
     case "commit_reminder":
     case "resume": {
       const label = {
-        schedule: "Scheduled wake",
         commit_reminder: "Commit reminder",
         resume: "Resumed turn",
       }[source.kind];
@@ -826,7 +921,7 @@ function SourceBubble({
         <WakeBubble
           label={label}
           at={at}
-          kind={source.kind === "schedule" ? source.kind : "other"}
+          kind="other"
         >
           <LazyDetails className="chat-tool" summary="Details">
             {() => <CodeBlock>{json(source.data)}</CodeBlock>}

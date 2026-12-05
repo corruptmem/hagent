@@ -137,9 +137,11 @@ describe("pins in the chat of a code agent", () => {
     await userEvent.click(
       within(bar).getByRole("button", { name: "Reply and unpin: Room order" }),
     );
-    expect(screen.getByRole("status")).toHaveTextContent(
-      'Reply to the pin "Room order" and unpin it.',
-    );
+    const strip = screen.getByRole("group", { name: "Reply to a pin" });
+    expect(strip).toHaveTextContent("Room order");
+    expect(
+      within(strip).getByRole("checkbox", { name: "Unpin after sending" }),
+    ).toBeChecked();
     await userEvent.type(screen.getByLabelText("Message"), "The hall first.");
     await userEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => {

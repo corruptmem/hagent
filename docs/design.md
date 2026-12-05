@@ -278,7 +278,10 @@ whether to delete or keep the private store.
 
 ### 7.2 Management UI
 
-The management UI is a web application in the app. It has four areas.
+The management UI is a web application in the app. One top bar holds the
+navigation (TASK-161): the logo, the agent drop-down, the tabs of the
+agent (Chat, Code and Report), the connection status and the settings
+gear. The UI has no sidebar.
 
 **Agents**
 
@@ -287,12 +290,27 @@ The management UI is a web application in the app. It has four areas.
   devices, areas and labels.
 - Turn tool groups on and off, and attach knowledge stores.
 - Choose models, and set the budget, guardrails, limits and retrieval.
-- Set, clear and read the summary instructions of the agent. A field that
-  is not set shows the text of the next level.
-- Run a test invocation with sample data, without changes to HA.
-- Chat with the agent (section 9.1). The chat screen also starts a review
-  now and a compaction now (sections 13.1 and 14).
-- See earlier versions of the definition, compare them, and restore one.
+- Set, clear and read the summary instructions of the agent. A field that is not set shows the text of the next level.
+- Chat with the agent (section 9.1). The operator can choose the model and
+  the reasoning effort of one message. The app checks the choice.
+- The agent drop-down shows each agent with its kind, its mode and its
+  cost today.
+- See earlier versions of the definition of a pipeline agent, compare
+  them, and restore one.
+
+**Slash commands**
+
+A **slash command** is a command that the operator types in the chat
+after "/". A command never goes to the agent. It replaces a tab of the
+earlier UI.
+
+- `/goal`, `/outputs` and `/triggers` show the goal, the managed outputs
+  and the triggers of the agent in the chat.
+- `/definition`, `/permissions`, `/knowledge` and `/skills` open their
+  editor in a sheet.
+- `/shadow`, `/live`, `/enable`, `/disable` and `/compact` run at once.
+  `/live`, `/disable` and `/compact` ask first. A pipeline agent also has
+  `/review`.
 
 **Knowledge**
 
@@ -309,37 +327,34 @@ The management UI is a web application in the app. It has four areas.
 - Read each version of a skill and its files.
 - Promote an agent skill to the shared library, and delete a skill.
 
-**Inspect**
+**Report**
 
-- Invocations: a list with filters by agent, source, path and result. Each
-  entry opens a full trace: inputs, the rule or the model messages, every
-  tool call with its scope decision, each compaction, the result and the
-  cost.
-- History: search across past invocations.
-- Rules: each rule with its versions, templates, context, statistics per
-  version, backtest results and trial agreement. The user can turn a rule
-  off, delete it or roll it back to an earlier version.
-- Triggers: the type, the time or event, the delivery, the start of the
-  instructions, whether it is active, the last run and the next due time.
-- Permissions: the effective scope of each tool, resolved to entity IDs, and
-  a log of denied calls.
-- Changes to HA: the changes to HA from the audit log, with the previous
-  version of each `admin` change, and the denied calls. The full audit log
-  also holds each `manage` call. The Changes to HA view leaves those calls
-  out, because they do not change HA. The agent view has no Changes to HA
-  tab. It has the Outputs tab instead (TASK-111).
-- Outputs (agent view only): each managed output of the agent, with its
-  type, its required invocation kinds, the latest value, the last write
-  and its invocation, and a state (fresh, stale, missing or unavailable).
-  An output opens its write history: a chart for a numeric output and the
-  list of writes. The tab also lists the other HA actions of the agent:
-  the Changes to HA rows without the output writes.
-- Cost: by agent, by day and by path, including cached tokens and embedding
-  cost.
+The Report tab of an agent replaces the Inspect area (TASK-161). It shows
+only the data of that agent.
 
-The Inspect area shows the data of all agents. The agent view of one agent
-also has each Inspect screen as a tab. A tab shows only the data of that
-agent.
+- The totals of the last 24 hours: the cost, the runs, the turns and the
+  problems.
+- The cost of each day, for 7 or 30 days.
+- The runs (the invocations): a list with filters by source, path and
+  result, and a search across past runs. Each run opens a full trace:
+  inputs, the rule or the model messages, every tool call with its scope
+  decision, each compaction, the result and the cost.
+
+The other screens of the earlier Inspect area moved:
+
+- Rules: below the Code tab of a pipeline agent, with each rule, its
+  versions, statistics, backtests and trial agreement. The user can turn a
+  rule off, delete it or roll it back.
+- Triggers: the `/triggers` view. It shows the type, the time or event,
+  the delivery, the start of the instructions, whether the trigger is
+  active, the last run and the next due time.
+- Permissions: the `/permissions` view. It shows the effective scope of
+  each tool, resolved to entity IDs, and a log of denied calls.
+- Outputs: the `/outputs` view. It shows each managed output of the agent,
+  with its type, its required invocation kinds, the latest value, the
+  last write and its invocation, and a state (fresh, stale, missing or
+  unavailable). An output opens its write history. The view also lists
+  the other HA actions of the agent.
 
 **Settings**
 
@@ -348,6 +363,7 @@ agent.
 - The installation-wide daily budget (section 17).
 - The HA users and notify services that get a notice of a new pin
   (TASK-158).
+- The theme of this browser: Light, Dark or System. The browser keeps it.
 - The wake-up note (setting `review_prompt`) and the summary instructions
   for all agents (sections 13.1 and 14). A field that is not set shows the built-in default.
 - The default quota of the agent workspaces (section 13.5).

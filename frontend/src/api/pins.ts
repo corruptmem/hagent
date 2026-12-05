@@ -1,5 +1,5 @@
 import { queryOptions } from "@tanstack/react-query";
-import { request } from "./client";
+import { messageModelBody, request, type MessageModel } from "./client";
 
 // The pins of code agents (TASK-158, docs/api.md "Pins"). A code agent pins
 // a chat message that needs a response from the operator. The operator
@@ -45,11 +45,17 @@ export const pinsApi = {
       "GET",
       `${agentPath(agentId)}/pins?state=${state}`,
     ),
-  reply: (agentId: string, pinId: string, text: string, unpin: boolean) =>
+  reply: (
+    agentId: string,
+    pinId: string,
+    text: string,
+    unpin: boolean,
+    choice?: MessageModel | null,
+  ) =>
     request<{ invocation_id: string; pin: Pin }>(
       "POST",
       `${agentPath(agentId)}/pins/${encodeURIComponent(pinId)}/reply`,
-      { text, unpin },
+      { text, unpin, ...messageModelBody(choice) },
     ),
   unpin: (agentId: string, pinId: string) =>
     request<Pin>(

@@ -2601,6 +2601,30 @@ result, as for each other invocation. A turn that fails puts the message
 back. A spent installation budget starts no turn, so the message is not
 lost.
 
+**Model of one message (TASK-161).** The operator can choose the model
+and the reasoning effort of one chat message. The chat route checks the
+choice against the app: the app must know the model, the installation
+setting `allowed_models` must allow it, and the profile of the model must
+list the effort. A refused choice never reaches a provider. The chat
+message in the wake stores an accepted choice under `model`.
+`code/message_model.py` holds the rules of a turn:
+
+- A turn runs on one model. A turn that a message with a choice starts
+  uses that model for each request, also for the jobs that use the chat
+  model.
+- A new turn takes the choice of the oldest waiting message. The
+  messages with another choice wait for the next turn.
+- A message joins a running turn only with the same choice. A model
+  change in a running turn would change the prompt cache, the context
+  limit and the meter of the requests that are already in flight.
+- The turn checks the choice again when it starts. A choice that the app
+  no longer allows falls back to the chat model of the definition.
+
+**Operator stop (TASK-161).** The Stop button of the chat stops the
+running turn (`Waker.stop_by_operator`). The turn ends `interrupted`.
+Unlike a stop of the app, the wake service does not queue the turn again:
+the chat messages of the turn end with an error.
+
 **Operator turns (TASK-142).** Only a person sends a chat message: the
 chat route of the management API sets the typed flag `operator` of the
 invocation. The code component gives the flag to the wake service

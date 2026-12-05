@@ -217,23 +217,54 @@ export function ReplyQuote({ reply }: { reply: ReplyRef }) {
   );
 }
 
-/** The reply strip above the composer while a reply to a pin is open. */
+/**
+ * The reply strip in the composer while a reply to a pin is open
+ * (TASK-161): the pin, "Unpin after sending" and Cancel.
+ */
 export function ReplyStrip({
   target,
+  onToggleUnpin,
   onCancel,
 }: {
   target: ReplyTarget;
+  onToggleUnpin: () => void;
   onCancel: () => void;
 }) {
   return (
-    <div className="pin-reply-strip" role="status">
-      <span>
-        {target.unpin
-          ? PIN_TEXT.replyingUnpin(target.pin.title)
-          : PIN_TEXT.replying(target.pin.title)}
+    <div
+      className="pin-reply-strip"
+      role="group"
+      aria-label={PIN_TEXT.replyMode}
+    >
+      <Icon name="reply" size={14} />
+      <span className="pin-reply-what">
+        {PIN_TEXT.replyingTo}{" "}
+        <button
+          type="button"
+          className="link"
+          title={PIN_TEXT.jump}
+          onClick={() => {
+            jump(target.pin.message_id);
+          }}
+        >
+          {target.pin.title}
+        </button>
       </span>
-      <button type="button" className="small" onClick={onCancel}>
-        {PIN_TEXT.cancel}
+      <label className="pin-reply-unpin">
+        <input
+          type="checkbox"
+          checked={target.unpin}
+          onChange={onToggleUnpin}
+        />
+        {PIN_TEXT.unpinAfter}
+      </label>
+      <button
+        type="button"
+        className="ghost icon-only"
+        aria-label={PIN_TEXT.cancel}
+        onClick={onCancel}
+      >
+        <Icon name="cross" size={14} />
       </button>
     </div>
   );

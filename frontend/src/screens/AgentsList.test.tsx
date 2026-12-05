@@ -98,7 +98,7 @@ describe("agents list", () => {
     const { router } = renderApp("/agents");
     await userEvent.click(await screen.findByRole("button", { name: "Copy" }));
     await waitFor(() => {
-      expect(router.state.location.pathname).toBe(`/agents/${copyId}`);
+      expect(router.state.location.pathname).toBe(`/agents/${copyId}/chat`);
     });
     expect(
       api.calls.some((c) => c.path === `/api/agents/${AGENT_ID}/copy`),

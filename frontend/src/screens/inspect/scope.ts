@@ -23,16 +23,15 @@ export function useAgentFilter(): [string, (id: string) => void] {
   return [scoped ?? agentId, setAgentId];
 }
 
-/** The list screens. Each one is a tab in the inspect area and the agent view. */
-export type InspectTab =
-  "invocations" | "rules" | "triggers" | "permissions" | "changes" | "cost";
+/** The lists that `InspectListLink` opens (TASK-161). */
+export type InspectTab = "rules" | "report" | "triggers";
 
-/** Go to a list screen, in the agent view or the inspect area. */
-export function useOpenList(): (tab: InspectTab) => Promise<void> {
+/** Go to the rules of the agent. */
+export function useOpenRules(): () => Promise<void> {
   const agentId = useScopedAgent();
   const navigate = useNavigate();
-  return (tab) =>
+  return () =>
     agentId
-      ? navigate({ to: `/agents/$agentId/${tab}`, params: { agentId } })
-      : navigate({ to: `/inspect/${tab}` });
+      ? navigate({ to: "/agents/$agentId/rules", params: { agentId } })
+      : navigate({ to: "/agents" });
 }

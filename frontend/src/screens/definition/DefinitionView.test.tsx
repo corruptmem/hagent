@@ -55,7 +55,7 @@ const shown = () => screen.findByRole("button", { name: "Show raw" });
 describe("definition view", () => {
   it("shows every definition field read-only, with its help as a tooltip", async () => {
     withAgent(makeAgent());
-    const { container } = renderApp(`/agents/${AGENT_ID}`);
+    const { container } = renderApp(`/agents/${AGENT_ID}/chat?view=definition`);
     await shown();
     // The fixture is the output of GET api/agents/defaults (a Python test
     // keeps it equal), so this list holds every field of the definition.
@@ -88,7 +88,7 @@ describe("definition view", () => {
 
   it("shows only the fields that the code runtime reads", async () => {
     withAgent(codeAgent());
-    const { container } = renderApp(`/agents/${AGENT_ID}`);
+    const { container } = renderApp(`/agents/${AGENT_ID}/chat?view=definition`);
     await shown();
     // The library skills have their own control (TASK-115).
     await screen.findByRole("checkbox", { name: /agent-notes/ });
@@ -117,7 +117,7 @@ describe("definition view", () => {
       },
     };
     withAgent(agent);
-    const { container } = renderApp(`/agents/${AGENT_ID}`);
+    const { container } = renderApp(`/agents/${AGENT_ID}/chat?view=definition`);
     await shown();
     const advisor = container.querySelector(
       '[data-path="models.jobs.advisor"]',
@@ -132,7 +132,7 @@ describe("definition view", () => {
 
   it("shows the raw definition only after a press of Show raw", async () => {
     withAgent(makeAgent());
-    renderApp(`/agents/${AGENT_ID}`);
+    renderApp(`/agents/${AGENT_ID}/chat?view=definition`);
     const toggle = await shown();
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByLabelText("Definition (raw)")).toBeNull();
@@ -155,7 +155,7 @@ describe("definition view", () => {
         ? { status: 200, body: agent }
         : undefined;
     });
-    renderApp(`/agents/${AGENT_ID}`);
+    renderApp(`/agents/${AGENT_ID}/chat?view=definition`);
     const toggle = await screen.findByRole("checkbox", { name: "Agent on" });
     expect(toggle).toBeChecked();
     await userEvent.click(toggle);
@@ -177,7 +177,7 @@ describe("definition view", () => {
         body: { ...agent, version: agent.version + 1 },
       };
     });
-    renderApp(`/agents/${AGENT_ID}`);
+    renderApp(`/agents/${AGENT_ID}/chat?view=definition`);
     const text = await screen.findByDisplayValue("Keep the house warm.");
     const save = screen.getByRole("button", { name: "Save" });
     expect(save).toBeDisabled();
@@ -228,12 +228,15 @@ describe("definition view", () => {
       }
       return { status: 200, body: { ...newer, version: newer.version + 1 } };
     });
-    renderApp(`/agents/${AGENT_ID}`);
+    renderApp(`/agents/${AGENT_ID}/chat?view=definition`);
     const text = await screen.findByDisplayValue("Keep the house warm.");
     await userEvent.clear(text);
     await userEvent.type(text, "New text.");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Save again");
+    const sheet = screen.getByRole("dialog", { name: "Definition" });
+    expect(await within(sheet).findByRole("alert")).toHaveTextContent(
+      "Save again",
+    );
     expect(screen.getByDisplayValue("New text.")).toBeInTheDocument();
     await waitFor(() => {
       expect(
@@ -257,7 +260,7 @@ describe("definition view", () => {
 
   it("has no operator instructions editor for a pipeline agent", async () => {
     withAgent(makeAgent());
-    renderApp(`/agents/${AGENT_ID}`);
+    renderApp(`/agents/${AGENT_ID}/chat?view=definition`);
     await shown();
     expect(screen.queryByLabelText("Operator instructions")).toBeNull();
     expect(screen.queryByText("Library skills")).toBeNull();
@@ -274,7 +277,7 @@ describe("definition view", () => {
       if (call.method === "GET") return { status: 200, body: agent };
       return { status: 200, body: { ...agent, version: agent.version + 1 } };
     });
-    renderApp(`/agents/${AGENT_ID}`);
+    renderApp(`/agents/${AGENT_ID}/chat?view=definition`);
     const notes = await screen.findByRole("checkbox", { name: /agent-notes/ });
     expect(notes).toBeChecked();
     const debugging = screen.getByRole("checkbox", {
@@ -328,7 +331,7 @@ describe("new agent", () => {
     );
     await userEvent.click(create);
     await waitFor(() => {
-      expect(router.state.location.pathname).toBe(`/agents/${AGENT_ID}`);
+      expect(router.state.location.pathname).toBe(`/agents/${AGENT_ID}/chat`);
     });
     const post = api.calls.find((c) => c.method === "POST")?.body as {
       definition: AgentDefinition;

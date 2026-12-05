@@ -170,7 +170,10 @@ describe("chat of a code agent", () => {
     renderApp(`/agents/${AGENT_ID}/chat`);
     await screen.findByText("Fix the heating rule");
     const turns = screen.getByRole("list", { name: "Conversation turns" });
-    expect(within(turns).getByText("From operator")).toBeInTheDocument();
+    expect(within(turns).getByText("You")).toBeInTheDocument();
+    expect(
+      within(turns).getByText("Responding to operator"),
+    ).toBeInTheDocument();
     expect(within(turns).getByText("Fix the heating rule")).toBeInTheDocument();
     // The failed invocation links to its trace.
     const link = within(turns).getByRole("link", {
@@ -724,8 +727,5 @@ describe("chat of a pipeline agent", () => {
     expect(
       screen.queryByRole("list", { name: "Conversation turns" }),
     ).not.toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Run review now" }),
-    ).toBeInTheDocument();
   });
 });

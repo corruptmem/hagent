@@ -11,7 +11,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type RefObject,
   type SyntheticEvent,
 } from "react";
 import { api } from "../../api/client";
@@ -24,6 +23,8 @@ import { useScrollFocus } from "../../components/ui/useScrollFocus";
 import { NOTES } from "../../help";
 import { EntryView } from "./Entries";
 import { dayLabel, localDay } from "../inspect/format";
+import { ChatComposer } from "./ChatComposer";
+import type { SlashCommand } from "./views";
 import { OPEN, STATUS, entryKey } from "./entryInfo";
 
 /** The view counts as "at the bottom" within this distance (px). */
@@ -88,9 +89,11 @@ function lastChat(entries: ChatEntry[]): ChatMessage | undefined {
 export function Thread({
   agentId,
   disabled,
+  onCommand,
 }: {
   agentId: string;
   disabled: boolean;
+  onCommand: (command: SlashCommand) => void;
 }) {
   const client = useQueryClient();
   const panelRef = useRef<HTMLElement>(null);
@@ -469,14 +472,16 @@ export function Thread({
       <p className="visually-hidden" role="status">
         {announce}
       </p>
-      <Composer
+      <ChatComposer
         boxRef={boxRef}
         text={text}
         setText={setText}
+        kind="pipeline"
         disabled={disabled}
         pending={send.isPending}
         error={send.error}
         onSubmit={submit}
+        onCommand={onCommand}
       />
     </section>
   );
@@ -495,71 +500,5 @@ function PendingRow({ text }: { text: string }) {
         </div>
       </div>
     </div>
-  );
-}
-
-/** The message box: several lines, Ctrl+Enter sends. */
-export function Composer({
-  boxRef,
-  text,
-  setText,
-  disabled,
-  pending,
-  error,
-  onSubmit,
-}: {
-  boxRef: RefObject<HTMLTextAreaElement | null>;
-  text: string;
-  setText: (text: string) => void;
-  disabled: boolean;
-  pending: boolean;
-  error: Error | null;
-  onSubmit: (e: SyntheticEvent) => void;
-}) {
-  // Grow with the text, up to the maximum height of the style.
-  useLayoutEffect(() => {
-    const box = boxRef.current;
-    if (!box) return;
-    box.style.height = "";
-    if (box.scrollHeight > box.clientHeight) {
-      box.style.height = `${String(box.scrollHeight + 2)}px`;
-    }
-  }, [boxRef, text]);
-  return (
-    <form className="chat-composer" onSubmit={onSubmit}>
-      <ErrorMessage error={error} />
-      <div className="chat-composer-row">
-        <label htmlFor="chat-text" className="visually-hidden">
-          Message
-        </label>
-        <textarea
-          ref={boxRef}
-          id="chat-text"
-          rows={2}
-          value={text}
-          maxLength={8000}
-          disabled={disabled}
-          placeholder="Write a message. Ctrl+Enter sends."
-          aria-describedby="chat-text-help"
-          onChange={(e) => {
-            setText(e.target.value);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) onSubmit(e);
-          }}
-        />
-        <button
-          type="submit"
-          className="primary"
-          disabled={disabled || !text.trim() || pending}
-          aria-busy={pending}
-        >
-          Send
-        </button>
-      </div>
-      <small className="visually-hidden" id="chat-text-help">
-        {NOTES.chatComposer}
-      </small>
-    </form>
   );
 }

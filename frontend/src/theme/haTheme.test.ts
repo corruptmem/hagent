@@ -3,9 +3,12 @@ import {
   applyTheme,
   parseColor,
   readParentBackground,
+  readThemePreference,
   resolveTheme,
   schemeOf,
+  setThemePreference,
   startTheme,
+  THEME_KEY,
   type ThemeWindow,
 } from "./haTheme";
 
@@ -188,5 +191,41 @@ describe("colour helpers", () => {
   it("counts an unknown background as light", () => {
     expect(schemeOf("color-mix(in srgb, red, blue)")).toBe("light");
     expect(schemeOf("#1c1c1c")).toBe("dark");
+  });
+});
+
+describe("theme setting (TASK-161)", () => {
+  afterEach(() => {
+    window.localStorage.clear();
+  });
+
+  it("reads system when nothing or a bad value is stored", () => {
+    expect(readThemePreference(window)).toBe("system");
+    window.localStorage.setItem(THEME_KEY, "purple");
+    expect(readThemePreference(window)).toBe("system");
+  });
+
+  it("fixes the scheme for light and dark and follows HA for system", () => {
+    const parent = fakeParent({ "--primary-background-color": "#111111" });
+    const win = Object.assign(frameWindow(parent), {
+      localStorage: window.localStorage,
+    });
+    expect(resolveTheme(win)).toEqual({ source: "ha", scheme: "dark" });
+    window.localStorage.setItem(THEME_KEY, "light");
+    expect(resolveTheme(win)).toEqual({ source: "user", scheme: "light" });
+    window.localStorage.setItem(THEME_KEY, "dark");
+    expect(resolveTheme(win)).toEqual({ source: "user", scheme: "dark" });
+  });
+
+  it("applies a new setting at once on the root element", () => {
+    const stop = startTheme(window);
+    setThemePreference("dark");
+    expect(document.documentElement.dataset.scheme).toBe("dark");
+    expect(window.localStorage.getItem(THEME_KEY)).toBe("dark");
+    setThemePreference("light");
+    expect(document.documentElement.dataset.scheme).toBe("light");
+    setThemePreference("system");
+    expect(window.localStorage.getItem(THEME_KEY)).toBeNull();
+    stop();
   });
 });
