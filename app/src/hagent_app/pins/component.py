@@ -403,6 +403,8 @@ class PinsComponent:
             "quote": quote[: store.QUOTE_CHARS],
             "quote_cut": len(quote) > store.QUOTE_CHARS,
             "unpinned": unpin or not found["open"],
+            # The time of the pinned message, for the reply line (TASK-161).
+            "at": message.get("at"),
         }
         # ``choice``: the model choice of the reply (TASK-161).
         sent = await self._chat.send(agent_id, text, reply_to=reply_to, choice=choice)

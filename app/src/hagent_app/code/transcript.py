@@ -243,6 +243,18 @@ def _return_status(part: BaseToolReturnPart[Any, Any]) -> str:
     return "ok" if part.outcome == "success" else part.outcome
 
 
+def _stamp(value: datetime | None) -> str | None:
+    """An ISO 8601 time of a message part, or ``None``."""
+    return value.isoformat() if isinstance(value, datetime) else None
+
+
+def _set_end(call: dict[str, Any], value: datetime | None) -> None:
+    """The end of a tool call: the time of its result (TASK-161)."""
+    end = _stamp(value)
+    if end is not None:
+        call["ended_at"] = end
+
+
 @dataclass(slots=True)
 class _Builder:
     """Turn the messages of one turn into parts, in order."""
@@ -252,6 +264,8 @@ class _Builder:
     prompt_seen: bool = False
     # The model name of the response that the builder reads now.
     model: str | None = None
+    # The time of the response that the builder reads now (TASK-161).
+    at: str | None = None
 
     def add(self, part: dict[str, Any]) -> dict[str, Any]:
         part["index"] = len(self.parts)
@@ -275,6 +289,7 @@ class _Builder:
                 call = self._call(part.tool_name, part.tool_call_id, "")
             call["status"] = _return_status(part)
             call["result"] = text
+            _set_end(call, part.timestamp)
             return
         if isinstance(part, RetryPromptPart):
             call = self.calls.get(part.tool_call_id or "")
@@ -282,6 +297,7 @@ class _Builder:
             if call is not None:
                 call["status"] = "retried"
                 call["result"] = text
+                _set_end(call, part.timestamp)
             else:
                 self.add({"kind": "note", "name": "retry", "text": text})
             return
@@ -322,6 +338,18 @@ class _Builder:
 
     def response(self, message: ModelResponse) -> None:
         self.model = message.model_name or None
+        self.at = _stamp(message.timestamp)
+        first = len(self.parts)
+        self._response_parts(message)
+        # The time of the response is the start of each of its steps
+        # (TASK-161): the chat shows the duration of a group of steps.
+        for part in self.parts[first:]:
+            if self.at is not None:
+                part.setdefault("at", self.at)
+        self.model = None
+        self.at = None
+
+    def _response_parts(self, message: ModelResponse) -> None:
         for part in message.parts:
             if isinstance(part, TextPart):
                 self.add(
@@ -360,7 +388,6 @@ class _Builder:
                 )
             else:
                 self.add({"kind": "other", "name": type(part).__name__, "text": ""})
-        self.model = None
 
     def _call(
         self, tool: str, tool_call_id: str, arguments: str, model: str | None = None
@@ -507,6 +534,10 @@ def add_running(
             calls[event.tool_call_id] = call
         elif call["status"] == "no_result":
             call["status"] = "running"
+        # The start of a running call: the chat shows how long it runs.
+        started = _stamp(event.timestamp)
+        if started is not None:
+            call["at"] = started
     return parts
 
 
@@ -567,6 +598,11 @@ def _reply_ref(value: object) -> dict[str, Any] | None:
         "message_id": value.get("message_id"),
         "title": value.get("title"),
         "quote": _cap(value.get("quote"), MAX_REPLY_CHARS),
+        # The time of the pinned message, and true when the reply closed
+        # the pin or the pin was closed already (TASK-161). A reply from
+        # before has neither.
+        "at": value.get("at"),
+        "unpinned": bool(value.get("unpinned")),
     }
 
 

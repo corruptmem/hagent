@@ -1682,7 +1682,7 @@ A **source** is one wake reason of the turn. `kind` is one of:
 
 | `kind` | Fields |
 |---|---|
-| `chat` | `text` (at most 16,000 characters), `at`, `invocation_id`: a message of the operator. A reply to a pin (TASK-158) also has `reply_to`: `pin_id`, `message_id`, `title` and `quote` (the start of the pinned message). The title and the quote are text of the agent. A message with a model choice (TASK-161) also has `model`: `provider`, `model` and `reasoning_effort`. |
+| `chat` | `text` (at most 16,000 characters), `at`, `invocation_id`: a message of the operator. A reply to a pin (TASK-158) also has `reply_to`: `pin_id`, `message_id`, `title`, `quote` (the start of the pinned message), `at` (the time of the pinned message, or null) and `unpinned` (true when the reply closed the pin, or the pin was closed already). The title and the quote are text of the agent. A message with a model choice (TASK-161) also has `model`: `provider`, `model` and `reasoning_effort`. |
 | `error`, `invalid_result` | `fingerprint`, `count`, `first_at`, `last_at`, `source`, `case` (at most 4000 characters), `validation_errors`, `invocation_ids`. |
 | `attention` | `text` (at most 4000 characters), `count`, `last_at`, `invocation_ids`. |
 | `schedule`, `commit_reminder`, `resume` | `data`: the reason as in "Show the wake state". |
@@ -1706,6 +1706,12 @@ The parts `thinking`, `text` and `tool_call` also have `model`: the model
 name of the response that holds the part, as the provider gave it. It is
 null when the response had no model name, and for a tool call that only
 the events of a running turn show.
+
+The parts of a model response also have `at`: the time of that response
+(TASK-161). A running tool call has the start time of the call in `at`.
+A `tool_call` with a result also has `ended_at`: the time of its result.
+The chat shows the duration of a group of steps from these times. A turn
+stored by a release before TASK-161 has neither field.
 
 #### Refusal recovery
 
