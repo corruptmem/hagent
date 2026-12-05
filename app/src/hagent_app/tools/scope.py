@@ -727,7 +727,8 @@ class AdminEntities:
 
     ``complete`` is false when the scan could not finish, for example with
     no current registry, with a template in the data, or with groups that
-    are nested too deep. The approval check then fails closed.
+    are nested too deep. The audit note then says that the list can be
+    short.
     """
 
     entities: frozenset[str]
@@ -741,7 +742,7 @@ def admin_entities(  # noqa: PLR0912
     target: Mapping[str, Any] | None,
     group_members: Mapping[str, Collection[str]] | None = None,
 ) -> AdminEntities:
-    """The entities that an ``admin`` call names, for approval and the audit log.
+    """The entities that an ``admin`` call names, for the audit log.
 
     This is best effort and never raises. It resolves the target keys,
     scans the service data for entity and device IDs and expands groups.
@@ -765,7 +766,7 @@ def admin_entities(  # noqa: PLR0912
             if key == "entity_id":
                 # HA splits text at commas, strips and lower-cases it
                 # (cv.comp_entity_ids). An "all" or a bad piece makes the
-                # scan incomplete, so that the approval check fails closed.
+                # scan incomplete.
                 for name in names:
                     for piece in name.split(","):
                         entity_id = piece.strip().lower()

@@ -29,9 +29,9 @@ when the list of decision models holds it. The provider refuses a call of
 an agent to a model that it does not know (``ModelUnknownError``), before
 any request. A save also refuses a model that the app does not know
 (error type ``model_unknown``): the definition check, the pipeline writes
-of an agent and the settings of the refusal fallback and guard judge
-models. The family rules of the cache table do not make a model known:
-they match each ID of a family, also a typing error.
+of an agent and the setting of the refusal fallback model. The family
+rules of the cache table do not make a model known: they match each ID of
+a family, also a typing error.
 """
 
 from __future__ import annotations

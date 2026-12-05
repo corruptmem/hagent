@@ -1,9 +1,10 @@
 import { queryOptions } from "@tanstack/react-query";
 import { request } from "./client";
-import { requestKeys } from "./requests";
 
-// The changes of the guarded paths of a code agent with the verdicts of
-// the judge (TASK-109, docs/api.md "List the guarded changes").
+// The changes of the guarded paths of a code agent with their verdicts
+// (TASK-109, docs/api.md "List the guarded changes"). TASK-159 removed the
+// judge model: fixed rules of the app decide. Older records can still hold
+// the flag `judge` and the answers of the judge.
 
 export type GuardFlag =
   "reach" | "core" | "operator_section" | "judge" | "goal";
@@ -41,9 +42,7 @@ export const guardedApi = {
     ),
 };
 
-/** Below the request keys: a change request event loads it again too. */
-export const guardedKey = (id: string) =>
-  [...requestKeys.all(id), "guarded"] as const;
+export const guardedKey = (id: string) => ["guarded", id] as const;
 
 export const guardedQuery = (id: string) =>
   queryOptions({

@@ -73,7 +73,7 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
@@ -81,11 +81,11 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pydantic_ai import Agent as ModelAgent
 from pydantic_ai import Tool as ModelTool
-from pydantic_ai.exceptions import ModelAPIError, ModelRetry, UnexpectedModelBehavior
+from pydantic_ai.exceptions import ModelAPIError, UnexpectedModelBehavior
 from pydantic_ai.framing import register_tag, wrap
 from pydantic_ai_harness.planning import TaskStatus
 
-from hagent_app.code.guard import tool_new_bytes
+from hagent_app.pins import store as pin_store
 from hagent_app.providers.retry import agent_model
 from hagent_app.repos import brain
 from hagent_app.repos.tree import Refusal, read_file
@@ -237,8 +237,10 @@ class GoalFile(_Model):
     - ``idle_turns``: the ok goal turns in a row with no milestone progress.
     - ``escalation_reason``: why the goal escalated (the stall pause). The
       goal panel shows it with "needs operator".
-    - ``escalation_request``: the ID of the question to the operator about
-      the stall, or an empty text (TASK-86).
+    - ``escalation_request``: the ID of the pin that asks the operator about
+      the stall (TASK-159), or an empty text. Goal files from before
+      TASK-159 can hold the ID of an old approval question: no pin has it,
+      so only "Resume goal" or new operator instructions end that pause.
     - ``requests_at_escalation``: not used since TASK-109. Old goal files
       hold it.
     - ``first_criteria``: the criteria of the last distil. A revision keeps
@@ -475,16 +477,18 @@ DISTIL_GAP = (
 )
 ESCALATE_GAP = (
     "The goal made no milestone progress in {turns} turns. The app paused it "
-    "and asked the operator about it in the Requests tab. Do not go on with "
-    "the goal work, and do not ask the operator again. End the turn with a "
-    "short report. The answer of the operator resumes the goal."
+    "and asked the operator about it in a pinned chat message. Do not go on "
+    "with the goal work, and do not ask the operator again. End the turn with "
+    "a short report. A reply of the operator to the pin resumes the goal."
 )
-# The question of the app to the operator about a stalled goal. The text is
-# the same for each stall of a goal, so a second filing finds the open one.
+# The question of the app to the operator about a stalled goal. The app
+# posts it in the chat of the agent and pins it (TASK-159).
 STALL_QUESTION = (
     "The agent paused its goal: {reason}. Goal: {goal} What should the agent "
-    "do now? Your answer resumes the goal."
+    "do now? Your reply to this pin resumes the goal."
 )
+# The title of the stall pin (TASK-159).
+STALL_TITLE = pin_store.STALL_TITLE
 STALL_NO_GOAL = "(no goal distilled yet)."
 # The repository event of an operator action that ends an escalation.
 RESUMED_EVENT = "goal_resumed"
@@ -501,14 +505,19 @@ WRITE_FAILED = (
 
 @dataclass(frozen=True, slots=True)
 class GoalOperator:
-    """The link of the goal to the operator (TASK-86), from the runner.
+    """The link of the goal to the operator (TASK-86, TASK-159), from the
+    runner. The stall question is a pin (TASK-158) of the agent.
 
-    - ``open_requests``: the count of the open requests of the agent to the
-      operator (questions and held calls).
-    - ``ask``: file one free-text question of the app to the operator.
-      Return the request ID, or ``None`` when no operator can get it.
-    - ``withdraw``: end an open question that the operator no longer needs
-      to answer (the operator resumed the goal in another way).
+    - ``open_requests``: the count of the open pins of the agent: each waits
+      for the operator.
+    - ``ask``: post one free-text question of the app in the chat of the
+      agent and pin it. Return the pin ID, or ``None`` when the app cannot
+      pin it.
+    - ``withdraw``: unpin the stall pin that the operator no longer needs
+      to answer (the operator resumed the goal in another way). An unknown
+      ID changes nothing.
+    - ``answered``: True if the operator replied to the pin or unpinned it.
+      An unknown ID gives False.
     - ``report``: record a failed goal write for the operator (TASK-148),
       with the error text. ``None``: the failure is only logged.
     """
@@ -517,6 +526,7 @@ class GoalOperator:
     ask: Callable[[str], Awaitable[str | None]]
     withdraw: Callable[[str], Awaitable[None]]
     report: Callable[[str], Awaitable[None]] | None = None
+    answered: Callable[[str], Awaitable[bool]] | None = None
 
 
 def escalated_at(goal: GoalFile) -> str | None:
@@ -684,9 +694,11 @@ class GoalState:
         """Load the goal file at the start of a turn. A change of the
         operator instructions marks the goal stale. ``resumed_at``: the time
         of the last "Resume goal" of the operator. A resume after the last
-        escalation ends it. ``decided``: the IDs of the questions that the
-        operator answered or declined. A decision of the stall question
-        ends the escalation (TASK-86 review S3).
+        escalation ends it. ``decided``: the IDs of the pins that the
+        operator replied to in the wake. A reply to the stall pin ends the
+        escalation (TASK-86 review S3, TASK-159). At the start of a turn,
+        ``GoalOperator.answered`` also checks the stall pin: a reply or an
+        unpin of the operator ends the escalation.
         ``answer``: the turn is an answer turn. ``operator_link``: the link
         to the operator (``GoalOperator``)."""
         data = await asyncio.to_thread(brain.read_goal, tree)
@@ -730,6 +742,8 @@ class GoalState:
             await state.resume("the operator resumed the goal")
         elif decided:
             await state.resume_on(decided)
+        if goal is not None and goal.status == "escalated":
+            await state._resume_if_answered()
         if changed:
             await state.save()
         if stall_question:
@@ -738,47 +752,33 @@ class GoalState:
         state.instructions = goal_instructions(goal, distil=state.distil)
         return state
 
-    async def write_file(self, tool: str, args: Mapping[str, Any]) -> str:
-        """Write the goal file for a ``write_file`` or ``edit_file`` call
-        that the judges of the turn let run (TASK-109). The new content
-        must be a valid goal file. Raise ``ModelRetry`` otherwise."""
-        old = None
-        if self.goal is not None:
-            old = json.dumps(self.goal.model_dump(mode="json"), indent=2).encode()
-        read = await asyncio.to_thread(
-            read_file, self.tree, brain.GOAL_FILE, brain.MAX_GOAL_BYTES, any_mode=True
-        )
-        current = None if isinstance(read, Refusal) else read
-        new = tool_new_bytes(tool, current if current is not None else old, args)
-        if new is None:
-            msg = "the edit does not match the goal file"
-            raise ModelRetry(msg)
+    async def _resume_if_answered(self) -> None:
+        """End an escalation when the operator replied to its stall pin or
+        unpinned it. A failure is logged: the goal stays escalated."""
+        goal = self.goal
+        link = self.operator_link
+        if goal is None or not goal.escalation_request or link is None:
+            return
+        if link.answered is None:
+            return
         try:
-            data = json.loads(new)
-        except ValueError as err:
-            msg = f"the goal file must be JSON: {err}"
-            raise ModelRetry(msg) from err
-        goal = load(data) if isinstance(data, dict) else None
-        if goal is None:
-            msg = "the content is not a valid goal file"
-            raise ModelRetry(msg)
-        self.goal = goal
-        if not await self.save():
-            msg = self._saved("", ok=False)
-            raise ModelRetry(msg)
-        return "The app wrote the goal file."
+            answered = await link.answered(goal.escalation_request)
+        except Exception:
+            _LOG.exception("cannot read the stall pin %s", goal.escalation_request)
+            return
+        if answered:
+            await self.resume("the operator answered the stall pin")
 
     async def resume_on(self, decided: frozenset[str]) -> bool:
-        """End an escalation when ``decided`` holds its stall question: the
-        operator answered or declined it. A decision of another question
-        does not end it (TASK-86 review S3). Return True if the goal was
-        escalated."""
+        """End an escalation when ``decided`` holds its stall pin: the
+        operator replied to it. A reply to another pin does not end it
+        (TASK-86 review S3). Return True if the goal was escalated."""
         goal = self.goal
         if goal is None or not goal.escalation_request:
             return False
         if goal.escalation_request not in decided:
             return False
-        return await self.resume("the operator decided the stall question")
+        return await self.resume("the operator answered the stall pin")
 
     async def resume(self, why: str = "the operator decided a request") -> bool:
         """End an escalation: the operator resumed the goal ("Resume goal",
@@ -1115,9 +1115,9 @@ class GoalState:
 
     async def _pause(self, goal: GoalFile, reason: str) -> None:
         """The stall pause (TASK-86): escalate ``goal`` and ask the operator
-        one question about it. The goal file records the event, the reason
-        and the request ID. A failed question still pauses the goal: the
-        goal panel shows "needs operator"."""
+        one question about it in a pin (TASK-159). The goal file records the
+        event, the reason and the pin ID. A failed pin still pauses the
+        goal: the goal panel shows "needs operator"."""
         at = self._at()
         goal.status = "escalated"
         goal.escalation_reason = reason[:MAX_DETAIL]
@@ -1137,14 +1137,13 @@ class GoalState:
             goal.escalation_request = request
 
     async def _withdraw(self, request_id: str) -> None:
-        """Withdraw the open stall question ``request_id``. A failure is
-        logged."""
+        """Unpin the open stall pin ``request_id``. A failure is logged."""
         if self.operator_link is None:
             return
         try:
             await self.operator_link.withdraw(request_id)
         except Exception:
-            _LOG.exception("cannot withdraw the stall question %s", request_id)
+            _LOG.exception("cannot unpin the stall pin %s", request_id)
 
     async def _waiting_on_operator(self) -> bool:
         """Whether the agent has an open request to the operator."""
@@ -1168,8 +1167,8 @@ class GoalState:
             instructions. `criteria` are the done criteria: each one has
             `cites`, a verbatim quote of the operator instructions that it
             serves. `reason` says why you set or change the goal. The app
-            keeps the goal in `.hagent/goal.json`; the judge checks each
-            file tool change of it."""
+            keeps the goal in `.hagent/goal.json`; only the goal tools change
+            it."""
             return await self.set_goal(text, criteria, reason)
 
         async def claim_goal_done(

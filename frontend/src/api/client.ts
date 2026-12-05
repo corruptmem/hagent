@@ -12,7 +12,6 @@ import type {
   SandboxStatus,
   Agent,
   AgentDefaults,
-  ApprovalRequest,
   ChatTimelinePage,
   CodeTurnState,
   CompactResult,
@@ -603,30 +602,6 @@ export const api = {
     request<RuleCoverage>(
       "GET",
       `${rulesPath(agentId)}/coverage?days=${String(days)}`,
-    ),
-
-  // Approvals
-  approvals: (status?: string, agentId?: string) =>
-    request<{
-      approvals: ApprovalRequest[];
-      can_answer: boolean;
-      /** The problems of the last send or check (TASK-138). */
-      delivery_problems?: string[];
-    }>("GET", `api/approvals${query({ status, agent_id: agentId })}`),
-  approval: (id: string) =>
-    request<ApprovalRequest>("GET", `api/approvals/${encodeURIComponent(id)}`),
-  answerApproval: (id: string, decision: "accept" | "reject") =>
-    request<ApprovalRequest>(
-      "POST",
-      `api/approvals/${encodeURIComponent(id)}/answer`,
-      { decision },
-    ),
-  /** Answer a question of an operator request (TASK-86). */
-  answerQuestion: (id: string, selected: string[], text: string | null) =>
-    request<ApprovalRequest>(
-      "POST",
-      `api/approvals/${encodeURIComponent(id)}/answer`,
-      { decision: "answer", selected, text },
     ),
 
   // Chat

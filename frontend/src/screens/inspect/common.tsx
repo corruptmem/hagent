@@ -65,29 +65,6 @@ export function RuleLink({
   );
 }
 
-/** A link to an approval request. */
-export function ApprovalLink({
-  approvalId,
-  children,
-}: {
-  approvalId: string;
-  children: ReactNode;
-}) {
-  const agentId = useScopedAgent();
-  return agentId ? (
-    <Link
-      to="/agents/$agentId/approvals/$approvalId"
-      params={{ agentId, approvalId }}
-    >
-      {children}
-    </Link>
-  ) : (
-    <Link to="/inspect/approvals/$approvalId" params={{ approvalId }}>
-      {children}
-    </Link>
-  );
-}
-
 /** A link back to a list screen, in the agent view or the inspect area. */
 export function InspectListLink({
   tab,
@@ -157,9 +134,6 @@ export function InspectShell() {
         </Link>
         <Link to="/inspect/cost" {...tab}>
           Cost
-        </Link>
-        <Link to="/inspect/approvals" {...tab}>
-          Approvals
         </Link>
       </Tabs>
       <Outlet />

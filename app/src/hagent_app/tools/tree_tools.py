@@ -6,7 +6,7 @@ The conversation of a code agent uses the harness tools ``FileSystem``
 (``run_command``). The harness runs them. Each call also goes through the
 tool executor (``code/repo_tools.py``), with one executor tool for each
 harness tool here: ``tree.<name>`` and ``shell.run_command``. So each call
-gets the scope check, the approval check, the audit log and the shadow
+gets the scope check, the audit log and the shadow
 step, as each other tool call of the conversation.
 
 - **Scope.** ``authorize`` checks the path: it must stay in the working
@@ -281,8 +281,8 @@ class _TreeTool(_HarnessTool):
         if not parts or protected_part(parts):
             raise ScopeDeniedError(
                 "protected_file",
-                f"{path} is a protected file of the operator. Write a change "
-                "request in requests/ to ask for a change.",
+                f"{path} is a protected file of the operator. Only the "
+                "operator changes it.",
             )
         if (
             self.needs_hash

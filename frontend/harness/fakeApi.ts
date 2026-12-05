@@ -13,8 +13,6 @@ import {
   goalView,
 } from "./seed/chat";
 import {
-  APPROVALS,
-  approvalList,
   auditList,
   costReport,
   invocationPage,
@@ -317,14 +315,6 @@ const GET: Route[] = [
   [
     /^api\/inspect\/agents\/(\w+)\/permissions$/,
     (m) => ok(permissionsOf(m[1] ?? "")),
-  ],
-  [/^api\/approvals$/, (_m, q) => ok(approvalList(q))],
-  [
-    /^api\/approvals\/(\w+)$/,
-    (m) => {
-      const a = APPROVALS.find((x) => x.id === m[1]);
-      return a ? ok(a) : notFound("The approval");
-    },
   ],
 ];
 

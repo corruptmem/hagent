@@ -14,14 +14,13 @@ from aiohttp import web
 from pydantic import ValidationError
 
 from hagent_app.agents.prompts import DEFAULTS
-from hagent_app.approvals.api import SUPERVISOR_ADDRESS, USER_HEADER
 from hagent_app.http.errors import ApiError, json_response, read_json
+from hagent_app.http.users import SUPERVISOR_ADDRESS, USER_HEADER
 from hagent_app.providers.allowed_models import DEFAULT_ALLOWED_MODELS, unknown_message
 from hagent_app.providers.config import PROVIDERS, Provider
 from hagent_app.providers.decisions import DEFAULT_DECISION_MODELS
 from hagent_app.settings.keys import KeyFormatError, check_key, hint
 from hagent_app.settings.model import (
-    DEFAULT_GUARD_JUDGE_MODEL,
     DEFAULT_MAX_WORKERS,
     DEFAULT_REFUSAL_FALLBACK_MODEL,
     DEFAULT_REPO_GIT_WARNING_MB,
@@ -95,7 +94,6 @@ def settings_view(component: SettingsComponent) -> dict[str, Any]:
     service = component.service()
     keys = component.keys
     base = component.base
-    approvals = component.approvals_base
     key_info = {}
     for provider in PROVIDERS:
         source, secret = keys.lookup(provider)
@@ -114,14 +112,6 @@ def settings_view(component: SettingsComponent) -> dict[str, Any]:
             "price_overrides": dict(base.price_overrides),
             "genai_prices_auto_update": base.genai_prices_auto_update,
             "decision_models": [dict(m) for m in base.decision_models],
-            "approvals": {
-                "approvers": list(approvals.approvers),
-                "api_approvers": list(approvals.api_approvers),
-                "notify_services": {
-                    k: list(v) for k, v in approvals.notify_services.items()
-                },
-                "timeout_seconds": approvals.timeout_seconds,
-            },
             "review_prompt": DEFAULTS["review_prompt"],
             "summary_instructions": DEFAULTS["summary_instructions"],
             "workspace_quota_mb": DEFAULT_WORKSPACE_QUOTA_MB,
@@ -137,7 +127,6 @@ def settings_view(component: SettingsComponent) -> dict[str, Any]:
             "repo_git_warning_mb": DEFAULT_REPO_GIT_WARNING_MB,
             "refusal_fallback_model": dict(DEFAULT_REFUSAL_FALLBACK_MODEL),
             "allowed_models": list(DEFAULT_ALLOWED_MODELS),
-            "guard_judge_model": dict(DEFAULT_GUARD_JUDGE_MODEL),
             "library_skills_default": list(DEFAULT_LIBRARY_SKILLS),
             "pin_notify": {"users": [], "services": []},
             "default_cache_lifetime": base.default_cache_lifetime,
@@ -151,7 +140,7 @@ def settings_view(component: SettingsComponent) -> dict[str, Any]:
 
 # The settings that name a chat model. A save refuses a model that the app
 # does not know (TASK-157, ``model_unknown``).
-MODEL_SETTINGS = ("refusal_fallback_model", "guard_judge_model")
+MODEL_SETTINGS = ("refusal_fallback_model",)
 
 
 class SettingsModelUnknownError(ValueError):

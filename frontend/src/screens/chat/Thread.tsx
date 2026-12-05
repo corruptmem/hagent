@@ -349,11 +349,9 @@ export function Thread({
   if (turnState !== seenTurn) {
     if (last && seenTurn?.startsWith(last.invocation_id)) {
       setAnnounce(
-        last.status === "waiting_approval"
-          ? "The agent waits for an approval."
-          : OPEN.has(last.status)
-            ? ""
-            : `The agent turn ended: ${STATUS[last.status][0]}.`,
+        OPEN.has(last.status)
+          ? ""
+          : `The agent turn ended: ${STATUS[last.status][0]}.`,
       );
     }
     setSeenTurn(turnState);
@@ -381,8 +379,7 @@ export function Thread({
       {empty ? (
         <EmptyState>
           Write a message to start. Each message runs a real agent turn, with
-          its tools, approvals and budget. The turns of the other sources also
-          show here.
+          its tools and budget. The turns of the other sources also show here.
         </EmptyState>
       ) : null}
       <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
@@ -446,7 +443,7 @@ export function Thread({
                     <span>{row.label}</span>
                   </div>
                 ) : (
-                  <EntryView agentId={agentId} entry={row.entry} />
+                  <EntryView entry={row.entry} />
                 )}
               </div>
             );

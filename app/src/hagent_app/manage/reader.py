@@ -9,7 +9,6 @@ that shows the same data (``docs/api.md``):
   queries;
 - history: ``TurnHistory``, filtered by the agent ID;
 - knowledge: ``KnowledgeService``;
-- approvals: ``ApprovalService`` and ``ApprovalRecord.to_json``;
 - settings: ``settings_view``, which masks each API key;
 - the HA catalogue: ``CatalogComponent.catalog``.
 
@@ -17,7 +16,7 @@ The component holds only these narrow handles. It never holds
 ``AgentService`` or another definition writer.
 
 ``redact`` replaces each secret value (the link secret and the API keys)
-and each approval action ID and tag in a result, at every depth. The tools
+and each old approval action ID and tag in a result, at every depth. The tools
 call it before they clip the result, so that a clip cannot leave part of a
 secret. The component reads the link secret from its file on start, with
 the function of the link component. It does not hold the link component,
@@ -49,7 +48,6 @@ from hagent_app.tools.stores import StoreError
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
-    from hagent_app.approvals import ApprovalsComponent
     from hagent_app.ha_catalog import CatalogComponent
     from hagent_app.knowledge import KnowledgeComponent
     from hagent_app.rules.store import RuleStore
@@ -67,19 +65,17 @@ class ManageComponent:
 
     name = "manage"
 
-    def __init__(  # noqa: PLR0913 - one handle per area
+    def __init__(
         self,
         *,
         settings: SettingsComponent,
         catalog: CatalogComponent,
-        approvals: ApprovalsComponent,
         knowledge: KnowledgeComponent,
         history: TurnHistory,
         rules: RuleStore,
     ) -> None:
         self._settings = settings
         self._catalog = catalog
-        self._approvals = approvals
         self._knowledge = knowledge
         self._history = history
         self._rules = rules
@@ -332,32 +328,6 @@ class ManageComponent:
             ids, query, limit, agent_id=agent_id
         )
         return hits
-
-    # -------------------------------------------------------- approvals
-
-    async def list_approvals(
-        self, status: str | None, agent_id: str | None, limit: int
-    ) -> list[dict[str, Any]]:
-        service = self._approvals.service_or_none()
-        if service is None:
-            what = "approvals"
-            raise _not_running(what)
-        records = await service.list_requests(
-            status=status, agent_id=agent_id, limit=limit
-        )
-        return [r.to_json() for r in records]
-
-    async def get_approval(self, request_id: str) -> dict[str, Any]:
-        service = self._approvals.service_or_none()
-        if service is None:
-            what = "approvals"
-            raise _not_running(what)
-        record = await service.get(request_id)
-        if record is None:
-            raise StoreError("approval_not_found", "no approval request with this ID")
-        data: dict[str, Any] = record.to_json()
-        data["answers"] = await service.answers(request_id)
-        return data
 
     # ------------------------------------------------ settings and HA
 

@@ -12,10 +12,10 @@ modules::
     )
 
 Each function validates its arguments, sends the call to the app and waits
-for the result. The app runs the scope check, the approval check, the budget
-and the audit log. An error of the app raises ``ToolError`` with its code.
-A call works only while an invocation runs (``no_invocation``). A call that
-needs approval fails with ``approval_required``. The functions are
+for the result. The app runs the scope check, the budget and the audit log.
+An error of the app raises ``ToolError`` with its code. A call works only
+while an invocation runs (``no_invocation``). The app has no approvals
+(TASK-159): the scope of the agent decides each call. The functions are
 synchronous.
 
 ``hagent.self`` holds the pin tools (TASK-158): ``hagent.self.pin`` posts a

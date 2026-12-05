@@ -132,7 +132,10 @@ VALID: list[tuple[str, dict[str, Any]]] = [
     ("knowledge", definition(knowledge=[{"store_id": STORE, "access": "read_write"}])),
     ("parallel without outputs", definition(concurrency__mode="parallel")),
     ("fixed on_failure", definition(on_failure={"mode": "fixed", "value": {"t": 20}})),
+    # TASK-159: the app drops the approval rules of an older definition,
+    # also rules that the older release refused.
     ("approval of a tool", definition(tools__self=True, approval__tools=["self.*"])),
+    ("approval of an off group", definition(approval__tools=["web.search", "Self!"])),
     (
         "approval of output",
         definition(outputs=["climate.x"], approval__entities=["climate.x"]),
@@ -144,7 +147,9 @@ VALID: list[tuple[str, dict[str, Any]]] = [
 
 @pytest.mark.parametrize(("case", "data"), VALID, ids=[c for c, _ in VALID])
 def test_valid_definitions(case: str, data: dict[str, Any]) -> None:
-    assert _parse(data).to_data()["name"] == "Heating", case
+    parsed = _parse(data).to_data()
+    assert parsed["name"] == "Heating", case
+    assert "approval" not in parsed
 
 
 # One case or more for each row of section 7.1, and one for each rule
@@ -288,16 +293,6 @@ INVALID: list[tuple[str, dict[str, Any], str]] = [
     ("bad recall mode", definition(retrieval__mode="sometimes"), "retrieval.mode"),
     ("zero results", definition(retrieval__result_count=0), "retrieval.result_count"),
     ("low token limit", definition(retrieval__token_limit=50), "retrieval.token_limit"),
-    # Approval
-    ("unknown tool group", definition(approval__tools=["web.search"]), ""),
-    ("approval of an off group", definition(approval__tools=["self"]), ""),
-    ("approval of ha when off", definition(approval__tools=["ha.call_service"]), ""),
-    (
-        "service approval at level none",
-        definition(approval__services=["light.turn_on"]),
-        "",
-    ),
-    ("bad tool reference", definition(approval__tools=["Self!"]), "approval.tools.0"),
     # Assist
     ("assist not bool", definition(assist__enabled="yes"), "assist.enabled"),
     # Budget

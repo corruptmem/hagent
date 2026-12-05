@@ -14,10 +14,11 @@ Scope rules:
   has a strict model: unknown keys fail. A state subscription must name
   entities in the read scope. Other event types need the ``admin`` level,
   because events carry data about entities outside the scope. No level can
-  subscribe to ``call_service``: its data holds the action IDs of approval
-  notifications. Schedule specs are a timer or a cron schedule; the
-  scheduler store also checks the definition limits (task-15). Rule specs
-  have a strict model and scope checks (``rules/checks.py``, task-13).
+  subscribe to ``call_service``: its data holds the service data of every
+  call, also of the notifications of the app. Schedule specs are a timer
+  or a cron schedule; the scheduler store also checks the definition
+  limits (task-15). Rule specs have a strict model and scope checks
+  (``rules/checks.py``, task-13).
   The pipeline tools are in ``tools/pipeline_tools.py`` (task-51.1).
 """
 
@@ -649,9 +650,9 @@ class StateSubscriptionSpec(_SpecModel):
 
 
 # Event types that no agent can subscribe to, at any level. A call_service
-# event carries the full service data of every call, also the action IDs of
-# the app's approval notifications. An agent that saw them could send its
-# own notification with a real accept action (task-16 review, M3).
+# event carries the full service data of every call, also the notifications
+# of the app (task-16 review, M3). TASK-159 removed the approval
+# notifications; the rule stays, because the data can still hold secrets.
 DENIED_EVENT_TYPES = frozenset({"call_service"})
 
 

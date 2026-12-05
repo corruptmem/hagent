@@ -33,7 +33,6 @@ from hagent_app.code.goal import (
 )
 from hagent_app.code.transcript import refusal_notes
 from hagent_app.repos import brain
-from pydantic_ai.exceptions import ModelRetry
 
 # The fixture of the file tool tests: pytest finds it by this name.
 from test_code_files import (
@@ -276,13 +275,6 @@ async def test_a_failed_tool_write_tells_the_agent_and_reports_once(
     again = await state.set_goal("Warm and dry", criteria, "try again")
     assert again.startswith("The app could not write the goal file")
     assert len(link.reports) == 1
-    with pytest.raises(ModelRetry, match="could not write the goal file"):
-        await state.write_file(
-            "write_file",
-            {"content": json.dumps(state.goal.model_dump(mode="json"))}
-            if state.goal is not None
-            else {},
-        )
 
 
 async def test_a_good_write_clears_the_error(

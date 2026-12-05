@@ -50,7 +50,7 @@ rules that the agent writes itself.
 | Integration | Python code that HA Core loads. It adds entities, actions and configuration screens to HA. |
 | Agent definition | The configuration of one agent, owned by the user (section 7). The definition is the **core** of the agent: the agent cannot change it. |
 | Core | The user-owned part of an agent: the fallback, the guardrails and the minimum wake-up (section 7.1, ADR 2026-11-22). |
-| Guardrails | The limits in the core: budgets, HA and knowledge scopes, approval rules, the models that handlers may use, and the limits on recursion. |
+| Guardrails | The limits in the core: budgets, HA and knowledge scopes, the models that handlers may use, and the limits on recursion. |
 | Pipeline | The agent-owned part of an agent: the ordered handlers and their settings, as one versioned configuration (section 7.4). |
 | Handler | One step of the pipeline. A handler can answer an invocation, decline it, or fail. Each rule is a rule handler. |
 | Agent state | The data that an agent creates and changes itself: the pipeline, schedules, subscriptions and history (section 7). |
@@ -218,14 +218,17 @@ caller's core. No agent can change its own core (ADR 2026-11-22):
 with `core_owned_by_user`. `manage.copy_agent` refuses a copy of the
 calling agent too: `manage.update_agent` could widen such a twin.
 `manage.create_agent` stays open: an agent with the `manage` group can
-create agents, and a person approves each `manage` change by default. `manage.change_settings` refuses each setting
+create agents. `manage.change_settings` refuses each setting
 that would widen a limit of the calling agent: the installation budget,
 the sandbox ceiling, the price overrides (the cost that budgets count),
-the approval settings (who approves held calls), and the default agent
+and the default agent
 budget when the definition sets no budget of its own. An agent therefore cannot widen its own scope,
 outputs, store access, budget or other guardrails through any tool. An agent with the `manage` group can still
-change the definitions of other agents. The approval settings decide
-whether such a change waits for a person (section 8).
+change the definitions of other agents. No person approves such a change
+(TASK-159): the `manage` tool group is the scope, and the audit log
+records each change (section 8). `manage.update_agent` refuses a change
+of `operator_instructions` or `tools.manage` of another agent with
+`person_only_field`: only a person changes these fields.
 
 The installation settings belong to the user. Only the user changes the
 API keys. An agent with the `manage` group can change the other settings.
@@ -236,14 +239,13 @@ API keys. An agent with the `manage` group can change the other settings.
 |---|---|
 | Name and instructions | What the agent is for, in plain text. The instructions are the fallback instructions. |
 | Models | The fallback model (`models.chat`), and an optional low-cost model for compaction summaries. The summary model defaults to the fallback model. Only a pipeline agent has a summary model. A code agent has an optional model for each **job** instead (`models.jobs`, TASK-143). A job is a part of a code turn that makes model calls of its own: the turn compaction, the chat compaction, the advisor, the trajectory judge, the smart search, the file understanding and the goal verifier. A job with no model uses the fallback model (design-code-first section 19). Each model has a provider and an optional reasoning effort (section 16). The decision model of rule handlers is a pipeline setting (section 7.4). |
-| Guardrails | The recursion limits: the handler chain depth (default 10), the model calls of handlers in one invocation (default: no limit, because the daily budget limits the cost), the pipeline changes in one day (default 50), and the nesting depth of sub-agents (default 0), and the number of managed outputs (default 100, section 11). The limits of the automatic pipeline rollback. The app enforces them outside the agent (section 7.5). The budget, scopes and approval rules are guardrails too. |
+| Guardrails | The recursion limits: the handler chain depth (default 10), the model calls of handlers in one invocation (default: no limit, because the daily budget limits the cost), the pipeline changes in one day (default 50), and the nesting depth of sub-agents (default 0), and the number of managed outputs (default 100, section 11). The limits of the automatic pipeline rollback. The app enforces them outside the agent (section 7.5). The budget and scopes are guardrails too. |
 | Inputs | Entities or devices whose current values go into every invocation. |
 | Outputs | Entities that the agent may set. |
 | Result type | `none`, `text`, or `structured` with a JSON schema. |
 | Tools and scopes | Section 8. |
 | Knowledge stores | The attached stores, with access and main-file injection for each (section 13.4). |
 | Retrieval | Automatic recall: `off` (default), `assist` or `all`, with the result count and token limit (section 13.3). |
-| Approval | Tools or scopes that need the user's approval for each call (section 8). |
 | Assist | Off by default (section 15). |
 | Budget | A daily cost limit, USD 0.50 by default, and limits for one agent turn: maximum tool calls (default 20) and maximum tokens (section 17). |
 | Concurrency | How the agent handles an invocation that arrives while another runs: `queued` (default), `single`, `restart` or `parallel` (section 9.6). |
@@ -280,8 +282,7 @@ The management UI is a web application in the app. It has four areas.
 - Create, edit, copy, turn off and delete agents.
 - Pick inputs, outputs and HA scopes from the live list of HA entities,
   devices, areas and labels.
-- Turn tool groups on and off, attach knowledge stores, and mark tools for
-  approval.
+- Turn tool groups on and off, and attach knowledge stores.
 - Choose models, and set the budget, guardrails, limits, retrieval and the
   minimum wake-up.
 - Set, clear and read the wake-up note and the summary instructions of the
@@ -332,8 +333,6 @@ The management UI is a web application in the app. It has four areas.
   the Changes to HA rows without the output writes.
 - Cost: by agent, by day and by path, including cached tokens and embedding
   cost.
-- Approvals: pending approval requests, as an alternative to the HA
-  notification.
 
 The Inspect area shows the data of all agents. The agent view of one agent
 also has each Inspect screen as a tab. A tab shows only the data of that
@@ -344,7 +343,8 @@ agent.
 - Providers and API keys.
 - The embedding model for the installation (section 13.3).
 - The installation-wide daily budget (section 17).
-- The HA users who can approve tool calls (section 8).
+- The HA users and notify services that get a notice of a new pin
+  (TASK-158).
 - The wake-up note (setting `review_prompt`) and the summary instructions
   for all agents (sections 13.1 and 14). A field that is not set shows the built-in default.
 - The default quota of the agent workspaces (section 13.5).
@@ -358,8 +358,7 @@ The app creates no agent itself. A person creates each agent.
 
 **Reference store.** A **built-in store** is a knowledge store that the app
 writes itself. The reference store `hagent-reference` is the only one. It
-holds reference text as documents: parts of this design (scopes and
-approval, rules, scheduling, knowledge, history and epochs, caching, cost),
+holds reference text as documents: parts of this design (scopes, rules, scheduling, knowledge, history and epochs, caching, cost),
 the definition section of the management API, the rule template language
 and the JSON schema of a definition. The app builds the text on each start
 from the documents in the app image, so an app update replaces it. The
@@ -441,7 +440,7 @@ No tool and no handler can pass them.
 | Known and allowed model | The providers component, before each chat or decision request that the app charges to an agent (TASK-157). | The app refuses a model that it does not know (`model_unknown`) or that the setting `allowed_models` does not allow (`model_not_allowed`), before the request. The handler fails, or the tool returns the error. |
 | Model calls per invocation | The meter, before the cost reservation of each chat or decision call of a handler. A **guard** holds the core of the invocation and counts the model calls of its handlers and of the `self.ask_model` and `self.decide` tools. Each retry is a call. The limit is optional. With no limit (the default), the guard refuses no call for this reason. The budget still applies. | The app refuses the call (`model_call_limit`). The handler fails, or the tool returns the error `guardrail`. |
 | Handler chain depth | The handler chain. Only handlers that run count. A handler whose match is false does not count. | The next handler does not run. Its step has the outcome `skipped` with the reason. The fallback gets the invocation. |
-| Pipeline changes per day | The pipeline store, in the transaction of each change. The limit counts handler changes, not versions: one `self.change_pipeline` call with five changes counts five. Changes by the agent itself in the last 24 hours count: author `agent` (the `self` tools) and `agent:<its own ID>` (its `manage` item tools on itself). Changes by other agents through the `manage` tools (each under approval), the user and the app do not count. | The app refuses the change (`change_limit`), and nothing changes. A batch that would pass the limit is refused whole. |
+| Pipeline changes per day | The pipeline store, in the transaction of each change. The limit counts handler changes, not versions: one `self.change_pipeline` call with five changes counts five. Changes by the agent itself in the last 24 hours count: author `agent` (the `self` tools) and `agent:<its own ID>` (its `manage` item tools on itself). Changes by other agents through the `manage` tools, the user and the app do not count. | The app refuses the change (`change_limit`), and nothing changes. A batch that would pass the limit is refused whole. |
 
 The router starts one guard for each invocation. It makes the guard current
 around the handler chain, and the `self.ask_model` and `self.decide` tools
@@ -455,9 +454,11 @@ call of a sub-agent must pass its own guard and the guard of each ancestor.
 **Automatic rollback.** The app watches each pipeline change by an agent.
 A **watched version** is a version that the agent wrote with its `self`
 tools (author `agent`), after the newest version of the user, the app, the
-migration or a `manage` change. A person approved each `manage` change
-(author `agent:<ID>`), so the app treats it like a user change: it ends the
-watched versions and is never rolled back automatically. (Such a change on
+migration or a `manage` change. The app treats a `manage` change (author
+`agent:<ID>`) like a user change: it ends the watched versions and is
+never rolled back automatically. Before TASK-159 a person approved each
+`manage` change; now the `manage` tool group of the other agent is the
+only gate. (Such a change on
 the agent itself still counts toward the daily change limit.) An agent
 version is settled, and no longer watched, when it is older than
 `guardrails.rollback.window_seconds` **and** had `min_invocations`
@@ -553,7 +554,6 @@ write transaction of each create and copy (`sub_agent_limit`).
 | Limits | The guardrail limits, the daily budget, the turn limits, the sandbox limits, the workspace quota, the queue size and the schedule limits (most schedules) are not higher. The schedule interval and the debounce are not shorter. A workspace quota is empty when the ancestor uses the quota of the settings. |
 | Runs | No `parallel` concurrency below an ancestor that does not run in parallel. No minimum wake-up below an ancestor without one; else an interval that is not shorter. |
 | Rollback | The automatic rollback is on when the ancestor's is on, and its limits are not looser. The window is free. |
-| Approval | Each approval rule of the ancestor that can apply to the sub-agent applies to it. |
 
 When the parent leaves a bounded limit empty in a sub-agent tool (or
 removes it with `null` in a `core` patch), the sub-agent takes the
@@ -779,7 +779,7 @@ tools for:
 - invocations and their traces;
 - the history of any agent (search, and one turn in full);
 - knowledge stores, their items, and search;
-- the audit log, approval requests and cost reports;
+- the audit log and cost reports;
 - the installation settings, with each API key masked;
 - the HA catalogue: entities, devices, areas, floors, labels and services.
 
@@ -791,11 +791,10 @@ data. The tools read through a read-only view that uses the service code of
 the management API. This view holds no definition writer.
 
 Each `manage` result goes through redaction first. Redaction replaces each
-API key value, the link secret and each approval action ID. Then the tool
+API key value, the link secret and each old approval action ID. Then the tool
 clips long text and shortens long lists, so that the result stays below
 the tool result limit of an agent turn. A cut result has `truncated: true`.
-The audit log records each `manage` call. Approval refs can name the group,
-`manage.*` or one tool. `manage.read_text` reads a long text field of a
+The audit log records each `manage` call. `manage.read_text` reads a long text field of a
 definition or a store file in full, page by page, because the other read
 tools clip long text.
 
@@ -828,26 +827,22 @@ plan. It only reads. A change tool refuses text that holds the cut marker
 of a read tool, so that clipped text never goes back into a definition or
 a file.
 
-If the definition marks the call for approval, the approval request holds
-the diff of the change plan. The approval screens and the chat card show
-it. The notification shows only the target kind and ID. After an accept,
-the runtime compares the base token with the current state. If the target
-changed, the call fails with `approval_stale`. Otherwise the call runs
-exactly the frozen result that the approver saw. Where the service takes a
-base version (definitions, files), the check and the write use one
-transaction. The app records each change in `manage_changes`: the acting
-agent, the target and its new version, and for an approved call the
-approval request and the approver.
+The audit log stores the change plan with its diff, and a dry run returns
+the diff. The run compares the base token with the current state. If the
+target changed after the plan step, the call fails with
+`version_conflict`. Otherwise the call runs exactly the frozen result of
+the plan. Where the service takes a base version (definitions, files),
+the check and the write use one transaction. The app records each change
+in `manage_changes`: the acting agent, the target and its new version.
+Old rows also hold the approval request and the approver.
 
 The change tools have one more limit: no agent changes its own core, and
 no agent changes a setting that widens one of its own limits (section 7).
-They can change any other agent, with its approval settings and tool
-scopes, and the installation settings, for example the approvers. Apart
-from that, approval is the only gate. An agent cannot remove its own
-approvals, because that is a change of its own core. The executor checks
-the definition of the invocation, so a change of another agent waits for
-approval when the current definition asks for it. The change takes effect
-only after the accept, and only for later invocations of that agent.
+They can change any other agent, with its tool scopes, and the
+installation settings that are not reserved for a person. TASK-159
+removed the approvals: the `manage` tool group is the only gate, and no
+person accepts a change first. A change takes effect only for later
+invocations of that agent.
 
 **`workspace`** — the analysis workspace of the agent (section 13.5): list,
 read (clipped), copy and delete workspace files, and save a text file to a
@@ -858,7 +853,7 @@ argument of the data tools.
 on the files of the workspace (section 19.1). It is off by default and needs
 the `workspace` group. A run is a tool call: it counts towards the tool
 call limit of the turn, the trace and the audit log record it with its
-code, and approval rules apply. A test invocation runs no code.
+code. A test invocation runs no code.
 
 **`skill`** — the skill library (section 13.7): `skill.list`,
 `skill.load` and `skill.write`. It is off by default. The scope is the
@@ -935,7 +930,7 @@ A narrowed `admin` would therefore be a false limit.
   response or no response fails at `read`. Without metadata, or with stale
   registry data, the call fails. Such a call is a read: the audit log does
   not record it as a change to HA, and a test invocation performs it, as
-  for the other read tools. Service and entity approval still holds it. At
+  for the other read tools. At
   `control`, a call on entities outside the control scope that is not
   response-only fails as before.
 - **Scope changes.** A scope that uses areas, labels or devices changes when
@@ -950,42 +945,21 @@ calls and to knowledge store calls. The runtime, not the instructions,
 enforces the scope. Tests must show that a call outside the scope never
 reaches HA or the store.
 
-**Approval.** For a tool or scope that the definition marks for approval, the
-runtime sends an HA notification with accept and reject actions to the
-approvers in the settings. Only those HA users can approve. The agent turn
-waits for the answer, up to a time limit. Rules cannot wait for
-approval, so a rule cannot write an output that needs approval (section
-10.1).
+**No approvals.** TASK-159 removed the approvals: the approval rules of
+the definition, the held calls, the phone accept and reject flow, the
+approver settings and the change requests of code agents (ADR
+2026-12-05). The operator found the flow too unreliable. The scope of the
+definition decides each tool call, and the audit log records it. No call
+waits for a person. The app keeps these safeguards:
 
-A turn that starts in the chat screen of the management UI (source
-`chat`, section 9.1) sends its approval requests to the chat, not to a
-phone. The chat shows each request as a card with Accept and Reject. The
-same approvers, time limit, re-check after accept and records apply. The
-app takes the person who answers only from the HA user of the Ingress
-request, never from the request body. A notification action cannot answer
-a chat request. If the person closes the chat, the request stays open
-until it expires, and the chat shows it again when the person reopens the
-chat. The approvals screen lists chat requests too.
-
-An **API-only approver** (TASK-144) is an HA user that the settings list
-in `api_approvers`. It answers only through the management API, for
-example as the HA user of an automation client. It gets no notification
-and makes no delivery problem. It can answer each request kind, also a
-chat request. The app refuses a notification action from it: phone
-answers come only from the phone approvers. A request that only API-only
-approvers can answer sends no notification and waits for an API answer.
-Each answer records the HA user that gave it, and the approvals screen
-shows that user. The app checks each answer against the settings of that
-moment (TASK-149). A removal from the settings stops the answers of that
-user at once, also for pending requests. An addition lets that user answer
-at once, also pending requests. The approver list that a request stores at
-its creation is a record only.
-
-The approval notifier can also send a **notice**: an HA notification with
-no action buttons (`ApprovalService.notice`). A notice decides nothing. The
-change requests of code agents use it to tell the approvers about a new
-request, or about packages that the app added (`docs/design-code-first.md`
-section 7.3).
+- the scope check of each tool call, for HA and for knowledge stores;
+- the fixed path rules of the guarded files of a code agent
+  (`docs/design-code-first.md` section 7.2);
+- the budgets and the runaway limits;
+- the automatic rollback of pipeline changes (section 7.5);
+- the audit log;
+- pins: an agent asks the operator through a pinned chat message, and the
+  pin notifier sends an HA notification with no actions (TASK-158).
 
 **Audit.** The runtime records every call that changes HA, every denied
 call and every `manage` call, also each change. It writes the row before
@@ -1002,9 +976,7 @@ invisible to agents.** The agent gets the result of a live write, and no
 prompt, skill, tool text, result, error, log or status that the agent can
 read names the mode. Only the operator UI and the management API show it.
 The mode is an operator record of the app database. No file of the agent
-repository holds it (TASK-147). A call that needs approval takes the
-approval flow of live mode, and the approval request tells the approver
-that the write is recorded only.
+repository holds it (TASK-147).
 
 **Extension.** The tool system accepts more tool groups later, for example
 web search or notifications. Each group declares its own scope format.
@@ -1039,7 +1011,7 @@ The management UI adds two sources for a person. A test invocation
 runs one real turn from the chat screen of an agent.
 
 Each agent has one chat. A chat turn has the same tools, scopes,
-approvals, budget, history and knowledge stores as an Assist turn. The
+budget, history and knowledge stores as an Assist turn. The
 agent has one history (section 13.1), so the chat does not split into
 conversations. All chat messages of an agent have the conversation ID
 `chat`, and run one at a time in one chat queue (section 9.6). Rules do
@@ -1054,8 +1026,7 @@ the trace. An invocation from another source (an automation, a schedule,
 an event, a review, an AI Task or Assist) shows as a collapsed entry with
 its source, time, status and a trace link. A marker shows the start of
 each history epoch, with its summary. Only the management API makes chat
-invocations: the integration link refuses the source `chat`, because
-approvals of chat turns go to the chat (section 8).
+invocations: the integration link refuses the source `chat`.
 
 Every invocation carries its source, the current input values and optional
 data from the caller.
@@ -1229,7 +1200,7 @@ a request that a person or another agent waits for, so they never merge.
 A review (an invocation with `data.review`, section 14) never merges
 either, also the fire of a schedule with `review: true`: each review runs
 on its own.
-Follow-ups and approvals never merge either. A merge never crosses agents.
+Follow-ups never merge either. A merge never crosses agents.
 The other modes never merge: `single` refuses, `restart` keeps only the
 newest, and `parallel` runs each one.
 
@@ -1380,7 +1351,7 @@ Rules:
   text from the inputs of that turn, so the fork prompt shows it as data,
   not as an instruction from the user. The fork does not see the turn
   that started it: that turn enters the history only when it ends.
-- **Core.** A fork runs as the agent: the same scope, outputs, approvals,
+- **Core.** A fork runs as the agent: the same scope, outputs,
   guardrails and budget. Its cost counts toward the agent budget. A fork
   of a sub-agent passes the checks of its ancestors. A pipeline change
   from a fork goes through the versioned pipeline path. A peer message
@@ -1432,7 +1403,7 @@ step. In this document, "rule" means a handler of any type.
 | Context | Optional data that the runtime collects before the action runs (section 10.5). |
 | Action | `template`, `decision`, `python`, `model` or `sub_agent` (below, and sections 10.8, 10.10 and 7.6). |
 | Result | A template that builds the final result from the action output. It can also return "decline", which passes the invocation to the next handler, and at the end to the fallback. |
-| Writes | Optional output entities to set from the result. They must be in scope, and must not need approval. |
+| Writes | Optional output entities to set from the result. They must be in scope. |
 | Cache | Optional. A time window and a list of inputs. If an invocation from the same source arrives with the same values for those inputs within the window, the runtime returns the previous result without running the action. Off by default. |
 | Agreement | A template that compares the rule result with an agent turn result, and returns true when they agree. For example: "the two flow temperatures differ by 3 °C or less". Backtests and trials use it. |
 | Trial | Optional. When on, the runtime also runs an agent turn on a sample of matches, and compares the two results with the agreement template. The trial agent turn writes nothing: only the rule result takes effect. The default sample rate is 1 in 5. Each rule can set its own rate. Trial agent turns count towards the budget, and stop when the budget is spent. |
@@ -1748,8 +1719,7 @@ to `shadow` again. Statistics belong to one version (section 10.6).
   invocation. Context items follow the replay rules of a backtest. An
   `action_response` item without a recorded value or the same call in the
   turn makes the run `skipped`.
-- The evaluator checks each write against the scope and the approval
-  rules, and records it in the run. It never sends a write to HA and writes
+- The evaluator checks each write against the scope, and records it in the run. It never sends a write to HA and writes
   no audit row. The rule result never reaches the caller.
 - The run compares the rule result with the turn result through the
   agreement template, and records one row: `agreed`, `disagreed`,
@@ -1800,7 +1770,7 @@ event, and a strong model can run a periodic review (section 14).
 invocation. It starts a fork and answers the invocation at once with
 `{"fork_id", "status": "started"}`. The fork runs the model call as the
 handler stage does: the same model, instructions, skills, tools and
-limits, no history, and no approval gate. The agent sets the parameter
+limits, and no history. The agent sets the parameter
 for each handler, for example for a review handler on a stronger model.
 No setting of the core sends all reviews to forks. A fork handler cannot
 have a result template, writes or a cache: the answer of its model never
@@ -1836,8 +1806,7 @@ each of its model calls.
 
 - Each tool call goes through the tool executor with the scope of the
   agent. A handler never gets a tool, a scope or a model that the core
-  does not allow. Rules cannot wait for approval: a call that needs
-  approval is denied with `approval_unavailable`.
+  does not allow.
 - The runtime checks the model and the tools again before each run. A
   model that the app does not know or that `allowed_models` no longer
   allows, or a tool that the core turned off, makes the handler fail with
@@ -1851,10 +1820,6 @@ each of its model calls.
   the handler chain, as a rule with a partial write does. The fallback
   gets the invocation, and the reason names the writing tools. No later
   handler writes on top of a part of an answer.
-- `self.change_pipeline` follows the approval rules of `self.create`,
-  `self.update`, `self.delete`, `self.set_rule_state` and
-  `self.reorder_rules`. In a handler, such a call is denied, because a
-  handler cannot wait for approval.
 
 **Cost and trace.** Each model call of a handler counts towards the agent
 budget, with the purpose `handler` and the ID of the invocation. The rule
@@ -1892,7 +1857,7 @@ with their prices. It is read only and costs nothing.
 
 - **Output entities.** The agent sets an output entity with a tool call in an
   agent turn, or through the writes of a rule. The runtime checks the scope.
-  hagent adds no limits beyond the scope and approval. An agent that needs
+  hagent adds no limits beyond the scope. An agent that needs
   limits, for example a maximum change per step, writes them into its rules
   and into its notes in a knowledge store. The user can also enforce limits
   in HA.
@@ -1924,7 +1889,7 @@ with their prices. It is read only and costs nothing.
     its last write (`last_confirmed`). A write of an unchanged value is a
     confirmation: it changes no HA state.
   - A dry run, a backtest and a shadow run check a write and never store
-    it. A rule cannot write an output that needs approval.
+    it.
   - Each change of an output goes into the history as an update entry, as
     for schedules (section 13.1). The value stays out of the update entry.
   - Each value write gets an HA context ID that the app makes. The
@@ -2693,10 +2658,9 @@ The next write removes them under the lock, and the app removes all of
 them at start. A copy moves the data in parts of 1 MiB, and copies at
 most the size that the quota check saw.
 
-**Approval of a store save.** `workspace.save_to_store` reads the file in
-the check. The approval request holds the SHA-256 and the length of the
-text, and the call writes that text. If the file changes during the
-approval, the call fails with `approval_stale`.
+**Store save.** `workspace.save_to_store` reads the file in the check.
+The audit row holds the SHA-256 and the length of the text, and the call
+writes that text.
 
 **Redaction.** A full turn (`memory.read_turn`) and an invocation export
 skip the clipping of the normal view. The app redacts them as the
@@ -3118,10 +3082,10 @@ owner chain of the invocation agent. A name outside the chain fails with
 `skill_not_visible` before the tool reads a skill. `skill.write` changes
 only the agent's own skills. A name that an earlier owner uses fails with
 `skill_read_only`. `skill.write` is a write: a test invocation does not
-save it, and approval rules apply to it. Its approval request holds the
-name, the description, the instructions (at most 20,000 characters) and
-each file (at most 4,000 characters), with a note when the text is
-clipped, so that the approver reads what the agent saves.
+save it. Its audit row holds the name, the description, the instructions
+(at most 20,000 characters) and each file (at most 4,000 characters),
+with a note when the text is clipped, so that the operator reads what the
+agent saved.
 
 **Fallback skills.** The definition field `skills` names up to 20 skills
 by name and an optional version. Without a version, the runtime loads the
@@ -3142,8 +3106,8 @@ the fenced block after that line. Each `skill.load` result names the
 source too. A shared skill that the operator wrote is
 part of the instructions. A skill from the internet or from an agent is
 guidance from an untrusted source, in the same way as store text
-(section 19). It cannot change the instructions, the tools, the scopes, the
-approvals or the limits. A skill never grants a tool or a scope: the
+(section 19). It cannot change the instructions, the tools, the scopes or the
+limits. A skill never grants a tool or a scope: the
 executor checks each call against the definition.
 
 **Operator actions.** The management UI and the API (`api/skills`) list,
@@ -3271,7 +3235,7 @@ The handed-over schedule is **protected** (`spec.protected`): the agent
 itself cannot change its cadence with `self.update` (`protected`), so it
 cannot make the expensive model run more often. It can turn the schedule
 off or delete it. Another agent through the `manage` tools can change
-it, under its approval rules. When the review handler declines or fails,
+it, in its scope. When the review handler declines or fails,
 the fallback gets a plain schedule invocation: an agent turn with the
 purpose `turn` on the fallback model, with the note of the schedule and
 the reason of the handler, not the wake-up note. If the handover fails at
@@ -3464,8 +3428,7 @@ model known: genai-prices matches such an ID by a rule, so a typing error
 would get a price. An OpenRouter price with no input or output rate counts
 as unknown, not as zero. A save also refuses a model that the app does
 not know (`model_unknown`): the definition check of each save, the
-pipeline writes of an agent, and the settings `refusal_fallback_model` and
-`guard_judge_model`. The call check stays, because a known model can
+pipeline writes of an agent, and the setting `refusal_fallback_model`. The call check stays, because a known model can
 leave the catalogue. The refusal fallback is optional: when a turn cannot
 build it, the turn runs with no fallback and the app logs one warning.
 
@@ -3887,9 +3850,6 @@ primitives. None of this logic is part of hagent.
 - Tools: `self`, `memory`, `knowledge`, and `ha: read` on climate, presence
   and weather entities.
 - Knowledge stores: the three stores in the example in section 13.4.
-- Approval: none. During a trial period, the user can mark outputs for
-  approval. Rules cannot write those outputs, so every decision then goes
-  through an agent turn until the user removes the approval.
 - Concurrency: `queued`.
 - Fallback: `last_result`, so that the heating keeps its last setting when
   the budget is spent or the internet connection is down.

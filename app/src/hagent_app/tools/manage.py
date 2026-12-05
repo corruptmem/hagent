@@ -2,7 +2,7 @@
 
 The group gives an agent the read view of the management UI: agent
 definitions and their versions, rules, schedules, invocations, history,
-knowledge stores, the audit log, approvals, cost, the settings and the HA
+knowledge stores, the audit log, cost, the settings and the HA
 catalogue. It covers every agent of the installation, so it is a blanket
 read scope, as ``admin`` is for HA. It is off by default.
 
@@ -14,7 +14,7 @@ Safety rules:
   holds no definition writer. The app implements it with the service code
   of the management API (``hagent_app.manage``).
 - Each result goes through ``ManageReader.redact`` first: it replaces API
-  key values, the link secret and approval action IDs. Settings show the
+  key values, the link secret and old approval action IDs. Settings show the
   masked form of each API key only.
 - The audit log records each call (``Tool.audited``).
 - Each result is compact: list tools take a capped ``limit``, and
@@ -22,7 +22,9 @@ Safety rules:
   below the tool result limit of an agent turn.
 
 Task-31.2 adds ``manage.read_text`` (a long text in full, page by page)
-and the change tools in ``tools/manage_change.py``.
+and the change tools in ``tools/manage_change.py``. TASK-159 retired
+``manage.list_approvals`` and ``manage.get_approval``: each call fails with
+``tool_removed``.
 """
 
 from __future__ import annotations
@@ -31,7 +33,7 @@ import json
 from collections.abc import Mapping
 from typing import Annotated, Any, ClassVar, Literal, Protocol
 
-from pydantic import Field, StringConstraints
+from pydantic import ConfigDict, Field, StringConstraints
 
 from hagent_app.tools.base import (
     Args,
@@ -41,6 +43,7 @@ from hagent_app.tools.base import (
     ToolEnv,
     ToolUnavailableError,
 )
+from hagent_app.tools.scope import ScopeDeniedError
 from hagent_app.tools.stores import StoreError
 
 GROUP = "manage"
@@ -177,16 +180,6 @@ class ManageReader(Protocol):
 
     async def audit(self, filters: Mapping[str, Any]) -> list[dict[str, Any]]:
         """Audit rows, newest first, with the filters of the inspect API."""
-        ...
-
-    async def list_approvals(
-        self, status: str | None, agent_id: str | None, limit: int
-    ) -> list[dict[str, Any]]:
-        """Approval requests, newest first."""
-        ...
-
-    async def get_approval(self, request_id: str) -> dict[str, Any]:
-        """One approval request with its answers."""
         ...
 
     async def cost(self, days: int, agent_id: str | None) -> dict[str, Any]:
@@ -889,57 +882,39 @@ class ReadAudit(ManageTool):
 # -------------------------------------------------------------- approvals
 
 
-class ApprovalsArgs(Args):
-    """The filters of the approval list."""
+class _RemovedArgs(Args):
+    """Any arguments: a retired tool refuses each call with its message."""
 
-    status: (
-        Literal[
-            "pending",
-            "accepted",
-            "rejected",
-            "answered",
-            "timeout",
-            "failed",
-            "cancelled",
-            "expired",
-        ]
-        | None
-    ) = None
-    agent_id: HexId | None = None
-    limit: Annotated[int, _limit(20, 100)] = 20
+    model_config = ConfigDict(extra="allow", frozen=True)
 
 
-class ListApprovals(ManageTool):
-    """List approval requests."""
+APPROVALS_REMOVED = (
+    "{name} was removed: the app has no approvals (TASK-159). The audit log "
+    "(manage.audit) records each call"
+)
+
+
+class _RemovedApprovalTool(ManageTool):
+    """A retired approval read tool: each call fails with ``tool_removed``."""
+
+    args_model = _RemovedArgs
+
+    async def authorize(self, ctx: ToolContext, env: ToolEnv, args: Any) -> Prepared:
+        raise ScopeDeniedError("tool_removed", APPROVALS_REMOVED.format(name=self.name))
+
+
+class ListApprovals(_RemovedApprovalTool):
+    """Retired (TASK-159)."""
 
     name = "manage.list_approvals"
-    description = "List approval requests, newest first. Filter by status or agent."
-    args_model = ApprovalsArgs
-
-    async def read(
-        self, reader: ManageReader, ctx: ToolContext, args: ApprovalsArgs
-    ) -> dict[str, Any]:
-        items = await reader.list_approvals(args.status, args.agent_id, args.limit + 1)
-        return page_more(items, args.limit)
+    description = "Removed. Do not call it: each call fails. Read manage.audit."
 
 
-class ApprovalArgs(Args):
-    """One approval request."""
-
-    request_id: HexId
-
-
-class GetApproval(ManageTool):
-    """Read one approval request."""
+class GetApproval(_RemovedApprovalTool):
+    """Retired (TASK-159)."""
 
     name = "manage.get_approval"
-    description = "Read one approval request with its recorded answers."
-    args_model = ApprovalArgs
-
-    async def read(
-        self, reader: ManageReader, ctx: ToolContext, args: ApprovalArgs
-    ) -> dict[str, Any]:
-        return await reader.get_approval(args.request_id)
+    description = "Removed. Do not call it: each call fails. Read manage.audit."
 
 
 # ------------------------------------------------------------------- cost

@@ -22,17 +22,12 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Protocol
 
 from hagent_app.agents import AgentsComponent
-from hagent_app.approvals import ApprovalsComponent
-from hagent_app.approvals.delivery import DeliveryComponent
-from hagent_app.approvals.desk import OperatorDesk
-from hagent_app.approvals.notifier import Notifier
 from hagent_app.backup import BackupComponent
 from hagent_app.backup.snapshot import (
     database_files,
     prepare_start,
     refresh_snapshots,
 )
-from hagent_app.change_requests.component import RequestsComponent
 from hagent_app.code import CodeComponent
 from hagent_app.code.definition_writer import AcceptedDefinitionWriter
 from hagent_app.config import Config
@@ -176,12 +171,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         git_warning_mb=settings.repo_git_warning_mb,
     )
     http.add_routes(repos.routes())
-    approvals = ApprovalsComponent(http.events, settings=settings)
-    http.add_routes(approvals.routes())
     tools = ToolsComponent(http.events)
-    tools.approval = approvals.gate
-    # The operator tools (TASK-86): questions and deferred approvals.
-    tools.operator = OperatorDesk(approvals, tools.executor)
     # Managed outputs (task-64): the kind output of the self tools, the
     # values of output.set and rule writes, and the user routes.
     outputs = OutputsComponent(http.events)
@@ -212,6 +202,13 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     envs = EnvsComponent(
         http.events, code_agents=settings.code_agents, sandbox=sandbox.handle
     )
+
+    async def env_sync(agent_id: str) -> object:
+        # Render env/ as operator after a new client wheel (TASK-93).
+        service = repos.service
+        return None if service is None else await service.sync(agent_id)
+
+    envs.sync = env_sync
     # The warm workers of code agents (task-66.4). With the setting
     # code_agents off, it starts no worker. It starts after the sandbox, the
     # repositories, the environments and the outputs, and before the router,
@@ -224,7 +221,6 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         workspace_quota_mb=settings.workspace_quota_mb,
         workspace_max_entries=settings.workspace_max_entries,
         refusal_fallback=settings.refusal_fallback_model,
-        guard_judge=settings.guard_judge_model,
         sandbox=sandbox.handle,
         repos=repos,
         envs=envs,
@@ -235,19 +231,6 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     code.definition_check = agents.definition_check
     code.definitions = AcceptedDefinitionWriter(agents.service, lambda: repos.service)
     http.add_routes(code.routes())
-    # The change requests of code agents (TASK-66.9): the intake after each
-    # agent commit, the notices and the decisions. It starts after the code
-    # component, whose wake service takes the decisions.
-    change_requests = RequestsComponent(
-        http.events,
-        code_agents=settings.code_agents,
-        agents=agents,
-        repos=repos,
-        approvals=approvals,
-        code=code,
-        envs=envs,
-    )
-    http.add_routes(change_requests.routes())
     knowledge = KnowledgeComponent(
         http.events, providers=providers, registry=tools.registry_handle
     )
@@ -310,10 +293,6 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     turns.history.rules = rules.store
     router = RouterComponent(turns, tools=tools, rules=backtest, models=models)
     router.code = code
-    # The delivery of asynchronous operator requests (TASK-86). It starts
-    # after the router: the tools and the wake service run then.
-    operator_requests = DeliveryComponent(approvals, code, tools)
-    operator_requests.router = router
     sub_agents.service.router = router
     # The forks of the self.fork tool and of fork handlers (task-58).
     tools.forks = router
@@ -386,12 +365,6 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     code.budget_left = agent_left
     code.operator_left = operator_left
     code.cache_table = providers.cache_table
-    code.approvals = approvals.service_or_none
-
-    def approval_delivery() -> tuple[str, ...] | None:
-        # The approval delivery problems for the repair issue (TASK-138).
-        service = approvals.service_or_none()
-        return None if service is None else service.known_delivery_problems
 
     link = LinkComponent(
         http.events,
@@ -401,7 +374,6 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         blocked=code.blocked,
         inputs=inputs,
         budgets=spent_budgets,
-        delivery=approval_delivery,
     )
     http.add_routes(link.routes())
     outputs.link_state = link.output_state
@@ -444,17 +416,11 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     http.add_routes(chat.routes())
     # The pins of chat messages of code agents (TASK-158): the self pin
     # tools, the reply routes, the notice of a new pin and the HA sensor.
-    pins = PinsComponent(chat, http.events, trust_any_peer=approvals.trust_any_peer)
+    pins = PinsComponent(chat, http.events)
     tools.pins = pins
     link.pins = pins.link_pins
-
-    def phone_notifier() -> Notifier | None:
-        # The phone path of the approvals area, for now (TASK-159 moves it).
-        service = approvals.service_or_none()
-        return None if service is None else service.notifier
-
     pins.targets = settings.pin_targets
-    pins.phones = phone_notifier
+    code.pins = pins
     http.add_routes(pins.routes())
     catalog = CatalogComponent()
     http.add_routes(catalog.routes())
@@ -464,7 +430,6 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     manage = ManageComponent(
         settings=settings,
         catalog=catalog,
-        approvals=approvals,
         knowledge=knowledge,
         history=turns.history,
         rules=rules.store,
@@ -492,7 +457,6 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         guard,
         agents,
         repos,
-        approvals,
         pins,
         outputs,
         inputs,
@@ -500,7 +464,6 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         sandbox,
         envs,
         code,
-        change_requests,
         tools,
         knowledge,
         skills,
@@ -509,7 +472,6 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         rules,
         backtest,
         router,
-        operator_requests,
         sub_agents,
         scheduler,
         pipeline,

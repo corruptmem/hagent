@@ -593,14 +593,6 @@ def invocation_trace(
             (invocation_id,),
         )
     ]
-    approvals = [
-        {"id": r["id"], "tool": r["tool"], "status": r["status"]}
-        for r in conn.execute(
-            "SELECT id, tool, status FROM approval_requests"
-            " WHERE invocation_id = ? ORDER BY created_at",
-            (invocation_id,),
-        )
-    ]
     # The invocations that merged into this one (task-57): the count and
     # the first ones.
     coalesced = {
@@ -624,7 +616,6 @@ def invocation_trace(
         "audit": audit_rows,
         "provider_calls": calls,
         "trials": trials,
-        "approvals": approvals,
         "cost": _trace_cost(calls),
     }
 
@@ -710,7 +701,6 @@ def _cache_run_trace(
         "audit": [],
         "provider_calls": calls,
         "trials": [],
-        "approvals": [],
         "cost": cost,
     }
 

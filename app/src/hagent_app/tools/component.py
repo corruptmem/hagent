@@ -14,7 +14,7 @@ from hagent_app.tools.base import (
     ToolEnv,
     WorkspaceSource,
 )
-from hagent_app.tools.executor import ApprovalGate, ToolExecutor
+from hagent_app.tools.executor import ToolExecutor
 from hagent_app.tools.manage import ManageReader
 from hagent_app.tools.manage_change import ManageWriter
 from hagent_app.tools.monitor import ScopeMonitor
@@ -27,7 +27,6 @@ from hagent_app.tools.stores import (
     HistoryStore,
     KnowledgeStore,
     ModelCaller,
-    OperatorAccess,
     OutputAccess,
     PeerAccess,
     PinAccess,
@@ -50,7 +49,7 @@ class ToolsComponent:
     Task-10 calls ``executor()`` in each agent turn. Task-11, task-10 and
     task-13 to task-15 set ``knowledge``, ``history`` and ``agent_state``
     before the app starts. Task-11 also sets ``entities``, the ranked entity
-    search of ``ha.find_entities``. Task-16 sets ``approval``. Task-15 sets
+    search of ``ha.find_entities``. Task-15 sets
     ``calls``, which sees each agent service call (own-write detection).
     Task-31 sets ``manage``, the read view of the ``manage`` tools, and
     ``manage_writer``, the write path of the ``manage`` change tools.
@@ -69,7 +68,6 @@ class ToolsComponent:
         self.agent_state: AgentStateStore | None = None
         self.pipeline: PipelineStore | None = None
         self.entities: EntitySearch | None = None
-        self.approval: ApprovalGate | None = None
         self.calls: ServiceCallObserver | None = None
         self.manage: ManageReader | None = None
         self.manage_writer: ManageWriter | None = None
@@ -82,8 +80,6 @@ class ToolsComponent:
         self.sub_agents: SubAgentAccess | None = None
         # The messages to peer agents (task-55).
         self.peers: PeerAccess | None = None
-        # The requests to the operator (TASK-86).
-        self.operator: OperatorAccess | None = None
         # The pins of chat messages (TASK-158).
         self.pins: PinAccess | None = None
         # The forks of ``self.fork`` (task-58): the router.
@@ -138,14 +134,13 @@ class ToolsComponent:
             models=self.models,
             sub_agents=self.sub_agents,
             peers=self.peers,
-            operator=self.operator,
             pins=self.pins,
             forks=self.forks,
             outputs=self.outputs,
             shadow=shadow_log,
             shadow_overlay=shadow_log,
         )
-        self._executor = ToolExecutor(env, self.audit, approval=self.approval)
+        self._executor = ToolExecutor(env, self.audit)
         await self.registry.start()
 
     async def stop(self) -> None:

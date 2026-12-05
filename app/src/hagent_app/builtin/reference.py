@@ -2,7 +2,7 @@
 
 The reference store is a built-in knowledge store. It holds reference text
 that teaches an agent how hagent works: the definition schema, the rule
-template language, the scope and approval model, history and epochs, and
+template language, the scope model, history and epochs, and
 cost and caching. Any agent can attach it with read access.
 
 The app builds the text on each start from the documents in ``docs/`` and
@@ -30,7 +30,7 @@ REFERENCE_STORE_ID = "00000000000000000000000000000a01"
 REFERENCE_STORE_NAME = "hagent-reference"
 REFERENCE_STORE_DESCRIPTION = (
     "Reference text about hagent, from the documents of this app version: "
-    "the agent definition and its JSON schema, tools, scopes and approvals, "
+    "the agent definition and its JSON schema, tools and scopes, "
     "rules and the rule template language, scheduling, history and epochs, "
     "knowledge stores, the minimum wake-up and reviews, and cost and "
     "caching. The app writes this store on each start. Nobody can change it."

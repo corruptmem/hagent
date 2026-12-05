@@ -801,36 +801,8 @@ async def test_a_handler_that_wrote_and_hit_a_limit_stops_the_chain(env: Env) ->
     assert "self.set_rule_state" in step["reason"]
 
 
-async def test_change_pipeline_follows_the_approval_rules_of_the_rule_tools(
-    env: Env,
-) -> None:
-    """approval.tools ["self.set_rule_state"] covers self.change_pipeline. A
-    handler cannot wait for approval: its call is denied."""
-    agent = await env.agent(approval__tools=["self.set_rule_state"])
-    # The rule stage: the handler's call is denied, nothing changes.
-    handler = await _added(env, agent, _model_spec(tools=["self.change_pipeline"]))
-    await _set_state_as_user(env, agent, handler, "active")
-    before = (await env.ok(agent, "self.get_pipeline", {}))["version"]
-    strong = env.scripts[STRONG["model"]]
-    strong.tool = (
-        "self__change_pipeline",
-        {
-            "changes": [{"op": "remove", "handler_id": handler}],
-            "reason": "x",
-        },
-    )
-    result = await env.invoke(agent)
-    assert result.path == "rule"
-    [row] = await env.rows(
-        "SELECT ok, error_code FROM turn_tool_calls WHERE turn_id = ?",
-        next(iter(result.handler_chain))["turn_id"],
-    )
-    assert row == {"ok": 0, "error_code": "approval_unavailable"}
-    assert (await env.ok(agent, "self.get_pipeline", {}))["version"] == before
-
-
 async def _added(env: Env, agent: Agent, spec: dict[str, Any]) -> str:
-    """Add a draft handler as the user (no approval rule applies)."""
+    """Add a draft handler as the user."""
     from hagent_app.pipeline.author import authored  # noqa: PLC0415
 
     rules = env.tools.agent_state

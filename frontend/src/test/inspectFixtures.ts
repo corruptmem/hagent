@@ -1,5 +1,4 @@
 import type {
-  ApprovalRequest,
   AuditEntry,
   InvocationListItem,
   ProviderCall,
@@ -10,7 +9,6 @@ import { AGENT_ID } from "./fakeApi";
 
 export const INV_ID = "1".repeat(32);
 export const RULE_ID = "e".repeat(32);
-export const APPROVAL_ID = "d".repeat(32);
 
 export function makeInvocation(
   change: Partial<InvocationListItem> = {},
@@ -182,7 +180,6 @@ export function makeTrace(change: Partial<Trace> = {}): Trace {
     audit: [makeAudit(), denied],
     provider_calls: [makeProviderCall()],
     trials: [],
-    approvals: [],
     cost: {
       total_usd: 0.00122,
       ...BILLED,
@@ -251,31 +248,6 @@ export function makeRule(change: Partial<RuleDetail> = {}): RuleDetail {
         },
       },
     ],
-    ...change,
-  };
-}
-
-export function makeApproval(
-  change: Partial<ApprovalRequest> = {},
-): ApprovalRequest {
-  return {
-    id: APPROVAL_ID,
-    status: "pending",
-    agent_id: AGENT_ID,
-    agent_version: 2,
-    invocation_id: INV_ID,
-    tool: "ha.call_service",
-    summary: "Agent 'Test agent' asks to run ha.call_service.",
-    request: { domain: "lock", service: "unlock" },
-    approvers: ["user1"],
-    targets: [],
-    problems: [],
-    created_at: "2026-11-15T10:00:00+00:00",
-    expires_at: "2026-11-15T10:05:00+00:00",
-    finished_at: null,
-    answered_by: null,
-    answered_via: null,
-    reason: null,
     ...change,
   };
 }

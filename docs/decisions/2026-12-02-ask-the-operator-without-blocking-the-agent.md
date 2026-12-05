@@ -1,5 +1,7 @@
 # Ask the operator without blocking the agent
 
+> TASK-159 replaced the held calls and the operator requests of this record: [Remove approvals, change requests and the guard judge](2026-12-05-remove-approvals-change-requests-and-the-guard-judge.md).
+
 ## Context and Problem Statement
 
 A code agent sometimes needs the operator. A tool call can need approval.

@@ -3,9 +3,11 @@
 With the setting ``code_agents`` off, the component does nothing: it runs
 no uv, makes no folder and removes no folder. With it on:
 
-- At start it removes half-built folders, then builds the environment of
-  each live code agent in the background (a failed digest gets one more
-  try). The start does not wait for the builds.
+- At start it removes half-built folders, then works in the background
+  (the start does not wait): it brings the client wheel of the app into
+  each agent environment (TASK-93, ``EnvService.update_client``), then
+  builds the environment of each live code agent (a failed digest gets one
+  more try).
 - A created or updated code agent gets a build when it needs one.
 - A change of the settings starts the builds when the flag is now on.
 - At stop it cancels the builds. The builder then kills uv.
@@ -15,7 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
 from hagent_app.agents.service import AgentReader
@@ -54,6 +56,9 @@ class EnvsComponent:
         self._tasks: set[asyncio.Task[None]] = set()
         self._ctx: AppContext | None = None
         self._cleaned = False
+        # Renders env/ of an agent as operator after a new environment
+        # (the repository sync). ``None``: no render.
+        self.sync: Callable[[str], Awaitable[object]] | None = None
 
     @property
     def service(self) -> EnvService | None:
@@ -101,6 +106,11 @@ class EnvsComponent:
         service = self._service
         if service is None or self._ctx is None or not self._code_agents():
             return
+        agents = [
+            agent.id
+            for agent in await AgentReader(self._ctx.db).list_agents()
+            if agent.definition.kind == "code"
+        ]
         if not self._cleaned:
             self._cleaned = True
             # The cleanup holds the build lock. A build that a later event
@@ -108,9 +118,42 @@ class EnvsComponent:
             removed = await service.cleanup()
             if removed:
                 _LOG.info("removed %d half-built environment folders", removed)
-        for agent in await AgentReader(self._ctx.db).list_agents():
-            if agent.definition.kind == "code":
-                self._schedule(agent.id, retry=retry)
+            self._track(
+                asyncio.get_running_loop().create_task(self._first(agents, retry=retry))
+            )
+            return
+        for agent_id in agents:
+            self._schedule(agent_id, retry=retry)
+
+    async def _first(self, agents: list[str], *, retry: bool) -> None:
+        """The first work after start: the client wheel of each agent, then
+        the builds."""
+        await self.update_clients(agents)
+        for agent_id in agents:
+            self._schedule(agent_id, retry=retry)
+
+    async def update_clients(self, agents: list[str]) -> dict[str, str]:
+        """Bring the client wheel of the app into the environment of each
+        agent of ``agents`` (TASK-93, ``EnvService.update_client``). After a
+        new environment, render env/ as operator. Return the outcome for
+        each agent."""
+        service = self._service
+        out: dict[str, str] = {}
+        if service is None:
+            return out
+        for agent_id in agents:
+            try:
+                out[agent_id] = await service.update_client(agent_id)
+            except Exception:
+                _LOG.exception("code agent %s: the client update failed", agent_id)
+                out[agent_id] = "error"
+                continue
+            if out[agent_id] == "built" and self.sync is not None:
+                try:
+                    await self.sync(agent_id)
+                except Exception:
+                    _LOG.exception("code agent %s: cannot render env/", agent_id)
+        return out
 
     def _on_change(self, event: ChangeEvent) -> None:
         if not self._code_agents():

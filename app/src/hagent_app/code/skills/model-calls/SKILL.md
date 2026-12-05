@@ -108,7 +108,7 @@ Each failure raises `hagent.ToolError`. `err.code` is stable:
 | `no_decision_model` | `decide` has no model and no default model. |
 | `model_call_limit` | The invocation used `worker.model_calls` model calls. |
 | `tool_call_limit` | The invocation used `worker.tool_calls` calls. |
-| `approval_required` | An operator rule needs approval for the call. Code cannot wait for approval. |
+| `tool_removed` | The tool was removed. The error text names what to use. |
 | `guardrail` | The daily budget stopped the call. |
 | `invalid_arguments` | The arguments are not valid. |
 

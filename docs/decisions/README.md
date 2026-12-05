@@ -30,3 +30,4 @@ An Architecture Decision Record (ADR) captures an important architecture decisio
 - [Guard the agent definition with a tool call judge, not with read-only files](2026-12-02-guard-the-agent-definition-with-a-tool-call-judge.md) (2026-12-02)
 - [Ask the operator without blocking the agent](2026-12-02-ask-the-operator-without-blocking-the-agent.md) (2026-12-02)
 - [Ship the skill library with the app, with a selection for each agent](2026-12-02-ship-the-skill-library-with-the-app.md) (2026-12-02)
+- [Remove approvals, change requests and the guard judge](2026-12-05-remove-approvals-change-requests-and-the-guard-judge.md) (2026-12-05)

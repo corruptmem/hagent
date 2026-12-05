@@ -1,13 +1,11 @@
 [
   "agent_daily_budget_usd",
   "allowed_models",
-  "approvals",
   "cache_lifetime_overrides",
   "code_agents",
   "decision_models",
   "default_cache_lifetime",
   "genai_prices_auto_update",
-  "guard_judge_model",
   "installation_daily_budget_usd",
   "library_skills_default",
   "max_workers",

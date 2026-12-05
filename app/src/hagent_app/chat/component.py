@@ -7,12 +7,7 @@ Terms:
   conversation ID ``chat``. The router runs the messages of an agent one at
   a time in one chat queue, outside the concurrency mode of the agent
   (design section 9.6).
-- **Chat approval**: an approval request of a chat turn. It has the
-  channel ``chat``: it waits in the chat and never goes to a phone. The
-  chat answers it through ``POST api/approvals/{id}/answer``, which takes
-  the approver only from the Ingress user header.
-
-A chat turn is a real turn: the same tools, scopes, approvals, budget,
+A chat turn is a real turn: the same tools, scopes, budget,
 history and knowledge stores as an Assist conversation. Rules do not answer
 it. The component also starts a review on request, and a new history epoch
 (manual compaction, design section 13.1).

@@ -1,5 +1,5 @@
-"""The change of the environment files for a package request
-(design-code-first 8.3, TASK-66.9.2).
+"""The change of the environment files for new requirements
+(design-code-first 8.3, TASK-66.9.2, TASK-159).
 
 Terms:
 
@@ -10,9 +10,9 @@ Terms:
 
 The merge edits only the ``project.dependencies`` array of the stored copy.
 Each other line stays, so the ``[tool.uv]`` tables of the stored copy (the
-app wrote them) stay as they are. A request brings no table: the parser
-accepts ``[[package]]`` tables with a name, a version specifier and a
-reason only (``change_requests/parse.py``).
+app wrote them) stay as they are. The requirements come from
+``[project].dependencies`` of the agent copy, after the rules of
+``envs/requirements.py``.
 """
 
 from __future__ import annotations

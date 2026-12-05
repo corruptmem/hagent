@@ -41,13 +41,10 @@ _SLUG = re.compile(r"^[a-z0-9_]+$")
 _SERVICE = re.compile(r"^(?P<domain>[a-z0-9_]+)\.(?P<service>[a-z0-9_]+|\*)$")
 _REGISTRY_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 _STORE_ID = re.compile(r"^[a-f0-9]{32}$")
-_TOOL_REF = re.compile(r"^(?P<group>[a-z_]+)(\.(?P<tool>[a-z_]+|\*))?$")
 _CRON_FIELD = re.compile(r"^[0-9*/,-]+$")
 _SKILL_NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 _AGENT_ID = re.compile(r"^[a-f0-9]{32}$")
 
-# Tool name prefixes that are not a group: the group of their tools.
-TOOL_NAMESPACES = {"output": "self"}
 TOOL_GROUPS = (
     "self",
     "knowledge",
@@ -132,7 +129,6 @@ Slug = Annotated[str, _match(_SLUG, "identifier")]
 RegistryId = Annotated[str, _match(_REGISTRY_ID, "registry ID")]
 ServiceName = Annotated[str, _match(_SERVICE, "service name (domain.service)")]
 StoreId = Annotated[str, _match(_STORE_ID, "knowledge store ID")]
-ToolRef = Annotated[str, _match(_TOOL_REF, "tool reference")]
 AgentId = Annotated[str, _match(_AGENT_ID, "agent ID")]
 Cron = Annotated[str, AfterValidator(_cron)]
 ModelName = Annotated[
@@ -151,9 +147,6 @@ SlugList = Annotated[
 ]
 ServiceList = Annotated[
     tuple[ServiceName, ...], Field(max_length=MAX_LIST), AfterValidator(_no_duplicates)
-]
-ToolRefList = Annotated[
-    tuple[ToolRef, ...], Field(max_length=MAX_LIST), AfterValidator(_no_duplicates)
 ]
 MAX_PEERS = 50
 AgentIdList = Annotated[
@@ -241,10 +234,6 @@ class ModelJobs(_Model):
     - ``smart_search``: the harness ``SmartSearch``.
     - ``file_understanding``: Pydantic AI ``FileUnderstanding``.
     - ``goal_verify``: the goal verifier (design-code-first 11.2).
-
-    The judge of the guarded paths is not a job: its model is the
-    installation setting ``guard_judge_model``, so an agent cannot choose
-    its own judge.
     """
 
     compaction: ModelRef | None = None
@@ -508,14 +497,6 @@ class Retrieval(_Model):
     mode: Literal["off", "assist", "all"] = "off"
     result_count: int = Field(default=5, ge=1, le=50)
     token_limit: int = Field(default=1000, ge=100, le=20000)
-
-
-class Approval(_Model):
-    """Tools, services and entities that need approval for each call."""
-
-    tools: ToolRefList = ()
-    services: ServiceList = ()
-    entities: EntityList = ()
 
 
 class WorkspaceConfig(_Model):
@@ -1059,7 +1040,11 @@ class AgentDefinition(_Model):
     tools: Tools = Tools()
     knowledge: Annotated[tuple[KnowledgeAttachment, ...], Field(max_length=100)] = ()
     retrieval: Retrieval = Retrieval()
-    approval: Approval = Approval()
+    # The removed approval rules (TASK-159). Old data (an old client, an old
+    # definition version or an old agent.toml ``[core]``) still loads: the
+    # field takes any value, and ``_drop_approval`` clears it, so no dump
+    # and no JSON schema holds it.
+    approval: SkipJsonSchema[Any] = Field(default=None, exclude=True, repr=False)
     assist: Assist = Assist()
     budget: Budget = Budget()
     concurrency: Concurrency = Concurrency()
@@ -1083,6 +1068,13 @@ class AgentDefinition(_Model):
         Annotated[tuple[SkillName, ...], Field(max_length=MAX_LIBRARY_SKILLS)] | None
     ) = None
     peers: Peers = Peers()
+
+    @model_validator(mode="after")
+    def _drop_approval(self) -> Self:
+        """Drop the removed approval rules (TASK-159) from old data."""
+        if self.approval is not None:
+            object.__setattr__(self, "approval", None)
+        return self
 
     @model_validator(mode="after")
     def _check_library(self) -> Self:
@@ -1138,22 +1130,6 @@ class AgentDefinition(_Model):
         skill_names = [s.name for s in self.skills]
         if len(set(skill_names)) != len(skill_names):
             msg = "a skill is named twice"
-            raise ValueError(msg)
-        for ref in self.approval.tools:
-            match = _TOOL_REF.fullmatch(ref)
-            assert match is not None  # noqa: S101 - checked by ToolRef
-            # output.set (task-64) belongs to the self group.
-            group = TOOL_NAMESPACES.get(match["group"], match["group"])
-            if group not in TOOL_GROUPS:
-                msg = f"approval: unknown tool group {group!r}"
-                raise ValueError(msg)
-            if not self.tools.enabled(group):
-                msg = f"approval: tool group {group!r} is off"
-                raise ValueError(msg)
-        if (self.approval.services or self.approval.entities) and not (
-            self.tools.ha.level in {"read", "control", "admin"} or self.outputs
-        ):
-            msg = "approval of services or entities needs HA read, control or outputs"
             raise ValueError(msg)
         return self
 

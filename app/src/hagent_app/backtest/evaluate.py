@@ -97,7 +97,7 @@ from hagent_app.rules.templates import (
 )
 from hagent_app.storage import Database
 from hagent_app.tools.base import ToolContext
-from hagent_app.tools.executor import ToolExecutor, needs_approval
+from hagent_app.tools.executor import ToolExecutor
 from hagent_app.tools.ha_tools import CallService, CallServiceArgs, scope_of
 from hagent_app.tools.output_tools import OutputSet, OutputSetArgs
 from hagent_app.tools.scope import ScopeDeniedError, check_read
@@ -359,7 +359,7 @@ async def _check_write(
     entity_id: str,
     data: Mapping[str, Any],
 ) -> None:
-    """The scope and approval check of one rendered write.
+    """The scope check of one rendered write.
 
     It runs the ``authorize`` step of ``ha.call_service``, as the executor
     does for a live write. It never runs the call and writes no audit row.
@@ -377,10 +377,7 @@ async def _check_write(
     except ValidationError as err:
         msg = f"write to {entity_id}: invalid_arguments: {err.error_count()} errors"
         raise RuleFailure(msg) from err
-    prepared = await _CALL_SERVICE.authorize(ctx, executor.env, args)
-    if needs_approval(ctx.definition, _CALL_SERVICE, prepared):
-        msg = f"the write to {entity_id} needs approval"
-        raise ScopeDeniedError("approval_required", msg)
+    await _CALL_SERVICE.authorize(ctx, executor.env, args)
 
 
 async def _check_output_write(
@@ -396,18 +393,15 @@ async def _check_output_write(
     except ValidationError as err:
         msg = f"write to output {key}: invalid_arguments: {err.error_count()} errors"
         raise RuleFailure(msg) from err
-    prepared = await _OUTPUT_SET.authorize(ctx, executor.env, args)
-    if needs_approval(ctx.definition, _OUTPUT_SET, prepared):
-        msg = f"the write to output {key} needs approval"
-        raise ScopeDeniedError("approval_required", msg)
+    await _OUTPUT_SET.authorize(ctx, executor.env, args)
 
 
 class DryRunEvaluator:
     """Runs one rule version against past invocations. It writes nothing.
 
     ``executor`` is a factory of the tool executor of the app. The
-    evaluator uses a copy with no approval gate, and a tool context with
-    ``dry_run`` set, so that no tool call can change HA or a store.
+    evaluator uses a tool context with ``dry_run`` set, so that no tool
+    call can change HA or a store.
     """
 
     def __init__(  # noqa: PLR0913
@@ -456,7 +450,7 @@ class DryRunEvaluator:
         """
         case = Case(past.invocation_id, past.at.isoformat(), "error")
         case.agent_result = past.agent_result
-        executor = self._executor().without_approval()
+        executor = self._executor()
         env = executor.env
         if view is None:
             overlay = StateOverlay(env.states, past_states(past))

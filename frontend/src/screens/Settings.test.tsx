@@ -11,7 +11,6 @@ function must<T>(value: T | null | undefined): T {
   return value;
 }
 
-const USER = "c".repeat(32);
 // The API never sends a full key. The test types one and checks that the
 // screen never shows it.
 const TYPED_KEY = "sk-typed-test-key-0000-wxyz";
@@ -25,7 +24,6 @@ function makeSettings(
     price_overrides: null,
     genai_prices_auto_update: null,
     decision_models: null,
-    approvals: null,
     review_prompt: null,
     summary_instructions: null,
     default_cache_lifetime: null,
@@ -42,7 +40,6 @@ function makeSettings(
     max_workers: null,
     repo_git_warning_mb: null,
     refusal_fallback_model: null,
-    guard_judge_model: null,
     allowed_models: null,
     library_skills_default: null,
   };
@@ -276,30 +273,34 @@ describe("settings", () => {
           repo_git_warning_mb: null,
           refusal_fallback_model: "off",
           allowed_models: null,
-          guard_judge_model: null,
           library_skills_default: null,
         },
       });
     });
   });
 
-  it("offers the catalogue models of the provider as judge model suggestions", async () => {
+  it("offers the catalogue models of the provider as fallback model suggestions", async () => {
+    const settings = makeSettings();
+    settings.defaults.refusal_fallback_model = {
+      provider: "openai",
+      model: "gpt-6-luna",
+    };
     const api = fakeApi((call) => {
       if (call.method === "GET" && call.path === "/api/settings")
-        return ok(makeSettings());
+        return ok(settings);
       if (call.path === "/api/knowledge/settings")
         return ok({ embedding: null });
       return undefined;
     });
     renderApp("/settings");
-    const input = await screen.findByLabelText("Judge model");
-    expect(input).toHaveAttribute("list", "judge-models");
+    const input = await screen.findByLabelText("Refusal fallback model");
+    expect(input).toHaveAttribute("list", "refusal-fallback-models");
     const select = screen.getByLabelText<HTMLSelectElement>(
-      "Judge model provider",
+      "Refusal fallback provider",
     );
     const provider = select.value;
     await waitFor(() => {
-      const list = must(document.getElementById("judge-models"));
+      const list = must(document.getElementById("refusal-fallback-models"));
       expect(
         Array.from(list.querySelectorAll("option")).map((o) => o.value),
       ).toEqual(["gpt-6.2-sol", "gpt-6-luna"]);
@@ -335,60 +336,6 @@ describe("settings", () => {
         },
       });
     });
-  });
-
-  it("saves approvers with a notify override and shows field errors", async () => {
-    let reply: unknown = ok(makeSettings());
-    const api = settingsApi((call) =>
-      call.method === "PATCH" ? reply : undefined,
-    );
-    await openSettings();
-    await userEvent.type(screen.getByLabelText("Other user IDs"), USER);
-    await userEvent.type(
-      screen.getByLabelText(/Notify services for/),
-      "notify.mobile_app_test_phone",
-    );
-    const timeout = screen.getByLabelText("Time limit (seconds)");
-    await userEvent.clear(timeout);
-    await userEvent.type(timeout, "120");
-    await userEvent.click(
-      screen.getByRole("button", { name: "Save approvers" }),
-    );
-    await waitFor(() => {
-      expect(api.calls).toContainEqual({
-        method: "PATCH",
-        path: "/api/settings",
-        body: {
-          approvals: {
-            approvers: [USER],
-            api_approvers: [],
-            timeout_seconds: 120,
-            notify_services: { [USER]: ["notify.mobile_app_test_phone"] },
-          },
-        },
-      });
-    });
-
-    reply = {
-      status: 422,
-      body: {
-        error: {
-          code: "settings_invalid",
-          message: "the settings are not valid",
-          details: [
-            {
-              loc: ["approvals"],
-              msg: "approvers: 'x' is not an HA user ID",
-              type: "value_error",
-            },
-          ],
-        },
-      },
-    };
-    await userEvent.click(
-      screen.getByRole("button", { name: "Save approvers" }),
-    );
-    expect(await screen.findByText(/is not an HA user ID/)).toBeInTheDocument();
   });
 
   it("saves price overrides, the auto-update and decision models", async () => {
@@ -518,110 +465,6 @@ describe("settings", () => {
         },
       });
     });
-  });
-
-  it("picks approvers from the HA users list", async () => {
-    const other = "e".repeat(32);
-    const api = settingsApi((call) => {
-      if (call.method === "GET" && call.path === "/api/ha/users")
-        return ok({
-          source: "auth",
-          reason: null,
-          users: [
-            { id: USER, name: "User A", username: "a_user", is_admin: true },
-            { id: other, name: "User B", username: "b_user", is_admin: false },
-          ],
-        });
-      if (call.method === "PATCH") return ok(makeSettings());
-      return undefined;
-    });
-    await openSettings();
-    const list = await screen.findByRole("list", { name: "HA users" });
-    await userEvent.click(
-      within(list).getByLabelText("User A (a_user, administrator)"),
-    );
-    expect(
-      screen.getByLabelText("Notify services for User A"),
-    ).toBeInTheDocument();
-    await userEvent.click(
-      screen.getByRole("button", { name: "Save approvers" }),
-    );
-    await waitFor(() => {
-      expect(api.calls).toContainEqual({
-        method: "PATCH",
-        path: "/api/settings",
-        body: {
-          approvals: {
-            approvers: [USER],
-            api_approvers: [],
-            timeout_seconds: 300,
-            notify_services: {},
-          },
-        },
-      });
-    });
-  });
-
-  it("marks an approver as API only, with no notify services", async () => {
-    const other = "e".repeat(32);
-    const api = settingsApi((call) => {
-      if (call.method === "GET" && call.path === "/api/ha/users")
-        return ok({
-          source: "auth",
-          reason: null,
-          users: [
-            { id: USER, name: "User A", username: "a_user", is_admin: true },
-            { id: other, name: "Automation", username: null, is_admin: false },
-          ],
-        });
-      if (call.method === "PATCH") return ok(makeSettings());
-      return undefined;
-    });
-    await openSettings();
-    const list = await screen.findByRole("list", { name: "HA users" });
-    await userEvent.click(
-      within(list).getByLabelText("User A (a_user, administrator)"),
-    );
-    await userEvent.click(within(list).getByLabelText("Automation"));
-    const apiOnly = screen.getByRole("list", { name: "API-only approvers" });
-    await userEvent.click(
-      within(apiOnly).getByLabelText("Automation: API only (no phone)"),
-    );
-    expect(
-      screen.queryByLabelText("Notify services for Automation"),
-    ).not.toBeInTheDocument();
-    await userEvent.click(
-      screen.getByRole("button", { name: "Save approvers" }),
-    );
-    await waitFor(() => {
-      expect(api.calls).toContainEqual({
-        method: "PATCH",
-        path: "/api/settings",
-        body: {
-          approvals: {
-            approvers: [USER],
-            api_approvers: [other],
-            timeout_seconds: 300,
-            notify_services: {},
-          },
-        },
-      });
-    });
-  });
-
-  it("says when the HA users cannot be listed", async () => {
-    settingsApi((call) =>
-      call.path === "/api/ha/users"
-        ? ok({ source: null, reason: "HA is not connected", users: [] })
-        : undefined,
-    );
-    await openSettings();
-    expect(
-      await screen.findByText(
-        /cannot list the HA users \(HA is not connected\)/,
-      ),
-    ).toBeInTheDocument();
-    expect(screen.getByLabelText("Other user IDs")).toBeInTheDocument();
   });
 });
 

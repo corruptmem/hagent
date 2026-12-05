@@ -1694,12 +1694,6 @@ summary:hover {
   margin: 0;
 }
 
-.chat-approval {
-  margin: var(--hg-space-2) 0;
-  border-color: var(--hg-color-warning-text);
-  box-shadow: none;
-}
-
 /* A system row: one line that opens to its result. */
 .chat-system {
   max-width: 100%;
@@ -4063,42 +4057,7 @@ a.agent-name:hover {
   user-select: all;
 }
 
-/* The requests that wait for the operator (TASK-86). */
-.waiting > h2 {
-  display: flex;
-  align-items: center;
-  gap: var(--hg-space-2);
-}
-
-.operator-request {
-  margin: var(--hg-space-2) 0;
-  border-color: var(--hg-color-warning-text);
-  box-shadow: none;
-}
-
-.operator-question {
-  font-size: var(--hg-font-size-l);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.operator-options {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--hg-space-2);
-  margin: var(--hg-space-2) 0;
-}
-
-/* A large touch target for a one-tap answer on a phone. */
-.operator-options > button {
-  min-height: 44px;
-  min-width: 44px;
-}
-
-.operator-options > button[aria-pressed="true"] {
-  outline: 2px solid var(--hg-color-focus);
-}
-
+/* The attention marker of an agent row (TASK-158: open pins). */
 .waiting-marker {
   display: inline-block;
   margin-top: var(--hg-space-1);

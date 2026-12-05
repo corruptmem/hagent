@@ -106,18 +106,11 @@ To test the build with the app, run `npm run build`. The app serves
   A textarea gives LF line ends, so a draft compares with the loaded text
   with LF line ends, and the editor tells the user that a save writes LF. The UI joins the parts itself, so the app needs no
   second read route that skips the part rule.
-- The inspect screens read rules only through the rule routes, and
-  approval requests only through the approval routes. The answer route
-  takes the HA user from the Ingress header, so the UI posts only the
-  decision.
+- The inspect screens read rules only through the rule routes.
 - The inspect screens never show an API key or the link secret. The app
-  replaces approval action IDs before it sends a trace.
+  replaces old approval action IDs before it sends a trace.
 - Encode each part of an item path with `itemPath` in `src/api/client.ts`.
   Keep the `/` between parts.
-- The chat screen answers an approval card only through
-  `api/approvals/{id}/answer`, with the decision alone. The app takes the
-  approver from the Ingress header. The card enables Accept and Reject
-  only when `can_answer` of `api/approvals` is true.
 - The invocation log (`Invocations`) keeps a fixed end time: `now` of
   the app when the first page loaded, never the browser clock. Its query
   key (`invocation-log`) is not below `inspect`, so a change event does
@@ -168,9 +161,8 @@ To test the build with the app, run `npm run build`. The app serves
   The `pins` change events reload the pin queries. The agents list shows
   the open pins of all agents (`PinnedList`) and a badge on each agent.
 - The chat loads the newest timeline page (the **head page**) with a key
-  below `inspect`, so the `invocations` change events update it. The
-  `approvals` events update it too. While a message is queued, running
-  or waits for approval, the head page also polls every 2 seconds.
+  below `inspect`, so the `invocations` change events update it. While a
+  message is queued or running, the head page also polls every 2 seconds.
 - The older pages load once, on scroll up, with a key below
   `chat-history`. A change event does not refetch them: a refetch of an
   infinite query fetches every loaded page again, which a long history
@@ -179,8 +171,7 @@ To test the build with the app, run `npm run build`. The app serves
   entries that leave the head page stay. When more new entries than one
   page arrive between two reads, the screen loads the pages below the
   new head page until they meet the bridge. A failed older page does not
-  load again on its own: the top row offers "Try again". The `approvals`
-  events also refetch the older pages, for the approval cards on them.
+  load again on its own: the top row offers "Try again".
 
 ### Chat screen
 
@@ -454,26 +445,25 @@ Classes for the other patterns:
 
 ## Screens
 
-| Path                           | Screen                      | Content                                                                                                                                                                                                                                                                                             |
-| ------------------------------ | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `agents`                       | `AgentsList`                | The agents. Create, copy, turn on or off, delete.                                                                                                                                                                                                                                                   |
-| `agents/<id>`                  | `AgentShell`                | The read-only definition, the versions and the test panel of one agent, and its inspect tabs.                                                                                                                                                                                                       |
-| `agents/<id>/pipeline`         | `Pipeline`                  | The agent-owned pipeline (task-51.6): the core in short with a link to the definition, the current version, the handlers in order with type, state, model and the statistics of the current version, the version history with the changes of each version, a rollback, and the automatic rollbacks. |
-| `agents/<id>/chat`             | `Chat`                      | The chat with the agent: a virtual conversation, newest at the bottom (see "Chat screen"). Each message runs a real agent turn. Approval cards, "Run review now" and "Compact now".                                                                                                                 |
-| `agents/<id>/workspace`        | `Workspace`                 | The analysis workspace of the agent: its files with size and time, the used space and the quota. Delete one entry, or clear the workspace.                                                                                                                                                          |
-| `agents/<id>/<tab>`            | inspect screens             | The inspect screens of one agent (see "Inspect tabs of an agent").                                                                                                                                                                                                                                  |
-| `knowledge`                    | `KnowledgeList`             | The stores, their size and the agents that attach each store. Create a store.                                                                                                                                                                                                                       |
-| `knowledge/<id>`               | `StoreView`                 | One store: its settings, its agents and its items in the shared file explorer (see "File explorer"). Upload, replace and delete documents. Create, edit and delete files. Read by part, page or section. See the history of a path, also of a deleted file, and restore a version.                  |
-| `inspect/invocations`          | `Invocations`               | The activity log: a summary chart of the range (stacked bars by path, totals), filter chips for source, path and result, a date range, the history search, and a virtual list with pages on scroll. `?trace=<id>` opens the trace in a side panel.                                                  |
-| `inspect/invocations/<id>`     | `Trace`                     | One invocation: inputs, the rule spec or the agent turns with their model messages, each tool call with its scope decision, each compaction, the result and the cost.                                                                                                                               |
-| `inspect/rules`                | `Rules`                     | The rules of one agent, in router order.                                                                                                                                                                                                                                                            |
-| `inspect/rules/<agent>/<rule>` | `RuleView`                  | One rule: versions with statistics, backtests and trials. Turn off or on, delete, and roll back.                                                                                                                                                                                                    |
-| `inspect/schedules`            | `Schedules`                 | Schedules and subscriptions, their last run or event, and the last review of each agent.                                                                                                                                                                                                            |
-| `inspect/permissions`          | `Permissions`               | The effective scopes of one agent as entity IDs, its tools, and its denied calls.                                                                                                                                                                                                                   |
-| `inspect/changes`              | `Changes`                   | The audit log of changes to HA, with the previous version of each admin change.                                                                                                                                                                                                                     |
-| `inspect/cost`                 | `Cost`                      | Cost by agent, day, path and call type, with cached tokens and embedding cost.                                                                                                                                                                                                                      |
-| `inspect/approvals`            | `Approvals`, `ApprovalView` | Approval requests. An approver accepts or rejects a pending request.                                                                                                                                                                                                                                |
-| `settings`                     | `Settings`                  | API keys, the embedding model, budgets, approvers, price overrides, the genai-prices auto-update, decision models, the prompt cache lifetime settings, and the code sandbox status and default limits. Modified marks, reset actions and the settings history with Undo.                            |
+| Path                           | Screen          | Content                                                                                                                                                                                                                                                                                             |
+| ------------------------------ | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agents`                       | `AgentsList`    | The agents. Create, copy, turn on or off, delete.                                                                                                                                                                                                                                                   |
+| `agents/<id>`                  | `AgentShell`    | The read-only definition, the versions and the test panel of one agent, and its inspect tabs.                                                                                                                                                                                                       |
+| `agents/<id>/pipeline`         | `Pipeline`      | The agent-owned pipeline (task-51.6): the core in short with a link to the definition, the current version, the handlers in order with type, state, model and the statistics of the current version, the version history with the changes of each version, a rollback, and the automatic rollbacks. |
+| `agents/<id>/chat`             | `Chat`          | The chat with the agent: a virtual conversation, newest at the bottom (see "Chat screen"). Each message runs a real agent turn. "Run review now" and "Compact now".                                                                                                                                 |
+| `agents/<id>/workspace`        | `Workspace`     | The analysis workspace of the agent: its files with size and time, the used space and the quota. Delete one entry, or clear the workspace.                                                                                                                                                          |
+| `agents/<id>/<tab>`            | inspect screens | The inspect screens of one agent (see "Inspect tabs of an agent").                                                                                                                                                                                                                                  |
+| `knowledge`                    | `KnowledgeList` | The stores, their size and the agents that attach each store. Create a store.                                                                                                                                                                                                                       |
+| `knowledge/<id>`               | `StoreView`     | One store: its settings, its agents and its items in the shared file explorer (see "File explorer"). Upload, replace and delete documents. Create, edit and delete files. Read by part, page or section. See the history of a path, also of a deleted file, and restore a version.                  |
+| `inspect/invocations`          | `Invocations`   | The activity log: a summary chart of the range (stacked bars by path, totals), filter chips for source, path and result, a date range, the history search, and a virtual list with pages on scroll. `?trace=<id>` opens the trace in a side panel.                                                  |
+| `inspect/invocations/<id>`     | `Trace`         | One invocation: inputs, the rule spec or the agent turns with their model messages, each tool call with its scope decision, each compaction, the result and the cost.                                                                                                                               |
+| `inspect/rules`                | `Rules`         | The rules of one agent, in router order.                                                                                                                                                                                                                                                            |
+| `inspect/rules/<agent>/<rule>` | `RuleView`      | One rule: versions with statistics, backtests and trials. Turn off or on, delete, and roll back.                                                                                                                                                                                                    |
+| `inspect/schedules`            | `Schedules`     | Schedules and subscriptions, their last run or event, and the last review of each agent.                                                                                                                                                                                                            |
+| `inspect/permissions`          | `Permissions`   | The effective scopes of one agent as entity IDs, its tools, and its denied calls.                                                                                                                                                                                                                   |
+| `inspect/changes`              | `Changes`       | The audit log of changes to HA, with the previous version of each admin change.                                                                                                                                                                                                                     |
+| `inspect/cost`                 | `Cost`          | Cost by agent, day, path and call type, with cached tokens and embedding cost.                                                                                                                                                                                                                      |
+| `settings`                     | `Settings`      | API keys, the embedding model, budgets, pin notices, price overrides, the genai-prices auto-update, decision models, the prompt cache lifetime settings, and the code sandbox status and default limits. Modified marks, reset actions and the settings history with Undo.                          |
 
 ### Pipeline tab
 
@@ -518,7 +508,7 @@ The agent view (`AgentShell`) has a location line ("Agents › <agent> ›
 | Group      | Tabs                                          |
 | ---------- | --------------------------------------------- |
 | Talk       | Chat, Goal, Workspace (Code for a code agent) |
-| Activity   | Invocations, Approvals, Changes to HA, Cost   |
+| Activity   | Invocations, Changes to HA, Cost              |
 | Automation | Pipeline, Rules, Schedules                    |
 | Setup      | Definition, Versions, Permissions, Test       |
 
@@ -590,9 +580,8 @@ and queries (`docs/api.md`, "Repository of a code agent").
 ### Inspect tabs of an agent
 
 The agent view has a tab for each inspect screen: `invocations`, `rules`,
-`schedules`, `permissions`, `changes`, `cost` and `approvals`. The detail
-routes are `invocations/<id>`, `rules/<rule>` and `approvals/<id>`, below
-`agents/<id>/`.
+`schedules`, `permissions`, `changes` and `cost`. The detail routes are
+`invocations/<id>` and `rules/<rule>`, below `agents/<id>/`.
 
 - The tabs use the screen components of the inspect area. They do not copy
   them.
@@ -601,7 +590,7 @@ routes are `invocations/<id>`, `rules/<rule>` and `approvals/<id>`, below
   it with `useScopedAgent` or `useAgentFilter` (`scope.ts`).
 - In the agent view, a screen shows only the data of that agent. It has no
   agent filter. Its other filters stay.
-- The link components (`InvocationLink`, `RuleLink`, `ApprovalLink`,
+- The link components (`InvocationLink`, `RuleLink`,
   `InspectListLink`) open the agent route in the agent view and the
   inspect route in the inspect area. Use them for each link between
   inspect screens.

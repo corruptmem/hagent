@@ -494,7 +494,7 @@ FORK_NOTE = (
     "does not go back into the main history: the main history gets only a "
     "short marker with the fork ID, the outcome and the start of your "
     "result. Do the task below, then end with a short result. Your tools, "
-    "scopes, approvals and budget are the same as on the main thread. You "
+    "scopes and budget are the same as on the main thread. You "
     "cannot start another fork."
 )
 FORK_TASK_NOTE = (

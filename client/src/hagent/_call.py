@@ -24,7 +24,7 @@ CHANNEL_MODULE = "_hagent_channel"
 class ToolError(Exception):
     """The app refused a call, or the call failed. ``code`` is stable.
 
-    Codes include ``no_invocation``, ``approval_required``,
+    Codes include ``no_invocation``, ``tool_removed`` (a retired tool),
     ``tool_call_limit``, ``model_call_limit``, ``invalid_arguments``,
     ``unknown_tool``, ``tool_off``, ``result_too_large``, ``call_failed``
     (a failure in the app), the scope codes of the tool, and ``no_channel``

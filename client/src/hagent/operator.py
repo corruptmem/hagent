@@ -33,12 +33,7 @@ def request_call(
     tool: str,
     arguments: builtins.dict[str, Any] | Unset = UNSET,
 ) -> Any:
-    """Run one call of another hagent tool (for example ha.call_service) that may need
-    the approval of the operator. A call that needs no approval runs at once and you get
-    its result. A call that needs approval does not run now: the result has the error
-    approval_pending with the request_id. After the decision, the app runs the call (if
-    the operator accepted it) and starts a new invocation of the handler with source
-    'operator' and data.operator: the request_id, the status and the result. Do not file
-    the same call again while it is pending.
+    """Removed. Do not call it: each call fails. Call the tool directly: the app has no
+    approvals.
     """
     return call("operator.request_call", _models.OperatorRequestCall, locals())

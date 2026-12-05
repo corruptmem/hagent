@@ -300,7 +300,7 @@ class CodeRuntime:
     def _spawn(self, coro: Coroutine[Any, Any, Any]) -> None:
         """Run ``coro`` as a background task. The task does not inherit
         ``current_operator``: it outlives the invocation that starts it, and
-        a reload makes a guard judge call (TASK-142)."""
+        a reload can apply an accepted ``[core]`` (TASK-142)."""
         context = contextvars.copy_context()
         context.run(current_operator.set, None)
         task = asyncio.get_running_loop().create_task(coro, context=context)

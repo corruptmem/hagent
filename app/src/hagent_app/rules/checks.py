@@ -23,10 +23,9 @@ Checks at create time:
   (``sandbox_off``) and a sandbox that works (``sandbox_unavailable``).
 - A ``history`` item names entities in the read scope.
 - An ``action_response`` item names a service that only returns data, and
-  the call passes ``check_service_call`` and needs no approval.
+  the call passes ``check_service_call``.
 - A ``store_file`` item names an attached store and a safe path.
-- Each write passes ``check_service_call`` with placeholder data values,
-  and needs no approval. Rules cannot wait for approval.
+- Each write passes ``check_service_call`` with placeholder data values.
 """
 
 from __future__ import annotations
@@ -50,7 +49,7 @@ from hagent_app.rules.spec import (
 )
 from hagent_app.rules.templates import TemplateError, check_template
 from hagent_app.tools.base import Prepared, ToolContext, ToolEnv
-from hagent_app.tools.executor import ALL_TOOLS, needs_approval
+from hagent_app.tools.executor import ALL_TOOLS
 from hagent_app.tools.ha_tools import (
     CallService,
     group_members,
@@ -220,8 +219,8 @@ def _prepared(  # noqa: PLR0913 - mirrors check_service_call
     target: dict[str, Any] | None,
     return_response: bool = False,
 ) -> Prepared:
-    """Run the service call check and build the request for the approval
-    check, as ``ha.call_service`` does."""
+    """Run the service call check and build the request, as
+    ``ha.call_service`` does."""
     if not _CALL_SERVICE.available(ctx.definition):
         raise ScopeDeniedError("level", "the agent cannot call HA services")
     scope = scope_of(ctx, env)
@@ -245,29 +244,15 @@ def _prepared(  # noqa: PLR0913 - mirrors check_service_call
     except RegistryUnavailableError as err:
         raise ScopeDeniedError("registry_unavailable", str(err)) from err
     entities = call.entities | call.data_entities
-    approval_required = False
     if call.path == "admin":
-        found = admin_entities(reg, known, data, target, members)
-        entities = found.entities
-        approval_required = not found.complete and bool(
-            ctx.definition.approval.entities
-        )
+        entities = admin_entities(reg, known, data, target, members).entities
     return Prepared(
         call.request(),
         call,
         services=frozenset({call.service_name}),
         entities=entities,
-        approval_required=approval_required,
         read_only=call.path == "read",
     )
-
-
-def _deny_approval(ctx: ToolContext, prepared: Prepared, what: str) -> None:
-    if needs_approval(ctx.definition, _CALL_SERVICE, prepared):
-        raise ScopeDeniedError(
-            "approval_required",
-            f"{what} needs approval, and rules cannot wait for approval",
-        )
 
 
 def check_action_response(
@@ -286,7 +271,7 @@ def check_action_response(
             "not_response_only",
             f"{item.service} is not an action that only returns data",
         )
-    prepared = _prepared(
+    return _prepared(
         ctx,
         env,
         item.service,
@@ -294,8 +279,6 @@ def check_action_response(
         target=None if item.target is None else dict(item.target),
         return_response=True,
     )
-    _deny_approval(ctx, prepared, f"context item {item.name}")
-    return prepared
 
 
 def check_write(ctx: ToolContext, env: ToolEnv, write: WriteSpec) -> Prepared:
@@ -305,15 +288,13 @@ def check_write(ctx: ToolContext, env: ToolEnv, write: WriteSpec) -> Prepared:
     template text. The check therefore uses ``None`` for each value. The
     rule stage checks the rendered values again through the executor.
     """
-    prepared = _prepared(
+    return _prepared(
         ctx,
         env,
         write.service,
         data=dict.fromkeys(write.data),
         target={"entity_id": [write.entity_id]},
     )
-    _deny_approval(ctx, prepared, f"the write to {write.entity_id}")
-    return prepared
 
 
 def check_output_write(ctx: ToolContext, write: OutputWriteSpec) -> Prepared:
@@ -321,20 +302,13 @@ def check_output_write(ctx: ToolContext, write: OutputWriteSpec) -> Prepared:
 
     The value is a template, so the value check runs at each write, in
     ``output.set``. ``check_output_keys`` checks the key when the agent
-    writes the rule. Rules cannot wait for approval.
+    writes the rule.
     """
     if not _OUTPUT_SET.available(ctx.definition):
         raise ScopeDeniedError(
             "tool_off", f"the write to output {write.output} needs the self tools"
         )
-    prepared = Prepared({"values": {write.output: None}}, None)
-    if needs_approval(ctx.definition, _OUTPUT_SET, prepared):
-        raise ScopeDeniedError(
-            "approval_required",
-            f"the write to output {write.output} needs approval, and rules "
-            "cannot wait for approval",
-        )
-    return prepared
+    return Prepared({"values": {write.output: None}}, None)
 
 
 def check_writes(ctx: ToolContext, env: ToolEnv, rule: RuleSpec) -> None:

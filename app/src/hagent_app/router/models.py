@@ -30,8 +30,7 @@ type Path = Literal["rule", "agent_turn", "fallback", "code", "conversation"]
 # the sub-agent service makes it; the link refuses it. ``test`` is a test
 # invocation from the
 # management UI. ``chat`` is a message from the chat screen of the
-# management UI. Only the chat API makes it: the link refuses it, because
-# approvals of a chat turn go to the chat and not to the approver chain.
+# management UI. Only the chat API makes it: the link refuses it.
 # ``peer`` is a message of a peer agent (task-55): only the peer service
 # makes it, and the link refuses it. ``fork`` is a forked turn of an agent
 # (task-58, ADR 2026-11-24 forked turns): only the router makes it, for the
@@ -60,7 +59,8 @@ SOURCES = frozenset(
         "fork",
         "input",
         # A decision of the operator on a request of the handler code of a
-        # code agent (TASK-86). Only the delivery of the approvals makes it.
+        # code agent (TASK-86). TASK-159 removed the approvals: the app no
+        # longer makes it. Old records keep it.
         "operator",
     }
 )

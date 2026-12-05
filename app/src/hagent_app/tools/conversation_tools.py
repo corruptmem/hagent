@@ -2,7 +2,7 @@
 11.4): ``git.*``, ``logs.*``, ``code.reload`` and ``code.test_invoke``.
 
 Each tool is an executor tool, so each call gets the scope check, the
-approval check, the audit log and the shadow step (``ToolExecutor``):
+audit log and the shadow step (``ToolExecutor``):
 
 - **Scope.** The services of the turn (``TurnServices``) come from the
   runner of the turn, never from the arguments, and name one agent.
@@ -484,10 +484,6 @@ class GitCommit(_TurnTool):
             "removed": result.removed,
             "reload": reload,
         }
-        if result.requests:
-            # Each change request of the commit: pending (the operator
-            # decides it), invalid (with its problems) or withdrawn.
-            out["requests"] = list(result.requests)
         return out
 
 
@@ -525,8 +521,8 @@ class GitRestore(_TurnTool):
             if agent_git.is_protected(path):
                 raise ScopeDeniedError(
                     "protected_file",
-                    f"{path} is a protected file of the operator. Write a change "
-                    "request in requests/ to ask for a change.",
+                    f"{path} is a protected file of the operator. Only the "
+                    "operator changes it.",
                 )
         names = list(args.expected_hashes)
         hashes = dict(zip(_paths(names), args.expected_hashes.values(), strict=True))

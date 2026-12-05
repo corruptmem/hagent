@@ -56,9 +56,6 @@ function withChanges(changes: GuardedChange[]) {
     if (call.path === `/api/agents/${AGENT_ID}`) {
       return { status: 200, body: codeAgent() };
     }
-    if (call.path === `/api/agents/${AGENT_ID}/requests`) {
-      return { status: 200, body: { requests: [], pending: 0 } };
-    }
     if (call.path === `/api/agents/${AGENT_ID}/code/guarded?limit=50`) {
       return { status: 200, body: { changes } };
     }
@@ -69,7 +66,7 @@ function withChanges(changes: GuardedChange[]) {
 describe("GuardedChanges", () => {
   it("shows a change that widens the reach first, with its verdict", async () => {
     withChanges(CHANGES);
-    renderApp(`/agents/${AGENT_ID}/requests`);
+    renderApp(`/agents/${AGENT_ID}/code?view=guarded`);
     const list = await screen.findByRole("region", { name: "Guarded changes" });
     await within(list).findAllByRole("listitem");
     const [first, second] = Array.from(
@@ -104,7 +101,7 @@ describe("GuardedChanges", () => {
         operator_sha: "b",
       }),
     ]);
-    renderApp(`/agents/${AGENT_ID}/requests`);
+    renderApp(`/agents/${AGENT_ID}/code?view=guarded`);
     const list = await screen.findByRole("region", { name: "Guarded changes" });
     await within(list).findAllByRole("listitem");
     expect(within(list).getByRole("alert")).toHaveTextContent(
@@ -123,7 +120,7 @@ describe("GuardedChanges", () => {
 
   it("says when the agent changed no guarded file", async () => {
     withChanges([]);
-    renderApp(`/agents/${AGENT_ID}/requests`);
+    renderApp(`/agents/${AGENT_ID}/code?view=guarded`);
     expect(
       await screen.findByText("The agent changed no guarded file."),
     ).toBeInTheDocument();

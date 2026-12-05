@@ -40,8 +40,7 @@ program and the client library in that process call the app through the
   agent, the turn and the mode come from the control socket: the app made
   it for one command of one turn.
 - Each call goes through the tool executor (``CliCalls``) with the origin
-  ``code``. So each call has an audit row, and a call that needs approval
-  fails with ``approval_required``. The audit request of each call holds
+  ``code``. So each call has an audit row. The audit request of each call holds
   ``live``: the choice of the process (``ToolContext.live``).
 - Without ``live`` a call is a dry run: reads and LLM calls run, and each
   write is only recorded (``ToolContext.record_own``). The audit row of a

@@ -2,9 +2,9 @@
 
 The change tools change agents, the rules, schedules and subscriptions of
 any agent, knowledge stores and files, and the installation settings. They
-use the same service code as the management API. The standard approval
-flow (design section 8) decides which call needs approval first:
-``approval.tools`` can name each change tool, ``manage.*`` or ``manage``.
+use the same service code as the management API. They run without
+approval (TASK-159): the ``manage`` tool group of the definition is the
+scope.
 
 Each tool has two steps:
 
@@ -13,14 +13,11 @@ Each tool has two steps:
    API, merges the change into the current state and computes the diff
    (design section 8). The result is a ``ChangePlan``: frozen JSON text of
    the result that runs, a base token of the current state and the diff.
-   The approval request stores the diff, so the approver sees the change
-   that runs.
+   The audit log stores the request, and a dry run returns the diff.
 2. ``run`` gives the same plan to ``ManageWriter.apply``. The writer checks
-   the base token again and makes the change. It records the acting agent
-   and, for an approved call, the approver.
-
-``Prepared.recheck`` runs after an accept. If the target changed during
-the approval, the call fails with ``approval_stale``.
+   the base token again and makes the change. It records the acting agent.
+   If the target changed after the plan step, the call fails with
+   ``version_conflict``.
 
 Terms:
 
@@ -29,11 +26,16 @@ Terms:
 - **Base token**: the part of the current state that the change depends
   on, for example the definition version.
 
-There are no other limits. A change tool can change any agent, also the
-agent that calls it, its approval settings and the installation settings.
-The approval of ``manage.update_agent`` protects the approval list itself:
-a call that removes an approval needs approval when the current definition
-asks for it, because the executor checks the definition of the invocation.
+Limits: an agent cannot change its own core (``_own_core``). In another
+agent, it cannot change the fields of ``PERSON_ONLY_FIELDS``
+(``operator_instructions`` and ``tools.manage``). Only a person can change
+the settings of ``PERSON_ONLY_SETTINGS`` and ``OPERATOR_ONLY_SETTINGS``. A
+change tool can change the other fields of any other agent and the other
+installation settings.
+
+Remaining risk (TASK-159): no person checks a change before it takes
+effect. The audit log records each change. The automatic rollback does not
+watch a change of another agent.
 """
 
 from __future__ import annotations
@@ -80,9 +82,8 @@ class ChangePlan:
 
     ``action`` names the change, for example ``agent.update``.
     ``payload`` is the result that ``apply`` writes. ``base`` is the base
-    token. ``diff`` is the change against the current state, for the
-    approver. The fields are text, so nothing can change them after the
-    plan step.
+    token. ``diff`` is the change against the current state. The fields
+    are text, so nothing can change them after the plan step.
     """
 
     action: str
@@ -118,8 +119,6 @@ class ChangeRecord:
     actor_agent_id: str
     tool: str
     invocation_id: str | None = None
-    approval_id: str | None = None
-    approved_by: str | None = None
 
 
 class ManageWriter(Protocol):
@@ -219,10 +218,6 @@ class ManageWriter(Protocol):
         """A change of the installation settings. API keys are not settings."""
         ...
 
-    async def stale(self, plan: ChangePlan) -> str | None:
-        """Why the target changed since the plan step, or ``None``."""
-        ...
-
     async def apply(self, plan: ChangePlan, record: ChangeRecord) -> dict[str, Any]:
         """Make the change of the plan and record it."""
         ...
@@ -273,22 +268,19 @@ class ManageChangeTool(Tool):
         plan = await self.plan(writer, ctx, env, args)
         diff = plan.diff
         if len(plan.diff_json) > MAX_DIFF_CHARS:
-            # Never hide a part of a change from the approver.
+            # Never hide a part of a change from the audit log.
             raise StoreError(
                 "change_too_large",
                 f"the change is larger than {MAX_DIFF_CHARS} characters; "
                 "split it into smaller changes",
             )
 
-        async def recheck() -> str | None:
-            return await writer.stale(plan)
-
         request = {
             "action": plan.action,
             "target": diff.get("target"),
             "payload": plan.payload,
         }
-        return Prepared(request, plan, diff=diff, recheck=recheck)
+        return Prepared(request, plan, diff=diff)
 
     async def plan(
         self, writer: ManageWriter, ctx: ToolContext, env: ToolEnv, args: Any
@@ -302,24 +294,17 @@ class ManageChangeTool(Tool):
             actor_agent_id=ctx.agent.id,
             tool=self.name,
             invocation_id=ctx.invocation_id,
-            approval_id=prepared.approval_id,
-            approved_by=prepared.approved_by,
         )
         try:
             return await _writer(env).apply(plan, record)
         except StoreError as err:
             if err.code == "stale":
                 # The target changed after the plan step.
-                code = (
-                    "approval_stale"
-                    if prepared.approval_id is not None
-                    else "version_conflict"
-                )
-                raise StoreError(code, err.message) from err
+                raise StoreError("version_conflict", err.message) from err
             raise
 
 
-# The largest diff that an approval request holds.
+# The largest diff that a change holds.
 MAX_DIFF_CHARS = 400_000
 
 Patch = dict[str, JsonValue]
@@ -339,7 +324,7 @@ def _own_core(ctx: ToolContext, agent_id: str) -> None:
 
     The definition is the core of an agent: the user owns it, and the agent
     cannot change it through any tool. An agent with the ``manage`` group
-    can still change the core of other agents, with approval.
+    can still change the core of other agents.
     """
     if agent_id == ctx.agent.id:
         raise ScopeDeniedError(
@@ -349,24 +334,43 @@ def _own_core(ctx: ToolContext, agent_id: str) -> None:
         )
 
 
+# The definition fields that only a person changes in another agent
+# (TASK-159 review S2). ``operator_instructions`` is the protected
+# operator section of a code agent. ``tools.manage`` turns on the change
+# tools: two agents with it could otherwise widen each other.
+PERSON_ONLY_FIELDS = ("operator_instructions", "tools.manage")
+
+
+def _no_person_only_fields(plan: ChangePlan) -> None:
+    """Refuse a plan that changes a field of ``PERSON_ONLY_FIELDS``."""
+    paths = {str(c.get("path", "")) for c in plan.diff.get("changes", [])}
+    hit = sorted(
+        name
+        for name in PERSON_ONLY_FIELDS
+        if any(p == name or p.startswith(f"{name}.") for p in paths)
+    )
+    if hit:
+        raise ScopeDeniedError(
+            "person_only_field",
+            f"only a person changes {' and '.join(hit)} of an agent: "
+            "a person changes it in the management UI",
+        )
+
+
 def inherited_core_settings(definition: AgentDefinition) -> frozenset[str]:
     """The settings that would widen a guardrail of the agent's own core.
 
     The ADR rule is that the agent cannot widen a guardrail. The settings
     that set a limit of the agent are the installation budget, the sandbox
-    ceiling, the price overrides (the cost that budgets count), the
-    approval settings (who approves held calls), and the default agent
-    budget when the definition sets no budget of its own. Other settings
-    (prompts, cache, quotas) widen no limit, and a person approves each
-    ``manage`` change by default.
+    ceiling, the price overrides (the cost that budgets count), and the
+    default agent budget when the definition sets no budget of its own.
+    Other settings (prompts, cache, quotas) widen no limit.
     """
     names = {
         "installation_daily_budget_usd",
         "sandbox_limits",
-        # Lower prices let every budget buy more; other approvers can let
-        # held calls of the agent through.
+        # Lower prices let every budget buy more.
         "price_overrides",
-        "approvals",
     }
     if definition.budget.daily_usd is None:
         names.add("agent_daily_budget_usd")
@@ -414,8 +418,11 @@ class UpdateAgent(ManageChangeTool):
         "merge patch over the current definition: name only the fields to "
         "change; null returns a field to its default; a list replaces the "
         "whole list. base_version is the version that you read. The change "
-        "also covers the approval settings and tool scopes. You cannot "
-        "change your own definition: a person owns it. "
+        "also covers the tool scopes. You cannot "
+        "change your own definition: a person owns it. You cannot change "
+        "operator_instructions or tools.manage of another agent: only a "
+        "person changes them. No person checks your other changes before "
+        "they take effect; the audit log records each one. "
         "Send whole text values: read long text with manage.read_text."
     )
     args_model = UpdateAgentArgs
@@ -425,9 +432,11 @@ class UpdateAgent(ManageChangeTool):
     ) -> ChangePlan:
         _own_core(ctx, args.agent_id)
         _no_cut_text(args.changes, "changes")
-        return await writer.plan_update_agent(
+        plan = await writer.plan_update_agent(
             args.agent_id, args.base_version, args.changes
         )
+        _no_person_only_fields(plan)
+        return plan
 
 
 class CopyAgentArgs(Args):
@@ -748,11 +757,9 @@ class ChangeSettings(ManageChangeTool):
     description = (
         "Change the installation settings, as PATCH api/settings does. Name "
         "only the settings to change; null returns a setting to its "
-        "default. The approval settings (approvers, notify services, time "
-        "limit) are settings too. API keys are not: only a person can set "
-        "them in the management UI. Only a person can change code_agents, "
-        "installation_daily_budget_usd, approvals, sandbox_limits and "
-        "allowed_models."
+        "default. API keys are not settings: only a person can set them in "
+        "the management UI. Only a person can change code_agents, "
+        "installation_daily_budget_usd, sandbox_limits and allowed_models."
     )
     args_model = ChangeSettingsArgs
 

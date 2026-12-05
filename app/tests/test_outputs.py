@@ -641,9 +641,10 @@ async def test_a_rule_cannot_name_an_unknown_output(env: Env) -> None:
     assert result.error_code == "unknown_output"
 
 
-@pytest.mark.parametrize("ref", ["output.set", "output.*", "output"])
-async def test_a_rule_write_that_needs_approval_fails(env: Env, ref: str) -> None:
-    agent = await env.agent(approval__tools=[ref])
+async def test_an_old_approval_rule_holds_no_output_write(env: Env) -> None:
+    """TASK-159: the app drops the approval rules of an older definition.
+    A rule with output writes is valid, and output.set runs."""
+    agent = await env.agent(approval__tools=["output.set"])
     await _create(env, agent, ZONE)
     spec = {
         "name": "probe",
@@ -652,11 +653,10 @@ async def test_a_rule_write_that_needs_approval_fails(env: Env, ref: str) -> Non
         "writes": [{"output": "zone", "value": "{{ result }}"}],
     }
     result = await _tool(env, agent, "self.create", {"kind": "rule", "spec": spec})
-    assert result.error_code == "approval_required"
-    # Without an approval gate, a held output.set call is refused.
-    held = await _tool(env, agent, "output.set", {"values": {"zone": "home"}})
-    assert held.error_code == "approval_unavailable"
-    assert (await _values(env, agent))["zone"]["value"] is None
+    assert result.ok, result.error
+    written = await _tool(env, agent, "output.set", {"values": {"zone": "home"}})
+    assert written.ok, written.error
+    assert (await _values(env, agent))["zone"]["value"] == "home"
 
 
 async def test_a_backtest_checks_output_writes_and_stores_nothing(env: Env) -> None:

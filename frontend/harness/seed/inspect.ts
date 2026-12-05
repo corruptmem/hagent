@@ -1,5 +1,4 @@
 import type {
-  ApprovalRequest,
   AuditEntry,
   CostReport,
   CostTotals,
@@ -561,7 +560,6 @@ export function traceOf(id: string): Trace | undefined {
     audit: model ? [allowed, denied] : [],
     provider_calls: calls,
     trials: [],
-    approvals: [],
     cost: {
       total_usd: i.cost_usd,
       input_tokens: i.input_tokens,
@@ -748,128 +746,6 @@ export function auditList(params: URLSearchParams) {
   return { entries };
 }
 
-export const APPROVAL_PENDING = hexId(0xd001, 1);
-
-export const APPROVALS: ApprovalRequest[] = [
-  {
-    id: APPROVAL_PENDING,
-    status: "pending",
-    agent_id: ASSIST,
-    agent_version: 22,
-    invocation_id: INVOCATIONS[2]?.id ?? null,
-    tool: "ha.call_service",
-    summary: "Agent 'Assistant' asks to run lock.unlock on lock.back_door.",
-    request: {
-      domain: "lock",
-      service: "unlock",
-      target: { entity_id: "lock.back_door" },
-    },
-    approvers: ["user-1", "user-2"],
-    targets: ["lock.back_door"],
-    problems: [],
-    created_at: ago(2 * MINUTE),
-    expires_at: ago(-8 * MINUTE),
-    finished_at: null,
-    answered_by: null,
-    answered_via: null,
-    reason: null,
-    channel: "notify",
-    can_answer: true,
-    answers: [],
-  },
-  {
-    id: hexId(0xd001, 2),
-    status: "pending",
-    agent_id: ASSIST,
-    agent_version: 22,
-    invocation_id: INVOCATIONS[5]?.id ?? null,
-    tool: "manage.automation",
-    summary:
-      "Agent 'Assistant' asks to change the automation 'Evening lights'.",
-    request: { action: "update", id: "evening_lights" },
-    approvers: ["user-1"],
-    targets: ["automation.evening_lights"],
-    problems: [],
-    created_at: ago(14 * MINUTE),
-    expires_at: ago(-46 * MINUTE),
-    finished_at: null,
-    answered_by: null,
-    answered_via: null,
-    reason: null,
-    channel: "chat",
-    can_answer: true,
-    diff: {
-      action: "update",
-      target: {
-        kind: "automation",
-        id: "evening_lights",
-        name: "Evening lights",
-      },
-      changes: [
-        { path: "trigger.0.offset", old: "-00:15:00", new: "-00:30:00" },
-        { path: "action.0.data.brightness_pct", old: 60, new: 45 },
-      ],
-    },
-  },
-  ...(
-    [
-      "accepted",
-      "rejected",
-      "timeout",
-      "failed",
-      "cancelled",
-      "accepted",
-      "expired",
-    ] as const
-  ).map((status, n): ApprovalRequest => ({
-    id: hexId(0xd001, 10 + n),
-    status,
-    agent_id: n % 2 ? HEATING : ASSIST,
-    agent_version: 20,
-    invocation_id: INVOCATIONS[10 + n]?.id ?? null,
-    tool: "ha.call_service",
-    summary:
-      n % 2
-        ? "Agent 'Heating' asks to run climate.set_hvac_mode (off) on climate.bedroom."
-        : "Agent 'Assistant' asks to run cover.open_cover on cover.garage.",
-    request: {
-      domain: "cover",
-      service: "open_cover",
-      target: { entity_id: "cover.garage" },
-    },
-    approvers: ["user-1"],
-    targets: ["cover.garage"],
-    problems: [],
-    created_at: ago((n + 1) * 9 * HOUR),
-    expires_at: ago((n + 1) * 9 * HOUR - 10 * MINUTE),
-    finished_at: ago((n + 1) * 9 * HOUR - 3 * MINUTE),
-    answered_by:
-      status === "accepted" || status === "rejected" ? "Resident" : null,
-    answered_via:
-      status === "accepted" || status === "rejected" ? "notify" : null,
-    reason:
-      status === "failed"
-        ? "Service call failed: entity unavailable"
-        : status === "cancelled"
-          ? "app_stopped"
-          : null,
-    channel: "notify",
-    can_answer: false,
-  })),
-];
-
-export function approvalList(params: URLSearchParams) {
-  const status = params.get("status");
-  const agent = params.get("agent_id");
-  return {
-    approvals: APPROVALS.filter(
-      (a) =>
-        (!status || a.status === status) && (!agent || a.agent_id === agent),
-    ),
-    can_answer: true,
-  };
-}
-
 export function schedulesOf(params: URLSearchParams): Schedules {
   const agent = params.get("agent_id");
   const items: Schedules["items"] = [
@@ -1018,11 +894,6 @@ export function permissionsOf(id: string): Permissions {
       store_id: k.store_id,
       access: k.access,
     })),
-    approval: agent?.definition.approval ?? {
-      tools: [],
-      services: [],
-      entities: [],
-    },
     denied: AUDIT.filter((a) => a.decision === "denied" && a.agent_id === id),
   };
 }

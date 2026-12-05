@@ -85,10 +85,6 @@ export const keys = {
   outputs: ["outputs"] as const,
   agentOutputs: (agentId: string) => ["outputs", agentId] as const,
   pipelineStats: (agentId: string) => ["pipeline", agentId, "stats"] as const,
-  approvals: ["approvals"] as const,
-  approvalList: (status: string, agentId = "") =>
-    ["approvals", "list", status, agentId] as const,
-  approval: (id: string) => ["approvals", id] as const,
   // Under "inspect", so that the invocations events update the chat.
   chat: ["inspect", "chat"] as const,
   chatTimeline: (agentId: string) =>
@@ -469,20 +465,7 @@ export const pipelineRollbacksQuery = (agentId: string, limit: number) =>
     placeholderData: keepPreviousData,
   });
 
-export const approvalsQuery = (status: string, agentId = "") =>
-  queryOptions({
-    queryKey: keys.approvalList(status, agentId),
-    queryFn: () => api.approvals(status || undefined, agentId || undefined),
-  });
-
-export const approvalQuery = (id: string) =>
-  queryOptions({
-    queryKey: keys.approval(id),
-    queryFn: () => api.approval(id),
-  });
-
-/** Statuses of a chat timeline entry that can still change. */
-const OPEN_CHAT = new Set(["queued", "pending", "running", "waiting_approval"]);
+const OPEN_CHAT = new Set(["queued", "pending", "running"]);
 
 /**
  * The newest page of the chat timeline, newest first. The change events

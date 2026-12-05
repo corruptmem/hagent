@@ -16,7 +16,7 @@ the API never returns their value (see ``keys.py``).
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
 from pydantic import (
@@ -35,11 +35,9 @@ from hagent_app.providers.cache import CacheLifetime, RequestForm, entry_from_da
 from hagent_app.skills_library import unknown_names
 
 USER_ID = re.compile(r"[0-9a-f]{32}")
-MOBILE_SERVICE = re.compile(r"mobile_app_[a-z0-9_]+")
 # A notify service of HA, without the ``notify.`` domain (TASK-158).
 NOTIFY_SERVICE = re.compile(r"[a-z0-9_]{1,128}")
 PRICE_KEY = re.compile(r"[a-z0-9_-]+:\S+")
-MAX_APPROVAL_TIMEOUT = 3600.0
 # The default quota of an agent workspace in MiB (design section 13.5).
 DEFAULT_WORKSPACE_QUOTA_MB = 100
 # The default size in characters above which the runtime summarises a tool
@@ -80,14 +78,6 @@ DEFAULT_REFUSAL_FALLBACK_MODEL: dict[str, str] = {
     "model": "anthropic/claude-opus-5.5",
 }
 REFUSAL_FALLBACK_OFF = "off"
-# The default judge model of the guarded paths of code agents (TASK-109):
-# the first built-in decision model, a low-cost classifier model. Only the
-# operator sets ``guard_judge_model``; no agent chooses its own judge.
-DEFAULT_GUARD_JUDGE_MODEL: dict[str, str] = {
-    "provider": "openai",
-    "model": "gpt-6-luna",
-}
-
 # The names of the settings in SettingsPatch, in display order.
 SETTING_NAMES = (
     "installation_daily_budget_usd",
@@ -95,7 +85,6 @@ SETTING_NAMES = (
     "price_overrides",
     "genai_prices_auto_update",
     "decision_models",
-    "approvals",
     "default_cache_lifetime",
     "cache_lifetime_overrides",
     "review_prompt",
@@ -113,23 +102,20 @@ SETTING_NAMES = (
     "repo_git_warning_mb",
     "refusal_fallback_model",
     "allowed_models",
-    "guard_judge_model",
     "library_skills_default",
     "pin_notify",
 )
 # The settings that only a person changes (design-code-first section 17).
-# An agent cannot change them, also with the manage group and approval.
+# An agent cannot change them, also with the manage group.
 PERSON_ONLY_SETTINGS = frozenset({"code_agents"})
 # The backstops of the operator (TASK-109): the installation budget, the
-# approvals, the sandbox limits and the allowed models. An agent cannot
-# change them, also with the manage group and approval.
+# sandbox limits and the allowed models. An agent cannot change them, also
+# with the manage group.
 OPERATOR_ONLY_SETTINGS = frozenset(
     {
         "installation_daily_budget_usd",
-        "approvals",
         "sandbox_limits",
         "allowed_models",
-        "guard_judge_model",
         "library_skills_default",
         # TASK-158: the targets of the pin notices.
         "pin_notify",
@@ -191,80 +177,6 @@ class DecisionModelEntry(_Strict):
     model: Annotated[str, Field(min_length=1, max_length=200, pattern=r"^\S+$")]
 
 
-class ApprovalSettings(_Strict):
-    """The approvers, their notify services and the time limit.
-
-    The checks match ``ApprovalsConfig`` of the approvals area (task-16):
-
-    - ``approvers``: HA user IDs (32 hexadecimal characters). They get a
-      phone notification.
-    - ``api_approvers``: the API-only approvers (TASK-144): HA user IDs
-      that answer only through the management API. They get no
-      notification. A user cannot be in both lists.
-    - ``notify_services``: for an approver, an explicit list of mobile app
-      notify services (``notify.mobile_app_<device>``). It replaces the
-      default notify chain of that approver.
-    - ``timeout_seconds``: how long an agent turn waits for an answer.
-    """
-
-    approvers: list[str] = Field(default_factory=list, max_length=50)
-    api_approvers: list[str] = Field(default_factory=list, max_length=50)
-    notify_services: dict[str, list[str]] = Field(default_factory=dict)
-    timeout_seconds: Annotated[
-        float, Field(gt=0, le=MAX_APPROVAL_TIMEOUT, allow_inf_nan=False)
-    ] = 300.0
-
-    @model_validator(mode="after")
-    def _check(self) -> ApprovalSettings:
-        for user_id in self.approvers:
-            if not USER_ID.fullmatch(user_id):
-                msg = f"approvers: {user_id!r} is not an HA user ID"
-                raise ValueError(msg)
-        if len(set(self.approvers)) != len(self.approvers):
-            msg = "approvers: each user can appear once"
-            raise ValueError(msg)
-        self._check_api_approvers()
-        cleaned: dict[str, list[str]] = {}
-        for user_id, services in self.notify_services.items():
-            if user_id in self.api_approvers:
-                msg = (
-                    f"notify_services: {user_id!r} is an API-only approver. "
-                    "It gets no notification"
-                )
-                raise ValueError(msg)
-            if user_id not in self.approvers:
-                msg = f"notify_services: {user_id!r} is not an approver"
-                raise ValueError(msg)
-            if not services:
-                msg = "notify_services: each list needs at least one service"
-                raise ValueError(msg)
-            names = []
-            for service in services:
-                name = service.removeprefix("notify.")
-                if not MOBILE_SERVICE.fullmatch(name):
-                    msg = (
-                        f"notify_services: {service!r} is not a mobile app notify "
-                        "service (notify.mobile_app_<device>)"
-                    )
-                    raise ValueError(msg)
-                names.append(name)
-            cleaned[user_id] = names
-        object.__setattr__(self, "notify_services", cleaned)
-        return self
-
-    def _check_api_approvers(self) -> None:
-        for user_id in self.api_approvers:
-            if not USER_ID.fullmatch(user_id):
-                msg = f"api_approvers: {user_id!r} is not an HA user ID"
-                raise ValueError(msg)
-            if user_id in self.approvers:
-                msg = f"api_approvers: {user_id!r} is also in approvers"
-                raise ValueError(msg)
-        if len(set(self.api_approvers)) != len(self.api_approvers):
-            msg = "api_approvers: each user can appear once"
-            raise ValueError(msg)
-
-
 class PinNotifySettings(_Strict):
     """The targets of the notice of a new pin of a code agent (TASK-158).
 
@@ -312,7 +224,6 @@ class SettingsPatch(_Strict):
     decision_models: list[DecisionModelEntry] | None = Field(
         default=None, max_length=100
     )
-    approvals: ApprovalSettings | None = None
     default_cache_lifetime: CacheLifetime | None = None
     cache_lifetime_overrides: dict[str, CacheLifetimeEntry] | None = None
     review_prompt: PromptText | None = None
@@ -339,8 +250,6 @@ class SettingsPatch(_Strict):
     repo_git_warning_mb: Annotated[int, Field(ge=1, le=1_000_000)] | None = None
     # The refusal fallback model of code agents (TASK-90): a model, or "off".
     refusal_fallback_model: DecisionModelEntry | Literal["off"] | None = None
-    # TASK-109: the judge model of the guarded paths of code agents.
-    guard_judge_model: DecisionModelEntry | None = None
     # TASK-109: the models that agents may use, as patterns of
     # ``<provider>/<model>`` (``allowed_models.py``). ``None``: each model.
     allowed_models: (
@@ -436,13 +345,3 @@ class HistoryEntry:
     keys_before: dict[str, bool]
     keys_after: dict[str, bool]
     restored_from: int | None
-
-
-@dataclass(frozen=True, slots=True)
-class Approvals:
-    """The approval settings in the form that the approvals area reads."""
-
-    approvers: tuple[str, ...]
-    timeout_seconds: float
-    notify_services: dict[str, list[str]] = field(default_factory=dict)
-    api_approvers: tuple[str, ...] = ()

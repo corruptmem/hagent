@@ -102,8 +102,6 @@ function pinsApi(
       return ok({ invocation_id: SENT, pin: pin({ open: false }) }, 202);
     if (call.method === "POST" && path === `${BASE}/pins/${PIN_ID}/unpin`)
       return ok(pin({ open: false }));
-    if (path === "/api/approvals")
-      return ok({ approvals: [], can_answer: true });
     if (path === `/api/inspect/invocations/${SENT}`)
       return ok({ invocation: { id: SENT, status: "running", error: null } });
     return undefined;

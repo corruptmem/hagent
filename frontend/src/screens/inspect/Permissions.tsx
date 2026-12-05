@@ -93,12 +93,6 @@ export function Permissions() {
                     .map((k) => `${k.store_id.slice(0, 8)} (${k.access})`)
                     .join(", ")}
             </p>
-            <p className="muted">
-              Approval needed for: tools{" "}
-              {data.approval.tools.join(", ") || "none"}; services{" "}
-              {data.approval.services.join(", ") || "none"}; entities{" "}
-              {data.approval.entities.join(", ") || "none"}.
-            </p>
           </Card>
           <h3>Denied calls</h3>
           {data.denied.length === 0 ? (

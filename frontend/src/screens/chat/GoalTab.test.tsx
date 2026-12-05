@@ -58,8 +58,6 @@ function goalApi(agent: Agent, view: GoalView = goalView()) {
     if (path === BASE) return ok(agent);
     if (path === `${BASE}/conversation`) return ok(conversation);
     if (path === `${BASE}/conversation/goal`) return ok(view);
-    if (path === "/api/approvals")
-      return ok({ approvals: [], can_answer: true });
     return undefined;
   });
 }

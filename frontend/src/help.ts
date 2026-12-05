@@ -58,11 +58,11 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   operator_instructions: {
     label: "Operator instructions",
-    help: "Only for a code agent. Rules that the agent must follow. The app writes them to the operator section of AGENTS.md in the repository of the agent. The agent can read the section, and a judge rejects a change of it. Empty: no operator instructions.",
+    help: "Only for a code agent. Rules that the agent must follow. The app writes them to the operator section of AGENTS.md in the repository of the agent. The agent can read the section, and the app rejects a change of it. Empty: no operator instructions.",
   },
   library_skills: {
     label: "Library skills",
-    help: "Only for a code agent. The skills of the skill library of the app that the agent loads in each turn. A library skill is advice on how to build an agent. The agent can read the skills but cannot change them. The agent can change this selection in agent.toml, and a judge checks each change. A new code agent gets the default set of the settings.",
+    help: "Only for a code agent. The skills of the skill library of the app that the agent loads in each turn. A library skill is advice on how to build an agent. The agent can read the skills but cannot change them. The agent can change this selection in agent.toml, and the definition checks of the app check each change. A new code agent gets the default set of the settings.",
   },
   instructions: {
     label: "Instructions",
@@ -79,31 +79,31 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "models.jobs.compaction": {
     label: "Turn compaction model",
-    help: "Only for a code agent. The model that writes the summary when the conversation history of a turn gets too long, also on request of the agent and before the prompt cache expires. This model gets the history, so its context window limits the history of the turns. When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and a judge checks each change. The model must be allowed by the settings.",
+    help: "Only for a code agent. The model that writes the summary when the conversation history of a turn gets too long, also on request of the agent and before the prompt cache expires. This model gets the history, so its context window limits the history of the turns. When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and the definition checks of the app check each change. The model must be allowed by the settings.",
   },
   "models.jobs.chat_compaction": {
     label: "Chat compaction model",
-    help: "Only for a code agent. The model that writes the summary of the old history when the operator compacts the chat history with the API. When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and a judge checks each change. The model must be allowed by the settings.",
+    help: "Only for a code agent. The model that writes the summary of the old history when the operator compacts the chat history with the API. When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and the definition checks of the app check each change. The model must be allowed by the settings.",
   },
   "models.jobs.advisor": {
     label: "Advisor model",
-    help: "Only for a code agent. The model that the agent asks for advice (the Advisor capability). When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and a judge checks each change. The model must be allowed by the settings.",
+    help: "Only for a code agent. The model that the agent asks for advice (the Advisor capability). When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and the definition checks of the app check each change. The model must be allowed by the settings.",
   },
   "models.jobs.trajectory_judge": {
     label: "Trajectory judge model",
-    help: "Only for a code agent. The model that reviews the recent steps of a turn every 10 requests and can steer it (the Trajectory judge capability). When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and a judge checks each change. The model must be allowed by the settings.",
+    help: "Only for a code agent. The model that reviews the recent steps of a turn every 10 requests and can steer it (the Trajectory judge capability). When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and the definition checks of the app check each change. The model must be allowed by the settings.",
   },
   "models.jobs.smart_search": {
     label: "Smart search model",
-    help: "Only for a code agent. The model that judges the code snippets of a search by description (the Smart search capability). One search can make up to 128 calls, so a low-cost model saves money. When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and a judge checks each change. The model must be allowed by the settings.",
+    help: "Only for a code agent. The model that judges the code snippets of a search by description (the Smart search capability). One search can make up to 128 calls, so a low-cost model saves money. When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and the definition checks of the app check each change. The model must be allowed by the settings.",
   },
   "models.jobs.file_understanding": {
     label: "File understanding model",
-    help: "Only for a code agent. The model that reads a file that the chat model cannot read, for example an image (the File understanding capability). When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and a judge checks each change. The model must be allowed by the settings.",
+    help: "Only for a code agent. The model that reads a file that the chat model cannot read, for example an image (the File understanding capability). When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and the definition checks of the app check each change. The model must be allowed by the settings.",
   },
   "models.jobs.goal_verify": {
     label: "Goal verifier model",
-    help: "Only for a code agent. The model that checks a claim that the goal is done (the Goal capability). When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and a judge checks each change. The model must be allowed by the settings.",
+    help: "Only for a code agent. The model that checks a claim that the goal is done (the Goal capability). When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and the definition checks of the app check each change. The model must be allowed by the settings.",
   },
   "guardrails.max_chain_depth": {
     label: "Maximum handlers per call",
@@ -133,7 +133,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "guardrails.rollback.enabled": {
     label: "Roll back bad pipeline changes automatically",
-    help: "On: after the agent changes its pipeline, hagent compares the invocations after the change with the invocations before it. When failures, cost or fallback invocations rise past the limits below, hagent makes the last good pipeline version current again and tells the fallback why in its next invocation. Only invocations that pass the handlers count: not chat, Assist, reviews, wake-ups, tests or dry runs. Changes by the user, and manage changes that a person approved, are never rolled back. Off: hagent never rolls back the pipeline.",
+    help: "On: after the agent changes its pipeline, hagent compares the invocations after the change with the invocations before it. When failures, cost or fallback invocations rise past the limits below, hagent makes the last good pipeline version current again and tells the fallback why in its next invocation. Only invocations that pass the handlers count: not chat, Assist, reviews, wake-ups, tests or dry runs. Changes by the user, and manage changes of another agent, are never rolled back. Off: hagent never rolls back the pipeline.",
   },
   "guardrails.rollback.window_seconds": {
     label: "Watch time after a change (seconds)",
@@ -221,7 +221,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "tools.manage": {
     label: "Let the agent read and change all hagent data",
-    help: "On: the agent can read and change the management data of the whole installation. This covers every agent (also this one), its rules, schedules, history and cost, all knowledge stores, the audit log, approvals, the settings and the HA catalogue. The API keys stay masked, and the tools cannot set them. The HA access level does not limit these tools. A change needs approval only if the approval list names it. Turn it on only for an agent that manages other agents. A change starts a new history epoch.",
+    help: "On: the agent can read and change the management data of the whole installation. This covers every agent (also this one), its rules, schedules, history and cost, all knowledge stores, the audit log, the settings and the HA catalogue. The API keys stay masked, and the tools cannot set them. The HA access level does not limit these tools. Turn it on only for an agent that manages other agents. A change starts a new history epoch.",
   },
   "tools.workspace": {
     label: "Give the agent an analysis workspace",
@@ -333,7 +333,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "turns.goal_stall_turns": {
     label: "Goal stall turns",
-    help: "Code agents only. The agent distils its goal from the operator instructions. A turn makes progress when it completes a milestone of the plan, or when the verifier accepts the goal. A scheduled or follow-up turn ends only after progress, a mark that each open milestone waits for time or outside data, a blocker that the agent reports to you, or a judged claim. A turn with no progress counts only when the agent had goal work it could do: a turn while each open milestone waits does not count. A turn that a runaway rule stops while the verifier rejects its answer counts. A turn that answers your message, a request decision, an error or an attention text ends at its answer and does not count. A blocker that the agent reports escalates the goal at once. After this count of turns in a row, the goal also escalates: the Goal tab shows that it needs the operator, with the reason. Resume goal, or a change of the operator instructions, ends the escalation. 1 to 100. The default is 6.",
+    help: "Code agents only. The agent distils its goal from the operator instructions. A turn makes progress when it completes a milestone of the plan, or when the verifier accepts the goal. A scheduled or follow-up turn ends only after progress, a mark that each open milestone waits for time or outside data, a blocker that the agent reports to you, or a judged claim. A turn with no progress counts only when the agent had goal work it could do: a turn while each open milestone waits does not count. A turn that a runaway rule stops while the verifier rejects its answer counts. A turn that answers your message, an error or an attention text ends at its answer and does not count. A blocker that the agent reports escalates the goal at once. After this count of turns in a row, the goal also escalates: the Goal tab shows that it needs the operator, with the reason. Resume goal, or a change of the operator instructions, ends the escalation. 1 to 100. The default is 6.",
   },
   "capabilities.thinking": {
     label: "Thinking",
@@ -361,7 +361,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "capabilities.handle_deferred_tool_calls": {
     label: "Refuse deferred tool calls",
-    help: "Code agents only. A tool call that waits for an approval outside the tool executor is refused, and the turn continues. The approval rules of the agent stay in the tool executor. On by default.",
+    help: "Code agents only. A tool call that the model defers (a deferred tool call) is refused, and the turn continues. On by default.",
   },
   "capabilities.planning": {
     label: "Planning",
@@ -522,21 +522,6 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Size limit of search results (tokens)",
     help: "The maximum size of the added results. A token is a part of a word: about 4 characters of English text. 100 to 20,000.",
   },
-  "approval.tools": {
-    label: "Tools that need approval",
-    help: "Each call of these tools waits until an approver accepts it. The settings name the approvers. A group name, or the group name with .*, covers each tool of the group. The tool group must be on. No agent can change this list in its own definition: a person owns it. For an agent with the manage tools, approval for manage.update_agent (or manage.*) protects its changes to other agents.",
-    example: "ha, self.*, manage.update_agent",
-  },
-  "approval.services": {
-    label: "Services that need approval",
-    help: "Each call of these services waits until an approver accepts it. Needs read, control or admin access, or at least one output.",
-    example: "lock.unlock, climate.set_temperature",
-  },
-  "approval.entities": {
-    label: "Entities that need approval",
-    help: "Each service call on these entities waits until an approver accepts it. Needs read, control or admin access, or at least one output. A rule cannot write an output that needs approval.",
-    example: "lock.<door>",
-  },
   "assist.enabled": {
     label: "Let people talk to this agent through Assist",
     help: "On: HA lists the agent as an Assist conversation agent. You can then select it in an Assist pipeline or in the HA chat window. Only HA administrators can talk to it. Off: Assist cannot reach the agent. The Chat tab works in both cases.",
@@ -616,7 +601,6 @@ export const DEFINITION_SECTIONS = {
   io: "Inputs and outputs",
   tools: "Tools and access",
   knowledge: "Knowledge",
-  approval: "Approval",
   limits: "Assist, budget and limits",
   guardrails: "Guardrails",
   peers: "Peer agents",
@@ -680,7 +664,7 @@ export const DEFINITION_OPTIONS = {
 /**
  * The fields of the settings screen, keyed by the setting path
  * (docs/api.md "Settings"). Each setting name of the API is a key, or the
- * start of a key (`approvals.approvers`).
+ * start of a key (`pin_notify.users`).
  */
 export const SETTINGS_FIELDS: Record<string, FieldText> = {
   installation_daily_budget_usd: {
@@ -747,27 +731,6 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     label: "Default agent budget (USD per day)",
     help: "The daily budget of each agent whose definition sets no budget. Empty: the value of the app options.",
   },
-  "approvals.approvers": {
-    label: "",
-    name: "Approvers",
-    help: "Select the HA users who can accept or reject a tool call that needs approval. Each approver gets a phone notification with Accept and Reject actions. A request from the Chat tab goes to the chat, not to the phones.",
-  },
-  "approvals.api_approvers": {
-    label: "",
-    name: "API-only approvers",
-    help: "Optional, for each approver. An API-only approver answers only through the management API, for example the HA user of an automation client. It gets no phone notification and makes no delivery problem. It can answer each request, also a chat request. Each answer records the HA user that gave it.",
-  },
-  "approvals.other": {
-    label: "Other user IDs",
-    help: "One HA user ID (32 hexadecimal characters) on each line, for a user that the list does not show. Find the ID in HA under Settings, People, Users.",
-    example: "0123456789abcdef0123456789abcdef",
-  },
-  "approvals.notify_services": {
-    label: "",
-    name: "Notify services",
-    help: "Optional, for each approver. A list of notify services, separated by commas. It replaces the phones of the person of this user. Empty: the app uses the mobile app phones of the person.",
-    example: "notify.mobile_app_<device>",
-  },
   "pin_notify.users": {
     label: "",
     name: "Pin notices to users",
@@ -777,10 +740,6 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     label: "Pin notices to notify services",
     help: "Optional. A list of notify services, separated by commas. Each gets the same notification as the users. The title in it is text of the agent model.",
     example: "notify.mobile_app_<device>",
-  },
-  "approvals.timeout_seconds": {
-    label: "Time limit (seconds)",
-    help: "An agent turn waits up to this time for an answer. Then the call counts as rejected. 1 to 3600.",
   },
   price_overrides: {
     label: "",
@@ -805,11 +764,6 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     label: "Refusal fallback model",
     help: 'The model that gets a conversation request of a code agent when the provider refuses it, for example with "This request was blocked by our safety systems". First the app finds the message that causes the refusal with at most about log2(n) + 2 short probe requests (n: the count of messages), replaces its content with a note and sends the request again. When the provider refuses again, or no single message causes it, the request goes to this model. The conversation stays on this model while its prompt cache is warm (5 minutes for an Anthropic model through OpenRouter, or 1 hour with the default cache lifetime 1h; 5 minutes for a model with no known cache lifetime). After that, the chat model gets the requests again. When it refuses again, the recovery runs again. When this model fails in a later turn, the request goes back to the chat model. Each turn on this model shows a note. Off: the turn fails with the refusal error. The budgets apply to each probe and to this model. An agent can name its own model, or off, in models.refusal_fallback of its definition. The default is OpenRouter anthropic/claude-opus-5.5.',
     example: "OpenRouter · anthropic/claude-opus-5.5",
-  },
-  guard_judge_model: {
-    label: "Judge model of guarded files",
-    help: "The model that judges each change that a code agent makes to its guarded files: agent.toml, AGENTS.md, env/, .agents/skills/ and the goal file. An agent cannot choose its own judge. The cost goes to the budget of the agent. When the allowed models do not allow this model, the app rejects each change of a guarded file. Only a person can change this setting. The default is OpenAI gpt-6-luna.",
-    example: "OpenAI · gpt-6-luna",
   },
   allowed_models: {
     label: "Allowed models",
@@ -891,13 +845,6 @@ export const SETTINGS_SECTIONS = {
   budgets: {
     title: "Budgets",
     intro: "Daily cost limits in USD. They start again at local midnight.",
-  },
-  approvals: {
-    title: "Approvers",
-    intro:
-      "The HA users who can accept or reject tool calls that need approval. An agent definition marks the tools, services and entities that need approval.",
-    fromOptions:
-      "No approvers are set here: the app uses the approvals app option.",
   },
   pinNotify: {
     title: "Pin notices",
@@ -1071,32 +1018,6 @@ export const PIPELINE_TEXT = {
     "The list shows the newest 1000 entries. The app keeps the older entries.",
 } as const;
 
-// ------------------------------------------------------ change requests
-
-/** The texts of the Requests tab of a code agent (TASK-66.9.1). */
-/** The texts of the operator requests (TASK-86): questions and held calls
- * that wait for the operator. */
-export const OPERATOR_TEXT = {
-  title: "Waiting for you",
-  list: "Requests that wait for you",
-  none: "Nothing waits for you.",
-  question: "Question",
-  call: "Approval",
-  asked: (time: string) => `Asked ${time}.`,
-  textLabel: "Answer",
-  textOptional: "Note (optional)",
-  send: "Send",
-  decline: "Decline",
-  accept: "Accept",
-  reject: "Reject",
-  notApprover: "Only an approver can answer.",
-  waiting: (count: number) =>
-    count === 1
-      ? "1 request waits for you"
-      : `${String(count)} requests wait for you`,
-  marker: (count: number) => `${String(count)} waiting`,
-};
-
 /** The pins of code agents (TASK-158). Titles and messages are agent text. */
 export const PIN_TEXT = {
   bar: "Pinned messages",
@@ -1124,50 +1045,16 @@ export const PIN_TEXT = {
       : `${String(count)} pinned messages wait for you`,
 };
 
-export const REQUEST_TEXT = {
-  list: "Change requests",
-  none: "The agent made no change requests.",
-  pending: (count: string) => `${count} pending`,
-  select: "Select a request to see it.",
-  reason: "Reason",
-  change: "Change",
-  noApply: "The request does not apply to the current definition:",
-  text: "Request text",
-  textHelp: "Edit the request text to change what an approval applies.",
-  saveEdit: "Save the edit",
-  edited: "You edited this request. An approval applies the edited text.",
-  note: "Note to the agent",
-  noteHelp:
-    "Optional. The decision file and the next turn of the agent show this text.",
-  approve: "Approve",
-  reject: "Reject",
-  packagesNote:
-    "A package request needs no approval: the app adds the packages, and you can revoke the request.",
-  revoke: "Revoke",
-  revokeNote:
-    "Revoke restores the earlier requirements and builds the environment again.",
-  applying:
-    "The app locks, builds and checks the new environment. The lock change shows when the lock is done.",
-  lockChange: "Lock change",
-  noLockChange: "The lock changes no package.",
-  decided: (status: string) => `The request is ${status}.`,
-  version: (version: string) => `New definition version ${version}.`,
-  problems: "Problems",
-  core: "core.toml",
-  operator: "OPERATOR.md",
-  packages: "Packages",
-} as const;
-
 export const GUARD_TEXT = {
   list: "Guarded changes",
   none: "The agent changed no guarded file.",
   applied: "Applied",
-  answers: "Answers of the judge",
+  answers: "Answers of the judge (older records)",
   diff: "Diff",
   failed: "failed",
   operatorChanged: "operator section changed",
   operatorChangedHelp:
-    "The agent changed the operator section, and the judge accepted it. Read the marked change.",
+    "The agent changed the operator section, and the app accepted it. Read the marked change.",
   flags: {
     reach: "wider reach",
     operator_section: "operator section",
@@ -1285,22 +1172,11 @@ export const INTROS = {
     all: "The cost by agent, day, path and call type.",
     agent: "The cost of this agent by day, path and call type.",
   },
-  approvals: {
-    all: "Tool calls that wait for an approver, and earlier requests.",
-    agent:
-      "Tool calls of this agent that wait for an approver, and earlier requests.",
-  },
-  approval: {
-    all: "One approval request with its answers.",
-  },
   workspace: {
     all: "The private data files of this agent.",
   },
   code: {
     all: "The git repository of this code agent, read-only.",
-  },
-  requests: {
-    all: "The questions, approvals and changes of this code agent.",
   },
   goal: {
     all: "The goal of this code agent, its done criteria and its milestones.",
@@ -1437,18 +1313,6 @@ export const TERMS = {
   "backtest.status": {
     name: "Status",
     text: "ok: the backtest finished. budget: the budget stopped it. time_limit: a python rule backtest reached its time budget. failed: it failed. cancelled: the app stopped.",
-  },
-  "approval.status": {
-    name: "Status",
-    text: "pending: the turn waits for an answer. accepted or rejected: an approver answered. timeout: no answer arrived in time, so the call counts as rejected. failed: no notification reached an approver. cancelled: the turn stopped, or the agent changed. expired: the app stopped while the request was pending.",
-  },
-  "approval.via": {
-    name: "Via",
-    text: "Where the answer came from: notification (the phone notification) or api (the management UI).",
-  },
-  "approval.outcome": {
-    name: "Outcome",
-    text: "applied: the answer decided the request. late: the request was not pending any more, so the answer had no effect. not_approver: the user is not an approver.",
   },
   "change.status": {
     name: "Status",
@@ -1649,7 +1513,7 @@ export const NOTES = {
   explorerTreeMore:
     "This folder has more sub-folders. Open the folder to see all of them.",
   chatComposer:
-    "The agent answers with its own tools and scopes. A call that needs approval waits here for an approver. Enter starts a new line. Ctrl+Enter (Cmd+Enter on a Mac) sends.",
+    "The agent answers with its own tools and scopes. Enter starts a new line. Ctrl+Enter (Cmd+Enter on a Mac) sends.",
   chatJump:
     "Scroll to the newest entry. The chat then stays at the bottom when new entries arrive.",
   chatShowMore:

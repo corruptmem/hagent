@@ -2,12 +2,11 @@
 
 The runtime collects the context items of a rule before its action runs.
 Each item goes through the tool executor, so the scope check, the audit
-log and the approval rule apply as for an agent turn:
+log and the budget apply as for an agent turn:
 
 - ``history``: ``ha.get_statistics``, in the read scope.
 - ``action_response``: ``ha.call_service`` with ``return_response``. The
-  service must only return data, pass the service call check and need no
-  approval.
+  service must only return data and pass the service call check.
 - ``store_file``: ``knowledge.read``, in an attached store.
 - ``invocation_history``: a query of the agent's own invocations from the
   same source. No tool.
@@ -134,7 +133,7 @@ class ContextCollector:
                 },
             )
         if isinstance(item, ActionResponseItem):
-            # The extra checks first: only a data action, and no approval.
+            # The extra check first: only a data action.
             check_action_response(ctx, executor.env, item)
             domain, service = item.service.split(".", 1)
             arguments: dict[str, Any] = {

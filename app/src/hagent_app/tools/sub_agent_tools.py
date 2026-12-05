@@ -221,7 +221,7 @@ class CreateArgs(Args):
 CORE_HELP = (
     "'core' is an optional JSON merge patch of other core fields (the agent "
     "definition format: tools, inputs, outputs, knowledge, guardrails, "
-    "budget, approval, result, concurrency, on_failure, scheduling, "
+    "budget, result, concurrency, on_failure, scheduling, "
     "wake_up, ...). A value of null removes a field, so it takes its "
     "default; a limit that you set (max_model_calls, budget.daily_usd, "
     "workspace.quota_mb, the sandbox limits) then takes your value. The core "

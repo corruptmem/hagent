@@ -9,8 +9,8 @@ Terms:
 
 - **Watched version**: a pipeline version that the agent wrote through its
   ``self`` tools (author ``agent``), after the newest version of the user,
-  the app, the migration or a ``manage`` change (``agent:<ID>``, which a
-  person approved). An agent version is settled, and no longer watched,
+  the app, the migration or a ``manage`` change of another agent
+  (``agent:<ID>``). An agent version is settled, and no longer watched,
   when it is older than ``window_seconds`` and had ``min_invocations``
   invocations inside its window; a low-traffic version stays watched. At most
   ``VERSION_LIMIT`` versions are read; when the limit runs out, the oldest
@@ -81,7 +81,8 @@ from hagent_app.router.models import NO_RULE_SOURCES
 from hagent_app.storage import transaction
 
 # The only author whose versions the app watches: the agent itself through
-# its self tools. A person approved each manage change (agent:<ID>).
+# its self tools. A manage change of another agent (agent:<ID>) is not
+# watched: the manage tools of that agent and its scope cover it.
 WATCHED_AUTHOR = "agent"
 # The most invocations of the baseline, and their oldest age.
 BASELINE_LIMIT = 200
@@ -180,7 +181,7 @@ def watched_versions(
 
     The walk from the newest version stops at a version that is not the
     agent's own (``user``, ``app``, ``migration``, or ``agent:<ID>``: a
-    person approved each ``manage`` change), and at an agent version that
+    ``manage`` change of another agent), and at an agent version that
     is older than the window and had ``min_invocations`` invocations inside
     the window. An older version with fewer invocations stays watched, so a
     low-traffic agent is still checked.

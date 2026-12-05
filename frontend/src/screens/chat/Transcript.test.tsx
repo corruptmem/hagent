@@ -154,8 +154,6 @@ function transcriptApi(
       });
     if (call.method === "POST" && path === `${BASE}/chat/messages`)
       return ok({ invocation_id: SENT }, 202);
-    if (path === "/api/approvals")
-      return ok({ approvals: [], can_answer: true });
     return undefined;
   });
 }

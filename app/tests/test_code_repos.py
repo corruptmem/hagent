@@ -75,7 +75,6 @@ LAYOUT = {
     "env/pyproject.toml",
     "env/uv.lock",
     "knowledge/.gitkeep",
-    "requests/.gitkeep",
     "src/agent/__init__.py",
     "state/.gitkeep",
     "tests/test_agent.py",

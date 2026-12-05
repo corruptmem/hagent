@@ -14,7 +14,6 @@ import { leafPaths } from "./definition";
 import {
   DEFINITION_FIELDS,
   INTROS,
-  REQUEST_TEXT,
   SKILL_FIELDS,
   SKILL_TEXT,
   NOTES,
@@ -100,7 +99,6 @@ function settings(): SettingsResponse {
     price_overrides: null,
     genai_prices_auto_update: null,
     decision_models: null,
-    approvals: null,
     review_prompt: null,
     summary_instructions: null,
     default_cache_lifetime: null,
@@ -117,7 +115,6 @@ function settings(): SettingsResponse {
     max_workers: null,
     repo_git_warning_mb: null,
     refusal_fallback_model: null,
-    guard_judge_model: null,
     allowed_models: null,
     library_skills_default: null,
     pin_notify: null,
@@ -140,11 +137,6 @@ function settings(): SettingsResponse {
     // Rows in each list, so that each row control renders.
     settings: {
       ...empty,
-      approvals: {
-        approvers: [USER],
-        notify_services: {},
-        timeout_seconds: 300,
-      },
       price_overrides: { "openai:test-model": { input: 1, output: 2 } },
       decision_models: [{ provider: "openrouter", model: "vendor/model" }],
     },
@@ -155,12 +147,6 @@ function settings(): SettingsResponse {
       price_overrides: {},
       genai_prices_auto_update: false,
       decision_models: [],
-      approvals: {
-        approvers: [],
-        api_approvers: [],
-        notify_services: {},
-        timeout_seconds: 300,
-      },
       review_prompt: "Built-in review prompt.",
       summary_instructions: "Built-in summary instructions.",
       cache_lifetime_overrides: {},
@@ -187,7 +173,6 @@ function settings(): SettingsResponse {
         provider: "openrouter",
         model: "anthropic/claude-opus-5.5",
       },
-      guard_judge_model: { provider: "openai", model: "gpt-6-luna" },
       allowed_models: ["*"],
       library_skills_default: ["agent-notes", "systematic-debugging"],
       pin_notify: { users: [], services: [] },
@@ -238,7 +223,7 @@ describe("help text of the settings screen", () => {
     settingsApi();
     const { container } = renderApp("/settings");
     await screen.findByText("Providers and API keys");
-    await screen.findByRole("list", { name: "HA users" });
+    await screen.findByRole("list", { name: "HA users for pin notices" });
     await screen.findAllByText(/keyword search only/);
     const problems: string[] = [];
     for (const key of keys) {
@@ -255,7 +240,7 @@ describe("help text of the settings screen", () => {
       const isSetting = settingNames.some(
         (name) => key === name || key.startsWith(`${name}.`),
       );
-      if (isSetting && key !== "approvals.other") {
+      if (isSetting) {
         try {
           expect(control).toHaveAccessibleDescription(
             expect.stringContaining("Default:"),
@@ -355,9 +340,6 @@ describe("help module", () => {
     ...Object.values(SKILL_TEXT),
     ...Object.values<FieldText>(PIPELINE_FIELDS).map((t) => t.help),
     ...Object.values(PIPELINE_TEXT).map((t) =>
-      typeof t === "function" ? t("<value>") : t,
-    ),
-    ...Object.values(REQUEST_TEXT).map((t) =>
       typeof t === "function" ? t("<value>") : t,
     ),
     ...Object.values(NOTES).flatMap((t) =>

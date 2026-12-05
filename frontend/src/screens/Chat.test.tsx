@@ -3,7 +3,6 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
-  ChatApproval,
   ChatEntry,
   ChatEpochMarker,
   ChatMessage,
@@ -36,7 +35,6 @@ function at(items: HTMLElement[], index: number): HTMLElement {
   return item;
 }
 const INV = "d".repeat(32);
-const APPROVAL = "e".repeat(32);
 const CHAT = `/api/agents/${AGENT_ID}/chat`;
 
 function message(change: Partial<ChatMessage> = {}): ChatMessage {
@@ -66,24 +64,7 @@ function message(change: Partial<ChatMessage> = {}): ChatMessage {
         result_cut: false,
       },
     ],
-    approvals: [],
     cost_usd: 0.0012,
-    ...change,
-  };
-}
-
-function approval(change: Partial<ChatApproval> = {}): ChatApproval {
-  return {
-    id: APPROVAL,
-    status: "pending",
-    tool: "ha.call_service",
-    summary: "Agent 'Test agent' asks to run ha.call_service.",
-    created_at: "2026-11-21T10:00:01+00:00",
-    expires_at: "2026-11-21T10:05:01+00:00",
-    finished_at: null,
-    answered_by: null,
-    reason: null,
-    channel: "chat",
     ...change,
   };
 }
@@ -108,7 +89,6 @@ interface Options {
   messages?: ChatEntry[];
   /** The next (older) page, if any, newest first. */
   older?: ChatEntry[];
-  canAnswer?: boolean;
   enabled?: boolean;
   extra?: (call: Call) => { status: number; body: unknown } | undefined;
 }
@@ -116,7 +96,6 @@ interface Options {
 function chatApi({
   messages = [message()],
   older,
-  canAnswer = true,
   enabled = true,
   extra,
 }: Options = {}) {
@@ -141,8 +120,6 @@ function chatApi({
     }
     if (call.method === "POST" && path === `${CHAT}/messages`)
       return ok({ invocation_id: INV }, 202);
-    if (path === "/api/approvals")
-      return ok({ approvals: [], can_answer: canAnswer });
     return undefined;
   });
 }
@@ -438,7 +415,6 @@ describe("Chat", () => {
   });
 
   it.each([
-    ["waiting_approval", "Waiting for approval"],
     ["failed", "Failed"],
     ["budget", "Blocked by budget"],
     ["running", "Running"],
@@ -471,107 +447,6 @@ describe("Chat", () => {
         screen.getByText(/The budget of the agent blocked this turn/),
       ).toBeInTheDocument();
     }
-  });
-
-  it("answers an approval card with the decision only", async () => {
-    const { calls } = chatApi({
-      messages: [
-        message({
-          status: "waiting_approval",
-          reply: null,
-          approvals: [approval()],
-        }),
-      ],
-      extra: (call) =>
-        call.method === "POST" &&
-        call.path === `/api/approvals/${APPROVAL}/answer`
-          ? { status: 200, body: { id: APPROVAL, status: "accepted" } }
-          : undefined,
-    });
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    const card = await screen.findByRole("region", {
-      name: "Approval request",
-    });
-    expect(
-      within(card).getByText(/asks to run ha.call_service/),
-    ).toBeInTheDocument();
-    const accept = within(card).getByRole("button", { name: "Accept" });
-    await waitFor(() => {
-      expect(accept).toBeEnabled();
-    });
-    await userEvent.click(accept);
-    await waitFor(() => {
-      expect(
-        calls.find((c) => c.path === `/api/approvals/${APPROVAL}/answer`)?.body,
-      ).toEqual({ decision: "accept" });
-    });
-  });
-
-  it("shows the change of a manage call in the approval card", async () => {
-    chatApi({
-      messages: [
-        message({
-          status: "waiting_approval",
-          reply: null,
-          approvals: [
-            approval({
-              tool: "manage.update_agent",
-              diff: {
-                action: "agent.update",
-                target: {
-                  kind: "agent",
-                  id: "c".repeat(32),
-                  name: "Hall",
-                  version: 2,
-                },
-                changes: [
-                  { path: "name", old: "Hall", new: "Hall lights" },
-                  {
-                    path: "instructions",
-                    old: "Line one.\nLine two.\n",
-                    new: "Line one.\nLine three.\n",
-                    unified: [
-                      "--- old",
-                      "+++ new",
-                      "@@ -1,2 +1,2 @@",
-                      " Line one.",
-                      "-Line two.",
-                      "+Line three.",
-                    ],
-                  },
-                ],
-              },
-            }),
-          ],
-        }),
-      ],
-    });
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    const card = await screen.findByRole("region", {
-      name: "Approval request",
-    });
-    const table = within(card).getByRole("table", { name: "Change" });
-    expect(within(table).getByText("Hall lights")).toHaveClass("new");
-    const lines = within(card).getByLabelText("Diff of instructions");
-    expect(within(lines).getByText("-Line two.")).toHaveClass("old");
-    expect(within(lines).getByText("+Line three.")).toHaveClass("new");
-  });
-
-  it("does not let a non-approver answer", async () => {
-    chatApi({
-      canAnswer: false,
-      messages: [
-        message({
-          status: "waiting_approval",
-          reply: null,
-          approvals: [approval()],
-        }),
-      ],
-    });
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    expect(await screen.findByText(/You are not an approver/)).toBeVisible();
-    expect(screen.getByRole("button", { name: "Accept" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Reject" })).toBeDisabled();
   });
 
   it("runs a review now and shows its status and trace", async () => {

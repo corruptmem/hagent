@@ -1248,7 +1248,7 @@ class SchedulerComponent:
         A **protected** item (``spec.protected``, set by the review handover
         of task-51.3) keeps its cadence: the agent itself (the ``self``
         tools, author ``agent``) cannot change it. Another agent through
-        the ``manage`` tools, under its approval rules, can. The agent can
+        the ``manage`` tools, in its scope, can. The agent can
         still turn it off or delete it.
         """
         current = await self._owned(agent_id, kind, item_id)

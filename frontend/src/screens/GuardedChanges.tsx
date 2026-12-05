@@ -34,8 +34,9 @@ function lineClass(line: string, index: number): string | undefined {
 
 /**
  * The changes of the guarded paths of a code agent (TASK-109): each change
- * with the verdict of the judge. A change that widens the reach of the
- * agent shows first.
+ * with its verdict. Fixed rules of the app decide (TASK-159). An older
+ * record can hold the answers of the removed judge. A change that widens
+ * the reach of the agent shows first.
  */
 export function GuardedChanges({ agentId }: { agentId: string }) {
   const query = useQuery(guardedQuery(agentId));

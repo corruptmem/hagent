@@ -46,7 +46,6 @@ from helpers.agents import definition
 from helpers.fake_ha import FakeHA
 from helpers.home import populate
 from helpers.tools import Harness, harness
-from pydantic import ValidationError
 
 KEY = "sk-test-" + "k" * 40
 OTHER_KEY = "or-test-" + "q" * 40
@@ -118,22 +117,6 @@ def test_stored_definition_without_the_field_reads_as_off() -> None:
     assert parsed.tools.enabled("manage") is False
 
 
-@pytest.mark.parametrize("ref", ["manage", "manage.*", "manage.get_agent"])
-def test_approval_accepts_manage_refs(ref: str) -> None:
-    data = definition(tools__manage=True, approval={"tools": [ref]})
-    parsed = AgentDefinition.from_json(json.dumps(data))
-    assert parsed.approval.tools == (ref,)
-
-
-def test_approval_refuses_manage_refs_when_the_group_is_off() -> None:
-    data = definition(approval={"tools": ["manage.*"]})
-    with pytest.raises(ValidationError, match="'manage' is off"):
-        AgentDefinition.from_json(json.dumps(data))
-
-
-# ------------------------------------------------------------- scope
-
-
 async def test_agent_without_the_group_never_reads_the_data(
     running: Running, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -190,8 +173,6 @@ READ_METHODS = {
     "read_item",
     "search_knowledge",
     "audit",
-    "list_approvals",
-    "get_approval",
     "cost",
     "settings",
     "ha_catalog",
@@ -297,7 +278,9 @@ async def test_unknown_items_give_error_codes(running: Running) -> None:
             {"agent_id": other.id, "turn_id": UNKNOWN},
             "turn_not_found",
         ),
-        ("manage.get_approval", {"request_id": UNKNOWN}, "approval_not_found"),
+        # TASK-159: the approval read tools are retired.
+        ("manage.get_approval", {"request_id": UNKNOWN}, "tool_removed"),
+        ("manage.list_approvals", {"status": "pending"}, "tool_removed"),
         (
             "manage.search_history",
             {"agent_id": UNKNOWN, "query": "x"},
@@ -324,10 +307,7 @@ async def test_inspect_and_rule_tools_return_lists(running: Running) -> None:
         assert result.ok, (tool, result.error)
         assert isinstance(result.data["items"], list), tool
         assert "total" in result.data
-    for tool, args in (
-        ("manage.list_invocations", {"agent_id": other.id}),
-        ("manage.list_approvals", {"status": "pending"}),
-    ):
+    for tool, args in (("manage.list_invocations", {"agent_id": other.id}),):
         result = await running.call(admin, tool, args)
         assert result.ok, (tool, result.error)
         assert result.data == {"items": []}, tool
@@ -523,19 +503,6 @@ async def test_manage_dry_run_reads_and_records(h: Harness) -> None:
     assert entry.status == "ok"
 
 
-async def test_manage_approval_ref_holds_the_call(h: Harness) -> None:
-    agent = await h.agent(tools__manage=True, approval={"tools": ["manage.get_agent"]})
-    result = await h.call(agent, "manage.get_agent", {"agent_id": UNKNOWN})
-    # The harness has no approval gate.
-    assert result.error_code == "approval_unavailable"
-    assert h.manage.calls == []
-    result = await h.call(agent, "manage.list_agents", {})
-    assert result.ok, result.error
-
-
-# ------------------------------------------------------------ seeded data
-
-
 async def _sql(db: Database, statement: str, *args: Any) -> None:
     def run(conn: sqlite3.Connection) -> None:
         conn.execute(statement, args)
@@ -545,7 +512,7 @@ async def _sql(db: Database, statement: str, *args: Any) -> None:
 
 async def _seed(running: Running, other: Agent) -> dict[str, str]:
     """A rule with a backtest and a trial, an invocation with a turn whose
-    input and request hold the API key, and a pending approval request."""
+    input and request hold the API key."""
     ctx = ToolContext(other, invocation_id=None)
     executor = running.tools.executor()
     created = await executor.execute(
@@ -567,7 +534,6 @@ async def _seed(running: Running, other: Agent) -> dict[str, str]:
         "backtest": "b" * 32,
         "invocation": "c" * 32,
         "turn": "d" * 32,
-        "approval": "e" * 32,
     }
     now = datetime.now(UTC).isoformat()
 
@@ -630,20 +596,6 @@ async def _seed(running: Running, other: Agent) -> dict[str, str]:
         rule_id,
         ids["invocation"],
         now,
-    )
-    await _sql(
-        running.db,
-        "INSERT INTO approval_requests (id, created_at, expires_at, agent_id,"
-        " agent_version, invocation_id, tool, summary, request, approvers, status)"
-        " VALUES (?, ?, ?, ?, ?, ?, 'ha.call_service', 'Agent asks.', ?, '[]',"
-        " 'pending')",
-        ids["approval"],
-        now,
-        now,
-        other.id,
-        other.version,
-        ids["invocation"],
-        json.dumps({"domain": "light", "service": "turn_on"}),
     )
     return ids
 
@@ -716,15 +668,6 @@ async def test_detail_tools_read_seeded_data(running: Running) -> None:
     )
     assert result.error_code == "turn_not_found"
 
-    result = await running.call(
-        admin, "manage.get_approval", {"request_id": ids["approval"]}
-    )
-    assert result.ok, result.error
-    assert result.data["status"] == "pending"
-    assert result.data["answers"] == []
-    result = await running.call(admin, "manage.list_approvals", {})
-    assert [a["id"] for a in result.data["items"]] == [ids["approval"]]
-
 
 async def test_history_and_trace_never_show_a_key(running: Running) -> None:
     admin, other = await _setup(running)
@@ -774,9 +717,8 @@ async def test_history_search_charges_the_searching_agent(
 
 
 def test_choices_match_the_api_constants() -> None:
-    from hagent_app.approvals.api import STATUSES  # noqa: PLC0415
     from hagent_app.inspection.api import INVOCATION_STATUSES, PATHS  # noqa: PLC0415
-    from hagent_app.tools.manage import ApprovalsArgs, InvocationsArgs  # noqa: PLC0415
+    from hagent_app.tools.manage import InvocationsArgs  # noqa: PLC0415
 
     def choices(model: Any, name: str) -> set[str]:
         annotation = model.model_fields[name].annotation
@@ -785,7 +727,6 @@ def test_choices_match_the_api_constants() -> None:
 
     assert choices(InvocationsArgs, "status") == INVOCATION_STATUSES
     assert choices(InvocationsArgs, "path") == PATHS
-    assert choices(ApprovalsArgs, "status") == STATUSES
 
 
 async def test_manage_redacts_the_same_secrets_as_inspect(running: Running) -> None:

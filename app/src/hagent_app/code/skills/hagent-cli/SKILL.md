@@ -15,8 +15,6 @@ The app runs each call as a call from your code:
 - The scope check of the tool applies. An out-of-scope call fails, and HA
   never gets it.
 - The audit log records each call, also a read.
-- A call that needs approval fails at once with `approval_required`. A
-  command cannot wait for a person.
 - LLM and decision calls count toward your daily budget.
 
 ## Safety defaults
@@ -124,7 +122,7 @@ EOF
 ## When `hagent` is missing
 
 The program comes with the client library of your environment. The app
-updates the client library at its start, with no approval, and the next
+updates the client library at its start, and the next
 turn prompt shows a `client_updated` entry. When `hagent` is still
 missing, ask the operator once: post the question in the chat and pin it
 with `self__pin`.

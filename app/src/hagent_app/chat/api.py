@@ -1,9 +1,7 @@
 """The chat routes of the management API (``docs/api.md``, "Chat").
 
 The ``IngressGuard`` middleware checks every request first, as for every
-other management route. The chat routes take no approver: the chat answers
-an approval request through ``POST api/approvals/{id}/answer``, which
-takes the HA user only from the Ingress header.
+other management route.
 """
 
 from __future__ import annotations

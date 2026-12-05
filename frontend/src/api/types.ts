@@ -220,7 +220,6 @@ export interface AgentDefinition {
   };
   knowledge: KnowledgeAttachment[];
   retrieval: { mode: RetrievalMode; result_count: number; token_limit: number };
-  approval: { tools: string[]; services: string[]; entities: string[] };
   assist: { enabled: boolean };
   budget: {
     /** null: the default agent budget of the settings. */
@@ -757,17 +756,6 @@ export interface PriceOverride {
   cache_write_lifetimes?: Partial<Record<CacheLifetime, number>> | null;
 }
 
-export interface ApprovalSettings {
-  approvers: string[];
-  /**
-   * API-only approvers (TASK-144): they answer only through the management
-   * API and get no notification. Missing in rows from before TASK-144.
-   */
-  api_approvers?: string[];
-  notify_services: Record<string, string[]>;
-  timeout_seconds: number;
-}
-
 /** Who gets a notice of a new pin of a code agent (TASK-158). */
 export interface PinNotifySettings {
   /** HA user IDs: the app sends to the mobile app phones of each person. */
@@ -782,7 +770,6 @@ export interface SettingValues {
   price_overrides: Record<string, PriceOverride> | null;
   genai_prices_auto_update: boolean | null;
   decision_models: ModelRef[] | null;
-  approvals: ApprovalSettings | null;
   review_prompt: string | null;
   summary_instructions: string | null;
   default_cache_lifetime: CacheLifetime | null;
@@ -803,8 +790,6 @@ export interface SettingValues {
   repo_git_warning_mb: number | null;
   /** The refusal fallback model of code agents (TASK-90), or "off". */
   refusal_fallback_model: DecisionModelRef | "off" | null;
-  /** The judge model of the guarded files of code agents (TASK-109). */
-  guard_judge_model: DecisionModelRef | null;
   /** The installation list of allowed models (TASK-109): patterns of
    * `<provider>/<model>`, or null for each model. */
   allowed_models: string[] | null;
@@ -941,7 +926,7 @@ export interface HaUsers {
   users: HaUser[];
 }
 
-// Inspect (docs/api.md, "Inspect", "Rules" and "Approvals")
+// Inspect (docs/api.md, "Inspect" and "Rules")
 
 export type InvocationStatus =
   | "queued"
@@ -1261,7 +1246,6 @@ export interface Trace {
     detail: string | null;
     cost_usd: number;
   }[];
-  approvals: { id: string; tool: string; status: string }[];
   cost: TraceCost;
 }
 
@@ -1285,7 +1269,6 @@ export interface Permissions {
   };
   tools: { name: string; group: string }[];
   knowledge: { store_id: string; access: StoreAccess }[];
-  approval: { tools: string[]; services: string[]; entities: string[] };
   denied: AuditEntry[];
 }
 
@@ -1508,81 +1491,10 @@ export interface RuleCoverage {
   }[];
 }
 
-export type ApprovalStatus =
-  | "pending"
-  | "accepted"
-  | "rejected"
-  | "answered"
-  | "timeout"
-  | "failed"
-  | "cancelled"
-  | "expired";
-
-/** A question of an operator request (TASK-86). */
-export interface OperatorQuestion {
-  question: string;
-  options: { label: string; description?: string | null }[];
-  multi_select?: boolean;
-  allow_text?: boolean;
-}
-
-/** The answer of an operator question. */
-export interface OperatorAnswer {
-  selected: string[];
-  text: string | null;
-}
-
-export interface ApprovalRequest {
-  id: string;
-  status: ApprovalStatus;
-  agent_id: string;
-  agent_version: number;
-  invocation_id: string | null;
-  tool: string;
-  summary: string;
-  request: unknown;
-  approvers: string[];
-  targets: string[];
-  problems: string[];
-  created_at: string;
-  expires_at: string;
-  finished_at: string | null;
-  answered_by: string | null;
-  answered_via: string | null;
-  reason: string | null;
-  /** The change of a manage call, or null for other tools. */
-  diff?: ApprovalDiff | null;
-  /** `chat`: the request waits in the chat, and no phone gets it. */
-  channel?: "notify" | "chat";
-  /** `async`: an operator request; nothing waits for it (TASK-86). */
-  mode?: "wait" | "async";
-  kind?: "call" | "question";
-  origin?: "turn" | "code" | null;
-  question?: OperatorQuestion | null;
-  answer?: OperatorAnswer | null;
-  result?: unknown;
-  delivered_at?: string | null;
-  can_answer?: boolean;
-  answers?: {
-    received_at: string;
-    decision: string;
-    user_id: string | null;
-    via: string;
-    outcome: string;
-  }[];
-}
-
 // Chat (docs/api.md, "Chat")
 
 export type ChatStatus =
-  | "queued"
-  | "pending"
-  | "running"
-  | "waiting_approval"
-  | "ok"
-  | "budget"
-  | "failed"
-  | "cancelled";
+  "queued" | "pending" | "running" | "ok" | "budget" | "failed" | "cancelled";
 
 export interface ChatToolCall {
   seq: number;
@@ -1592,52 +1504,6 @@ export interface ChatToolCall {
   error_code: string | null;
   result: string;
   result_cut: boolean;
-}
-
-/** One changed field of a manage change (task-31.2). */
-export interface ApprovalDiffChange {
-  path: string;
-  old: unknown;
-  new: unknown;
-  /**
-   * A unified diff of a long text: one item for each diff line, with no
-   * line break in it.
-   */
-  unified?: string[];
-}
-
-/**
- * The change of a held `manage` call against the current state. The app
- * computes it from the payload that runs after an accept.
- */
-export interface ApprovalDiff {
-  action: string;
-  target: {
-    kind: string;
-    id?: string | null;
-    name?: string;
-    agent_id?: string;
-    agent_name?: string;
-    store_name?: string;
-    path?: string;
-    version?: number;
-  };
-  changes: ApprovalDiffChange[];
-}
-
-export interface ChatApproval {
-  id: string;
-  status: ApprovalStatus;
-  tool: string;
-  summary: string;
-  created_at: string;
-  expires_at: string;
-  finished_at: string | null;
-  answered_by: string | null;
-  reason: string | null;
-  /** The change of a manage call, or null for other tools. */
-  diff?: ApprovalDiff | null;
-  channel: "chat";
 }
 
 /** One invocation in the chat timeline, of any source. */
@@ -1657,7 +1523,6 @@ export interface ChatMessage {
   turn_id: string | null;
   stop_reason: string | null;
   tool_calls: ChatToolCall[];
-  approvals: ChatApproval[];
   cost_usd: number;
   /** The sender of a message from a peer agent (task-55), else null. */
   peer?: {

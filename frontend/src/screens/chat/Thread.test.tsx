@@ -1,10 +1,4 @@
-import {
-  act,
-  fireEvent,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { keys } from "../../api/queries";
@@ -12,7 +6,6 @@ import type { ChatEntry, ChatMessage } from "../../api/types";
 import { AGENT_ID, fakeApi, makeAgent } from "../../test/fakeApi";
 import { layout } from "../../test/layout";
 import { renderApp } from "../../test/render";
-import { FakeWebSocket } from "../../test/setup";
 
 const CHAT = `/api/agents/${AGENT_ID}/chat`;
 
@@ -45,7 +38,6 @@ function entry(n: number): ChatMessage {
     turn_id: id(n),
     stop_reason: null,
     tool_calls: [],
-    approvals: [],
     cost_usd: 0.001,
   };
 }
@@ -417,28 +409,5 @@ describe("Chat thread with a long history", () => {
     expect(rowTop(same) - scroller().scrollTop).toBe(offset);
     // The older pages did not start again.
     expect(calls.filter((c) => c.path.endsWith("before=170"))).toHaveLength(1);
-  });
-
-  it("refetches the older pages when an approval changes", async () => {
-    const { calls } = historyApi(400);
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    expect(await screen.findByText("Reply 399")).toBeInTheDocument();
-    scrollTo(0);
-    await waitFor(() => {
-      expect(calls.filter((c) => c.path.endsWith("before=370"))).toHaveLength(
-        1,
-      );
-    });
-    const socket = FakeWebSocket.instances[0];
-    if (!socket) throw new Error("no socket");
-    act(() => {
-      socket.emit({ topic: "events", action: "ready", id: "" });
-      socket.emit({ topic: "approvals", action: "answered", id: "x" });
-    });
-    await waitFor(() => {
-      expect(calls.filter((c) => c.path.endsWith("before=370"))).toHaveLength(
-        2,
-      );
-    });
   });
 });

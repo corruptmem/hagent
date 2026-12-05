@@ -33,8 +33,6 @@ The rules, for an ancestor at distance ``d`` (1 for the parent):
   budget, the sandbox limits and the schedule limits are not higher.
   ``guardrails.sub_agent_depth`` is at most the ancestor's depth minus
   ``d``: an ancestor with depth 0 cannot have a sub-agent there.
-- Approvals: each approval rule of the ancestor that can apply to the
-  sub-agent also applies to it.
 
 Each error has the API error form (``loc``, ``msg``, ``type``) with the
 type ``exceeds_parent``.
@@ -59,7 +57,7 @@ if TYPE_CHECKING:
 ERROR_TYPE = "exceeds_parent"
 # The most live sub-agents of one parent, and the most live sub-agents in
 # the whole tree below a top agent. A guard against a loop that creates
-# sub-agents; the budget and the approvals are the main limits.
+# sub-agents; the budget is the main limit.
 MAX_SUB_AGENTS = 20
 MAX_TREE_SUB_AGENTS = 50
 _LEVELS = {"none": 0, "read": 1, "control": 2, "admin": 3}
@@ -488,45 +486,6 @@ def inherit_limits(data: dict[str, Any], parent: AgentDefinition) -> dict[str, A
     return data
 
 
-def required_approvals(
-    child: AgentDefinition, parent: AgentDefinition
-) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
-    """The approval rules of ``parent`` that can apply to ``child``.
-
-    Tool references count when the child has their tool group on. Services
-    and entities count when the child can call services or has outputs.
-    """
-    tools = tuple(
-        ref for ref in parent.approval.tools if child.tools.enabled(ref.split(".")[0])
-    )
-    ha_calls = child.tools.ha.level != "none" or bool(child.outputs)
-    services = parent.approval.services if ha_calls else ()
-    entities = parent.approval.entities if ha_calls else ()
-    return tools, services, entities
-
-
-def _check_approvals(
-    child: AgentDefinition, parent: AgentDefinition, name: str
-) -> list[dict[str, Any]]:
-    tools, services, entities = required_approvals(child, parent)
-    errors: list[dict[str, Any]] = []
-    for key, needed, own in (
-        ("tools", tools, child.approval.tools),
-        ("services", services, child.approval.services),
-        ("entities", entities, child.approval.entities),
-    ):
-        missing = [value for value in needed if value not in own]
-        if missing:
-            errors.append(
-                _error(
-                    ["approval", key],
-                    f"{name} needs approval for {', '.join(missing)}; the "
-                    "sub-agent must need it too",
-                )
-            )
-    return errors
-
-
 def bound_errors(
     child: AgentDefinition,
     parent: AgentDefinition,
@@ -546,7 +505,6 @@ def bound_errors(
         + _check_io(child, parent, name)
         + _check_knowledge(child, parent, name, own_store_id)
         + _check_limits(child, parent, name, distance)
-        + _check_approvals(child, parent, name)
     )
 
 
@@ -559,7 +517,7 @@ def child_definition_data(
     groups, the peer lists, Assist,
     the outputs, the inputs and the minimum wake-up are off, the nesting
     depth is one less, and the private store of the parent is not attached
-    (the sub-agent gets its own). The approval rules stay. The caller sets
+    (the sub-agent gets its own). The caller sets
     the name, the instructions, the model and the skills.
     """
     data = parent.to_data()
@@ -578,14 +536,6 @@ def child_definition_data(
         a for a in data["knowledge"] if a["store_id"] != parent_store_id
     ]
     data["skills"] = []
-    approval = data["approval"]
-    approval["tools"] = [
-        r for r in approval["tools"] if r.split(".")[0] not in {"manage", "peer"}
-    ]
-    if parent.tools.ha.level == "none":
-        # The parent can have these for its outputs; the sub-agent has none.
-        approval["services"] = []
-        approval["entities"] = []
     return data
 
 

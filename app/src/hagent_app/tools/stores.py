@@ -431,19 +431,6 @@ class PeerAccess(Protocol):
         ...
 
 
-class OperatorAccess(Protocol):
-    """Asynchronous requests to the operator, for the operator tools
-    (TASK-86). ``approvals/desk.py`` (``OperatorDesk``) implements it. Each
-    method acts; a tool calls it only in ``run``. A refusal raises
-    ``ToolUnavailableError``."""
-
-    async def request_call(
-        self, ctx: Any, tool: str, arguments: dict[str, Any]
-    ) -> dict[str, Any]:
-        """Run one call of the code tool set with a deferred approval."""
-        ...
-
-
 class PinAccess(Protocol):
     """The pins of chat messages of the context agent, for the pin tools
     (TASK-158). ``pins/component.py`` (``PinsComponent``) implements it.

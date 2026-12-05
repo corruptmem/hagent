@@ -30,7 +30,6 @@ const ASSIST = hexId(0xa001, 4);
 const HOUSE = hexId(0xb001, 1);
 const SKILL = hexId(0x5c01, 1);
 const RULE = hexId(0xe001, 2);
-const APPROVAL = hexId(0xd001, 2);
 const NOW = Date.parse("2026-11-30T12:00:00Z");
 
 /** [name, path] of each screen. A function path reads IDs in the page. */
@@ -52,8 +51,6 @@ const SCREENS = [
   ["inspect-permissions", "inspect/permissions"],
   ["inspect-changes", "inspect/changes"],
   ["inspect-cost", "inspect/cost"],
-  ["inspect-approvals", "inspect/approvals"],
-  ["inspect-approval", `inspect/approvals/${APPROVAL}`],
   ["settings", "settings"],
   ["code-chat", `agents/${HEATING}/chat`],
   ["code-folder", `agents/${HEATING}/code?path=src%2Fheating`],
@@ -80,7 +77,6 @@ const SCREENS = [
       `agents/${HEATING}/invocations?trace=${await firstInvocation(page, HEATING, "conversation")}`,
   ],
   ["code-cost", `agents/${HEATING}/cost`],
-  ["code-approvals", `agents/${HEATING}/approvals`],
   ["code-outputs", `agents/${HEATING}/outputs`],
   ["code-output-history", `agents/${HEATING}/outputs?output=flow_target`],
   ["code-schedules", `agents/${HEATING}/schedules`],

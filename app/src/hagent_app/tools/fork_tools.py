@@ -82,7 +82,7 @@ class SelfFork(Tool):
         "history and does 'task' off your main thread, for long work such "
         "as a review. You get the fork_id at once; nothing waits for the "
         "fork, and your later invocations are not blocked. The fork has your "
-        "tools, scopes, approvals and budget. Its turns do not go into your "
+        "tools, scopes and budget. Its turns do not go into your "
         "main history: when it ends, your history gets a short marker with "
         "the fork ID, the status, the cost and the start of the result. Use "
         "memory.search or memory.read_turn to read the fork in full. The "

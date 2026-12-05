@@ -34,7 +34,7 @@ from hagent_app.workspace import component as component_module
 from hagent_app.workspace import files as files_module
 from hagent_app.workspace.files import disk_size
 from hagent_app.workspace.output import encode_rows, history_rows, statistics_rows
-from helpers.tools import Harness, RecordingGate, harness
+from helpers.tools import Harness, harness
 
 AGENT = "a" * 32
 OTHER = "b" * 32
@@ -588,23 +588,6 @@ async def test_save_to_store_refuses_binary_data(h: Harness) -> None:
     )
     assert result.error_code == "not_text"
     assert h.knowledge.calls == []
-
-
-@pytest.mark.parametrize("ref", ["knowledge", "knowledge.write", "workspace"])
-async def test_knowledge_approval_rules_apply_to_save_to_store(
-    tmp_path: Path, ref: str
-) -> None:
-    async with harness(tmp_path, approval=RecordingGate(False)) as h:
-        agent = await h.agent(**WS, approval__tools=[ref])
-        assert agent.private_store is not None and h.workspaces is not None
-        await h.workspaces.for_agent(agent).write_bytes("r.md", b"x")
-        result = await h.call(
-            agent,
-            "workspace.save_to_store",
-            {"path": "r.md", "store_id": agent.private_store.id, "store_path": "r.md"},
-        )
-        assert result.error_code == "approval_rejected"
-        assert h.knowledge.calls == []
 
 
 async def test_workspace_group_is_off_by_default(h: Harness) -> None:
@@ -1224,59 +1207,6 @@ async def test_workspace_tools_deny_a_hard_link(h: Harness) -> None:
         assert result.error_code == "workspace_path", (tool, result.error)
     assert h.knowledge.calls == []
     assert not (ws.root / "c.txt").exists()
-
-
-class _ChangingGate:
-    """An approval gate that accepts, after it changes the file."""
-
-    def __init__(self, path: Path | None) -> None:
-        self.path = path
-        self.requests: list[dict[str, Any]] = []
-
-    async def request(self, ctx: Any, tool: str, prepared: Any) -> bool:
-        self.requests.append(dict(prepared.request))
-        if self.path is not None:
-            self.path.write_text("other content\n")
-        return True
-
-
-async def test_save_to_store_fails_if_the_file_changes_during_approval(
-    tmp_path: Path,
-) -> None:
-    # L1: the approval covers the content, not only the path.
-    gate = _ChangingGate(None)
-    async with harness(tmp_path, approval=gate) as h:
-        agent = await h.agent(**WS, approval__tools=["workspace.save_to_store"])
-        assert agent.private_store is not None and h.workspaces is not None
-        ws = h.workspaces.for_agent(agent)
-        await ws.write_bytes("r.md", b"approved\n")
-        gate.path = ws.root / "r.md"
-        result = await h.call(
-            agent,
-            "workspace.save_to_store",
-            {"path": "r.md", "store_id": agent.private_store.id, "store_path": "r.md"},
-        )
-        assert result.error_code == "approval_stale", result.error
-        assert h.knowledge.calls == []
-        [request] = gate.requests
-        assert request["content_chars"] == len("approved\n")
-        assert len(request["content_sha256"]) == 64
-
-
-async def test_save_to_store_writes_the_approved_content(tmp_path: Path) -> None:
-    gate = _ChangingGate(None)
-    async with harness(tmp_path, approval=gate) as h:
-        agent = await h.agent(**WS, approval__tools=["workspace.save_to_store"])
-        assert agent.private_store is not None and h.workspaces is not None
-        await h.workspaces.for_agent(agent).write_bytes("r.md", b"approved\n")
-        result = await h.call(
-            agent,
-            "workspace.save_to_store",
-            {"path": "r.md", "store_id": agent.private_store.id, "store_path": "r.md"},
-        )
-        assert result.ok, result.error
-        assert h.knowledge.written == {(agent.private_store.id, "r.md"): "approved\n"}
-        assert result.data["content_sha256"] == gate.requests[0]["content_sha256"]
 
 
 def _orphan(ws: AgentWorkspace, folder: str = "", size: int = 900_000) -> Path:

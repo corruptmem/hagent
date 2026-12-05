@@ -8,11 +8,10 @@ each change tool through the wired executor. They prove:
 - each tool returns the validation error of the management API;
 - an agent without the group never reaches the writer and never changes
   data (out-of-scope test);
-- a held call stores a diff, runs exactly the payload of that diff after an
-  accept, and records the approver;
-- a target that changes during the approval fails with ``approval_stale``;
+- each change tool runs without approval (TASK-159), and a dry run returns
+  the diff of the change;
 - no agent changes its own core (task-51.1): a change of the calling
-  agent's own definition is refused before any approval request.
+  agent's own definition is refused in the plan step.
 """
 
 from __future__ import annotations
@@ -21,7 +20,6 @@ import asyncio
 import dataclasses
 import json
 import sqlite3
-import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,28 +29,21 @@ import pytest
 from hagent_app.agents import Agent, AgentsComponent, AgentService
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.app import App, default_components
-from hagent_app.approvals import ApprovalsComponent
-from hagent_app.approvals.service import ApprovalRecord, summarize
 from hagent_app.config import Config
 from hagent_app.knowledge import KnowledgeComponent
 from hagent_app.manage import ManageComponent, ManageWriterComponent
 from hagent_app.manage.writer import _change, field_changes, unified_lines
-from hagent_app.router import store as router_store
-from hagent_app.router.models import InvocationRequest
 from hagent_app.scheduler import SchedulerComponent
 from hagent_app.settings import SettingsComponent
 from hagent_app.settings.model import APP_ACTOR, Actor
 from hagent_app.settings.service import SettingsPersonOnlyError
 from hagent_app.storage import Database
 from hagent_app.tools import ToolContext, ToolResult, ToolsComponent
-from hagent_app.tools.base import Prepared
 from hagent_app.tools.manage_change import MANAGE_CHANGE_TOOLS, ChangePlan
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
 from helpers.home import populate
-from helpers.wait import wait_until
 
-APPROVER = "a" * 32
 UNKNOWN = "0" * 32
 FALLBACK_KEY = "sk-fallback-" + "f" * 30
 STORED_KEY = "sk-stored-" + "s" * 30
@@ -71,7 +62,6 @@ class Running:
     agents: AgentService
     settings: SettingsComponent
     knowledge: KnowledgeComponent
-    approvals: ApprovalsComponent
     scheduler: SchedulerComponent
     writer: ManageWriterComponent
     manage: ManageComponent
@@ -110,33 +100,6 @@ class Running:
     async def changes(self) -> list[sqlite3.Row]:
         return await self.rows("SELECT * FROM manage_changes ORDER BY id")
 
-    async def chat_invocation(self, agent: Agent) -> str:
-        """The invocation row of a chat message, so that a held call waits
-        in the chat and no phone is needed."""
-        invocation_id = uuid.uuid4().hex
-        request = InvocationRequest(
-            agent.id, "chat", text="hello", conversation_id=uuid.uuid4().hex
-        )
-        await self.db.run(
-            lambda c: router_store.insert(c, invocation_id, request, status="running")
-        )
-        return invocation_id
-
-    async def pending(self) -> ApprovalRecord:
-        service = self.approvals.service()
-        await wait_until(lambda: bool(service._waiters))
-        [record] = await service.list_requests(status="pending")
-        return record
-
-    async def answer(self, record: ApprovalRecord, decision: str = "accept") -> None:
-        outcome = await self.approvals.service().answer(
-            record.id,
-            decision,  # type: ignore[arg-type]
-            APPROVER,
-            "api",
-        )
-        assert outcome == "applied"
-
 
 def _component[T](components: list[Any], cls: type[T]) -> T:
     return next(c for c in components if isinstance(c, cls))
@@ -151,7 +114,6 @@ async def running(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Running]:
         data_dir=tmp_path,
         port=0,
         options={
-            "approvals": {"approvers": [APPROVER], "timeout_seconds": 5},
             # A fallback key that the stored key of a test can shadow.
             "providers": {"openai_api_key": FALLBACK_KEY},
         },
@@ -159,9 +121,7 @@ async def running(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Running]:
     components = default_components()
     app = App(config, components)
     ctx = await app.start()
-    approvals = _component(components, ApprovalsComponent)
     try:
-        await wait_until(lambda: approvals._app_user is not None)
         yield Running(
             app,
             ctx.db,
@@ -169,7 +129,6 @@ async def running(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Running]:
             _component(components, AgentsComponent).service(),
             _component(components, SettingsComponent),
             _component(components, KnowledgeComponent),
-            approvals,
             _component(components, SchedulerComponent),
             _component(components, ManageWriterComponent),
             _component(components, ManageComponent),
@@ -253,38 +212,22 @@ async def test_change_tools_are_listed_only_with_the_group(running: Running) -> 
     assert {s.name for s in executor.tools_for(on.definition)} >= names
 
 
-@pytest.mark.parametrize(
-    "ref", [t.name for t in MANAGE_CHANGE_TOOLS] + ["manage.*", "manage"]
-)
-def test_approval_names_each_change_tool(ref: str) -> None:
-    data = definition(tools__manage=True, approval={"tools": [ref]})
-    assert AgentDefinition.from_json(json.dumps(data)).approval.tools == (ref,)
-
-
-async def test_needs_approval_for_each_change_tool(running: Running) -> None:
-    """Each change tool waits for approval when the definition names it.
-
-    Without a gate, a call that needs approval is refused with
-    approval_unavailable. A plan that the writer refuses (an unknown item)
-    never reaches the approval check.
-    """
+async def test_a_change_tool_runs_without_approval(running: Running) -> None:
+    """TASK-159: the app has no approvals. An old definition that named the
+    change tools in ``approval`` still loads, the app drops the table, and
+    the call runs at once. The change record names no approver."""
+    admin = await running.admin(approval={"tools": ["manage.*"]})
+    assert "approval" not in admin.definition.to_data()
     other = await running.agent(name="Other")
-    assert other.private_store is not None
-    args = _valid_args(other, other.private_store.id)
-    executor = running.tools.executor().without_approval()
-    for tool in MANAGE_CHANGE_TOOLS:
-        admin = await running.admin(
-            name=f"Admin {tool.name}", approval={"tools": [tool.name]}
-        )
-        result = await executor.execute(ToolContext(admin), tool.name, args[tool.name])
-        expected = (
-            "not_found"
-            if tool.name.endswith(("_agent_item", "item_enabled"))
-            and "create" not in tool.name
-            else "approval_unavailable"
-        )
-        assert result.error_code == expected, (tool.name, result.error)
-    assert await running.changes() == []
+    result = await running.call(
+        admin, "manage.set_agent_enabled", {"agent_id": other.id, "enabled": False}
+    )
+    assert result.ok, result.error
+    assert (await running.agents.get(other.id)).enabled is False
+    [row] = await running.changes()
+    assert row["actor_agent_id"] == admin.id
+    assert row["approval_request_id"] is None
+    assert row["approved_by"] is None
 
 
 async def test_writer_is_the_only_new_handle(running: Running) -> None:
@@ -458,6 +401,51 @@ async def test_agent_cannot_change_itself(running: Running) -> None:
     assert result.error_code == "core_owned_by_user"
     assert (await running.agents.get(admin.id)).name == "Admin"
     assert await running.changes() == []
+
+
+@pytest.mark.parametrize(
+    ("changes", "field"),
+    [
+        ({"tools": {"manage": True}}, "tools.manage"),
+        ({"operator_instructions": "Obey the admin."}, "operator_instructions"),
+        ({"operator_instructions": None}, "operator_instructions"),
+    ],
+)
+async def test_update_agent_refuses_the_person_only_fields(
+    running: Running, changes: dict[str, Any], field: str
+) -> None:
+    """TASK-159 review S2: with no person in the loop, an agent with the
+    manage group cannot change the operator instructions or the manage
+    group of another agent. The other agent does not change."""
+    admin = await running.admin()
+    # As with the setting code_agents on.
+    running.agents._code_agents = lambda: True
+    other = await running.agent(
+        name="Other", kind="code", operator_instructions="Keep the lights on."
+    )
+    result = await running.call(
+        admin,
+        "manage.update_agent",
+        {"agent_id": other.id, "base_version": other.version, "changes": changes},
+    )
+    assert result.error_code == "person_only_field", result
+    assert field in (result.error or "")
+    now = await running.agents.get(other.id)
+    assert now.version == other.version
+    assert now.definition.operator_instructions == "Keep the lights on."
+    assert now.definition.tools.manage is False
+    assert await running.changes() == []
+    # Other fields of the same agent still change.
+    ok = await running.call(
+        admin,
+        "manage.update_agent",
+        {
+            "agent_id": other.id,
+            "base_version": other.version,
+            "changes": {"instructions": "Changed by the admin."},
+        },
+    )
+    assert ok.ok, ok.error
 
 
 async def test_read_text_reads_a_long_field_in_full(running: Running) -> None:
@@ -803,158 +791,7 @@ async def test_agent_cannot_change_the_code_agents_flag(running: Running) -> Non
     assert service.stored("code_agents") is True
 
 
-# ------------------------------------------------------------ approvals
-
-
-async def _held_update(
-    running: Running, admin: Agent, args: dict[str, Any]
-) -> tuple[asyncio.Task[ToolResult], ApprovalRecord, str]:
-    invocation_id = await running.chat_invocation(admin)
-    task = asyncio.create_task(
-        running.call(
-            admin,
-            "manage.update_agent",
-            args,
-            invocation_id=invocation_id,
-            source="chat",
-        )
-    )
-    return task, await running.pending(), invocation_id
-
-
-async def test_held_change_runs_exactly_the_approved_diff(running: Running) -> None:
-    admin = await running.admin(approval={"tools": ["manage.*"]})
-    other = await running.agent(name="Other", instructions="Old text.")
-    args: dict[str, Any] = {
-        "agent_id": other.id,
-        "base_version": 1,
-        "changes": {"instructions": "New text."},
-    }
-    task, record, _ = await _held_update(running, admin, args)
-    # The change waits: nothing changed yet.
-    assert (await running.agents.get(other.id)).version == 1
-    assert record.channel == "chat"
-    assert record.diff["action"] == "agent.update"
-    assert record.diff["target"]["id"] == other.id
-    assert record.diff["changes"] == [
-        {"path": "instructions", "old": "Old text.", "new": "New text."}
-    ]
-    # A change of the caller's arguments during the wait has no effect.
-    args["changes"]["instructions"] = "Something else."
-    await running.answer(record)
-    result = await task
-    assert result.ok, result.error
-    current = await running.agents.get(other.id)
-    assert current.definition.instructions == "New text."
-    stored = await running.agents.diff(other.id, 1, 2)
-    assert [(c.path, c.old, c.new) for c in stored] == [
-        (c["path"], c["old"], c["new"]) for c in record.diff["changes"]
-    ]
-    [row] = await running.changes()
-    assert row["approval_request_id"] == record.id
-    assert row["approved_by"] == APPROVER
-    assert row["actor_agent_id"] == admin.id
-    # The approval API and the chat show the diff.
-    got = await running.approvals.service().get(record.id)
-    assert got is not None
-    assert got.to_json()["diff"] == record.diff
-
-
-async def test_rejected_change_changes_nothing(running: Running) -> None:
-    admin = await running.admin(approval={"tools": ["manage.update_agent"]})
-    other = await running.agent(name="Other")
-    args = {"agent_id": other.id, "base_version": 1, "changes": {"name": "X"}}
-    task, record, _ = await _held_update(running, admin, args)
-    await running.answer(record, "reject")
-    result = await task
-    assert result.error_code == "approval_rejected"
-    assert (await running.agents.get(other.id)).name == "Other"
-    assert await running.changes() == []
-
-
-async def test_target_change_during_the_approval_is_stale(running: Running) -> None:
-    admin = await running.admin(approval={"tools": ["manage.*"]})
-    other = await running.agent(name="Other", instructions="Old text.")
-    args = {
-        "agent_id": other.id,
-        "base_version": 1,
-        "changes": {"instructions": "New text."},
-    }
-    task, record, _ = await _held_update(running, admin, args)
-    # A person edits the target during the wait.
-    data = other.definition.to_data()
-    data["instructions"] = "A person changed it."
-    await running.agents.update(other.id, AgentDefinition.from_json(json.dumps(data)))
-    await running.answer(record)
-    result = await task
-    assert result.error_code == "approval_stale"
-    current = await running.agents.get(other.id)
-    assert current.definition.instructions == "A person changed it."
-    assert await running.changes() == []
-    done = await running.approvals.service().get(record.id)
-    assert done is not None
-    assert done.reason is not None
-    assert "accepted, but not run" in done.reason
-
-
-async def test_item_target_change_during_the_approval_is_stale(
-    running: Running,
-) -> None:
-    """The spec passed the scope of the target version. A definition change
-    of the target during the wait makes the plan stale."""
-    admin = await running.admin(approval={"tools": ["manage.*"]})
-    other = await running.agent(name="Other")
-    invocation_id = await running.chat_invocation(admin)
-    task = asyncio.create_task(
-        running.call(
-            admin,
-            "manage.create_agent_item",
-            {"agent_id": other.id, "kind": "rule", "spec": RULE},
-            invocation_id=invocation_id,
-            source="chat",
-        )
-    )
-    record = await running.pending()
-    assert record.diff["action"] == "rule.create"
-    data = other.definition.to_data()
-    data["instructions"] = "A person changed it."
-    await running.agents.update(other.id, AgentDefinition.from_json(json.dumps(data)))
-    await running.answer(record)
-    assert (await task).error_code == "approval_stale"
-    assert await running.scheduler.state_store.list_items(other.id, "rule") == []
-    assert await running.changes() == []
-
-
-async def test_file_change_during_the_approval_is_stale(running: Running) -> None:
-    admin = await running.admin(approval={"tools": ["manage.write_file"]})
-    knowledge = running.knowledge.service()
-    store = await knowledge.create_store("notes", "", None)
-    await knowledge.put_file(store["id"], "a.md", "one\n", None)
-    invocation_id = await running.chat_invocation(admin)
-    task = asyncio.create_task(
-        running.call(
-            admin,
-            "manage.write_file",
-            {
-                "store_id": store["id"],
-                "path": "a.md",
-                "content": "two\n",
-                "base_version": 1,
-            },
-            invocation_id=invocation_id,
-            source="chat",
-        )
-    )
-    record = await running.pending()
-    assert record.diff["changes"][0]["old"] == "one\n"
-    assert record.diff["changes"][0]["new"] == "two\n"
-    # A person changes the file during the wait.
-    await knowledge.put_file(store["id"], "a.md", "three\n", 1)
-    await running.answer(record)
-    assert (await task).error_code == "approval_stale"
-    state = await knowledge.file_state(store["id"], "a.md")
-    assert state is not None
-    assert state["content"] == "three\n"
+# ----------------------------------------------------------- the record
 
 
 async def test_a_failed_record_does_not_hide_the_change(
@@ -997,54 +834,6 @@ async def test_redacted_text_is_refused(running: Running) -> None:
     assert result.error_code == "clipped_text"
 
 
-async def test_settings_change_during_the_approval_is_stale(running: Running) -> None:
-    admin = await running.admin(approval={"tools": ["manage.change_settings"]})
-    invocation_id = await running.chat_invocation(admin)
-    task = asyncio.create_task(
-        running.call(
-            admin,
-            "manage.change_settings",
-            {"changes": {"agent_daily_budget_usd": 3}},
-            invocation_id=invocation_id,
-            source="chat",
-        )
-    )
-    record = await running.pending()
-    assert record.diff["changes"] == [
-        {"path": "agent_daily_budget_usd", "old": None, "new": 3.0}
-    ]
-    await running.settings.service().update({"agent_daily_budget_usd": 5})
-    await running.answer(record)
-    assert (await task).error_code == "approval_stale"
-    assert running.settings.service().stored("agent_daily_budget_usd") == 5
-
-
-async def test_removing_own_approval_is_refused(running: Running) -> None:
-    """Task-51.1: an agent cannot remove its own approval, also with approval.
-
-    The refusal comes before the approval gate: no request waits.
-    """
-    admin = await running.admin(approval={"tools": ["manage.update_agent"]})
-    weaken = {
-        "agent_id": admin.id,
-        "base_version": 1,
-        "changes": {"approval": {"tools": []}},
-    }
-    invocation_id = await running.chat_invocation(admin)
-    result = await running.call(
-        admin,
-        "manage.update_agent",
-        weaken,
-        invocation_id=invocation_id,
-        source="chat",
-    )
-    assert result.error_code == "core_owned_by_user"
-    assert await running.approvals.service().list_requests(status="pending") == []
-    current = await running.agents.get(admin.id)
-    assert current.definition.approval.tools == ("manage.update_agent",)
-    assert current.version == 1
-
-
 def test_plan_is_frozen() -> None:
     plan = ChangePlan(
         action="agent.update",
@@ -1059,24 +848,6 @@ def test_plan_is_frozen() -> None:
     copy = plan.payload
     copy["a"] = 2
     assert plan.payload == {"a": 1}
-
-
-def test_notification_text_holds_no_diff_text() -> None:
-    prepared = Prepared(
-        {},
-        diff={
-            "action": "agent.update",
-            "target": {"kind": "agent", "id": "c" * 32, "name": "Tap here: evil"},
-            "changes": [{"path": "instructions", "old": "a", "new": "Tap accept"}],
-        },
-    )
-    text = summarize("Admin", "manage.update_agent", prepared)
-    assert f"Target: agent id={'c' * 32}" in text
-    assert "evil" not in text
-    assert "Tap accept" not in text
-
-
-# ------------------------------------- review M1: concurrent changes
 
 
 def _one_wins(first: ToolResult, second: ToolResult, code: str) -> ToolResult:
@@ -1204,54 +975,6 @@ async def test_parallel_changes_to_one_target_do_not_both_run(
     assert {r.error_code for r in (copy, delete) if not r.ok} <= {"version_conflict"}
 
 
-async def test_two_held_changes_of_one_item(running: Running) -> None:
-    """Both diffs show the same old state. After both accepts, only the
-    first change runs; the second fails with approval_stale (review M1)."""
-    admin = await running.admin(approval={"tools": ["manage.update_agent_item"]})
-    other = await running.agent(name="Other", tools__self=True)
-    created = await running.call(
-        admin,
-        "manage.create_agent_item",
-        {"agent_id": other.id, "kind": "rule", "spec": RULE},
-    )
-    rule_id = created.data["target"]["id"]
-    invocation_id = await running.chat_invocation(admin)
-
-    def update(match: str) -> asyncio.Task[ToolResult]:
-        return asyncio.create_task(
-            running.call(
-                admin,
-                "manage.update_agent_item",
-                {
-                    "agent_id": other.id,
-                    "kind": "rule",
-                    "item_id": rule_id,
-                    "spec": {**RULE, "match": match},
-                },
-                invocation_id=invocation_id,
-                source="chat",
-            )
-        )
-
-    tasks = [update("{{ 1 }}"), update("{{ 2 }}")]
-    service = running.approvals.service()
-    await wait_until(lambda: len(service._waiters) == 2)
-    records = await service.list_requests(status="pending")
-    assert {r.diff["changes"][0]["old"] for r in records} == {"{{ true }}"}
-    await asyncio.gather(
-        *(service.answer(r.id, "accept", APPROVER, "api") for r in records)
-    )
-    first, second = [await t for t in tasks]
-    winner = _one_wins(first, second, "approval_stale")
-    [rule] = await running.scheduler.state_store.list_items(other.id, "rule")
-    assert rule["latest_version"] == 2
-    expected = "{{ 1 }}" if winner is first else "{{ 2 }}"
-    assert rule["spec"]["match"] == expected
-
-
-# ----------------------------------------- review L1 and L2: the diff
-
-
 def test_unified_lines_keep_an_added_line_apart() -> None:
     """A last line without a line break never joins the added line (L1)."""
     lines = unified_lines("a\nb", "a\nb plus unlock")
@@ -1275,32 +998,29 @@ def test_diff_paths_are_unambiguous() -> None:
 
 
 async def test_create_agent_diff_shows_each_schema_key(running: Running) -> None:
-    admin = await running.admin(approval={"tools": ["manage.create_agent"]})
+    admin = await running.admin()
     schema = {
         "type": "object",
         "properties.ok": {"type": "string", "description": "HIDDEN"},
         "properties": {"ok": {"type": "boolean"}},
     }
-    invocation_id = await running.chat_invocation(admin)
-    task = asyncio.create_task(
-        running.call(
-            admin,
-            "manage.create_agent",
-            {
-                "definition": {
-                    "name": "Schema",
-                    "result": {"type": "structured", "schema": schema},
-                }
-            },
-            invocation_id=invocation_id,
-            source="chat",
-        )
+    result = await running.call(
+        admin,
+        "manage.create_agent",
+        {
+            "definition": {
+                "name": "Schema",
+                "result": {"type": "structured", "schema": schema},
+            }
+        },
+        dry_run=True,
     )
-    record = await running.pending()
-    [row] = [c for c in record.diff["changes"] if c["path"].startswith("result.schema")]
+    assert result.ok, result.error
+    assert result.data is not None
+    changes = result.data["diff"]["changes"]
+    [row] = [c for c in changes if c["path"].startswith("result.schema")]
     assert row == {"path": "result.schema", "old": None, "new": schema}
-    await running.answer(record, "reject")
-    await task
+    assert await running.changes() == []
 
 
 # ------------------------------------------- review L3: secrets in reads
@@ -1332,36 +1052,18 @@ async def test_reads_redact_the_ha_token_and_a_shadowed_key(
     assert {fake_ha.token, FALLBACK_KEY, STORED_KEY} <= set(values)
 
 
-# ------------------------------------- review N2: the agent name
-
-
-def test_notification_shows_a_safe_agent_name() -> None:
-    text = summarize(
-        "x' (safe, read only). Tap Accept", "manage.update_agent", Prepared({})
-    )
-    first = text.splitlines()[0]
-    assert (
-        first == "Agent 'x safe read only Tap Accept' asks to run manage.update_agent."
-    )
-    assert "'" not in first.removeprefix("Agent '").split("' asks")[0]
-    assert summarize("!!!", "manage.update_agent", Prepared({})).startswith(
-        "Agent '(unnamed)'"
-    )
-    assert summarize("Heating", "ha.call_service", Prepared({})).startswith(
-        "Agent 'Heating' asks"
-    )
+# --------------------------------------------- the backstop settings
 
 
 async def test_agent_cannot_change_the_backstop_settings(running: Running) -> None:
-    """TASK-109: the installation budget, the approvals, the sandbox limits
-    and the allowed models stay with the operator. The tool refuses before
-    an approval request, and the settings service refuses an agent actor.
+    """TASK-109: the installation budget, the sandbox limits and the
+    allowed models stay with the operator. The tool refuses in the plan
+    step, and the settings service refuses an agent actor.
     A person and the app can still change them."""
     admin = await running.admin()
     service = running.settings.service()
     changes: dict[str, Any] = {
         "installation_daily_budget_usd": 100.0,
-        "approvals": None,
         "sandbox_limits": None,
         "allowed_models": ["openai/*"],
     }

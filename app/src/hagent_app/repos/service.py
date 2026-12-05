@@ -123,9 +123,6 @@ REPACK_DAY = timedelta(hours=20)
 # The outer UID of an agent (``SandboxUids.uid_for``), or None: the files
 # then keep the UID of the app (tests and development).
 type OwnerSource = Callable[[str], Awaitable[int | None]]
-# The hook after an agent commit: agent ID and commit SHA to the entries of
-# the change requests of that commit.
-type AfterCommit = Callable[[str, str], Awaitable[list[dict[str, Any]]]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -353,10 +350,6 @@ class RepoService:
         self._reader = AgentReader(db)
         self._envs = envs or EnvStore(db)
         self._locks: dict[str, asyncio.Lock] = {}
-        # Called after each agent commit with the agent ID and the new
-        # commit SHA (``agent_git.commit``). It returns the entries of the
-        # change requests of the commit (TASK-66.9). It must not raise.
-        self.after_commit: AfterCommit | None = None
         # The accepted bytes of the guarded paths of an agent (TASK-109,
         # ``GuardChecker.view``). ``None``: no guard; the consumers read the
         # tree. It takes no lock, so a caller may hold the repository lock.
@@ -661,8 +654,8 @@ class RepoService:
                 changed.append(path)
         if restored:
             await self._record(agent.id, restored, approved_files)
-        # The writes of the app are accepted (TASK-109): the judge of the
-        # guarded paths never sees them as a change of the agent.
+        # The writes of the app are accepted (TASK-109): the diff check of
+        # the guarded paths never sees them as a change of the agent.
         edits: dict[str, Callable[[bytes | None], bytes | None]] = {
             path: functools.partial(_same, data)
             for path, data in approved_files.items()

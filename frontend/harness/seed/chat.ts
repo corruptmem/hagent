@@ -11,7 +11,6 @@ import type {
   TranscriptTurn,
 } from "../../src/api/transcript";
 import { AGENTS, ASSIST, ENERGY, HEATING } from "./agents";
-import { APPROVAL_PENDING } from "./inspect";
 import { DAY, HOUR, MINUTE, NOW, hexId, iso, pick, rng, round } from "./util";
 
 const random = rng(4);
@@ -48,7 +47,7 @@ const REPLIES = [
   "The peak on Tuesday was **4.1 kW** at 18:40. The oven and the hall heater ran at the same time for 25 minutes.\n\n- Oven: 2.4 kW\n- Heater: 1.5 kW\n- Base load: 0.2 kW",
   "Done. The hall light is on at 80 %.",
   "The forecast gives about **6.8 kWh** of solar yield tomorrow, with sun from 10:00 to 14:00.",
-  "I asked for an approval to unlock the back door.",
+  "The back door is locked.",
   "I wrote `reports/2026-11.md` with the month summary (412 words).",
 ];
 
@@ -153,7 +152,6 @@ function message(agent: string, n: number, at: number): ChatMessage {
     turn_id: `turn-${String(n)}`,
     stop_reason: null,
     tool_calls: tools,
-    approvals: [],
     cost_usd: round(0.0008 + random() * 0.03),
     review: source === "review" ? "wake_up" : null,
   };
@@ -190,42 +188,24 @@ const TIMELINES: Record<string, ChatEntry[]> = {
   [ENERGY]: timeline(ENERGY, 160),
   [ASSIST]: (() => {
     const t = timeline(ASSIST, 60);
-    // The newest turn waits for an approval in the chat.
+    // The newest turn runs: it reads the state of the back door.
     t.unshift({
       ...message(ASSIST, 999, NOW - 2 * MINUTE),
       source: "chat",
-      text: "Unlock the back door, I am in the garden.",
-      status: "waiting_approval",
+      text: "Is the back door locked? I am in the garden.",
+      status: "running",
       invocation_status: "running",
       finished_at: null,
       reply: null,
       tool_calls: [
         {
           seq: 1,
-          tool: "ha.call_service",
-          arguments: {
-            domain: "lock",
-            service: "unlock",
-            target: { entity_id: "lock.back_door" },
-          },
+          tool: "ha.get_state",
+          arguments: { entity_id: "lock.back_door" },
           ok: true,
           error_code: null,
-          result: "Waiting for an approval.",
+          result: '{"state": "locked"}',
           result_cut: false,
-        },
-      ],
-      approvals: [
-        {
-          id: APPROVAL_PENDING,
-          status: "pending",
-          tool: "ha.call_service",
-          summary: "Run lock.unlock on lock.back_door.",
-          created_at: iso(NOW - 2 * MINUTE),
-          expires_at: iso(NOW + 8 * MINUTE),
-          finished_at: null,
-          answered_by: null,
-          reason: null,
-          channel: "chat",
         },
       ],
       cost_usd: 0.0031,

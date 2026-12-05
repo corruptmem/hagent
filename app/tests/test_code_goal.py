@@ -57,13 +57,16 @@ class Link:
         self.fail = fail
         self.asked: list[str] = []
         self.withdrawn: list[str] = []
+        # The pins that the operator answered (TASK-159). "boom": the read
+        # fails.
+        self.replied: set[str] = set()
 
     async def _count(self) -> int:
         return self.open
 
     async def _ask(self, question: str) -> str | None:
         if self.fail:
-            msg = "no approval service"
+            msg = "no pins component"
             raise RuntimeError(msg)
         self.asked.append(question)
         return f"q{len(self.asked)}"
@@ -71,8 +74,16 @@ class Link:
     async def _withdraw(self, request_id: str) -> None:
         self.withdrawn.append(request_id)
 
+    async def _answered(self, pin_id: str) -> bool:
+        if "boom" in self.replied:
+            msg = "the pin store failed"
+            raise RuntimeError(msg)
+        return pin_id in self.replied
+
     def link(self) -> GoalOperator:
-        return GoalOperator(self._count, self._ask, self._withdraw)
+        return GoalOperator(
+            self._count, self._ask, self._withdraw, answered=self._answered
+        )
 
 
 async def _state(
@@ -443,7 +454,7 @@ async def test_a_stall_asks_the_operator_once(tmp_path: Path) -> None:
     assert (goal.status, goal.escalation_request) == ("escalated", "q1")
     assert link.asked == [
         "The agent paused its goal: no milestone progress in 1 turns. Goal: "
-        "Warm What should the agent do now? Your answer resumes the goal."
+        "Warm What should the agent do now? Your reply to this pin resumes the goal."
     ]
     assert goal.history[-1].event == "escalated"
     assert ESCALATE_GAP.format(turns=1) in state.prompt_text()
@@ -466,6 +477,29 @@ async def test_a_stall_asks_the_operator_once(tmp_path: Path) -> None:
     assert resumed.goal is not None
     assert (resumed.goal.status, resumed.goal.escalation_request) == ("active", "")
     assert link.withdrawn == ["q1"]
+
+
+@pytest.mark.parametrize(
+    ("replied", "status"),
+    [({"q1"}, "active"), ({"other"}, "escalated"), ({"boom"}, "escalated")],
+)
+async def test_an_answered_stall_pin_resumes_the_goal_at_start(
+    tmp_path: Path, replied: set[str], status: str
+) -> None:
+    """TASK-159: at turn start the goal reads its stall pin. A reply or an
+    unpin of the operator resumes the goal. A reply to another pin does not,
+    and a failed read leaves the goal paused."""
+    link = Link()
+    ctx = SimpleNamespace(retry=0, max_retries=3)
+    state = await _state(tmp_path, link, stall_turns=1)
+    await state.verify(ctx)  # type: ignore[arg-type]
+    await state.end(ok=True)
+    link.replied = replied
+    later = await _state(tmp_path, link, stall_turns=1, turn=2)
+    assert later.goal is not None
+    assert later.goal.status == status
+    if status == "active":
+        assert later.goal.escalation_request == ""
 
 
 async def test_new_instructions_withdraw_the_stall_question(tmp_path: Path) -> None:

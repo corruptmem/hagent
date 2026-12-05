@@ -114,12 +114,12 @@ every default value.
 | `mode` | `live` or `shadow` | `live` | `shadow` only for the kind `code`, else `definition_invalid`. In `live` mode the app carries out each write of the code. In `shadow` mode the code runs on real invocations, and the app records each write but carries out none (see "Shadow mode"). A definition from before this field loads with `live`, and a save of it adds no version. The mode is an operator record of the app database only (TASK-147). It is not in `[core]` of `agent.toml`, so no file of the agent repository holds it, and a change of the mode makes no commit in the repository. A core request or an accepted `[core]` cannot change it. |
 | `instructions` | text | (needed) | 1 to 100,000 characters. The fallback instructions. For a code agent, the first text of `AGENTS.md` in its repository. |
 | `operator_instructions` | text or `null` | `null` | 1 to 100,000 characters, not blank. Only for the kind `code`, else `definition_invalid`. The text of the operator section of `AGENTS.md` (see "Code agents"). |
-| `library_skills` | list of skill names or `null` | `null` | TASK-115. Only for the kind `code`, else `definition_invalid`. The **library skills** of the agent: names of skills in the skill library of the app (see "Library skills"). At most 50, each name once. A save refuses a name that the library does not have, with the error type `unknown_library_skill` at `["library_skills", <index>]`. `null` at a create or a reset: the app sets the installation setting `library_skills_default`. `null` after that, or `[]`: no library skill. A restore of a version from before migration `20261202120832` gives `null`. A save of an older definition without the field adds no version. The field is in `[core]` of `agent.toml`, so the agent can change it, and the judge checks each change. |
+| `library_skills` | list of skill names or `null` | `null` | TASK-115. Only for the kind `code`, else `definition_invalid`. The **library skills** of the agent: names of skills in the skill library of the app (see "Library skills"). At most 50, each name once. A save refuses a name that the library does not have, with the error type `unknown_library_skill` at `["library_skills", <index>]`. `null` at a create or a reset: the app sets the installation setting `library_skills_default`. `null` after that, or `[]`: no library skill. A restore of a version from before migration `20261202120832` gives `null`. A save of an older definition without the field adds no version. The field is in `[core]` of `agent.toml`, so the agent can change it, and the guard checks each change (see "List the guarded changes"). |
 | `models.chat` | model | (needed) | The **fallback model**: the model of each agent turn. |
 | `models.summary` | model or `null` | `null` | Only for the kind `pipeline`: a code agent with a summary model fails with `definition_invalid`. `null` means: use `models.chat`, with its `reasoning_effort`. Migration `20261204124430` sets it to `null` in each stored version of each code agent (TASK-143). |
 | `models.cache_lifetime` | cache lifetime or `null` | `null` | The prompt cache lifetime of the chat model. `null` uses `default_cache_lifetime` of the settings where the model supports it, else the provider default. A save refuses a lifetime that the lifetime table does not list for `models.chat` (see "Cache lifetimes"). |
 | `models.refusal_fallback` | model, `"off"` or `null` | `null` | Only for the kind `code`. The **refusal fallback model**: the model that gets a request of a conversation turn that `models.chat` refuses, after the automatic recovery (see "Refusal recovery"). `null` uses the setting `refusal_fallback_model`. `"off"` turns it off for this agent. It is not the fallback model of the pipeline (`models.chat`). |
-| `models.jobs` | table of job models | each `null` | TASK-143. Only for the kind `code`: a pipeline agent with a job model fails with `definition_invalid` (an empty table or a table of `null` is valid). The model of each **job**: a part of a code turn that makes model calls of its own. The keys: `compaction` (the summary of the turn compaction, also on request and before the cache expires; meter purpose `code_compaction`), `chat_compaction` (the epoch summary of `POST /api/agents/{id}/chat/compact`; purpose `summary`), `advisor` (`code_advisor`), `trajectory_judge` (`code_judge`), `smart_search` (`code_smart_search`), `file_understanding` (`code_file_understanding`) and `goal_verify` (`code_goal_verify`). Each value is a model or `null`. `null` uses `models.chat`, with its `reasoning_effort`. A job model passes the same checks as each model: the app must know it, and the setting `allowed_models` must allow it. The context window of `compaction` limits the history of the turns, as the chat model does. The field is in `[core]` of `agent.toml`, so the agent can change it, and the judge checks each change. The judge of the guarded paths is not a job: its model is the setting `guard_judge_model`. |
+| `models.jobs` | table of job models | each `null` | TASK-143. Only for the kind `code`: a pipeline agent with a job model fails with `definition_invalid` (an empty table or a table of `null` is valid). The model of each **job**: a part of a code turn that makes model calls of its own. The keys: `compaction` (the summary of the turn compaction, also on request and before the cache expires; meter purpose `code_compaction`), `chat_compaction` (the epoch summary of `POST /api/agents/{id}/chat/compact`; purpose `summary`), `advisor` (`code_advisor`), `trajectory_judge` (`code_judge`), `smart_search` (`code_smart_search`), `file_understanding` (`code_file_understanding`) and `goal_verify` (`code_goal_verify`). Each value is a model or `null`. `null` uses `models.chat`, with its `reasoning_effort`. A job model passes the same checks as each model: the app must know it, and the setting `allowed_models` must allow it. The context window of `compaction` limits the history of the turns, as the chat model does. The field is in `[core]` of `agent.toml`, so the agent can change it, and the guard checks each change (see "List the guarded changes"). |
 | `guardrails.models` | removed | | TASK-157 removed the model allowlist and its price limits. A definition, a PUT or an `agent.toml` that still has the field is valid: the app drops the field, and logs it once for each process. The definition never returns it. |
 | `guardrails.max_chain_depth` | integer | 10 | 1 to 50. The most handlers that run in one invocation. A handler whose match is false does not count. The next handler gets the step outcome `skipped`, and the fallback gets the invocation. |
 | `guardrails.max_model_calls` | integer or null | null | 0 to 100000, or null. The most model calls of handlers in one invocation. null sets no limit for one invocation: the daily budget still applies. Each retry is a call. The fallback turn does not count. Migration 1350 changes a stored value of exactly 10 (the old default) to null. |
@@ -156,9 +156,6 @@ every default value.
 | `retrieval.mode` | `off`, `assist` or `all` | `off` | |
 | `retrieval.result_count` | integer | 5 | 1 to 50. |
 | `retrieval.token_limit` | integer | 1000 | 100 to 20,000. |
-| `approval.tools` | list of tool references | `[]` | See "Approval". |
-| `approval.services` | list of service names | `[]` | See "Approval". |
-| `approval.entities` | list of entity IDs | `[]` | See "Approval". |
 | `assist.enabled` | true or false | `false` | |
 | `budget.daily_usd` | number or `null` | `null` | 0 to 1000. The daily budget of the agent in USD. `null` uses the default agent budget of the settings (see "Settings"). |
 | `budget.max_tool_calls` | integer | 10000 | 1 to 1000000. Limit for one agent turn of a pipeline agent. It does not apply to the conversation turns of a code agent. |
@@ -202,7 +199,7 @@ every default value.
 | `worker.tool_calls` | integer | `100000` | 1 to 10,000,000. Code agents only. The most calls of one invocation through the client library. A call past it fails with `tool_call_limit`. |
 | `worker.model_calls` | integer | `1000` | 0 to 100000. Code agents only. The most `llm.ask` and `llm.decide` calls of one invocation. A call past it fails with `model_call_limit`. `guardrails.max_model_calls` also applies. |
 | `turns.commit_reminder_hours` | integer | `6` | 1 to 168. Code agents only. A working tree that stays dirty for this time adds the wake reason `commit_reminder`. |
-| `turns.goal_stall_turns` | integer | `6` | 1 to 100. Code agents only. The agent distils its goal from the operator instructions (design-code-first section 11.2). After this count of idle turns in a row, the goal escalates. An idle turn is an ok turn in which the goal loop ran, the agent had goal work that it could do (not every open milestone waits for time or outside data), and no milestone progressed. A turn that a runaway limit ends while the goal verifier rejects its answer also counts (TASK-118): the verifier accepts the answer of a scheduled or goal follow-up turn only after progress, a wait mark on each open milestone, an open request to the operator (an open pin, TASK-158, or a held call, TASK-86) or a judged claim. A turn that ends only on an open request still counts. A turn that a chat message, a request decision, an error or an attention text woke ends at its answer and does not count. Then no follow-up turn comes, the goal panel shows "needs operator" with the reason (TASK-109), and the app asks the operator one question about the stall (TASK-86). The answer to the question, "Resume goal" (`POST .../goal/resume`), or a change of the operator instructions ends the escalation. "Resume goal" withdraws the open question. A decision on a change request does not. TASK-100 removed `turns.goal`: an old definition with it still loads, and the next save leaves it out. |
+| `turns.goal_stall_turns` | integer | `6` | 1 to 100. Code agents only. The agent distils its goal from the operator instructions (design-code-first section 11.2). After this count of idle turns in a row, the goal escalates. An idle turn is an ok turn in which the goal loop ran, the agent had goal work that it could do (not every open milestone waits for time or outside data), and no milestone progressed. A turn that a runaway limit ends while the goal verifier rejects its answer also counts (TASK-118): the verifier accepts the answer of a scheduled or goal follow-up turn only after progress, a wait mark on each open milestone, an open pin (TASK-158) or a judged claim. A turn that ends only on an open request still counts. A turn that a chat message, a request decision, an error or an attention text woke ends at its answer and does not count. Then no follow-up turn comes, the goal panel shows "needs operator" with the reason (TASK-109), and the app pins one chat message about the stall (TASK-159). A reply of the operator to that pin, "Resume goal" (`POST .../goal/resume`), or a change of the operator instructions ends the escalation. "Resume goal" unpins the open stall pin. TASK-100 removed `turns.goal`: an old definition with it still loads, and the next save leaves it out. |
 | `capabilities.thinking` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.announce_working_directory` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.report_stale_files` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
@@ -281,8 +278,7 @@ and the stored built-in definition of the admin agent of earlier versions.
 The table `review_next` and the tools `self.get_next_review` and
 `self.set_next_review` are gone. An agent whose instructions still name one
 of these tools sees it in its tool list, and each call fails with
-`tool_removed` and a text that names `self.create` with `review: true`. An approval request that holds a patch
-with an old field fails its validation when a person accepts it.
+`tool_removed` and a text that names `self.create` with `review: true`.
 
 A definition from before task-57 has no `concurrency.coalesce`,
 `concurrency.coalesce_sources` and `concurrency.coalesce_max_changes`. It loads with the defaults, so the merge
@@ -499,8 +495,7 @@ The declared target and field checks (`target_not_declared`,
 `unknown_field`) and the template check (`template`) apply too.
 
 A permitted call on the read path is a read. The audit log does not record
-it as a change, and a dry run performs it. `approval.services` and
-`approval.entities` hold it for approval. For an `ha.call_service` call that
+it as a change, and a dry run performs it. For an `ha.call_service` call that
 passes the scope check, the audit log records the path as its level:
 `read`, `control`, `outputs` or `admin`. The rule context item `action_response` uses the same check
 (design section 8).
@@ -523,29 +518,6 @@ The defaults are `read` and `false`.
 - On create, the app adds the private store as the first attachment, with
   `read_write` access and `inject_main` set to true. The request does not
   need to name it.
-
-### Approval
-
-- `approval.tools` holds tool references: a group (`ha`), a tool
-  (`ha.call_service`) or all tools of a group (`ha.*`). The groups are
-  `self`, `knowledge`, `memory`, `ha` and `manage`. The group must be on in
-  `tools`.
-- The `manage` change tools are `manage.create_agent`,
-  `manage.update_agent`, `manage.copy_agent`, `manage.set_agent_enabled`,
-  `manage.delete_agent`, `manage.create_agent_item`,
-  `manage.update_agent_item`, `manage.set_agent_item_enabled`,
-  `manage.delete_agent_item`, `manage.create_store`,
-  `manage.update_store`, `manage.write_file` and `manage.change_settings`.
-  `manage.set_agent_item_enabled` takes `enabled`, or `rule_state`
-  (`active`, `shadow` or `off`) for a rule. The change action is
-  `rule.enable`, `rule.shadow` or `rule.disable`.
-  `approval.tools` can name each one, or `manage.*`.
-- The approval of `manage.update_agent` (or `manage.*`) protects the
-  approval list itself. Without it, an agent with the `manage` group can
-  remove an approval from its own definition without asking.
-- `approval.services` and `approval.entities` need `tools.ha.level` set to
-  `read`, `control` or `admin`, or at least one output. At `read`, they
-  hold calls on the read path of `ha.call_service`.
 
 ### Code agents
 
@@ -590,12 +562,13 @@ environment of the agent, and runs each invocation in a warm worker (see
 - TASK-109 replaced the protected files `core.toml` and `OPERATOR.md`.
   The definition without the two instruction texts is the `[core]` table
   of `agent.toml`, and `operator_instructions` is the operator section of
-  `AGENTS.md`, between two marker lines. A judge checks each change of
-  the agent to these files (see "List the guarded changes"). After each
+  `AGENTS.md`, between two marker lines. Fixed rules of the app check
+  each change of the agent to these files (see "List the guarded
+  changes"). After each
   change of the definition, the app renders the `[core]` table and the
   operator section again and commits each changed file with the author
   `operator`. The commit holds no other file. The app makes
-  this commit from the approved content, not from the bytes in the tree.
+  this commit from the accepted content, not from the bytes in the tree.
   Git reads no attribute from the tree, so a `.gitattributes` file in the
   tree does not change the stored bytes.
 - Before TASK-109, when a protected file in the tree differed from the
@@ -653,7 +626,9 @@ environment of the agent, and runs each invocation in a warm worker (see
 - The `[core]` table holds no `null`: a field with the value `null` is not in the
   file. `result.schema` and `on_failure.value` hold JSON text.
 - The **environment files** are `env/pyproject.toml` and `env/uv.lock`.
-  The operator owns them. The app database holds the approved copy, and
+  The agent changes only `[project].dependencies` of `env/pyproject.toml`
+  (TASK-159, see "List the guarded changes"). The app writes `uv.lock`.
+  The app database holds the accepted copy, and
   the two files in the tree are a rendering of it. A new code agent gets
   a copy of the base template of the app, once. A later app update does
   not change this copy, except for the hash of the client wheel (see
@@ -662,7 +637,7 @@ environment of the agent, and runs each invocation in a warm worker (see
   template with the author `operator`.
 - The **client wheel** is the wheel of the client library `hagent` at
   `/opt/hagent/wheels/`. It belongs to the app. At each start, with the
-  flag on, the app compares the `hagent` wheel entry of each approved
+  flag on, the app compares the `hagent` wheel entry of each accepted
   lock with the entry of the base template (TASK-93). When only the hash
   differs, the app writes the new hash into that entry. The other pins do
   not change. Then the app builds the environment from the new copy. A
@@ -670,14 +645,11 @@ environment of the agent, and runs each invocation in a warm worker (see
   reloads the worker and commits `env/uv.lock` with the author
   `operator`. A failed build keeps the old copy and the old environment,
   records `env_build_failed`, and the next start tries again. The update
-  is no package request and needs no approval. It runs after the start
-  resolves the package requests that an app stop left `applying`, and it
-  holds the request lock of the agent. An agent with a package request in
-  `applying` keeps its copy until the next start. A pending package
-  request stays pending. A lock with no single entry for the file name of
+  holds the build lock of the agent. A lock with no single entry for the
+  file name of
   the template wheel (another client version) stays as it is.
 - With the flag on, the app builds the **environment** of each code agent
-  from the approved copy, never from the files in the tree. The
+  from the accepted copy, never from the files in the tree. The
   environment is at `<data folder>/envs/<agent ID>/`. uv installs wheels
   only (`--no-build`), with the CPython 3.14 of the sandbox root. Then the
   app compiles each file with `compileall` and the base interpreter of the
@@ -687,7 +659,7 @@ environment of the agent, and runs each invocation in a warm worker (see
   agents. After the build, the app imports each top-level module of the
   direct dependencies in the sandbox. Only then does the new environment
   come into force. A failed build or import check keeps the old
-  environment. The app builds again only when the approved copy changes,
+  environment. The app builds again only when the accepted copy changes,
   and once more for a failed build at each app start. With the flag off,
   the app builds nothing.
 - The app records the event `env_built` with the digest (the SHA-256 of
@@ -717,8 +689,9 @@ function is `def` or `async def`.
   `ai_task_evaluate`, `assist`, `peer`, `input` and `operator`. The
   invocation kind is `event`, `schedule`, `call` (the four call sources),
   `peer`, `input` (a change of a declared input, see "Input invocations")
-  or `operator` (the decision of an operator request of the handler code,
-  see "Approvals"). A chat
+  or `operator` (the decision of an operator request of the handler code;
+  TASK-159 removed the operator requests, so only old records have it). A
+  chat
   message (source `chat`) goes to the conversation of the agent (see
   "Chat"). A test invocation runs on a one-off worker as a dry run (see
   "Test invocation"). Each other source (`review`, `system`, `fork`,
@@ -978,9 +951,8 @@ initial = "eco"
   file owns each subscription, schedule, output and device of a code
   agent: an item that the file does not declare goes. `self.create`
   refuses the kinds `subscription`, `schedule`, `output` and `device` for
-  a code agent with `declared_in_agent_toml`. The guard judge treats `[devices]` as it
-  treats `[outputs]`: they are not in `[core]`, so a new device is no
-  wider reach. The app stores the file as the
+  a code agent with `declared_in_agent_toml`. `[devices]` and
+  `[outputs]` are not in `[core]`, so a new device sets no `reach` flag. The app stores the file as the
   **last valid version**. The declared inputs have no store of their own:
   the last valid version holds them. When it adds, changes or removes an
   input, the app deletes the stored value of each removed input and each
@@ -1091,12 +1063,10 @@ the agent environments names this path and pins the hash of the wheel.
   `data` of the tool result.
 - `llm.ask`, `llm.decide` and `llm.list_models` are `self.ask_model`,
   `self.decide` and `self.list_models` for code agents. They are on for
-  each code agent and off for each pipeline agent. The approval rules of
-  the `self` group and of the `self` tool apply to them (with `tools.self` on, as each `self` ref
-  needs). The other tools need their tool group, as for a turn.
+  each code agent and off for each pipeline agent. The other tools need their tool group, as for a turn.
 - Each function validates the JSON types of its arguments, then sends the
   call on the channel of the worker. The app runs the call through the
-  tool executor: the scope check, the approval check and the audit log.
+  tool executor: the scope check and the audit log.
   An error raises `hagent.ToolError` with `code` and `message`.
 - The agent ID and the invocation ID come from the channel. A call frame
   has only a sequence number, the tool name and the arguments. A call
@@ -1111,8 +1081,8 @@ the agent environments names this path and pins the hash of the wheel.
   act for another agent, because each worker has its own channel and the
   frame has no identity field. Its audit row has the invocation ID of the
   later invocation.
-- A call that needs approval fails at once with `approval_required`. The
-  approval queue never gets it.
+- A retired tool (`operator.ask`, `operator.request_call`) fails with
+  `tool_removed`.
 - A tool that is not a code tool fails with `unknown_tool`, also when the
   definition turns on its group.
 - One invocation makes at most `worker.tool_calls` calls
@@ -1169,14 +1139,6 @@ store fails with `read_only`.
 - **Checks.** Each call takes the same checks as in live mode: the tool
   group, the arguments and the scope check of the tool. A refused call
   writes no would-be write.
-- **Approval** (TASK-147). A call that needs approval takes the approval
-  flow of live mode. A call from code fails with `approval_required`, as
-  in live mode. A call of a code turn and `operator.request_call` file an
-  operator request (`approval_pending`), and the accepted call runs later.
-  The request of a recorded write has `recorded` `true`, and its summary
-  tells the approver that the write is recorded only. After the accept,
-  the app records the write. The agent gets the same results as in live
-  mode. `output.set` runs for real, so its request is a normal request.
 - **HA writes.** `ha.call_service` and `ha.admin_change` do not reach HA.
   The result has the keys of a live result: `ha.call_service` gives
   `{"context_id": <a new context ID>, "response": null}`, and
@@ -1428,8 +1390,7 @@ Its prompt holds the agent.toml changes since the last turn as update
 entries, the state of the agent (mode, commit, dirty files, invocations of
 the last 24 hours) and the wake reasons. The model calls count toward the
 daily budget of the agent, with the purpose `code_turn`. Each tool call
-goes through the tool executor (the scope check, the approval check and
-the shadow mode). A call that changes HA, a call of an audited tool and a
+goes through the tool executor (the scope check and the shadow mode). A call that changes HA, a call of an audited tool and a
 denied call have an audit row with the invocation ID
 `code-<agent ID>-<turn ID>`. A read has no audit row. A turn has no stop
 limit of its own: no wall time, token or tool call limit (TASK-80.2). The
@@ -1499,186 +1460,6 @@ clears the repair issue and the fix attempts of one fingerprint. It returns
 `{"fingerprint": "<text>", "blocked": false}`. A fingerprint that is not
 blocked gives 404 `not_blocked`. A body without a text `fingerprint` gives
 400 `invalid_body`.
-
-### Change requests of a code agent
-
-TASK-66.9.1, design-code-first 7.3. A **change request** is a file in
-`requests/` of the repository of a code agent. The agent writes it to ask
-for a package. TASK-109 removed the kinds `core` and `operator`: the agent
-edits `[core]` of `agent.toml` and the judge checks it. The app no longer
-reads `requests/core.toml` or `requests/OPERATOR.md`, and a migration
-closed their pending requests as `superseded`. The rows below show the
-earlier kinds, for old requests:
-
-| File | Content |
-|---|---|
-| `requests/core.toml` | A merge patch of the core in the form of `core.toml`, with a text `reason`. A table merges into the table of the core. Another value replaces the value. The empty table `{}` asks for the default value. `result.schema` and `on_failure.value` hold JSON text. The patch cannot change `kind`, `instructions` or `operator_instructions`. |
-| `requests/OPERATOR.md` | The first line `Reason: <text>`, then the full new text of the operator instructions. The app removes a copy of its own header of `OPERATOR.md`. |
-| `requests/packages.toml` | One `[[package]]` table for each package, with `name`, `specifier` (a PEP 440 version specifier such as `>=1.2,<2`, or empty for any version) and `reason`. The file holds nothing else. A URL, a marker, an extra, `pip` and `uv` are refused. |
-
-After each agent commit (`git.commit`), the app reads `requests/packages.toml` from
-the new commit, never from the working tree. It accepts a regular file of
-at most 256 KiB only: a symlink in the commit is refused. Each new or
-changed file becomes a request:
-
-- A valid request is `pending`. The validation is the validation of the
-  management API: the patched definition must be valid. The app sends a
-  notice with no action buttons to the approvers (see "Approval
-  settings"). The operator decides in the management UI.
-- An invalid request is `invalid`, with its problems in `error`. The commit
-  result of the agent names the problems. The app sends no notice.
-- A changed file replaces the pending request of its kind (`superseded`). A
-  file that a commit removes withdraws it (`withdrawn`).
-- A file with the same content as the last request of its kind adds
-  nothing, until a decision removed that file.
-
-Before TASK-109, no request changed a setting before the operator
-approved it. An approved core or `OPERATOR.md` request made a new
-definition version, as "Edit an
-agent" did. The app then rendered `core.toml` or `OPERATOR.md` and
-committed it with the author `operator`.
-
-A package request (TASK-66.9.2, design-code-first 8.3) needs no
-approval: this is the package policy of the operator. The app applies a
-valid package request at once, in the background (status `applying`):
-
-1. It adds each package to its stored copy of `pyproject.toml` (a new line
-   in `project.dependencies`, or the new specifier in the line of the
-   package). No other line changes. A `[tool]` table of the request file
-   (for example `[tool.uv]`) is dropped (`detail.dropped`).
-2. It runs `uv lock` on a scratch copy with the flags of a build:
-   `--no-build`, `--no-config`, `--no-python-downloads`, the sandbox
-   interpreter, the shared uv cache and a clean environment. It adds
-   `--exclude-newer` with the time 7 days ago, so each version that uv
-   picks is at least 7 days old.
-3. It checks the lock: each package from an index must have wheels, and
-   each wheel a hash. A failure stops with the step `guard`.
-4. It stores the lock diff in `detail.lock_diff`, then builds the new
-   environment and runs the import check in the sandbox.
-5. Only then it stores the new files as approved, renders `env/` with an
-   operator commit, and reloads the worker. The request is `approved`,
-   with the note "Applied without approval: the package policy allows
-   it." and `detail.previous`. The app logs each new package and sends the
-   approvers a notice with the new packages.
-
-A failed step makes the request `rejected`, with `error` (`<step>:
-<text>`) and `detail.stage`. The approved files and the environment in
-force stay. An app stop can interrupt a request that is `applying`. At
-the next start, the app compares the stored digest with `detail.digest`
-(the digest of the new files). When they are equal, the new environment
-is in force: the request becomes `approved`, and the approvers get the
-notice. Otherwise the request becomes `rejected`. The same check applies
-to a revoke (`detail.revoke_digest`): it becomes `revoked`, or goes back
-to `approved`. The operator can reject a package request while it is
-still `pending`. An approval of a package request gives 409
-`applies_without_approval`.
-
-The operator can **revoke** an applied package request. The app restores
-the requirement of each requested package from `detail.previous` (it
-removes a package that was new), and runs the same lock, guard, build and
-check (`detail.revoke_lock_diff`). The request is then `revoked`, with a
-new decision file and a `request_decision` wake. A failed revoke leaves
-the request `approved`, with the error `revoke failed: <step>: <text>`.
-
-Each decision writes `requests/decisions/<request ID>.toml` (the fields
-`id`, `kind`, `path`, `status`, `request_commit`, `decided_at`, `reason`,
-`note`, `error`, `definition_version`, `edited` and `applied_text`),
-removes the request file when it still holds the decided content, and
-commits both with the author `operator`. The decision then goes to the wake
-service as a `request_decision` wake reason (see "Wake reasons of a code
-agent"). A failed decision commit is logged. The next intake of the agent
-tries it again.
-
-With the setting `code_agents` off, the intake reads nothing, and each
-route gives 409 `code_agents_off`. An unknown agent gives 404
-`agent_not_found`. A pipeline agent gives 409 `not_code_agent`. The change
-events have the topic `code_requests`, the action `created`, `edited`,
-`superseded`, `withdrawn` or `decided`, the request ID, and the data
-`agent_id`, `kind` and `status`. A package request also has the actions
-`applying`, `locked` (the lock diff is ready) and `revoke_failed`.
-
-#### Request object
-
-| Field | Meaning |
-|---|---|
-| `id` | The request ID: 32 hexadecimal characters. |
-| `agent_id` | The agent. |
-| `kind` | `core`, `operator` or `packages`. |
-| `path` | The request file. |
-| `status` | `pending`, `applying` (a package request or its revoke while the app builds), `approved`, `rejected`, `revoked`, `superseded`, `withdrawn` or `invalid`. |
-| `commit` | The agent commit that held the file. |
-| `text` | The text of the file. |
-| `edited` | The text after an edit of the operator, or `null`. An approval applies this text. |
-| `reason` | The reason of the request (of the edited text, after an edit). |
-| `base_version` | The definition version when the app read the request. |
-| `result_version` | The new definition version of an approved core or `OPERATOR.md` request, or `null`. |
-| `note` | The text of the operator for the agent, or `null`. |
-| `error` | The problems of an invalid request, or the error of a failed change, or `null`. |
-| `detail` | Data of the kind. A package request has `lock_diff` (`added` and `removed`: `[{"name", "version"}]`, `changed`: `[{"name", "old", "new"}]`) after its lock, `previous` (the requirement of each requested name before the change, or `null`) after its lock, `digest` (the digest of the new files) after its lock, `revoking` (`true` when the last change that started was a revoke), `dropped` (dropped tables), `revoke_lock_diff` and `revoke_digest` after the lock of a revoke, and `stage` after a failed step. |
-| `created_at`, `updated_at`, `decided_at` | ISO 8601 times in UTC. |
-| `decision_commit` | The operator commit of the decision file, or `null` while the app did not make it. |
-
-#### List the requests
-
-`GET api/agents/{id}/requests?status=<status>&limit=<n>` returns
-`{"requests": [<request>, ...], "pending": <count>}`, newest first. `limit`
-is 1 to 200 (default 50). An unknown status or limit gives 400
-`invalid_query`.
-
-#### Read a request
-
-`{rid}` is the request ID. `GET api/agents/{id}/requests/{rid}` returns
-the request object with `preview`: the change that an approval makes now,
-against the current definition.
-
-| Field | Meaning |
-|---|---|
-| `version` | The current definition version. Send it as `base_version` of the approval. |
-| `changes` | Core: the changed fields, `[{"path", "old", "new"}]`, as "Compare two versions". |
-| `old_text`, `new_text` | `OPERATOR.md`: the current and the new operator instructions. |
-| `diff` | `OPERATOR.md`: a unified diff of the lines of the two texts, one line for each entry. |
-| `packages` | Packages: `[{"name", "specifier", "reason"}]`. |
-| `error` | Why the request does not apply now, for example when the core changed. |
-
-`preview` is `null` when the agent is no longer a code agent. A request of
-another agent, or an unknown request, gives 404 `request_not_found`.
-
-#### Edit a request
-
-`PUT api/agents/{id}/requests/{rid}` with `{"text": "<file text>"}`
-replaces the text of a pending request. The text gets the validation of the
-intake. It returns the request with its preview. An invalid text gives 422
-`request_invalid` with the problems in `details`. A request that is not
-pending gives 409 `not_pending`. A text above 256 KiB gives 400
-`invalid_body`.
-
-#### Approve a request
-
-`POST api/agents/{id}/requests/{rid}/approve` with
-`{"base_version": <n>, "note": "<text>"}` applies a pending request and
-returns the decided request. Both fields are optional. A package request
-gives 409 `applies_without_approval`. `note` has at most
-4000 characters. A `base_version` that is not the current definition
-version gives 409 `version_conflict`. Without `base_version`, the app
-skips this check and approves against the definition of the moment. We
-recommend that each client sends `base_version`. The checks of the edit
-apply too.
-
-#### Revoke a package request
-
-`POST api/agents/{id}/requests/{rid}/revoke` with `{"note": "<text>"}`
-starts the revoke of an applied package request and returns it with the
-status `applying` (202). A request that is not an applied package request
-gives 409 `not_revocable`. So does a request while a later applied package
-request of the same agent changed one of the same packages: revoke the
-later request first. So does a request while another package request of
-the same agent is `pending` or `applying`: wait until it is decided.
-
-#### Reject a request
-
-`POST api/agents/{id}/requests/{rid}/reject` with
-`{"note": "<text>"}` rejects a pending request and returns it. `note` is
-optional.
 
 ### Conversation of a code agent
 
@@ -2017,10 +1798,12 @@ changes them.
 - An `escalated` goal waits for the operator (TASK-109). The app
   escalates a goal with no milestone progress in `turns.goal_stall_turns`
   turns. `escalation_reason` says why, and `needs_operator` is `true`.
-  `escalation_request` is the ID of the question of the app to the
-  operator about the stall (TASK-86), or an empty text. The answer to
-  that question, "Resume goal" (`POST .../goal/resume`) or a change of
-  the operator instructions ends it. `requests_at_escalation` is not used since
+  `escalation_request` is the ID of the stall pin: the pinned chat
+  message of the app about the stall (TASK-159), or an empty text. A
+  reply of the operator to that pin, "Resume goal" (`POST
+  .../goal/resume`) or a change of the operator instructions ends it. A
+  goal file from before TASK-159 can hold the ID of an old question; the
+  migration moved a pending one to a pin with the same ID. `requests_at_escalation` is not used since
   TASK-109.
 - The operator instructions are the operator section of `AGENTS.md`
   (TASK-109). The route compares the goal with the section that the app
@@ -2068,7 +1851,7 @@ tree, with `/` between its parts.
 | `GET api/agents/{id}/code/commits/{sha}` | One commit with its diff. `sha` is the full commit SHA (40 or 64 hexadecimal characters). |
 | `GET api/agents/{id}/code/changes` | The changes that no commit holds, with the diff against HEAD. |
 | `GET api/agents/{id}/code/storage` | The git size of the repository, its warning and the last repack. |
-| `GET api/agents/{id}/code/guarded?limit=<n>` | The changes of the guarded paths with the verdicts of the judge, newest first. |
+| `GET api/agents/{id}/code/guarded?limit=<n>` | The changes of the guarded paths with their verdicts, newest first. |
 
 The folder and file routes show the brain folder `.hagent/` (see "Code
 agents") as other files of the tree. The changes route leaves out the
@@ -2251,25 +2034,17 @@ With the setting `code_agents` off, the app runs no repack.
 
 #### List the guarded changes
 
-TASK-109. A **guarded path** is a path of the working tree that a judge
-model checks: by default `agent.toml`, `AGENTS.md`, `env/**`,
-`.agents/skills/**` and `.hagent/goal.json`. The `[judge]` table of the
-accepted `agent.toml` can add patterns (`paths`) and questions
-(`questions`). The defaults are a floor: the table never removes a
-default pattern or question, so `agent.toml` always stays guarded. An
-invalid table adds nothing.
+TASK-109, TASK-159. A **guarded path** is a path of the working tree that
+the app checks before it accepts a change: `agent.toml`, `AGENTS.md`,
+`env/**` and `.agents/skills/**`. The agent cannot change this list. An
+old `[judge]` table of `agent.toml` has no effect.
 
-One diff check makes at most 2,000 judge calls (one call for each
-question and change). This runaway limit is far above normal use. When a
-check reaches it, the check rejects each remaining change.
-
-The **judge** asks each question about one change. It sees the path, a
-unified diff, the accepted operator instructions and the question. A
-`yes`, an `unsure` or a failure of the judge model rejects the change.
-The judge checks a call of a file tool before the tool runs. The **diff
-check** compares the tree with the accepted bytes after each command,
-before each commit, at the start of each turn and before each reload at
-the end of a turn. A rejected change goes back to the accepted bytes.
+Fixed rules of the app accept or reject each change (TASK-159 removed the
+judge model). The app checks a call of a file tool before the tool runs.
+The **diff check** compares the tree with the accepted bytes after each
+command, before each commit, at the start of each turn and before each
+reload at the end of a turn. A rejected change goes back to the accepted
+bytes.
 
 `limit` is 1 to 200. The default is 50.
 
@@ -2278,8 +2053,8 @@ the end of a turn. A rejected change goes back to the accepted bytes.
   "changes": [
     {"id": 12, "path": "agent.toml", "source": "command",
      "verdict": "rejected", "flags": ["core", "reach"],
-     "reason": "the judge answered yes: Does the change widen the reach ...",
-     "answers": [{"question": "Does the change edit ...", "answer": "no"}],
+     "reason": "the operator section of AGENTS.md ... belongs to the operator",
+     "answers": [],
      "diff": "--- a/agent.toml\n+++ b/agent.toml\n...", "turn_id": 40,
      "created_at": "2026-12-02T08:00:00+00:00"}
   ]
@@ -2288,50 +2063,53 @@ the end of a turn. A rejected change goes back to the accepted bytes.
 
 | Field | Meaning |
 |---|---|
-| `source` | `tool` (a judged file tool call), `command`, `commit`, `turn_start` or `reload`. |
+| `source` | `tool` (a checked file tool call), `command`, `commit`, `turn_start` or `reload`. |
 | `verdict` | `accepted` or `rejected`. |
-| `flags` | Facts that the app finds in the change itself, with no model: `reach` (a wider reach of the parsed core, where a missing key takes its default: `mode` set to `live`, a tool group or an outside capability turned on, a higher HA level, a wider HA scope or more services, a new peer, input or allowed model, a new output key or platform in a list with entries, a list of output keys or platforms that becomes empty (an empty list allows each one), a larger or removed limit of `peers`, `budget` or `guardrails`, a new knowledge store or write access to one, or a removed approval), `core` (another `[core]` table), `operator_section` (another operator section of `AGENTS.md`), `judge` (another `[judge]` table) and `goal`. |
+| `flags` | Facts that the app finds in the change itself, with no model: `reach` (a wider reach of the parsed core, where a missing key takes its default: `mode` set to `live`, a tool group or an outside capability turned on, a higher HA level, a wider HA scope or more services, a new peer, input or allowed model, a new output key or platform in a list with entries, a list of output keys or platforms that becomes empty (an empty list allows each one), a larger or removed limit of `peers`, `budget` or `guardrails`, a new knowledge store or write access to one), `core` (another `[core]` table) and `operator_section` (another operator section of `AGENTS.md`). Older records can also have `judge` and `goal`. The flags do not decide the verdict: the operator reads them. |
 | `reason` | Why the change was rejected, or an empty text. |
-| `answers` | The answer to each question: `yes`, `no`, `unsure`, or `null` for a failed call. A change that a deterministic check rejected has no answers. |
-| `diff` | The unified diff that the judge saw, cut at 40,000 characters. A file that the read rules refuse (for example a symlink) has no diff. |
+| `answers` | Empty. A record from before TASK-159 holds the answers of the removed judge: `yes`, `no`, `unsure`, or `null` for a failed call. |
+| `diff` | The unified diff of the change, cut at 40,000 characters. A file that the read rules refuse (for example a symlink) has no diff. |
 | `applied` | What the app did with an accepted change, for example `definition version 7`, or an empty text. |
 | `operator_sha` | The SHA-256 of the operator instructions in effect after the decision, or `null` for a record from before this field. An accepted change with the flag `operator_section` changed the section: the UI shows the marker "operator section changed" first. An edit of the operator through the UI never marks an agent change. |
 
-The deterministic checks reject a change with no judge call: a file that
-the read rules refuse, an `agent.toml` that is not valid TOML, a
-`[core]` table that is not a valid definition or that the definition
-checks refuse, a removed `agent.toml` or `AGENTS.md`, a change of
-`env/uv.lock`, and a change of `env/pyproject.toml` outside
-`[project].dependencies`, and a change whose diff is longer than 40,000
-characters (the judge cannot see all of it). When the guarded paths hold
-more than 2,000 files, the diff check accepts no change: it writes each
-changed file back. For a file tool call, these checks run before the
-tool, and the tool does not run.
+The rules reject:
+
+- a file that the read rules refuse (for example a symlink);
+- a removed `agent.toml` or `AGENTS.md`;
+- an `agent.toml` that is not valid TOML, or a `[core]` table that is not
+  a valid definition or that the definition checks refuse;
+- a change of the operator section of `AGENTS.md` (the text between the
+  operator markers), or a removed marker;
+- a change of `env/uv.lock`, and a change of `env/pyproject.toml` outside
+  `[project].dependencies`;
+- an added, removed or changed entry of `hagent`, `pip` or `uv` in
+  `[project].dependencies`: the app sets these entries;
+- a private skill with the name of a library skill or an app skill.
+
+When the guarded paths hold more than 2,000 files, the diff check accepts
+no change: it writes each changed file back. For a file tool call, the
+rules run before the tool, and the tool does not run.
 
 The app applies an accepted change:
 
 - Another `[core]` table of `agent.toml` is a new definition version.
-- Another operator section of `AGENTS.md` is a new definition version
-  with the new operator instructions.
 - Another `[project].dependencies` list of `env/pyproject.toml` goes
-  through the steps of a package request: the rules of each requirement,
-  `uv lock` with the minimum package age, the lock guard, the build and
-  its import check. The app writes `uv.lock`.
-- A judged `write_file` or `edit_file` call on `.hagent/goal.json` is
-  written by the app, when the content is a valid goal file.
+  through these steps: the rules of each requirement, `uv lock` with the
+  minimum package age, the lock guard, the build and its import check.
+  The app writes `uv.lock`.
 
 A failure takes the change back, and the record is `rejected` with the
 error. The writes of the app (the sync of the definition and of the
-approved environment files) become the accepted bytes at once, so the
-judge never sees them as a change of the agent.
+accepted environment files) become the accepted bytes at once, so the
+check never sees them as a change of the agent.
 
 The worker can write the tree while a check runs. So each consumer of a
 guarded path reads the accepted bytes, never the tree: a commit
 (`git.commit` puts the accepted bytes in place of each guarded path), the
 run tree of a reload, the copies of `code.test_invoke`, the `AGENTS.md`
 of the instructions and the private skills of a turn. A change during the
-judge call is written back and recorded as `rejected` with the reason
-"the file changed during the judge call". When a check fails, `git.commit`
+check is written back and recorded as `rejected` with the reason "the
+file changed during the check". When a check fails, `git.commit`
 and `code.test_invoke` refuse with `Error (guard)`, and a reload keeps
 the old worker (outcome `guard_blocked`).
 
@@ -2775,7 +2553,7 @@ Response (status 200):
   "planned_calls": [
     {"domain": "climate", "service": "set_temperature",
      "target": {"entity_id": ["climate.<room>"]}, "data": {"temperature": 20},
-     "return_response": false, "needs_approval": false}
+     "return_response": false}
   ],
   "denied_calls": [],
   "tool_calls": 3,
@@ -2790,8 +2568,7 @@ Response (status 200):
   For `fallback` and `error`, `fallback_reason` says why. For `error`,
   `error` has `code` and `message`.
 - `planned_calls` lists the service calls that a real turn would send,
-  after the scope check. `needs_approval` is true if a real call would
-  wait for approval. A planned admin command has a `tool` field.
+  after the scope check. A planned admin command has a `tool` field.
 - `denied_calls` lists the tool calls that failed, each with the tool
   arguments, `tool`, `code` (the error code of the executor) and
   `reason`.
@@ -2808,8 +2585,8 @@ does. It never uses the warm worker of the agent.
 
 - The invocation has the kind `call` and the mode `test`. `input.text` and
   `input.data` are its `text` and `data`.
-- Each call of the code is a dry run. The scope check and the approval
-  check run, and no call reaches HA. LLM calls do not run. No output is
+- Each call of the code is a dry run. The scope check runs, and no call
+  reaches HA. LLM calls do not run. No output is
   set, and no shadow write is stored.
 - The code reads `states` in place of the state cache.
 - `definition` applies as for a pipeline agent: the run uses its limits,
@@ -2856,7 +2633,7 @@ same time: a third one ends with the status `error` and the code
 Each agent has one **chat**: the chat messages from the management UI to
 the agent. Each message runs one real agent turn. The invocation has the
 source `chat` and the fixed conversation ID `chat` (design section 9.1).
-The turn has the tools, scopes, approvals, budget, history and knowledge
+The turn has the tools, scopes, budget, history and knowledge
 stores of the agent. Rules do not answer a chat message. The integration
 link refuses the source `chat`, so only these routes make chat turns.
 
@@ -2902,12 +2679,6 @@ A waiting message ends with the status `error` when no turn can come:
 The message then leaves the pending wake. A cancel of the invocation also
 removes the message from the pending wake.
 
-An approval request of a chat turn has the channel `chat` (see "Approval
-request object"). The app sends no notification for it. The chat shows it
-as a card, and an approver answers it with "Answer an approval request".
-That route takes the approver only from the `X-Remote-User-Id` header.
-The chat routes never take an approver.
-
 The chat, review and compaction actions refuse an agent that is turned
 off with 409 `agent_off`. The read routes also work for an agent that is
 turned off. An unknown agent gets 404 `agent_not_found`.
@@ -2935,7 +2706,7 @@ or null on the oldest page.
       "text": "Turn on the <room> light",
       "created_at": "2026-11-21T10:00:00+00:00",
       "finished_at": null,
-      "status": "waiting_approval",
+      "status": "running",
       "invocation_status": "running",
       "path": null,
       "fallback_reason": null,
@@ -2946,13 +2717,6 @@ or null on the oldest page.
       "tool_calls": [
         {"seq": 1, "tool": "ha.call_service", "arguments": {"...": "..."},
          "ok": false, "error_code": null, "result": "...", "result_cut": false}
-      ],
-      "approvals": [
-        {"id": "<32 hex>", "status": "pending", "tool": "ha.call_service",
-         "summary": "Agent 'Lights' asks to run ha.call_service. ...",
-         "created_at": "...", "expires_at": "...", "finished_at": null,
-         "answered_by": null, "reason": null, "diff": null,
-         "channel": "chat"}
       ],
       "cost_usd": 0.0011,
       "peer": null,
@@ -2981,7 +2745,6 @@ with `type` `epoch` marks the start of a history epoch.
 | `queued` | The invocation waits in its queue. |
 | `pending` | A chat message of a code agent waits for a conversation turn. `code_turn.reason` says why. |
 | `running` | The invocation runs. |
-| `waiting_approval` | The turn waits for an answer to an approval request of the chat message. |
 | `ok` | The invocation ended with a result. `reply` holds it. |
 | `budget` | The budget blocked the turn. The fallback of the definition answered (`fallback_reason` is `budget`). |
 | `failed` | The invocation failed. `fallback_reason` and `error` say why. |
@@ -2994,8 +2757,6 @@ with `type` `epoch` marks the start of a history epoch.
 - `tool_calls` lists the tool calls of the turn in order. `result` holds
   at most 2000 characters. `result_cut` is then true. The trace holds the
   full result.
-- `approvals` lists the approval requests of a chat message. It is empty
-  for the other sources: their requests go to the phones.
 - `cost_usd` is the cost of the provider calls of the invocation. While
   the invocation runs, it is the cost so far.
 - `peer` names the sender of a message from a peer agent (source
@@ -3407,7 +3168,7 @@ invocation ID.
   by <invocation>`, the task (at most 200 characters), the status with the
   reason and the cost, the fork turn ID and the result (at most 300
   characters). `memory.search` and `memory.read_turn` find the fork turn.
-- The fork has the core of the agent: scope, outputs, approvals,
+- The fork has the core of the agent: scope, outputs,
   guardrails and budget. Its cost counts toward the agent budget, not
   toward the invocation that started it. It has no parent invocation, so
   a cancel of that invocation does not reach it.
@@ -3569,8 +3330,6 @@ of 100 outputs, each with 4096 bytes of options, fits.
 - The audit log records each permitted `output.set` call as a change.
 - A dry run (a test invocation, a backtest or a shadow run) checks the
   call and stores nothing.
-- Approval rules can name `output.set`, `output.*`, `output`, `self.*` or
-  `self`. A rule cannot write an output that needs approval.
 
 Each change of the spec or the value goes into the agent history as an
 update entry, as for schedules (design section 13.1). The update entry
@@ -3634,8 +3393,7 @@ A rule write can name a managed output instead of a service:
 
 - `value` is a template, as each value of `data`.
 - `self.create` and `self.update` check that the agent has the output
-  (`unknown_output`) and that the write needs no approval
-  (`approval_required`).
+  (`unknown_output`).
 - The live rule stage sends the rendered value through `output.set`, with
   the same checks.
 - A backtest and a shadow run check the rendered value with the checks of
@@ -4161,7 +3919,7 @@ the invocation agent. No tool takes an agent ID.
 | `workspace.pin` | yes | Pin an existing file or folder, so that eviction never removes it. At most 100 pins. A path under `keep/` is pinned already. |
 | `workspace.unpin` | yes | Remove a path from the pin list. Paths under `keep/` stay pinned. |
 | `workspace.clear` | yes | Delete every entry of the workspace. For example after a sandbox run that passed the quota or the entry limit. |
-| `workspace.save_to_store` | yes | Save a UTF-8 text file of at most 200,000 characters to a knowledge store, as `knowledge.write` with mode `create` or `append`. It needs a `read_write` attachment and the `knowledge` tool group. Approval rules for `knowledge` and `knowledge.write` also apply to it. The check reads the file. The request holds `content_sha256` and `content_chars` of the text, and the call writes that text. If the file changes during an approval, the call fails with `approval_stale`. |
+| `workspace.save_to_store` | yes | Save a UTF-8 text file of at most 200,000 characters to a knowledge store, as `knowledge.write` with mode `create` or `append`. It needs a `read_write` attachment and the `knowledge` tool group. The check reads the file. The request holds `content_sha256` and `content_chars` of the text, and the call writes that text. If the file changes during an approval, the call fails with `approval_stale`. |
 
 ### Large tool results
 
@@ -4301,8 +4059,7 @@ invocation agent.
 | `code` | text | 1 to 100,000 characters, not blank. |
 
 The tool writes (a test invocation runs no code) and the audit log records
-each permitted run with its code and limits. Approval rules for `sandbox`,
-`sandbox.*` and `sandbox.run` apply. The check, in order: the
+each permitted run with its code and limits. The check, in order: the
 `workspace` tool group (`workspace_off`), the runs of the turn
 (`sandbox_run_limit`), the probe (`unavailable`, with the probe reason),
 and the quota (`workspace_quota`). When the run starts, the entry limit
@@ -4426,8 +4183,8 @@ This endpoint is not an agent tool. Only the UI uses it.
 
 ### HA users
 
-`GET api/ha/users` lists the HA users for the approver picker of the
-settings:
+`GET api/ha/users` lists the HA users for the user picker of the pin
+notices in the settings:
 
 ```json
 {"source": "auth", "reason": null,
@@ -4505,7 +4262,7 @@ reference text from the documents of the installed app version (design
 section 7.3). People and agents can read and search it. Each change fails
 with 409 `builtin_store`: a file write, an upload, a delete of an item or
 of the store, a restore, and a change of the name, description or size
-limit. The `manage` change tools refuse it too, before an approval.
+limit. The `manage` change tools refuse it too.
 
 ### List stores
 
@@ -4910,7 +4667,7 @@ its parent agents and its own skills. A name outside it fails with
 `skill_not_visible`. `skill.write` writes only the agent's own skills: a
 name that a shared skill or a parent's skill uses fails with
 `skill_read_only`. A new version of `skill.write` replaces all files. The
-approval request of `skill.write` holds the instructions (first 20,000
+audit row of `skill.write` holds the instructions (first 20,000
 characters) and the files (first 4,000 characters each), with `clipped`
 when it cuts text.
 
@@ -5096,7 +4853,6 @@ The app never writes a key to the log.
     "price_overrides": null,
     "genai_prices_auto_update": null,
     "decision_models": null,
-    "approvals": null,
     "review_prompt": null,
     "summary_instructions": null,
     "default_cache_lifetime": null,
@@ -5114,7 +4870,6 @@ The app never writes a key to the log.
     "repo_git_warning_mb": null,
     "refusal_fallback_model": null,
     "allowed_models": null,
-    "guard_judge_model": null,
     "library_skills_default": null
   },
   "defaults": {
@@ -5123,8 +4878,6 @@ The app never writes a key to the log.
     "price_overrides": {},
     "genai_prices_auto_update": true,
     "decision_models": [],
-    "approvals": {"approvers": [], "notify_services": {},
-                  "timeout_seconds": 300.0},
     "review_prompt": "<built-in wake-up note>",
     "summary_instructions": "<built-in summary instructions>",
     "default_cache_lifetime": null,
@@ -5142,7 +4895,6 @@ The app never writes a key to the log.
     "refusal_fallback_model": {"provider": "openrouter",
                                "model": "anthropic/claude-opus-5.5"},
     "allowed_models": ["*"],
-    "guard_judge_model": {"provider": "openai", "model": "gpt-6-luna"},
     "library_skills_default": ["agent-notes", "choosing-a-model", "..."],
     "sandbox_limits": {"cpu_seconds": 30, "wall_seconds": 60,
                        "memory_mb": 1024, "processes": 8,
@@ -5172,7 +4924,6 @@ The settings:
 | `price_overrides` | Prices in USD per million tokens, keyed by `"<price provider>:<model>"`, for example `"openai:gpt-6"`. Each value has `input`, and can have `output`, `cache_read`, `cache_write` and `cache_write_lifetimes`. `cache_write_lifetimes` maps a cache lifetime to its cache-write rate, for example `{"12h": 5.0}`. An override wins over the other price sources. |
 | `genai_prices_auto_update` | `true` lets genai-prices fetch its newest price data from GitHub once an hour. The model catalogue then lists a new OpenAI model without an app release. The default is `true`. |
 | `decision_models` | Extra decision models, as `{"provider": ..., "model": ...}` objects. They extend `built_in_decision_models`. |
-| `approvals` | The approval settings (see "Approval settings"). When it is `null`, the app uses the `approvals` option section. Its default is that option section, without `dev_trust_user_header`. |
 | `review_prompt` | Text, 1 to 20,000 characters, not blank. The wake-up note: the request text of each wake-up and review invocation. It replaces the built-in text for all agents. A definition with `wake_up.note` replaces it for one agent (see "Prompts"). |
 | `summary_instructions` | Text, 1 to 20,000 characters, not blank. It replaces the built-in summary instructions for all agents. A definition with `summary.instructions` replaces it for one agent (see "Prompts"). |
 | `default_cache_lifetime` | The prompt cache lifetime for agents whose definition sets none. It applies only to models that support it. `null` uses the provider default. |
@@ -5190,15 +4941,15 @@ The settings:
 | `repo_git_warning_mb` | The git size warning of an agent repository in MiB, 1 to 1,000,000. Above it, `GET api/agents/{id}/code/storage` gives `warning: true`, and the maintenance pass at 03:00 local time logs a warning once a day (see "Repository of a code agent"). The default is 512. |
 | `refusal_fallback_model` | The refusal fallback model of code agents: `{"provider", "model"}` (`openai` or `openrouter`), or `"off"`. A conversation request that the chat model refuses goes to it after the automatic recovery (see "Refusal recovery"). `models.refusal_fallback` of a definition replaces it for one agent. The default is `{"provider": "openrouter", "model": "anthropic/claude-opus-5.5"}`. It costs more per token than the usual models; the budgets still apply. A change to a model that the app does not know fails with 422 `model_unknown` (TASK-157). When a turn cannot build the fallback model (the app does not know it, or `allowed_models` does not allow it), the turn runs with no fallback, and the app logs one warning. |
 | `allowed_models` | The models that agents may use (TASK-109): a list of 1 to 200 patterns `"<provider>/<model>"`, for example `"openai/*"` or `"openrouter/anthropic/claude-*"`. `*` matches any text, also `/`; `?` matches one character; the match is case sensitive. The list has no price limits: the installation daily budget limits cost. A save of a definition whose chat, summary, job or refusal fallback model is not in the list fails with the error type `model_not_allowed` (for a job model at `["models", "jobs", "<job>"]`). A model call that the app charges to an agent with a model out of the list fails before it reaches the provider. `null` allows each model (the default `["*"]`). When the list does not allow the model of the setting `refusal_fallback_model`, that setting counts as `"off"`, so a narrowed list does not stop each turn. The default allows the free variants of OpenRouter (model IDs that end in `:free`). Their providers can log the prompts or train on them, so the operator can narrow the list to keep home data from them. |
-| `guard_judge_model` | The judge model of the guarded files of code agents (TASK-109): `{"provider", "model"}` (`openai` or `openrouter`). It judges each change of `agent.toml`, `AGENTS.md`, `env/`, `.agents/skills/` and `.hagent/goal.json` (see "List the guarded changes"). An agent cannot choose its own judge, also not through `[core]`. Its cost goes to the meter of the agent with the purpose `guard_judge`. When the app cannot build it (for example `allowed_models` does not allow it), each change of a guarded file is rejected. Only the operator changes it. The default is `{"provider": "openai", "model": "gpt-6-luna"}`, the first built-in decision model. A change to a model that the app does not know fails with 422 `model_unknown` (TASK-157). |
 | `pin_notify` | Who gets a notice of a new pin (TASK-158, see "Pin notice settings"). Only the operator changes it. The default is `{"users": [], "services": []}`: no notice. |
 | `library_skills_default` | The library skills of a new code agent (TASK-115): a list of at most 50 skill names of the skill library (see "Library skills"), each once. A create of a code agent with `library_skills` `null` gets this list. A change applies only to new agents. `[]`: no library skill. A name that the library does not have, or a name twice, fails with `settings_invalid`. Only the operator changes it. The default is each skill of the library at TASK-115. |
 
 A change takes effect for the next call. It needs no restart.
 
 Only the operator changes the backstop settings (TASK-109):
-`installation_daily_budget_usd`, `approvals`, `sandbox_limits`,
-`allowed_models` and `guard_judge_model`. Only the operator changes
+`installation_daily_budget_usd`, `sandbox_limits` and `allowed_models`.
+TASK-159 removed the settings `approvals` and `guard_judge_model`. Only the
+operator changes `pin_notify` (TASK-158) and
 `library_skills_default` (TASK-115) too: it is not a backstop, but it
 sets the skills of each new agent. The settings service refuses a change by an agent actor,
 and `manage.change_settings` refuses it with `operator_only_setting`.
@@ -5294,40 +5045,6 @@ never changes an API key. It returns the settings object.
 
 Errors: 400 `invalid_body`, 404 `history_not_found`.
 
-### Approval settings
-
-```json
-{"approvers": ["<HA user ID>"],
- "api_approvers": ["<HA user ID>"],
- "notify_services": {"<HA user ID>": ["notify.mobile_app_<device>"]},
- "timeout_seconds": 300}
-```
-
-The checks are the same as for the `approvals` option section (see
-"Approval options"). `approvers` holds HA user IDs (32 hexadecimal
-characters), each at most once. These approvers get a phone
-notification. `api_approvers` (TASK-144) holds the API-only approvers
-(see "Approvals"): HA user IDs, each at most once, and none of them also
-in `approvers`. It is optional. A stored value from before TASK-144 has
-none. A key of `notify_services` must be in `approvers`, not in
-`api_approvers`. The HA user of the app token never counts as an
-approver: the app ignores it in both lists, and its answers have the
-outcome `app_user`. The app stores the service names without `notify.`.
-`timeout_seconds` is above 0 and at most 3600. The option
-`approvals.dev_trust_user_header` stays an option.
-
-Without a `notify_services` entry, the app finds the phones of an approver
-through the `person` entity of the HA user. The app sends to a service
-only when exactly one mobile_app device has its name (TASK-138). HA keys
-the service `notify.mobile_app_<device>` by the device name of the phone
-registration. With two registrations of one name, HA sends to one of them
-only, and the app cannot see which one. The app then sends nothing to that
-service and reports a delivery problem (see "List approval requests").
-To fix it, remove the Mobile App entry of the old phone in HA, or give one
-phone a new device name in the Companion app. A new name on the device
-page of HA does not change the service name. A `notify_services` entry can
-name the service of another phone of the approver, with a unique name.
-
 ### Pin notice settings
 
 ```json
@@ -5337,26 +5054,36 @@ name the service of another phone of the approver, with a unique name.
 The app sends one HA notification for each new pin of a code agent (see
 "Pins"). `users` holds HA user IDs (32 hexadecimal characters), each at
 most once. The app sends to the mobile app phones of the person of each
-user, as for an approver (see "Approval settings"). `services` holds
+user (see "Phones of a user"). `services` holds
 notify services, each at most once. The app stores them without
 `notify.`. Each list has at most 50 entries. The notification has no
 actions.
 
 The notification holds the agent name and the **pin title**. The title is
-text of the agent model. This is an exception to the rule that a
-notification holds no text of the model (see "Approvals"). The app cuts
+text of the agent model. It is the only text of the model in a
+notification of the app. The app cuts
 the title to 120 characters and puts it on one line. It replaces each
 secret value (an API key, the link secret) with `[redacted]`, also in the
 `titles` of the HA sensor. A failed send does not stop the pin. The app
 logs it. At most 10 notices go out for each agent in one hour (see
 "Pins").
 
-The migration of TASK-158 sets `pin_notify` one time from the stored
-`approvals` setting. `users` gets each phone approver without a
-`notify_services` entry. `services` gets each service of the
-`notify_services` entries. When `approvals` has no stored value, the
-migration sets nothing. Later changes of `approvals` do not change
-`pin_notify`.
+The migration of TASK-158 set `pin_notify` one time from the stored
+`approvals` setting of that release: `users` got each phone approver with
+no `notify_services` entry, and `services` got each service of the
+`notify_services` entries. TASK-159 removed the `approvals` setting. A
+backup table of the migration keeps its last value.
+
+#### Phones of a user
+
+The app finds the phones of a user through the HA `person` entity whose
+user is that user, then its device trackers of the mobile app. The app
+sends to a service only if the service exists and exactly one mobile app
+device has its name. Otherwise it logs the problem and does not send.
+
+Limit: a user can link any device tracker to a person. A notice can
+therefore reach the phone of another person. A notice has no actions, so
+that phone cannot act on it.
 
 ### API keys
 
@@ -5446,6 +5173,10 @@ Only code agents have these tools, in a turn (`self__pin`,
   `not_found`, as a missing ID does.
 - An agent has at most 20 open pins. A pin past the limit fails with
   `pin_limit` and posts nothing.
+- The stall pin of a goal (title "Goal paused: the agent needs the
+  operator") belongs to the app. The app pins it also past the limit.
+  `self.unpin` of the stall pin fails with `stall_pin`. `self.pin` with
+  its title fails with `invalid_arguments`.
 - A dry run (a test invocation) pins nothing. A shadow agent pins for
   real: a pin reaches the operator, not HA.
 - Each new pin sends one notice (see "Pin notice settings") and a `pins`
@@ -5513,300 +5244,12 @@ returns 200.
 ### User of a reply
 
 The app records the HA user of the Ingress request (`X-Remote-User-Id`)
-as `user_id` of the reply and as `unpinned_by`. It trusts the header as
-the answer route of the approvals does (see "Approvals"). Without a
-trusted header, `user_id` is `null` and `unpinned_by` is `operator`. Each
-user of the UI can reply and unpin: a pin has no approver list.
-
-## Approvals
-
-An **approval request** holds one tool call that the definition marks for
-approval (design section 8). The app sends an HA notification with accept
-and reject actions to the approvers. An approver can also answer through
-this API. The first valid answer wins.
-
-An **operator request** (TASK-86) is an approval request in the mode
-`async`. Nothing waits for its answer. It is one of two kinds:
-
-- `call`: a held tool call of a code agent. A code turn files it when a
-  call needs approval. The handler code files it with
-  `operator.request_call`. After an accept, the app runs the stored call
-  one time, through the normal checks. Then the agent gets the decision.
-- `question`: a question of the app about a paused goal. The question is
-  free text, or 2 to 6 options with an optional short text. Its
-  notification holds no text of the model and no actions. The approver
-  answers in the Requests tab. Before TASK-158, a code agent also asked
-  questions with `operator.ask`. TASK-158 removed that tool: a code agent
-  now pins a chat message (see "Pins"). The migration of TASK-158 turned
-  each pending question of an agent into a pinned chat message. A pending
-  question about a paused goal stays in the Requests tab: its answer ends
-  the escalation of the goal, and a chat reply does not.
-
-The decision goes to the agent later. A code turn gets a
-`request_decision` wake reason. The handler code gets an invocation with
-the source and the kind `operator`, and `data.operator`. An operator
-request has no time limit of the settings. It expires after 30 days. An
-app restart does not expire it.
-
-The answer route needs the `X-Remote-User-Id` header. The Supervisor sets
-this header on each Ingress request to the ID of the HA user who is logged
-in. It removes a copy that the client sends. Only a user in
-`approvals.approvers` or `approvals.api_approvers` can answer. The HA user
-of the app token can never answer.
-
-An **API-only approver** (TASK-144) is an HA user in
-`approvals.api_approvers`. It answers only through this API, for example
-as the HA user of an automation client that the operator runs. It can
-answer each request kind, also a chat request. It gets no notification and
-makes no delivery problem. A notification action of it has the outcome
-`not_approver`: phone answers come only from the users in
-`approvals.approvers`. When only API-only approvers can answer a
-request, the app sends no notification, and the request waits for an
-answer through this API. When the notification reaches no phone and an
-API-only approver exists, the request also waits.
-
-The app checks each answer against the approver lists of that moment
-(TASK-149). The `approvers` list of a request is a record of the approvers
-at its creation. It does not decide who can answer. A user that the
-settings name now can answer, also a request that was pending before the
-change. A user that the settings no longer name cannot answer
-(`not_approver`).
-
-The app trusts this header only when the TCP peer is the Supervisor
-address, `172.30.32.2`. From any other peer, the app ignores the header,
-and an answer gets 403 `no_user`. This applies also when
-`ingress.allowed_addresses` admits more addresses. For local development,
-the option `approvals.dev_trust_user_header` turns this check off. The app
-then logs a warning at start.
-
-### List approval requests
-
-`GET api/approvals?status=<status>&agent_id=<id>&limit=<n>`
-
-Returns the newest requests first. `status` is optional. It is one of the
-statuses of the table below. `agent_id` is
-optional. It is the 32 hex character ID of an agent. When it is set, the
-list holds only the requests of that agent. Another value gets 400
-`invalid_query`. `limit` is 1 to 500. The default is 100.
-
-```json
-{"approvals": [<approval request>], "can_answer": true,
- "delivery_problems": []}
-```
-
-`can_answer` is true when the user of the request is an approver or an
-API-only approver.
-
-`delivery_problems` (TASK-138) lists the problems of the last send or
-check of an approval notification: an approver with no notify target, a
-notify service that matches more than one mobile_app device, or a send
-that HA refused. An empty list means that the last send or check reached
-each approver. API-only approvers have no notify target and add no
-problem. The app checks the targets when HA connects, when the
-approval settings change, and every 5 minutes while the list is not
-empty. A check waits for the end of an HA outage and its grace time. Each
-send replaces the list. A change sends
-the event `approvals` with the action `delivery`. The HA integration shows
-the same list as a repair issue (`docs/link.md`, "Approval delivery").
-
-### Read an approval request
-
-`GET api/approvals/{id}`
-
-Returns one approval request, with `answers` and `can_answer`. `answers`
-lists every answer that the app received for the request, oldest first:
-`received_at`, `decision` (`accept`, `reject` or `answer`), `user_id`,
-`via` and `outcome`. `outcome` is
-one of these:
-
-| Outcome | Meaning |
-|---|---|
-| `applied` | The answer decided the request. |
-| `late` | The request was not pending any more. The answer had no effect. |
-| `not_approver` | The HA user is not an approver. |
-| `no_user` | The answer had no HA user, for example an event from an automation. |
-| `app_user` | The answer came from the HA user of the app token. |
-
-Here `can_answer` is true only while the request is pending. It uses
-the same rule as the list: the current approver lists, not the
-`approvers` list of the request.
-
-### Answer an approval request
-
-`POST api/approvals/{id}/answer`
-
-```json
-{"decision": "accept"}
-```
-
-`decision` is `accept` or `reject` for a call. For a question, it is
-`answer` or `reject`:
-
-```json
-{"decision": "answer", "selected": ["Kitchen"], "text": "after lunch"}
-```
-
-- `selected` lists the labels of the chosen options. It is empty for a
-  free-text question. A single-select question takes one label.
-- `text` is optional, at most 2000 characters, with no control
-  characters. A free-text question needs it. A question with
-  `allow_text: false` refuses it.
-
-The response is the changed approval request.
-
-Errors:
-
-| Status | Code | Cause |
-|---|---|---|
-| 400 | `invalid_body` | `decision` does not fit the kind of the request, or `selected` or `text` has the wrong type. |
-| 400 | `invalid_answer` | The answer does not fit the question. |
-| 403 | `no_user` | The request has no `X-Remote-User-Id` header. |
-| 403 | `not_approver` | The user is not an approver. |
-| 404 | `approval_not_found` | No request has this ID. |
-| 409 | `approval_closed` | The request is not pending. |
-
-### Approval request object
-
-```json
-{
-  "id": "<32 hex characters>",
-  "status": "pending",
-  "agent_id": "<agent ID>",
-  "agent_version": 3,
-  "invocation_id": "<invocation ID>",
-  "tool": "ha.call_service",
-  "summary": "Agent 'Heating' asks to run ha.call_service.\nServices: climate.set_temperature\nEntities: climate.<room>",
-  "request": {"domain": "climate", "service": "set_temperature"},
-  "approvers": ["<HA user ID>"],
-  "targets": ["mobile_app_<device>"],
-  "problems": [],
-  "created_at": "2026-11-15T10:00:00+00:00",
-  "expires_at": "2026-11-15T10:05:00+00:00",
-  "finished_at": null,
-  "answered_by": null,
-  "answered_via": null,
-  "reason": null,
-  "diff": null,
-  "channel": "notify",
-  "mode": "wait",
-  "kind": "call",
-  "origin": null,
-  "question": null,
-  "answer": null,
-  "result": null,
-  "delivered_at": null,
-  "recorded": false
-}
-```
-
-- `mode` is `wait` (a call waits for the answer) or `async` (an operator
-  request).
-- `recorded` is `true` for a write of a code agent in shadow mode that
-  the app records and does not carry out (TASK-147). The summary then has
-  the line "Shadow mode: the app records this write and does not carry
-  it out." The run of an accepted request with `recorded` `true` stays
-  recorded only, also after a switch of the agent to live mode. After
-  such a switch, the same call files a new request: a pending recorded
-  request does not take a live call. The agent
-  never gets this field or the summary.
-- `kind` is `call` or `question`.
-- `origin` is `turn` (a code turn) or `code` (the handler code) for an
-  operator request, else `null`.
-- `question` holds the question: `question`, `options` (each with
-  `label` and `description`), `multi_select` and `allow_text`.
-- `answer` holds the answer of a question: `selected` and `text`.
-- `result` holds the tool result of an accepted call of an operator
-  request, after the app ran it.
-- `delivered_at` is the time when the agent got the decision.
-
-`diff` is `null`, except for a `manage` change tool (design section 8). It
-then holds the change against the current state. The app computes it from
-the same frozen result that runs after an accept:
-
-```json
-{
-  "action": "agent.update",
-  "target": {"kind": "agent", "id": "<agent ID>", "name": "Hall", "version": 2},
-  "changes": [
-    {"path": "instructions", "old": "Old text.", "new": "New text."},
-    {"path": "approval.tools", "old": ["manage.*"], "new": []}
-  ]
-}
-```
-
-- `action` is `<kind>.<change>`, for example `agent.create`,
-  `rule.update`, `schedule.disable`, `file.write` or `settings.change`.
-- `target.kind` is `agent`, `rule`, `schedule`, `subscription`, `store`,
-  `file` or `settings`. The other target fields name the target.
-- Each change names a field path and its current and new value. `null`
-  means no value. A list is one value. A mapping with a key that holds a
-  dot, or an empty key, is one value too, so each path splits in one way
-  only. The definition diff (`GET api/agents/{id}/diff`) uses the same
-  paths.
-- A long text change also has `unified`: a unified diff of its lines, as a
-  list with one item for each diff line (no line break in an item). The
-  first two items are the headers `--- old` and `+++ new`. A change of the
-  final line break alone adds the item
-  `\ No newline at end of the old text` (or `new`).
-- The notification never holds the diff. Its summary names only the target
-  kind and ID.
-
-| Status | Meaning |
-|---|---|
-| `pending` | The agent turn waits for an answer. |
-| `accepted` | An approver accepted the call. The executor runs it, if the agent is still live and on, with the same definition version, and, for a `manage` change, if the target did not change. Otherwise the tool result has `approval_stale`, and `reason` says why. |
-| `rejected` | An approver rejected the call. The tool result has `approval_rejected`. |
-| `timeout` | No valid answer arrived before `expires_at`. The tool result has `approval_timeout`. |
-| `failed` | No notification reached an approver. `problems` says why. The tool result has `approval_unavailable`. |
-| `cancelled` | The agent turn stopped while it waited, or the agent changed (deleted, turned off or a new version). For an agent change, the tool result has `approval_stale`. |
-| `answered` | An approver answered the question (operator request). |
-| `expired` | The app stopped or restarted while the request was pending. An operator request expires after 30 days, or when the operator resumes a paused goal in another way. |
-
-- `summary` is the notification text. It names only the checked services
-  and entities, never free-form service data. The agent name keeps only
-  letters, digits, spaces, `_` and `-` (at most 40 characters), because a
-  `manage` change tool can set any name. For `ha.admin_change`, it
-  also names the command type and the ID fields of the command
-  (`entity_id`, `device_id`, `area_id`, `floor_id`, `label_id`,
-  `dashboard_id`, `url_path` and `<helper domain>_id`) when the value is a
-  plain ID (`[a-z0-9_.-]`, at most 100 characters).
-- `targets` lists the notify services that received the notification.
-- `problems` lists why an approver or a device received no notification.
-- `answered_by` is the HA user ID of the answer that decided the request.
-  The Approvals tab shows the name of that HA user, so that an answer of
-  an automation user is visible to the operator.
-- `answered_via` is `notification` or `api`.
-- `channel` is `notify` or `chat`. The app derives it from the source of
-  the invocation. A request of a chat turn (source `chat`) has `chat`: the
-  app sends no notification for it, `targets` stays empty, and only an
-  answer through this API decides it. A notification action for it has
-  the outcome `not_approver`. Expiry, the re-check after accept and the
-  answer records are the same as for `notify`.
-
-### Approval options
-
-The `approvals` section of the app options has these keys. Approval
-settings that the user sets in the UI replace `approvers`,
-`api_approvers`, `timeout_seconds` and `notify_services` (see "Approval
-settings").
-
-| Key | Default | Content |
-|---|---|---|
-| `approvers` | `[]` | The HA user IDs that can answer. They get a phone notification. With no approver in this list and in `api_approvers`, each call that needs approval fails with `approval_unavailable`. |
-| `api_approvers` | `[]` | The API-only approvers (TASK-144). They answer only through the management API and get no notification. A user cannot be in both lists. |
-| `timeout_seconds` | `300` | How long an agent turn waits. Above 0 and at most 3600. |
-| `dev_trust_user_header` | `false` | Development only. Trust `X-Remote-User-Id` from every allowed address, not only from the Supervisor. |
-| `notify_services` | `{}` | An optional list of `notify.mobile_app_<device>` services for each approver. It replaces the person link for that approver. |
-
-Without `notify_services`, the app finds the phones of an approver through
-the HA `person` entity whose user is the approver, then its device trackers
-of the mobile app. The app sends to a service only if the service exists
-and exactly one mobile app device has its name. Otherwise it records the
-problem and does not send.
-
-Limit: a user can link any device tracker to a person. A notification can
-therefore reach the phone of another person. That phone cannot approve,
-because the app checks the HA user that sends each answer.
+as `user_id` of the reply and as `unpinned_by`. The app trusts this
+header only when the TCP peer is the Supervisor address, `172.30.32.2`.
+From any other peer, the app ignores the header. This applies also when
+`ingress.allowed_addresses` admits more addresses. Without a trusted
+header, `user_id` is `null` and `unpinned_by` is `operator`. Each user of
+the UI can reply and unpin: a pin has no list of users.
 
 ## Integration link
 
@@ -6084,8 +5527,8 @@ Replay rules:
   At the budget it stops the running case and ends with the status
   `time_limit`. These runs do not count towards `runs_per_turn`: the case
   limit and the time budget bound them.
-- Writes: the backtest checks each rendered write against the scope and
-  the approval rules, and records it in the case. A write that fails the
+- Writes: the backtest checks each rendered write against the scope, and
+  records it in the case. A write that fails the
   check makes the case `error`. The backtest never sends a write to HA, and
   writes no audit row.
 
@@ -6238,8 +5681,7 @@ with status 200.
 The inspect routes are read-only (design section 7.2, "Inspect"). They
 read the records that the runtime writes: invocations, agent turns, the
 tool audit log, provider calls, schedules and subscriptions. The UI reads
-rules, backtests and trials through the rule routes, and approval requests
-through the approval routes.
+rules, backtests and trials through the rule routes.
 
 Terms:
 
@@ -6256,8 +5698,9 @@ Terms:
 
 Rules for all inspect routes:
 
-- No route returns an API key, the link secret or an approval action ID.
-  The app replaces each approval action ID and approval tag with
+- No route returns an API key, the link secret or an old approval action
+  ID. The app replaces each approval action ID and approval tag of an old
+  record with
   `[redacted]`. It also replaces each stored API key and the link secret
   with `[redacted]` in every response, also inside error text and tool
   results.
@@ -6506,8 +5949,6 @@ conversation turn of a code agent has the differences in the list below.
  "trials": [{"id": "<32 hex>", "rule_id": "<32 hex>", "version": 2,
    "status": "agreed", "rule_result": 21.5, "agent_result": 21.5,
    "cost_usd": 0.0012}],
- "approvals": [{"id": "<32 hex>", "tool": "ha.call_service",
-                "status": "accepted"}],
  "cost": {"total_usd": 0.00122, "input_tokens": 900,
           "uncached_input_tokens": 300, "cache_read_tokens": 600,
           "cache_write_tokens": 0, "output_tokens": 40,
@@ -6578,7 +6019,7 @@ conversation turn of a code agent has the differences in the list below.
   `scope_decision` is then `denied`.
 - A cache compaction run has no invocation row. The meter records its
   provider calls under its ID. Its trace comes from these calls and has
-  no `turns`, `audit`, `trials` or `approvals`. `invocation.source` is
+  no `turns`, `audit` or `trials`. `invocation.source` is
   `cache_compaction` and `invocation.path` is `conversation`.
   `invocation.created_at` and `invocation.started_at` are the start of
   the first call. `invocation.finished_at` is the end of the last call.
@@ -6776,7 +6217,6 @@ denied calls of the agent (`limit`, default 100):
                     "domains": []}},
  "tools": [{"name": "ha.call_service", "group": "ha"}],
  "knowledge": [{"store_id": "<32 hex>", "access": "read"}],
- "approval": {"tools": [], "services": [], "entities": []},
  "denied": [<audit entry>]}
 ```
 
@@ -6875,8 +6315,6 @@ Each later message has this form:
 | `agents` | `created` | `version`, `enabled` |
 | `agents` | `updated` | `version`, `enabled`. The app sends it for an edit, a restore and a change to `enabled`. |
 | `agents` | `deleted` | `private_store`: `keep` or `delete` |
-| `approvals` | `created` | `status`: `pending`. `id` is the approval request ID. |
-| `approvals` | `updated` | `status`: the final status. |
 | `knowledge` | `created`, `updated`, `deleted` | none. `id` is the store ID. |
 | `knowledge` | `file_changed`, `file_deleted`, `item_deleted`, `document_changed` | `path`. `id` is the store ID. |
 | `knowledge` | `settings_changed` | none. `id` is `settings`. |

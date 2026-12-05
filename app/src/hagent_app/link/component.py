@@ -75,7 +75,6 @@ from hagent_app.link.protocol import (
     UNKNOWN_COMMAND,
     LinkError,
     agent_snapshot,
-    delivery_problems,
     error_response,
     last_result_data,
     parse_input,
@@ -112,9 +111,6 @@ type BlockedSource = Callable[[str], Awaitable[tuple[str, ...]]]
 type BudgetSource = Callable[[str], Awaitable[list[dict[str, Any]]]]
 # The open pins of a code agent (TASK-158): ``{"open", "titles"}``.
 type PinSource = Callable[[str], Awaitable[dict[str, Any]]]
-# The approval delivery problems (TASK-138), or ``None`` while the app does
-# not know them yet.
-type DeliverySource = Callable[[], tuple[str, ...] | None]
 
 
 class OutputSource(Protocol):
@@ -193,11 +189,8 @@ class LinkComponent:
         blocked: BlockedSource | None = None,
         inputs: InputSource | None = None,
         budgets: BudgetSource | None = None,
-        delivery: DeliverySource | None = None,
     ) -> None:
         self._events = events
-        # The approval delivery problems (TASK-138).
-        self._delivery = delivery
         # The open pins of code agents (TASK-158): ``PinsComponent``.
         self.pins: PinSource | None = None
         # The spent daily budgets of an agent (TASK-131).
@@ -550,20 +543,13 @@ class LinkComponent:
             "installation_id": self._ctx.installation_id,
             "agents": [await self._snapshot(a) for a in agents],
         }
-        problems = self._delivery_problems()
-        if problems is not None:
-            hello[APPROVAL_DELIVERY] = problems
+        # The app has no approvals (TASK-159). An empty list clears the
+        # delivery repair issue of an integration of revision 7 or later
+        # (TASK-138).
+        hello[APPROVAL_DELIVERY] = []
         for agent_id, size in _fit_hello(hello):
             self._note_withheld(agent_id, withheld=True, size=size)
         return hello
-
-    def _delivery_problems(self) -> list[str] | None:
-        """The approval delivery problems in the link form, or ``None``:
-        the integration then changes no delivery issue (TASK-138)."""
-        if self._delivery is None:
-            return None
-        problems = self._delivery()
-        return None if problems is None else delivery_problems(problems)
 
     def _note_withheld(self, agent_id: str, *, withheld: bool, size: int = 0) -> None:
         """Log a change of the withheld state of the outputs of an agent."""
@@ -810,11 +796,6 @@ class LinkComponent:
             # A new installation or default agent budget (TASK-131) can
             # free or spend a budget of each agent.
             self._spawn_refresh_all()
-        elif event.topic == "approvals" and event.action == "delivery":
-            # The approval delivery problems changed (TASK-138).
-            problems = self._delivery_problems()
-            if problems is not None:
-                self._broadcast({"type": APPROVAL_DELIVERY, "problems": problems})
 
     def _on_activity(self, agent_id: str, _running: int) -> None:
         self._mark_run(agent_id)

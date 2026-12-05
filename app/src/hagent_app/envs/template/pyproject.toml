@@ -1,6 +1,6 @@
-# The Python environment of this agent (design-code-first 8). The operator
-# owns this file and env/uv.lock. The agent cannot change them. To ask for
-# a package, write requests/packages.toml.
+# The Python environment of this agent (design-code-first 8). The agent can
+# change only [project].dependencies. The app writes env/uv.lock, locks the
+# packages with a minimum age and builds the environment (TASK-159).
 [project]
 name = "agent"
 version = "0.0.0"

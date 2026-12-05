@@ -138,7 +138,9 @@ def _import_each_alone(modules: list[str], path: Path | None = None) -> dict[str
 
 def test_module_list_covers_packages() -> None:
     assert "hagent_app.tools" in _MODULES
-    assert "hagent_app.approvals" in _MODULES
+    assert "hagent_app.pins" in _MODULES
+    # TASK-159 removed the approvals package.
+    assert "hagent_app.approvals" not in _MODULES
     assert "hagent_app.code" in _MODULES
 
 

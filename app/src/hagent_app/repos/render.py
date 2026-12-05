@@ -45,7 +45,8 @@ OLD_OPERATOR = "OPERATOR.md"
 OLD_PATHS = (OLD_CORE, OLD_OPERATOR)
 # The table of agent.toml that holds the core.
 CORE_KEY = "core"
-# The [judge] table of agent.toml (TASK-109): the configuration of the judge.
+# The [judge] table of agent.toml (TASK-109). TASK-159 removed the judge; the
+# app ignores the table of an older agent.toml.
 JUDGE_KEY = "judge"
 
 # Definition fields that hold free JSON. TOML has no null, so the core
@@ -414,7 +415,9 @@ __pycache__/
 
 # The folders of the layout that hold no file at the start. Git keeps no
 # empty folder, so each gets an empty .gitkeep file.
-_EMPTY_FOLDERS = ("knowledge", "state", "workspace", ".agents/skills", "requests")
+# TASK-159 removed ``requests/`` (the change requests). An old repository
+# keeps the folder; the app no longer reads it.
+_EMPTY_FOLDERS = ("knowledge", "state", "workspace", ".agents/skills")
 
 # The excludes of the app (design-code-first 5.2). They go into the
 # information file of the git directory, so the agent cannot remove them.

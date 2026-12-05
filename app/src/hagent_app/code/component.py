@@ -56,7 +56,6 @@ from hagent_app.agents.service import AgentReader
 from hagent_app.chat.queries import REPLY_TO
 from hagent_app.code.api import CodeApi
 from hagent_app.code.guard_apply import GuardApplier
-from hagent_app.code.guard_model import judge_model
 from hagent_app.code.guard_service import (
     DefinitionCheck,
     GuardChecker,
@@ -87,7 +86,7 @@ if TYPE_CHECKING:
     from hagent_app.agents.definition import ModelRef
     from hagent_app.agents.models import Agent
     from hagent_app.app import AppContext
-    from hagent_app.approvals.service import ApprovalService
+    from hagent_app.code.conversation import StallPins
     from hagent_app.code.declarations import Scheduler
     from hagent_app.code.definition_writer import AcceptedDefinitionWriter
     from hagent_app.code.oneoff import OneOffRunner
@@ -137,7 +136,6 @@ class CodeComponent:
         workspace_quota_mb: Callable[[], int | None],
         workspace_max_entries: Callable[[], int | None],
         refusal_fallback: Callable[[], ModelRef | None] = lambda: None,
-        guard_judge: Callable[[], ModelRef] | None = None,
         sandbox: SandboxHandle | None = None,
         repos: ReposComponent | None = None,
         envs: EnvsComponent | None = None,
@@ -159,7 +157,6 @@ class CodeComponent:
         self._quota_mb = workspace_quota_mb
         self._max_entries = workspace_max_entries
         self._refusal_fallback = refusal_fallback
-        self._guard_judge = guard_judge
         self._sandbox = sandbox
         self._repos = repos
         self._envs = envs
@@ -198,9 +195,9 @@ class CodeComponent:
         # The lifetime table of the providers, for the cost model of the
         # cache expiry compaction (TASK-99). Without it, the built-in table.
         self.cache_table: CacheTable | None = None
-        # The approval service: the stall pause of a goal asks the operator
-        # with it (TASK-86). The app binds it.
-        self.approvals: Callable[[], ApprovalService | None] = lambda: None
+        # The pins: the stall pause of a goal asks the operator in a pin
+        # (TASK-159). The app binds it.
+        self.pins: StallPins | None = None
         self._oneoff_runner: OneOffRunner | None = None
         # The test invocations that run now, per agent (at most
         # MAX_PARALLEL_TESTS each).
@@ -598,7 +595,7 @@ class CodeComponent:
                 refusal_fallback=self._refusal_fallback,
                 cache_table=lambda: self.cache_table or CacheTable(),
                 guard=lambda: self.guard_checker(ctx),
-                approvals=self.approvals,
+                pins=self.pins,
             )
         )
 
@@ -624,14 +621,9 @@ class CodeComponent:
             return None
         if self._guard is None or self._guard.repos is not service:
             envs = self._envs
-            models = self.models
-            ref = self._guard_judge
             self._guard = GuardChecker(
                 ctx.db,
                 service,
-                model=None
-                if models is None or ref is None
-                else lambda agent: judge_model(models, ref(), agent),
                 check_definition=self.definition_check,
                 after_accept=GuardApplier(
                     definitions=lambda: self.definitions,

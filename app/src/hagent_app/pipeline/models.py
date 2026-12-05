@@ -20,8 +20,7 @@ Guardrails:
 - Each tool call of a handler goes through ``ToolExecutor.execute`` with
   the tool context of the agent. The scope check applies to every call. A
   handler can call only the tools that it names and that the core turns
-  on. The rule stage gives an executor with no approval gate: a call that
-  needs approval is denied. A dry-run context (backtests and shadow runs)
+  on. A dry-run context (backtests and shadow runs)
   stops every write in the executor.
 - The model factory is metered. Each call counts towards the budget of
   the agent. ``current_invocation`` links each provider call to the

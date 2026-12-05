@@ -1,29 +1,40 @@
 """The diff check of the guarded paths and the record of each verdict
-(TASK-109).
+(TASK-109, TASK-159).
 
 The **diff check** compares the guarded files of the working tree with
-the accepted snapshot (``repos/accepted.py``). It sends each change to the
-judge (``code/guard.py``). An accepted change becomes the new accepted
-bytes. A rejected change goes back to the accepted bytes. The app records
-each change with the verdict (table ``code_guarded_changes``).
+the accepted snapshot (``repos/accepted.py``). Fixed rules of the app
+(``GuardChecker.deterministic``) accept or reject each change. No model
+takes part: TASK-159 removed the judge. An accepted change becomes the new
+accepted bytes. A rejected change goes back to the accepted bytes. The app
+records each change with the verdict (table ``code_guarded_changes``).
 
 The app runs the diff check after each command of a turn, before each
 commit, at the start of each turn and at each reload point. The code of
 the agent can change the tree with no file tool: a command, the worker
 (it runs on the live tree) or ``git__restore``.
 
-Deterministic checks run before the judge, and a failure rejects the
-change with no model call:
+The rules reject these changes:
 
 - A file that the read rules refuse (a link, a folder, a large file).
-- ``agent.toml`` that is not valid TOML, or a ``[core]`` that is not a
-  valid definition, or that the definition checks refuse (for example a
-  model that the installation list does not allow).
-- ``.hagent/goal.json`` that ``goal.load`` refuses.
+- ``agent.toml`` that goes away, that is not valid TOML, or whose
+  ``[core]`` is not a valid definition or fails the definition checks of
+  the app (for example the allowed models, the known models and the
+  library skills). The meter caps the installation budget at run time.
+- A change of the operator section of ``AGENTS.md`` (the text between the
+  operator markers), a removal of a marker, or a removal of ``AGENTS.md``.
+  Only the operator changes the operator instructions.
+- A change of ``env/uv.lock``, or of a part of ``env/pyproject.toml`` other
+  than ``[project].dependencies``.
+- An added, removed or changed entry of a reserved package (the client
+  library ``hagent``, ``pip`` or ``uv``) in ``[project].dependencies``. The
+  app sets these entries (``envs/requirements.py``).
+- A private skill with the name of a library skill or an app skill.
 
-The check never holds the repository lock during a judge call. It holds
-the lock for the compare and the write of each verdict: a path whose bytes
-changed during the judge call waits for the next check.
+Each other change is accepted. The brain folder ``.hagent/`` is not a
+guarded path: no agent write reaches it (``repos/brain.py``).
+
+The check holds the repository lock for the compare and the write of each
+verdict: a path whose bytes changed meanwhile waits for the next check.
 """
 
 from __future__ import annotations
@@ -45,16 +56,15 @@ from typing import TYPE_CHECKING, Any
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import SkipToolExecution
 from pydantic_ai.messages import ToolCallPart, ToolReturn
-from pydantic_ai.models import Model
 from pydantic_ai.tools import RunContext, ToolDefinition
-from pydantic_ai_harness.tool_call_judge import ToolCallVerdict
 
 from hagent_app.agents.models import DefinitionInvalidError
 from hagent_app.agents.service import AgentReader
 from hagent_app.agents.store import parse_definition
 from hagent_app.code import guard
 from hagent_app.code.goal import operator_sha as goal_operator_sha
-from hagent_app.code.guard import Change, GuardConfig, Verdict
+from hagent_app.code.guard import Change, GuardConfig
+from hagent_app.envs.requirements import RESERVED_PACKAGES, reserved_entries
 from hagent_app.repos.accepted import (
     MAX_FILES,
     AcceptedView,
@@ -156,6 +166,19 @@ def env_problem(change: Change) -> str | None:
     deps = new.get("project", {}).get("dependencies")
     if not isinstance(deps, list) or not all(isinstance(d, str) for d in deps):
         return "[project].dependencies of env/pyproject.toml must be a list of texts"
+    old_project = old.get("project")
+    old_deps = (
+        old_project.get("dependencies") if isinstance(old_project, dict) else None
+    )
+    if not isinstance(old_deps, list):
+        old_deps = []
+    old_texts = [d for d in old_deps if isinstance(d, str)]
+    if reserved_entries(old_texts) != reserved_entries(deps):
+        names = ", ".join(sorted(RESERVED_PACKAGES))
+        return (
+            f"the entries of {names} in [project].dependencies belong to the "
+            "app: keep them as they are"
+        )
     for data in (old, new):
         project = data.get("project")
         if isinstance(project, dict):
@@ -164,6 +187,29 @@ def env_problem(change: Change) -> str | None:
         return (
             "only [project].dependencies of env/pyproject.toml can change; the "
             "app writes the rest"
+        )
+    return None
+
+
+def operator_problem(change: Change, operator: str) -> str | None:
+    """The reason that rejects a change of ``AGENTS.md``, or ``None``. The
+    operator section (the text between the operator markers) belongs to the
+    operator: it must stay byte for byte, with both markers (TASK-159). The
+    rest of the file belongs to the agent. ``operator``: the operator
+    instructions of the definition, for a file with no accepted bytes."""
+    if change.new is None:
+        return "AGENTS.md cannot go away"
+    old = operator_section(change.old) if change.old is not None else operator
+    new = operator_section(change.new)
+    if new is None and old is not None:
+        return (
+            "the operator markers of AGENTS.md must stay, each once and in "
+            "order: only the operator changes the operator section"
+        )
+    if old != new:
+        return (
+            "the operator section of AGENTS.md (the text between the "
+            "operator markers) belongs to the operator: keep it as it is"
         )
     return None
 
@@ -236,22 +282,19 @@ def _publish(target: Path, files: Mapping[str, bytes]) -> None:
 class GuardCheckError(RuntimeError):
     """The diff check failed. Each gate after it (a commit, a reload, a test
     run) refuses until a check passes: a failed check never lets an
-    unjudged change through."""
+    unchecked change through."""
 
 
 @dataclass
 class GuardChecker:
     """The diff check of the guarded paths of each code agent.
 
-    ``model`` gives the judge model of an agent (the installation setting
-    ``guard_judge_model``, with the meter purpose ``guard_judge``). ``check_definition``
-    holds the definition checks of the app. ``after_accept`` runs after
-    each accepted change.
+    ``check_definition`` holds the definition checks of the app.
+    ``after_accept`` runs after each accepted change.
     """
 
     db: Database
     repos: RepoService
-    model: Callable[[Agent], Model] | None = None
     check_definition: DefinitionCheck | None = None
     after_accept: AfterAccept | None = None
     _locks: dict[str, asyncio.Lock] = field(default_factory=dict)
@@ -297,27 +340,12 @@ class GuardChecker:
         return AcceptedView(config.guarded, files)
 
     async def snapshot(self, agent_id: str) -> tuple[Snapshot, GuardConfig]:
-        """The accepted snapshot and the judge configuration of its
-        ``agent.toml``."""
+        """The accepted snapshot and the guarded patterns."""
         paths = self.repos.paths(agent_id)
         git = self.repos.git(agent_id)
-        main_toml = await git.blob(AGENT_TOML)
-        first = guard.config_of(main_toml)
-        snap = await Snapshot.load(git, paths.git_dir, first.guarded)
-        return snap, guard.config_of(await snap.read(AGENT_TOML))
-
-    def judge(self, agent: Agent) -> tuple[Model | None, str]:
-        """The judge model of ``agent``, or ``None`` and the reason. A
-        failure to build the model (for example a judge model that the
-        allowed models do not allow) is no error of the caller: each
-        guarded change is then rejected (fail closed)."""
-        if self.model is None:
-            return None, "no judge model"
-        try:
-            return self.model(agent), ""
-        except Exception as err:
-            _LOG.warning("code agent %s: no judge model: %s", agent.id, err)
-            return None, f"the app cannot build the judge model: {err}"[:500]
+        config = GuardConfig()
+        snap = await Snapshot.load(git, paths.git_dir, config.guarded)
+        return snap, config
 
     async def _operator_sha(self, agent_id: str) -> str | None:
         """The hash of the operator instructions of the live version of
@@ -360,9 +388,6 @@ class GuardChecker:
         out: list[Change | tuple[str, str]] = []
         paths = set(found) if full else set(found) | set(snap.record)
         for path in sorted(p for p in paths if config.guarded(p)):
-            if path == guard.GOAL_PATH:
-                # The brain folder belongs to the app: no command writes it.
-                continue
             new = found.get(path)
             if isinstance(new, Refusal):
                 if new.reason != "missing":
@@ -381,13 +406,14 @@ class GuardChecker:
         return snap, config, out
 
     def deterministic(self, agent: Agent, change: Change) -> str | None:
-        """The reason that rejects ``change`` with no judge call, or
-        ``None``."""
+        """The reason that rejects ``change``, or ``None`` to accept it."""
         reason: str | None = None
         if change.path == AGENT_TOML:
             reason = self._agent_toml_problem(agent, change)
-        elif change.path == AGENTS_MD and change.new is None:
-            reason = "AGENTS.md cannot go away"
+        elif change.path == AGENTS_MD:
+            reason = operator_problem(
+                change, agent.definition.operator_instructions or ""
+            )
         elif change.path == ENV_LOCK:
             reason = (
                 "the app writes env/uv.lock: change the dependencies in "
@@ -400,16 +426,11 @@ class GuardChecker:
             if name is not None:
                 # TASK-115: a private skill wins over a library or app skill
                 # of the same name, so it could replace the advice of the
-                # operator. Fail closed: no judge call.
+                # operator.
                 reason = (
                     f"the skill name {name!r} belongs to a library skill or an "
                     "app skill: give the private skill another name"
                 )
-        if reason is None and change.diff().endswith(guard.CUT_NOTE):
-            reason = (
-                f"the diff is longer than {guard.MAX_DIFF_CHARS} characters, "
-                "so the judge cannot see all of it: make smaller changes"
-            )
         return reason
 
     def _agent_toml_problem(self, agent: Agent, change: Change) -> str | None:  # noqa: PLR0911 - one return for each refusal
@@ -442,19 +463,15 @@ class GuardChecker:
         *,
         source: str,
         turn_id: int | None = None,
-        model: Model | None = None,
     ) -> list[GuardRecord]:
-        """Run the diff check of ``agent`` with the judge ``model`` (else
-        ``self.model``). Return the records. Raise ``GuardCheckError`` when
-        the check fails: the caller must block its gate."""
+        """Run the diff check of ``agent``. Return the records. Raise
+        ``GuardCheckError`` when the check fails: the caller must block its
+        gate."""
         if not self.repos.paths(agent.id).git_dir.exists():
             return []
-        missing = ""
-        if model is None:
-            model, missing = self.judge(agent)
         async with self._lock(agent.id):
             try:
-                return await self._check(agent, source, turn_id, model, missing)
+                return await self._check(agent, source, turn_id)
             except Exception as err:
                 _LOG.exception("code agent %s: the diff check failed", agent.id)
                 msg = f"the diff check of the guarded files failed: {err}"[:500]
@@ -465,15 +482,11 @@ class GuardChecker:
         agent: Agent,
         source: str,
         turn_id: int | None,
-        model: Model | None,
-        missing: str = "",
     ) -> list[GuardRecord]:
-        snap, config, changes = await self.changes(agent.id)
+        snap, _config, changes = await self.changes(agent.id)
         if not changes:
             return []
-        operator = await self.operator(agent, snap)
         records: list[GuardRecord] = []
-        calls = 0
         for item in changes:
             if isinstance(item, tuple):
                 path, refused = item
@@ -485,32 +498,16 @@ class GuardChecker:
             change = item
             marks = guard.flags(change, agent.definition)
             reason = self.deterministic(agent, change)
-            verdict: Verdict
-            if reason is not None:
-                verdict = Verdict(accepted=False, reason=reason)
-            elif model is None:
-                verdict = Verdict(accepted=False, reason=missing or "no judge model")
-            elif calls + len(config.questions) > guard.MAX_JUDGE_CALLS_PER_CHECK:
-                verdict = Verdict(
-                    accepted=False,
-                    reason=(
-                        "the check reached its limit of "
-                        f"{guard.MAX_JUDGE_CALLS_PER_CHECK} judge calls"
-                    ),
-                )
-            else:
-                calls += len(config.questions)
-                verdict = await guard.judge_change(model, config, change, operator)
             record = GuardRecord(
                 change.path,
                 source,
-                verdict.accepted,
+                reason is None,
                 marks,
-                verdict.reason,
-                tuple(verdict.to_json(config.questions)),
+                reason or "",
+                (),
                 change.diff(),
             )
-            if verdict.accepted:
+            if reason is None:
                 done = await self._accept(agent, snap, change, record)
             else:
                 done = (
@@ -528,9 +525,9 @@ class GuardChecker:
     async def _settle(
         self, agent: Agent, path: str, source: str, diff: str
     ) -> GuardRecord | None:
-        """The tree or the record of ``path`` changed during the judge call.
+        """The tree or the record of ``path`` changed during the check.
         Write the accepted bytes of the record now back, so that no
-        unjudged bytes stay in the tree. Return the rejection record, or
+        unchecked bytes stay in the tree. Return the rejection record, or
         ``None`` when the tree already holds the accepted bytes (for example
         after a write of the app)."""
         async with self.repos.lock(agent.id):
@@ -549,7 +546,7 @@ class GuardChecker:
             path,
             source,
             accepted=False,
-            reason="the file changed during the judge call; the app wrote the "
+            reason="the file changed during the check; the app wrote the "
             "accepted bytes back",
             diff=diff,
         )
@@ -557,14 +554,14 @@ class GuardChecker:
     async def accept_tool_write(
         self, agent: Agent, record: GuardRecord, change: Change, turn_id: int | None
     ) -> GuardRecord | None:
-        """After a judged file tool call that the judges let run: accept
-        the change when the tree holds the bytes that the judges saw. Else
+        """After a checked file tool call that ran: accept the change when
+        the tree holds the bytes that the check saw. Else
         the tree or the record changed meanwhile: the accepted bytes go back
         to the tree and the call gets a rejection record. Return the
         record, or ``None`` when the tree holds the accepted bytes."""
         async with self._lock(agent.id):
             snap, _config = await self.snapshot(agent.id)
-            # The judges saw the diff from the tree. Accept only when the
+            # The check saw the diff from the tree. Accept only when the
             # tree held the accepted bytes then.
             done = None
             if await snap.read(change.path) == change.old:
@@ -687,7 +684,7 @@ class GuardChecker:
 
 
 # The tools after which the diff check runs: they can change the tree with
-# no judged file tool call.
+# no checked file tool call.
 COMMAND_TOOLS = frozenset(
     {
         "run_command",
@@ -697,11 +694,11 @@ COMMAND_TOOLS = frozenset(
         "create_directory",
     }
 )
-# The tools before which the diff check runs: a rejected change must not
-# enter a commit or a one-off run. ``code__reload`` checks in the runtime.
-# The tools that run the diff check before they run. A command runs in place
-# on the tree (TASK-87), so it starts only on the accepted bytes of the
-# guarded paths, as the copies of a commit and a one-off run do.
+# The tools that run the diff check before they run: a rejected change must
+# not enter a commit or a one-off run. ``code__reload`` checks in the
+# runtime. A command runs in place on the tree (TASK-87), so it starts only
+# on the accepted bytes of the guarded paths, as the copies of a commit and
+# a one-off run do.
 BEFORE_TOOLS = frozenset({"git__commit", "code__test_invoke", "run_command"})
 
 
@@ -709,18 +706,17 @@ BEFORE_TOOLS = frozenset({"git__commit", "code__test_invoke", "run_command"})
 class _Pending:
     path: str
     change: Change
-    answers: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
 class GuardHooks(AbstractCapability[None]):
-    """The guard of one turn (TASK-109).
+    """The guard of one turn (TASK-109, TASK-159).
 
-    - Before a file tool call on a guarded path, it notes the change. The
-      ``GuardJudge`` capabilities then judge it, and ``on_verdict`` adds
-      each answer. A blocked call gets a record at once.
-    - After a file tool call that the judges let run, the bytes of the
-      tree become the accepted bytes, and the call gets a record.
+    - Before a file tool call on a guarded path, it checks the change with
+      the rules of the app (``GuardChecker.deterministic``). A rejected call
+      does not run, and gets a record at once.
+    - After a file tool call that ran, the bytes of the tree become the
+      accepted bytes, and the call gets a record.
     - After a command (``run_command``, ``git__restore``) and before a
       commit, the diff check runs. The result of a command names each
       rejected change.
@@ -730,11 +726,6 @@ class GuardHooks(AbstractCapability[None]):
     agent: Agent
     turn_id: int | None
     config: GuardConfig
-    model: Model | None
-    operator: str
-    # Why there is no judge model (``model`` is ``None``): each guarded
-    # file tool call is then refused.
-    missing: str = ""
     # The accepted text of AGENTS.md for the instructions of the turn.
     accepted_agents: str | None = None
     pending: dict[str, _Pending] = field(default_factory=dict)
@@ -746,45 +737,10 @@ class GuardHooks(AbstractCapability[None]):
         data = read_file(tree, path, MAX_READ, any_mode=True)
         return None if isinstance(data, Refusal) else data
 
-    def on_verdict(self, verdict: ToolCallVerdict, question: str) -> None:
-        """Note the answer of one judge. A block stores the record."""
-        item = self.pending.get(verdict.tool_call_id)
-        if item is None:
-            return
-        item.answers.append({"question": question, "answer": verdict.answer})
-        if verdict.verdict == "allow":
-            return
-        self.pending.pop(verdict.tool_call_id, None)
-        reason = (
-            f"the judge answered yes: {question}"
-            if verdict.answer == "yes"
-            else f"the judge was not sure or failed: {question}"
-        )
-        record = GuardRecord(
-            item.path,
-            "tool",
-            accepted=False,
-            flags=guard.flags(item.change, self.agent.definition),
-            reason=reason,
-            answers=tuple(item.answers),
-            diff=item.change.diff(),
-        )
-        task = asyncio.get_running_loop().create_task(
-            self.checker.store(self.agent.id, [record], self.turn_id)
-        )
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
-
     def _refuse(self, change: Change) -> None:
-        """Skip a call whose change a deterministic check rejects (for
-        example ``agent.toml`` that is not valid TOML), with no judge call.
-        The record is stored."""
-        if self.model is None:
-            reason: str | None = self.missing or "no judge model"
-        elif change.path == guard.GOAL_PATH:
-            return
-        else:
-            reason = self.checker.deterministic(self.agent, change)
+        """Skip a call whose change a rule of the app rejects (for example
+        ``agent.toml`` that is not valid TOML). The record is stored."""
+        reason = self.checker.deterministic(self.agent, change)
         if reason is None:
             return
         record = GuardRecord(
@@ -819,7 +775,7 @@ class GuardHooks(AbstractCapability[None]):
                 )
 
     async def drain(self) -> None:
-        """Wait for the records of the blocked calls."""
+        """Wait for the records of the refused calls."""
         if self._tasks:
             await asyncio.gather(*self._tasks, return_exceptions=True)
 
@@ -831,7 +787,7 @@ class GuardHooks(AbstractCapability[None]):
         tool_def: ToolDefinition,
         args: dict[str, Any],
     ) -> dict[str, Any]:
-        """Note a guarded file change; run the diff check before a commit."""
+        """Check a guarded file change; run the diff check before a commit."""
         name = tool_def.name
         if name in BEFORE_TOOLS:
             try:
@@ -839,7 +795,6 @@ class GuardHooks(AbstractCapability[None]):
                     self.agent,
                     source="commit" if name == "git__commit" else "command",
                     turn_id=self.turn_id,
-                    model=self.model,
                 )
             except GuardCheckError as err:
                 # A failed check blocks the commit, the one-off run and the
@@ -873,35 +828,16 @@ class GuardHooks(AbstractCapability[None]):
         args: dict[str, Any],
         result: Any,
     ) -> Any:
-        """Accept a judged file change; run the diff check after a command."""
+        """Accept a checked file change; run the diff check after a
+        command."""
         name = tool_def.name
         item = self.pending.pop(call.tool_call_id, None)
-        if item is not None and item.path == guard.GOAL_PATH:
-            # The app wrote the goal file (``GoalState.write_file``) or the
-            # call failed; the brain folder has no accepted snapshot.
-            if isinstance(result, str) and result.startswith("The app wrote"):
-                await self.checker.store(
-                    self.agent.id,
-                    [
-                        GuardRecord(
-                            item.path,
-                            "tool",
-                            accepted=True,
-                            flags=guard.flags(item.change, self.agent.definition),
-                            answers=tuple(item.answers),
-                            diff=item.change.diff(),
-                        )
-                    ],
-                    self.turn_id,
-                )
-            return result
         if item is not None:
             record = GuardRecord(
                 item.path,
                 "tool",
                 accepted=True,
                 flags=guard.flags(item.change, self.agent.definition),
-                answers=tuple(item.answers),
                 diff=item.change.diff(),
             )
             done = await self.checker.accept_tool_write(
@@ -914,10 +850,7 @@ class GuardHooks(AbstractCapability[None]):
             # A removal of a folder changes each guarded file below it.
             try:
                 records = await self.checker.check(
-                    self.agent,
-                    source="command",
-                    turn_id=self.turn_id,
-                    model=self.model,
+                    self.agent, source="command", turn_id=self.turn_id
                 )
             except GuardCheckError as err:
                 note = (
@@ -930,7 +863,7 @@ class GuardHooks(AbstractCapability[None]):
             if rejected and isinstance(result, str):
                 notes = "\n".join(f"- {r.path}: {r.reason}" for r in rejected)
                 return (
-                    f"{result}\n\nThe judge rejected these changes to guarded "
-                    f"paths, and the app wrote the accepted bytes back:\n{notes}"
+                    f"{result}\n\nThe app rejected these changes to guarded "
+                    f"paths, and wrote the accepted bytes back:\n{notes}"
                 )
         return result

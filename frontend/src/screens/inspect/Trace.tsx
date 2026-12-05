@@ -15,7 +15,6 @@ import { cutText } from "../../components/markdownText";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { RequestId } from "../../components/RequestId";
 import {
-  ApprovalLink,
   InspectListLink,
   InvocationLink,
   Json,
@@ -645,18 +644,6 @@ export function Trace({
             {trace.data.trials.map((t) => (
               <li key={t.id}>
                 Version {t.version}: {t.status} ({formatUsd(t.cost_usd)})
-              </li>
-            ))}
-          </ul>
-        </Card>
-      ) : null}
-      {trace.data.approvals.length > 0 ? (
-        <Card title="Approvals">
-          <ul>
-            {trace.data.approvals.map((a) => (
-              <li key={a.id}>
-                <ApprovalLink approvalId={a.id}>{a.tool}</ApprovalLink>:{" "}
-                {a.status}
               </li>
             ))}
           </ul>

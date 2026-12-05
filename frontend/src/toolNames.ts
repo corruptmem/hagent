@@ -166,7 +166,8 @@ export const TOOL_NAMES: Record<string, ToolName> = {
   self__pin: { label: "Pin for operator", group: "operator" },
   self__unpin: { label: "Unpin message", group: "operator" },
   self__list_pins: { label: "List pins", group: "operator" },
-  operator__request_call: { label: "Ask for approval", group: "operator" },
+  // Removed by TASK-159: a call fails with tool_removed.
+  operator__request_call: { label: "Removed: request call", group: "operator" },
   // The web.
   web_search: { label: "Web search", group: "web_search" },
   web_fetch: { label: "Fetch web page", group: "web_fetch" },

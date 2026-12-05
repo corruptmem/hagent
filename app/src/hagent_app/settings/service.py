@@ -28,7 +28,6 @@ from hagent_app.settings.model import (
     PERSON_ONLY_SETTINGS,
     SETTING_NAMES,
     Actor,
-    Approvals,
     HistoryAction,
     HistoryEntry,
 )
@@ -151,23 +150,6 @@ class SettingsService:
     def key(self, provider: Provider) -> Secret | None:
         """The stored API key of ``provider``, or ``None``."""
         return self._keys.get(provider)
-
-    def approvals(self) -> Approvals | None:
-        """The approval settings, or ``None`` when the user set none.
-
-        The approvals area falls back to its ``approvals`` option section
-        when this returns ``None``.
-        """
-        raw = self._values.get("approvals")
-        if raw is None:
-            return None
-        return Approvals(
-            approvers=tuple(raw["approvers"]),
-            timeout_seconds=float(raw["timeout_seconds"]),
-            notify_services={k: list(v) for k, v in raw["notify_services"].items()},
-            # Rows from before TASK-144 have no API-only approvers.
-            api_approvers=tuple(raw.get("api_approvers", ())),
-        )
 
     # Changes
 

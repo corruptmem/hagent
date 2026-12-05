@@ -1,11 +1,7 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { plainLine } from "./plainLine";
 import { reviewWords } from "../inspect/reviewText";
 import { memo, useState, type ReactNode } from "react";
-import { ApiError, api } from "../../api/client";
-import { approvalsQuery, keys } from "../../api/queries";
 import type {
-  ChatApproval,
   ChatEntry,
   ChatEpochMarker,
   ChatMessage,
@@ -15,21 +11,13 @@ import { OPEN, STATUS } from "./entryInfo";
 import { SentMessages } from "./PeerMessages";
 import { peerTitle } from "./peerInfo";
 import { forkOrigin, forkTitle, shortTask, startedForks } from "./forkInfo";
-import { ChangeDiff } from "../../components/ChangeDiff";
-import { ErrorMessage } from "../../components/ErrorMessage";
 import { Markdown } from "../../components/Markdown";
 import { cutMarkdown, cutText } from "../../components/markdownText";
 import { ShowMore } from "../../components/ShowMore";
-import {
-  Card,
-  CodeBlock,
-  LazyDetails,
-  StatusChip,
-  statusTone,
-} from "../../components/ui";
+import { CodeBlock, LazyDetails, StatusChip } from "../../components/ui";
 import { NOTES } from "../../help";
 import { InvocationLink } from "../inspect/common";
-import { clockTime, formatUsd, useHaUserNames, when } from "../inspect/format";
+import { clockTime, formatUsd, when } from "../inspect/format";
 
 /** The words of an epoch reason in the timeline. */
 const REASON: Record<string, string> = {
@@ -56,16 +44,16 @@ const RESULT_CUT = [2000, 30] as const;
 const TOOLS_SHOWN = 3;
 
 /** One entry of the timeline: a chat message, a system row or an epoch. */
-function EntryRow({ agentId, entry }: { agentId: string; entry: ChatEntry }) {
+function EntryRow({ entry }: { entry: ChatEntry }) {
   if (entry.type === "epoch") return <EpochRow marker={entry} />;
   if (entry.source === "fork") {
-    return <ForkRow agentId={agentId} message={entry} />;
+    return <ForkRow message={entry} />;
   }
   const row =
     entry.source === "chat" ? (
-      <MessageRow agentId={agentId} message={entry} />
+      <MessageRow message={entry} />
     ) : (
-      <SystemRow agentId={agentId} message={entry} />
+      <SystemRow message={entry} />
     );
   // The messages to peer agents and the started forks stay visible below
   // the row (task-55, task-58).
@@ -98,7 +86,7 @@ function TurnStatus({ status }: { status: ChatMessage["status"] }) {
   return (
     <>
       <StatusChip tone={tone}>{label}</StatusChip>
-      {OPEN.has(status) && status !== "waiting_approval" ? (
+      {OPEN.has(status) ? (
         <span className="spinner" aria-hidden="true" />
       ) : null}
     </>
@@ -116,13 +104,7 @@ function Clock({ value }: { value: string | null }) {
 }
 
 /** A person's message (right) and the agent reply (left). */
-function MessageRow({
-  agentId,
-  message,
-}: {
-  agentId: string;
-  message: ChatMessage;
-}) {
+function MessageRow({ message }: { message: ChatMessage }) {
   const text = message.text ?? "";
   return (
     <div className="chat-message">
@@ -140,9 +122,6 @@ function MessageRow({
       <div className={`chat-bubble agent status-${message.status}`}>
         <span className="visually-hidden">Agent: </span>
         <ToolCalls calls={message.tool_calls} />
-        {message.approvals.map((a) => (
-          <ApprovalCard key={a.id} agentId={agentId} approval={a} />
-        ))}
         <Reply message={message} />
         <div className="chat-meta chat-foot">
           <TurnStatus status={message.status} />
@@ -210,13 +189,7 @@ function rowTitle(message: ChatMessage): string {
  * automation, Assist): one compact line. It opens to the request, the
  * result, the tool calls, the cost and the trace link.
  */
-function SystemRow({
-  agentId,
-  message,
-}: {
-  agentId: string;
-  message: ChatMessage;
-}) {
+function SystemRow({ message }: { message: ChatMessage }) {
   const title = peerTitle(message) ?? rowTitle(message);
   return (
     <Disclosure
@@ -245,9 +218,6 @@ function SystemRow({
             </div>
           ) : null}
           <ToolCalls calls={message.tool_calls} />
-          {message.approvals.map((a) => (
-            <ApprovalCard key={a.id} agentId={agentId} approval={a} />
-          ))}
           <Reply message={message} />
           <div className="chat-meta">
             <span>
@@ -269,13 +239,7 @@ function SystemRow({
  * task, what started the fork and its status. It opens to the task, the
  * tool calls, the result, the cost and the trace of the fork.
  */
-function ForkRow({
-  agentId,
-  message,
-}: {
-  agentId: string;
-  message: ChatMessage;
-}) {
+function ForkRow({ message }: { message: ChatMessage }) {
   const task = message.fork?.task ?? message.text ?? "";
   const startedBy = message.fork?.started_by ?? null;
   return (
@@ -310,9 +274,6 @@ function ForkRow({
             </div>
           ) : null}
           <ToolCalls calls={message.tool_calls} />
-          {message.approvals.map((a) => (
-            <ApprovalCard key={a.id} agentId={agentId} approval={a} />
-          ))}
           <Reply message={message} />
           <div className="chat-meta">
             {startedBy ? (
@@ -528,106 +489,4 @@ function ToolCallRow({ call }: { call: ChatToolCall }) {
       }}
     </Disclosure>
   );
-}
-
-/**
- * An approval request of a chat turn. The app takes the approver from the
- * Ingress user header, so the UI posts only the decision.
- */
-function ApprovalCard({
-  agentId,
-  approval,
-}: {
-  agentId: string;
-  approval: ChatApproval;
-}) {
-  const client = useQueryClient();
-  const pending = approval.status === "pending";
-  const rights = useQuery({
-    ...approvalsQuery("pending", agentId),
-    enabled: pending,
-  });
-  const answer = useMutation({
-    mutationFn: (decision: "accept" | "reject") =>
-      api.answerApproval(approval.id, decision),
-    onSettled: () => {
-      void client.invalidateQueries({ queryKey: keys.chat });
-      // The request can sit on an older page, which no event refetches.
-      void client.invalidateQueries({ queryKey: keys.chatHistory });
-      void client.invalidateQueries({ queryKey: keys.approvals });
-    },
-  });
-  const canAnswer = rights.data?.can_answer ?? false;
-  // The HA user that decided the request, also an automation user.
-  const userName = useHaUserNames();
-  return (
-    <Card
-      className="chat-approval"
-      label="Approval request"
-      title={
-        <>
-          Approval needed{" "}
-          <StatusChip tone={statusTone(approval.status)}>
-            {approval.status}
-          </StatusChip>
-        </>
-      }
-    >
-      <CodeBlock>{approval.summary}</CodeBlock>
-      <ChangeDiff diff={approval.diff} />
-      <p className="muted">
-        {pending
-          ? `Expires ${when(approval.expires_at)}.`
-          : `${approval.status} ${when(approval.finished_at)}${
-              approval.answered_by
-                ? ` by ${userName(approval.answered_by)}`
-                : ""
-            }${approval.reason ? ` (${approval.reason})` : ""}.`}
-      </p>
-      {pending ? (
-        <>
-          {rights.data && !canAnswer ? (
-            <p className="muted">
-              You are not an approver. Only an approver can accept or reject.
-            </p>
-          ) : null}
-          <ErrorMessage error={answerError(answer.error)} />
-          <div className="actions">
-            <button
-              type="button"
-              className="primary"
-              disabled={!canAnswer || answer.isPending}
-              aria-busy={answer.isPending && answer.variables === "accept"}
-              onClick={() => {
-                answer.mutate("accept");
-              }}
-            >
-              Accept
-            </button>
-            <button
-              type="button"
-              className="danger"
-              disabled={!canAnswer || answer.isPending}
-              aria-busy={answer.isPending && answer.variables === "reject"}
-              onClick={() => {
-                answer.mutate("reject");
-              }}
-            >
-              Reject
-            </button>
-          </div>
-        </>
-      ) : null}
-    </Card>
-  );
-}
-
-function answerError(error: Error | null): Error | null {
-  if (error instanceof ApiError && error.status === 403) {
-    return new Error("You are not an approver. The app did not apply it.");
-  }
-  if (error instanceof ApiError && error.code === "approval_closed") {
-    return new Error("The request is not pending any more.");
-  }
-  return error;
 }
