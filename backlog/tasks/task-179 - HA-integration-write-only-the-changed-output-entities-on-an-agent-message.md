@@ -1,11 +1,11 @@
 ---
 id: TASK-179
 title: 'HA integration: write only the changed output entities on an agent message'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-06 17:12'
-updated_date: '2026-12-06 18:26'
+updated_date: '2026-12-06 18:56'
 labels: []
 dependencies: []
 type: bug

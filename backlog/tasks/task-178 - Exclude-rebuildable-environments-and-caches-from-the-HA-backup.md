@@ -1,11 +1,11 @@
 ---
 id: TASK-178
 title: Exclude rebuildable environments and caches from the HA backup
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-06 17:12'
-updated_date: '2026-12-06 18:32'
+updated_date: '2026-12-06 18:56'
 labels: []
 dependencies: []
 type: bug
