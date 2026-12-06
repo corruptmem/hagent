@@ -133,6 +133,7 @@ from hagent_app.code.history import (
     refusal_hint,
 )
 from hagent_app.code.message_model import message_model
+from hagent_app.code.plan_archive import StepKey, archived_entries, step_key
 from hagent_app.code.precompaction import EVENT as CACHE_EVENT
 from hagent_app.code.precompaction import META_CACHE, RUN_SUFFIX
 from hagent_app.code.refusal import EVENT as REFUSAL_EVENT
@@ -1471,26 +1472,21 @@ def _real_folders(root: Path) -> bool:
 
 
 def _archived_steps(
-    entries: Sequence[Mapping[str, Any]], live: set[str]
+    entries: Sequence[Mapping[str, Any]], live: set[StepKey]
 ) -> list[dict[str, Any]]:
-    """The steps of the plan archive that are not in the plan (``live``),
-    newest first. For a step with more than one entry, the newest entry
-    counts: a restore entry means that the step is not archived."""
-    seen: set[str] = set()
+    """The steps of the plan archive that are not in the plan (``live``, the
+    step keys of the plan), newest first. The step key (ID and content)
+    identifies a step: for a step with more than one entry, the newest entry
+    counts, and a restore entry means that the step is not archived."""
     steps: list[dict[str, Any]] = []
-    for entry in reversed(entries):
-        step_id = str(entry.get("id", ""))
-        if step_id in seen or step_id in live:
-            continue
-        seen.add(step_id)
-        if entry.get("restored") is True:
-            # Brought back to the plan after its newest archive entry.
+    for key, entry in reversed(archived_entries(entries).items()):
+        if key in live:
             continue
         turn = entry.get("turn")
         steps.append(
             {
-                "id": step_id,
-                "content": str(entry.get("content", "")),
+                "id": key[0],
+                "content": key[1],
                 "status": str(entry.get("status", "")),
                 "archived_at": str(entry.get("archived_at", "")),
                 "turn": turn if isinstance(turn, int) else None,
@@ -1711,7 +1707,7 @@ class TranscriptApi:
             )
             counts["total"] += 1
             counts[status] = counts.get(status, 0) + 1
-        archived = _archived_steps(archive, {s["id"] for s in steps})
+        archived = _archived_steps(archive, {step_key(s) for s in steps})
         counts["archived"] = len(archived)
         turns = {s["wait"]["turn"] for s in steps if s["wait"] is not None}
         body: dict[str, Any] = {

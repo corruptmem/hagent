@@ -12,6 +12,7 @@ from hagent_app.code.plan_archive import (
     ArchivePlanStore,
     archive_prompt,
     archive_text,
+    archived_entries,
     turn_plan,
 )
 from hagent_app.repos import brain
@@ -139,12 +140,13 @@ async def test_an_open_step_is_restored_into_the_next_turn(tmp_path: Path) -> No
 
 
 async def test_write_plan_brings_an_archived_step_back(tmp_path: Path) -> None:
-    """``write_plan`` with the ID of an archived step brings it back: it is
-    open again and no longer counts as archived."""
+    """``write_plan`` with the ID and the content of an archived step brings
+    it back: it is open again and no longer counts as archived."""
     tree = _tree(tmp_path, _plan(finished=2, open_steps=1))
     store = await _turn_store(tree)
     await store.save(tree)
-    back = PlanItem(id="d0000001", content="Finished step 1 again")
+    content = brain.read_plan_archive(tree)[1]["content"]
+    back = PlanItem(id="d0000001", content=content)
     await store.set_items([*await store.get_items(), back])
     assert await store.archived_count() == 1
     await store.save(tree)
@@ -152,6 +154,7 @@ async def test_write_plan_brings_an_archived_step_back(tmp_path: Path) -> None:
     assert [i.id for i in await nxt.get_items()] == ["o0000000", "d0000001"]
     assert brain.read_plan_archive(tree)[-1] == {
         "id": "d0000001",
+        "content": content,
         "restored": True,
         "archived_at": AT,
         "turn": 7,
@@ -167,6 +170,73 @@ async def test_write_plan_brings_an_archived_step_back(tmp_path: Path) -> None:
         "completed",
         9,
     )
+
+
+async def _write_plan(tree: Path, turn: int, *items: PlanItem) -> ArchivePlanStore:
+    """One turn: archive, ``write_plan`` with the open steps and ``items``,
+    and the save."""
+    store = await _turn_store(tree, turn=turn)
+    await store.set_items([*await store.get_items(), *items])
+    await store.save(tree)
+    return store
+
+
+async def test_a_reused_step_id_hides_no_archived_step(tmp_path: Path) -> None:
+    """The model gives its own step IDs. A new step with the ID of an
+    archived step and other content is a new step: no restore entry, and
+    the archived step still counts and shows in the route list."""
+    tree = _tree(tmp_path, [PlanItem(id="1", content="Old step", status="completed")])
+    await _write_plan(tree, 7)
+    store = await _write_plan(tree, 8, PlanItem(id="1", content="New unrelated step"))
+    assert await store.archived_count() == 1
+    entries = brain.read_plan_archive(tree)
+    assert [e.get("restored") for e in entries] == [None]
+    assert list(archived_entries(entries)) == [("1", "Old step")]
+
+
+async def test_a_reused_step_id_loses_no_finished_step(tmp_path: Path) -> None:
+    """A step with the ID of an archived step, other content and the same
+    status (here written as completed at once) gets its own archive entry
+    at the next turn."""
+    tree = _tree(tmp_path, [PlanItem(id="1", content="Old step", status="completed")])
+    await _write_plan(tree, 7)
+    third = PlanItem(id="1", content="Third step done at once", status="completed")
+    await _write_plan(tree, 8, third)
+    last = await _turn_store(tree, turn=9)
+    await last.save(tree)
+    assert brain.read_plan(tree) == []
+    assert await last.archived_count() == 2
+    assert list(archived_entries(brain.read_plan_archive(tree))) == [
+        ("1", "Old step"),
+        ("1", "Third step done at once"),
+    ]
+
+
+async def test_a_lost_restore_entry_is_written_at_the_next_load(
+    tmp_path: Path,
+) -> None:
+    """A stop of the app after the plan write and before the restore entry
+    leaves an archived step open in plan.json. The next load writes the
+    restore entry, so a second finish gets a new archive entry."""
+    tree = _tree(tmp_path, [PlanItem(id="x", content="Fit", status="completed")])
+    await _write_plan(tree, 7)
+    # write_plan brought the step back; the restore entry is lost.
+    brain.write_plan(tree, [{"id": "x", "content": "Fit", "status": "pending"}])
+    store = await _turn_store(tree, turn=8)
+    assert store.unsaved()
+    await store.update_item("x", status=TaskStatus.completed)
+    await store.save(tree)
+    nxt = await _turn_store(tree, turn=9)
+    await nxt.save(tree)
+    entries = brain.read_plan_archive(tree)
+    assert [(e.get("restored"), e["turn"]) for e in entries] == [
+        (None, 7),
+        (True, 8),
+        (None, 9),
+    ]
+    # A restore entry of an older format (no content) names the newest
+    # archive entry of its ID.
+    assert archived_entries([*entries, {"id": "x", "restored": True}]) == {}
 
 
 def _now() -> datetime:

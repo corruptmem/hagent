@@ -911,6 +911,8 @@ async def test_the_plan_route_shows_the_archived_steps_on_request(api: Api) -> N
         # Restored after its archive entry.
         {"id": "b3", "content": "Fit again", "status": "completed"},
         {"id": "b3", "restored": True},
+        # The ID of a plan step with other content: another step.
+        {"id": "a3", "content": "Tune the old curve", "status": "completed"},
     ]
     lines = [
         json.dumps({**e, "archived_at": f"t{n}", "turn": turn_id})
@@ -918,10 +920,17 @@ async def test_the_plan_route_shows_the_archived_steps_on_request(api: Api) -> N
     ]
     api.rig.write(agent, ".hagent/plan-archive.jsonl", "\n".join(lines) + "\nbad\n")
     data = await api.get(_path(agent, "/plan"))
-    assert data["progress"]["archived"] == 2
+    assert data["progress"]["archived"] == 3
     assert "archived" not in data
     data = await api.get(_path(agent, "/plan") + "?archived=1")
     assert data["archived"] == [
+        {
+            "id": "a3",
+            "content": "Tune the old curve",
+            "status": "completed",
+            "archived_at": "t6",
+            "turn": turn_id,
+        },
         {
             "id": "b1",
             "content": "Read the sensors",

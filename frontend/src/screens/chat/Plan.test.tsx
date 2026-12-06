@@ -116,6 +116,7 @@ describe("PlanDetails", () => {
             },
           ],
         }}
+        shown
         onArchived={() => (asked += 1)}
       />,
     );
@@ -124,6 +125,38 @@ describe("PlanDetails", () => {
     expect(within(list).getByText("(archived in turn 4)")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Hide" })).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/milestone/i);
+  });
+
+  it("labels the button from its state, not from the loaded data", () => {
+    const view = planView({
+      progress: { total: 3, completed: 1, pending: 1, archived: 1 },
+    });
+    // Shown, while the placeholder data has no archived steps yet.
+    const { rerender } = render(
+      <PlanDetails view={view} shown onArchived={() => undefined} />,
+    );
+    expect(screen.getByRole("button", { name: "Hide" })).toBeInTheDocument();
+    // Hidden, while the placeholder data still has the archived steps.
+    const archived = [
+      {
+        id: "b1",
+        content: "Read the sensors",
+        status: "completed",
+        archived_at: "2026-12-02T00:30:00Z",
+        turn: null,
+      },
+    ];
+    rerender(
+      <PlanDetails
+        view={{ ...view, archived }}
+        shown={false}
+        onArchived={() => undefined}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Show" })).toBeInTheDocument();
+    expect(
+      screen.queryByRole("list", { name: "Archived plan steps" }),
+    ).toBeNull();
   });
 
   it("shows no archive note without archived plan steps", () => {

@@ -1980,7 +1980,7 @@ whole plan in each plan tool result and in each plan reminder. It has no
 option to leave out finished steps. A **finished plan step** is a step with
 the status `completed` or `cancelled`. At the start of each turn, the app
 store (`ArchivePlanStore`, a subclass of `InMemoryPlanStore`) moves the
-finished plan steps out of the plan. The save at the end of the turn
+finished plan steps out of the plan. The first plan write of the turn
 appends them to `.hagent/plan-archive.jsonl`, one JSON line for each step,
 with the time and the turn. Then it writes `plan.json`. The model sees
 the open steps and the steps that it finished in the current turn. The
@@ -1996,11 +1996,19 @@ turn prompt gives one line with the count of archived steps. The guidance
 - The history only grows. The first request of a turn after an archive
   gets a new, short plan reminder. No earlier message changes, so the
   prompt cache stays valid.
-- `write_plan` with the ID of an archived step brings it back. The save
-  then appends a **restore entry** (`{"id": ..., "restored": true}`).
+- The **step key** of a plan step is its ID and its content. The store
+  and the plan route identify an archived step by its step key. The model
+  can give its own step IDs, and short IDs such as `1` recur. A new step
+  with the ID of an archived step and other content is a new step.
+- `write_plan` with the step key of an archived step brings it back. The
+  save then appends a **restore entry**
+  (`{"id": ..., "content": ..., "restored": true}`).
 - A stop of the app between the two writes leaves finished steps in
   `plan.json`. The next turn archives them again. A step whose newest
-  archive entry has the same status gets no new entry.
+  archive entry has the same step key and status gets no new entry.
+- A stop of the app after the `plan.json` write and before the restore
+  entry leaves an archived step open in `plan.json`. The next load finds
+  this step, and the next save appends its restore entry.
 
 With an open goal, the preamble changes the chat rule: the agent goes on
 with the goal after a chat message, and the final text is a progress

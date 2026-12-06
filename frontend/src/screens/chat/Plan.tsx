@@ -62,6 +62,7 @@ export function PlanPanel({ agentId }: { agentId: string }) {
   return (
     <PlanDetails
       view={query.data}
+      shown={archived}
       onArchived={() => {
         setArchived((shown) => !shown);
       }}
@@ -117,12 +118,18 @@ function ArchivedSteps({
   );
 }
 
-/** The count of archived plan steps, and the button that shows them. */
+/**
+ * The count of archived plan steps, and the button that shows them. The
+ * label and the list follow `shown`, the state of the button, not the
+ * loaded data: the placeholder data of a new query can lag behind it.
+ */
 function ArchiveNote({
   view,
+  shown,
   onArchived,
 }: {
   view: PlanView;
+  shown: boolean;
   onArchived: (() => void) | undefined;
 }) {
   const count = view.progress.archived ?? 0;
@@ -139,12 +146,12 @@ function ArchiveNote({
           <>
             {" "}
             <button type="button" className="link" onClick={onArchived}>
-              {view.archived ? "Hide" : "Show"}
+              {shown ? "Hide" : "Show"}
             </button>
           </>
         ) : null}
       </p>
-      {view.archived ? (
+      {shown && view.archived ? (
         <ArchivedSteps view={view} steps={view.archived} />
       ) : null}
     </>
@@ -153,9 +160,11 @@ function ArchiveNote({
 
 export function PlanDetails({
   view,
+  shown = false,
   onArchived,
 }: {
   view: PlanView;
+  shown?: boolean;
   onArchived?: () => void;
 }) {
   return (
@@ -182,7 +191,7 @@ export function PlanDetails({
           ))}
         </ul>
       )}
-      <ArchiveNote view={view} onArchived={onArchived} />
+      <ArchiveNote view={view} shown={shown} onArchived={onArchived} />
     </section>
   );
 }

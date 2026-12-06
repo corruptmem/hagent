@@ -1987,7 +1987,9 @@ TASK-170. A **finished plan step** has the status `completed` or
 steps out of the plan to the **plan archive**,
 `.hagent/plan-archive.jsonl`. So `steps` holds the open plan steps and the
 plan steps that the last turn finished. Query `archived=1` adds
-`archived`: the archived plan steps, newest first.
+`archived`: the archived plan steps, newest first. The route identifies an
+archived plan step by its ID and its content. A plan step with the ID of
+an archived plan step and other content is a different step.
 
 ```json
 {
