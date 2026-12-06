@@ -126,6 +126,10 @@ class RuntimeParts:
     - ``repos``: the repository service.
     - ``build``: the environment build in force of an agent
       (``EnvBuilder.current``), or ``None``.
+    - ``ensure_build``: builds the environment of an agent that has no
+      build in force and returns the new build, or ``None`` (TASK-178).
+      The backup holds no environment, so after a restore a worker start
+      waits for the build and does not fail. ``None``: no build on demand.
     - ``specs`` and ``set_outputs``: the managed outputs of an agent.
       ``set_outputs`` takes the agent ID, the values and the invocation ID.
     - ``inputs``: the current values of the declared inputs of an agent
@@ -176,6 +180,7 @@ class RuntimeParts:
     interpreter: str = SANDBOX_PYTHON
     clock: Callable[[], float] = time.monotonic
     start_seconds: float = START_SECONDS
+    ensure_build: Callable[[str], Awaitable[Path | None]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -638,6 +643,20 @@ class CodeRuntime:
 
     # ------------------------------------------------------------ start
 
+    async def _build_of(self, agent_id: str) -> Path:
+        """The build in force of ``agent_id``. Without one, build it first
+        (``ensure_build``, TASK-178). Raise ``_StartFailedError``."""
+        build = self.parts.build(agent_id)
+        if build is None and self.parts.ensure_build is not None:
+            build = await self.parts.ensure_build(agent_id)
+        if build is None:
+            raise _StartFailedError(
+                "environment_missing",
+                "the Python environment of the agent is not built yet",
+                fingerprint="start:environment_missing",
+            )
+        return build
+
     async def _start(self, agent: Agent) -> Worker:
         """Start a worker for ``agent`` on a new run tree. One start runs at a
         time. Raise ``_StartFailedError``."""
@@ -661,13 +680,7 @@ class CodeRuntime:
                 "the repository service is not running",
                 fingerprint="start:repository",
             )
-        build = parts.build(agent.id)
-        if build is None:
-            raise _StartFailedError(
-                "environment_missing",
-                "the Python environment of the agent is not built yet",
-                fingerprint="start:environment_missing",
-            )
+        build = await self._build_of(agent.id)
         limits = effective_limits(agent.definition, parts.settings_limits())
         async with self._start_lock:
             await self._make_room(agent.id, float(limits.wall_seconds))

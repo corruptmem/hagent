@@ -151,6 +151,7 @@ async def test_the_build_comes_from_the_current_link(
         assert runtime.parts.build(AGENT) is None
         folder = builder.folder(AGENT)
         (folder / "b-one").mkdir(parents=True)
+        (folder / "b-one" / "pyvenv.cfg").write_text("version_info = 3.14.0\n")
         (folder / CURRENT).symlink_to("b-one")
         assert runtime.parts.build(AGENT) == folder / "b-one"
         assert builder.in_use == runtime.builds_in_use

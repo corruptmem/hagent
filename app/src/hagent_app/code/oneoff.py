@@ -94,6 +94,8 @@ class OneOffParts:
     - ``sandbox``: the sandbox service, or ``None`` before it starts.
     - ``repos``: the repository service.
     - ``build``: the current environment build of an agent, or ``None``.
+    - ``ensure_build``: builds a missing environment and returns the new
+      build, or ``None`` (TASK-178).
     - ``settings_limits``: the sandbox limits of the settings.
     - ``quota``: the quota and the most entries of the tree of a definition.
     - ``specs``: the output specs of an agent, for the result check.
@@ -109,6 +111,7 @@ class OneOffParts:
     specs: Callable[[str], Awaitable[Mapping[str, OutputSpec]]] | None = None
     min_free_disk_bytes: Callable[[], int] = lambda: 0
     interpreter: str = SANDBOX_PYTHON
+    ensure_build: Callable[[str], Awaitable[Path | None]] | None = None
 
 
 @dataclass(slots=True)
@@ -160,6 +163,8 @@ class OneOffRunner:
         if repos is None:
             raise OneOffError("unavailable", "the repository service is not running")
         build = self.parts.build(agent.id)
+        if build is None and self.parts.ensure_build is not None:
+            build = await self.parts.ensure_build(agent.id)
         if build is None:
             raise OneOffError(
                 "environment_missing",

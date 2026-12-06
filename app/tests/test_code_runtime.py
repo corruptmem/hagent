@@ -1423,3 +1423,56 @@ async def test_a_failed_guard_check_blocks_the_reload(tmp_path: Path) -> None:
     finally:
         await rig.runtime.close()
         await rig.db.close()
+
+
+# ------------------------------------------------------------ after a restore
+
+
+async def test_a_start_with_no_build_builds_first_and_runs(tmp_path: Path) -> None:
+    """TASK-178: the backup holds no environment. A worker start with no
+    build in force asks for a build (``ensure_build``) and runs on it. It
+    does not fail with ``environment_missing``."""
+    asked: list[str] = []
+    builds: dict[str, Path] = {}
+    missing: dict[str, Path] = {}
+
+    async def ensure_build(agent_id: str) -> Path | None:
+        asked.append(agent_id)
+        build = missing.pop(agent_id, None)
+        if build is not None:
+            builds[agent_id] = build
+        return build
+
+    rig = await make_rig(tmp_path, ensure_build=ensure_build)
+    builds = rig.builds
+    try:
+        agent = await rig.add_agent()
+        rig.handler(agent, code("def handle(inv):\n    return {}\n"))
+        # As after a restore: the build is not in force yet.
+        missing[agent.id] = rig.builds.pop(agent.id)
+        outcome = await rig.invoke(agent, source="event")
+        assert outcome.ok, outcome.record
+        assert outcome.record.build == "b-test"
+        assert asked == [agent.id]
+        # A build in force needs no new build.
+        outcome = await rig.invoke(agent, "inv-2", source="event")
+        assert outcome.ok, outcome.record
+        assert asked == [agent.id]
+    finally:
+        await rig.close()
+
+
+async def test_a_failed_build_on_demand_keeps_the_start_error(tmp_path: Path) -> None:
+    async def ensure_build(_agent_id: str) -> Path | None:
+        return None
+
+    rig = await make_rig(tmp_path, ensure_build=ensure_build)
+    try:
+        agent = await rig.add_agent()
+        rig.handler(agent, code("def handle(inv):\n    return {}\n"))
+        rig.builds.pop(agent.id)
+        outcome = await rig.invoke(agent, source="event")
+        assert not outcome.ok
+        assert "not built yet" in (outcome.error or "")
+    finally:
+        await rig.close()

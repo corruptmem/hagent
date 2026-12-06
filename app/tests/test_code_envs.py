@@ -527,6 +527,7 @@ def test_cleanup_removes_half_built_folders(tmp_path: Path) -> None:
     folder = envs.folder(AGENT_A)
     for name in ("b-1-a", "b-2-b", "b-3-c", ".project-x"):
         (folder / name).mkdir(parents=True)
+    (folder / "b-2-b" / "pyvenv.cfg").write_text("version_info = 3.14.0\n")
     (folder / CURRENT).symlink_to("b-2-b")
     (folder / PREVIOUS).symlink_to("b-1-a")
     (envs.root / ".uv-home").mkdir()
@@ -536,6 +537,49 @@ def test_cleanup_removes_half_built_folders(tmp_path: Path) -> None:
     )
     assert (envs.root / ".uv-home").is_dir()
     assert envs.current(AGENT_A) == folder / "b-2-b"
+
+
+def test_current_ignores_a_missing_or_incomplete_build(tmp_path: Path) -> None:
+    """TASK-178: after a restore, ``current`` can name a missing build, or a
+    build folder can be incomplete. Neither counts as the current build."""
+    envs = builder(tmp_path)
+    folder = envs.folder(AGENT_A)
+    folder.mkdir(parents=True)
+    (folder / CURRENT).symlink_to("b-gone")
+    assert envs.current(AGENT_A) is None
+    (folder / "b-gone").mkdir()
+    assert envs.current(AGENT_A) is None
+    (folder / "b-gone" / "pyvenv.cfg").write_text("version_info = 3.14.0\n")
+    assert envs.current(AGENT_A) == folder / "b-gone"
+
+
+@needs_uv
+async def test_a_restore_without_environments_and_cache_builds_again(
+    tmp_path: Path, packages: Path
+) -> None:
+    """TASK-178: the backup leaves out ``envs/`` and ``uv-cache/``. A build
+    after a restore makes both folders again. A stale ``current`` link to
+    a missing build becomes no ``previous`` link."""
+    envs = builder(tmp_path)
+    files = lock(tmp_path, packages, "demo")
+    first = await envs.build(AGENT_A, files)
+    assert first.ok, first.error
+    data = tmp_path / "data"
+    shutil.rmtree(data / "envs")
+    shutil.rmtree(data / "uv-cache")
+    assert envs.current(AGENT_A) is None
+    again = await envs.build(AGENT_A, files)
+    assert again.ok, again.error
+    assert envs.current(AGENT_A) == envs.folder(AGENT_A) / str(again.build)
+    assert (data / "uv-cache").is_dir()
+    # Only the build folder is lost; the link stays.
+    shutil.rmtree(envs.folder(AGENT_A) / str(again.build))
+    third = await envs.build(AGENT_A, files)
+    assert third.ok, third.error
+    folder = envs.folder(AGENT_A)
+    assert not (folder / PREVIOUS).is_symlink()
+    assert envs.cleanup() == 0
+    assert envs.current(AGENT_A) == folder / str(third.build)
 
 
 def test_current_ignores_a_link_out_of_the_folder(tmp_path: Path) -> None:
@@ -760,6 +804,7 @@ class FakeBuilder(EnvBuilder):
         name = f"b-{files.digest[:16]}-test"
         folder = self.folder(agent_id)
         (folder / name).mkdir(parents=True, exist_ok=True)
+        (folder / name / "pyvenv.cfg").write_text("version_info = 3.14.0\n")
         (folder / CURRENT).unlink(missing_ok=True)
         (folder / CURRENT).symlink_to(name)
         return BuildResult(name)
@@ -1049,6 +1094,32 @@ async def test_no_build_runs_during_the_start_cleanup(
         assert fake.cleanups == 1
         assert fake.calls
         assert fake.during_cleanup == []
+
+
+@needs_git
+async def test_a_start_after_a_restore_builds_each_environment_again(
+    fake_ha: FakeHA, tmp_path: Path
+) -> None:
+    """TASK-178: a restore brings back the database and the repositories,
+    but no ``envs/`` and no ``uv-cache/``. The next start builds the
+    environment of each code agent again from the approved files."""
+    fake = FakeBuilder(tmp_path)
+    async for stack in _stack(fake_ha, tmp_path, fake):
+        await stack.flag(True)
+        agent = await stack.create(kind="code")
+        assert len(fake.calls) == 1
+        assert fake.current(agent["id"]) is not None
+    shutil.rmtree(tmp_path / "envs")
+    if (tmp_path / "uv-cache").exists():
+        shutil.rmtree(tmp_path / "uv-cache")
+    async for stack in _stack(fake_ha, tmp_path, fake):
+        await stack.idle()
+        assert len(fake.calls) == 2
+        assert fake.calls[1] == (agent["id"], template())
+        assert fake.current(agent["id"]) is not None
+        record = await EnvStore(stack.ctx.db).get(agent["id"])
+        assert record is not None
+        assert record.built_digest == template().digest
 
 
 async def test_the_check_uid_differs_from_the_worker_uid(tmp_path: Path) -> None:

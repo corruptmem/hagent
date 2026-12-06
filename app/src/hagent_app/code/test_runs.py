@@ -59,7 +59,7 @@ import dataclasses
 import math
 import os
 import shlex
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -336,6 +336,8 @@ class TestRunParts:
     - ``sandbox``: the sandbox service, or ``None`` before it starts.
     - ``repos``: the repository service.
     - ``build``: the current environment build of an agent, or ``None``.
+    - ``ensure_build``: builds a missing environment and returns the new
+      build, or ``None`` (TASK-178).
     - ``limits_for``: the sandbox limits of a definition.
     - ``quota``: the quota and the most entries of the tree of a definition.
     - ``interpreter``: the Python of the sandbox root.
@@ -350,6 +352,7 @@ class TestRunParts:
     limits_for: Callable[[AgentDefinition], EffectiveLimits]
     quota: Callable[[AgentDefinition], tuple[int, int]]
     interpreter: str = SANDBOX_PYTHON
+    ensure_build: Callable[[str], Awaitable[Path | None]] | None = None
 
 
 class TestRunError(RuntimeError):
@@ -411,6 +414,8 @@ class TestRunner:
         if repos is None:
             raise TestRunError("unavailable", "the repository service is not running")
         build = self.parts.build(agent.id)
+        if build is None and self.parts.ensure_build is not None:
+            build = await self.parts.ensure_build(agent.id)
         if build is None:
             raise TestRunError(
                 "environment_missing",

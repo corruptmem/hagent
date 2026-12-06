@@ -297,6 +297,7 @@ class PackageBuilder(EnvBuilder):
         name = f"b-{files.digest[:16]}-test"
         folder = self.folder(agent_id)
         (folder / name).mkdir(parents=True, exist_ok=True)
+        (folder / name / "pyvenv.cfg").write_text("version_info = 3.14.0\n")
         (folder / CURRENT).unlink(missing_ok=True)
         (folder / CURRENT).symlink_to(name)
         return BuildResult(name)

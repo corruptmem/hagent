@@ -1,9 +1,11 @@
 ---
 id: TASK-178
 title: Exclude rebuildable environments and caches from the HA backup
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-06 17:12'
+updated_date: '2026-12-06 17:21'
 labels: []
 dependencies: []
 type: bug
@@ -18,10 +20,32 @@ The hagent app data holds per-agent Python environments (envs/, current and prev
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 hagent/config.yaml backup_exclude excludes the environment folder and the uv cache folder (both the folder and its contents)
-- [ ] #2 At start, the app finds each agent whose current environment is missing or incomplete and rebuilds it before the agent runs code; an agent does not fail because its environment is missing
-- [ ] #3 A missing uv cache causes no error; the next build fills it again
-- [ ] #4 Tests cover a start with a missing environment folder and a missing cache folder (simulated restore); no live restore
-- [ ] #5 DOCS.md Backup and restore lists the excluded folders and says that the app rebuilds environments after a restore
-- [ ] #6 Changelog fragment changes/TASK-<id>.md
+- [x] #1 hagent/config.yaml backup_exclude excludes the environment folder and the uv cache folder (both the folder and its contents)
+- [x] #2 At start, the app finds each agent whose current environment is missing or incomplete and rebuilds it before the agent runs code; an agent does not fail because its environment is missing
+- [x] #3 A missing uv cache causes no error; the next build fills it again
+- [x] #4 Tests cover a start with a missing environment folder and a missing cache folder (simulated restore); no live restore
+- [x] #5 DOCS.md Backup and restore lists the excluded folders and says that the app rebuilds environments after a restore
+- [x] #6 Changelog fragment changes/TASK-<id>.md
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. config.yaml backup_exclude: add */envs, */envs/*, */uv-cache, */uv-cache/* (same two-form style as the existing entries; supervisor PurePath.match from the right).
+2. EnvBuilder.current(): a build counts only with pyvenv.cfg (an incomplete build is missing). _switch: link previous only to a real build folder; else remove a dangling previous link.
+3. Optional ensure_build hook (EnvService.build with retry=False, then builder.current) in RuntimeParts, OneOffParts and TestRunParts: a worker start, one-off or test run with no build waits for a build instead of failing with environment_missing.
+4. Tests: simulated restore (envs/ and uv-cache/ removed) rebuilds at start; builder current/switch with dangling links; runtime start with no build calls the hook.
+5. DOCS.md Backup and restore, design.md, config.yaml comment, changes/TASK-178.md.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Excluded */envs, */envs/*, */uv-cache, */uv-cache/* (test_app_package checks both Supervisor rules). EnvBuilder.current needs pyvenv.cfg; _switch makes no previous link to a missing build. The previous link is only a keep-alive for running workers: no rollback reads it (package changes and client updates build from the approved files in the DB). New ensure_build hook (RuntimeParts, OneOffParts, TestRunParts) calls EnvService.build(retry=False) under the build lock, so an invocation after a restore waits for the build instead of environment_missing. Tests: test_code_envs (restore at start, restore with real uv, incomplete build), test_code_runtime (build on demand, failed build keeps error), test_app_package. Touched test files: 347 passed, 5 root-only skips; ruff and mypy clean.
+<!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The HA backup leaves out /data/envs and /data/uv-cache. The app builds a missing or incomplete environment at start and on demand before code runs. Verified with the touched test files (simulated restore, real uv rebuild, runtime build on demand); no live restore.
+<!-- SECTION:FINAL_SUMMARY:END -->

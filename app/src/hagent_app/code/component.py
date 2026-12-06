@@ -407,6 +407,19 @@ class CodeComponent:
             service = self._envs.service if self._envs is not None else None
             return None if service is None else service.builder.current(agent_id)
 
+        async def ensure_build(agent_id: str) -> Any:
+            # After a restore the backup holds no environment (TASK-178).
+            # The build waits for the build lock, so a build of the start
+            # that is in progress completes first.
+            service = self._envs.service if self._envs is not None else None
+            if service is None:
+                return None
+            try:
+                await service.build(agent_id)
+            except Exception:
+                _LOG.exception("code agent %s: the environment build failed", agent_id)
+            return service.builder.current(agent_id)
+
         outputs = self._outputs
         inputs = self._inputs
 
@@ -466,6 +479,7 @@ class CodeComponent:
             unavailable=unavailable,
             repos=lambda: self._repos.service if self._repos is not None else None,
             build=build,
+            ensure_build=ensure_build,
             enabled=self._code_agents,
             max_workers=self._max_workers,
             settings_limits=self._sandbox_limits,
@@ -700,6 +714,7 @@ class CodeComponent:
                 sandbox=sandbox,
                 repos=parts.repos,
                 build=parts.build,
+                ensure_build=parts.ensure_build,
                 settings_limits=parts.settings_limits,
                 quota=parts.quota,
                 specs=parts.specs,
@@ -733,6 +748,7 @@ class CodeComponent:
                 sandbox=sandbox,
                 repos=parts.repos,
                 build=parts.build,
+                ensure_build=parts.ensure_build,
                 limits_for=limits_for,
                 quota=parts.quota,
                 interpreter=parts.interpreter,

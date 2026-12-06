@@ -2768,7 +2768,14 @@ After the agent is deleted, a tool call that still runs fails with
 
 **Backups.** The app uses a hot backup (TASK-135). The workspaces hold
 derived data, and they can be large. So the app configuration asks the HA
-backup to leave them out (`backup_exclude`). The exact pattern rules of the
+backup to leave them out (`backup_exclude`). The backup also leaves out the
+agent environments (`envs/`) and the uv cache (`uv-cache/`) (TASK-178).
+The app builds an environment again from the approved files in the database
+(`docs/design-code-first.md` section 8.2). At start, the envs component builds
+each environment that has no complete current build. A worker start, a
+one-off run or a test run with no build asks for the same build
+(`ensure_build`) and waits for it. A link `current` or `previous` to a
+missing build counts as no link. The exact pattern rules of the
 Supervisor are not confirmed yet: check a backup of a test installation. An
 agent that must keep a result saves it to a knowledge store, which is in the
 database and in the backup.

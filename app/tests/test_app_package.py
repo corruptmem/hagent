@@ -42,6 +42,7 @@ from hagent_app.config import (
     Config,
     load_config,
 )
+from hagent_app.envs.builder import CACHE_DIR, ENVS_DIR
 from hagent_app.ha.state_cache import StatesConfig
 from hagent_app.link.config import LinkConfig
 from hagent_app.providers.config import ProvidersConfig
@@ -205,6 +206,20 @@ def test_the_backup_holds_the_databases_and_not_the_token(
     assert not _excluded(excluded, f"{SNAPSHOT_DIR}/{MARKER_FILE}")
     assert _excluded(excluded, "workspaces")
     assert _excluded(excluded, "workspaces/agent-1")
+
+
+def test_the_backup_leaves_out_the_environments_and_the_uv_cache(
+    config: dict[str, Any],
+) -> None:
+    """The app builds them again after a restore (TASK-178). The git
+    repositories of the agents stay in the backup."""
+    excluded = list(config["backup_exclude"])
+    for folder in (ENVS_DIR, CACHE_DIR):
+        assert _excluded(excluded, folder)
+        assert _excluded(excluded, f"{folder}/agent-1")
+    assert _excluded(excluded, f"{ENVS_DIR}/.uv-home")
+    for kept in ("agents", "agents/agent-1", "agents/agent-1/git"):
+        assert not _excluded(excluded, kept)
 
 
 # ----------------------------------------------------- the Supervisor rules

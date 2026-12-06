@@ -54,14 +54,21 @@ backup_post: /opt/venv/bin/python -m hagent_app.backup post
 # the instance token (/data/backup-token): its absence tells the app that a
 # restore happened. The spill stores of the code turns (/data/tool-output)
 # live for one turn and hold copies of tool results, so the backup leaves
-# them out too. The database files and their WAL files stay in the
-# backup: a backup of a stopped app needs them.
+# them out too. The Python environments of the code agents (/data/envs) and
+# the uv download cache (/data/uv-cache) can be many GB. The app builds
+# them again from the approved environment files in the database, so the
+# backup leaves them out (TASK-178). The database files and their WAL files
+# stay in the backup: a backup of a stopped app needs them.
 backup_exclude:
   - "*/workspaces"
   - "*/workspaces/*"
   - "*/tool-output"
   - "*/tool-output/*"
   - "*/backup-token"
+  - "*/envs"
+  - "*/envs/*"
+  - "*/uv-cache"
+  - "*/uv-cache/*"
 options:
   log_level: info
   providers:
