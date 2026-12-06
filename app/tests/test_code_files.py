@@ -1924,6 +1924,32 @@ async def test_a_read_without_a_limit_returns_200_lines(rig: Rig) -> None:
     assert "more lines" not in last
 
 
+async def test_a_default_read_of_long_lines_stops_at_the_character_cap(
+    rig: Rig,
+) -> None:
+    """TASK-173 with TASK-171: 200 lines of 60 characters are more than
+    ``MAX_READ_CHARS``. The read stops on a whole line, the header names the
+    lines shown, the note names the next offset and the real cap, and the
+    ``read_file`` band of the turn leaves the result as it is."""
+    from hagent_app.code.capabilities import TOOL_RESULT_CHARS  # noqa: PLC0415
+
+    agent = await rig.agent()
+    wide = "".join(f"{i:04d} " + "y" * 55 + "\n" for i in range(300))
+    rig.write(agent, "wide.txt", wide)
+    await rig.turn(agent, ("read_file", {"path": "wide.txt"}))
+    [text] = rig.returns()
+    lines = text.split("\n")
+    shown = [line for line in lines if "\t" in line]
+    last = len(shown)
+    assert last < DEFAULT_READ_LINES
+    assert lines[0].startswith(f"[wide.txt | lines 1-{last} of 300 | hash:"), lines[0]
+    assert shown[-1].endswith(f"{last - 1:04d} " + "y" * 55)
+    assert f"offset={last + 1}," in text
+    assert f"stops at {MAX_READ_CHARS:,} characters" in text
+    assert "truncated" not in text.lower()
+    assert len(text) <= MAX_READ_CHARS < TOOL_RESULT_CHARS
+
+
 async def test_the_header_keeps_the_hash_for_an_edit(rig: Rig) -> None:
     agent = await rig.agent()
     rig.write(agent, "state/a.txt", "one\n")

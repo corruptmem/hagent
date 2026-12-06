@@ -49,7 +49,7 @@ FIXTURE = (
 ALL_ON: dict[str, bool] = dict.fromkeys(Capabilities.model_fields, True)
 
 
-async def _offered(rig: Rig, flags: dict[str, bool]) -> set[str]:
+async def _offered(rig: Rig, flags: dict[str, bool], spill_root: Path) -> set[str]:
     """The function and native tools of the first request of a turn."""
     seen: list[AgentInfo] = []
 
@@ -58,6 +58,9 @@ async def _offered(rig: Rig, flags: dict[str, bool]) -> set[str]:
         return _text("done")
 
     rig.script.reply = reply
+    # A turn with a spill store offers read_tool_result and grep_tool_result
+    # (TASK-173), as the app does.
+    rig.runner.parts.spill_root = spill_root
     agent = await rig.agent(tools__ha=CONTROL_KITCHEN, capabilities=flags)
     # A met goal: the verifier accepts the first answer (TASK-118).
     _write_goal(rig, agent, status="done")
@@ -71,10 +74,15 @@ async def _offered(rig: Rig, flags: dict[str, bool]) -> set[str]:
     return names
 
 
-async def test_frontend_tool_names_fixture_matches_the_turn_tools(rig: Rig) -> None:
+async def test_frontend_tool_names_fixture_matches_the_turn_tools(
+    rig: Rig, tmp_path: Path
+) -> None:
     names: set[str] = set()
-    names |= await _offered(rig, ALL_ON)
-    names |= await _offered(rig, {**ALL_ON, "code_mode": False, "tool_search": False})
+    spills = tmp_path / "tool-output"
+    names |= await _offered(rig, ALL_ON, spills)
+    names |= await _offered(
+        rig, {**ALL_ON, "code_mode": False, "tool_search": False}, spills
+    )
     names |= {model_tool_name(n) for n in CODE_TOOL_NAMES}
     names |= {model_tool_name(t.name) for t in ALL_TOOLS}
     expected: list[Any] = sorted(names)

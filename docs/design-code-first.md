@@ -152,6 +152,7 @@ The app keeps each agent repository under its data folder:
 | `/data/envs/<agent ID>/` | The Python environment (section 8.2): one folder for each build, and the links `current` and `previous`. | The app, read-only for the sandbox. |
 | `/data/uv-cache/` | The uv cache of all environments (section 8.2). | The app, mode 0700. The sandbox never sees it. |
 | `/data/shared-skills/` | The shared skill repository (section 15). | The app, read-only for the sandbox. |
+| `/data/tool-output/<agent ID>/<run ID>/` | The spill store of one turn: the full text of each large tool result (section 19.1, TASK-173). The runner removes the folder when the turn ends, and the app removes all spill folders at its start. The backup leaves the folder out. | The app. The turn folder has mode 0700. The sandbox never sees it. |
 
 HA backups include `/data`, so a backup holds each repository with its
 full history. The app writes files in the working tree with the outer UID
@@ -2160,13 +2161,17 @@ holds the runner. The app binds it to the wake service at start.
     with a bound. The store cuts the content and the arguments of one entry
     to 256 Ki characters (`MAX_ENTRY_CHARS`) and adds a cut mark. The field `chars`
     keeps the real length. The model gets at most 8,000 characters of a
-    result, so the cut loses only text that no model request held. A
+    result in one tool return: a preview of a spill, or a cut text
+    (TASK-173). A spill holds the full text only until the end of the
+    turn, so after the turn the cut loses only text that no model request
+    held. A
     turn then adds at most a few MiB to git, below the file limit of the
     brain commit (16 MiB), so the commit does not skip the file and the
     prune does not drop the run. The snapshot and the steps file go to git
     with no redaction of secret values, and the work log does the same. The
-    difference: the snapshot holds a result after the cut to 8,000
-    characters, and the work log holds up to 256 Ki characters of it. A read parses
+    difference: the snapshot holds the preview of a spill or a result after
+    the cut to 8,000 characters, and the work log holds up to 256 Ki
+    characters of it. A read parses
     each file once for each change of the file (a cache of at most 32 MiB),
     and a read of one entry opens only the file that holds it.
   - A **reset** (harness `ResetCompaction`, TASK-167) clears the history
@@ -2612,7 +2617,12 @@ use a tool that is hidden from the LLM (C4, section 10.4). It replaces
 `python.run` since TASK-84. The harness `CodeMode` (Monty) does not replace
 it: Monty does not run the agent environment. `IPythonCodeMode` is not a
 sandbox. Since TASK-66.19, `CodeMode` runs next to it for scripts over the
-hagent tools of the core (section 19.1).
+hagent tools of the core (section 19.1). Since TASK-173, the instructions
+and the `run_code` description tell the model to use `run_code` for a large
+result (for example history, logs or entity lists) and for several calls
+that feed one answer, and to return only the fields, rows or totals that it
+needs. The reason is the cost: each tool result stays in the conversation,
+and each later request sends it again.
 
 **As built (TASK-66.8.4).** The hagent tools of the table, except
 `search` (TASK-66.10):
@@ -3601,7 +3611,7 @@ turn from the flags. A pipeline agent ignores the table.
 | Pydantic AI `WebFetch` | yes | `capabilities.web_fetch` | As `WebSearch`. OpenAI and OpenRouter do not offer it today, so it has no effect there. |
 | harness `SubAgents` | yes | `capabilities.sub_agents` | `delegate_task` runs a helper agent on the installation default `sub_agent` of the setting `job_models` (TASK-168, default gpt-6-luna with reasoning effort low), else on the chat model (purpose `code_sub_agent`) with the same tool functions as the turn, so each of its tool calls goes through the tool executor. A model menu lets the model pick another model for one delegation (TASK-123). The menu holds the sub-agent default, the chat model and each job model of the agent, each with a note. The instructions say: use the lightest model that can do a bounded task (search, summary, test run, data check), and the chat model or a stronger one only for design work or a risky change (TASK-157: the core has no model allowlist). A model is on the menu only if the app knows it and the installation setting `allowed_models` allows it. `delegate_task` refuses a key off the menu before any request. The meter records each delegation with its model, so the turn footer and the step show it. A menu with one model is no menu. Definition files of sub-agents stay off. At most 100 delegations, 1000 requests and 2 hours each, depth 2: runaway detectors only, the cost budget is the real limit. |
 | harness `DynamicWorkflow` | yes | `capabilities.dynamic_workflow` | `run_workflow` runs a Monty script that calls the helper agent on the sub-agent default (TASK-168), else on the chat model. The harness has no model menu for a workflow. At most 100 helper calls, sharing the 1000 requests of the helper. The same tool rule as `SubAgents`. |
-| harness `CodeMode` | yes | `capabilities.code_mode` | `run_code` runs a Monty script that calls the hagent tools of the core (`ha.*`, `knowledge.*`, `llm.*`, `output.set`). Monty has no files and no network. Each tool call goes through the tool executor. The harness `CodeMode` puts a tool either in `run_code` or on the wire. `DirectCodeMode` wraps its own copy of the core tools, so each core tool is also a direct tool (TASK-124). The tool search does not defer the functions of `run_code`. |
+| harness `CodeMode` | yes | `capabilities.code_mode` | `run_code` runs a Monty script that calls the hagent tools of the core (`ha.*`, `knowledge.*`, `llm.*`, `output.set`). Monty has no files and no network. Each tool call goes through the tool executor. The harness `CodeMode` puts a tool either in `run_code` or on the wire. `DirectCodeMode` wraps its own copy of the core tools, so each core tool is also a direct tool (TASK-124). The tool search does not defer the functions of `run_code`. `run_code` is in the eager set. `CodeModeHints` adds `CODE_MODE_GUIDANCE` to the instructions, and `DirectCodeMode` adds `CODE_MODE_TOOL_NOTE` to the `run_code` description: when to use `run_code`, and the cost reason (TASK-173). |
 | harness `TrajectoryJudge` | yes | `capabilities.trajectory_judge` | Every 10 requests, the job model `trajectory_judge` reviews the recent turn and can steer it (purpose `code_judge`). Its review focus states the mode: in shadow mode it steers towards delivery (`SHADOW_FOCUS`), in live mode it keeps its caution (`LIVE_FOCUS`, TASK-114). With an open goal, the focus also holds the goal, its criteria and the milestones. |
 | harness `RefineOutput` | no (TASK-114) | `capabilities.refine_output` | One more request before the turn ends: the model reviews its final text and gives it again. Own instructions (`REFINE_INSTRUCTIONS`, TASK-114): fix real errors and missing parts only, add no caveats or hedges. |
 
@@ -3625,10 +3635,59 @@ Rules:
   agent counts too. A code turn has no tool call limit (TASK-80.2).
   `budget.max_tool_calls` (default 20) stays the limit of a pipeline
   turn. The budgets and `DetectLoops` stop a code turn.
-- **Result tools.** `ToolOutputLimits` has one `Truncate` band, so it
-  spills no result. Its tools `read_tool_result` and `grep_tool_result`
-  read only spills, so a filter (`PrepareTools`) hides them. The helper
-  agent has the same limit on its tool results.
+- **Result tools (TASK-173).** A **spill** is a large tool result that
+  the harness `ToolOutputLimits` writes to a store. The model gets a
+  preview of 2,000 characters and a handle, and reads the full text with
+  `read_tool_result` (a slice) and `grep_tool_result` (a search).
+  `HagentOutputLimits` (`code/capabilities.py`) sets the rules:
+  - One `Spill` band from 8,000 characters on. When the store cannot take
+    the result, a `Truncate` to 8,000 characters is the fallback.
+  - The store is the harness `LocalFileOverflowStore` with the turn folder
+    `/data/tool-output/<agent ID>/<run ID>/` as its root
+    (`code/spill_store.py`). The store resolves each handle below that
+    root and refuses a handle that leaves it, so a turn never reads a
+    spill of another agent or of another turn. The folder is outside the
+    tree, and the sandbox binds no part of it, so the shell and the file
+    tools of the agent cannot write it.
+  - The runner removes the turn folder when the turn ends. At the start
+    of a turn it removes each turn folder of the agent that is older than
+    6 hours (a crash can skip the removal). At app start, the component
+    removes the spill folders of all agents: no turn runs then, and a
+    deleted agent has no next turn. A handle of an earlier turn gets the
+    harness answer "no stored tool result". The work log keeps the result
+    up to 256 Ki characters. The HA backup leaves the folder out.
+  - The per-tool rules: `read_file` keeps its own cap and a `Truncate`
+    band, because it has its own read window. `search_work_log` and
+    `read_work_log` pass through. The harness also exempts them by kind.
+  - The core tools return JSON text on one line. A result that is JSON
+    text and reaches the band goes to the harness as data, so the spill
+    holds one record or one field on each line (`json_lines`). A read and
+    a search then page it by line.
+  - A tool call of the code of `run_code` keeps its full result: the
+    harness runs the tool hooks for these nested calls too, and a cut text
+    would break the code. Only the result of `run_code` is reduced.
+    `CodeModeHints` marks the running `run_code` call for this rule. The
+    mark holds the run ID and the call ID. A tool in `run_code` can start
+    a task with another run (`peer.send` starts the turn of a peer). That
+    task copies the context, so the rule checks the run ID, and the runner
+    clears the mark at the start of each turn.
+  - A result that is JSON text and reaches the band, but that the
+    serializer makes shorter than the band (indented JSON), goes to the
+    bands as the original text.
+  - The harness exempts `read_tool_result` and `grep_tool_result` from the
+    bands, and its own page cap is 50,000 characters. `HagentOutputLimits`
+    cuts each page to whole lines below the band minus 500 characters, and
+    clamps a `unit="bytes"` read to the same size. The note under a cut
+    page names the next `offset` of a forward line read.
+  - `read_tool_result` and `grep_tool_result` stay out of the tool
+    search, because a spill marker names them. `SPILL_GUIDANCE` in the
+    instructions says how to read a spill and how long it lives.
+  - The helper agent of the sub-agents and of the dynamic workflow has no
+    store: it truncates at 8,000 characters, and a filter (`PrepareTools`)
+    hides the two spill tools.
+  - Measured on a test history of 400 rows (38,025 characters, TASK-173):
+    the model got 8,000 characters before, a spill preview of 2,303
+    characters after, and 30 characters through `run_code` with a count.
 - **IPython code mode is not used.** The task named `IPythonCodeMode` as the
   replacement of `python.run`. `IPythonCodeMode` is not a sandbox: the
   model code would run in a kernel as the app process, with administrator

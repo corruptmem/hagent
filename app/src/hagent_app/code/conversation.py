@@ -188,12 +188,13 @@ from pydantic_ai_harness.step_persistence import (
     continue_run,
 )
 from pydantic_ai_harness.system_reminders import Reminder, SystemReminders
+from pydantic_ai_harness.tool_output_limits import OverflowStore
 from pydantic_ai_harness.warn_on_cache_busts import WarnOnCacheBusts
 from pydantic_ai_harness.work_log import WorkLog
 
 from hagent_app.agents.definition import SUB_AGENT_JOB
 from hagent_app.agents.service import AgentReader
-from hagent_app.code import turn_rows
+from hagent_app.code import spill_store, turn_rows
 from hagent_app.code.capabilities import (
     FILE_READING_GUIDANCE,
     GOAL_RETRIES,
@@ -203,6 +204,7 @@ from hagent_app.code.capabilities import (
     PURPOSE_JUDGE,
     PURPOSE_SMART_SEARCH,
     PURPOSE_SUB_AGENT,
+    RUN_CODE_CALL,
     TOOL_RESULT_CHARS,
     TOOL_RETRIES,
     CapabilityParts,
@@ -1402,6 +1404,9 @@ class ConversationParts:
       ``None``: the turn then has no diff check.
     - ``pins``: the pins of the agents (TASK-158), or ``None``: the stall
       pause of a goal then asks the operator nothing (TASK-159).
+    - ``spill_root``: the folder of the spill stores of the large tool
+      results (TASK-173, ``code/spill_store.py``) in the app data area, or
+      ``None``: the turn then truncates a large result and spills none.
     - ``model_usable``: true when the app knows a model (provider, model)
       and the installation list of allowed models allows it. A turn checks
       the model choice of its chat messages with it (TASK-161). ``None``
@@ -1437,6 +1442,7 @@ class ConversationParts:
     # The reasoning efforts that the catalogue lists for a model, or an
     # empty list when it lists none (TASK-161).
     model_efforts: Callable[[str, str], Sequence[str]] | None = None
+    spill_root: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1873,12 +1879,33 @@ class ConversationRunner:
         invocation = current_invocation.set(rid)
         shapes = _TurnShapes(agent.id)
         recorder = current_shapes.set(shapes)
+        # A turn that a tool of another turn starts (``peer.send``) copies
+        # its context: no run_code mark of that turn holds here (TASK-173).
+        mark = RUN_CODE_CALL.set(None)
+        await self._spills(spill_store.prune, agent.id, keep=rid)
         try:
             return await self._turn(agent, wake, turn_id, rid, shapes)
         finally:
+            RUN_CODE_CALL.reset(mark)
+            # The spill store lives for one turn (TASK-173).
+            await asyncio.shield(self._spills(spill_store.clear, agent.id, rid))
             current_shapes.reset(recorder)
             current_invocation.reset(invocation)
             current_purpose.reset(purpose)
+
+    async def _spills(
+        self, action: Callable[..., object], agent_id: str, *args: Any, **kw: Any
+    ) -> None:
+        """Run a folder action of the spill store (``spill_store.clear`` or
+        ``spill_store.prune``) in a thread. A failure is logged: it does not
+        fail the turn."""
+        root = self.parts.spill_root
+        if root is None:
+            return
+        try:
+            await asyncio.to_thread(action, root, agent_id, *args, **kw)
+        except Exception:
+            _LOG.exception("code agent %s: the spill store cleanup failed", agent_id)
 
     # ------------------------------------------- budget check (TASK-164)
 
@@ -2861,6 +2888,11 @@ class ConversationRunner:
             agents_size=check.size, agents_refusal=check.reason, skipped=skipped
         )
 
+    def _spill_store(self, agent_id: str, rid: str) -> OverflowStore | None:
+        """The spill store of the turn ``rid`` (TASK-173), or ``None``."""
+        root = self.parts.spill_root
+        return None if root is None else spill_store.turn_store(root, agent_id, rid)
+
     def _agent(  # noqa: PLR0913 - one argument for each part of the run
         self,
         agent: Agent,
@@ -2953,7 +2985,7 @@ class ConversationRunner:
             ),
             # The steps that a compaction removes (TASK-116).
             steps,
-            *output_limits(TOOL_RESULT_CHARS),
+            *output_limits(TOOL_RESULT_CHARS, store=self._spill_store(agent.id, rid)),
             Caching(),
             WarnOnCacheBusts(),
             *([] if cache_compaction else _loop_checks()),

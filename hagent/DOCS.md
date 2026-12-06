@@ -122,8 +122,9 @@ A backup has three steps:
    pauses each git write of the agent repositories and waits until no git
    write runs. Then it writes a marker and makes the snapshots
    `hagent.db.snapshot` and `scheduler.sqlite.snapshot` in `/data/backup`.
-2. The Supervisor copies `/data`. It leaves out the workspaces and the
-   file `/data/backup-token`. It keeps the live database files.
+2. The Supervisor copies `/data`. It leaves out the workspaces, the
+   spill stores of the code turns (`/data/tool-output`) and the file
+   `/data/backup-token`. It keeps the live database files.
 3. The Supervisor runs `backup_post`. The command removes the snapshots and
    the marker, and resumes the git writes. The log line `the backup took
    N s` gives the time of the backup.

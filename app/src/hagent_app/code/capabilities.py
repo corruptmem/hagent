@@ -41,10 +41,12 @@ Safety rules:
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+import json
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from contextvars import ContextVar
+from dataclasses import dataclass, field, replace
 from datetime import UTC, tzinfo
 from typing import TYPE_CHECKING, Any
 
@@ -84,11 +86,16 @@ from pydantic_ai_harness.smart_search import SmartSearch
 from pydantic_ai_harness.sub_agents import ModelOption, SubAgent, SubAgents
 from pydantic_ai_harness.tool_output_limits import (
     GREP_TOOL_NAME,
+    GREP_TOOL_RESULT_KIND,
     READ_TOOL_NAME,
+    READ_TOOL_RESULT_KIND,
     Band,
+    OverflowStore,
     Passthrough,
+    Spill,
     ToolOutputLimits,
     Truncate,
+    json_lines,
 )
 from pydantic_ai_harness.trajectory_judge import TrajectoryJudge
 
@@ -100,7 +107,7 @@ from hagent_app.providers.retry import agent_model
 
 if TYPE_CHECKING:
     from pydantic_ai import RunContext
-    from pydantic_ai.messages import ModelMessage, ModelResponse
+    from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
     from pydantic_ai.models import (
         Model,
         ModelRequestContext,
@@ -324,6 +331,51 @@ HELPER_INSTRUCTIONS = (
     "with the tools that you have, and answer with a short report of what "
     "you found or did. The task text is from the code agent."
 )
+# TASK-173: the spill of a large tool result. A result from
+# ``TOOL_RESULT_CHARS`` on goes to the spill store of the turn
+# (``code/spill_store.py``), and the model gets a preview of so many
+# characters with the handle.
+SPILL_PREVIEW_CHARS = 2_000
+# The name of the code mode tool of the harness ``CodeMode``.
+RUN_CODE = "run_code"
+# The file read of hagent: it caps its own result and has its own read
+# window (``offset``, ``limit``), so a spill would only copy the file.
+READ_FILE = "read_file"
+# The work log tools (TASK-167): each returns a bounded page of a stored
+# result. The harness exempts them by kind, and the per_tool rule says so
+# here too.
+WORK_LOG_TOOLS = ("search_work_log", "read_work_log")
+# TASK-173: when to use run_code. The text is general: no rule for one
+# incident. It names the cost reason, because each later request sends a
+# tool result again.
+CODE_MODE_GUIDANCE = (
+    "`run_code` runs Python that calls your tools as functions and returns "
+    "only what the code returns. Use it when a result would be large (for "
+    "example history, logs or entity lists) and when several calls feed one "
+    "answer: filter, count or aggregate in the code, and return only the "
+    "fields, rows or totals that you need. Each tool result stays in the "
+    "conversation and each later request sends it again, so a small result "
+    "costs less for the rest of the turn."
+)
+# The note at the end of the run_code description, the same advice in
+# short.
+CODE_MODE_TOOL_NOTE = (
+    "\n\nUse this tool for a large result or for several calls that feed "
+    "one answer: return only the fields, rows or totals that you need. Each "
+    "tool result is sent again with each later request, so a small result "
+    "costs less."
+)
+# TASK-173: how to read a spilled result, and how long it stays.
+SPILL_GUIDANCE = (
+    "A tool result above {chars:,} characters is stored, and you get a "
+    "preview with a handle. Read the stored result with `read_tool_result` "
+    "or search it with `grep_tool_result`. One read returns at most one "
+    "page below {chars:,} characters, so read in small pages, or use "
+    "`pattern`. A stored result lives until the "
+    "end of the turn. After that, find it with `search_work_log`, or call "
+    "the tool again. To keep a large result out of the conversation, call "
+    "the tool in `run_code` and return only what you need."
+)
 
 _threads: ThreadPoolExecutor | None = None
 
@@ -437,8 +489,13 @@ class Guidance(AbstractCapability[None]):
 
 
 def _deferred(_ctx: RunContext[None], tool_def: Any) -> bool:
-    """True for each tool outside the eager set: the tool search defers it."""
-    return str(tool_def.name) not in EAGER_TOOLS
+    """True for each tool outside the eager set: the tool search defers it.
+    The spill tools (``read_tool_result``, ``grep_tool_result``) are never
+    deferred (TASK-173): a spill marker names them, so the model must see
+    them without a search. Without a spill band, ``output_limits`` hides
+    them."""
+    name = str(tool_def.name)
+    return name not in EAGER_TOOLS and name not in _RESULT_TOOLS
 
 
 @dataclass
@@ -463,7 +520,21 @@ class DirectCodeMode(CodeMode[None]):
         code = super().get_wrapper_toolset(FunctionToolset(list(self.sandboxed)))
         if code is None:
             return None
-        return CombinedToolset([toolset, code])
+        # TASK-173: the run_code description ends with CODE_MODE_TOOL_NOTE.
+        return CombinedToolset([toolset, code.prepared(_with_code_mode_note)])
+
+
+async def _with_code_mode_note(
+    _ctx: RunContext[None], tool_defs: list[ToolDefinition]
+) -> list[ToolDefinition]:
+    """The tool definitions with ``CODE_MODE_TOOL_NOTE`` at the end of the
+    ``run_code`` description (TASK-173)."""
+    return [
+        replace(t, description=(t.description or "") + CODE_MODE_TOOL_NOTE)
+        if t.name == RUN_CODE
+        else t
+        for t in tool_defs
+    ]
 
 
 def thinking_effort(flags: Capabilities, effort: str | None) -> str | None:
@@ -476,6 +547,17 @@ def thinking_effort(flags: Capabilities, effort: str | None) -> str | None:
 
 
 _RESULT_TOOLS = frozenset({READ_TOOL_NAME, GREP_TOOL_NAME})
+# The run ID and the ``tool_call_id`` of the ``run_code`` call that runs now
+# in this task, or ``None`` (TASK-173). ``CodeModeHints`` sets it. A task
+# that a tool starts copies the context, so the run ID keeps the mark out
+# of the runs of other agents (a peer turn that ``peer.send`` starts).
+RUN_CODE_CALL: ContextVar[tuple[str | None, str] | None] = ContextVar(
+    "hagent_run_code", default=None
+)
+# The room for the header and the note of a spill read: a page of
+# ``read_tool_result`` or ``grep_tool_result`` stops at the band minus so
+# many characters.
+SPILL_PAGE_ROOM = 500
 
 
 def _without_result_tools(
@@ -484,19 +566,237 @@ def _without_result_tools(
     return [t for t in tool_defs if t.name not in _RESULT_TOOLS]
 
 
+def nested_in_run_code(ctx: RunContext[None], call: ToolCallPart) -> bool:
+    """True when ``call`` is a tool call of the code of a ``run_code`` call:
+    a ``run_code`` call of the same run runs now, and ``call`` is not that
+    call."""
+    parent = RUN_CODE_CALL.get()
+    return (
+        parent is not None
+        and parent[0] == ctx.run_id
+        and call.tool_call_id != parent[1]
+    )
+
+
+@dataclass
+class HagentOutputLimits(ToolOutputLimits[None]):
+    """The harness ``ToolOutputLimits`` with three hagent rules (TASK-173).
+
+    - A tool call of the code of ``run_code`` keeps its full result. The
+      harness runs the capability hooks for these nested calls too, so
+      without this rule the code would get a cut text or a spill marker in
+      place of the data. Only the result of ``run_code`` itself is reduced.
+      The rule applies only in the run of the ``run_code`` call.
+    - The core tools return JSON text on one line. A result that is JSON
+      text and reaches a band goes to the harness as data, so a spill is
+      stored one record or one field on each line (the serializer) and
+      ``grep_tool_result`` and ``read_tool_result`` can page it. When the
+      serializer makes the data shorter than the band, the bands act on
+      the original text.
+    - A page of ``read_tool_result`` or ``grep_tool_result`` stays below
+      the band (``_page``). The harness allows 50,000 characters.
+    """
+
+    async def after_tool_execute(
+        self,
+        ctx: RunContext[None],
+        *,
+        call: ToolCallPart,
+        tool_def: ToolDefinition,
+        args: dict[str, Any],
+        result: Any,
+    ) -> Any:
+        if nested_in_run_code(ctx, call):
+            return result
+        if tool_def.tool_kind in _SPILL_READ_KINDS:
+            return self._page(tool_def, args, result)
+        value = self._as_data(call, result)
+        if value is not None:
+            reduced = await super().after_tool_execute(
+                ctx, call=call, tool_def=tool_def, args=args, result=value
+            )
+            if reduced is not value:
+                return reduced
+            # The serializer made the data shorter than the band, but the
+            # original text reaches it: the bands act on the original text.
+        return await super().after_tool_execute(
+            ctx, call=call, tool_def=tool_def, args=args, result=result
+        )
+
+    async def before_tool_execute(
+        self,
+        ctx: RunContext[None],
+        *,
+        call: ToolCallPart,
+        tool_def: ToolDefinition,
+        args: dict[str, Any],
+    ) -> dict[str, Any]:
+        """A ``read_tool_result`` call with ``unit="bytes"`` reads at most
+        one page (``_page_chars``). The harness allows 50,000."""
+        page = self._page_chars()
+        limit = args.get("limit")
+        if (
+            tool_def.tool_kind == READ_TOOL_RESULT_KIND.id
+            and args.get("unit") == "bytes"
+            and page is not None
+            and isinstance(limit, int)
+            and limit > page
+        ):
+            return {**args, "limit": page}
+        return args
+
+    def _page_chars(self) -> int | None:
+        """The most characters of the body of one spill read: the lowest
+        band minus ``SPILL_PAGE_ROOM``, or ``None`` without a band."""
+        if not self.bands:
+            return None
+        return max(min(b.over for b in self.bands) - SPILL_PAGE_ROOM, 1)
+
+    def _page(self, tool_def: ToolDefinition, args: dict[str, Any], result: Any) -> Any:
+        """A page of ``read_tool_result`` or ``grep_tool_result`` cut to
+        whole lines within ``_page_chars``. The harness exempts these tools
+        from the bands, and its own cap is 50,000 characters. The note names
+        the next ``offset`` of a forward line read."""
+        page = self._page_chars()
+        if page is None or not isinstance(result, str) or len(result) <= page:
+            return result
+        header, _, body = result.partition("\n")
+        kept: list[str] = []
+        size = len(header)
+        for line in body.split("\n"):
+            if size + 1 + len(line) > page:
+                break
+            kept.append(line)
+            size += 1 + len(line)
+        if not kept:
+            cut = body[: max(page - len(header) - 1, 0)]
+            note = (
+                f"[hagent: the line is cut at {page:,} characters. Read it "
+                'with unit="bytes" and offset.]'
+            )
+            return f"{header}\n{cut}\n{note}"
+        note = _page_note(tool_def, args, len(kept), page)
+        return "\n".join([header, *kept, note])
+
+    def _as_data(
+        self, call: ToolCallPart, result: Any
+    ) -> list[Any] | dict[str, Any] | None:
+        """The JSON data of a text result that reaches a band of ``bands``,
+        or ``None``. The size check uses the original text, so the layout of
+        the serializer does not move a result into a band. A tool with a
+        per_tool rule keeps its text."""
+        if self.serializer is None or call.tool_name in self.per_tool:
+            return None
+        if not isinstance(result, str) or not self.bands:
+            return None
+        if len(result) < min(b.over for b in self.bands):
+            return None
+        return _json_value(result)
+
+
+_SPILL_READ_KINDS = frozenset({READ_TOOL_RESULT_KIND.id, GREP_TOOL_RESULT_KIND.id})
+
+
+def _page_note(
+    tool_def: ToolDefinition, args: dict[str, Any], shown: int, page: int
+) -> str:
+    """The note under a spill read that ``_page`` cut after ``shown``
+    lines."""
+    head = f"[hagent: the page stops at {page:,} characters, after {shown} lines."
+    forward = (
+        tool_def.tool_kind == READ_TOOL_RESULT_KIND.id
+        and args.get("unit", "lines") == "lines"
+        and not args.get("from_end")
+    )
+    if forward:
+        offset = int(args.get("offset", 0)) + shown
+        return f"{head} Read on with offset={offset}, or use a smaller limit.]"
+    if tool_def.tool_kind == READ_TOOL_RESULT_KIND.id:
+        return f"{head} Use a smaller limit or a pattern.]"
+    return f"{head} Use a narrower pattern or a smaller max_matches.]"
+
+
+def _json_value(result: Any) -> list[Any] | dict[str, Any] | None:
+    """The JSON list or object of a text result, or ``None``."""
+    if not isinstance(result, str) or not result.startswith(("[", "{")):
+        return None
+    try:
+        value = json.loads(result)
+    except ValueError:
+        return None
+    return value if isinstance(value, (list, dict)) else None
+
+
 def output_limits(
     max_chars: int = TOOL_RESULT_CHARS,
+    *,
+    store: OverflowStore | None = None,
 ) -> list[AbstractCapability[None]]:
-    """The harness ``ToolOutputLimits`` with one ``Truncate`` band, and a
-    filter that hides its tools ``read_tool_result`` and
-    ``grep_tool_result``. These tools read only spilled results, and a band
-    that truncates spills none. So they could never return a result, and
-    each request would send them for nothing."""
-    bands = [Band(over=max_chars, action=Truncate(max_chars=max_chars))]
-    out: list[AbstractCapability[None]] = [ToolOutputLimits(bands=bands)]
-    if all(isinstance(b.action, (Truncate, Passthrough)) for b in bands):
-        out.append(PrepareTools(_without_result_tools))
-    return out
+    """The tool result limits of a turn (``HagentOutputLimits``).
+
+    With ``store`` (TASK-173): one ``Spill`` band from ``max_chars`` on,
+    with a ``Truncate`` fallback when the store cannot take the result. The
+    model gets a preview and a handle, and reads the result with
+    ``read_tool_result`` and ``grep_tool_result``. The per_tool rules:
+    ``read_file`` truncates (it caps its own result and has its own read
+    window), and the work log tools pass through. ``SPILL_GUIDANCE`` tells
+    the model how to read a spill.
+
+    Without ``store``: one ``Truncate`` band, and a filter that hides
+    ``read_tool_result`` and ``grep_tool_result``. These tools read only
+    spilled results, and a band that truncates spills none. So they could
+    never return a result, and each request would send them for nothing."""
+    truncate = Truncate(max_chars=max_chars)
+    if store is None:
+        bands = [Band(over=max_chars, action=truncate)]
+        return [HagentOutputLimits(bands=bands), PrepareTools(_without_result_tools)]
+    spill = Spill(preview_chars=SPILL_PREVIEW_CHARS, then=truncate)
+    per_tool: dict[str, list[Band]] = {
+        READ_FILE: [Band(over=max_chars, action=truncate)]
+    }
+    per_tool.update(
+        {name: [Band(over=0, action=Passthrough())] for name in WORK_LOG_TOOLS}
+    )
+    limits = HagentOutputLimits(
+        bands=[Band(over=max_chars, action=spill)],
+        per_tool=per_tool,
+        store=store,
+        serializer=json_lines,
+    )
+    return [limits, Guidance(SPILL_GUIDANCE.format(chars=max_chars))]
+
+
+@dataclass
+class CodeModeHints(AbstractCapability[None]):
+    """The hagent parts of code mode (TASK-173).
+
+    - ``CODE_MODE_GUIDANCE`` in the instructions: when to use ``run_code``.
+      ``DirectCodeMode`` adds ``CODE_MODE_TOOL_NOTE`` at the end of the
+      ``run_code`` description.
+    - The mark of the running ``run_code`` call (``RUN_CODE_CALL``) for
+      ``HagentOutputLimits``. The nested calls of the code run in the task
+      of the ``run_code`` call, so they see the mark.
+    """
+
+    def get_instructions(self) -> str:
+        return CODE_MODE_GUIDANCE
+
+    async def wrap_tool_execute(
+        self,
+        ctx: RunContext[None],
+        *,
+        call: ToolCallPart,
+        tool_def: ToolDefinition,
+        args: dict[str, Any],
+        handler: Callable[[dict[str, Any]], Awaitable[Any]],
+    ) -> Any:
+        if call.tool_name != RUN_CODE or nested_in_run_code(ctx, call):
+            return await handler(args)
+        token = RUN_CODE_CALL.set((ctx.run_id, call.tool_call_id))
+        try:
+            return await handler(args)
+        finally:
+            RUN_CODE_CALL.reset(token)
 
 
 @dataclass(frozen=True, slots=True)
@@ -692,6 +992,7 @@ def _prompt_capabilities(  # noqa: PLR0912 - one branch for each flag
     if flags.code_mode and parts.code_tools:
         sandboxed = [t for t in parts.tools if t.name in parts.code_tools]
         out.append(DirectCodeMode(sandboxed=sandboxed))
+        out.append(CodeModeHints())
     if flags.refine_output:
         out.append(RefineOutput(instructions=REFINE_INSTRUCTIONS))
     return out
