@@ -176,7 +176,11 @@ export type TranscriptPart = Cut & {
         failed: boolean;
         text: string;
       }
-    | { kind: "compaction"; source: "summary" | "provider"; text: string }
+    | {
+        kind: "compaction";
+        source: "summary" | "provider" | "reset";
+        text: string;
+      }
     | { kind: "other"; name: string; text: string }
   );
 

@@ -62,6 +62,7 @@ from pydantic_ai.models import ModelRequestParameters, StreamedResponse
 from pydantic_ai.models import function as function_model
 from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.usage import RequestUsage
+from pydantic_ai_harness.compaction import estimate_context_tokens
 from test_code_conversation import Rig, _text, _write_goal, rig
 from test_code_wakes import START, Env, env
 
@@ -836,6 +837,33 @@ async def test_a_refused_compaction_summary_gives_an_estimate(
         messages, max_input_tokens=limit
     )
     assert estimate > await rig.h.db.run(_needed)
+
+
+async def test_a_reset_adds_no_compaction_call_to_the_estimate(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-167: with no provider compaction, the turn compaction is a
+    reset with no model call. The history is above the limit, so the next
+    turn starts with a reset. The estimate is the turn request alone, with
+    its input capped at the limit (errs high: a reset keeps less), and the
+    turn keeps no summary shape."""
+    budget = _budgeted(rig, monkeypatch)
+    agent = await rig.agent(
+        models=_LUNA_MODELS, capabilities=_caps(native_compaction=False)
+    )
+    large = RequestUsage(input_tokens=TARGET * 2, output_tokens=100)
+    monkeypatch.setattr(function_model, "_estimate_usage", lambda *_a, **_k: large)
+    assert (await rig.turn(agent)).ok
+    turn = _kept(rig, agent)
+    budget[0] = 0.000_001
+    outcome = await rig.turn(agent)
+    assert outcome.held, outcome.error
+    assert rig.runner._shapes[agent.id].summary is None
+    messages = await _next_messages(rig, agent)
+    limit = rig.runner._limit(agent, rig.runner._chat_model(agent))
+    assert estimate_context_tokens(messages) > limit
+    estimate = await rig.runner.next_call_pusd(agent)
+    assert estimate == turn.pusd(messages, max_input_tokens=limit)
 
 
 async def test_with_only_a_summary_shape_the_turn_request_counts(

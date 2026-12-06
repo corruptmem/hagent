@@ -16,25 +16,30 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from hagent_app.code import context
-from hagent_app.code.compaction_steps import STEPS_FILE, CompactionSteps
+from hagent_app.code.capabilities import native_compaction
+from hagent_app.code.compaction_steps import (
+    STEPS_FILE,
+    TURN_PROMPT_NOTE,
+    CompactionSteps,
+)
 from hagent_app.code.context import (
     AUTO_COMPACTION_FRACTION,
     FALLBACK_CONTEXT_WINDOW,
     ON_REQUEST_COMPACTION_FRACTION,
     PRICE_TIER_MARGIN,
-    CompactAtLimit,
     ContextGauge,
     Reading,
     context_limit,
     context_window,
-    file_key,
     gauge_json,
+    model_ceiling,
     model_limit,
     on_request_target,
 )
+from hagent_app.code.work_log import WORK_LOG_FILE, BrainWorkLogStore
 from hagent_app.providers.prices import PriceTable
 from pydantic_ai import Agent, Tool
-from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai.capabilities import AbstractCapability, CompactionThreshold
 from pydantic_ai.messages import (
     CompactionPart,
     ModelMessage,
@@ -48,8 +53,9 @@ from pydantic_ai.messages import (
 from pydantic_ai.models import function as function_model
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
 from pydantic_ai.usage import RequestUsage
-from pydantic_ai_harness.compaction import resolve_context_window
+from pydantic_ai_harness.compaction import ResetNoticePart, resolve_context_window
 from pydantic_ai_harness.goal import Goal
+from pydantic_ai_harness.work_log import WorkLog
 from test_code_conversation import CONTROL_KITCHEN, Rig, _chat, _text, rig
 from test_code_instruction_state import MODEL, _env, _factory
 from test_code_transcript import Api, _path, api
@@ -69,9 +75,10 @@ CRITERIA = (
     '- c2: The boiler log is clean (serves: "no errors")'
 )
 SUMMARY = "SUMMARY of the earlier work"
-# One step of the main model: a text and a tool call. The text stays after
-# ClearToolResults, so a summary is needed to reach a target.
+# One step of the main model: a text and a tool call.
 STEP_TEXT_CHARS = 24_000
+# The run folder of the work log of the test turns.
+RUN = "run-1"
 FILE_CHARS = 8_000
 
 
@@ -140,14 +147,13 @@ def _model(
 
 
 class _Script:
-    """The main model and the summary model of one run. ``steps`` are the
-    tool calls of the main model, one for each request; then ``done``."""
+    """The main model of one run. ``steps`` are the tool calls of the main
+    model, one for each request; then ``done``."""
 
     def __init__(self, steps: list[ToolCallPart | None], text: int = 0) -> None:
         self.steps = steps
         self.text = text
         self.requests: list[tuple[list[ModelMessage], AgentInfo]] = []
-        self.summaries: list[list[ModelMessage]] = []
 
     def main(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         self.requests.append((list(messages), info))
@@ -161,10 +167,6 @@ class _Script:
         if call is not None:
             parts.append(call)
         return ModelResponse(parts=parts or [TextPart("done")])
-
-    def summary(self, messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
-        self.summaries.append(list(messages))
-        return ModelResponse(parts=[TextPart(SUMMARY)])
 
 
 def _read(n: int, tool: str = "read_source", path: str | None = None) -> ToolCallPart:
@@ -188,21 +190,22 @@ def _agent(  # noqa: PLR0913 - one argument for each part
     if native:
         profile["supports_compaction_on_demand"] = True
     model = _model(script.main, _Compacting if native else FunctionModel, **profile)
-    summary = _model(script.summary, **profile)
     if tiered:
         assert mp is not None
-        # The chat model has the price tier; the summary model does not.
         _tiered_price(mp, model)
-    steps = CompactionSteps(run_dir=tmp_path)
-    limit = context_limit([model, summary])
+    steps = CompactionSteps(run_dir=tmp_path / RUN)
+    (tmp_path / RUN).mkdir(exist_ok=True)
+    work_log = _work_log(tmp_path)
+    limit = context_limit([model])
     parts = rig.runner._compaction(
-        model, summary, limit=limit, native=native, steps=steps
+        model, work_log, limit=limit, native=native, steps=steps
     )
     agent: Agent[None, str] = Agent(
         model,
         tools=[Tool(read_source), Tool(read_file)],
         capabilities=[
             Goal(goal=f"{GOAL}\nDone criteria:\n{CRITERIA}"),
+            work_log,
             *parts,
             steps,
             *(extra or []),
@@ -231,8 +234,32 @@ def _keeps_goal(info: AgentInfo) -> bool:
     return GOAL in text and "c1: The heating runs" in text and "c2: The boiler" in text
 
 
+def _work_log(tmp_path: Path) -> WorkLog[None]:
+    return WorkLog(BrainWorkLogStore(tmp_path, RUN))
+
+
 def _after_summary(script: _Script) -> list[tuple[list[ModelMessage], AgentInfo]]:
     return [(m, i) for m, i in script.requests if SUMMARY in str(m)]
+
+
+# The start of the text of the notice of a reset (harness default). The
+# model gets the notice as text, not as a ``ResetNoticePart``.
+NOTICE = "The conversation before this point was cleared to free context"
+
+
+def _reset(messages: list[ModelMessage]) -> bool:
+    """True when ``messages`` hold the notice of a reset."""
+    return NOTICE in str(messages) or any(
+        isinstance(part, ResetNoticePart)
+        for message in messages
+        if isinstance(message, ModelRequest)
+        for part in message.parts
+    )
+
+
+def _resets(script: _Script) -> list[int]:
+    """The indexes of the requests of ``script`` after a reset."""
+    return [i for i, (m, _info) in enumerate(script.requests) if _reset(m)]
 
 
 # ------------------------------------------------------------ the window
@@ -321,23 +348,35 @@ def test_the_limit_stays_below_the_price_tier(monkeypatch: pytest.MonkeyPatch) -
     assert model_limit(flat) == 840_000
 
 
+def test_the_ceiling_stays_below_the_price_tier(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review S6 (round 2): the ceiling keeps a margin below the price tier
+    start, so an estimate error does not push a request into the higher
+    price. A model with no tier gets 0.9 of its window."""
+    tiered = _model(lambda _m, _i: ModelResponse(parts=[]), context_window=LARGE_WINDOW)
+    flat = _model(lambda _m, _i: ModelResponse(parts=[]), context_window=LARGE_WINDOW)
+    _tiered_price(monkeypatch, tiered)
+    assert model_ceiling(tiered) == TIER_START - context.CEILING_TIER_MARGIN
+    assert model_ceiling(tiered) > model_limit(tiered)
+    assert model_ceiling(flat) == int(LARGE_WINDOW * context.CEILING_FRACTION)
+
+
 def test_the_effective_limit_is_the_lowest_of_the_models() -> None:
-    """The summary model and the refusal fallback get the same history: a
-    smaller window of one of them lowers the limit of the turn."""
+    """The refusal fallback gets the same history as the chat model: a
+    smaller window of it lowers the limit of the turn."""
     chat = _model(lambda _m, _i: ModelResponse(parts=[]), context_window=LARGE_WINDOW)
-    summary = _model(lambda _m, _i: ModelResponse(parts=[]), context_window=100_000)
     fallback = _model(lambda _m, _i: ModelResponse(parts=[]), context_window=500_000)
     assert context_limit([chat]) == 840_000
     assert context_limit([chat, fallback]) == 400_000
-    assert context_limit([chat, summary, fallback]) == 80_000
 
 
-async def test_the_runner_limit_covers_the_compaction_and_fallback_models(
+async def test_the_job_models_do_not_lower_the_runner_limit(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The model of the job ``compaction`` gets the history, so its window
-    sets the limit (TASK-143). The advisor job model gets no history, so
-    its smaller window does not."""
+    """No job model gets the history (TASK-167): the reset makes no model
+    call, so a small window of the job ``compaction`` no longer lowers the
+    limit, and neither does the advisor (TASK-143)."""
     windows = {
         "chat-model": LARGE_WINDOW,
         "small-summary": 100_000,
@@ -356,7 +395,7 @@ async def test_the_runner_limit_covers_the_compaction_and_fallback_models(
         }
     )
     chat = model_for(agent.definition.models.chat, agent.id)
-    assert rig.runner._limit(agent, chat) == 80_000
+    assert rig.runner._limit(agent, chat) == 840_000
 
 
 def _history(steps: int) -> list[ModelMessage]:
@@ -383,9 +422,13 @@ async def test_a_history_above_the_price_tier_compacts_at_the_start(
     history = _history(20)
     assert _chars(history) // 4 > 290_000
     await agent.run("next", message_history=history)
-    assert len(script.summaries) == 1
     [(first, _info)] = script.requests
+    assert _reset(first)
     assert _chars(first) // 4 < TIER_LIMIT
+    # The reset keeps the prompt of the run, not the first request of an
+    # old turn (review S2).
+    text = str(first)
+    assert "'Start'" not in text and "'next'" in text and "go on 3" not in text
 
 
 async def test_a_model_with_no_price_tier_keeps_the_history(
@@ -394,8 +437,8 @@ async def test_a_model_with_no_price_tier_keeps_the_history(
     script = _Script([])
     agent, _steps = _agent(rig, script, tmp_path=tmp_path, window=LARGE_WINDOW)
     await agent.run("next", message_history=_history(20))
-    assert not script.summaries
     [(first, _info)] = script.requests
+    assert not _reset(first)
     assert _chars(first) // 4 > 290_000
 
 
@@ -403,7 +446,8 @@ async def test_a_requested_compaction_above_the_target_runs(
     rig: Rig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A history of about 150,000 tokens, below the limit (260,000) and
-    above the target (104,000): the model asks, and the tool accepts."""
+    above the target (104,000): the model asks, the tool accepts, and the
+    reset runs before the next request."""
     ask = ToolCallPart("compact_context", {"focus": FOCUS}, tool_call_id="c1")
     script = _Script([ask])
     agent, _steps = _agent(
@@ -413,38 +457,19 @@ async def test_a_requested_compaction_above_the_target_runs(
     assert 104_000 < _chars(history) // 4 < TIER_LIMIT
     await agent.run("next", message_history=history)
     assert "scheduled" in _return_of(script.requests[-1][0], "c1").lower()
-    assert len(script.summaries) == 1
-    assert FOCUS in str(script.summaries[0])
+    assert _resets(script) == [len(script.requests) - 1]
     assert _chars(script.requests[-1][0]) // 4 < 104_000
-
-
-def test_only_a_full_read_of_a_file_has_a_key() -> None:
-    assert file_key(ToolCallPart("read_file", {"path": "src/a.py"})) == "src/a.py"
-    assert (
-        file_key(ToolCallPart("read_file", {"path": "src/a.py", "offset": 1}))
-        == "src/a.py"
-    )
-    assert (
-        file_key(ToolCallPart("read_file", {"path": "src/a.py", "offset": 40})) is None
-    )
-    assert (
-        file_key(ToolCallPart("read_file", {"path": "src/a.py", "limit": 10})) is None
-    )
-    assert file_key(ToolCallPart("write_file", {"path": "src/a.py"})) is None
-    assert file_key(ToolCallPart("read_file", "{not json")) is None
 
 
 # ------------------------------------------------------------ AC5: the tools
 
 
-async def test_the_model_compacts_on_request_with_a_focus(
-    rig: Rig, tmp_path: Path
-) -> None:
+async def test_the_model_compacts_on_request(rig: Rig, tmp_path: Path) -> None:
     """Five steps (about 40,000 tokens) stay below the automatic trigger.
-    The model asks for a compaction with a focus. The cheap tiers clear the
-    old tool results, the texts stay above 24,000 tokens, so the summary
-    tier runs with the focus. The goal survives; the steps file records the
-    removed steps (TASK-116)."""
+    The model asks for a compaction. The reset clears the history down to
+    the prompt, the notice and the newest messages. The goal survives; the
+    steps file records the removed steps (TASK-116); the work log holds
+    each full result, and the notice names its tools (TASK-167)."""
     reads: list[ToolCallPart | None] = [_read(n) for n in range(5)]
     ask = ToolCallPart("compact_context", {"focus": FOCUS}, tool_call_id="c1")
     script = _Script([*reads, ask], text=STEP_TEXT_CHARS)
@@ -452,15 +477,18 @@ async def test_the_model_compacts_on_request_with_a_focus(
     result = await agent.run("Check the heating code")
     assert result.output == "done"
     # No automatic compaction before the request of the model.
-    assert len(script.summaries) == 1
-    assert FOCUS in str(script.summaries[0])
-    after = _after_summary(script)
-    assert after
+    assert _resets(script) == [len(script.requests) - 1]
+    last = script.requests[-1][0]
+    assert "search_work_log" in str(last) and "step 0 " not in str(last)
+    assert "Check the heating code" in str(last)
     assert all(_keeps_goal(info) for _m, info in script.requests)
-    # The steps file holds the summarized steps of the run.
-    lines = (tmp_path / STEPS_FILE).read_bytes().splitlines()
+    # The steps file holds the removed steps of the run.
+    lines = (tmp_path / RUN / STEPS_FILE).read_bytes().splitlines()
     assert len(lines) == 1
     assert "step 0 " in lines[0].decode()
+    # The work log holds the full result of each read.
+    log = (tmp_path / RUN / WORK_LOG_FILE).read_text()
+    assert all(f"src/m{n}.py line" in log for n in range(5))
 
 
 async def test_a_compaction_request_below_its_target_is_refused(
@@ -470,7 +498,7 @@ async def test_a_compaction_request_below_its_target_is_refused(
     script = _Script([_read(0), ask])
     agent, _steps = _agent(rig, script, tmp_path=tmp_path)
     await agent.run("Check the heating code")
-    assert not script.summaries
+    assert not _resets(script)
     answer = _return_of(script.requests[-1][0], "c1")
     assert "compact" in answer.lower()
     assert "scheduled" not in answer.lower()
@@ -500,21 +528,35 @@ async def test_the_model_prunes_a_tool_result(rig: Rig, tmp_path: Path) -> None:
     assert "src/m0.py line" not in pruned
 
 
-async def test_a_superseded_file_read_is_blanked_by_a_compaction(
-    rig: Rig, tmp_path: Path
-) -> None:
-    """Two full reads of one file (14,000 tokens each) and a request: the
-    deduplication tier alone brings the history below the target."""
-    first = _read(0, "read_file", "src/a.py")
-    second = _read(1, "read_file", "src/a.py")
-    ask = ToolCallPart("compact_context", {}, tool_call_id="c1")
-    script = _Script([first, second, ask])
+async def test_a_reset_drops_the_prompts_of_old_turns(rig: Rig, tmp_path: Path) -> None:
+    """TASK-167: a conversation of a code agent never ends, and each turn
+    prompt can hold 60,000 characters of events. Twenty old turns with
+    such prompts are above the trigger. The reset keeps the first request
+    and the prompt of the current run, not the prompts of the old turns,
+    so the next steps stay below the trigger and the reset runs once.
+    Review S2: the first request of the conversation (an old turn) goes
+    too, and the notice says that the prompt of the current turn follows."""
+    history: list[ModelMessage] = [ModelRequest(parts=[UserPromptPart("Start")])]
+    for n in range(20):
+        history.append(ModelResponse(parts=[TextPart(f"answer {n}")], run_id=f"o{n}"))
+        events = f"turn {n} events " + "e" * 60_000
+        history.append(ModelRequest(parts=[UserPromptPart(events)], run_id=f"o{n + 1}"))
+    history.append(ModelResponse(parts=[TextPart("done")], run_id="o20"))
+    assert _chars(history) // 4 > 300_000
+    script = _Script([_read(n) for n in range(4)])
     agent, _steps = _agent(rig, script, tmp_path=tmp_path)
-    await agent.run("Check the heating code")
-    last = script.requests[-1][0]
-    assert _return_of(last, "r0") == "[superseded file read]"
-    assert _return_of(last, "r1").startswith("src/a.py content")
-    assert not script.summaries
+    await agent.run("Check the heating code", message_history=history)
+    assert _resets(script)[0] == 0
+    trigger = int(WINDOW * AUTO_COMPACTION_FRACTION)
+    assert all(_chars(m) // 4 <= trigger for m, _ in script.requests)
+    first = str(script.requests[0][0])
+    assert "'Start'" not in first and "Check the heating code" in first
+    assert TURN_PROMPT_NOTE.strip() in first
+    assert "original request" not in first
+    assert "turn 3 events" not in first
+    # One reset: each later request extends the history after it.
+    sizes = [len(m) for m, _ in script.requests]
+    assert sizes == sorted(sizes)
 
 
 # ------------------------------------------------------------ AC2: the trigger
@@ -524,14 +566,15 @@ async def test_the_automatic_compaction_starts_at_the_guardrail(
     rig: Rig, tmp_path: Path
 ) -> None:
     """Steps of about 8,000 tokens: no compaction while the context is
-    below 0.8 of the window, then the tiers run and the summary keeps the
-    context below the trigger. The goal survives each request."""
+    below 0.8 of the window, then the reset keeps the context below the
+    trigger. The goal survives each request."""
     script = _Script([_read(n) for n in range(10)], text=STEP_TEXT_CHARS)
     agent, _steps = _agent(rig, script, tmp_path=tmp_path)
     await agent.run("Check the heating code")
-    assert script.summaries
+    resets = _resets(script)
+    assert resets
     trigger = int(WINDOW * AUTO_COMPACTION_FRACTION)
-    first = next(i for i, (m, _) in enumerate(script.requests) if SUMMARY in str(m))
+    first = resets[0]
     # The request before the first compaction was below the trigger.
     assert _chars(script.requests[first - 1][0]) // 4 <= trigger
     # A request after it is at most the trigger, with a margin of one step.
@@ -547,27 +590,20 @@ async def test_the_provider_compaction_starts_at_the_guardrail(
     agent, _steps = _agent(rig, script, tmp_path=tmp_path, native=True)
     await agent.run("Check the heating code")
     assert _Compacting.compactions >= 1
-    assert not script.summaries
+    assert not _resets(script)
     after = _after_summary(script)
     assert after
     assert all(_keeps_goal(info) for _m, info in after)
 
 
-async def test_the_native_trigger_fires_above_the_limit() -> None:
-    requested: list[str] = []
-
-    class Ctx:
-        def request_compaction(self, *, reason: str) -> None:
-            requested.append(reason)
-
-    for tokens in (1_000, 1_001):
-
-        def measure(_request: Any, n: int = tokens) -> int:
-            return n
-
-        trigger = CompactAtLimit(tokens=measure, limit=1_000)
-        await trigger.before_model_request(Ctx(), object())  # type: ignore[arg-type]
-    assert requested == ["threshold"]
+def test_the_native_trigger_is_the_pydantic_ai_threshold() -> None:
+    """The provider compaction starts at the effective limit in tokens
+    (``CompactionThreshold``, Pydantic AI 2.79), not at a share of the
+    window: the limit also stays below the price tier."""
+    trigger, _native = native_compaction(1_000)
+    assert isinstance(trigger, CompactionThreshold)
+    assert trigger.tokens == 1_000
+    assert trigger.fraction is None
 
 
 # ------------------------------------------------------------ the gauge
@@ -583,15 +619,16 @@ async def test_the_gauge_gets_a_reading_before_each_request(
 
     script = _Script([_read(0), _read(1)])
     model = _model(script.main, context_window=WINDOW)
+    work_log = _work_log(tmp_path)
     parts = rig.runner._compaction(
         model,
-        model,
+        work_log,
         limit=48_000,
         native=False,
         gauge=ContextGauge(save=save, limit=48_000),
     )
     agent: Agent[None, str] = Agent(
-        model, tools=[Tool(read_source)], capabilities=parts
+        model, tools=[Tool(read_source)], capabilities=[work_log, *parts]
     )
     await agent.run("Check the heating code")
     assert len(readings) == len(script.requests) == 3
@@ -606,14 +643,15 @@ async def test_a_failed_save_does_not_fail_the_turn(rig: Rig, tmp_path: Path) ->
 
     script = _Script([])
     model = _model(script.main, context_window=WINDOW)
+    work_log = _work_log(tmp_path)
     parts = rig.runner._compaction(
         model,
-        model,
+        work_log,
         limit=48_000,
         native=False,
         gauge=ContextGauge(save=save, limit=48_000),
     )
-    agent: Agent[None, str] = Agent(model, capabilities=parts)
+    agent: Agent[None, str] = Agent(model, capabilities=[work_log, *parts])
     assert (await agent.run("hello")).output == "done"
 
 

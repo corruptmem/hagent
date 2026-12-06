@@ -18,14 +18,12 @@ import importlib.util
 import json
 import re
 import sys
-from dataclasses import fields
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import ModuleType
-from typing import Any, cast
+from typing import Any
 
 import pytest
-from hagent_app.code.conversation import ConversationRunner
 from hagent_app.providers.errors import MissingKeyError
 from hagent_app.providers.prices import PriceTable
 from pydantic_ai.exceptions import UserError
@@ -508,30 +506,21 @@ def _assert_paired(messages: list[ModelMessage]) -> None:
     assert calls == returns
 
 
-# The app chain
+# The old turn chain
 
 
-def _init_fields(value: Any) -> dict[str, Any]:
-    return {
-        f.name: getattr(value, f.name)
-        for f in fields(value)
-        if f.init and f.name not in ("model", "steps")
-    }
-
-
-def test_tiered_strategy_is_the_app_chain() -> None:
+def test_tiered_strategy_is_the_old_turn_chain() -> None:
+    """``tiered`` keeps the turn chain of the app before TASK-167 for
+    comparison: the clamp, the superseded file reads, the old tool
+    results, then a summary."""
     summary = FunctionModel(Fakes().summary)
     target = 120_000
-    app = ConversationRunner._tiered(cast(Any, None), summary, target, steps=None)
     mine = ce.build_strategy("tiered", target, summary=summary, judge=None)
-    assert isinstance(app, TieredCompaction)
     assert isinstance(mine, TieredCompaction)
-    assert app.target_tokens == mine.target_tokens == target
-    assert [type(t) for t in app.tiers] == [type(t) for t in mine.tiers]
-    for app_tier, my_tier in zip(app.tiers, mine.tiers, strict=True):
-        assert _init_fields(app_tier) == _init_fields(my_tier)
+    assert mine.target_tokens == target
     assert isinstance(mine.tiers[2], ClearToolResults)
     assert isinstance(mine.tiers[3], SummarizingCompaction)
+    assert mine.tiers[3].keep_tokens == target // ce.SUMMARY_KEEP_SHARE
 
 
 def test_each_strategy_is_a_new_instance() -> None:

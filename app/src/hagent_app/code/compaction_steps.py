@@ -1,24 +1,23 @@
 """The steps of a turn that a compaction removed from its history (TASK-116).
 
-A compaction of the history during a turn replaces the older messages with
-one compaction part: the provider compaction (``NativeCompaction``) or the
-summary of ``SummarizingCompaction``. ``StepPersistence`` then saves the
-compacted history, so the snapshot of the turn no longer holds the start of
-the turn. Before this module, the transcript showed only a compaction marker
-for these steps. A delegation (``delegate_task``, ``run_workflow``) in them
-was hidden, but the meter still showed the calls of its helper agent.
+A compaction of the history during a turn replaces the older messages: the
+provider compaction (``NativeCompaction``) with one compaction part, the
+reset (``ResetCompaction``, TASK-167) with a notice. ``StepPersistence``
+then saves the compacted history, so the snapshot of the turn no longer
+holds the start of the turn. Before this module, the transcript showed
+only a compaction marker for these steps. A delegation (``delegate_task``,
+``run_workflow``) in them was hidden, but the meter still showed the calls
+of its helper agent.
 
-Two paths compact a turn, and each gives the summarized messages:
+Two paths compact a turn, and each gives the removed messages:
 
 - The provider compaction sends a ``CompactionEndEvent``. Its record holds
   the summarized messages (``CompactionRecord.summarized``).
   ``CompactionSteps.on_event`` reads it.
-- ``TieredCompaction`` changes the history in its own model request hook
-  and sends no event. Its summary tier is ``StepsSummarizingCompaction``:
-  a ``SummarizingCompaction`` that gives the messages that it summarizes
-  to ``CompactionSteps.save``. ``ClearToolResults`` runs before the
-  summary tier. So the steps of this path can hold a cleared tool result
-  or cleared tool arguments, but each tool call still shows.
+- ``ResetCompaction`` changes the history in its own model request hook
+  (or as the strategy of ``CompactOnRequest``) and sends no event.
+  ``StepsResetCompaction`` gives the messages that it removes
+  (``removed_steps``) to ``CompactionSteps.save``.
 
 ``CompactionSteps.save`` keeps the messages of the model run of the turn
 and appends them as one JSON line to the steps file of the run:
@@ -35,26 +34,51 @@ compaction. The transcript redacts them when it reads them.
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 from pydantic_ai.capabilities import AbstractCapability
-from pydantic_ai.messages import CompactionEndEvent, ModelMessagesTypeAdapter
-from pydantic_ai_harness.compaction import SummarizingCompaction
+from pydantic_ai.messages import (
+    CompactionEndEvent,
+    ModelMessagesTypeAdapter,
+    ModelRequest,
+    ModelRequestPart,
+    ToolResultSource,
+)
+from pydantic_ai_harness.compaction import (
+    CurrentStatePart,
+    ResetCompaction,
+    ResetNotice,
+    ResetNoticePart,
+    default_reset_notice,
+)
+from pydantic_ai_harness.compaction._reset_compaction import is_reset_part
+from pydantic_ai_harness.compaction._shared import (
+    estimate_context_tokens,
+    estimate_token_count,
+    is_user_part,
+    user_turn_starts,
+)
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Sequence
     from pathlib import Path
 
     from pydantic_ai import RunContext
     from pydantic_ai.messages import AgentStreamEvent, ModelMessage
-    from pydantic_ai_harness.compaction._summary import WrittenSummary
+    from pydantic_ai.models import ModelRequestContext
+
+_LOG = logging.getLogger(__name__)
 
 # The steps file in the folder of a run of the history store.
 STEPS_FILE = "compacted-steps.jsonl"
 # The mode of the steps file: the app writes, every user reads (as the
 # brain folder).
 FILE_MODE = 0o644
+# The name of the harness tool of ``CompactOnRequest``.
+COMPACT_CONTEXT_TOOL = "compact_context"
 
 
 def append_line(path: Path, line: bytes) -> None:
@@ -96,31 +120,309 @@ class CompactionSteps(AbstractCapability[None]):
         await asyncio.to_thread(append_line, self.run_dir / STEPS_FILE, line)
 
 
+def removed_steps(
+    messages: Sequence[ModelMessage], compacted: Sequence[ModelMessage]
+) -> list[ModelMessage]:
+    """The messages of ``messages`` that a compaction to ``compacted`` took
+    out of the history. A request that the compaction rebuilt (it keeps
+    only the user prompts of a turn) gives its other parts. The user
+    prompts and the earlier reset notices are not steps."""
+    kept_messages = {id(m) for m in compacted}
+    kept_parts = {
+        id(part) for m in compacted if isinstance(m, ModelRequest) for part in m.parts
+    }
+    out: list[ModelMessage] = []
+    for message in messages:
+        if id(message) in kept_messages:
+            continue
+        if isinstance(message, ModelRequest):
+            parts = [
+                part
+                for part in message.parts
+                if id(part) not in kept_parts
+                and not is_user_part(part)
+                and not is_reset_part(part)
+            ]
+            if parts:
+                out.append(replace(message, parts=parts))
+            continue
+        out.append(message)
+    return out
+
+
+# S5 of the TASK-167 review: when the previous reset left more than this
+# share of the trigger, the kept shape alone is close to the trigger, and
+# a reset at each step would rewrite the prompt cache at each step. The
+# automatic reset then waits until the history passes ``ceiling``.
+RESET_SKIP_FRACTION = 0.6
+# The text that the notice adds (TASK-167): the reset keeps the prompt and
+# the chat messages of the current turn after the notice, and never the
+# first request of an earlier turn.
+TURN_PROMPT_NOTE = (
+    " The prompt of the current turn and the chat messages of this turn"
+    " follow this notice."
+)
+
+
+def turn_notice(facts: ResetNotice) -> str:
+    """The text of the reset notice of a code turn: the harness text with
+    no claim about the first request of the conversation, and a sentence
+    that says that the prompt of the current turn follows."""
+    return default_reset_notice(replace(facts, kept_first_request=False)) + (
+        TURN_PROMPT_NOTE
+    )
+
+
+def focus_part(
+    messages: Sequence[ModelMessage], run_id: str | None = None
+) -> CurrentStatePart | None:
+    """The newest ``CurrentStatePart`` (the focus of a ``compact_context``
+    call) in ``messages``, or ``None``. With ``run_id``, only a part of a
+    request of that run counts: a focus belongs to the turn that set it."""
+    for message in reversed(messages):
+        if not isinstance(message, ModelRequest):
+            continue
+        if run_id is not None and message.run_id != run_id:
+            continue
+        for part in reversed(message.parts):
+            if isinstance(part, CurrentStatePart):
+                return part
+    return None
+
+
+async def carry_focus(ctx: RunContext[None]) -> CurrentStatePart | None:
+    """The ``restate`` of a reset with no new focus: the focus of the
+    previous reset stays after the new notice. The harness removes the
+    parts of an earlier reset, so without this a later reset (automatic
+    or on request) loses the focus. Only a focus of the current run stays:
+    a later turn does not inherit it."""
+    if ctx.run_id is None:
+        return None
+    part = focus_part(ctx.messages, ctx.run_id)
+    if part is None:
+        return None
+    return CurrentStatePart(content=part.content, source=part.source)
+
+
+def focus_restate(
+    focus: str,
+) -> Callable[[RunContext[None]], Awaitable[CurrentStatePart | None]]:
+    """The ``restate`` of a reset that ``compact_context(focus)`` asked
+    for: the focus text after the notice. The model wrote the text, so its
+    source is the tool ``compact_context``, not the operator."""
+    source = ToolResultSource(tool_name=COMPACT_CONTEXT_TOOL)
+
+    async def restate(ctx: RunContext[None]) -> CurrentStatePart | None:
+        del ctx
+        return CurrentStatePart(content=focus, source=source)
+
+    return restate
+
+
 @dataclass
-class StepsSummarizingCompaction(SummarizingCompaction[None]):
-    """A ``SummarizingCompaction`` that gives the messages that it
-    summarizes to ``steps``, after the summary model wrote the summary."""
+class ResetState:
+    """What the resets of one turn share: ``left`` is the estimated
+    context in tokens after the newest reset, and ``logged`` is ``True``
+    after the first skip was logged."""
+
+    left: int | None = None
+    logged: bool = False
+
+
+@dataclass
+class StepsResetCompaction(ResetCompaction[None]):
+    """The harness ``ResetCompaction`` of a code turn (TASK-167).
+
+    - It gives the messages that it removes to ``steps`` (TASK-116), so
+      the transcript still shows the steps of the turn.
+    - It keeps each user prompt of the current run (the turn prompt and
+      the chat messages that the inbox adds) after the notice. The
+      harness option ``keep_user_prompts`` keeps the prompts of every
+      earlier turn too: a conversation of a code agent never ends, and
+      its turn prompts hold up to 60,000 characters of events, so these
+      prompts alone would soon pass the trigger. So the app sets the
+      option to ``False`` and keeps only the prompts of the current run.
+    - It removes the user prompts of the first request of the
+      conversation. The harness keeps that request, but in a code agent
+      it is the prompt of an old turn. A first request of the current
+      run moves after the notice, so the order is the same in each turn:
+      notice, current prompts, kept messages.
+    - The notice request has the run ID of the turn, so the transcript
+      shows the reset marker in the turn.
+    - ``compact_context(focus)`` (``with_focus``) puts the focus after the
+      notice as a ``CurrentStatePart``. A later reset keeps it.
+    - The automatic reset (with ``max_tokens``) does not run when the
+      previous reset left more than ``RESET_SKIP_FRACTION`` of
+      ``max_tokens``, until the history passes ``ceiling``. With no
+      ``ceiling`` it always runs.
+    """
 
     steps: CompactionSteps | None = None
+    ceiling: int | None = None
+    state: ResetState = field(default_factory=ResetState)
 
-    async def _summarize(
-        self,
-        messages: list[ModelMessage],
-        ctx: RunContext[None],
-        *,
-        previous_summary: str | None = None,
-    ) -> WrittenSummary | str:
-        written = await super()._summarize(
-            messages, ctx, previous_summary=previous_summary
-        )
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if self.notice is default_reset_notice:
+            self.notice = turn_notice
+        if self.restate is None:
+            self.restate = carry_focus
+
+    def with_focus(self, focus: str) -> StepsResetCompaction:
+        """A copy that puts ``focus`` after the notice (harness
+        ``SupportsFocus``, used by ``CompactOnRequest``)."""
+        return replace(self, restate=focus_restate(focus))
+
+    async def compact(
+        self, messages: list[ModelMessage], ctx: RunContext[None]
+    ) -> list[ModelMessage]:
+        compacted = await super().compact(messages, ctx)
+        if compacted is messages:
+            return messages
+        compacted = _with_run_head(compacted, ctx.run_id)
+        compacted = _keep_run_prompts(messages, compacted, ctx.run_id)
+        self.state.left = _left(messages, compacted, self.tokenizer)
         if self.steps is not None:
-            await self.steps.save(ctx, messages)
-        return written
+            await self.steps.save(ctx, removed_steps(messages, compacted))
+        return compacted
+
+    async def before_model_request(
+        self,
+        ctx: RunContext[None],
+        request_context: ModelRequestContext,
+    ) -> ModelRequestContext:
+        if self._skip(ctx, request_context):
+            return request_context
+        return await super().before_model_request(ctx, request_context)
+
+    def _skip(
+        self, ctx: RunContext[None], request_context: ModelRequestContext
+    ) -> bool:
+        """``True`` when the automatic reset must not run now: the
+        previous reset left most of the trigger, and the history is not
+        above ``ceiling``."""
+        left = self.state.left
+        trigger = self.max_tokens
+        if trigger is None or self.ceiling is None or left is None:
+            return False
+        if left <= trigger * RESET_SKIP_FRACTION:
+            return False
+        used = estimate_context_tokens(
+            list(ctx.messages),
+            self.tokenizer,
+            model_request_parameters=request_context.model_request_parameters,
+        )
+        if used <= trigger or used > self.ceiling:
+            return False
+        if not self.state.logged:
+            self.state.logged = True
+            _LOG.warning(
+                "the previous reset left %d of %d tokens: the next reset waits"
+                " until the context passes %d tokens",
+                left,
+                trigger,
+                self.ceiling,
+            )
+        return True
+
+
+def _left(
+    messages: Sequence[ModelMessage],
+    compacted: Sequence[ModelMessage],
+    tokenizer: Callable[[str], int] | None,
+) -> int:
+    """The estimated context in tokens after a reset of ``messages`` to
+    ``compacted``: the anchored estimate before the reset, less the text
+    that the reset removed (as ``ReportContextUsage`` measures it). The
+    instructions and the tool definitions stay in the estimate."""
+    before = estimate_context_tokens(messages, tokenizer)
+    removed = estimate_token_count(messages, tokenizer) - estimate_token_count(
+        compacted, tokenizer
+    )
+    return max(before - removed, 0)
+
+
+def _notice_index(messages: Sequence[ModelMessage]) -> int | None:
+    return next(
+        (
+            i
+            for i, m in enumerate(messages)
+            if isinstance(m, ModelRequest)
+            and any(isinstance(p, ResetNoticePart) for p in m.parts)
+        ),
+        None,
+    )
+
+
+def _with_run_head(
+    compacted: list[ModelMessage], run_id: str | None
+) -> list[ModelMessage]:
+    """``compacted`` with no user prompt before the notice, and with the
+    run ID ``run_id`` on the notice request.
+
+    The harness keeps the first request of the conversation before the
+    notice. Its other parts (for example a system prompt) stay. Its user
+    prompts go: an old prompt is stale, and ``_keep_run_prompts`` adds a
+    prompt of the current run again after the notice."""
+    at = _notice_index(compacted)
+    if at is None or run_id is None:
+        return compacted
+    head: list[ModelMessage] = []
+    for message in compacted[:at]:
+        if not isinstance(message, ModelRequest):
+            head.append(message)
+            continue
+        parts = [p for p in message.parts if not is_user_part(p)]
+        if parts:
+            head.append(replace(message, parts=parts))
+    notice = compacted[at]
+    if notice.run_id is None:
+        notice = replace(notice, run_id=run_id)
+    return [*head, notice, *compacted[at + 1 :]]
+
+
+def _keep_run_prompts(
+    messages: Sequence[ModelMessage],
+    compacted: list[ModelMessage],
+    run_id: str | None,
+) -> list[ModelMessage]:
+    """``compacted`` with the user prompts of the run ``run_id`` that it
+    lost, in one request after the reset notice."""
+    if run_id is None:
+        return compacted
+    kept = {
+        id(part) for m in compacted if isinstance(m, ModelRequest) for part in m.parts
+    }
+    lost: list[ModelRequestPart] = []
+    for index in user_turn_starts(messages):
+        message = messages[index]
+        if not isinstance(message, ModelRequest) or message.run_id != run_id:
+            continue
+        lost.extend(
+            part
+            for part in message.parts
+            if is_user_part(part) and id(part) not in kept
+        )
+    if not lost:
+        return compacted
+    at = _notice_index(compacted)
+    if at is None:
+        return compacted
+    at += 1
+    return [*compacted[:at], ModelRequest(parts=lost, run_id=run_id), *compacted[at:]]
 
 
 __all__ = [
+    "RESET_SKIP_FRACTION",
     "STEPS_FILE",
+    "TURN_PROMPT_NOTE",
     "CompactionSteps",
-    "StepsSummarizingCompaction",
+    "ResetState",
+    "StepsResetCompaction",
     "append_line",
+    "carry_focus",
+    "focus_part",
+    "focus_restate",
+    "removed_steps",
+    "turn_notice",
 ]

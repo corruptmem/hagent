@@ -21,7 +21,7 @@ The tests prove the acceptance criteria:
   provider compaction runs, and the turn ends ok. A narrow test calls the
   compaction of the same model chain on a persisted history. The advisor
   path runs on a continued turn. The other paths have tests elsewhere:
-  ``test_code_compaction`` (the judge and ``SummarizingCompaction`` across
+  ``test_code_compaction`` (the judge and ``ResetCompaction`` across
   persisted turns) and ``test_code_capabilities`` (code mode, the
   sub-agents and the workflow), each on a function model, which refuses
   unprojected instruction state.
@@ -39,7 +39,6 @@ from hagent_app.code.capabilities import (
     PURPOSE_COMPACTION,
     CompactionPurposeModel,
 )
-from hagent_app.code.context import CompactAtLimit
 from hagent_app.code.history import history_store
 from hagent_app.providers.chat import MeteredModel
 from hagent_app.providers.retry import RetryingModel, RetryPolicy, model_retries
@@ -49,7 +48,7 @@ from hagent_app.turns.component import provider_chat_model
 from helpers.fake_providers import FakeProviders, Reply, route
 from helpers.tools import Harness
 from pydantic_ai import Agent
-from pydantic_ai.capabilities import NativeCompaction
+from pydantic_ai.capabilities import CompactionThreshold, NativeCompaction
 from pydantic_ai.messages import (
     CompactionPart,
     InstructionBaselinePart,
@@ -61,7 +60,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models import ModelRequestContext, ModelRequestParameters
 from pydantic_ai.models.function import AgentInfo
-from pydantic_ai_harness.current_time import CurrentTime
+from pydantic_ai_harness.announce_current_time import AnnounceCurrentTime
 from pydantic_ai_harness.step_persistence import StepPersistence
 from test_code_capabilities import ALL_ON
 from test_code_conversation import (
@@ -159,7 +158,9 @@ async def test_a_turn_continues_with_provider_compaction(
     the history and the turn ends ok."""
     env = await _env(providers_env, monkeypatch)
     rig.runner.parts.model_for = _factory(env)
-    monkeypatch.setattr(context, "resolve_context_window", lambda _m: 1_250)
+    # CompactionThreshold starts from the usage that the fake provider
+    # reports (a few tokens), so the window is tiny.
+    monkeypatch.setattr(context, "resolve_context_window", lambda _m: 100)
     agent = await rig.agent(tools__ha=CONTROL_KITCHEN, capabilities=ALL_ON)
     # A goal that the verifier accepted: no goal work in these turns.
     _write_goal(rig, agent, status="done")
@@ -226,7 +227,7 @@ async def test_the_compaction_of_the_model_chain_projects_the_history(
         model,
         instructions="Answer in one word.",
         capabilities=[
-            CurrentTime(),
+            AnnounceCurrentTime(),
             StepPersistence(store=store, agent_name="code", run_id="r1"),
         ],
     )
@@ -263,7 +264,11 @@ async def test_native_compaction_on_the_model_chain_continues(
     agent = Agent(
         model,
         instructions="Answer in one word.",
-        capabilities=[CurrentTime(), NativeCompaction(), model_retries(RetryPolicy())],
+        capabilities=[
+            AnnounceCurrentTime(),
+            NativeCompaction(),
+            model_retries(RetryPolicy()),
+        ],
     )
     first = await agent.run("Name a primary colour.")
     assert _has_instruction_state(first.all_messages())
@@ -271,7 +276,7 @@ async def test_native_compaction_on_the_model_chain_continues(
     second = await agent.run(
         "And another?",
         message_history=first.all_messages(),
-        capabilities=[CompactAtLimit(tokens=lambda _r: 2, limit=1)],
+        capabilities=[CompactionThreshold(tokens=1)],
     )
     assert second.output
     [body] = _compactions(env)

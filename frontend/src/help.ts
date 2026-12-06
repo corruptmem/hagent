@@ -79,7 +79,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "models.jobs.compaction": {
     label: "Turn compaction model",
-    help: "Only for a code agent. The model that writes the summary when the conversation history of a turn gets too long, also on request of the agent and before the prompt cache expires. This model gets the history, so its context window limits the history of the turns. When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and the definition checks of the app check each change. The model must be allowed by the settings.",
+    help: "Only for a code agent. Not used now: when the history of a turn gets too long, the app clears it and keeps a work log that the agent can search, with no model call. A model that compacts at the provider uses the chat model. The setting stays so that saved definitions still load.",
   },
   "models.jobs.chat_compaction": {
     label: "Chat compaction model",

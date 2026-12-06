@@ -2057,36 +2057,82 @@ holds the runner. The app binds it to the wake service at start.
     first. Operator decision 2026-12-02. For gpt-6.1-terra (window
     1,050,000 tokens) the limit is 260,000 tokens, not 840,000.
   - The **effective limit** of a turn is the lowest context limit of the
-    models that can get its history: the chat model, the model of the job
-    `compaction` and the refusal fallback model (TASK-143). A compaction
-    model with a smaller window gets the old part of the history, and a
-    fallback model can count the same history with more tokens. The other
-    job models get no history: the advisor gets a question, the
-    trajectory judge a window of 20,000 tokens of the turn, and the goal
-    verifier a prompt that it trims itself (section 11.2).
+    models that can get its history: the chat model and the refusal
+    fallback model (TASK-143). A fallback model can count the same history
+    with more tokens. The job models get no history: the turn compaction
+    is a reset with no model call (TASK-167), the advisor gets a question,
+    the trajectory judge a window of 20,000 tokens of the turn, and the
+    goal verifier a prompt that it trims itself (section 11.2).
   - `compact_context(focus)` (harness `CompactOnRequest`): the model asks
-    for a compaction at a break in its work. The strategy is
-    `TieredCompaction` with the target 0.4 of the effective limit
-    (`ON_REQUEST_COMPACTION_FRACTION`, about 104,000 tokens for
-    gpt-6.1-terra): the cheap tiers first, then a summary only when the
-    history is still above the target. The focus of the model goes to the
-    summary. The tool accepts each request above the target. It refuses a
-    request below the target, because the strategy would change nothing,
-    and more than 20 requests in one turn (a runaway).
+    for a compaction at a break in its work. The strategy is a reset
+    (harness `ResetCompaction`, TASK-167). The tool accepts each request
+    above 0.4 of the effective limit (`ON_REQUEST_COMPACTION_FRACTION`,
+    about 104,000 tokens for gpt-6.1-terra). It refuses a request below
+    it, because a reset there frees little and busts the prompt cache, and
+    more than 20 requests in one turn (a runaway). The reset puts the
+    focus after its notice as a `CurrentStatePart` (harness
+    `SupportsFocus`). The model wrote the text, so its source is the tool
+    `compact_context`, not the operator. A later reset of the turn keeps
+    the focus. This is not a summary, so it keeps to the harness advice
+    not to combine a reset with a summary.
   - `prune_tool_result(tool_call_id, summary)` (harness
     `PruneToolResults`): the model replaces a tool result that it just
     read with its own summary.
-  - The automatic compaction starts at the effective limit:
-    `TieredCompaction`, or the provider compaction (`CompactAtLimit` and
+  - The automatic compaction starts at the effective limit: a reset, or
+    the provider compaction (Pydantic AI `CompactionThreshold` and
     `NativeCompaction`). The model is meant to compact on request before
     this point.
-  - The tiers of each `TieredCompaction`: `ClampOversizedMessages`,
-    `DeduplicateFileReads`, `ClearToolResults`, then
-    `StepsSummarizingCompaction` (TASK-116). `DeduplicateFileReads` blanks
-    a full read of a file (`read_file` with no line range) when a later
-    full read of the same file exists. It runs only as a tier, not before
-    each request, so that a second read of a file does not bust the prompt
-    cache.
+  - The **work log** (harness `WorkLog`, TASK-167) records each tool call
+    of a turn with its full result when the tool returns, before
+    `ToolOutputLimits` cuts it, and each reply of the model. The app store
+    (`code/work_log.py`) writes the entries of a turn to
+    `.hagent/history/<run>/work-log.jsonl`, so the log goes with its run:
+    the tree prunes it and git keeps it. The tools `search_work_log` and
+    `read_work_log` read the log of all runs that the tree keeps.
+  - Decision (TASK-167 review): the brain git keeps the work-log results,
+    with a bound. The store cuts the content and the arguments of one entry
+    to 256 Ki characters (`MAX_ENTRY_CHARS`) and adds a cut mark. The field `chars`
+    keeps the real length. The model gets at most 8,000 characters of a
+    result, so the cut loses only text that no model request held. A
+    turn then adds at most a few MiB to git, below the file limit of the
+    brain commit (16 MiB), so the commit does not skip the file and the
+    prune does not drop the run. The snapshot and the steps file go to git
+    with no redaction of secret values, and the work log does the same. The
+    difference: the snapshot holds a result after the cut to 8,000
+    characters, and the work log holds up to 256 Ki characters of it. A read parses
+    each file once for each change of the file (a cache of at most 32 MiB),
+    and a read of one entry opens only the file that holds it.
+  - A **reset** (harness `ResetCompaction`, TASK-167) clears the history
+    down to the user prompts of the current run and the newest 2 messages. It adds a notice: the
+    history before this point was cleared, and the earlier work is in the
+    work log. No model call. The reset rewrites the prompt cache once, and
+    between two resets each request extends the cached prefix. The harness
+    option `keep_user_prompts` would keep the prompt of each old turn. A
+    conversation of a code agent never ends, and a turn prompt holds up to
+    60,000 characters of events, so these prompts alone would pass the
+    limit and a reset would follow each response. `StepsResetCompaction`
+    keeps the prompts of the current run only. It also removes the user
+    prompt of the first request of the conversation: the harness keeps
+    that request, but in a code agent it is the prompt of an old turn, up
+    to 15,000 tokens, and the model could take it for the current task.
+    The order after each reset is the same: the notice, the prompts of the
+    current run, the newest messages. The notice says that the prompt of
+    the current turn follows it.
+  - After a reset that left more than 0.6 of the effective limit
+    (`RESET_SKIP_FRACTION`), the kept shape alone is close to the limit,
+    and a reset at each step would rewrite the prompt cache at each step.
+    The automatic reset then waits until the context passes the
+    **effective ceiling**: the lowest of 0.9 of the window and the price
+    tier start of each model that gets the history (`context_ceiling`).
+    Above the ceiling it always runs. The app logs the first skip of a
+    turn.
+  - Operator decision 2026-12-06 (TASK-167): upgrade to harness 0.79 and
+    apply its recommendations. Before, `TieredCompaction` (the clamp,
+    `DeduplicateFileReads`, `ClearToolResults`, then a summary of the job
+    model `compaction`) missed its target: 66,000 to 88,000 tokens after a
+    compaction to 60,000. Each clear also busted the prompt cache
+    (`CacheBustWarning` in the log). The harness says not to combine
+    `ResetCompaction` with a summary, so the summary tier is gone.
   - `ClampOversizedMessages` is also a standing guard before each request.
     A part of a response (text, or the arguments of a tool call) above
     50,000 tokens is a runaway generation. The clamp keeps its first and
@@ -2719,9 +2765,14 @@ turn removes the older steps of the turn from the snapshot. The capability
 `CompactionSteps` appends these messages to the steps file of the run
 (`compacted-steps.jsonl`), and the transcript shows them before the
 compaction marker (TASK-116). The provider compaction gives the messages in
-its compaction event. `TieredCompaction` sends no event, so its summary
-tier (`StepsSummarizingCompaction`) gives them. On that path,
-`ClearToolResults` can clear a tool result or tool arguments first. A running turn shows its
+its compaction event. `ResetCompaction` sends no event, so
+`StepsResetCompaction` gives the messages that it removes (TASK-167). The
+chat shows the notice of a reset as a compaction marker, after the prompt
+of the turn and the removed steps. A tool call with the status `ok` whose
+result in the history was cleared, pruned or cut shows the full result from
+the work log of the run (`work-log.jsonl`, TASK-167). A full result keeps
+the form of the history. The key is the tool call ID and the tool name.
+When two calls of a run share a key, they keep the result of the history. A running turn shows its
 saved steps, and the tool calls that started and did not end (from the step
 events). The screen polls while a turn runs. The pipeline agents keep their
 timeline.
@@ -3413,7 +3464,7 @@ is invisible to it.
 | Private and shared skills | harness `Skills` |
 | History across turns, recovery after a crash | harness `StepPersistence` with the `FileStepStore` in the tree (`.hagent/history/`) |
 | Search of older turns | harness `ConversationSearch` |
-| Small context | harness `TieredCompaction`, `ClearToolResults` and `ToolOutputLimits`, or Pydantic AI `NativeCompaction` (section 19.1). `ClearToolResults` also clears the arguments of old tool calls, and the summary tier keeps a tail of a quarter of the target in tokens (TASK-66.19): the arguments of file writes in a tail of 20 messages held more tokens than the target. `app/tests/test_code_compaction.py` runs three long turns with each capability on, on both paths, and each request stays at the target. |
+| Small context | harness `WorkLog`, `ResetCompaction` and `ToolOutputLimits`, or Pydantic AI `NativeCompaction` (section 19.1, TASK-167). `app/tests/test_code_compaction.py` runs three long turns with each capability on, on both paths, and each request stays at the target. Before TASK-167, `TieredCompaction` with `ClearToolResults` and a summary tier missed its target (66,000 to 88,000 tokens after a compaction to 60,000) and busted the prompt cache on each clear. |
 | Prompt cache | Pydantic AI `Caching`, harness `WarnOnCacheBusts` |
 | Loops in a turn | harness `DetectLoops` (task-62.1) |
 | Guidance that fades in a long turn | harness `SystemReminders`, for "commit when done" |
@@ -3435,7 +3486,7 @@ turn from the flags. A pipeline agent ignores the table.
 | Pydantic AI `Thinking` | yes | `capabilities.thinking` | Sends the `reasoning_effort` of the chat model. It replaces the reasoning settings of the model factory for the chat model of a turn. The meter still records the effort and whether the request carries it. With no effort set, the capability sends `medium`, and the meter records `medium`. This is the same request as `Thinking(True)`: Pydantic AI sends `True` as `medium` to OpenAI and to OpenRouter. On a hybrid model at OpenRouter it turns reasoning on, so it is not the provider default. Before TASK-66.19 nothing was sent. A pipeline agent still sends nothing for no effort. |
 | harness `AnnounceWorkingDirectory` | yes | `capabilities.announce_working_directory` | Names `/repo` in the instructions. `FileSystem` and `Shell` add the same line; the lines merge. |
 | harness `ReportStaleFiles` | yes | `capabilities.report_stale_files` | Before each request, names the files that changed since the model read or wrote them, for example a `state/` file of the code. |
-| harness `CurrentTime` | yes | `capabilities.current_time` | The date and hour in the time zone of HA. A change of the hour is appended to the history, so the prompt cache stays valid. |
+| harness `AnnounceCurrentTime` | yes | `capabilities.current_time` | The date and hour in the time zone of HA. A change of the hour is appended to the history, so the prompt cache stays valid. |
 | harness `Goal` | yes | `capabilities.goal` | The goal of the agent in the instructions, distilled from the operator instructions, with the goal tools `set_goal` and `claim_goal_done` (section 11.2, TASK-100). `headless=False` (TASK-114): no harness text "nobody is available ... claim success without evidence". The verifier checks a claim with the job model `goal_verify` (purpose `code_goal_verify`), and only it marks the goal done. Off: no goal and no goal tools; a turn ends at its final answer. |
 | harness `ReportToolErrors` | yes | `capabilities.report_tool_errors` | An exception of a tool goes to the model as a failed result with the tool name and the exception type. A budget stop still ends the turn: the next chat request goes through the same meter. |
 | Pydantic AI `HandleDeferredToolCalls` | yes | `capabilities.handle_deferred_tool_calls` | Refuses each deferred call (a harness approval request or an external call), so the turn continues. hagent has no approvals (TASK-159): the tool executor decides each call. |
@@ -3443,12 +3494,13 @@ turn from the flags. A pipeline agent ignores the table.
 | harness `SmartSearch` | yes | `capabilities.smart_search` | Code search by description in the tree. It needs a workspace with commands and `rg`, so it is offered only with `run_command`. Its file listing is a sandbox run of `rg`, which counts toward `sandbox.runs_per_turn`. The job model `smart_search` judges up to 128 snippets for each search: one model call each (purpose `code_smart_search`). It covers the code search of TASK-66.10, not the search of the invocation records and of the turns. |
 | Pydantic AI `ToolSearch` | yes | `capabilities.tool_search` | Each request sends only the eager set (`EAGER_TOOLS` in `code/capabilities.py`, TASK-124) in full. The eager set holds the most used tools of 326 live turns and the tools that the turn contract needs (the goal tools, `load_capability`, the tool search). The tool search defers each other tool, also the direct core tools (`ha.*`, `knowledge.*`, `llm.*`, `output.set`), until the model searches for it. Native search where the provider has it, a local keyword search elsewhere. A found tool is the same function, so it goes through the tool executor. |
 | Pydantic AI `UseThreadExecutor` | yes | `capabilities.use_thread_executor` | Synchronous tool functions run in a pool of 4 threads of the app. The context of the turn (meter purpose, invocation) goes with each call. |
-| Pydantic AI `NativeCompaction` | yes | `capabilities.native_compaction` | On a model that compacts on demand (the OpenAI Responses API), the provider compacts the history when the context is above the effective limit of the turn (`CompactAtLimit`, section 11.3, TASK-121). The context is the reported usage of the last response, or an estimate of the history, the instructions and the tool definitions when that is larger. It then replaces `TieredCompaction`. Each compaction call goes through the meter (purpose `code_compaction`). Other models (OpenRouter) keep `TieredCompaction`. |
+| Pydantic AI `NativeCompaction` | yes | `capabilities.native_compaction` | On a model that compacts on demand (the OpenAI Responses API), the provider compacts the history when the context is above the effective limit of the turn (Pydantic AI `CompactionThreshold` with the limit in tokens, section 11.3, TASK-121 and TASK-167). The context is the reported usage of the last response, and an estimate of the messages after it. It then replaces `ResetCompaction`. Each compaction call goes through the meter (purpose `code_compaction`). Other models (OpenRouter) reset. |
 | Cache expiry compaction (TASK-99) | yes | `capabilities.cache_expiry_compaction` | Between turns, when no turn is due before the prompt cache expires, Pydantic AI `Agent.compact_history` (reason `cache_expiry`) compacts the conversation with the provider compaction, shortly before the expiry (section 11.3). Only when the cost model says that it costs less. The call goes through the meter (purpose `code_compaction`). |
-| harness `CompactOnRequest` | always | none | In the eager set (TASK-124), with `prune_tool_result`: the prompt asks for them. The tool `compact_context(focus)`: a `TieredCompaction` to 0.4 of the effective limit (section 11.3, "Context management", TASK-121). |
+| harness `WorkLog` | always | none | TASK-167. Records each tool call of a turn with its full result when the tool returns, and each reply, in `.hagent/history/<run>/work-log.jsonl` (`code/work_log.py`). The tools `search_work_log` and `read_work_log` are in the eager set, because the notice of a reset asks for them. They read the log of the agent: all runs that the tree keeps. They read only that log and never reach HA or a knowledge store. The chat reads the original tool results from it. The store cuts one entry to 256 Ki characters. |
+| harness `ResetCompaction` | always | none | TASK-167. The automatic compaction at the effective limit on a model with no provider compaction, and the strategy of `compact_context`. It clears the history down to the first request, the user prompts of the current run and the newest 2 messages, and adds a notice that points the model at the work log and says that the prompt of the current turn follows. It removes the prompt of the first request of the conversation (an old turn). After a reset that left more than 0.6 of the effective limit, the automatic reset waits until the context passes the effective ceiling. No model call. `StepsResetCompaction` keeps the prompts of the current run only (the harness option would keep the prompt of each old turn, and these hold up to 60,000 characters of events) and gives the removed steps to the steps file (TASK-116). |
+| harness `CompactOnRequest` | always | none | In the eager set (TASK-124), with `prune_tool_result`: the prompt asks for them. The tool `compact_context(focus)`: a reset, refused below 0.4 of the effective limit (section 11.3, "Context management", TASK-121). The reset puts the focus after its notice, and a later reset keeps it. |
 | harness `PruneToolResults` | always | none | The tool `prune_tool_result(tool_call_id, summary)`. |
-| harness `DeduplicateFileReads` | always | none | A tier of each `TieredCompaction`, not a standing part, so that it does not bust the prompt cache. |
-| harness `ClampOversizedMessages` | always | none | A standing guard and the first tier of each `TieredCompaction`. A part above 50,000 tokens keeps 2,000 characters at each end. It busts the prompt cache; a failed request is the other outcome. |
+| harness `ClampOversizedMessages` | always | none | A standing guard. A part above 50,000 tokens keeps 2,000 characters at each end. It busts the prompt cache; a failed request is the other outcome. |
 | harness `ReportContextUsage` | always | none | The context gauge of the chat, as a share of the effective limit. |
 | harness `Memory` | yes | `capabilities.memory` | The notebook in `knowledge/memory/`, behind the tool executor (section 11.3). Only with the file tools. |
 | harness `Advisor` | yes | `capabilities.advisor` | The model asks the job model `advisor` for advice, at most 100 times in a turn. Local only, so the call goes through the meter (purpose `code_advisor`). |
@@ -3495,7 +3547,7 @@ Rules:
   commands with the `hagent` program do (section 10.4, TASK-84; before,
   `python.run`). The review of TASK-66.19 confirmed this: the harness 0.77
   has no sandboxed code mode with full CPython. So `IPythonCodeMode` is
-  rejected for safety.
+  rejected for safety. The harness 0.79 still has none (TASK-167).
 
 ### 19.2 Job models (TASK-143)
 
@@ -3510,7 +3562,7 @@ A code agent has no summary model: the definition check refuses
 
 | Job key | Job | Meter purpose |
 |---|---|---|
-| `compaction` | The summary tier of `TieredCompaction`: automatic, on request and before the cache expires | `code_compaction` |
+| `compaction` | None since TASK-167: the turn compaction is a reset with no model call, or the provider compaction with the chat model. The key stays, so that saved definitions load. | none |
 | `chat_compaction` | The epoch summary of `POST /api/agents/{id}/chat/compact` | `summary` |
 | `advisor` | harness `Advisor` | `code_advisor` |
 | `trajectory_judge` | harness `TrajectoryJudge` | `code_judge` |
@@ -3526,8 +3578,8 @@ Rules:
   definition check of `[core]`. A job model is on the model menu of `delegate_task`.
 - **Lazy build.** The turn builds a job model only when its capability
   runs. A job model of a capability that is off never stops a turn.
-- **Context limit.** Only the model of `compaction` gets the history, so
-  only its window counts in the effective limit (section 11.3).
+- **Context limit.** No job model gets the history (TASK-167), so no job
+  model window counts in the effective limit (section 11.3).
 - **Guard.** TASK-159 removed the guard judge and its setting
   `guard_judge_model`. Fixed rules check the guarded paths, with no model.
 - **Migration.** Migration `20261204124430_code_job_models` sets

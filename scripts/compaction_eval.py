@@ -60,14 +60,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, cast
 
-from hagent_app.code.compaction_steps import StepsSummarizingCompaction
-from hagent_app.code.context import clamp, deduplicate
-from hagent_app.code.conversation import (
-    COMPACTION_KEEP_PAIRS,
-    COMPACTION_MIN_CLEAR_TOKENS,
-    SUMMARY_KEEP_MESSAGES,
-    SUMMARY_KEEP_SHARE,
-)
+from hagent_app.code.context import clamp
 from hagent_app.providers.chat import build_chat_model, reported_cost, token_usage
 from hagent_app.providers.config import KEY_ENV, ConfigKeySource, ProvidersConfig
 from hagent_app.providers.errors import PriceUnknownError
@@ -418,8 +411,17 @@ def file_key(call: ToolCallPart) -> str | None:
     return json.dumps([path, args.get("offset", 1), args.get("limit")])
 
 
+# The settings of the turn chain of the app before TASK-167 (the strategy
+# ``tiered``). The app now resets the history (``ResetCompaction``); the
+# script keeps the old chain for comparison.
+COMPACTION_KEEP_PAIRS = 2
+COMPACTION_MIN_CLEAR_TOKENS = 4_000
+SUMMARY_KEEP_MESSAGES = 20
+SUMMARY_KEEP_SHARE = 4
+
+
 def app_clear_tier() -> ClearToolResults[None]:
-    """The ClearToolResults tier of the app chain (``_tiered``)."""
+    """The ClearToolResults tier of the old turn chain."""
     return ClearToolResults(
         max_tokens=1,
         keep_pairs=COMPACTION_KEEP_PAIRS,
@@ -429,9 +431,8 @@ def app_clear_tier() -> ClearToolResults[None]:
 
 
 def app_summary_tier(summary: Model, target: int) -> SummarizingCompaction[None]:
-    """The summary tier of the app chain (``_tiered``)."""
-    return StepsSummarizingCompaction(
-        steps=None,
+    """The summary tier of the old turn chain."""
+    return SummarizingCompaction(
         model=summary,
         max_messages=1,
         keep_messages=SUMMARY_KEEP_MESSAGES,
@@ -475,12 +476,12 @@ def build_strategy(
             )
         case "tiered":
             summary_model = _need(summary, name, "a summary model")
-            # The tiers of the app chain (TASK-121): the clamp and the
-            # superseded file reads come first.
+            # The tiers of the turn chain before TASK-167 (TASK-121): the
+            # clamp and the superseded file reads come first.
             return TieredCompaction(
                 tiers=[
                     clamp(),
-                    deduplicate(),
+                    DeduplicateFileReads(file_key=file_key),
                     app_clear_tier(),
                     app_summary_tier(summary_model, target),
                 ],

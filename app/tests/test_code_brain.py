@@ -40,6 +40,7 @@ from hagent_app.code.history import (
 from hagent_app.code.repo_tools import READ_ONLY_PATTERNS
 from hagent_app.code.repo_workspace import RepoFiles, tree_usage
 from hagent_app.code.test_runs import copy_tree_for_test
+from hagent_app.code.work_log import WORK_LOG_FILE
 from hagent_app.code.worker import Worker
 from hagent_app.providers.errors import BudgetExceededError
 from hagent_app.repos import agent_git, brain
@@ -550,7 +551,8 @@ async def test_the_migration_opens_no_legacy_store_on_a_new_install(
 
 async def test_the_brain_holds_no_operational_record(rig: Rig) -> None:
     """AC5: after a turn with a tool call, the brain folder holds the history
-    files and the chat transcript only. The audit row is in the database."""
+    files (with the work log) and the chat transcript only. The audit row is
+    in the database."""
     agent = await rig.agent()
     await rig.turn(agent, ("write_file", {"path": "notes.md", "content": "hi"}))
     tree = rig.tree(agent)
@@ -566,6 +568,8 @@ async def test_the_brain_holds_no_operational_record(rig: Rig) -> None:
         f"{run}/events.jsonl",
         f"{run}/tool_effects.jsonl",
         f"{run}/snapshot-keys.jsonl",
+        # TASK-167: the work log of the turn is history of the agent.
+        f"{run}/{WORK_LOG_FILE}",
     }
     snapshots = {n for n in names if n.startswith(f"{run}/snapshots/")}
     assert snapshots

@@ -15,40 +15,48 @@ The **context limit** of a model is the lower of two sizes:
 ``AUTO_COMPACTION_FRACTION`` of its window, and ``PRICE_TIER_MARGIN``
 below its price tier start. A model with no price tier has only the first.
 The **effective limit** of a turn is the lowest context limit of the models
-that can get its history: the chat model, the model of the job
-``compaction`` (TASK-143) and the refusal fallback model
-(``context_limit``).
+that can get its history: the chat model and the refusal fallback model
+(``context_limit``). The reset (TASK-167) makes no model call, so the model
+of the job ``compaction`` gets no history.
+
+The **context ceiling** of a model is the lower of two sizes:
+``CEILING_FRACTION`` of its window, and its price tier start. Above it, a
+request comes near a failure or pays the higher price. The **effective
+ceiling** of a turn is the lowest context ceiling of the same models
+(``context_ceiling``). After a reset that left more than
+``RESET_SKIP_FRACTION`` of the effective limit, the automatic reset waits
+until the context passes the effective ceiling. Without this rule, a reset
+runs at each step and rewrites the prompt cache at each step.
 
 The model manages its context. The app gives it these harness parts:
 
 - ``CompactOnRequest``: the tool ``compact_context(focus)``. The model
   calls it at the end of a phase of work. The strategy is
-  ``TieredCompaction`` with the target ``ON_REQUEST_COMPACTION_FRACTION``
-  of the effective limit: first the cheap tiers, then a summary only when
-  the history is still above the target. The focus of the model goes to
-  the summary. The tool accepts each request above the target.
+  ``ResetCompaction`` (TASK-167). The tool accepts each request above
+  ``ON_REQUEST_COMPACTION_FRACTION`` of the effective limit, and refuses
+  a request below it. The reset puts the focus of the request after its
+  notice, and a later reset keeps it.
 - ``PruneToolResults``: the tool ``prune_tool_result(tool_call_id,
   summary)``. The model replaces a tool result that it just read with its
   own summary.
-- ``DeduplicateFileReads``: a tier of each ``TieredCompaction``. It blanks
-  a full read of a file when a later full read of the same file exists.
-- ``ClampOversizedMessages``: a standing guard and the first tier of each
-  ``TieredCompaction``. It cuts one runaway part of a response (text or
-  tool call arguments) to its head and tail.
+- ``ClampOversizedMessages``: a standing guard. It cuts one runaway part of
+  a response (text or tool call arguments) to its head and tail.
 - ``ReportContextUsage``: a reading of the context before each model
   request. ``ContextGauge`` writes the newest reading, with the effective
   limit, to the row of the turn, for the context gauge of the chat. The
   gauge shows 100% where the automatic compaction starts.
 
 The automatic compaction is the guardrail. It starts at the effective
-limit: ``TieredCompaction``, or the provider compaction (``CompactAtLimit``
-and ``NativeCompaction``).
+limit: ``ResetCompaction`` (TASK-167), or the provider compaction
+(``CompactionThreshold`` and ``NativeCompaction``).
 
 Each edit of the history busts the prompt cache from the edit on, and the
 next request pays a cache write. A clamp is accepted, because the other
-outcome is a failed request. ``DeduplicateFileReads`` runs only as a tier
-of a compaction, not before each request, so that a second read of a file
-does not bust the cache.
+outcome is a failed request. A reset rewrites the history once, down to a
+short tail. Between two resets the history only grows, so each request
+extends the cached prefix of the one before it. Before TASK-167,
+``ClearToolResults`` cleared a few old results on each compaction, and
+each clear busted the cache again.
 
 The goal and its done criteria are in the instructions of the harness
 ``Goal`` capability (``code/goal.py``). Each request sends the
@@ -69,7 +77,6 @@ from pydantic_ai_harness.compaction import (
     DEFAULT_CONTEXT_WINDOW,
     ClampOversizedMessages,
     ContextUsageMeasuredEvent,
-    DeduplicateFileReads,
     resolve_context_window,
 )
 
@@ -79,8 +86,8 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
 
     from pydantic_ai import RunContext
-    from pydantic_ai.messages import AgentStreamEvent, ToolCallPart
-    from pydantic_ai.models import Model, ModelRequestContext
+    from pydantic_ai.messages import AgentStreamEvent
+    from pydantic_ai.models import Model
 
 _LOG = logging.getLogger(__name__)
 
@@ -96,6 +103,14 @@ AUTO_COMPACTION_FRACTION = 0.8
 # input tokens on gpt-6.1-terra and gpt-6-luna). The margin covers the
 # messages that a step adds after the check.
 PRICE_TIER_MARGIN = 12_000
+# The ceiling stays this many tokens below the price tier start. The
+# estimate of a request (the last usage plus the new messages) can be off
+# by some thousand tokens, and one token above the tier start makes the
+# whole request pay the higher price.
+CEILING_TIER_MARGIN = 4_000
+# The context ceiling of a model is at most this share of its window
+# (TASK-167 review, S5): the automatic reset always runs above it.
+CEILING_FRACTION = 0.9
 # The target of a compaction that the model asks for (compact_context), as
 # a share of the effective limit. Operator decision 2026-12-02: the cheap
 # tiers run first, and a summary only when the history is still above the
@@ -103,8 +118,8 @@ PRICE_TIER_MARGIN = 12_000
 # far below the guardrail, and the next phase starts with room.
 ON_REQUEST_COMPACTION_FRACTION = 0.4
 # The window when the model and the registry state none: the harness
-# default (200,000 tokens). An early compaction costs one summary; a window
-# that is too large costs a failed request.
+# default (200,000 tokens). An early compaction costs a reread of some
+# earlier work; a window that is too large costs a failed request.
 FALLBACK_CONTEXT_WINDOW = DEFAULT_CONTEXT_WINDOW
 # The most compactions that the model can ask for in one turn. Only a
 # runaway reaches it (the cost budget is the real guardrail).
@@ -113,8 +128,6 @@ MAX_REQUESTED_COMPACTIONS = 20
 # a runaway generation. It keeps the head and the tail of the part.
 CLAMP_PART_TOKENS = 50_000
 CLAMP_KEEP_CHARS = 2_000
-# The file read tool of the workspace (harness FileSystem).
-READ_FILE_TOOL = "read_file"
 
 
 def context_window(model: Model) -> tuple[int, bool]:
@@ -152,28 +165,26 @@ def context_limit(models: Iterable[Model]) -> int:
     return min(model_limit(m) for m in models)
 
 
+def model_ceiling(model: Model) -> int:
+    """The context ceiling of ``model`` in tokens. It is never below the
+    context limit."""
+    ceiling = int(context_window(model)[0] * CEILING_FRACTION)
+    tier = price_tier_start(model)
+    if tier is not None:
+        ceiling = min(ceiling, tier - CEILING_TIER_MARGIN)
+    return max(ceiling, model_limit(model))
+
+
+def context_ceiling(models: Iterable[Model]) -> int:
+    """The effective ceiling of a turn: the lowest context ceiling of the
+    models that can get its history."""
+    return min(model_ceiling(m) for m in models)
+
+
 def on_request_target(limit: int) -> int:
     """The target in tokens of a compaction that the model asks for, for
     the effective limit ``limit``."""
     return max(int(limit * ON_REQUEST_COMPACTION_FRACTION), 1)
-
-
-def file_key(call: ToolCallPart) -> str | None:
-    """The file of a full read (``read_file`` with no line range), or
-    ``None``. A read of a line range is not superseded by a later read: it
-    can show other lines."""
-    if call.tool_name != READ_FILE_TOOL:
-        return None
-    try:
-        args = call.args_as_dict()
-    except ValueError:
-        return None
-    path = args.get("path")
-    if not isinstance(path, str) or not path:
-        return None
-    if args.get("offset") not in (None, 1) or args.get("limit") is not None:
-        return None
-    return path
 
 
 def clamp() -> ClampOversizedMessages[None]:
@@ -183,31 +194,6 @@ def clamp() -> ClampOversizedMessages[None]:
         keep_head_chars=CLAMP_KEEP_CHARS,
         keep_tail_chars=CLAMP_KEEP_CHARS,
     )
-
-
-def deduplicate() -> DeduplicateFileReads[None]:
-    """The tier that blanks superseded full reads of a file."""
-    return DeduplicateFileReads(file_key=file_key)
-
-
-@dataclass
-class CompactAtLimit(AbstractCapability[None]):
-    """Ask for a provider compaction when the context of the request is
-    above ``limit`` tokens (the effective limit). ``NativeCompaction`` then
-    compacts at the provider. It replaces ``TieredCompaction`` for a model
-    that compacts on demand.
-
-    ``tokens`` measures the context (``capabilities._context_tokens``)."""
-
-    tokens: Callable[[ModelRequestContext], int]
-    limit: int
-
-    async def before_model_request(
-        self, ctx: RunContext[None], request_context: ModelRequestContext
-    ) -> ModelRequestContext:
-        if self.tokens(request_context) > self.limit:
-            ctx.request_compaction(reason="threshold")
-        return request_context
 
 
 @dataclass(frozen=True, slots=True)
@@ -258,21 +244,21 @@ def gauge_json(
 
 __all__ = [
     "AUTO_COMPACTION_FRACTION",
+    "CEILING_FRACTION",
     "CLAMP_KEEP_CHARS",
     "CLAMP_PART_TOKENS",
     "FALLBACK_CONTEXT_WINDOW",
     "MAX_REQUESTED_COMPACTIONS",
     "ON_REQUEST_COMPACTION_FRACTION",
     "PRICE_TIER_MARGIN",
-    "CompactAtLimit",
     "ContextGauge",
     "Reading",
     "clamp",
+    "context_ceiling",
     "context_limit",
     "context_window",
-    "deduplicate",
-    "file_key",
     "gauge_json",
+    "model_ceiling",
     "model_limit",
     "on_request_target",
     "price_tier_start",

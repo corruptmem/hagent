@@ -107,6 +107,7 @@ from pydantic_ai.messages import (
     ThinkingPart,
     UserPromptPart,
 )
+from pydantic_ai_harness.compaction import ClearToolResults, PruneToolResults
 from pydantic_ai_harness.step_persistence import RunRecord, StepEvent
 
 # The capability parts register on import: a snapshot then parses also
@@ -136,6 +137,7 @@ from hagent_app.code.precompaction import EVENT as CACHE_EVENT
 from hagent_app.code.precompaction import META_CACHE, RUN_SUFFIX
 from hagent_app.code.refusal import EVENT as REFUSAL_EVENT
 from hagent_app.code.wake_store import load as load_wake
+from hagent_app.code.work_log import OriginalKey, original_results
 from hagent_app.http.errors import ApiError, json_response
 from hagent_app.pins import store as pin_store
 from hagent_app.providers.prices import from_pusd
@@ -189,6 +191,19 @@ BACKGROUND_MARK = "is running in background (task "
 # The metadata of a summary of ``SummarizingCompaction``.
 SUMMARY_TIME = "pydantic-ai-harness.compaction.summary.created_at"
 REDACTED = "[redacted]"
+# The capability part kind of the notice of a reset (harness ResetNoticePart).
+RESET_NOTICE_KIND = "reset_compaction.notice"
+# The capability part kind of the focus of a reset (harness
+# CurrentStatePart): the text of ``compact_context(focus)``.
+RESET_STATE_KIND = "reset_compaction.state"
+# The marks of a tool result in the history that a compaction cleared,
+# that the model pruned, or that ``ToolOutputLimits`` or the clamp cut
+# (harness texts). Only such a result shows the original of the work log.
+_CUT_PREFIXES = (
+    str(ClearToolResults.placeholder),
+    str(PruneToolResults.placeholder),
+)
+_CUT_MARKS = ("[truncated: ", "\n[clamped: removed ")
 # The shortest secret value that the redaction replaces (as the chat routes).
 MIN_SECRET_CHARS = 8
 # The cache of the parts of ended turns: the most turns and the most
@@ -345,9 +360,22 @@ class _Builder:
                 }
             )
             return
-        self.add(
-            {"kind": "note", "name": part.kind or type(part).__name__, "text": content}
-        )
+        if part.kind == RESET_NOTICE_KIND:
+            # The notice of ``ResetCompaction`` (TASK-167): the history before
+            # it was cleared, and the earlier work is in the work log.
+            self.add(
+                {
+                    "kind": "compaction",
+                    "source": "reset",
+                    "text": str(getattr(part, "content", "")),
+                }
+            )
+            return
+        name = part.kind or type(part).__name__
+        if part.kind == RESET_STATE_KIND:
+            # The focus that the model gave compact_context (TASK-167).
+            name = "focus"
+        self.add({"kind": "note", "name": name, "text": content})
 
     def response(self, message: ModelResponse) -> None:
         self.model = message.model_name or None
@@ -868,23 +896,88 @@ def with_steps(
 ) -> list[dict[str, Any]]:
     """The compacted ``steps`` of a turn before the ``parts`` of its
     snapshot, with new indexes. A tool call that the snapshot (or an
-    earlier step) holds shows once. The prompt shows once: a summary of
-    ``SummarizingCompaction`` can keep it in the snapshot."""
+    earlier step) holds shows once. The prompt shows once and first: a
+    reset keeps the prompt after its notice (TASK-167), and a summary of
+    ``SummarizingCompaction`` can keep it in the snapshot. So with steps,
+    the prompt of the snapshot moves before them: prompt, steps, the
+    compaction marker, the rest of the snapshot."""
     seen = {p["tool_call_id"] for p in parts if p["kind"] == "tool_call"}
-    prompt = any(p["kind"] == "prompt" for p in parts)
+    prompt = next((p for p in parts if p["kind"] == "prompt"), None)
     out: list[dict[str, Any]] = []
+    if prompt is not None and steps:
+        out.append(dict(prompt))
     for step in steps:
-        if step["kind"] == "prompt" and prompt:
+        if step["kind"] == "prompt" and prompt is not None:
             continue
         if step["kind"] == "tool_call":
             if step.get("tool_call_id") in seen:
                 continue
             seen.add(step.get("tool_call_id"))
         out.append(dict(step))
-    out.extend(dict(p) for p in parts)
+    out.extend(dict(p) for p in parts if not (steps and p is prompt))
     for index, part in enumerate(out):
         part["index"] = index
     return out
+
+
+def _cut_result(result: object) -> bool:
+    """``True`` for a result that the history no longer holds in full: no
+    result, or a result with a mark of a clear, a prune or a cut."""
+    if result is None:
+        return True
+    if not isinstance(result, str):
+        return False
+    return result.startswith(_CUT_PREFIXES) or any(m in result for m in _CUT_MARKS)
+
+
+def with_originals(
+    parts: Sequence[dict[str, Any]], originals: Mapping[OriginalKey, str]
+) -> list[dict[str, Any]]:
+    """``parts`` with the full result of each tool call that the work log
+    of the run recorded when the tool returned (TASK-167). A compaction
+    can clear a result in the history (``[tool result cleared]``), and
+    ``ToolOutputLimits``, the clamp or ``prune_tool_result`` can cut it;
+    the chat then shows the original result.
+
+    - Only a cleared, pruned or cut result changes. A full result keeps
+      the form of the snapshot: the work log holds a placeholder for an
+      image (``content not logged``) and another form of a structured
+      result.
+    - The key is the tool call ID and the tool name. Some models use one
+      tool call ID again in a later step. When two calls of the parts
+      share a key, or ``originals`` has no entry, the call keeps its
+      result."""
+    counts: dict[OriginalKey, int] = {}
+    for part in parts:
+        key = _call_key(part)
+        if key is not None:
+            counts[key] = counts.get(key, 0) + 1
+    out: list[dict[str, Any]] = []
+    for part in parts:
+        key = _call_key(part)
+        original = None if key is None else originals.get(key)
+        if (
+            key is not None
+            and original is not None
+            and part.get("status") == "ok"
+            and counts[key] == 1
+            and _cut_result(part.get("result"))
+        ):
+            out.append({**part, "result": original})
+        else:
+            out.append(part)
+    return out
+
+
+def _call_key(part: Mapping[str, Any]) -> OriginalKey | None:
+    """The tool call ID and the tool name of a tool call part, else
+    ``None``."""
+    call, tool = part.get("tool_call_id"), part.get("tool")
+    if part.get("kind") != "tool_call" or not isinstance(call, str):
+        return None
+    if not isinstance(tool, str):
+        return None
+    return call, tool
 
 
 # ------------------------------------------------------------ the cost
@@ -1252,6 +1345,9 @@ class TranscriptReader:
                 if running:
                     events = await self._store.list_events(run_id=record.run_id)
                     parts = add_running(parts, events)
+                parts = with_originals(
+                    parts, original_results(self._root / record.run_id)
+                )
                 parts = redact(parts, self._forms)
                 return _Read("ok" if parts else "empty", parts, lost)
             except _READ_ERRORS:
