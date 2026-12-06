@@ -2555,10 +2555,10 @@ holds the runner. The app binds it to the wake service at start.
   `FileSystem` sees the tree without commands, so a search walks the files
   and starts no sandbox process.
 - Reads in parts (TASK-171). A read of `read_file` without `limit` returns
-  at most 200 lines. An explicit `limit` goes up to the harness cap of
+  at most 100 lines. An explicit `limit` goes up to the harness cap of
   2,000 lines. Each read also stops at 7,500 characters. The header gives
   the lines shown, the total line count and the hash:
-  `[path | lines 1-200 of 812 | hash:x]`. The note at the end gives the
+  `[path | lines 1-100 of 812 | hash:x]`. The note at the end gives the
   next `offset` and names `limit`. The descriptions of `read_file` and
   `search_files` say when to use each tool: `search_files` for exact text
   and every occurrence, `smart_search` to find where a behaviour is
@@ -2574,9 +2574,10 @@ holds the runner. The app binds it to the wake service at start.
   other read tools, and it reads with the read rules of section 5.4. It is
   in the eager set. Measured on the Python files of the app (TASK-171):
   a read without `limit` of a file over 200 lines already stopped at the
-  character limit after a median of 168 lines. So the 200-line default
-  changes few reads. The saving comes from the outline and from reads with
-  `offset` and `limit`.
+  character limit after a median of 168 lines. So a 200-line default
+  changed few reads. A 100-line default cuts one read without `limit` of
+  each app file from 3.05 M to 1.97 M characters (35 %). A read with an
+  explicit `limit` keeps the 7,500-character cap.
 - `remove_path` removes a file, or a folder with all its entries. The
   harness has no remove tool, so hagent gives a function tool behind the
   same gate (`tree.remove_path`). The conversation uses it to bring a full

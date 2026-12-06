@@ -1901,7 +1901,7 @@ async def test_remove_path_never_reaches_another_tree(rig: Rig) -> None:
 # ------------------------------------------------------------ TASK-171: reads
 
 
-async def test_a_read_without_a_limit_returns_200_lines(rig: Rig) -> None:
+async def test_a_read_without_a_limit_returns_the_default_lines(rig: Rig) -> None:
     """Short lines, so the line cap binds before the character cap. The
     header names the lines shown and the total, and the note names
     offset and limit."""
@@ -1914,9 +1914,9 @@ async def test_a_read_without_a_limit_returns_200_lines(rig: Rig) -> None:
         ("read_file", {"path": "big.txt", "offset": 991}),
     )
     first, second, last = rig.returns()
-    assert first.startswith("[big.txt | lines 1-200 of 1000 | hash:"), first[:80]
+    assert first.startswith("[big.txt | lines 1-100 of 1000 | hash:"), first[:80]
     assert first.count("\tx\n") == DEFAULT_READ_LINES
-    assert "Read on with offset=201" in first and "limit" in first
+    assert "Read on with offset=101" in first and "limit" in first
     # An explicit limit goes past the default, up to the caps.
     assert second.startswith("[big.txt | lines 201-700 of 1000 | hash:")
     assert second.count("\tx\n") == 500
@@ -1927,14 +1927,14 @@ async def test_a_read_without_a_limit_returns_200_lines(rig: Rig) -> None:
 async def test_a_default_read_of_long_lines_stops_at_the_character_cap(
     rig: Rig,
 ) -> None:
-    """TASK-173 with TASK-171: 200 lines of 60 characters are more than
+    """TASK-173 with TASK-171: 100 lines of 100 characters are more than
     ``MAX_READ_CHARS``. The read stops on a whole line, the header names the
     lines shown, the note names the next offset and the real cap, and the
     ``read_file`` band of the turn leaves the result as it is."""
     from hagent_app.code.capabilities import TOOL_RESULT_CHARS  # noqa: PLC0415
 
     agent = await rig.agent()
-    wide = "".join(f"{i:04d} " + "y" * 55 + "\n" for i in range(300))
+    wide = "".join(f"{i:04d} " + "y" * 95 + "\n" for i in range(300))
     rig.write(agent, "wide.txt", wide)
     await rig.turn(agent, ("read_file", {"path": "wide.txt"}))
     [text] = rig.returns()
@@ -1943,7 +1943,7 @@ async def test_a_default_read_of_long_lines_stops_at_the_character_cap(
     last = len(shown)
     assert last < DEFAULT_READ_LINES
     assert lines[0].startswith(f"[wide.txt | lines 1-{last} of 300 | hash:"), lines[0]
-    assert shown[-1].endswith(f"{last - 1:04d} " + "y" * 55)
+    assert shown[-1].endswith(f"{last - 1:04d} " + "y" * 95)
     assert f"offset={last + 1}," in text
     assert f"stops at {MAX_READ_CHARS:,} characters" in text
     assert "truncated" not in text.lower()
@@ -1995,7 +1995,10 @@ async def test_the_descriptions_say_when_to_use_each_tool(rig: Rig) -> None:
     tools = {t.name: t for t in info.function_tools}
     read = tools["read_file"]
     assert read.description == READ_FILE_DESCRIPTION
-    assert "200 lines" in read.description and "file_outline" in read.description
+    assert (
+        f"{DEFAULT_READ_LINES} lines" in read.description
+        and "file_outline" in read.description
+    )
     limit = read.parameters_json_schema["properties"]["limit"]["description"]
     assert limit == READ_LIMIT_DESCRIPTION
     assert "defaults to, and is capped at" not in json.dumps(

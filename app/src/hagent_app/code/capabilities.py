@@ -324,7 +324,7 @@ FILE_READING_GUIDANCE = (
     "you have it, to find where a behaviour is handled. Before you read a "
     "large file, call `file_outline`. Then read only the lines that you "
     "need with `read_file` `offset` and `limit`. A read without `limit` "
-    "returns at most 200 lines."
+    "returns at most 100 lines."
 )
 HELPER_INSTRUCTIONS = (
     "You are a helper of a code agent of hagent. Do the task that you get, "

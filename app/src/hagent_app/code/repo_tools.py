@@ -96,7 +96,7 @@ MAX_OUTPUT_CHARS = 7_000
 # TASK-171: the lines of a read that gives no limit. An explicit limit can
 # go up to the cap of the harness (``MAX_READ_LINES``). MAX_READ_CHARS
 # still cuts each read.
-DEFAULT_READ_LINES = 200
+DEFAULT_READ_LINES = 100
 MAX_READ_LINES: int = FileSystem.max_read_lines
 READ_FILE = "read_file"
 SEARCH_FILES = "search_files"
