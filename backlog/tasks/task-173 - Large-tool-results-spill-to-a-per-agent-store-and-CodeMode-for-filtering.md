@@ -1,11 +1,11 @@
 ---
 id: TASK-173
 title: 'Large tool results: spill to a per-agent store, and CodeMode for filtering'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-06 03:04'
-updated_date: '2026-12-06 12:35'
+updated_date: '2026-12-06 13:02'
 labels:
   - code-agents
   - cost
@@ -22,12 +22,12 @@ Code agents truncate tool results at 8,000 characters (ToolOutputLimits Truncate
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Results above a size band spill to a hagent OverflowStore: one folder per agent in the app data area, outside the agent git repo, removed after the turn or a short retention; the agent shell and file tools cannot write it.
-- [ ] #2 read_tool_result and grep_tool_result are visible when a band can spill, and a test proves each reads only its own agent's spilled results (scope rule).
-- [ ] #3 read_file keeps its own cap and plain truncation (no spill), and the work log tools stay exempt; per_tool bands say so.
-- [ ] #4 CodeMode guidance: the run_code description and the instructions say, in general terms, to use run_code to call the tools and return only the fields, rows or aggregates needed when a result would be large or when several calls feed one answer (for example history, logs, entity lists); the guidance names the cost reason. run_code is in the eager tool set.
-- [ ] #5 Measured before and after on a test turn: a large ha__get_history or logs call through run_code or spill puts at most the preview or the computed answer into the context; tests cover spill, the store scope, the per_tool rules and the guidance text.
-- [ ] #6 docs/design.md, docs/api.md and the help texts match; a changelog fragment exists.
+- [x] #1 Results above a size band spill to a hagent OverflowStore: one folder per agent in the app data area, outside the agent git repo, removed after the turn or a short retention; the agent shell and file tools cannot write it.
+- [x] #2 read_tool_result and grep_tool_result are visible when a band can spill, and a test proves each reads only its own agent's spilled results (scope rule).
+- [x] #3 read_file keeps its own cap and plain truncation (no spill), and the work log tools stay exempt; per_tool bands say so.
+- [x] #4 CodeMode guidance: the run_code description and the instructions say, in general terms, to use run_code to call the tools and return only the fields, rows or aggregates needed when a result would be large or when several calls feed one answer (for example history, logs, entity lists); the guidance names the cost reason. run_code is in the eager tool set.
+- [x] #5 Measured before and after on a test turn: a large ha__get_history or logs call through run_code or spill puts at most the preview or the computed answer into the context; tests cover spill, the store scope, the per_tool rules and the guidance text.
+- [x] #6 docs/design.md, docs/api.md and the help texts match; a changelog fragment exists.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -48,3 +48,9 @@ Code agents truncate tool results at 8,000 characters (ToolOutputLimits Truncate
 <!-- SECTION:NOTES:BEGIN -->
 Built: code/spill_store.py (LocalFileOverflowStore per turn at <data>/tool-output/<agent>/<run>, clear at turn end, prune after 6 h), HagentOutputLimits (Spill band at 8,000 with Truncate fallback, per_tool read_file Truncate and work log Passthrough, json_lines for JSON text, nested run_code calls pass through), CodeModeHints and CODE_MODE_TOOL_NOTE, spill tools kept out of the tool search. Found: nested run_code calls ran through the ToolOutputLimits hook, so code got cut text; fixed. Measured on a 400-row test history (38,025 chars): before 8,000, spill preview 2,303, run_code count 30. Tests: tests/test_code_spill.py (27), touched suites 506 passed.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Spill band to a per-turn store with read/grep tools capped at one page; run_code nested calls get full results (mark keyed by run); CodeMode guidance; backups exclude the store. Test history: 38,025 chars full, 8,000 before, 2,303 spill preview, 30 via run_code.
+<!-- SECTION:FINAL_SUMMARY:END -->
