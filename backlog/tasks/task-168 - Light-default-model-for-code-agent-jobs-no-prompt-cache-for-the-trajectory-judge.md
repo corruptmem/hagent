@@ -6,6 +6,7 @@ title: >-
 status: To Do
 assignee: []
 created_date: '2026-12-06 02:25'
+updated_date: '2026-12-06 02:50'
 labels:
   - code-agents
   - cost
@@ -26,4 +27,6 @@ Cost analysis 29 Nov to 6 Dec: the trajectory judge spent 10.04 of 10.82 USD on 
 - [ ] #2 An explicit models.jobs value in agent.toml still wins; allowed_models still applies, and a default that allowed_models refuses falls back to the chat model with a log line.
 - [ ] #3 The trajectory judge sends no prompt cache request (no cache write premium); a test proves it.
 - [ ] #4 The budget reservation uses the job model's price; docs/api.md, docs/design.md, the settings help and the UI that shows job models match; a changelog fragment exists.
+- [ ] #5 The advisor defaults to Claude Opus 5.5 (via OpenRouter, anthropic/claude-opus-5.5) with reasoning effort high; if the catalogue or allowed_models refuses it, it falls back to the chat model with a log line. The advisor tool is always visible (in the eager tool set, not behind tool search), and the instructions say when to use it: before a risky or irreversible change to HA or to the agent's own code, when stuck after two failed attempts at the same problem, and when a design choice has no clear winner.
+- [ ] #6 Sub-agents (delegate_task, purpose code_sub_agent) default to gpt-6-luna, reasoning effort low, when the agent names no model; the instructions add one general line: use the lightest model that can do a bounded task (search, summary, test run, data check), and the chat model or a stronger one only for design or risky changes.
 <!-- AC:END -->
