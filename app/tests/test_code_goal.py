@@ -168,7 +168,7 @@ async def test_with_the_plan_tools_off_no_turn_is_idle(tmp_path: Path) -> None:
         ctx = SimpleNamespace(retry=0, max_retries=3)
         assert await state.verify(ctx) is None  # type: ignore[arg-type]
         assert await state.end(ok=True) == ("open", False)
-        assert "no milestone progress" not in state.prompt_text()
+        assert "no plan step completed" not in state.prompt_text()
     assert state.goal is not None
     assert (state.goal.status, state.goal.idle_turns) == ("active", 0)
 
@@ -453,7 +453,7 @@ async def test_a_stall_asks_the_operator_once(tmp_path: Path) -> None:
     assert goal is not None
     assert (goal.status, goal.escalation_request) == ("escalated", "q1")
     assert link.asked == [
-        "The agent paused its goal: no milestone progress in 1 turns. Goal: "
+        "The agent paused its goal: no plan step completed in 1 turns. Goal: "
         "Warm What should the agent do now? Your reply to this pin resumes the goal."
     ]
     assert goal.history[-1].event == "escalated"

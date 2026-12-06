@@ -32,6 +32,24 @@ describe("friendly tool names", () => {
     expect(toolName("toString").group).toBe("other");
   });
 
+  it("splits the goal tools from the plan tools (TASK-166)", () => {
+    for (const tool of ["set_goal", "claim_goal_done", "report_blocked"])
+      expect(toolName(tool).group).toBe("goal");
+    for (const tool of [
+      "write_plan",
+      "read_plan",
+      "add_task",
+      "update_task_statuses",
+      "wait_for_milestone",
+    ])
+      expect(toolName(tool).group).toBe("plan");
+    expect(groupPhrase("goal", 2)).toBe("worked on the goal 2 times");
+    expect(groupPhrase("plan", 1)).toBe("updated the plan 1 time");
+    expect(toolName("wait_for_milestone").label).toBe("Mark plan step waiting");
+    for (const name of Object.values(TOOL_NAMES))
+      expect(name.label.toLowerCase()).not.toContain("milestone");
+  });
+
   it("counts in singular and plural", () => {
     expect(groupPhrase("edit", 1)).toBe("edited 1 file");
     expect(groupPhrase("edit", 2)).toBe("edited 2 files");

@@ -6,6 +6,7 @@ import type {
 import type {
   Conversation,
   GoalView,
+  PlanView,
   TranscriptPart,
   TranscriptSource,
   TranscriptTurn,
@@ -1308,11 +1309,42 @@ export function goalView(agent: string): GoalView {
             ],
           }
         : null,
-    milestones: [
-      { content: "Add the study schedule", status: "completed" },
-      { content: "Check a cold morning", status: "pending" },
-    ],
-    progress: { completed: 1, total: 2 },
+  };
+}
+
+/** `GET api/agents/{id}/conversation/plan`: a plan for the heating agent. */
+export function planView(agent: string): PlanView {
+  const steps: PlanView["steps"] =
+    agent === HEATING
+      ? [
+          {
+            id: "5a1c0e7b",
+            content: "Add the study schedule",
+            status: "completed",
+            wait: null,
+          },
+          {
+            id: "9d3f2a64",
+            content: "Check a cold morning",
+            status: "pending",
+            wait: {
+              reason: "Needs an outside temperature below 3 °C.",
+              at: iso(NOW - 6 * HOUR),
+              turn: 162,
+            },
+          },
+        ]
+      : [];
+  const done = steps.filter((s) => s.status === "completed").length;
+  return {
+    agent_id: agent,
+    enabled: true,
+    steps,
+    progress: {
+      total: steps.length,
+      ...(done ? { completed: done } : {}),
+      ...(steps.length - done ? { pending: steps.length - done } : {}),
+    },
   };
 }
 

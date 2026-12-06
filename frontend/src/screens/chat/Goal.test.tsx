@@ -42,20 +42,14 @@ function view(change: Partial<GoalView> = {}): GoalView {
       ],
       history: [],
     },
-    milestones: [
-      { content: "Fit the model", status: "completed" },
-      { content: "Check a week", status: "pending" },
-    ],
-    progress: { total: 2, completed: 1, pending: 1 },
     ...change,
   };
 }
 
 describe("GoalDetails", () => {
-  it("shows the goal, the criteria with verdicts and the milestones", () => {
+  it("shows the goal and the criteria with verdicts, and no plan", () => {
     render(<GoalDetails view={view()} />);
     expect(screen.getByText("Keep the house warm")).toBeInTheDocument();
-    expect(screen.getByText("1 of 2 milestones completed")).toBeInTheDocument();
     const criteria = screen.getByRole("list", { name: "Done criteria" });
     expect(
       within(criteria).getByText(/The heating stays on/),
@@ -66,11 +60,11 @@ describe("GoalDetails", () => {
       screen.getByText(/Turns with no progress: 2 of 6/),
     ).toBeInTheDocument();
     expect(screen.getByText("rejected")).toBeInTheDocument();
-    const milestones = screen.getByRole("list", { name: "Milestones" });
-    expect(within(milestones).getByText("Check a week")).toBeInTheDocument();
-    expect(
-      within(milestones).getByText("(waits since turn 3: a week of readings)"),
-    ).toBeInTheDocument();
+    // TASK-166: the plan is in the /plan view, not here.
+    expect(screen.queryByRole("list", { name: "Plan steps" })).toBeNull();
+    expect(screen.queryByText(/Check a week/)).toBeNull();
+    expect(screen.queryByText(/plan steps? completed/)).toBeNull();
+    expect(document.body.textContent).not.toMatch(/milestone/i);
   });
 
   it("explains a stale and an escalated goal", () => {
@@ -86,7 +80,7 @@ describe("GoalDetails", () => {
           goal: {
             ...goal,
             status: "escalated",
-            escalation_reason: "no milestone progress in 6 turns",
+            escalation_reason: "no plan step completed in 6 turns",
           },
         })}
         resume={<button type="button">Resume goal</button>}
@@ -96,7 +90,7 @@ describe("GoalDetails", () => {
     // TASK-109: the panel shows "needs operator", the reason and the action.
     expect(screen.getByText("needs operator")).toBeInTheDocument();
     expect(
-      screen.getByText(/Needs operator: no milestone progress in 6 turns/),
+      screen.getByText(/Needs operator: no plan step completed in 6 turns/),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Resume goal" }),
@@ -138,20 +132,12 @@ describe("GoalDetails", () => {
         })}
       />,
     );
-    expect(
-      screen.getByText("(waits since turn 1: a week of readings)"),
-    ).toBeInTheDocument();
     expect(screen.getByText(/\(turn 3\): no boiler/)).toBeInTheDocument();
     expect(screen.getByText(/Last verdict \(turn 2\)/)).toBeInTheDocument();
   });
 
   it("says when there is no goal yet", () => {
-    render(
-      <GoalDetails
-        view={view({ goal: null, milestones: [], progress: { total: 0 } })}
-      />,
-    );
+    render(<GoalDetails view={view({ goal: null })} />);
     expect(screen.getByText(NOTES.goalNone)).toBeInTheDocument();
-    expect(screen.getByText("no milestones")).toBeInTheDocument();
   });
 });

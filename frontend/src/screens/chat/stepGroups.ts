@@ -101,6 +101,7 @@ export type StepKind =
   | "ha_read"
   | "ha_change"
   | "output"
+  | "goal"
   | "plan"
   | "context"
   | "helpers"
@@ -122,6 +123,7 @@ export const KIND_NAMES: Record<StepKind, [string, string]> = {
   ha_read: ["Read Home Assistant", "Reading Home Assistant"],
   ha_change: ["Changed Home Assistant", "Changing Home Assistant"],
   output: ["Set outputs", "Setting outputs"],
+  goal: ["Worked on the goal", "Working on the goal"],
   plan: ["Updated the plan", "Updating the plan"],
   context: ["Managed the context", "Managing the context"],
   helpers: ["Asked helpers", "Asking helpers"],
@@ -153,6 +155,7 @@ const GROUP_KIND: Record<ToolGroup, StepKind> = {
   ha_read: "ha_read",
   ha_change: "ha_change",
   output: "output",
+  goal: "goal",
   plan: "plan",
   context: "context",
   model: "helpers",

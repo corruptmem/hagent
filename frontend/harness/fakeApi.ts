@@ -11,6 +11,7 @@ import {
   conversation,
   conversationTurn,
   goalView,
+  planView,
   PINNED_TURN,
   PIN_QUESTION,
 } from "./seed/chat";
@@ -223,6 +224,7 @@ const GET: Route[] = [
       }),
   ],
   [/^api\/agents\/(\w+)\/conversation\/goal$/, (m) => ok(goalView(m[1] ?? ""))],
+  [/^api\/agents\/(\w+)\/conversation\/plan$/, (m) => ok(planView(m[1] ?? ""))],
   [
     /^api\/agents\/(\w+)\/conversation\/turns\/(\d+)$/,
     (m) => {

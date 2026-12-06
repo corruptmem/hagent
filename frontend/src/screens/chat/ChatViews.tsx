@@ -8,6 +8,7 @@ import { KnowledgeList } from "../knowledge/KnowledgeList";
 import { Outputs } from "../outputs/Outputs";
 import { SkillsList } from "../skills/SkillsList";
 import { GoalTab } from "./GoalTab";
+import { PlanTab } from "./Plan";
 import { INLINE_VIEWS, VIEW_TITLE, type ChatView } from "./views";
 
 // The views and the actions of the slash commands (TASK-161). A view is
@@ -40,6 +41,14 @@ export function ChatViewPanel({
           <GoalTab agentId={agentId} />
         ) : (
           <p className="meta">Only a code agent has a goal.</p>
+        );
+      case "plan":
+        // Only a code agent has a plan (TASK-166).
+        if (!agent.data) return null;
+        return agent.data.definition.kind === "code" ? (
+          <PlanTab agentId={agentId} />
+        ) : (
+          <p className="meta">Only a code agent has a plan.</p>
         );
       case "outputs":
         return (

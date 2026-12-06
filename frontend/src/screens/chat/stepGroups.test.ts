@@ -32,6 +32,21 @@ function call(
 const args = (value: unknown) => ({ arguments: JSON.stringify(value) });
 
 describe("step groups", () => {
+  it("shows the goal tools apart from the plan tools (TASK-166)", () => {
+    const parts: TranscriptPart[] = [
+      call(0, "set_goal"),
+      call(1, "write_plan"),
+      call(2, "wait_for_milestone"),
+      call(3, "claim_goal_done"),
+    ];
+    const { groups } = stepGroups(parts);
+    expect(groups.map((g) => [g.label, g.count])).toEqual([
+      ["Worked on the goal", 1],
+      ["Updated the plan", 2],
+      ["Worked on the goal", 1],
+    ]);
+  });
+
   it("groups consecutive steps of one kind; texts and thinking do not split", () => {
     const parts: TranscriptPart[] = [
       { kind: "prompt", index: 0, name: "user", text: "p" },

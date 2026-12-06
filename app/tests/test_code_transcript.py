@@ -779,6 +779,7 @@ async def test_the_routes_refuse_other_agents_and_the_flag_off(api: Api) -> None
         _path(agent, f"/turns/{turn_id}"),
         _path(agent, f"/turns/{turn_id}/parts/0"),
         _path(agent, "/goal"),
+        _path(agent, "/plan"),
     ):
         data = await api.get(path, 409)
         assert data["error"]["code"] == "code_agents_off"
@@ -839,7 +840,105 @@ async def test_the_goal_route_shows_the_stall_question(api: Api) -> None:
     goal = data["goal"]
     assert goal["needs_operator"] is True
     assert goal["escalation_request"] == "a" * 32
-    assert goal["escalation_reason"] == "no milestone progress in 6 turns"
+    # TASK-166: the stall reason of an old goal file shows in the words of
+    # the UI.
+    assert goal["escalation_reason"] == "no plan step completed in 6 turns"
+
+
+_PLAN = [
+    {"id": "a1", "content": "Fit the model", "status": "completed"},
+    {"id": "a2", "content": "Check a week", "status": "pending"},
+    {"id": "a3", "content": "Tune the curve", "status": "in_progress"},
+]
+
+
+async def test_the_plan_route_shows_the_steps_and_their_waits(api: Api) -> None:
+    """TASK-166: the plan steps, the count of each status, and the wait
+    mark of each open step from the goal file, with its turn number."""
+    agent = await api.rig.agent(capabilities=GOAL_CAPABILITIES)
+    data = await api.get(_path(agent, "/plan"))
+    assert data == {
+        "agent_id": agent.id,
+        "enabled": True,
+        "steps": [],
+        "progress": {"total": 0},
+        "turn_numbers": {},
+    }
+    turn_id = await api.turn(agent, run=False)
+    api.rig.write(agent, ".hagent/plan.json", json.dumps(_PLAN))
+    wait = {"reason": "a week of readings", "at": "t", "turn": turn_id}
+    _write_goal(
+        api.rig,
+        agent,
+        waits=[
+            {"milestone": "Check a week", **wait},
+            # A mark of a completed step is not shown.
+            {"milestone": "Fit the model", **wait},
+        ],
+    )
+    data = await api.get(_path(agent, "/plan"))
+    assert [(s["id"], s["content"], s["status"]) for s in data["steps"]] == [
+        ("a1", "Fit the model", "completed"),
+        ("a2", "Check a week", "pending"),
+        ("a3", "Tune the curve", "in_progress"),
+    ]
+    assert [s["wait"] for s in data["steps"]] == [None, wait, None]
+    assert data["progress"] == {
+        "total": 3,
+        "completed": 1,
+        "pending": 1,
+        "in_progress": 1,
+    }
+    assert data["turn_numbers"] == {str(turn_id): 1}
+
+
+async def test_the_plan_route_works_with_the_goal_off(api: Api) -> None:
+    """TASK-166: the plan exists without the goal capability. With no goal
+    file no step waits. ``enabled`` follows ``capabilities.planning``."""
+    agent = await api.rig.agent(
+        capabilities={**GOAL_CAPABILITIES, "goal": False, "planning": True}
+    )
+    api.rig.write(agent, ".hagent/plan.json", json.dumps(_PLAN))
+    data = await api.get(_path(agent, "/plan"))
+    assert data["enabled"] is True
+    assert len(data["steps"]) == 3
+    assert all(s["wait"] is None for s in data["steps"])
+    # The marks of an old goal file are stale with the goal off.
+    wait = {"reason": "a week of readings", "at": "t", "turn": 1}
+    _write_goal(api.rig, agent, waits=[{"milestone": "Check a week", **wait}])
+    data = await api.get(_path(agent, "/plan"))
+    assert all(s["wait"] is None for s in data["steps"])
+    off = await api.rig.agent(
+        name="Off", capabilities={**GOAL_CAPABILITIES, "planning": False}
+    )
+    data = await api.get(_path(off, "/plan"))
+    assert (data["enabled"], data["steps"]) == (False, [])
+
+
+async def test_the_plan_route_refuses_a_pipeline_agent(api: Api) -> None:
+    pipeline = await api.rig.h.agent(name="Pipeline")
+    data = await api.get(_path(pipeline, "/plan"), 409)
+    assert data["error"]["code"] == "not_code_agent"
+    await api.get(f"/api/agents/{'0' * 32}/conversation/plan", 404)
+
+
+async def test_the_plan_route_reads_only_its_own_agent(api: Api) -> None:
+    """TASK-166: the plan and the turn numbers of one agent never show for
+    another agent."""
+    rig = api.rig
+    agent = await rig.agent(name="One", capabilities=GOAL_CAPABILITIES)
+    other = await rig.agent(name="Two", capabilities=GOAL_CAPABILITIES)
+    turn_id = await api.turn(agent, run=False)
+    rig.write(agent, ".hagent/plan.json", json.dumps(_PLAN))
+    _write_goal(
+        rig,
+        agent,
+        waits=[
+            {"milestone": "Check a week", "reason": "r", "at": "t", "turn": turn_id}
+        ],
+    )
+    data = await api.get(_path(other, "/plan"))
+    assert (data["steps"], data["turn_numbers"]) == ([], {})
 
 
 async def test_an_agent_with_no_history_folder_shows_its_rows(api: Api) -> None:

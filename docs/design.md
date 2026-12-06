@@ -304,8 +304,11 @@ A **slash command** is a command that the operator types in the chat
 after "/". A command never goes to the agent. It replaces a tab of the
 earlier UI.
 
-- `/goal`, `/outputs` and `/triggers` show the goal, the managed outputs
-  and the triggers of the agent in the chat.
+- `/goal`, `/plan`, `/outputs` and `/triggers` show the goal, the plan,
+  the managed outputs and the triggers of the agent in the chat. `/goal`
+  shows only the goal: its text, done criteria, status, verdicts and
+  blocker. `/plan` shows the plan steps, their status and their waits. The
+  plan exists with the goal capability off (TASK-166).
 - `/definition`, `/permissions`, `/knowledge` and `/skills` open their
   editor in a sheet.
 - `/shadow`, `/live`, `/enable`, `/disable` and `/compact` run at once.

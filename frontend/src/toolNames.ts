@@ -18,6 +18,7 @@ export type ToolGroup =
   | "commit"
   | "reload"
   | "logs"
+  | "goal"
   | "plan"
   | "memory"
   | "history"
@@ -59,6 +60,7 @@ export const GROUP_PHRASES: Record<ToolGroup, [string, string]> = {
   commit: ["made 1 commit", "made {n} commits"],
   reload: ["made 1 reload point", "made {n} reload points"],
   logs: ["read the logs 1 time", "read the logs {n} times"],
+  goal: ["worked on the goal 1 time", "worked on the goal {n} times"],
   plan: ["updated the plan 1 time", "updated the plan {n} times"],
   memory: ["used memory 1 time", "used memory {n} times"],
   history: ["searched the history 1 time", "searched the history {n} times"],
@@ -114,13 +116,15 @@ export const TOOL_NAMES: Record<string, ToolName> = {
   logs__invocations: { label: "List invocations", group: "logs" },
   logs__read: { label: "Read invocation log", group: "logs" },
   logs__errors: { label: "List errors", group: "logs" },
-  // The plan.
+  // The goal (TASK-166: apart from the plan).
+  set_goal: { label: "Set goal", group: "goal" },
+  claim_goal_done: { label: "Claim goal done", group: "goal" },
+  // The tool of old turns (TASK-86 replaced it with operator__ask). A
+  // blocker escalated the goal, so it is a goal tool.
+  report_blocked: { label: "Report blocker", group: "goal" },
+  // The plan. A wait marks one plan step, so it is a plan tool.
   write_plan: { label: "Write plan", group: "plan" },
-  set_goal: { label: "Set goal", group: "plan" },
-  claim_goal_done: { label: "Claim goal done", group: "plan" },
-  wait_for_milestone: { label: "Mark milestone waiting", group: "plan" },
-  // The tool of old turns (TASK-86 replaced it with operator__ask).
-  report_blocked: { label: "Report blocker", group: "plan" },
+  wait_for_milestone: { label: "Mark plan step waiting", group: "plan" },
   read_plan: { label: "Read plan", group: "plan" },
   add_task: { label: "Add plan step", group: "plan" },
   remove_task: { label: "Remove plan step", group: "plan" },

@@ -155,6 +155,13 @@ TURN = f"{CONVERSATION}/turns/{_TURN}"
 PART = f"{TURN}/parts/{{index:[0-9]{{1,6}}}}"
 GOAL = f"{CONVERSATION}/goal"
 GOAL_RESUME = f"{GOAL}/resume"
+PLAN = f"{CONVERSATION}/plan"
+
+# The plan step statuses that end a step: such a step has no wait mark.
+_CLOSED_STEPS = frozenset({"completed", "cancelled"})
+# The stall reason of a goal file from before TASK-166. The goal route shows
+# it in the words of the UI.
+_OLD_STALL = re.compile(r"^no milestone progress in (\d+) turns$")
 
 # The turns of one page.
 DEFAULT_TURNS = 10
@@ -1407,6 +1414,7 @@ class TranscriptApi:
             web.get(PART, self.part),
             web.get(GOAL, self.goal),
             web.post(GOAL_RESUME, self.resume_goal),
+            web.get(PLAN, self.plan),
         ]
 
     async def _reader(self, request: web.Request) -> tuple[TranscriptReader, str]:
@@ -1501,6 +1509,9 @@ class TranscriptApi:
             if goal.operator_sha != current:
                 body["status"] = "stale"
             body["needs_operator"] = goal.status == "escalated"
+            body["escalation_reason"] = _OLD_STALL.sub(
+                r"no plan step completed in \1 turns", goal.escalation_reason
+            )
         ids = goal_turns(body) if body is not None else []
         numbers = await db.run(lambda c: turn_numbers(c, agent_id, ids))
         milestones = [
@@ -1517,6 +1528,59 @@ class TranscriptApi:
                 "stall_turns": definition.turns.goal_stall_turns,
                 "goal": body,
                 "milestones": milestones,
+                "progress": counts,
+                "turn_numbers": numbers,
+            }
+        )
+
+    async def plan(self, request: web.Request) -> web.Response:
+        """The plan of a code agent (TASK-166): the steps of
+        ``.hagent/plan.json`` with their status, the count of each status,
+        and the wait mark of each open step. The wait marks are in the goal
+        file (``waits``), so a step has a wait only when a goal file holds
+        one for its content. The route works with the goal capability off."""
+        reader, agent_id = await self._reader(request)
+        del reader
+        db = self._db()
+        repos = self._repos()
+        assert db is not None  # noqa: S101 - checked in _reader
+        assert repos is not None  # noqa: S101 - checked in _reader
+        found = await db.run(lambda c: find_agent(c, agent_id))
+        assert found is not None  # noqa: S101 - checked in _reader
+        tree = repos.paths(agent_id).tree
+        data, items = await asyncio.to_thread(
+            lambda: (brain.read_goal(tree), brain.read_plan(tree))
+        )
+        goal = goal_file.load(data)
+        # Only the goal prunes the wait marks, so the marks of a goal that
+        # is now off can be stale: show them only with the goal on.
+        goal_on = found.definition.capabilities.goal
+        waits = {w.milestone: w for w in goal.waits} if goal and goal_on else {}
+        steps: list[dict[str, Any]] = []
+        counts: dict[str, int] = {"total": 0}
+        for item in items:
+            content = str(item.get("content", ""))
+            status = str(item.get("status", ""))
+            wait = waits.get(content) if status not in _CLOSED_STEPS else None
+            steps.append(
+                {
+                    "id": str(item.get("id", "")),
+                    "content": content,
+                    "status": status,
+                    "wait": None
+                    if wait is None
+                    else {"reason": wait.reason, "at": wait.at, "turn": wait.turn},
+                }
+            )
+            counts["total"] += 1
+            counts[status] = counts.get(status, 0) + 1
+        ids = sorted({s["wait"]["turn"] for s in steps if s["wait"] is not None})
+        numbers = await db.run(lambda c: turn_numbers(c, agent_id, ids))
+        return await self._json(
+            {
+                "agent_id": agent_id,
+                "enabled": found.definition.capabilities.planning,
+                "steps": steps,
                 "progress": counts,
                 "turn_numbers": numbers,
             }

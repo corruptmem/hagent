@@ -5,6 +5,7 @@
 /** A view that a slash command opens. */
 export type ChatView =
   | "goal"
+  | "plan"
   | "outputs"
   | "triggers"
   | "definition"
@@ -33,9 +34,16 @@ export interface SlashCommand {
 export const COMMANDS: SlashCommand[] = [
   {
     name: "goal",
-    help: "Goal and milestones",
+    help: "Goal, done criteria and status",
     group: "Look",
     view: "goal",
+    kind: "code",
+  },
+  {
+    name: "plan",
+    help: "Plan steps and their waits",
+    group: "Look",
+    view: "plan",
     kind: "code",
   },
   {
@@ -114,12 +122,14 @@ export const COMMANDS: SlashCommand[] = [
 /** The views that open inline in the chat; the others open in a sheet. */
 export const INLINE_VIEWS: ReadonlySet<ChatView> = new Set([
   "goal",
+  "plan",
   "outputs",
   "triggers",
 ]);
 
 export const VIEW_TITLE: Record<ChatView, string> = {
   goal: "Goal",
+  plan: "Plan",
   outputs: "Outputs",
   triggers: "Triggers",
   definition: "Definition",

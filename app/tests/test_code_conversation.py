@@ -2382,11 +2382,11 @@ async def test_a_stalled_goal_escalates_to_the_operator(rig: Rig) -> None:
     assert not second.ok
     goal = _goal_file(rig, agent)
     assert goal["status"] == "escalated"
-    assert goal["escalation_reason"] == "no milestone progress in 2 turns"
+    assert goal["escalation_reason"] == "no plan step completed in 2 turns"
     assert goal["history"][-1]["event"] == "escalated"
     [(asked_agent, text, title)] = pins.asked
     assert asked_agent == agent.id
-    assert "no milestone progress in 2 turns" in text
+    assert "no plan step completed in 2 turns" in text
     assert "Your reply to this pin resumes the goal." in text
     assert title == STALL_TITLE
     assert goal["escalation_request"] == f"{1:032x}"
