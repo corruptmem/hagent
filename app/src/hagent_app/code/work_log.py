@@ -68,9 +68,11 @@ _TAIL_BYTES = 64 * 1024
 
 # The most characters of the content (and of the arguments) of one entry
 # that the store writes. A tool result above it is cut with ``CUT_MARK``.
-# The model gets at most 8,000 characters of a result
-# (``capabilities.TOOL_RESULT_CHARS``), so the cut loses only the part that
-# no model request held.
+# The model gets at most 8,000 characters of a result in one tool return
+# (``capabilities.TOOL_RESULT_CHARS``): a spill preview or a cut text. The
+# spill store keeps the full text only until the end of the turn
+# (TASK-173), so the cut loses only the part that no model request held
+# after the turn.
 MAX_ENTRY_CHARS = 256 * 1024
 # The mark after a cut content: the real length follows in ``chars``.
 CUT_MARK = "\n[cut by hagent: {chars:,} characters in all]"

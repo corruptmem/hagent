@@ -421,7 +421,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "capabilities.code_mode": {
     label: "Code mode",
-    help: "Code agents only. The model can call several tools from one Python script. The script runs in the Monty sandbox, with no files and no network. Each tool call goes through the tool executor. On by default.",
+    help: "Code agents only. The model can call several tools from one Python script and return only the part of the results that it needs, so a large result does not fill the context. The script gets the full result of each call. The script runs in the Monty sandbox, with no files and no network. Each tool call goes through the tool executor. On by default.",
   },
   "capabilities.trajectory_judge": {
     label: "Trajectory judge",

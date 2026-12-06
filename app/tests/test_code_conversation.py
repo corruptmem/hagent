@@ -1173,6 +1173,11 @@ async def test_the_waker_runs_the_runner_for_merged_failures(rig: Rig) -> None:
 class _Config:
     database_path: Path
 
+    @property
+    def data_dir(self) -> Path:
+        """The app data area: the folder of the database."""
+        return self.database_path.parent
+
 
 @dataclass
 class _Ctx:

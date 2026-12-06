@@ -139,6 +139,8 @@ export const TOOL_NAMES: Record<string, ToolName> = {
   prune_tool_result: { label: "Trim tool result", group: "context" },
   search_work_log: { label: "Search work log", group: "context" },
   read_work_log: { label: "Read work log", group: "context" },
+  read_tool_result: { label: "Read stored result", group: "context" },
+  grep_tool_result: { label: "Search stored result", group: "context" },
   search_conversation_history: {
     label: "Search conversation",
     group: "history",

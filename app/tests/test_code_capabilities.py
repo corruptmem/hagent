@@ -151,8 +151,9 @@ def _parts(flags: Capabilities, purposes: list[str] | None = None) -> Capability
 
 def _names(found: list[AbstractCapability[None]]) -> set[str]:
     """The capability classes, without the ``Guidance`` text that comes with
-    the advisor and the sub-agents (TASK-168)."""
-    return {type(c).__name__ for c in found} - {"Guidance"}
+    the advisor and the sub-agents (TASK-168), and the code mode hints that
+    come with ``DirectCodeMode`` (TASK-173)."""
+    return {type(c).__name__ for c in found} - {"Guidance", "CodeModeHints"}
 
 
 # ------------------------------------------------------------ AC2: the flags
@@ -955,7 +956,7 @@ async def test_a_turn_offers_no_spill_tools(rig: Rig) -> None:
 def test_the_helper_agent_has_the_output_limits() -> None:
     helper = caps.helper_agent(_parts(Capabilities()))
     names = {type(c).__name__ for c in helper.root_capability.capabilities}
-    assert {"ToolOutputLimits", "PrepareTools"} <= names
+    assert {"HagentOutputLimits", "PrepareTools"} <= names
 
 
 def _flaky_helper(failures: int) -> Agent[None, str]:

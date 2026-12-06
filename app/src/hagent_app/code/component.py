@@ -65,6 +65,7 @@ from hagent_app.code.guard_service import (
 from hagent_app.code.message_model import MODEL_KEY
 from hagent_app.code.runtime import CodeOutcome, CodeRuntime, RuntimeParts, quota_of
 from hagent_app.code.runtree import remove_others
+from hagent_app.code.spill_store import SPILL_FOLDER
 from hagent_app.code.waker import (
     DIRTY_CHECK_SECONDS,
     SCHEDULE_CHECK_SECONDS,
@@ -634,6 +635,7 @@ class CodeComponent:
                 pins=self.pins,
                 model_usable=self.model_usable,
                 model_efforts=self.model_efforts,
+                spill_root=ctx.config.data_dir / SPILL_FOLDER,
             )
         )
 
