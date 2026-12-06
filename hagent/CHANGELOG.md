@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.5.55
+
+- Code agents use Pydantic AI Harness 0.79 (Pydantic AI 2.79). When the history of a turn gets too long, the app now clears it in one step and leaves the agent a note. The earlier tool calls and their full results stay in a work log, which the agent can search and read again. This compaction makes no model call and rewrites the prompt cache only once. The old compaction missed its target and broke the cache on each clear. Models that compact at the provider (OpenAI Responses) keep the provider compaction.
+
+- The chat shows the full result of each tool call, also when a compaction or a trimmed result removed it from the history of the agent. A cleared history shows as "Context compacted by a reset", with the note that the agent got, after the prompt of the turn and the cleared steps.
+- After a reset, the agent keeps the prompt and the chat messages of the current turn, and the focus that it gave `compact_context`. It no longer keeps the first prompt of the conversation. When the kept history is already close to the limit, the next reset waits, so that a reset does not run at each step.
+
+- The turn compaction model (`models.jobs.compaction`) is no longer used, and its context window no longer lowers the context limit of the turns. The setting stays, so that saved definitions still load.
+
+- Code agents: a new installation setting `job_models` gives the default model of each job that `models.jobs` leaves unset, and of a sub-agent that names no model. The default is gpt-6-luna with reasoning effort low for the turn compaction, the chat compaction, the trajectory judge, the smart search, the file understanding and sub-agents. The advisor defaults to anthropic/claude-opus-5.5 through OpenRouter with reasoning effort high. The goal verifier keeps the chat model. A default that the app does not know, that `allowed_models` refuses or whose provider has no API key falls back to the chat model, with a warning in the log. The Settings screen has a Job models section.
+- Code agents: the trajectory judge sends no prompt cache request, so its calls pay no cache write premium.
+- Code agents: the advisor tool is always visible (not behind the tool search), and the instructions say when to ask it. A new instruction line asks the agent to delegate bounded tasks to the lightest model that can do them.
+
+- A provider call that the provider refuses before it processes it (a spent quota or spend limit, a rate limit, or another HTTP 4xx status except 408) now costs 0 with the cost source `refused`.
+- A stream that a cancel, a timeout or a cut connection ends after its first chunk, or a stream with no usage event, now costs an estimate, not the full reservation: the reserved input at the uncached input rate plus the streamed output estimate, at most the reservation. The cost source is `estimated`, and the trace shows the estimated tokens. Older calls keep their stored cost.
+- A code agent turn that a spent provider quota or a provider rate limit stops now keeps its wake reasons and resumes with the cause `provider` after a wait: 1 minute, doubled after each such turn in a row, at most 1 hour, or the `retry_after` of the provider when longer. No turn starts in the wait, and the turn does not count toward the chat retries.
+- A code agent turn that a provider quota, a rate limit or the daily budget stops in its first model request now puts each wake reason back for the next turn. Before, a budget stop lost its triggers. A turn that stops later puts back only its chat messages, because the next turn continues its history.
+- A chat message that waits for the provider now frees the chat queue, as a message that waits for the budget does.
+
 ## 0.5.54
 
 - The UI shows the plan apart from the goal. `/goal` shows only the goal: its text, done criteria, status, verdicts and blocker. The new `/plan` view shows the plan steps, their status and their waits, with the count of completed plan steps. It works with the goal capability off. The new route `GET api/agents/{id}/conversation/plan` gives the plan; the goal route keeps `milestones` and `progress` for compatibility.
