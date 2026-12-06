@@ -1,11 +1,11 @@
 ---
 id: TASK-167
 title: Upgrade pydantic-ai-harness to 0.79 and adopt WorkLog and ResetCompaction
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-06 02:04'
-updated_date: '2026-12-06 02:34'
+updated_date: '2026-12-06 03:30'
 labels:
   - code-agents
   - dependencies
@@ -22,12 +22,12 @@ pydantic-ai-harness is pinned at 0.77.0. 0.79.0 adds WorkLog and ResetCompaction
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 pydantic-ai-harness is 0.79.0 (lock and pin) and the full check passes.
-- [ ] #2 Code agents use WorkLog and ResetCompaction as the harness recommends; TieredCompaction and own code that they replace are removed or justified in the notes.
-- [ ] #3 Other recommended changes from the 0.78 and 0.79 release notes are applied or listed with a reason to skip.
-- [ ] #4 The budget reservation, the turn shapes (TASK-164), the meter purposes and job models (models.jobs.compaction) still work with the new compaction; tests cover it.
-- [ ] #5 The UI shows the new capability notes and steps with friendly names; docs/design.md, docs/api.md and help texts match; a changelog fragment exists.
-- [ ] #6 The chat transcript keeps each original tool result: the UI never shows '[tool result cleared]' for a result that compaction cleared or reset from the model history. The original result is recorded when the tool returns (before any compaction) and the transcript reads it from there; tests cover a cleared result.
+- [x] #1 pydantic-ai-harness is 0.79.0 (lock and pin) and the full check passes.
+- [x] #2 Code agents use WorkLog and ResetCompaction as the harness recommends; TieredCompaction and own code that they replace are removed or justified in the notes.
+- [x] #3 Other recommended changes from the 0.78 and 0.79 release notes are applied or listed with a reason to skip.
+- [x] #4 The budget reservation, the turn shapes (TASK-164), the meter purposes and job models (models.jobs.compaction) still work with the new compaction; tests cover it.
+- [x] #5 The UI shows the new capability notes and steps with friendly names; docs/design.md, docs/api.md and help texts match; a changelog fragment exists.
+- [x] #6 The chat transcript keeps each original tool result: the UI never shows '[tool result cleared]' for a result that compaction cleared or reset from the model history. The original result is recorded when the tool returns (before any compaction) and the transcript reads it from there; tests cover a cleared result.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -47,3 +47,9 @@ pydantic-ai-harness is pinned at 0.77.0. 0.79.0 adds WorkLog and ResetCompaction
 <!-- SECTION:NOTES:BEGIN -->
 Implemented on branch harness-079: harness 0.79.0 and Pydantic AI 2.79.0. Code turns use WorkLog (BrainWorkLogStore, per-run .hagent/history/<run>/work-log.jsonl) and StepsResetCompaction (keep_messages=2, prompts of the current run only) instead of TieredCompaction. CompactionThreshold replaces CompactAtLimit on the NativeCompaction path. AnnounceCurrentTime and LoadedContextFile applied. Work log tools in EAGER_TOOLS. AC6: the transcript shows the original result of each ok tool call from the work log. models.jobs.compaction is unused but kept. Budget estimate on the reset path has no summary term. UI labels, docs and changes/TASK-167.md updated.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Upgraded pydantic-ai-harness 0.77 -> 0.79 and Pydantic AI 2.77 -> 2.79. Code turns use WorkLog (per-run .hagent/history/<run>/work-log.jsonl, 256 Ki char cap per entry, cached reads) and a ResetCompaction subclass instead of TieredCompaction; NativeCompaction stays for provider-compaction models, now triggered by CompactionThreshold. compact_context resets and keeps its focus for the current turn; resets drop stale old prompts, skip when the last reset left >0.6 of the limit, and never pass a ceiling 4,000 tokens below the price tier. The chat shows the original tool result from the work log for cleared, pruned or cut results. models.jobs.compaction is unused (follow-up TASK-174). Two review rounds; full check passed after merge. Follow-up: TASK-176 (secret redaction in the work log).
+<!-- SECTION:FINAL_SUMMARY:END -->
