@@ -14,13 +14,10 @@ import {
 import { createPortal } from "react-dom";
 import type { ContextReading } from "../../api/transcript";
 import { usageTodayQuery, type BudgetUse } from "../../api/usage";
+import { Bar, BudgetBar } from "../../components/BudgetBar";
+import { tone, usd, used } from "../../components/budget";
 import { TURN_TEXT } from "../../help";
-import {
-  chatTime,
-  formatCount,
-  formatTokens,
-  formatUsd,
-} from "../inspect/format";
+import { chatTime, formatCount, formatTokens } from "../inspect/format";
 
 // The status next to Send (TASK-162, design board "Heating Controller
 // (code): live turns, dark"): the context ring with its percentage, and a
@@ -33,47 +30,6 @@ import {
 const T = TURN_TEXT.status;
 const R = 14;
 const ROUND = 2 * Math.PI * R;
-
-/** A whole dollar amount without cents: "$50", else "$26.70". */
-function usd(value: number): string {
-  return Number.isInteger(value) ? `$${String(value)}` : formatUsd(value);
-}
-
-function tone(fraction: number): string {
-  return fraction >= 1 ? "error" : fraction >= 0.8 ? "warning" : "primary";
-}
-
-/**
- * A small bar of a budget: the spent part solid, the reserved part (an
- * estimate of the calls that run now) lighter after it.
- */
-function Bar({
-  fraction,
-  held = 0,
-}: {
-  fraction: number;
-  /** The reserved part, as a fraction of the budget. */
-  held?: number;
-}) {
-  const clamp = (x: number) => Math.max(0, Math.min(1, x));
-  const solid = clamp(fraction) * 100;
-  const light = clamp(fraction + held) * 100 - solid;
-  const t = tone(fraction + held);
-  return (
-    <span className="meter-bar" aria-hidden="true">
-      <span
-        className={`meter-fill tone-${t}`}
-        style={{ width: `${String(solid)}%` }}
-      />
-      {light > 0 ? (
-        <span
-          className={`meter-fill meter-held tone-${t}`}
-          style={{ width: `${String(light)}%` }}
-        />
-      ) : null}
-    </span>
-  );
-}
 
 function Row({
   label,
@@ -117,22 +73,6 @@ function Part({
       </div>
       {children}
     </section>
-  );
-}
-
-/** The used part of a budget: the spent amount and the reservations. The
- * budget check counts both. */
-function used(b: BudgetUse): number {
-  return b.spent_usd + b.reserved_usd;
-}
-
-function BudgetBar({ b }: { b: BudgetUse }) {
-  if (b.budget_usd <= 0) return <Bar fraction={1} />;
-  return (
-    <Bar
-      fraction={b.spent_usd / b.budget_usd}
-      held={b.reserved_usd / b.budget_usd}
-    />
   );
 }
 

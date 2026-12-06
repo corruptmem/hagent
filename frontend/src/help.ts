@@ -1633,6 +1633,20 @@ export const SUB_AGENTS = {
   off: "Off",
 } as const;
 
+/** The budget column of the agent list (TASK-182). */
+export const BUDGET_TEXT = {
+  header: "Budget today",
+  title:
+    "The spend of today against the daily budget of the agent. The spend includes the sub-agents and the calls that run now. The day is the local day of HA.",
+  none: "No budget",
+  noData: "–",
+  label: (name: string, usedUsd: string, budgetUsd: string) =>
+    `Budget today of ${name}: ${usedUsd} of ${budgetUsd}`,
+  noneLabel: (name: string) =>
+    `Budget today of ${name}: no budget, the agent can make no model calls`,
+  noDataLabel: (name: string) => `Budget today of ${name}: no data`,
+} as const;
+
 /** Built-in items: the reference store (task-31.3). */
 export const BUILTIN = {
   mark: "Built-in",

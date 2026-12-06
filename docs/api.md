@@ -6615,6 +6615,29 @@ shows them next to the message box.
   prompt cache.
 - An unknown or deleted agent gives 404 `agent_not_found`.
 
+### Budgets of all agents today
+
+TASK-182. `GET api/usage/today` returns the daily budget of each agent and
+of the installation. The agent list shows a budget bar for each agent from
+this one request.
+
+```json
+{"day": "2026-12-05", "resets_at": "2026-12-06T00:00:00+00:00",
+ "installation": {"spent_usd": 53.21, "reserved_usd": 0.12,
+                  "budget_usd": 120.0},
+ "agents": [{"agent_id": "<32 hex>", "spent_usd": 26.7,
+             "reserved_usd": 0.0, "budget_usd": 50.0}]}
+```
+
+- `agents` has one entry for each agent that is not deleted. Sub-agents
+  have their own entries.
+- Each entry has the same numbers as `agent` in "Use of an agent today":
+  the spend of the agent and of each sub-agent below it, the reservations
+  of the calls that run now, and the daily budget.
+- `day`, `resets_at` and `installation` are as in "Use of an agent today".
+- The route gives no calls and no tokens. Use the route of one agent for
+  them.
+
 ### Cost
 
 `GET api/inspect/cost?days=&agent_id=`

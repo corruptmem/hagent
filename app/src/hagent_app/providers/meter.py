@@ -376,21 +376,43 @@ class Meter:
             return None
         agent = await self.budget_state(agent_id, day)
         installation = await self.budget_state(None, day)
-
-        def budget(state: BudgetState) -> dict[str, float]:
-            return {
-                "spent_usd": float(state.spent_usd),
-                "reserved_usd": float(state.reserved_usd),
-                "budget_usd": float(state.budget_usd),
-            }
-
         return {
             "agent_id": agent_id,
             "day": day,
             "resets_at": self.resets_at(now).isoformat(),
-            "agent": budget(agent),
-            "installation": budget(installation),
+            "agent": _budget_data(agent),
+            "installation": _budget_data(installation),
             "usage": usage,
+        }
+
+    async def budgets_today(self) -> dict[str, Any]:
+        """Today's budget of each live agent and of the installation
+        (TASK-182), for the agent list.
+
+        Each agent budget is that of ``budget_state``, as in
+        ``usage_today``: the agent with its sub-agents, and the
+        reservations of the calls that run now.
+        """
+        now = self._clock()
+        day = now.date().isoformat()
+        ids: list[str] = await self._db.run(
+            lambda c: [
+                str(r[0])
+                for r in c.execute(
+                    "SELECT id FROM agents WHERE deleted_at IS NULL ORDER BY id"
+                )
+            ]
+        )
+        agents = []
+        for agent_id in ids:
+            state = await self.budget_state(agent_id, day)
+            agents.append({"agent_id": agent_id, **_budget_data(state)})
+        installation = await self.budget_state(None, day)
+        return {
+            "day": day,
+            "resets_at": self.resets_at(now).isoformat(),
+            "installation": _budget_data(installation),
+            "agents": agents,
         }
 
     # Reservations
@@ -932,6 +954,15 @@ _SUBTREE = (
 
 # The token columns of the use of today (TASK-162).
 _USE_TOKENS = ("input_tokens", "cache_read_tokens", "output_tokens", "reasoning_tokens")
+
+
+def _budget_data(state: BudgetState) -> dict[str, float]:
+    """A budget state as the JSON of the usage routes."""
+    return {
+        "spent_usd": float(state.spent_usd),
+        "reserved_usd": float(state.reserved_usd),
+        "budget_usd": float(state.budget_usd),
+    }
 
 
 def _totals(
