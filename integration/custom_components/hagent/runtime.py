@@ -74,12 +74,21 @@ sends. It keeps HA in step with the app:
   field ``attributes``, a flat object. The output entity shows it as its
   extra state attributes. An app before revision 9 sends no field: the
   entity then has no extra attributes.
+- State writes (TASK-179): a dispatcher signal is an HA event inside one
+  process that the runtime sends to its entities. The signal
+  ``signal_agents`` tells the platforms to add the entities of new agents,
+  outputs and inputs. The signal ``signal_agent`` goes only to the entities
+  of one agent. Each entity writes its state only when the snapshot data
+  that it reads changed. A link change writes each entity. The runtime
+  indexes the outputs, inputs and managed devices of each snapshot once,
+  so that an entity finds its item without a scan and without a copy.
 """
 
 from __future__ import annotations
 
 import logging
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -107,6 +116,7 @@ from .const import (
     MAX_PROBLEM_CHARS,
     OUTPUTS_REVISION,
     TRANSPORT_GRACE,
+    signal_agent,
     signal_agents,
     signal_connection,
 )
@@ -139,25 +149,57 @@ def agent_of(ident: str) -> str:
     return ident.split(DEVICE_PART, 1)[0]
 
 
-def managed_devices(agent: Mapping[str, Any]) -> dict[str, dict[str, Any]] | None:
-    """The managed devices of the snapshot by key, or ``None`` when the
-    snapshot changes no device."""
+type Item = Mapping[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class AgentIndex:
+    """The outputs, inputs and managed devices of one agent snapshot, by key
+    (TASK-179).
+
+    The runtime builds it once per snapshot, so that a property read of an
+    entity finds its item without a scan and without a copy. The values are
+    the mappings of the snapshot: no reader may change them.
+
+    ``devices`` is ``None`` when the snapshot changes no device.
+    """
+
+    outputs: Mapping[str, Item]
+    inputs: Mapping[str, Item]
+    devices: Mapping[str, Item] | None
+
+
+def _by_key(items: Any) -> dict[str, Item]:
+    """The mappings of ``items`` by their text key. The first item of a key
+    wins."""
+    found: dict[str, Item] = {}
+    for item in items or ():
+        if isinstance(item, Mapping):
+            key = item.get("key")
+            if isinstance(key, str):
+                found.setdefault(key, item)
+    return found
+
+
+def index_agent(agent: Mapping[str, Any]) -> AgentIndex:
+    """The index of one agent snapshot."""
     devices = agent.get("devices")
-    if not isinstance(devices, list):
-        return None
-    return {
-        str(d["key"]): dict(d)
-        for d in devices
-        if isinstance(d, Mapping) and isinstance(d.get("key"), str)
-    }
+    return AgentIndex(
+        outputs=_by_key(agent.get("outputs")),
+        inputs=_by_key(agent.get("inputs")),
+        devices=_by_key(devices) if isinstance(devices, list) else None,
+    )
 
 
-def output_device(agent: Mapping[str, Any], output: Mapping[str, Any]) -> str | None:
+EMPTY_INDEX = AgentIndex(outputs={}, inputs={}, devices=None)
+
+
+def output_device(devices: Mapping[str, Item] | None, output: Item) -> str | None:
     """The key of the managed device of an output, or ``None`` for the agent
-    device: an output that names no listed device stays on the agent device."""
+    device: an output that names no listed device stays on the agent device.
+    ``devices`` is the device index of the agent snapshot."""
     key = output.get("device")
-    devices = managed_devices(agent) or {}
-    return key if isinstance(key, str) and key in devices else None
+    return key if isinstance(key, str) and key in (devices or {}) else None
 
 
 def output_ids(agent: Mapping[str, Any]) -> set[tuple[str, str]] | None:
@@ -192,22 +234,6 @@ def input_ids(agent: Mapping[str, Any]) -> set[tuple[str, str]] | None:
         for i in inputs
         if isinstance(i, Mapping)
     }
-
-
-def find_input(agent: Mapping[str, Any], key: str) -> dict[str, Any] | None:
-    """The declared input ``key`` of the agent snapshot, or ``None``."""
-    for item in agent.get("inputs") or ():
-        if isinstance(item, Mapping) and item.get("key") == key:
-            return dict(item)
-    return None
-
-
-def find_output(agent: Mapping[str, Any], key: str) -> dict[str, Any] | None:
-    """The managed output ``key`` of the agent snapshot, or ``None``."""
-    for output in agent.get("outputs") or ():
-        if isinstance(output, Mapping) and output.get("key") == key:
-            return dict(output)
-    return None
 
 
 def issue_id(entry_id: str, agent_id: str) -> str:
@@ -335,6 +361,9 @@ class HagentRuntime:
         self.revision = 1
         # Agent IDs that each platform added entities for.
         self.added: dict[str, set[str]] = {}
+        # The index of the last snapshot of each agent, with that snapshot.
+        # The cache holds the snapshot, so its identity stays unique.
+        self._indexes: dict[str, tuple[Mapping[str, Any], AgentIndex]] = {}
 
     # ------------------------------------------------------------ state
 
@@ -351,6 +380,27 @@ class HagentRuntime:
     def tracked(self, platform: str) -> set[str]:
         """The agent IDs that ``platform`` added entities for."""
         return self.added.setdefault(platform, set())
+
+    def index(self, agent: Mapping[str, Any]) -> AgentIndex:
+        """The index of the snapshot ``agent``. The runtime builds it once
+        per snapshot (TASK-179)."""
+        agent_id = agent.get("id")
+        if agent_id is None:
+            return EMPTY_INDEX
+        key = str(agent_id)
+        cached = self._indexes.get(key)
+        if cached is not None and cached[0] is agent:
+            return cached[1]
+        index = index_agent(agent)
+        self._indexes[key] = (agent, index)
+        return index
+
+    @callback
+    def _signal_agent(self, agent_id: str) -> None:
+        """Tell the entities of one agent that its snapshot changed."""
+        async_dispatcher_send(
+            self.hass, signal_agent(self.entry.entry_id, agent_id), agent_id
+        )
 
     # -------------------------------------------------------- callbacks
 
@@ -392,6 +442,8 @@ class HagentRuntime:
         if isinstance(problems, list):
             self._sync_delivery_issue(problems)
         async_dispatcher_send(self.hass, signal_agents(self.entry.entry_id))
+        for agent_id in agents:
+            self._signal_agent(agent_id)
         for agent in agents.values():
             self._clean_output_ids(agent)
 
@@ -418,6 +470,7 @@ class HagentRuntime:
             self._sync_budget_issue(agent)
             self._sync_installation_issue()
             async_dispatcher_send(self.hass, signal_agents(self.entry.entry_id))
+            self._signal_agent(agent_id)
             self._clean_output_ids(agent)
         elif kind == "agent_removed":
             agent_id = str(msg["agent_id"])
@@ -425,6 +478,7 @@ class HagentRuntime:
             self._forget(agent_id)
             self._sync_installation_issue()
             async_dispatcher_send(self.hass, signal_agents(self.entry.entry_id))
+            self._signal_agent(agent_id)
         elif kind == "result" and not msg.get("delivered"):
             self.hass.bus.async_fire(EVENT_RESULT, dict(msg.get("result") or {}))
         elif kind == ISSUE_APPROVAL_DELIVERY and isinstance(msg.get("problems"), list):
@@ -467,6 +521,7 @@ class HagentRuntime:
         ir.async_delete_issue(
             self.hass, DOMAIN, budget_issue_id(self.entry.entry_id, agent_id)
         )
+        self._indexes.pop(agent_id, None)
         for ids in self.added.values():
             ids.discard(agent_id)
             prefixes = (output_unique_id(agent_id, ""), input_unique_id(agent_id, ""))
@@ -650,7 +705,7 @@ class HagentRuntime:
         """Keep the managed devices of the agent in step with the snapshot
         (TASK-137): create and update each device, move each output entity
         to its device, then remove the devices that left the list."""
-        wanted = managed_devices(agent)
+        wanted = self.index(agent).devices
         if wanted is None:
             return
         agent_id = str(agent["id"])
@@ -714,7 +769,7 @@ class HagentRuntime:
         is the suggested area, if HA knows it. Both ``_sync_devices`` and the
         output entities give this name, so that it never flips.
         """
-        item = (managed_devices(agent) or {}).get(key, {})
+        item = (self.index(agent).devices or {}).get(key, {})
         raw = str(item.get("name") or key)
         device = self._device_entry(str(agent["id"]), key)
         if device is not None:
@@ -729,13 +784,14 @@ class HagentRuntime:
         """The area name, the device name from the agent, the output name
         from the agent, and the prefixes to remove from the output name."""
         agent_id = str(agent["id"])
-        key = output_device(agent, output)
+        devices = self.index(agent).devices
+        key = output_device(devices, output)
         device = self._device_entry(agent_id, key)
         if key is None:
             raw_device = str(agent.get("name") or agent_id)
             names: list[str | None] = [raw_device]
         else:
-            item = (managed_devices(agent) or {}).get(key, {})
+            item = (devices or {}).get(key, {})
             raw_device = str(item.get("name") or key)
             clean_device = self.managed_device_name(agent, key)
             names = [raw_device, clean_device]
@@ -800,7 +856,7 @@ class HagentRuntime:
             if options.get(NAMES_CLEANED):
                 continue
             area, raw_device, raw_output, prefixes = self._output_names(agent, output)
-            key = output_device(agent, output)
+            key = output_device(self.index(agent).devices, output)
             found = self._device_entry(agent_id, key)
             device = (found.name_by_user if found is not None else None) or (
                 raw_device if key is None else self.managed_device_name(agent, key)
@@ -841,6 +897,7 @@ class HagentRuntime:
         """Put the entity of each output on the device of the output."""
         agent_id = str(agent["id"])
         entities = er.async_get(self.hass)
+        devices = self.index(agent).devices
         for output in agent.get("outputs") or ():
             if not isinstance(output, Mapping):
                 continue
@@ -851,7 +908,7 @@ class HagentRuntime:
             )
             if entity_id is None:
                 continue  # The platform adds it on its device.
-            target = targets[output_device(agent, output)]
+            target = targets[output_device(devices, output)]
             entry = entities.async_get(entity_id)
             if entry is not None and entry.device_id != target:
                 entities.async_update_entity(entity_id, device_id=target)

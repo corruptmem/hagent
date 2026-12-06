@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any, cast
 
 from homeassistant.config_entries import ConfigEntry
@@ -20,6 +20,7 @@ from .const import (
     MAX_OUTPUT_ATTRIBUTES,
     OUTPUTS_WITHHELD,
     RESERVED_ATTRIBUTES,
+    signal_agent,
     signal_agents,
     signal_connection,
 )
@@ -30,15 +31,15 @@ from .runtime import (
     HagentRuntime,
     device_identifier,
     device_version,
-    find_input,
-    find_output,
     input_unique_id,
-    managed_devices,
     output_device,
     output_unique_id,
 )
 
 type HagentConfigEntry = ConfigEntry[HagentRuntime]
+
+# The source of an entity before its first state write.
+_UNSEEN: Any = object()
 
 
 class HagentAgentEntity(Entity):
@@ -59,6 +60,7 @@ class HagentAgentEntity(Entity):
             model="Agent",
             sw_version=device_version(agent),
         )
+        self._seen: Any = _UNSEEN
 
     @property
     def agent(self) -> Agent:
@@ -70,12 +72,23 @@ class HagentAgentEntity(Entity):
         """Available while the link is open and the app knows the agent."""
         return self.runtime.connected and self.agent_id in self.runtime.agents
 
+    def _source(self) -> Any:
+        """The data that the state of the entity shows, with the
+        availability (TASK-179). The entity writes its state on an agent
+        change only when this changed.
+
+        The default is the state and the extra attributes. The output and
+        input entities give the item that they read instead.
+        """
+        return (self.available, self.state, self.extra_state_attributes)
+
     async def async_added_to_hass(self) -> None:
-        """Write the state again on each agent or link change."""
+        """Write the state again on each change of the agent and on each
+        link change. Only a change of this agent reaches the entity."""
         entry_id = self.runtime.entry.entry_id
         self.async_on_remove(
             async_dispatcher_connect(
-                self.hass, signal_agents(entry_id), self._async_changed
+                self.hass, signal_agent(entry_id, self.agent_id), self._async_changed
             )
         )
         self.async_on_remove(
@@ -83,13 +96,34 @@ class HagentAgentEntity(Entity):
                 self.hass, signal_connection(entry_id), self._async_connection
             )
         )
+        # HA writes the first state after this method.
+        self._seen = self._source()
+        self._sync_value_at()
 
     @callback
-    def _async_changed(self) -> None:
+    def _async_changed(self, _agent_id: str | None = None) -> None:
+        source = self._source()
+        if source == self._seen:
+            return
+        self._seen = source
+        self._before_write()
         self.async_write_ha_state()
+
+    def _before_write(self) -> None:
+        """Prepare a state write after an agent change."""
+
+    def _sync_value_at(self) -> None:
+        """Store the ``value_at`` of the current snapshot as seen.
+
+        HA adds the entity after the platform made it, and a newer snapshot
+        can arrive between the two. The first state shows the current value,
+        so a later write that does not change the value must not get the
+        context of that value (TASK-179, review S1).
+        """
 
     @callback
     def _async_connection(self, _connected: bool) -> None:
+        self._seen = self._source()
         self.async_write_ha_state()
 
 
@@ -156,10 +190,11 @@ class HagentOutputEntity(HagentAgentEntity):
         construction (review S1).
         """
         agent = self.agent
-        device = output_device(agent, self.output or {})
+        devices = self.runtime.index(agent).devices
+        device = output_device(devices, self.output or {})
         if device is None:
             return self._agent_device_info
-        item = (managed_devices(agent) or {}).get(device, {})
+        item = (devices or {}).get(device, {})
         return DeviceInfo(
             identifiers={(DOMAIN, device_identifier(self.agent_id, device))},
             name=self.runtime.managed_device_name(agent, device),
@@ -168,9 +203,15 @@ class HagentOutputEntity(HagentAgentEntity):
         )
 
     @property
-    def output(self) -> dict[str, Any] | None:
-        """The output in the agent snapshot, or ``None`` if it is gone."""
-        return find_output(self.agent, self.key)
+    def output(self) -> Mapping[str, Any] | None:
+        """The output in the agent snapshot, or ``None`` if it is gone. The
+        mapping belongs to the snapshot: do not change it."""
+        return self.runtime.index(self.agent).outputs.get(self.key)
+
+    def _source(self) -> Any:
+        """The output, the name and the availability. The name also reads
+        the registries, so a new area or device name writes too."""
+        return (self.available, self.output, self.name)
 
     @property
     def has_value(self) -> bool:
@@ -217,18 +258,19 @@ class HagentOutputEntity(HagentAgentEntity):
         """
         return output_attributes(self.output)
 
-    @callback
-    def _async_changed(self) -> None:
+    def _sync_value_at(self) -> None:
+        self._value_at = (self.output or {}).get("value_at")
+
+    def _before_write(self) -> None:
         output = self.output
         if output is not None and output.get("value_at") != self._value_at:
             self._value_at = output.get("value_at")
             context_id = output.get("context_id")
             if context_id:
                 self.async_set_context(Context(id=str(context_id)))
-        self.async_write_ha_state()
 
 
-def output_attributes(output: dict[str, Any] | None) -> dict[str, Any] | None:
+def output_attributes(output: Mapping[str, Any] | None) -> dict[str, Any] | None:
     """The extra state attributes of an output entity, or ``None``."""
     found = (output or {}).get("attributes")
     if not isinstance(found, dict):
@@ -302,9 +344,14 @@ class HagentInputEntity(HagentAgentEntity):
         self._value_at: Any = (self.spec or {}).get("value_at")
 
     @property
-    def spec(self) -> dict[str, Any] | None:
-        """The input in the agent snapshot, or ``None`` if it is gone."""
-        return find_input(self.agent, self.key)
+    def spec(self) -> Mapping[str, Any] | None:
+        """The input in the agent snapshot, or ``None`` if it is gone. The
+        mapping belongs to the snapshot: do not change it."""
+        return self.runtime.index(self.agent).inputs.get(self.key)
+
+    def _source(self) -> Any:
+        """The input and the availability."""
+        return (self.available, self.spec)
 
     @property
     def input_value(self) -> Any:
@@ -348,8 +395,10 @@ class HagentInputEntity(HagentAgentEntity):
         if isinstance(data, dict):
             result_data(data)
 
-    @callback
-    def _async_changed(self) -> None:
+    def _sync_value_at(self) -> None:
+        self._value_at = (self.spec or {}).get("value_at")
+
+    def _before_write(self) -> None:
         spec = self.spec
         if spec is not None and spec.get("value_at") != self._value_at:
             self._value_at = spec.get("value_at")
@@ -361,7 +410,6 @@ class HagentInputEntity(HagentAgentEntity):
                         id=str(context_id), user_id=str(user_id) if user_id else None
                     )
                 )
-        self.async_write_ha_state()
 
 
 def setup_input_platform(
