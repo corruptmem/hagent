@@ -7,12 +7,14 @@ in place of the link. The tests in tests/ cover the link and the HA set-up.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 import pytest
 from custom_components.hagent.button import HagentInputButton
 from custom_components.hagent.link import LinkCommandError
 from custom_components.hagent.number import HagentInputNumber
+from custom_components.hagent.runtime import AgentIndex, index_agent
 from custom_components.hagent.select import HagentInputSelect
 from custom_components.hagent.switch import HagentInputSwitch
 from custom_components.hagent.text import HagentInputText
@@ -69,6 +71,9 @@ class FakeRuntime:
         self.connected = True
         self.reply = reply
         self.calls: list[tuple[str, str, Any, Context | None]] = []
+
+    def index(self, agent: Mapping[str, Any]) -> AgentIndex:
+        return index_agent(agent)
 
     async def set_input(
         self, agent_id: str, key: str, value: Any, context: Context | None

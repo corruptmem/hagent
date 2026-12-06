@@ -1,9 +1,11 @@
 ---
 id: TASK-179
 title: 'HA integration: write only the changed output entities on an agent message'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-06 17:12'
+updated_date: '2026-12-06 17:15'
 labels: []
 dependencies: []
 type: bug
@@ -26,3 +28,15 @@ HA logs 'Updating state for sensor... (HagentOutputSensor) took 1.4 seconds'. Ea
 - [ ] #6 mypy against HA 2026.11 and both integration test suites pass
 - [ ] #7 Changelog fragment changes/TASK-<id>.md
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. const.py: add signal_agent(entry_id, agent_id), a dispatcher signal for one agent. signal_agents stays for the platforms that add new entities.
+2. runtime.py: add AgentIndex (outputs, inputs and managed devices by key, no copies). The runtime builds it once per snapshot and caches it by snapshot identity. managed_device_name, _output_names, _sync_devices, _move_outputs and _clean_output_ids use it. output_device takes the device index.
+3. runtime.py: on_message (agent, agent_removed) sends signal_agent for that agent only; on_hello sends it for each agent.
+4. entity.py: entities subscribe to signal_agent of their agent. Each entity class gives a source: the snapshot data that its state reads (agent fields, the output and its device, the input spec) plus availability. The entity writes only when the source changed. A link change always writes.
+5. Entities read outputs, inputs and devices through the index.
+6. Tests: count state writes per message (agent A vs agent B, unchanged output, changed output, link down/up). Run integration tests (2026.10 and 2026.11), ruff and integration mypy.
+7. Changelog fragment changes/TASK-179.md and report.
+<!-- SECTION:PLAN:END -->

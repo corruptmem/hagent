@@ -121,6 +121,12 @@ def signal_agents(entry_id: str) -> str:
     return f"{DOMAIN}_agents_{entry_id}"
 
 
+def signal_agent(entry_id: str, agent_id: str) -> str:
+    """The dispatcher signal for a change of one agent (TASK-179). Only the
+    entities of that agent receive it."""
+    return f"{DOMAIN}_agent_{entry_id}_{agent_id}"
+
+
 def signal_connection(entry_id: str) -> str:
     """The dispatcher signal for a change of the link state."""
     return f"{DOMAIN}_connection_{entry_id}"
