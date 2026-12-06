@@ -98,6 +98,7 @@ class HagentAgentEntity(Entity):
         )
         # HA writes the first state after this method.
         self._seen = self._source()
+        self._sync_value_at()
 
     @callback
     def _async_changed(self, _agent_id: str | None = None) -> None:
@@ -110,6 +111,15 @@ class HagentAgentEntity(Entity):
 
     def _before_write(self) -> None:
         """Prepare a state write after an agent change."""
+
+    def _sync_value_at(self) -> None:
+        """Store the ``value_at`` of the current snapshot as seen.
+
+        HA adds the entity after the platform made it, and a newer snapshot
+        can arrive between the two. The first state shows the current value,
+        so a later write that does not change the value must not get the
+        context of that value (TASK-179, review S1).
+        """
 
     @callback
     def _async_connection(self, _connected: bool) -> None:
@@ -248,6 +258,9 @@ class HagentOutputEntity(HagentAgentEntity):
         """
         return output_attributes(self.output)
 
+    def _sync_value_at(self) -> None:
+        self._value_at = (self.output or {}).get("value_at")
+
     def _before_write(self) -> None:
         output = self.output
         if output is not None and output.get("value_at") != self._value_at:
@@ -381,6 +394,9 @@ class HagentInputEntity(HagentAgentEntity):
             raise HomeAssistantError(msg) from err
         if isinstance(data, dict):
             result_data(data)
+
+    def _sync_value_at(self) -> None:
+        self._value_at = (self.spec or {}).get("value_at")
 
     def _before_write(self) -> None:
         spec = self.spec
