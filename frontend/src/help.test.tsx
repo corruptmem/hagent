@@ -10,6 +10,7 @@ import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { SettingsResponse } from "./api/types";
+import helpSource from "./help.ts?raw";
 import { leafPaths } from "./definition";
 import {
   DEFINITION_FIELDS,
@@ -360,6 +361,16 @@ describe("help module", () => {
       ...Object.values(PIPELINE_FIELDS),
     ].map((t) => t.help);
     expect(helps.filter((h) => !h.trim().endsWith("."))).toEqual([]);
+  });
+
+  it("says plan and goal, never milestone (TASK-166)", () => {
+    // The operator sees a plan with plan steps, and a goal. Only the
+    // agent tools and the stored files say "milestone".
+    expect(texts.filter((t) => /milestone/i.test(t))).toEqual([]);
+    expect(helpSource).not.toMatch(/milestone/i);
+    const planning = DEFINITION_FIELDS["capabilities.planning"]?.help ?? "";
+    expect(planning).toContain("persists across turns");
+    expect(planning).not.toMatch(/for the turn/);
   });
 
   it("names no real entity: entity IDs use placeholders", () => {

@@ -6,7 +6,6 @@ import {
   transcriptGoalQuery,
   transcriptHeadQuery,
   turnVersion,
-  type AgentGoal,
   type GoalStatus,
   type GoalView,
 } from "../../api/transcript";
@@ -29,10 +28,10 @@ const STATUS_NOTE: Partial<Record<GoalStatus, string>> = {
 };
 
 /**
- * The goal of a code agent (TASK-100), in the Goal tab of the agent
- * (TASK-145): the goal text, the done criteria with the latest verdict of
- * each, and the milestone progress of the plan. The version of the newest
- * turn loads the goal again when a turn ends.
+ * The goal of a code agent (TASK-100), in the `/goal` view (TASK-145):
+ * the goal text, the done criteria with the latest verdict of each, the
+ * status and the blocker. The `/plan` view shows the plan (TASK-166). The
+ * version of the newest turn loads the goal again when a turn ends.
  */
 export function GoalPanel({ agentId }: { agentId: string }) {
   const head = useQuery(transcriptHeadQuery(agentId));
@@ -49,11 +48,9 @@ export function GoalPanel({ agentId }: { agentId: string }) {
   );
 }
 
-/** The goal status chips and the milestone count. */
+/** The goal status chips. */
 function GoalSummary({ view }: { view: GoalView }) {
   const goal = view.goal;
-  const done = view.progress.completed ?? 0;
-  const total = view.progress.total ?? 0;
   return (
     <>
       <span title={NOTES.goalPanel}>Goal</span>{" "}
@@ -61,15 +58,8 @@ function GoalSummary({ view }: { view: GoalView }) {
         <StatusChip tone={STATUS_TONE[goal.status]}>{goal.status}</StatusChip>
       ) : null}{" "}
       {goal?.status === "escalated" ? (
-        <>
-          <StatusChip tone="error">needs operator</StatusChip>{" "}
-        </>
+        <StatusChip tone="error">needs operator</StatusChip>
       ) : null}
-      <span className="muted">
-        {total > 0
-          ? `${String(done)} of ${String(total)} milestones completed`
-          : "no milestones"}
-      </span>
     </>
   );
 }
@@ -104,25 +94,6 @@ function ResumeGoal({ agentId }: { agentId: string }) {
   );
 }
 
-type MilestoneWait = NonNullable<AgentGoal["waits"]>[number];
-
-/** Since when a milestone waits, and for what. */
-function WaitNote({
-  view,
-  wait,
-}: {
-  view: GoalView;
-  wait: MilestoneWait | undefined;
-}) {
-  if (!wait) return null;
-  return (
-    <span className="muted" title={`Marked at ${wait.at}`}>
-      {" "}
-      (waits since turn {goalTurn(view, wait.turn)}: {wait.reason})
-    </span>
-  );
-}
-
 export function GoalDetails({
   view,
   resume,
@@ -133,7 +104,6 @@ export function GoalDetails({
   const goal = view.goal;
   const verdict = goal?.verdicts.at(-1);
   const met = new Map(verdict?.criteria.map((c) => [c.id, c]) ?? []);
-  const waits = new Map(goal?.waits?.map((w) => [w.milestone, w]) ?? []);
   return (
     <section className="goal-view" aria-label="Goal">
       <p className="goal-summary">
@@ -201,26 +171,6 @@ export function GoalDetails({
           ) : null}
         </>
       )}
-      {view.milestones.length > 0 ? (
-        <>
-          <h3>Milestones</h3>
-          <ul aria-label="Milestones">
-            {view.milestones.map((m, i) => (
-              <li key={`${String(i)}-${m.content}`}>
-                <StatusChip
-                  tone={m.status === "completed" ? "success" : "neutral"}
-                >
-                  {m.status}
-                </StatusChip>{" "}
-                {m.content}
-                {waits.has(m.content) ? (
-                  <WaitNote view={view} wait={waits.get(m.content)} />
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        </>
-      ) : null}
     </section>
   );
 }

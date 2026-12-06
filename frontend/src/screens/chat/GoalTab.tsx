@@ -6,8 +6,8 @@ import { Loading } from "../../components/ui";
 import { GoalPanel } from "./Goal";
 
 /**
- * The Goal tab of a code agent (TASK-145): the goal, its done criteria,
- * its status, the last verdict and the milestones. Only a code agent has a
+ * The goal view of a code agent (TASK-145): the goal, its done criteria,
+ * its status and the last verdict. Only a code agent has a
  * goal. For another agent, the tab opens the definition. It waits for the
  * agent kind, so that such an agent sends no goal request.
  */

@@ -31,11 +31,6 @@ function goalView(change: Partial<GoalView> = {}): GoalView {
       history: [],
       escalation_reason: "no progress in 6 turns",
     },
-    milestones: [
-      { content: "Fit the model", status: "completed" },
-      { content: "Check a week", status: "pending" },
-    ],
-    progress: { total: 2, completed: 1, pending: 1 },
     ...change,
   };
 }
@@ -63,7 +58,7 @@ function goalApi(agent: Agent, view: GoalView = goalView()) {
 }
 
 describe("Goal tab", () => {
-  it("shows the goal, the criteria, the status and the milestones", async () => {
+  it("shows the goal, the criteria and the status, and no plan", async () => {
     goalApi(codeAgent());
     renderApp(`/agents/${AGENT_ID}/chat?view=goal`);
     const goal = await screen.findByRole("region", { name: "Goal" });
@@ -77,19 +72,14 @@ describe("Goal tab", () => {
     expect(
       within(criteria).getByText(/The heating stays on/),
     ).toBeInTheDocument();
-    const milestones = within(goal).getByRole("list", { name: "Milestones" });
-    expect(within(milestones).getByText("Check a week")).toBeInTheDocument();
+    expect(within(goal).queryByRole("list", { name: "Plan steps" })).toBeNull();
     expect(screen.getByRole("region", { name: "/goal" })).toBeInTheDocument();
   });
 
   it("shows an empty state when the agent has no goal yet", async () => {
-    goalApi(
-      codeAgent(),
-      goalView({ goal: null, milestones: [], progress: { total: 0 } }),
-    );
+    goalApi(codeAgent(), goalView({ goal: null }));
     renderApp(`/agents/${AGENT_ID}/chat?view=goal`);
     expect(await screen.findByText(NOTES.goalNone)).toBeInTheDocument();
-    expect(screen.getByText("no milestones")).toBeInTheDocument();
   });
 
   it("says that only a code agent has a goal, with no goal request", async () => {

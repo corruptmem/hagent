@@ -333,7 +333,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "turns.goal_stall_turns": {
     label: "Goal stall turns",
-    help: "Code agents only. The agent distils its goal from the operator instructions. A turn makes progress when it completes a milestone of the plan, or when the verifier accepts the goal. A scheduled or follow-up turn ends only after progress, a mark that each open milestone waits for time or outside data, a blocker that the agent reports to you, or a judged claim. A turn with no progress counts only when the agent had goal work it could do: a turn while each open milestone waits does not count. A turn that a runaway rule stops while the verifier rejects its answer counts. A turn that answers your message, an error or an attention text ends at its answer and does not count. A blocker that the agent reports escalates the goal at once. After this count of turns in a row, the goal also escalates: the Goal tab shows that it needs the operator, with the reason. Resume goal, or a change of the operator instructions, ends the escalation. 1 to 100. The default is 6.",
+    help: "Code agents only. The agent distils its goal from the operator instructions. A turn makes progress when it completes a plan step, or when the verifier accepts the goal. A scheduled or follow-up turn ends only after progress, a mark that each open plan step waits for time or outside data, a pinned question to you, or a judged claim. A turn with no progress counts only when the agent had goal work it could do: a turn while each open plan step waits does not count. With the Planning capability off, no turn counts. A turn that a runaway rule stops while the verifier rejects its answer counts. A turn that answers your message, an error or an attention text ends at its answer and does not count. After this count of turns in a row, the goal escalates: the goal view shows that it needs the operator, with the reason. Resume goal, a reply to the pin of the app, or a change of the operator instructions ends the escalation. 1 to 100. The default is 6.",
   },
   "capabilities.thinking": {
     label: "Thinking",
@@ -353,7 +353,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "capabilities.goal": {
     label: "Goal",
-    help: "Code agents only. The agent distils a goal from the operator instructions, with done criteria that quote them. It keeps the milestones in the plan. Only a verifier marks the goal done: the summary model checks each criterion against the operator instructions and the evidence. The cost counts against the agent budget. Off: no goal, and a turn ends at its final answer. On by default.",
+    help: "Code agents only. The agent distils a goal from the operator instructions, with done criteria that quote them. The agent keeps the work for the goal in its plan (the Planning capability). Only a verifier marks the goal done: the summary model checks each criterion against the operator instructions and the evidence. The cost counts against the agent budget. Off: no goal, and a turn ends at its final answer. On by default.",
   },
   "capabilities.report_tool_errors": {
     label: "Report tool errors",
@@ -365,7 +365,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "capabilities.planning": {
     label: "Planning",
-    help: "Code agents only. The model keeps a task list for the turn with plan tools. The plan stays in the tool results, so the prompt cache stays valid. On by default.",
+    help: "Code agents only. The agent keeps a plan: a list of plan steps, each with a status. It changes the plan with the plan tools. The plan persists across turns in .hagent/plan.json, and the /plan view shows it. The plan works with the Goal capability off. With a goal, the plan steps are the work for the goal, and a completed plan step is goal progress. On by default.",
   },
   "capabilities.smart_search": {
     label: "Smart search",
@@ -1179,7 +1179,10 @@ export const INTROS = {
     all: "The git repository of this code agent, read-only.",
   },
   goal: {
-    all: "The goal of this code agent, its done criteria and its milestones.",
+    all: "The goal of this code agent, its done criteria and its status.",
+  },
+  plan: {
+    all: "The plan of this code agent: its plan steps and their waits.",
   },
   settings: {
     all: "The settings of the whole installation.",
@@ -1542,7 +1545,7 @@ export const NOTES = {
   contextGuess:
     "The app does not know the context window of this model, so it assumes 200,000 tokens.",
   goalPanel:
-    "The agent distils its goal from the operator instructions. Each done criterion quotes the part of the operator instructions that it serves. The milestones are the steps of the plan of the agent. Only the verifier marks the goal done: it checks each criterion against the operator instructions and the evidence.",
+    "The agent distils its goal from the operator instructions. Each done criterion quotes the part of the operator instructions that it serves. Only the verifier marks the goal done: it checks each criterion against the operator instructions and the evidence. The /plan view shows the plan.",
   goalNone:
     "The agent has no goal yet. The next turn distils it from the operator instructions.",
   goalStale:
@@ -1552,6 +1555,11 @@ export const NOTES = {
   goalDone: "The verifier accepted the goal as met.",
   goalBlocked: "The agent cannot go on without you",
   goalOff: "The goal capability of this agent is off.",
+  planPanel:
+    "The plan of the agent: a list of plan steps, each with a status. The plan persists across turns. A plan step can wait for time or outside data: the note says since when, and for what.",
+  planNone: "The agent has no plan steps.",
+  planOff:
+    "The Planning capability of this agent is off. The turns do not load or change the plan.",
   turnModel: "The model of this turn",
   stepModel: "This step ran on another model",
   transcriptReplyCut: "The chat shows only the start of this reply",

@@ -1424,7 +1424,7 @@ class GoalState:
             goal.idle_turns += 1
             if goal.idle_turns >= self.stall_turns:
                 await self._pause(
-                    goal, f"no milestone progress in {goal.idle_turns} turns"
+                    goal, f"no plan step completed in {goal.idle_turns} turns"
                 )
         await self.save()
         if goal.status != "active" or not ok:

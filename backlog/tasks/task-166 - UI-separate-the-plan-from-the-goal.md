@@ -1,9 +1,11 @@
 ---
 id: TASK-166
 title: 'UI: separate the plan from the goal'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-06 02:03'
+updated_date: '2026-12-06 02:16'
 labels:
   - frontend
   - code-agents
@@ -27,3 +29,23 @@ The operator wants the plan and the goal shown apart in the UI, and named 'plan'
 - [ ] #5 No UI text uses 'milestone'. Plan items are 'plan steps'. The help texts (Planning, Goal, goal_stall_turns, the views) use 'plan' and 'goal' consistently, and the Planning help no longer says the plan lasts one turn.
 - [ ] #6 Tests cover the new view, the route and the split groups; a changelog fragment exists.
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Back end: add GET api/agents/{id}/conversation/plan in code/transcript.py (steps with id, content, status, wait; progress; enabled = capabilities.planning; turn_numbers). Waits come from goal.json and join on the step content. Works with the goal capability off. Keep milestones/progress on the goal route.
+2. Change the stall reason text to 'no plan step completed in N turns' (operator-facing pin and goal view; not an agent prompt).
+3. Front end: PlanView type and query; Plan.tsx view; /plan slash command; the goal view drops the plan steps and the count.
+4. Split the tool group plan into goal (set_goal, claim_goal_done, report_blocked) and plan (plan tools, wait_for_milestone) in toolNames.ts and stepGroups.ts.
+5. help.ts: remove every 'milestone'; fix the Planning, Goal, goal_stall_turns, views and notes texts; add a test that no help text says 'milestone'.
+6. Tests (route, views, groups), docs/api.md, docs/design*.md if needed, changes/TASK-166.md.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Implemented. Back end: GET api/agents/{id}/conversation/plan in code/transcript.py; waits join from goal.json on the exact step text; completed or cancelled steps get no wait. The goal route keeps milestones/progress. Stall reason text is now 'no plan step completed in N turns' (operator pin and goal view; not an agent prompt).
+Tool groups: set_goal, claim_goal_done and report_blocked go to the goal group (a blocker escalated the goal). wait_for_milestone stays in the plan group (a wait marks one plan step); its label is 'Mark plan step waiting'.
+Front end: Plan.tsx (/plan view, count in its header), goal view without plan steps, help texts without 'milestone', goal_stall_turns help corrected (report_blocked removed by TASK-86; pin replies end an escalation; no idle count with Planning off).
+Tests: plan route (steps, waits, turn numbers, goal off, planning off, pipeline, other agent), Plan.test.tsx, views.test.ts, split groups in toolNames/stepGroups tests, help test that no text says milestone.
+<!-- SECTION:NOTES:END -->

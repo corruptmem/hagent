@@ -64,7 +64,7 @@ export const LIBRARY_SKILLS: LibrarySkill[] = [
   },
   {
     name: "writing-plans",
-    description: "Break a goal into milestones that span turns.",
+    description: "Break a goal into plan steps that span turns.",
     license: "MIT. LICENSE.txt has the full terms.",
   },
 ];

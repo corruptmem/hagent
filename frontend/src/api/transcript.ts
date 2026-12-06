@@ -303,8 +303,9 @@ export interface AgentGoal {
   set_at: string;
   idle_turns: number;
   /**
-   * The open milestones that wait for time or outside data, with the time
-   * and the turn of the first mark.
+   * The open plan steps that wait for time or outside data, with the time
+   * and the turn of the first mark. The file calls a plan step a
+   * "milestone". The plan view reads the waits from the plan route.
    */
   waits?: { milestone: string; reason: string; at: string; turn: number }[];
   /** The blocker that the agent reported (TASK-118), until progress. */
@@ -323,9 +324,34 @@ export interface GoalView {
   enabled: boolean;
   stall_turns: number;
   goal: AgentGoal | null;
-  milestones: { content: string; status: string }[];
-  progress: Record<string, number>;
   /** The per-agent number of each turn ID that the goal names (TASK-119). */
+  turn_numbers?: Record<string, number>;
+}
+
+/** The wait mark of an open plan step. */
+export interface PlanStepWait {
+  reason: string;
+  at: string;
+  turn: number;
+}
+
+/** One plan step: one item of the plan of the agent. */
+export interface PlanStep {
+  id: string;
+  content: string;
+  status: string;
+  wait: PlanStepWait | null;
+}
+
+/** `GET api/agents/{id}/conversation/plan` (TASK-166). */
+export interface PlanView {
+  agent_id: string;
+  /** `capabilities.planning`. */
+  enabled: boolean;
+  steps: PlanStep[];
+  /** The count of plan steps of each status, and `total`. */
+  progress: Record<string, number>;
+  /** The per-agent number of each turn ID of a wait. */
   turn_numbers?: Record<string, number>;
 }
 
@@ -344,8 +370,8 @@ export function turnVersion(
   return turn ? `${String(turn.id)}-${turn.status}` : "none";
 }
 
-/** The per-agent number of a turn that the goal names, else its ID. */
-export function goalTurn(view: GoalView, id: number): string {
+/** The per-agent number of a turn that the goal or the plan names, else its ID. */
+export function goalTurn(view: GoalView | PlanView, id: number): string {
   return String(view.turn_numbers?.[String(id)] ?? id);
 }
 
@@ -360,6 +386,7 @@ export const transcriptApi = {
   turn: (id: string, turn: number) =>
     request<TranscriptTurn>("GET", `${base(id)}/turns/${String(turn)}`),
   goal: (id: string) => request<GoalView>("GET", `${base(id)}/goal`),
+  plan: (id: string) => request<PlanView>("GET", `${base(id)}/plan`),
   resumeGoal: (id: string) =>
     request<{ agent_id: string; resumed_at: string }>(
       "POST",
@@ -379,6 +406,8 @@ export const transcriptKeys = {
   head: (id: string) => ["conversation", id, "head"] as const,
   goal: (id: string, version: string) =>
     ["conversation", id, "goal", version] as const,
+  plan: (id: string, version: string) =>
+    ["conversation", id, "plan", version] as const,
   turn: (id: string, turn: number) =>
     ["conversation", id, "turn", turn] as const,
   older: (id: string, start: number) =>
@@ -447,6 +476,17 @@ export const transcriptGoalQuery = (id: string, version: string) =>
     queryFn: () => transcriptApi.goal(id),
     // Keep the last goal on screen while the next version loads, so the
     // Goal tab does not blank on each turn start and end.
+    placeholderData: keepPreviousData,
+  });
+
+/**
+ * The plan of the agent (TASK-166). `version` names the newest turn and
+ * its status, so the plan loads again when a turn ends.
+ */
+export const transcriptPlanQuery = (id: string, version: string) =>
+  queryOptions({
+    queryKey: transcriptKeys.plan(id, version),
+    queryFn: () => transcriptApi.plan(id),
     placeholderData: keepPreviousData,
   });
 

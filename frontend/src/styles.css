@@ -1703,9 +1703,10 @@ summary:hover {
 }
 
 /* The one goal line above the chat of a code agent (TASK-145). */
-/* The Goal tab of a code agent: long criteria and quotes wrap at phone
-   width. */
-.goal-view {
+/* The goal and plan views of a code agent: long criteria, quotes and plan
+   steps wrap at phone width. */
+.goal-view,
+.plan-view {
   overflow-wrap: anywhere;
 }
 

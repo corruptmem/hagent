@@ -1578,7 +1578,8 @@ ID that Pydantic AI writes on each message of one run.
 | `GET api/agents/{id}/conversation?before=<turn ID>&limit=<n>` | One page of turns, oldest first. Without `before`, the page ends at the newest turn. With `before`, it ends at the turn before that one. `limit` is 1 to 30, default 10. |
 | `GET api/agents/{id}/conversation/turns/{turn_id}` | One turn, in the form of `turns` below. |
 | `GET api/agents/{id}/conversation/turns/{turn_id}/parts/{index}` | One part with each text up to 1,000,000 characters: `{"turn_id", "part"}`. |
-| `GET api/agents/{id}/conversation/goal` | The goal of the agent and the milestones of its plan (TASK-100). See "The goal" below. |
+| `GET api/agents/{id}/conversation/goal` | The goal of the agent (TASK-100). See "The goal" below. |
+| `GET api/agents/{id}/conversation/plan` | The plan of the agent: its plan steps and their waits (TASK-166). See "The plan" below. |
 | `POST api/agents/{id}/conversation/goal/resume` | End the escalation of the goal (TASK-109): the operator answers "needs operator". The app records the repository event `goal_resumed` and wakes the agent. The next turn makes the goal active again. Response `{"agent_id", "resumed_at"}`. Error 409 `goal_not_escalated` when the goal is not escalated. |
 
 The page:
@@ -1938,7 +1939,47 @@ changes them.
 - The detail of a `revised` event that changed the criteria holds the old
   criteria. A revision keeps the `waits` of open milestones and drops
   an open `claim`. The detail of the `revised` event then says so.
-- `progress` counts the milestones of each status.
+- `milestones` and `progress` are the plan steps and the count of each
+  status. They stay for compatibility. The UI reads the plan from the plan
+  route (see "The plan"), and the goal view shows no plan steps.
+
+#### The plan
+
+TASK-166. A **plan** is the list of plan steps of the agent. The harness
+`Planning` capability (`capabilities.planning`) gives the agent the plan
+tools. A **plan step** is one item of the plan: a text (`content`) and a
+status. The app keeps the plan in `.hagent/plan.json`. The plan persists
+across turns. The agent tools and the goal file call a plan step a
+"milestone". The route reads the plan file and the goal file. It never
+changes them. It works with the goal capability off.
+
+```json
+{
+  "agent_id": "<agent ID>",
+  "enabled": true,
+  "steps": [
+    {"id": "a1b2c3d4", "content": "Fit the model", "status": "completed", "wait": null},
+    {"id": "e5f6a7b8", "content": "Check a week", "status": "pending",
+     "wait": {"reason": "a week of readings", "at": "...", "turn": 5}}
+  ],
+  "progress": {"total": 2, "completed": 1, "pending": 1},
+  "turn_numbers": {"5": 3}
+}
+```
+
+- `enabled` is `capabilities.planning`. With it off, the turns load no
+  plan, but the route still shows the plan file.
+- `status` is `pending`, `in_progress`, `completed`, `cancelled` or
+  `blocked`, as the harness writes it.
+- `wait` is the wait mark of an open plan step (`wait_for_milestone`): the
+  reason, and when the first mark was set. The marks are in `waits` of the
+  goal file, so a step has a wait only when the goal file has a mark for
+  its exact text. A `completed` or `cancelled` step has no wait. With no
+  goal file, each `wait` is `null`.
+- `progress` counts the plan steps of each status, and `total` counts all
+  of them.
+- `turn_numbers` gives the number within the agent of each turn ID of a
+  wait, as on the goal route.
 
 ### Repository of a code agent
 
