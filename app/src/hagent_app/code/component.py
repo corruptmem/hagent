@@ -69,6 +69,7 @@ from hagent_app.code.waker import (
     DIRTY_CHECK_SECONDS,
     SCHEDULE_CHECK_SECONDS,
     TICK_SECONDS,
+    BudgetHolds,
     ChatRefusedError,
     ChatReply,
     WakeParts,
@@ -76,6 +77,7 @@ from hagent_app.code.waker import (
 )
 from hagent_app.outputs.store import new_context_id
 from hagent_app.providers.cache import CacheTable
+from hagent_app.providers.chat import current_shapes
 from hagent_app.providers.meter import current_operator
 from hagent_app.sandbox.service import SandboxUids, effective_limits
 from hagent_app.settings.model import (
@@ -204,6 +206,8 @@ class CodeComponent:
         # The rest of the budget that an operator turn of an agent pays from
         # (TASK-142): the installation budget only.
         self.operator_left: Callable[[str], Awaitable[Decimal | None]] | None = None
+        # The holds of the meter, for the budget check (TASK-164).
+        self.holds: BudgetHolds | None = None
         # The lifetime table of the providers, for the cost model of the
         # cache expiry compaction (TASK-99). Without it, the built-in table.
         self.cache_table: CacheTable | None = None
@@ -499,6 +503,8 @@ class CodeComponent:
         waker.starter = runner
         # The cache expiry compactions (TASK-99).
         waker.compactor = runner
+        # The estimate of the budget check of the holds (TASK-164).
+        waker.estimator = runner
         await self._prepare_histories(ctx, waker.starter)
         tick, schedule, dirty = self._wake_seconds
         self._track(self._every(tick, waker.tick, "the wake check"))
@@ -558,6 +564,7 @@ class CodeComponent:
                 events=self._events,
                 budget_left=self.budget_left,
                 operator_left=self.operator_left,
+                holds=self.holds,
                 stale_outputs=stale,
                 outages=lambda: ctx.states,
             )
@@ -763,9 +770,11 @@ class CodeComponent:
     def _track(self, coro: Any) -> None:
         """Run ``coro`` as a background task of the component. The task does
         not inherit ``current_operator``: an event listener can start it
-        inside an operator turn, and the task outlives the turn (TASK-142)."""
+        inside an operator turn, and the task outlives the turn (TASK-142).
+        It does not inherit ``current_shapes`` of a turn either (TASK-164)."""
         context = contextvars.copy_context()
         context.run(current_operator.set, None)
+        context.run(current_shapes.set, None)
         task = asyncio.get_running_loop().create_task(coro, context=context)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
@@ -891,6 +900,8 @@ class CodeComponent:
             return
         if waker is not None and event.action == "deleted":
             self._track(waker.stop_turn(event.id, "deleted"))
+            if waker.estimator is not None:
+                waker.estimator.forget(event.id)
         elif waker is not None and event.data.get("enabled") is False:
             self._track(waker.stop_turn(event.id, "disabled"))
         if event.action == "deleted":

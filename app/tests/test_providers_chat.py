@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Awaitable, Callable
 
 import pytest
 from hagent_app.providers import BudgetExceededError, MeteredModel
-from hagent_app.providers.chat import CHARS_PER_TOKEN
+from hagent_app.providers.chat import CHARS_PER_TOKEN, RequestShape, current_shapes
 from hagent_app.providers.reasoning import SummaryFallbackModel
 from helpers.fake_providers import Reply, fixture, route
 from helpers.providers_env import ProvidersEnv
@@ -102,6 +103,48 @@ async def test_reservation_uses_max_tokens(providers_env: StartEnv) -> None:
     agent = Agent(model, instructions="Answer in one word.")
     run = await agent.run("Name a primary colour.", model_settings={"max_tokens": 1})
     assert run.output == "Blue."
+
+
+async def test_a_refused_request_gives_its_shape_with_the_same_estimate(
+    providers_env: StartEnv,
+) -> None:
+    """TASK-164: the recorder of ``current_shapes`` gets the shape of each
+    request before the meter reserves, so a refused request gives it too.
+    Its estimate with the same history is the amount that the meter
+    refused, so the budget check and the real reservation cannot drift."""
+    env = await providers_env(agent_daily_budget_usd=0.001)
+    env.fake.reply(route("openai", "/responses"), Reply("chat-openai"))
+    model = env.component.chat_model("openai", "gpt-4o-mini", agent_id="a1")
+    shapes: list[RequestShape] = []
+    token = current_shapes.set(shapes.append)
+    try:
+        with pytest.raises(BudgetExceededError):
+            await _run(model, stream=False)
+    finally:
+        current_shapes.reset(token)
+    [refused] = shapes
+    assert refused.model is model
+    assert refused.params.instruction_parts is not None
+    prompt = refused.prompt()
+    assert prompt is not None
+
+    def needed(conn: sqlite3.Connection) -> int:
+        return int(conn.execute("SELECT needed_pusd FROM budget_holds").fetchone()[0])
+
+    # The first request of the run: no history, then the prompt.
+    assert refused.pusd([prompt]) == await env.db.run(needed)
+    # A longer history costs more, and a cap on the input costs less.
+    history: list[ModelMessage] = [
+        ModelRequest(parts=[UserPromptPart("x" * 30_000)]),
+        ModelResponse(parts=[TextPart("ok")]),
+        prompt,
+    ]
+    assert refused.pusd(history) > await env.db.run(needed)
+    assert refused.pusd(history, max_input_tokens=1) < refused.pusd(history)
+    # With no recorder, no shape.
+    with pytest.raises(BudgetExceededError):
+        await _run(model, stream=False)
+    assert len(shapes) == 1
 
 
 async def test_openai_cache_tokens_reach_the_record(providers_env: StartEnv) -> None:

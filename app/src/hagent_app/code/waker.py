@@ -86,10 +86,47 @@ conversation turn only for them:
   ``budget: ``). The refusal of the meter keeps the budget spent until
   it is free again (TASK-131): a new budget day, a higher budget or freed
   reservations. So no turn row starts while the budget stays spent, and
-  the ``resume`` of the stopped turn starts one turn when it is free. A
-  change of an agent or of the settings checks the pending wakes at once
+  the ``resume`` of the stopped turn starts one turn when it is free.
+  A change of an agent or of the settings checks the pending wakes at once
   (``code/component.py``), so a budget increase does not wait for the
   tick.
+- **Budget check** (TASK-164). With ``holds`` and an ``estimator``, each
+  tick checks the holds of the meter that are due
+  (``meter.HOLD_CHECK_INTERVAL``, 30 minutes from the refusal or the last
+  check) and whose budget has rest. The check starts no turn, makes no
+  provider call and writes no chat message. For each due hold, the
+  estimator estimates the first model call of the next turn of each
+  agent with a pending wake that pays from the budget
+  (``ConversationRunner.next_call_pusd``), with the model of the oldest
+  chat message of the wake (``first_model``), else the model of the
+  definition. The waker adds ``NEXT_CALL_MARGIN_PERCENT`` to each estimate:
+  the next turn prompt can be larger than the prompt of the known request.
+  The check classifies the agents first. It estimates only the pending
+  agents of a hold that can settle. It settles the hold of an agent before
+  the holds of its ancestors and of the installation. A pending agent is
+  ready when no other spent budget stops it: a budget with no rest, a hold
+  that is not due, or a hold that this check keeps. Per hold:
+
+  - An enabled code agent that pays from the budget runs a turn: the hold
+    stays as it is until the next tick.
+  - One or more known estimates of ready agents: their sum decides. The
+    same tick starts all ready agents, and they can all reserve before
+    the first call of one ends. The meter deletes the hold when the sum
+    fits the rest. Else the hold stays with the sum and the time of the
+    check. An agent with no known estimate (after an app start, before its
+    first turn) does not end a hold that a known estimate keeps.
+  - Only ready agents with no known estimate: the hold ends, as a plain
+    expiry.
+  - Code agents pay from the budget, but none is ready (no pending wake,
+    or another budget stops it): the hold stays as it is. It stays due, so
+    the first tick with a ready agent checks it.
+  - No enabled code agent pays from the budget (a pipeline or router
+    refusal): the hold ends, as a plain expiry.
+
+  The meter changes a hold only while its ``held_at`` is the time that the
+  check read (compare and set), so a refusal during the check is not lost.
+  The hold stays in ``spent_budgets`` until a check deletes it, so the
+  repair issue does not flap.
 - **Operator turns** (TASK-142). While only the budget of the agent or of
   an ancestor is spent and the installation budget is free
   (``operator_left``), the flagged chat messages start an operator turn.
@@ -146,7 +183,12 @@ from hagent_app.code.message_model import (
 from hagent_app.code.wake_store import FingerprintRow
 from hagent_app.code.wakes import DAY, Failure, Wake, WarningEntry, admit
 from hagent_app.providers.errors import provider_request_id
-from hagent_app.providers.meter import OperatorTurn, current_operator
+from hagent_app.providers.meter import (
+    DueHold,
+    OperatorTurn,
+    SpentBudget,
+    current_operator,
+)
 from hagent_app.storage.database import transaction
 
 if TYPE_CHECKING:
@@ -317,6 +359,72 @@ class _ChatWait:
             _LOG.exception("the hold signal of a chat message failed")
 
 
+# The margin on the estimate of the next call at a budget check (TASK-164,
+# review N5): the next turn prompt gets the update events, the state and
+# the open requests of its own time, so it can be larger than the prompt of
+# the known request. The waker does not build the real prompt: that build
+# reads and changes the turn state.
+NEXT_CALL_MARGIN_PERCENT = 10
+
+
+@dataclass
+class _Payer:
+    """An enabled code agent that pays from a due hold, at the budget check
+    (TASK-164). ``state`` is ``busy`` (it runs a turn), ``idle`` (no
+    pending wake, or another spent budget stops it) or ``pending``.
+    ``depth`` is the number of budgets it pays from, from the hold to the
+    installation, by due hold."""
+
+    agent: Agent
+    state: str
+    depth: dict[str | None, int]
+
+
+def _hold_depth(hold: DueHold, payers: Sequence[_Payer]) -> int:
+    """The depth of ``hold`` in the budget chain of its agents: the
+    budget of an agent before the budgets of its ancestors, the
+    installation last. 0 when no code agent pays from it."""
+    found = [p.depth[hold.payer] for p in payers if hold.payer in p.depth]
+    return max(found, default=0)
+
+
+class BudgetHolds(Protocol):
+    """The holds of the meter (TASK-164, ``providers/meter.py``)."""
+
+    async def due_holds(self) -> list[DueHold]:
+        """The holds that are due for a budget check."""
+        ...
+
+    async def payers(self, agent_id: str) -> list[str | None]:
+        """The budgets that the calls of ``agent_id`` pay from."""
+        ...
+
+    async def spent_budgets(self, agent_id: str) -> Sequence[SpentBudget]:
+        """The spent budgets that stop the calls of ``agent_id``."""
+        ...
+
+    async def settle_hold(self, hold: DueHold, needed_pusd: int | None) -> bool | None:
+        """Delete the hold when ``needed_pusd`` fits or is ``None``, else
+        store it. ``None`` when a newer refusal changed the hold."""
+        ...
+
+
+class CallEstimator(Protocol):
+    """Estimates the first call of the next turn (TASK-164). The
+    conversation runner binds it."""
+
+    async def next_call_pusd(
+        self, agent: Agent, model: Mapping[str, Any] | None
+    ) -> int | None:
+        """The reservation of the call in pico-USD with the model choice
+        ``model`` (else the model of the definition), or ``None``."""
+        ...
+
+    def forget(self, agent_id: str) -> None:
+        """Drop what the estimator keeps of a deleted agent."""
+        ...
+
+
 class TurnStarter(Protocol):
     """Runs one conversation turn (TASK-66.8.2 binds the runner)."""
 
@@ -359,6 +467,8 @@ class WakeParts:
       current mode (TASK-126), or ``None`` to check none.
     - ``outages``: the HA outage view of the state cache, or ``None``
       (TASK-136).
+    - ``holds``: the holds of the meter, for the budget check (TASK-164),
+      or ``None`` to check none.
     - ``now``: the clock (tests set it).
     """
 
@@ -374,6 +484,7 @@ class WakeParts:
         Callable[[Agent, datetime], Awaitable[Sequence[StaleOutput]]] | None
     ) = None
     outages: Callable[[], OutageView | None] = lambda: None
+    holds: BudgetHolds | None = None
     now: Callable[[], datetime] = lambda: datetime.now(UTC)
 
 
@@ -897,6 +1008,8 @@ class Waker:
         self.parts = parts
         self.starter: TurnStarter | None = None
         self.compactor: CacheCompactor | None = None
+        # The estimate of the budget check (TASK-164).
+        self.estimator: CallEstimator | None = None
         self._reader = AgentReader(parts.db)
         self._states: dict[str, _State] = {}
         self._blocked: dict[str, tuple[str, ...]] = {}
@@ -1958,8 +2071,97 @@ class Waker:
         if not self.enabled() or self.starter is None:
             return
         agents = await self.parts.db.run(wake_store.pending_agents)
+        try:
+            await self.check_holds(agents)
+        except Exception:
+            _LOG.exception("the budget check of the holds failed")
         for agent_id in agents:
             await self.maybe_start(agent_id)
+
+    async def check_holds(self, pending: Sequence[str]) -> None:
+        """The budget check of each due hold (TASK-164, module docstring).
+        ``pending`` are the agents with a pending wake.
+
+        The check classifies the agents first and estimates only the
+        pending agents of a hold that can settle (review N3). It settles
+        the holds of the agents before the holds of their ancestors and of
+        the installation. A pending agent whose hold stays counts as idle
+        for the wider holds: it cannot start on this tick."""
+        holds = self.parts.holds
+        if holds is None:
+            return
+        due = await holds.due_holds()
+        if not due:
+            return
+        payers = await self._hold_payers(holds, due, set(pending))
+        stopped: set[str] = set()
+        estimates: dict[str, int | None] = {}
+        for hold in sorted(due, key=lambda h: _hold_depth(h, payers), reverse=True):
+            mine = [p for p in payers if hold.payer in p.depth]
+            if any(p.state == "busy" for p in mine):
+                stopped.update(p.agent.id for p in mine)
+                continue
+            ready = [
+                p for p in mine if p.state == "pending" and p.agent.id not in stopped
+            ]
+            if mine and not ready:
+                continue
+            for p in ready:
+                if p.agent.id not in estimates:
+                    estimates[p.agent.id] = await self._next_call(p.agent)
+            known = [e for p in ready if (e := estimates[p.agent.id]) is not None]
+            needed = sum(known) if known else None
+            result = await holds.settle_hold(hold, needed)
+            if result is not True:
+                stopped.update(p.agent.id for p in ready)
+            _LOG.info(
+                "budget check of the hold of %s: next calls %s pico-USD, %s",
+                hold.payer or "the installation",
+                needed,
+                "skipped (a newer refusal)"
+                if result is None
+                else ("cleared" if result else "kept"),
+            )
+
+    async def _hold_payers(
+        self, holds: BudgetHolds, due: Sequence[DueHold], pending: set[str]
+    ) -> list[_Payer]:
+        """The enabled code agents that pay from a due hold, classified
+        with no estimate. A pending agent that another spent budget stops
+        (a budget with no rest, or a hold that is not due) is idle: it
+        cannot start on this tick, so it does not count in the sum."""
+        keys = {h.payer for h in due}
+        found: list[_Payer] = []
+        for agent in await self._code_agents():
+            chain = await holds.payers(agent.id)
+            depth = {p: len(chain) - i for i, p in enumerate(chain) if p in keys}
+            if not depth:
+                continue
+            if self.running(agent.id):
+                state = "busy"
+            elif agent.id not in pending or any(
+                b.agent_id not in keys for b in await holds.spent_budgets(agent.id)
+            ):
+                state = "idle"
+            else:
+                state = "pending"
+            found.append(_Payer(agent, state, depth))
+        return found
+
+    async def _next_call(self, agent: Agent) -> int | None:
+        """The estimate of the first call of the next turn of ``agent``
+        with the margin, or ``None`` when the estimator does not know it.
+        The model is the choice of the oldest chat message of the pending
+        wake, as ``maybe_start`` takes it, else the model of the
+        definition."""
+        estimator = self.estimator
+        if estimator is None:
+            return None
+        row = await self.parts.db.run(lambda c: wake_store.load(c, agent.id))
+        estimate = await estimator.next_call_pusd(agent, first_model(row.wake))
+        if estimate is None:
+            return None
+        return estimate * (100 + NEXT_CALL_MARGIN_PERCENT) // 100
 
     async def check_attempts(self) -> None:
         """Close the fix attempts of each agent that stayed quiet."""

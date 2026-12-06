@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -35,6 +35,7 @@ from hagent_app.code.waker import (
     MAX_GOAL_FOLLOW_UPS,
     MAX_REQUEUES,
     MAX_RESUMES,
+    NEXT_CALL_MARGIN_PERCENT,
     TurnOutcome,
     WakeParts,
     Waker,
@@ -57,8 +58,8 @@ from hagent_app.http.events import ChangeEvent, ChangeEvents
 from hagent_app.link.protocol import agent_snapshot
 from hagent_app.providers import BudgetExceededError, CallSpec, TokenUsage
 from hagent_app.providers.config import ProvidersConfig
-from hagent_app.providers.meter import Meter
-from hagent_app.providers.prices import PriceTable
+from hagent_app.providers.meter import HOLD_CHECK_INTERVAL, Meter
+from hagent_app.providers.prices import PriceTable, to_pusd
 from hagent_app.repos.service import RepoService
 from hagent_app.storage import Database
 from helpers.code import CODE_DEFINITION, Rig, make_rig
@@ -1769,10 +1770,52 @@ class _NoKeys:
 _MILLION = TokenUsage(input_tokens=1_000_000)
 
 
+class _Estimates:
+    """The estimator of the budget check (TASK-164), as the conversation
+    runner behaves: an agent has an estimate only after one of its turns
+    sent a model request, ok or refused. Each turn of the fake starter of
+    ``_meter_env`` does (``ran``). ``seen`` gives an agent the shape of a
+    turn from before the test. The estimate is what a turn reserves (USD
+    0.15), or the amount that ``seen`` gives. The waker adds the margin.
+    ``checked`` and ``models`` record each estimate and its model choice.
+    ``during`` runs inside each estimate (a race, review N1)."""
+
+    def __init__(self, meter: Meter) -> None:
+        self.meter = meter
+        self.pusd: dict[str, int] = {}
+        self.checked: list[str] = []
+        self.models: list[Mapping[str, Any] | None] = []
+        self.during: Callable[[], Awaitable[None]] | None = None
+
+    def seen(self, agent_id: str, usd: str | None = None) -> None:
+        self.pusd[agent_id] = (
+            self.meter.estimate(_meter_spec(agent_id), _MILLION)[0]
+            if usd is None
+            else to_pusd(Decimal(usd))
+        )
+
+    def ran(self, agent_id: str) -> None:
+        if agent_id not in self.pusd:
+            self.seen(agent_id)
+
+    async def next_call_pusd(
+        self, agent: Agent, model: Mapping[str, Any] | None
+    ) -> int | None:
+        self.checked.append(agent.id)
+        self.models.append(model)
+        if self.during is not None:
+            await self.during()
+        return self.pusd.get(agent.id)
+
+    def forget(self, agent_id: str) -> None:
+        self.pusd.pop(agent_id, None)
+
+
 def _meter_env(env: Env, **config: Any) -> Meter:
     """Bind a real meter to the waker as the app does (TASK-131): each turn
     reserves USD 0.15, and ``budget_left`` is 0 while a budget of the agent
-    is spent."""
+    is spent. The budget check of the holds (TASK-164) uses the meter and
+    an ``_Estimates`` (``_estimates``)."""
     meter = Meter(env.db, ProvidersConfig(**config), PriceTable(), _NoKeys(), env.clock)
 
     async def budget_left(agent_id: str) -> Decimal | None:
@@ -1780,8 +1823,11 @@ def _meter_env(env: Env, **config: Any) -> Meter:
             return Decimal(0)
         return (await meter.budget_state(agent_id)).remaining_usd
 
+    estimates = _Estimates(meter)
+
     async def starter(agent: Agent, wake: Wake, turn_id: int) -> TurnOutcome:
         env.starter.turns.append((agent.id, wake, turn_id))
+        estimates.ran(agent.id)
         try:
             async with meter.call(_meter_spec(agent.id), _MILLION) as call:
                 call.complete(_MILLION)
@@ -1790,8 +1836,16 @@ def _meter_env(env: Env, **config: Any) -> Meter:
         return TurnOutcome()
 
     env.waker.parts.budget_left = budget_left
+    env.waker.parts.holds = meter
+    env.waker.estimator = estimates
     env.waker.starter = starter
     return meter
+
+
+def _estimates(env: Env) -> _Estimates:
+    found = env.waker.estimator
+    assert isinstance(found, _Estimates)
+    return found
 
 
 def _meter_spec(agent_id: str | None) -> CallSpec:
@@ -1819,10 +1873,12 @@ async def test_a_small_budget_rest_starts_no_failed_turns(env: Env) -> None:
     await env.waker.trigger(agent.id, {"id": "r1"})
     assert len(await env.turn()) == 1
     assert (await env.pending(agent)).resume is not None
+    # The budget checks (TASK-164) find that the next turn does not fit.
     for _ in range(12):
         env.clock.advance(minutes=5)
         assert await env.turn() == []
     assert await _turn_rows(env, agent) == 1
+    assert _estimates(env).checked == [agent.id, agent.id]
     # The operator raises the budget of the agent.
     meter.set_agent_budgets({agent.id: 1.0})
     [(_, wake, _)] = await env.turn()
@@ -1854,6 +1910,417 @@ async def test_a_spent_installation_budget_starts_no_failed_turns(
     assert "resume" in wake.kinds()
     assert await env.turn() == []
     assert await _turn_rows(env, agent) == 2
+
+
+async def _stale_hold(
+    env: Env, meter: Meter, payer: str | None, needed_usd: str
+) -> None:
+    """Store a refusal of the budget of ``payer`` (an agent, or ``None`` for
+    the installation) that needed ``needed_usd``, as a refusal under an
+    older, higher estimate or of a larger call did (TASK-164)."""
+    day = meter.today()
+    now = env.clock().isoformat()
+    needed = to_pusd(Decimal(needed_usd))
+    key = "installation" if payer is None else f"agent:{payer}"
+    await env.db.run(
+        lambda c: c.execute(
+            "INSERT INTO budget_holds (payer, budget_day, needed_pusd, held_at)"
+            " VALUES (?, ?, ?, ?)",
+            (key, day, needed, now),
+        )
+    )
+
+
+async def _chat_rows(env: Env, agent: Agent) -> int:
+    return int(
+        await env.db.run(
+            lambda c: c.execute(
+                "SELECT COUNT(*) FROM code_chat_posts WHERE agent_id = ?",
+                (agent.id,),
+            ).fetchone()[0]
+        )
+    )
+
+
+async def _held_until_check(env: Env, agent: Agent) -> None:
+    """No turn row and no budget check until ``HOLD_CHECK_INTERVAL``."""
+    for _ in range(5):
+        assert await env.turn() == []
+        env.clock.advance(minutes=5)
+    assert await env.turn() == []
+    assert await _turn_rows(env, agent) == 0
+    assert _estimates(env).checked == []
+    env.clock.advance(seconds=int(HOLD_CHECK_INTERVAL.total_seconds()) - 25 * 60)
+
+
+async def _hold_row(env: Env, payer: str | None) -> tuple[int, str] | None:
+    key = "installation" if payer is None else f"agent:{payer}"
+    row = await env.db.run(
+        lambda c: c.execute(
+            "SELECT needed_pusd, held_at FROM budget_holds WHERE payer = ?", (key,)
+        ).fetchone()
+    )
+    return None if row is None else (int(row[0]), str(row[1]))
+
+
+def _with_margin(usd: str) -> Decimal:
+    """The estimate of ``usd`` with the margin of the waker (review N5)."""
+    return Decimal(usd) * (100 + NEXT_CALL_MARGIN_PERCENT) / 100
+
+
+async def test_a_budget_check_clears_a_stale_hold_and_the_turn_starts(
+    env: Env,
+) -> None:
+    """TASK-164, the live case: a refusal of today needed more than the
+    whole rest (USD 0.85), but the next turn needs USD 0.15 (with the
+    margin, 0.165). The hold stays until the budget check. The check starts
+    no turn: it clears the hold, and then the turn starts and fits."""
+    agent = await env.agent()
+    meter = _meter_env(env, agent_daily_budget_usd=1.0)
+    _estimates(env).seen(agent.id)
+    async with meter.call(_meter_spec(agent.id), _MILLION) as call:
+        call.complete(_MILLION)  # USD 0.15 of 1.00
+    await _stale_hold(env, meter, agent.id, "2.00")
+    await env.waker.trigger(agent.id, {"id": "r1"})
+    await _held_until_check(env, agent)
+    await env.waker.check_holds([agent.id])
+    assert _estimates(env).checked == [agent.id]
+    # A trigger has no model choice: the model of the definition.
+    assert _estimates(env).models == [None]
+    assert await meter.spent_budgets(agent.id) == []
+    assert await _turn_rows(env, agent) == 0
+    [(_, wake, _)] = await env.turn()
+    assert wake.kinds() == ["trigger"]
+    assert (await env.pending(agent)).empty()
+
+
+async def test_a_budget_check_keeps_a_hold_that_still_does_not_fit(
+    env: Env,
+) -> None:
+    """TASK-164: the next turn still does not fit. The check keeps the hold
+    with the new estimate. No turn row starts, and the chat gets no new
+    message: a held chat message stays pending. The check prices the model
+    of the chat message (review S2)."""
+    agent = await env.agent()
+    meter = _meter_env(env, agent_daily_budget_usd=0.20)
+    _estimates(env).seen(agent.id)
+    async with meter.call(_meter_spec(agent.id), _MILLION) as call:
+        call.complete(_MILLION)  # USD 0.15 of 0.20
+    await _stale_hold(env, meter, agent.id, "2.00")
+    choice = {"provider": "openai", "model": "gpt-4o-mini", "reasoning_effort": "low"}
+    future = await env.waker.send_chat(agent.id, "inv-1", "hello", model=choice)
+    await env.waker.idle()
+    chats = await _chat_rows(env, agent)
+    await _held_until_check(env, agent)
+    for _ in range(MAX_REQUEUES + 3):
+        assert await env.turn() == []
+        env.clock.advance(seconds=int(HOLD_CHECK_INTERVAL.total_seconds()))
+    assert await env.turn() == []
+    assert len(_estimates(env).checked) == MAX_REQUEUES + 4
+    assert _estimates(env).models[0] == choice
+    [spent] = await meter.spent_budgets(agent.id)
+    assert spent.needed_usd == _with_margin("0.15")
+    assert await _turn_rows(env, agent) == 0
+    assert await _chat_rows(env, agent) == chats
+    assert not future.done()
+    assert len((await env.pending(agent)).chat) == 1
+    # A higher budget frees the message at once, with no check.
+    meter.set_agent_budgets({agent.id: 1.0})
+    [(_, wake, _)] = await env.turn()
+    assert "chat" in wake.kinds()
+    assert (await future).ok
+
+
+async def test_a_budget_check_clears_a_hold_of_an_ancestor(env: Env) -> None:
+    """TASK-164: the parent budget holds a sub-agent. The check estimates
+    the next call of the sub-agent against the parent budget. The store
+    makes no code sub-agent today; the test sets the parent directly, as
+    the TASK-142 tests do, because the meter and the check are generic."""
+    parent = await env.agent()
+    child = await env.agent(name="child")
+    await env.db.run(
+        lambda c: c.execute(
+            "UPDATE agents SET parent_agent_id = ? WHERE id = ?", (parent.id, child.id)
+        )
+    )
+    meter = _meter_env(env, agent_daily_budget_usd=1.0)
+    _estimates(env).seen(child.id)
+    await _stale_hold(env, meter, parent.id, "2.00")
+    await env.waker.trigger(child.id, {"id": "r1"})
+    await _held_until_check(env, child)
+    [(agent_id, _, _)] = await env.turn()
+    assert agent_id == child.id
+    assert _estimates(env).checked == [child.id]
+    assert await meter.spent_budgets(child.id) == []
+
+
+async def test_a_budget_check_of_the_installation_waits_for_the_sum_of_the_calls(
+    env: Env,
+) -> None:
+    """TASK-164: an installation hold stops two agents. The check clears it
+    only when the next calls of both fit together (re-review S1: the same
+    tick starts both), so no turn starts only to be refused. The trade-off
+    (review N3): the small agent waits behind the large one."""
+    small = await env.agent()
+    large = await env.agent(name="large")
+    meter = _meter_env(
+        env, agent_daily_budget_usd=5.0, installation_daily_budget_usd=1.0
+    )
+    await _stale_hold(env, meter, None, "2.00")
+    estimates = _estimates(env)
+    estimates.seen(small.id)
+    estimates.seen(large.id, "1.50")
+    await env.waker.trigger(small.id, {"id": "r1"})
+    await env.waker.trigger(large.id, {"id": "r2"})
+    await _held_until_check(env, small)
+    assert await env.turn() == []
+    assert sorted(estimates.checked) == sorted([small.id, large.id])
+    [spent] = await meter.spent_budgets(small.id)
+    assert spent.scope == "installation"
+    assert spent.needed_usd == _with_margin("1.50") + _with_margin("0.15")
+    # The large agent no longer needs as much: the next check clears it.
+    estimates.seen(large.id, "0.50")
+    env.clock.advance(seconds=int(HOLD_CHECK_INTERVAL.total_seconds()))
+    started = {agent_id for agent_id, _, _ in await env.turn()}
+    assert started == {small.id, large.id}
+
+
+async def test_calls_that_each_fit_but_not_together_keep_a_shared_hold(
+    env: Env,
+) -> None:
+    """Re-review S1: the next call of each agent fits the rest of the
+    installation budget, but the same tick starts both turns, and both
+    first calls reserve before one ends. Their sum does not fit, so the
+    hold stays with the sum as the needed amount, and no turn starts. The
+    hold clears when the sum fits."""
+    first = await env.agent()
+    second = await env.agent(name="second")
+    meter = _meter_env(
+        env, agent_daily_budget_usd=5.0, installation_daily_budget_usd=1.0
+    )
+    await _stale_hold(env, meter, None, "2.00")
+    estimates = _estimates(env)
+    estimates.seen(first.id, "0.50")
+    estimates.seen(second.id, "0.50")
+    await env.waker.trigger(first.id, {"id": "r1"})
+    await env.waker.trigger(second.id, {"id": "r2"})
+    await _held_until_check(env, first)
+    assert _with_margin("0.50") < Decimal("1.00")
+    assert await env.turn() == []
+    [spent] = await meter.spent_budgets(first.id)
+    assert spent.scope == "installation"
+    assert spent.needed_usd == 2 * _with_margin("0.50")
+    assert await _turn_rows(env, first) == 0
+    assert await _turn_rows(env, second) == 0
+    estimates.seen(second.id, "0.30")
+    env.clock.advance(seconds=int(HOLD_CHECK_INTERVAL.total_seconds()))
+    started = {agent_id for agent_id, _, _ in await env.turn()}
+    assert started == {first.id, second.id}
+
+
+async def test_an_agent_that_another_budget_stops_does_not_count(
+    env: Env,
+) -> None:
+    """Re-review S1 (sum): agent B has its own hold that is not due, so B
+    cannot start on this tick. Its estimate does not count in the sum of
+    the installation hold, so A is not starved: the installation hold
+    clears, A starts, and B waits for its own hold."""
+    first = await env.agent()
+    second = await env.agent(name="second")
+    meter = _meter_env(
+        env, agent_daily_budget_usd=5.0, installation_daily_budget_usd=1.0
+    )
+    await _stale_hold(env, meter, None, "2.00")
+    estimates = _estimates(env)
+    estimates.seen(first.id, "0.50")
+    estimates.seen(second.id, "0.50")
+    await env.waker.trigger(first.id, {"id": "r1"})
+    await env.waker.trigger(second.id, {"id": "r2"})
+    await _held_until_check(env, first)
+    # A refusal of the own budget of B, now: not due for a check.
+    await _stale_hold(env, meter, second.id, "9.00")
+    started = {agent_id for agent_id, _, _ in await env.turn()}
+    assert started == {first.id}
+    assert estimates.checked == [first.id]
+    assert await _hold_row(env, None) is None
+    assert await _hold_row(env, second.id) is not None
+
+
+async def test_an_agent_hold_settles_before_the_installation_hold(
+    env: Env,
+) -> None:
+    """Re-review S1 (sum): both the own hold of agent B and the
+    installation hold are due. The check settles the hold of B first. B
+    still does not fit its own budget, so B cannot start, and its estimate
+    does not count for the installation hold: A starts."""
+    first = await env.agent()
+    second = await env.agent(name="second")
+    meter = _meter_env(
+        env, agent_daily_budget_usd=5.0, installation_daily_budget_usd=1.0
+    )
+    await _stale_hold(env, meter, None, "2.00")
+    await _stale_hold(env, meter, second.id, "9.00")
+    estimates = _estimates(env)
+    estimates.seen(first.id, "0.50")
+    estimates.seen(second.id, "6.00")
+    await env.waker.trigger(first.id, {"id": "r1"})
+    await env.waker.trigger(second.id, {"id": "r2"})
+    await _held_until_check(env, first)
+    started = {agent_id for agent_id, _, _ in await env.turn()}
+    assert started == {first.id}
+    assert await _hold_row(env, None) is None
+    kept = await _hold_row(env, second.id)
+    assert kept is not None
+    assert kept[0] == to_pusd(_with_margin("6.00"))
+
+
+async def test_a_hold_that_cannot_settle_gets_no_estimate(env: Env) -> None:
+    """Re-review N3: an agent that pays from the due hold runs a turn, so
+    the hold stays as it is until the next tick. The check makes no
+    estimate for it. A hold with only idle agents gets no estimate
+    either."""
+    busy = await env.agent()
+    waiting = await env.agent(name="waiting")
+    meter = _meter_env(
+        env, agent_daily_budget_usd=5.0, installation_daily_budget_usd=1.0
+    )
+    await _stale_hold(env, meter, None, "2.00")
+    estimates = _estimates(env)
+    estimates.seen(waiting.id, "0.10")
+    await env.waker.trigger(waiting.id, {"id": "r1"})
+    await _held_until_check(env, waiting)
+    before = await _hold_row(env, None)
+    env.waker.running = lambda agent_id: agent_id == busy.id  # type: ignore[method-assign]
+    await env.waker.check_holds([waiting.id])
+    assert estimates.checked == []
+    assert await _hold_row(env, None) == before
+    # Only idle agents: no estimate, the hold stays as it is.
+    env.waker.running = lambda agent_id: agent_id == ""  # type: ignore[method-assign]
+    await env.waker.check_holds([])
+    assert estimates.checked == []
+    assert await _hold_row(env, None) == before
+
+
+async def test_an_agent_with_no_estimate_does_not_end_a_shared_hold(
+    env: Env,
+) -> None:
+    """Review B1: agent A was refused by the installation budget, so its
+    shape is known. Agent B never ran a turn since the app start, so the
+    estimator has no estimate for it. B does not end the hold that the
+    estimate of A keeps. No turn starts only to be refused."""
+    first = await env.agent()
+    second = await env.agent(name="second")
+    meter = _meter_env(
+        env, agent_daily_budget_usd=5.0, installation_daily_budget_usd=1.0
+    )
+    await _stale_hold(env, meter, None, "2.00")
+    estimates = _estimates(env)
+    estimates.seen(first.id, "1.50")
+    await env.waker.trigger(first.id, {"id": "r1"})
+    await env.waker.trigger(second.id, {"id": "r2"})
+    await _held_until_check(env, first)
+    for _ in range(3):
+        assert await env.turn() == []
+        env.clock.advance(seconds=int(HOLD_CHECK_INTERVAL.total_seconds()))
+    assert sorted(set(estimates.checked)) == sorted([first.id, second.id])
+    [spent] = await meter.spent_budgets(second.id)
+    # The sum of the known estimates: the second agent adds nothing.
+    assert spent.needed_usd == _with_margin("1.50")
+    assert await _turn_rows(env, first) == 0
+    assert await _turn_rows(env, second) == 0
+    # The known call fits now: the check clears the hold. B has no
+    # estimate, so it takes its chance with A (documented).
+    estimates.seen(first.id, "0.50")
+    started = {agent_id for agent_id, _, _ in await env.turn()}
+    assert started == {first.id, second.id}
+
+
+async def test_a_budget_check_with_no_estimate_ends_the_hold(env: Env) -> None:
+    """TASK-164: no pending agent that pays from the hold has an estimate
+    (no turn of it sent a request since the app start). The hold ends at
+    its check, as a plain expiry."""
+    agent = await env.agent()
+    meter = _meter_env(env, agent_daily_budget_usd=1.0)
+    await _stale_hold(env, meter, agent.id, "2.00")
+    await env.waker.trigger(agent.id, {"id": "r1"})
+    await _held_until_check(env, agent)
+    assert len(await env.turn()) == 1
+    assert _estimates(env).checked == [agent.id]
+
+
+async def test_a_held_agent_with_no_wake_keeps_its_hold(env: Env) -> None:
+    """Review N2: the held agent has no pending wake at the check, so there
+    is no estimate. The hold stays as it is: no expiry for that reason
+    alone. It stays due, so the first tick with a wake checks it."""
+    agent = await env.agent()
+    meter = _meter_env(env, agent_daily_budget_usd=1.0)
+    _estimates(env).seen(agent.id)
+    await _stale_hold(env, meter, agent.id, "2.00")
+    before = await _hold_row(env, agent.id)
+    env.clock.advance(seconds=int(HOLD_CHECK_INTERVAL.total_seconds()) * 3)
+    assert await env.turn() == []
+    assert await _hold_row(env, agent.id) == before
+    assert _estimates(env).checked == []
+    await env.waker.trigger(agent.id, {"id": "r1"})
+    [(_, wake, _)] = await env.turn()
+    assert wake.kinds() == ["trigger"]
+    assert _estimates(env).checked == [agent.id]
+
+
+async def test_a_budget_check_ends_a_hold_that_stops_no_code_agent(
+    env: Env,
+) -> None:
+    """TASK-164: no enabled code agent pays from the held budget (here, a
+    refusal of a pipeline agent). The hold ends at its check."""
+    agent = await env.agent()
+    meter = _meter_env(env, agent_daily_budget_usd=1.0)
+    await _stale_hold(env, meter, "pipeline-1", "2.00")
+    env.clock.advance(seconds=int(HOLD_CHECK_INTERVAL.total_seconds()))
+    assert await _hold_row(env, "pipeline-1") is not None
+    assert await env.turn() == []
+    assert await _hold_row(env, "pipeline-1") is None
+    assert _estimates(env).checked == []
+    assert await meter.spent_budgets(agent.id) == []
+
+
+async def test_a_refusal_during_the_check_is_not_lost(env: Env) -> None:
+    """Review N1: a call of the held budget is refused while the check
+    estimates. The refusal sets a newer hold. The check then changes
+    nothing: the hold of the refusal stays."""
+    agent = await env.agent()
+    meter = _meter_env(env, agent_daily_budget_usd=1.0)
+    estimates = _estimates(env)
+    estimates.seen(agent.id)
+    await _stale_hold(env, meter, agent.id, "2.00")
+    await env.waker.trigger(agent.id, {"id": "r1"})
+    env.clock.advance(seconds=int(HOLD_CHECK_INTERVAL.total_seconds()))
+    big = TokenUsage(input_tokens=10_000_000)
+
+    async def refuse() -> None:
+        env.clock.advance(seconds=1)
+        with pytest.raises(BudgetExceededError):
+            async with meter.call(_meter_spec(agent.id), big):
+                pass
+
+    estimates.during = refuse
+    await env.waker.check_holds([agent.id])
+    row = await _hold_row(env, agent.id)
+    assert row is not None
+    assert row[0] == meter.estimate(_meter_spec(agent.id), big)[0]
+    assert row[1] == env.clock().isoformat()
+
+
+async def test_a_restart_clears_a_hold_of_today(env: Env) -> None:
+    """TASK-164: the start of the app (``clear_reservations``) deletes the
+    refusals of today, so the turn starts at once."""
+    agent = await env.agent()
+    meter = _meter_env(env, agent_daily_budget_usd=1.0)
+    await _stale_hold(env, meter, agent.id, "2.00")
+    await env.waker.trigger(agent.id, {"id": "r1"})
+    assert await env.turn() == []
+    await meter.clear_reservations()
+    [(_, wake, _)] = await env.turn()
+    assert wake.kinds() == ["trigger"]
 
 
 async def test_a_turn_that_fails_for_another_reason_does_not_resume(

@@ -3702,6 +3702,84 @@ keys to HA and never writes them to logs.
   the model (TASK-163).
 - A refused reservation names the budget that refused it, with its spend,
   its open reservations, its limit and the amount that did not fit.
+- A budget is spent while its rest is 0 or less. A refused reservation
+  also holds its budget: while the rest is smaller than the refused
+  amount, the budget counts as spent, and no turn starts only to fail at
+  its first call (TASK-131).
+- A budget check ends a hold (TASK-164). A hold is due for a check 30
+  minutes (`HOLD_CHECK_INTERVAL`) after the refusal or after the last
+  check, while the budget has rest. The waker runs the check on its tick.
+  The check starts no turn, makes no provider call and writes no chat
+  message.
+- A request shape is one model request as the meter sees it: the model,
+  the messages, the settings, the tools, the instruction parts and the
+  meter purpose. Each model request gives its shape to the recorder of the
+  turn before the meter reserves. So an ok request and a refused request
+  each give it. For each code agent, the runner keeps the shapes of the
+  newest turn that sent a model request, whatever its outcome and whoever
+  started it (also an operator turn). It keeps the first turn request of
+  the turn and a compaction summary request when that is the first request
+  of the turn. A kept turn shape holds only its prompt request, and a kept
+  summary shape holds no messages: the check prices each shape with the
+  current history. A request of another agent does not count. The shapes
+  live in memory, because an app start deletes all holds.
+- The check estimates the first model calls of the next turn of each code
+  agent with a pending wake that pays from the budget. It prices the kept
+  turn request with the history that the next turn sends and with the turn
+  prompt of the shape. The model is the model of the oldest chat message
+  of the wake, else the model of the definition. Another model than the
+  model of the shape reprices the same request with the prices, cache
+  premium and context window of that model. When the history is above the
+  compaction limit, the turn starts with a summary call, and the meter
+  settles it before the turn request reserves. So the estimate is then the
+  sum of the summary call and the turn request, with the input of the turn
+  request capped at the limit. When only a summary shape is known, a plain
+  turn request stands in for the turn request: the chat model of the next
+  turn with the history, and no tools, settings or instructions. It errs
+  low by the tools and the instructions. `MeteredModel.reservation` and
+  `Meter.estimate` price each call, as for a real request.
+- The waker adds a margin of 10 % (`NEXT_CALL_MARGIN_PERCENT`) to each
+  estimate. The next turn prompt gets the update events, the state and the
+  open requests of its own time, so it can be larger than the prompt of
+  the shape. The waker does not build the real prompt: that build reads and
+  changes the turn state.
+- A change of the definition that changes the model, the settings, the
+  tools or the instructions drops the shapes of the agent. A delete of the
+  agent drops them too. Each field of the definition is in the key of the
+  shapes or in an explicit list of fields that do not change the request.
+- The check classifies the agents of each due hold first, and estimates
+  only the agents of a hold that can settle. It settles the hold of an
+  agent before the holds of its ancestors and of the installation. A
+  pending agent is ready when no other spent budget stops it: a budget
+  with no rest, a hold that is not due, or a hold that this check keeps.
+- Per hold, the sum of the known estimates of the ready agents decides.
+  The same tick starts all ready agents, and each first call reserves
+  before the first call of another ends. When the sum fits the rest, the
+  meter deletes the hold, and the same tick starts the turns. Else the
+  hold stays with the sum and the time of the check. The trade-off: the
+  agents on a shared budget wait until their next calls fit together, so a
+  small agent waits behind a large agent. In return, no ready agent with a
+  known estimate starts a turn only to be refused.
+- An agent with no known shape (after an app start, before its first
+  turn) adds nothing to the sum and does not end a hold that a known
+  estimate keeps. It starts with the other agents when the hold clears, so
+  its first call can be refused. A hold that only
+  such agents pay from ends at its check, as a plain expiry. Then one
+  refused turn can show a stop box, and that turn gives the shape for the
+  next check.
+- A hold whose code agents are not ready (no pending wake, or another
+  budget stops them) stays as it is. It stays due, so the first tick with
+  a ready agent checks it. A running turn of an agent
+  that pays from the budget keeps the hold until the next tick. A hold that
+  no enabled code agent pays from (for example, a refusal of a pipeline
+  agent) ends at its check.
+- The meter changes a hold only while its `held_at` is still the time that
+  the check read (compare and set). So a refusal during the check is not
+  lost.
+- The hold stays visible until a check deletes it: the stop state of the
+  chat and the repair issue `agent_budget_spent` do not flap. A budget
+  with no rest gets no check. It stays spent until a new budget day, a
+  higher budget or freed reservations. An app start deletes all holds.
 - Limits on self-scheduled invocations prevent runaway cost.
 - The guardrails of the core limit the models of the handlers, their price
   per token and the model calls of one invocation (section 7.5).

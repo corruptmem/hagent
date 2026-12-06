@@ -160,6 +160,7 @@ from pydantic_ai.exceptions import (
 )
 from pydantic_ai.framing import register_tag, wrap
 from pydantic_ai.messages import BaseToolReturnPart, ModelResponse, RetryPromptPart
+from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.usage import UsageLimits
 from pydantic_ai.workspaces import LocalWorkspaceBackend
@@ -169,6 +170,7 @@ from pydantic_ai_harness.compaction import (
     PruneToolResults,
     ReportContextUsage,
     TieredCompaction,
+    estimate_context_tokens,
 )
 from pydantic_ai_harness.conversation_search import (
     ConversationSearch,
@@ -293,7 +295,7 @@ from hagent_app.guardrails.runtime import clear_context, start_invocation
 from hagent_app.pins import store as pin_store
 from hagent_app.providers.allowed_models import ModelNotAllowedError, ModelUnknownError
 from hagent_app.providers.cache import CacheTable
-from hagent_app.providers.chat import MeteredModel
+from hagent_app.providers.chat import MeteredModel, RequestShape, current_shapes
 from hagent_app.providers.errors import (
     BudgetExceededError,
     PriceUnknownError,
@@ -1472,6 +1474,135 @@ class _Expiry:
     model: dict[str, Any] | None = None
 
 
+# The parts of a definition that make the request shape of a turn
+# (TASK-164): a change of one of them drops the kept shapes of the agent.
+_SHAPE_FIELDS = frozenset(
+    {
+        "models",
+        "capabilities",
+        "tools",
+        "instructions",
+        "operator_instructions",
+        "skills",
+        "library_skills",
+    }
+)
+# The parts of a definition that do not change the model, the settings,
+# the tools or the instructions of the first request of a code agent turn
+# (review N4). The tools of a code agent come from the client library and
+# the capabilities. ``knowledge``, ``peers``, ``inputs``, ``outputs`` and
+# ``workspace`` set the scope of the library calls in the sandbox, not the
+# request. ``history``, ``tool_results`` and ``turns`` change the history
+# and the limits of a turn, and the check reads the history fresh. A new
+# field of ``AgentDefinition`` goes in one of the two sets
+# (``test_the_shape_key_decides_each_definition_field``).
+_SHAPE_EXCLUDED = frozenset(
+    {
+        "name",
+        "kind",
+        "mode",
+        "guardrails",
+        "inputs",
+        "outputs",
+        "result",
+        "knowledge",
+        "retrieval",
+        "approval",
+        "assist",
+        "budget",
+        "concurrency",
+        "on_failure",
+        "scheduling",
+        "wake_up",
+        "summary",
+        "history",
+        "workspace",
+        "tool_results",
+        "sandbox",
+        "worker",
+        "turns",
+        "peers",
+    }
+)
+
+
+def _shape_key(agent: Agent) -> str:
+    """The key of the parts of the definition of ``agent`` that make its
+    request shapes."""
+    return json.dumps(
+        agent.definition.model_dump(mode="json", include=set(_SHAPE_FIELDS)),
+        sort_keys=True,
+    )
+
+
+def _ref(ref: ModelRef) -> dict[str, Any]:
+    """The model, provider and effort of a model reference."""
+    return ref.model_dump(
+        mode="json", include={"provider", "model", "reasoning_effort"}
+    )
+
+
+def _summary_ref(agent: Agent) -> dict[str, Any]:
+    """The model reference of the summary call of a turn compaction of
+    ``agent``: the chat model with native compaction, else the job model
+    ``compaction``."""
+    models = agent.definition.models
+    if agent.definition.capabilities.native_compaction:
+        return _ref(models.chat)
+    return _ref(models.job("compaction"))
+
+
+@dataclass(frozen=True, slots=True)
+class _Kept:
+    """A kept request shape and the model reference that sent it."""
+
+    shape: RequestShape
+    ref: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class _Shapes:
+    """The request shapes of an agent for the budget check (TASK-164):
+    ``key`` is ``_shape_key`` of the definition of the turns that gave
+    them."""
+
+    key: str
+    turn: _Kept | None
+    summary: _Kept | None
+
+
+class _TurnShapes:
+    """The recorder of the request shapes of one turn (TASK-164,
+    ``chat.current_shapes``). It keeps the first turn request
+    (``code_turn``) of the turn: it carries the turn prompt and the tools
+    of the start of a turn. It keeps a compaction summary request
+    (``compaction``) only when it is the first request of the turn. Other
+    purposes (sub-agents, judges, the advisor) do not repeat at the start
+    of the next turn. A request of another agent (a task that copied the
+    context of the turn) does not count (review N5).
+
+    A kept shape holds only what the check uses (review S2): the prompt
+    request of a turn request, and no messages of a summary request. The
+    check prices each shape with the current history."""
+
+    def __init__(self, agent_id: str) -> None:
+        self.agent_id = agent_id
+        self.calls = 0
+        self.turn: RequestShape | None = None
+        self.summary: RequestShape | None = None
+
+    def __call__(self, shape: RequestShape) -> None:
+        if shape.agent_id != self.agent_id:
+            return
+        if shape.purpose == PURPOSE:
+            if self.turn is None:
+                prompt = shape.prompt()
+                self.turn = replace(shape, messages=[] if prompt is None else [prompt])
+        elif shape.purpose == PURPOSE_COMPACTION and self.calls == 0:
+            self.summary = replace(shape, messages=[])
+        self.calls += 1
+
+
 def _run_model(metadata: Mapping[str, str]) -> dict[str, Any] | None:
     """The chat model that a run recorded (``META_MODEL``), or ``None``
     for an older run."""
@@ -1507,6 +1638,10 @@ class ConversationRunner:
         # The cache expiry plan of each agent, by the newest run of its
         # step store: a plan reads the snapshot only when that run changes.
         self._expiry: dict[str, tuple[str, _Expiry | None]] = {}
+        # The request shapes of the newest turn of each agent that sent a
+        # model request (TASK-164): the budget check estimates the next call
+        # from them. In memory: an app start deletes all holds.
+        self._shapes: dict[str, _Shapes] = {}
 
     def store(self, agent_id: str) -> ConversationStore:
         """The step store of ``agent_id``. Call ``prepare`` first."""
@@ -1720,11 +1855,168 @@ class ConversationRunner:
         start_invocation(agent.id, agent.definition)
         purpose = current_purpose.set(PURPOSE)
         invocation = current_invocation.set(rid)
+        shapes = _TurnShapes(agent.id)
+        recorder = current_shapes.set(shapes)
         try:
-            return await self._turn(agent, wake, turn_id, rid)
+            return await self._turn(agent, wake, turn_id, rid, shapes)
         finally:
+            current_shapes.reset(recorder)
             current_invocation.reset(invocation)
             current_purpose.reset(purpose)
+
+    # ------------------------------------------- budget check (TASK-164)
+
+    async def next_call_pusd(
+        self, agent: Agent, model: Mapping[str, Any] | None = None
+    ) -> int | None:
+        """The reservation in pico-USD of the first model calls of the next
+        turn of ``agent``, with no turn and no provider call, or ``None``
+        when the app cannot estimate it. ``model`` is the model choice of
+        the next turn (the oldest chat message of the pending wake), else
+        the chat model of the definition.
+
+        The estimate starts from the request shapes of the newest turn of
+        the agent (``_keep_shapes``): its first turn request and its
+        compaction summary request. Each one is priced with the history
+        that the next turn sends (the newest complete snapshot) and with the
+        settings, tools and instructions of the shape. The turn prompt of
+        the shape stands in for the next turn prompt. ``MeteredModel.
+        reservation`` and ``Meter.estimate`` price it, as for the real
+        request. A model other than the model of the shape reprices the
+        same request with the spec of that model (``_price``).
+
+        ``None`` when no turn of the agent sent a model request since the
+        app start, when the definition changed its model, settings, tools
+        or instructions since that turn (the shape is dropped), or for a
+        model with no price."""
+        kept = self._shapes.get(agent.id)
+        if kept is None:
+            return None
+        if kept.key != _shape_key(agent):
+            self._shapes.pop(agent.id, None)
+            return None
+        target = agent if model is None else self._with_choice(agent, model)
+        try:
+            await self.prepare(agent.id)
+            history = await self.history(agent.id)
+            return self._price(target, kept, list(history.messages))
+        except PriceUnknownError:
+            return None
+        except Exception:
+            _LOG.exception("code agent %s: the budget check estimate failed", agent.id)
+            return None
+
+    def forget(self, agent_id: str) -> None:
+        """Drop the request shapes of a deleted agent (TASK-164)."""
+        self._shapes.pop(agent_id, None)
+
+    def _price(self, agent: Agent, kept: _Shapes, history: list[ModelMessage]) -> int:
+        """The estimate of ``next_call_pusd`` for the next turn agent
+        ``agent`` (its chat model is the model of the next turn).
+
+        When the history of the next turn is above the limit of the turns
+        (``_limit``, measured as ``TieredCompaction`` measures it), the
+        turn starts with a summary call, and the meter settles it before
+        the turn request reserves. So the estimate is the sum of the
+        summary call and the turn request. The turn request then gets the
+        compacted history: its input is capped at the limit.
+
+        With no known turn request (only a summary request is known), a
+        plain turn request stands in (review N1): the chat model of the
+        next turn with the history and no tools, settings or instructions.
+        It errs low by the tools and the instructions."""
+        chat = self._chat_model(agent)
+        metered = _metered(chat)
+        if kept.turn is None:
+            if metered is None:
+                msg = f"no metered chat model for code agent {agent.id}"
+                raise PriceUnknownError(msg)
+            shape = RequestShape(
+                metered, [], None, ModelRequestParameters(), None, PURPOSE
+            )
+            model: MeteredModel | None = metered
+        else:
+            shape = kept.turn.shape
+            model = (
+                shape.model
+                if kept.turn.ref == _ref(agent.definition.models.chat)
+                else metered
+            )
+        if model is None:
+            msg = f"no metered chat model for code agent {agent.id}"
+            raise PriceUnknownError(msg)
+        prompt = shape.prompt()
+        messages = [*history, prompt] if prompt is not None else history
+        limit = self._limit(agent, chat)
+        tokens = estimate_context_tokens(
+            messages, model_request_parameters=shape.params
+        )
+        if tokens <= limit:
+            return shape.pusd(messages, model)
+        return self._summary_pusd(agent, chat, kept, history) + shape.pusd(
+            messages, model, max_input_tokens=limit
+        )
+
+    def _summary_pusd(
+        self,
+        agent: Agent,
+        chat: Model,
+        kept: _Shapes,
+        history: list[ModelMessage],
+    ) -> int:
+        """The reservation of the summary call of a turn compaction of
+        ``history``. The input is the whole history: the summary keeps a
+        tail, so this errs high. The model is the chat model with native
+        compaction, else the job model ``compaction``. A known summary
+        shape gives the settings and the instructions."""
+        ref = _summary_ref(agent)
+        if kept.summary is not None and kept.summary.ref == ref:
+            return kept.summary.shape.pusd(history)
+        definition = agent.definition
+        built = (
+            chat
+            if definition.capabilities.native_compaction
+            else self.parts.model_for(
+                definition.models.job("compaction"),
+                agent.id,
+                cache_lifetime=definition.models.cache_lifetime,
+            )
+        )
+        model = _metered(built)
+        if model is None:
+            msg = f"no metered compaction model for code agent {agent.id}"
+            raise PriceUnknownError(msg)
+        if kept.summary is not None:
+            return kept.summary.shape.pusd(history, model)
+        plain = RequestShape(
+            model, [], None, ModelRequestParameters(), None, PURPOSE_COMPACTION
+        )
+        return plain.pusd(history)
+
+    def _keep_shapes(self, base: Agent, agent: Agent, found: _TurnShapes) -> None:
+        """Keep the request shapes of a turn for the budget check: ``base``
+        is the agent of the stored definition, ``agent`` the agent of the
+        turn (with the model of its chat messages). A shape that the turn
+        did not give stays from an earlier turn, while the definition has
+        the same model, settings, tools and instructions."""
+        old = self._shapes.get(agent.id)
+        key = _shape_key(base)
+        if old is not None and old.key != key:
+            old = None
+        turn = (
+            _Kept(found.turn, _ref(agent.definition.models.chat))
+            if found.turn is not None
+            else (None if old is None else old.turn)
+        )
+        summary = (
+            _Kept(found.summary, _summary_ref(agent))
+            if found.summary is not None
+            else (None if old is None else old.summary)
+        )
+        if turn is None and summary is None:
+            self._shapes.pop(agent.id, None)
+            return
+        self._shapes[agent.id] = _Shapes(key, turn, summary)
 
     # ------------------------------------------------ cache expiry (TASK-99)
 
@@ -1982,7 +2274,12 @@ class ConversationRunner:
         return float(Decimal(int(pusd)) / Decimal(10**12))
 
     async def _turn(  # noqa: PLR0915 - one linear turn
-        self, agent: Agent, wake: Wake, turn_id: int, rid: str
+        self,
+        agent: Agent,
+        wake: Wake,
+        turn_id: int,
+        rid: str,
+        shapes: _TurnShapes,
     ) -> TurnOutcome:
         executor = self.parts.executor()
         if executor is None:
@@ -2002,6 +2299,7 @@ class ConversationRunner:
         guard = await self._guard_start(agent, turn_id)
         # An accepted core of the check is a new definition version.
         agent = agent if guard is None else guard.agent
+        base = agent
         agent = self._message_model(agent, wake)
         skills = turn_skills(
             await self._accepted_parts(agent.id, guard),
@@ -2106,6 +2404,7 @@ class ConversationRunner:
             error = f"{type(err).__name__}: {err}"
             request_id = provider_request_id(err)
         ok = error is None
+        self._keep_shapes(base, agent, shapes)
         reply = cut_utf8(reply, MAX_REPLY_BYTES) if reply else None
         goal_open, progress = (
             (None, False) if goal is None else await goal.end(ok=ok, runaway=runaway)
@@ -2145,6 +2444,11 @@ class ConversationRunner:
         choice = wake_model(wake)
         if choice is None:
             return agent
+        return self._with_choice(agent, choice)
+
+    def _with_choice(self, agent: Agent, choice: Mapping[str, Any]) -> Agent:
+        """``agent`` with the model choice ``choice`` as its chat model, with
+        the fallbacks of ``_message_model``."""
         usable = self.parts.model_usable
         if not message_model_usable(choice, usable, None):
             _LOG.warning(
