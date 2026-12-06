@@ -32,6 +32,7 @@ from hagent_app.code.context import (
     context_limit,
     context_window,
     gauge_json,
+    model_ceiling,
     model_limit,
     on_request_target,
 )
@@ -345,6 +346,20 @@ def test_the_limit_stays_below_the_price_tier(monkeypatch: pytest.MonkeyPatch) -
     assert on_request_target(TIER_LIMIT) == 104_000
     # A model with no price tier: 0.8 of the window.
     assert model_limit(flat) == 840_000
+
+
+def test_the_ceiling_stays_below_the_price_tier(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review S6 (round 2): the ceiling keeps a margin below the price tier
+    start, so an estimate error does not push a request into the higher
+    price. A model with no tier gets 0.9 of its window."""
+    tiered = _model(lambda _m, _i: ModelResponse(parts=[]), context_window=LARGE_WINDOW)
+    flat = _model(lambda _m, _i: ModelResponse(parts=[]), context_window=LARGE_WINDOW)
+    _tiered_price(monkeypatch, tiered)
+    assert model_ceiling(tiered) == TIER_START - context.CEILING_TIER_MARGIN
+    assert model_ceiling(tiered) > model_limit(tiered)
+    assert model_ceiling(flat) == int(LARGE_WINDOW * context.CEILING_FRACTION)
 
 
 def test_the_effective_limit_is_the_lowest_of_the_models() -> None:

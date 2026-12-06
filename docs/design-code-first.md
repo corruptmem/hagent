@@ -2091,7 +2091,7 @@ holds the runner. The app binds it to the wake service at start.
     `read_work_log` read the log of all runs that the tree keeps.
   - Decision (TASK-167 review): the brain git keeps the work-log results,
     with a bound. The store cuts the content and the arguments of one entry
-    to 256 KiB (`MAX_ENTRY_CHARS`) and adds a cut mark. The field `chars`
+    to 256 Ki characters (`MAX_ENTRY_CHARS`) and adds a cut mark. The field `chars`
     keeps the real length. The model gets at most 8,000 characters of a
     result, so the cut loses only text that no model request held. A
     turn then adds at most a few MiB to git, below the file limit of the
@@ -2099,7 +2099,7 @@ holds the runner. The app binds it to the wake service at start.
     prune does not drop the run. The snapshot and the steps file go to git
     with no redaction of secret values, and the work log does the same. The
     difference: the snapshot holds a result after the cut to 8,000
-    characters, and the work log holds up to 256 KiB of it. A read parses
+    characters, and the work log holds up to 256 Ki characters of it. A read parses
     each file once for each change of the file (a cache of at most 32 MiB),
     and a read of one entry opens only the file that holds it.
   - A **reset** (harness `ResetCompaction`, TASK-167) clears the history
@@ -3496,7 +3496,7 @@ turn from the flags. A pipeline agent ignores the table.
 | Pydantic AI `UseThreadExecutor` | yes | `capabilities.use_thread_executor` | Synchronous tool functions run in a pool of 4 threads of the app. The context of the turn (meter purpose, invocation) goes with each call. |
 | Pydantic AI `NativeCompaction` | yes | `capabilities.native_compaction` | On a model that compacts on demand (the OpenAI Responses API), the provider compacts the history when the context is above the effective limit of the turn (Pydantic AI `CompactionThreshold` with the limit in tokens, section 11.3, TASK-121 and TASK-167). The context is the reported usage of the last response, and an estimate of the messages after it. It then replaces `ResetCompaction`. Each compaction call goes through the meter (purpose `code_compaction`). Other models (OpenRouter) reset. |
 | Cache expiry compaction (TASK-99) | yes | `capabilities.cache_expiry_compaction` | Between turns, when no turn is due before the prompt cache expires, Pydantic AI `Agent.compact_history` (reason `cache_expiry`) compacts the conversation with the provider compaction, shortly before the expiry (section 11.3). Only when the cost model says that it costs less. The call goes through the meter (purpose `code_compaction`). |
-| harness `WorkLog` | always | none | TASK-167. Records each tool call of a turn with its full result when the tool returns, and each reply, in `.hagent/history/<run>/work-log.jsonl` (`code/work_log.py`). The tools `search_work_log` and `read_work_log` are in the eager set, because the notice of a reset asks for them. They read the log of the agent: all runs that the tree keeps. They read only that log and never reach HA or a knowledge store. The chat reads the original tool results from it. The store cuts one entry to 256 KiB. |
+| harness `WorkLog` | always | none | TASK-167. Records each tool call of a turn with its full result when the tool returns, and each reply, in `.hagent/history/<run>/work-log.jsonl` (`code/work_log.py`). The tools `search_work_log` and `read_work_log` are in the eager set, because the notice of a reset asks for them. They read the log of the agent: all runs that the tree keeps. They read only that log and never reach HA or a knowledge store. The chat reads the original tool results from it. The store cuts one entry to 256 Ki characters. |
 | harness `ResetCompaction` | always | none | TASK-167. The automatic compaction at the effective limit on a model with no provider compaction, and the strategy of `compact_context`. It clears the history down to the first request, the user prompts of the current run and the newest 2 messages, and adds a notice that points the model at the work log and says that the prompt of the current turn follows. It removes the prompt of the first request of the conversation (an old turn). After a reset that left more than 0.6 of the effective limit, the automatic reset waits until the context passes the effective ceiling. No model call. `StepsResetCompaction` keeps the prompts of the current run only (the harness option would keep the prompt of each old turn, and these hold up to 60,000 characters of events) and gives the removed steps to the steps file (TASK-116). |
 | harness `CompactOnRequest` | always | none | In the eager set (TASK-124), with `prune_tool_result`: the prompt asks for them. The tool `compact_context(focus)`: a reset, refused below 0.4 of the effective limit (section 11.3, "Context management", TASK-121). The reset puts the focus after its notice, and a later reset keeps it. |
 | harness `PruneToolResults` | always | none | The tool `prune_tool_result(tool_call_id, summary)`. |

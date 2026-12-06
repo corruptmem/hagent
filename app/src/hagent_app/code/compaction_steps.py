@@ -173,11 +173,16 @@ def turn_notice(facts: ResetNotice) -> str:
     )
 
 
-def focus_part(messages: Sequence[ModelMessage]) -> CurrentStatePart | None:
+def focus_part(
+    messages: Sequence[ModelMessage], run_id: str | None = None
+) -> CurrentStatePart | None:
     """The newest ``CurrentStatePart`` (the focus of a ``compact_context``
-    call) in ``messages``, or ``None``."""
+    call) in ``messages``, or ``None``. With ``run_id``, only a part of a
+    request of that run counts: a focus belongs to the turn that set it."""
     for message in reversed(messages):
         if not isinstance(message, ModelRequest):
+            continue
+        if run_id is not None and message.run_id != run_id:
             continue
         for part in reversed(message.parts):
             if isinstance(part, CurrentStatePart):
@@ -189,8 +194,11 @@ async def carry_focus(ctx: RunContext[None]) -> CurrentStatePart | None:
     """The ``restate`` of a reset with no new focus: the focus of the
     previous reset stays after the new notice. The harness removes the
     parts of an earlier reset, so without this a later reset (automatic
-    or on request) loses the focus."""
-    part = focus_part(ctx.messages)
+    or on request) loses the focus. Only a focus of the current run stays:
+    a later turn does not inherit it."""
+    if ctx.run_id is None:
+        return None
+    part = focus_part(ctx.messages, ctx.run_id)
     if part is None:
         return None
     return CurrentStatePart(content=part.content, source=part.source)
@@ -357,7 +365,7 @@ def _with_run_head(
     prompts go: an old prompt is stale, and ``_keep_run_prompts`` adds a
     prompt of the current run again after the notice."""
     at = _notice_index(compacted)
-    if at is None:
+    if at is None or run_id is None:
         return compacted
     head: list[ModelMessage] = []
     for message in compacted[:at]:
@@ -368,7 +376,7 @@ def _with_run_head(
         if parts:
             head.append(replace(message, parts=parts))
     notice = compacted[at]
-    if run_id is not None and notice.run_id is None:
+    if notice.run_id is None:
         notice = replace(notice, run_id=run_id)
     return [*head, notice, *compacted[at + 1 :]]
 

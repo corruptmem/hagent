@@ -103,6 +103,11 @@ AUTO_COMPACTION_FRACTION = 0.8
 # input tokens on gpt-6.1-terra and gpt-6-luna). The margin covers the
 # messages that a step adds after the check.
 PRICE_TIER_MARGIN = 12_000
+# The ceiling stays this many tokens below the price tier start. The
+# estimate of a request (the last usage plus the new messages) can be off
+# by some thousand tokens, and one token above the tier start makes the
+# whole request pay the higher price.
+CEILING_TIER_MARGIN = 4_000
 # The context ceiling of a model is at most this share of its window
 # (TASK-167 review, S5): the automatic reset always runs above it.
 CEILING_FRACTION = 0.9
@@ -166,7 +171,7 @@ def model_ceiling(model: Model) -> int:
     ceiling = int(context_window(model)[0] * CEILING_FRACTION)
     tier = price_tier_start(model)
     if tier is not None:
-        ceiling = min(ceiling, tier)
+        ceiling = min(ceiling, tier - CEILING_TIER_MARGIN)
     return max(ceiling, model_limit(model))
 
 

@@ -274,6 +274,32 @@ async def test_the_focus_survives_the_reset_and_a_later_one(tmp_path: Path) -> N
     )
 
 
+async def test_a_later_turn_does_not_inherit_the_focus(tmp_path: Path) -> None:
+    """Review B2 (round 2): a focus belongs to the turn that set it. Turn 1
+    sets a focus and resets. Turn 2 continues the history and resets
+    automatically: no request of turn 2 after its reset holds the focus."""
+    ask = ToolCallPart("compact_context", {"focus": FOCUS}, tool_call_id="ask")
+    first = _Script(calls=0, plan=[ask])
+    agent, _log = _agent(tmp_path, first, trigger=None)
+    result = await agent.run(TURN_PROMPT)
+    assert any(FOCUS in str(m) for m in first.requests)
+    second = _Script(calls=6)
+    agent, _log = _agent(tmp_path, second, trigger=5_000)
+    await agent.run("TURN 2: another task", message_history=result.all_messages())
+    resets = [i for i, m in enumerate(second.requests) if _has_notice(m)]
+    after = (
+        [
+            m
+            for m in second.requests[resets[0] :]
+            if _number(m) > _number(second.requests[0])
+        ]
+        if resets
+        else []
+    )
+    assert after, "turn 2 must reset"
+    assert not any(FOCUS in str(m) for m in after)
+
+
 def _resets(script: _Script) -> int:
     count, last = 0, 0
     for messages in script.requests:
