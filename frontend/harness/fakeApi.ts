@@ -225,6 +225,31 @@ const GET: Route[] = [
         },
       }),
   ],
+  // The budget of each agent today (TASK-182): under budget with a
+  // reservation, warning, over budget, budget 0, near zero, and a
+  // sub-agent.
+  [
+    /^api\/usage\/today$/,
+    () => {
+      const rows = [
+        { spent_usd: 10, reserved_usd: 5, budget_usd: 50 },
+        { spent_usd: 16.4, reserved_usd: 0.6, budget_usd: 20 },
+        { spent_usd: 9.2, reserved_usd: 1.5, budget_usd: 10 },
+        { spent_usd: 0, reserved_usd: 0, budget_usd: 0 },
+        { spent_usd: 0.03, reserved_usd: 0, budget_usd: 5 },
+        { spent_usd: 0.8, reserved_usd: 0, budget_usd: 2 },
+      ];
+      return ok({
+        day: new Date().toISOString().slice(0, 10),
+        resets_at: new Date(Date.now() + 6 * 3600_000).toISOString(),
+        installation: { spent_usd: 36.43, reserved_usd: 7.1, budget_usd: 120 },
+        agents: AGENT_SUMMARIES.slice(0, rows.length).map((a, i) => ({
+          agent_id: a.id,
+          ...rows[i],
+        })),
+      });
+    },
+  ],
   [/^api\/agents\/(\w+)\/conversation\/goal$/, (m) => ok(goalView(m[1] ?? ""))],
   [/^api\/agents\/(\w+)\/conversation\/plan$/, (m) => ok(planView(m[1] ?? ""))],
   [

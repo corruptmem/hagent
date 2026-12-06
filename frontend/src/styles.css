@@ -3444,6 +3444,14 @@ table.data th.num {
   table.data.cards td.col-actions::before {
     content: none;
   }
+
+  /* The budget cell takes its own line: label, bar and amount on one
+   * centre line (TASK-182). */
+  table.data.cards td.col-budget {
+    display: flex;
+    flex-basis: 100%;
+    align-items: center;
+  }
 }
 
 /* A visually hidden label in a wide table must not escape the scroll
@@ -6457,6 +6465,21 @@ button.status-button[aria-expanded="true"] {
 
 .status-budget .meter-bar {
   width: 28px;
+}
+
+/* The budget of an agent in the agent list (TASK-182): the bar of the
+ * chat status, a little wider, and the used amount. */
+.agent-budget {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.agent-budget .meter-bar {
+  flex: none;
+  width: 56px;
 }
 
 .meter-bar {

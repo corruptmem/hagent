@@ -14,6 +14,9 @@ import { useMemo, useState } from "react";
 import { ApiError, api } from "../api/client";
 import { agentsQuery, costQuery, keys } from "../api/queries";
 import { openPinsQuery, pinCounts } from "../api/pins";
+import { budgetsTodayQuery, type BudgetUse } from "../api/usage";
+import { BudgetBar } from "../components/BudgetBar";
+import { usd, used } from "../components/budget";
 import { PinnedList } from "./PinnedList";
 import { ago, formatCount, formatUsd, when } from "./inspect/format";
 import type { AgentSummary, DeleteChoice } from "../api/types";
@@ -27,7 +30,7 @@ import {
   StatusChip,
   TableWrap,
 } from "../components/ui";
-import { NOTES, PIN_TEXT, SUB_AGENTS } from "../help";
+import { BUDGET_TEXT, NOTES, PIN_TEXT, SUB_AGENTS } from "../help";
 
 const features = tableFeatures({
   rowSortingFeature,
@@ -141,6 +144,39 @@ function PinMarker({ agentId, count }: { agentId: string; count: number }) {
   );
 }
 
+/**
+ * The budget of an agent today (TASK-182): the bar of the chat status and
+ * the used amount against the budget. A budget of 0 refuses each call: a
+ * full bar and "No budget". No data gives a dash.
+ */
+function AgentBudget({ name, b }: { name: string; b: BudgetUse | undefined }) {
+  if (!b) {
+    return (
+      <span className="muted" aria-label={BUDGET_TEXT.noDataLabel(name)}>
+        {BUDGET_TEXT.noData}
+      </span>
+    );
+  }
+  const none = b.budget_usd <= 0;
+  return (
+    <span
+      className="agent-budget"
+      role="img"
+      aria-label={
+        none
+          ? BUDGET_TEXT.noneLabel(name)
+          : BUDGET_TEXT.label(name, usd(used(b)), usd(b.budget_usd))
+      }
+      title={BUDGET_TEXT.title}
+    >
+      <BudgetBar b={b} />
+      <span className="num">
+        {none ? BUDGET_TEXT.none : `${usd(used(b))} / ${usd(b.budget_usd)}`}
+      </span>
+    </span>
+  );
+}
+
 /** The agents list: create, copy, turn on or off, and delete.
  *
  * The table lists the agents that the user or the app created. Each row
@@ -196,6 +232,16 @@ export function AgentsList() {
         (cost.data?.by_agent ?? []).map((row) => [row.agent_id ?? "", row]),
       ),
     [cost.data],
+  );
+  // The budget of each agent today (TASK-182), in one request. The list
+  // works without it.
+  const budgetsData = useQuery(budgetsTodayQuery()).data;
+  const budgets = useMemo(
+    () =>
+      new Map<string, BudgetUse>(
+        (budgetsData?.agents ?? []).map((row) => [row.agent_id, row]),
+      ),
+    [budgetsData],
   );
   // The open pins per agent (TASK-158). The list works without them.
   const openPins = useQuery(openPinsQuery());
@@ -275,6 +321,16 @@ export function AgentsList() {
             );
           },
         }),
+        column.display({
+          id: "budget",
+          header: BUDGET_TEXT.header,
+          cell: (info) => (
+            <AgentBudget
+              name={info.row.original.name}
+              b={budgets.get(info.row.original.id)}
+            />
+          ),
+        }),
         column.accessor("version", { header: "Version", sortFn: "basic" }),
         column.accessor((row) => row.changed_at ?? row.updated_at, {
           id: "changed_at",
@@ -318,7 +374,7 @@ export function AgentsList() {
           ),
         }),
       ]),
-    [toggle, copy, children, today, pinned],
+    [toggle, copy, children, today, budgets, pinned],
   );
 
   const table = useTable({

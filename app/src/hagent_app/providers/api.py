@@ -127,14 +127,20 @@ class CatalogueApi:
 class UsageApi:
     """``GET api/agents/{id}/usage/today``: the budgets of an agent and of
     the installation, and the calls and tokens of the agent today
-    (TASK-162, ``docs/api.md`` "Use of an agent today")."""
+    (TASK-162, ``docs/api.md`` "Use of an agent today").
+
+    ``GET api/usage/today``: the budget of each agent today, for the agent
+    list (TASK-182, ``docs/api.md`` "Budgets of all agents today")."""
 
     def __init__(self, providers: ProvidersComponent) -> None:
         self._providers = providers
 
     def routes(self) -> list[web.RouteDef]:
         """The route table."""
-        return [web.get("/api/agents/{agent_id:[a-f0-9]{32}}/usage/today", self.today)]
+        return [
+            web.get("/api/agents/{agent_id:[a-f0-9]{32}}/usage/today", self.today),
+            web.get("/api/usage/today", self.all_today),
+        ]
 
     async def today(self, request: web.Request) -> web.Response:
         """GET: the budgets and the use of today."""
@@ -143,3 +149,7 @@ class UsageApi:
         if data is None:
             raise ApiError(404, "agent_not_found", f"no agent with ID {agent_id!r}")
         return json_response(data)
+
+    async def all_today(self, _request: web.Request) -> web.Response:
+        """GET: the budget of each agent and of the installation today."""
+        return json_response(await self._providers.meter.budgets_today())

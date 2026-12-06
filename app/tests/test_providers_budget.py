@@ -640,3 +640,74 @@ async def test_the_use_of_a_deleted_agent_is_404(providers_env: StartEnv) -> Non
         await _usage(env, agent_id)
     assert err.value.code == "agent_not_found"
     assert err.value.status == 404
+
+
+# ------------------------------------------- budgets of all agents (TASK-182)
+
+
+async def _all_usage(env: ProvidersEnv) -> dict[str, Any]:
+    request = make_mocked_request("GET", "/api/usage/today")
+    response = await UsageApi(env.component).all_today(request)
+    data: dict[str, Any] = json.loads(response.text or "{}")
+    return data
+
+
+async def test_the_budgets_of_all_agents_agree_with_the_budget_check(
+    providers_env: StartEnv,
+) -> None:
+    """docs/api.md "Budgets of all agents today": one entry per live agent,
+    each equal to the budget state that the budget check uses."""
+    env = await providers_env(
+        agent_daily_budget_usd=2.0, installation_daily_budget_usd=5.0
+    )
+    parent, child, other, gone = "a" * 32, "b" * 32, "c" * 32, "d" * 32
+
+    def insert(conn: sqlite3.Connection) -> None:
+        for agent_id, up in ((parent, None), (child, parent), (other, None)):
+            _agent_row(conn, agent_id, up)
+        _agent_row(conn, gone, None)
+        with conn:
+            conn.execute(
+                "UPDATE agents SET deleted_at = ? WHERE id = ?",
+                (datetime.now(UTC).isoformat(), gone),
+            )
+
+    await env.db.run(insert)
+    meter = env.component.meter
+    usage = TokenUsage(input_tokens=1_000_000)
+    for agent_id in (parent, child):
+        async with meter.call(_spec(agent_id), usage) as call:
+            call.complete(usage)
+    held = await meter.reserve(_spec(other), 100_000_000_000, priced=True)
+
+    data = await _all_usage(env)
+    assert data["day"] == meter.today()
+    assert data["resets_at"] == meter.resets_at(meter._clock()).isoformat()
+    by_id = {a["agent_id"]: a for a in data["agents"]}
+    assert set(by_id) == {parent, child, other}
+    for agent_id, entry in by_id.items():
+        state = await meter.budget_state(agent_id)
+        assert entry == {
+            "agent_id": agent_id,
+            "spent_usd": float(state.spent_usd),
+            "reserved_usd": float(state.reserved_usd),
+            "budget_usd": 2.0,
+        }
+    assert by_id[parent]["spent_usd"] == 2 * by_id[child]["spent_usd"] > 0
+    assert by_id[other]["reserved_usd"] == 0.1
+    whole = await meter.budget_state(None)
+    assert data["installation"] == {
+        "spent_usd": float(whole.spent_usd),
+        "reserved_usd": 0.1,
+        "budget_usd": 5.0,
+    }
+    assert held.amount_pusd == 100_000_000_000
+
+
+async def test_the_budgets_of_all_agents_with_no_agents(
+    providers_env: StartEnv,
+) -> None:
+    env = await providers_env(installation_daily_budget_usd=5.0)
+    data = await _all_usage(env)
+    assert data["agents"] == []
+    assert data["installation"]["budget_usd"] == 5.0

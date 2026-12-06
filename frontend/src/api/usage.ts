@@ -41,3 +41,23 @@ export const usageTodayQuery = (agentId: string) =>
       request<UsageToday>("GET", `api/agents/${agentId}/usage/today`),
     refetchInterval: USAGE_POLL_MS,
   });
+
+// The budget of each agent today (TASK-182, docs/api.md "Budgets of all
+// agents today"): the agent list shows a bar for each agent.
+
+export interface BudgetsToday {
+  day: string;
+  resets_at: string;
+  installation: BudgetUse;
+  agents: (BudgetUse & { agent_id: string })[];
+}
+
+/** Below "inspect", as `usageKey`, but not a prefix of it. */
+export const budgetsKey = ["inspect", "budgets-today"] as const;
+
+export const budgetsTodayQuery = () =>
+  queryOptions({
+    queryKey: budgetsKey,
+    queryFn: () => request<BudgetsToday>("GET", "api/usage/today"),
+    refetchInterval: USAGE_POLL_MS,
+  });

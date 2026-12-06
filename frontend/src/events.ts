@@ -4,6 +4,7 @@ import { keys } from "./api/queries";
 import { guardedKey } from "./api/guarded";
 import { pinKeys } from "./api/pins";
 import { transcriptKeys } from "./api/transcript";
+import { budgetsKey } from "./api/usage";
 import { wsUrl } from "./base";
 
 interface ChangeEvent {
@@ -74,6 +75,8 @@ export function useChangeEvents(): EventsStatus {
           first = false;
         } else if (event.topic === "agents") {
           void client.invalidateQueries({ queryKey: keys.agents });
+          // A new agent needs its budget bar in the agent list (TASK-182).
+          void client.invalidateQueries({ queryKey: budgetsKey });
           // The store list shows which agents attach each store.
           void client.invalidateQueries({ queryKey: keys.stores });
           // The workspace quota comes from the definition.
