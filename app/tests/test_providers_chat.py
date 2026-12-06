@@ -183,7 +183,7 @@ async def test_openrouter_cache_tokens_reach_the_record(
     assert row["cost_source"] == "provider"
 
 
-async def test_stream_without_usage_counts_the_reservation(
+async def test_stream_without_usage_counts_an_estimate(
     providers_env: StartEnv,
 ) -> None:
     env = await providers_env()
@@ -197,8 +197,9 @@ async def test_stream_without_usage_counts_the_reservation(
     async with Agent(model).run_stream("hi") as result:
         await result.get_output()
     [row] = await env.calls()
-    assert row["cost_source"] == "reserved"
-    assert row["cost_pusd"] == row["reserved_pusd"] > 0
+    # TASK-169: an estimate from the input and the streamed output.
+    assert row["cost_source"] == "estimated"
+    assert 0 < row["cost_pusd"] < row["reserved_pusd"]
 
 
 async def test_unmetered_paths_are_refused(providers_env: StartEnv) -> None:

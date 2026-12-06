@@ -300,7 +300,10 @@ from hagent_app.providers.errors import (
     BudgetExceededError,
     PriceUnknownError,
     ProviderError,
+    ProviderHTTPError,
     provider_request_id,
+    provider_unavailable,
+    retry_after,
 )
 from hagent_app.providers.meter import current_invocation, current_purpose
 from hagent_app.providers.reasoning import effort_applies
@@ -822,6 +825,9 @@ def state_text(state: TurnState) -> str:
 RESUME_CAUSES = {
     "interrupted": "the app stopped during it",
     "budget": "the daily budget of the agent or of the installation was spent",
+    "provider": (
+        "the provider refused the calls (a spent quota or spend limit, or a rate limit)"
+    ),
 }
 GOAL_RESUME = (
     "### resume\n\nTurn {turn} ended with the goal open. Continue the work "
@@ -2348,6 +2354,8 @@ class ConversationRunner:
         request_id: str | None = None
         reply: str | None = None
         held = False
+        # A provider quota or rate limit ended the turn (TASK-169).
+        unavailable: ModelAPIError | ProviderHTTPError | None = None
         # The loop stop ended the turn (TASK-118): a runaway for the goal.
         runaway = False
         # The messages of the run, also of a run that fails, for the tool
@@ -2385,9 +2393,11 @@ class ConversationRunner:
             # Also BudgetExceededError: the daily budget of the agent. The
             # budget holds the turn: its chat messages do not count it.
             held = isinstance(err, BudgetExceededError)
+            unavailable = provider_unavailable(err)
             error = error_text(err)
             request_id = provider_request_id(err)
         except (ModelAPIError, UnexpectedModelBehavior, AgentRunError) as err:
+            unavailable = provider_unavailable(err)
             error = error_text(err)
             request_id = provider_request_id(err)
             runaway = isinstance(err, LoopDetectedError)
@@ -2397,6 +2407,7 @@ class ConversationRunner:
             # turn, so a refusal keeps its prefix (TASK-88).
             first = _first_error(group)
             held = any(isinstance(e, BudgetExceededError) for e in _leaf_errors(group))
+            unavailable = provider_unavailable(group)
             error = error_text(first)
             request_id = provider_request_id(first)
         except Exception as err:
@@ -2433,6 +2444,8 @@ class ConversationRunner:
             request_id=request_id,
             goal=goal_open,
             progress=progress,
+            unavailable=unavailable is not None,
+            retry_after=None if unavailable is None else retry_after(unavailable),
         )
 
     def _message_model(self, agent: Agent, wake: Wake) -> Agent:

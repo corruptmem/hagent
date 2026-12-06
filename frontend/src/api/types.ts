@@ -1148,7 +1148,8 @@ export type TokenType = "input" | "cache_read" | "cache_write" | "output";
 export type ByTokenType = Record<TokenType, number>;
 
 /** Where the cost of a provider call comes from. */
-export type CostSource = "provider" | "price_table" | "reserved" | "none";
+export type CostSource =
+  "provider" | "price_table" | "reserved" | "estimated" | "refused" | "none";
 
 /** What a call streamed (TASK-110). docs/api.md gives the fields. */
 export type StreamStats =
@@ -1162,6 +1163,8 @@ export type StreamStats =
       parts: Record<string, number>;
       bytes: number;
       estimated_output_tokens: number;
+      /** The tokens of a cost estimate (cost_source estimated, TASK-169). */
+      estimate?: { input_tokens: number; output_tokens: number };
     };
 
 export interface ProviderCall extends BilledTokens {

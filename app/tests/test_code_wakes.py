@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -36,12 +36,14 @@ from hagent_app.code.waker import (
     MAX_REQUEUES,
     MAX_RESUMES,
     NEXT_CALL_MARGIN_PERCENT,
+    PROVIDER_HELD,
     TurnOutcome,
     WakeParts,
     Waker,
     _follow_goal,
     _resume,
     failure_of,
+    provider_wait,
 )
 from hagent_app.code.wakes import (
     ISSUE_INTERVAL,
@@ -1759,6 +1761,112 @@ async def test_a_budget_stop_resumes_when_the_budget_is_free(env: Env) -> None:
     [(_, wake, _)] = await env.turn()
     assert "resume" in wake.kinds()
     assert (await env.pending(agent)).empty()
+
+
+QUOTA = TurnOutcome(
+    ok=False, error="ModelQuotaExceededError: spend limit", unavailable=True
+)
+
+
+async def _provider_stop(env: Env, agent: Agent) -> dict[str, Any]:
+    """The ``resume`` reason of the pending wake after a provider stop."""
+    resume = (await env.pending(agent)).resume
+    assert resume is not None
+    assert resume["cause"] == "provider"
+    return resume
+
+
+async def test_a_provider_stop_keeps_the_reasons_and_waits(env: Env) -> None:
+    """TASK-169: a turn that a spent provider quota stops puts each of its
+    reasons back. No turn starts before ``retry_at``, also not for a new
+    reason. The wait doubles with each stop in a row, up to one hour. The
+    stops do not count toward MAX_REQUEUES, so the chat message stays."""
+    agent = await env.agent()
+    env.starter.outcome = QUOTA
+    await env.waker.trigger(agent.id, {"id": "r1"})
+    await env.waker.chat(agent.id, {"text": "hello"})
+    [(_, first, turn_id)] = await env.turn()
+    assert first.triggers and first.chat
+    pending = await env.pending(agent)
+    assert list(pending.triggers) == ["r1"]
+    assert pending.chat == [{"text": "hello"}]
+    resume = await _provider_stop(env, agent)
+    assert (resume["turn_id"], resume["retries"], resume["attempt"]) == (
+        turn_id,
+        1,
+        1,
+    )
+    assert resume["retry_at"] == (env.clock.now + timedelta(minutes=1)).isoformat()
+    [(error,)] = await env.db.run(
+        lambda c: c.execute(
+            "SELECT error FROM code_turns WHERE id = ?", (turn_id,)
+        ).fetchall()
+    )
+    assert error.startswith(wake_store.PROVIDER_PREFIX)
+    # Before retry_at: no turn, also not for a new trigger.
+    env.clock.advance(seconds=30)
+    await env.waker.trigger(agent.id, {"id": "r2"})
+    assert await env.turn() == []
+    assert env.waker._state(agent.id).held == PROVIDER_HELD
+    # Each stop in a row doubles the wait, up to one hour.
+    waits = []
+    for _ in range(MAX_REQUEUES + 2):
+        retry_at = datetime.fromisoformat(
+            (await _provider_stop(env, agent))["retry_at"]
+        )
+        env.clock.now = retry_at - timedelta(seconds=1)
+        assert await env.turn() == []
+        before = env.clock.now
+        env.clock.now = retry_at
+        [(_, wake, _)] = await env.turn()
+        assert set(wake.triggers) == {"r1", "r2"}
+        assert wake.chat == [{"text": "hello"}]
+        waits.append(
+            datetime.fromisoformat((await _provider_stop(env, agent))["retry_at"])
+            - env.clock.now
+        )
+        assert before < env.clock.now
+    assert waits[:3] == [timedelta(minutes=m) for m in (2, 4, 8)]
+    assert max(waits) == timedelta(hours=1)
+    assert (await _provider_stop(env, agent))["retries"] == MAX_REQUEUES + 3
+    # The provider accepts the calls again: the next turn ends ok and
+    # takes each reason.
+    env.starter.outcome = TurnOutcome()
+    env.clock.now = datetime.fromisoformat(
+        (await _provider_stop(env, agent))["retry_at"]
+    )
+    [(_, wake, _)] = await env.turn()
+    assert set(wake.triggers) == {"r1", "r2"}
+    assert wake.chat == [{"text": "hello"}]
+    assert wake.resume is not None
+    assert wake.resume["cause"] == "provider"
+    assert (await env.pending(agent)).empty()
+
+
+async def test_a_provider_stop_waits_for_the_retry_after(env: Env) -> None:
+    agent = await env.agent()
+    env.starter.outcome = replace(QUOTA, retry_after=600)
+    await env.waker.trigger(agent.id, {"id": "r1"})
+    assert len(await env.turn()) == 1
+    resume = await _provider_stop(env, agent)
+    assert resume["retry_at"] == (env.clock.now + timedelta(minutes=10)).isoformat()
+    # A wait above the cap stops at the cap.
+    assert provider_wait(1, 10 * 3600) == timedelta(hours=1)
+    assert provider_wait(3) == timedelta(minutes=4)
+
+
+async def test_a_failed_turn_of_another_cause_does_not_wait(env: Env) -> None:
+    """Only a provider quota or rate limit waits: another failure keeps the
+    old rule (the chat goes back, the trigger goes, no resume)."""
+    agent = await env.agent()
+    env.starter.outcome = TurnOutcome(ok=False, error="boom")
+    await env.waker.trigger(agent.id, {"id": "r1"})
+    await env.waker.chat(agent.id, {"text": "hello"})
+    assert len(await env.turn()) == 1
+    pending = await env.pending(agent)
+    assert pending.triggers == {}
+    assert pending.resume is None
+    assert pending.chat == [{"text": "hello"}]
 
 
 class _NoKeys:

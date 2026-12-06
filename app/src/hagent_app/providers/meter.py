@@ -38,6 +38,25 @@ does not change: a spent budget stays spent.
 A call can cost more than its reservation. The meter records the real cost.
 The next reservation then sees the higher spend.
 
+**Failed calls** (TASK-169). A call with no usage gets one of these costs
+(``cost_source``):
+
+- ``refused``: the provider refused the request before it processed it
+  (``errors.provider_refused``: a spent quota, a rate limit, a rejected
+  request or another HTTP 4xx status except 408). Cost 0: the provider
+  bills nothing.
+- ``estimated``: the call ran, but its usage is not known
+  (``MeteredCall.usage_unknown``: a stream that a cancel, a timeout or a
+  cut connection ended after it opened, or a stream with no usage event).
+  The cost is an estimate: the input tokens of the reservation at the
+  uncached input rate, plus the streamed output estimate
+  (``estimated_output_tokens`` of the stream statistics), at most the
+  reservation. The stream statistics keep the token counts of the
+  estimate (``estimate``). The token columns stay 0: they hold reported
+  usage only. With no price, the reservation counts (``reserved``).
+- ``none``: any other failure, for example a call that failed before the
+  provider answered. Cost 0.
+
 **Holds** (TASK-131, TASK-164). A refused reservation stores a hold
 (``budget_holds``): the payer, the amount that did not fit and the time.
 While the rest of the budget is smaller than that amount, the budget
@@ -73,6 +92,7 @@ from hagent_app.providers.config import KeySource, ProvidersConfig, redact
 from hagent_app.providers.errors import (
     BudgetExceededError,
     PriceUnknownError,
+    provider_refused,
     provider_request_id,
 )
 from hagent_app.providers.prices import (
@@ -232,6 +252,10 @@ class MeteredCall:
     purpose: str | None = None
     # The stream statistics of the call (``chat.py``, TASK-110), or None.
     stream: dict[str, Any] | None = None
+    # The token estimate of the reservation (TASK-169).
+    estimate: TokenUsage | None = None
+    # The provider refused the request (``errors.provider_refused``).
+    refused: bool = False
 
     def complete(
         self, usage: TokenUsage, provider_cost_usd: Decimal | float | None = None
@@ -244,8 +268,8 @@ class MeteredCall:
 
     def usage_unknown(self) -> None:
         """The call ran, but its usage is not known (for example, a stream
-        that stopped before its usage event). The reservation counts as the
-        cost, because the provider still bills the call."""
+        that stopped before its usage event). The provider still bills the
+        call, so the meter records an estimate (module docstring)."""
         self.charge_reservation = True
 
 
@@ -634,12 +658,14 @@ class Meter:
             self._clock(),
             invocation_id=current_invocation.get(),
             purpose=spec.purpose or current_purpose.get(),
+            estimate=estimate,
         )
         try:
             yield call
         except BaseException as err:
             error = redact(f"{type(err).__name__}: {err}", self._keys)
             request_id = provider_request_id(err)
+            call.refused = provider_refused(err)
             # Shield the record, so a cancelled call still frees its
             # reservation. An anyio scope, because an anyio deadline
             # (``request_timeout``) cancels each await again until its scope
@@ -651,6 +677,34 @@ class Meter:
             await self._finish(call, error="the provider did not report usage")
         else:
             await self._finish(call, error=None)
+
+    def _estimated(self, call: MeteredCall) -> tuple[int, str]:
+        """The cost of a call that ran with no known usage (module
+        docstring): the estimate, at most the reservation, and its source.
+        The stream statistics of the call, when it has them, get the token
+        counts of the estimate."""
+        spec = call.spec
+        reserved = call.reservation.amount_pusd
+        stats = call.stream if call.stream is not None else {}
+        output = stats.get("estimated_output_tokens")
+        tokens = TokenUsage(
+            input_tokens=0 if call.estimate is None else call.estimate.input_tokens,
+            output_tokens=output if isinstance(output, int) and output > 0 else 0,
+        )
+        if call.stream is not None:
+            call.stream = {
+                **stats,
+                "estimate": {
+                    "input_tokens": tokens.input_tokens,
+                    "output_tokens": tokens.output_tokens,
+                },
+            }
+        try:
+            # No cache: the uncached input rate.
+            priced = self.prices.cost(spec.price_provider, spec.model, tokens, None)
+        except PriceUnknownError:
+            return reserved, "reserved"
+        return min(to_pusd(priced.usd), reserved), "estimated"
 
     async def _finish(
         self, call: MeteredCall, error: str | None, request_id: str | None = None
@@ -673,10 +727,13 @@ class Meter:
             cost, source = provider_pusd, "provider"
         elif computed_pusd is not None:
             cost, source = computed_pusd, "price_table"
-        elif call.usage is not None or call.charge_reservation:
-            # No price or no usage: count the reservation, so the budget
-            # still holds.
+        elif call.usage is not None:
+            # No price: count the reservation, so the budget still holds.
             cost, source = call.reservation.amount_pusd, "reserved"
+        elif call.charge_reservation:
+            cost, source = self._estimated(call)
+        elif call.refused:
+            cost, source = 0, "refused"
         else:
             cost, source = 0, "none"
         rates = None if computed is None else computed.rates

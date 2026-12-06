@@ -119,6 +119,43 @@ describe("invocation trace", () => {
     expect(summary).not.toHaveTextContent("/M");
   });
 
+  it("names the estimated and refused cost sources (TASK-169)", async () => {
+    const trace = makeTrace({
+      provider_calls: [
+        makeProviderCall({
+          rates: null,
+          costs: null,
+          cost_source: "estimated",
+          price_source: null,
+          cache_hit_ratio: null,
+        }),
+        makeProviderCall({
+          id: 2,
+          rates: null,
+          costs: null,
+          cost_usd: 0,
+          cost_source: "refused",
+          price_source: null,
+          cache_hit_ratio: null,
+        }),
+      ],
+    });
+    fakeApi((call) =>
+      call.path === `/api/inspect/invocations/${INV_ID}`
+        ? { status: 200, body: trace }
+        : undefined,
+    );
+    renderApp(`/agents/${AGENT_ID}/invocations/${INV_ID}`);
+    const table = await screen.findByRole("table", { name: "Provider calls" });
+    const [estimated, refused] = within(table).getAllByRole("row").slice(1);
+    expect(estimated).toHaveTextContent(
+      "no usage reported: an estimate from the input and the streamed output",
+    );
+    expect(refused).toHaveTextContent(
+      "the provider refused the request: no cost",
+    );
+  });
+
   it("shows the cache lifetime of each provider call", async () => {
     const trace = makeTrace({
       provider_calls: [

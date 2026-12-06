@@ -21,7 +21,8 @@ Terms:
 - **Delivery**: an issues turn took the entry of a fingerprint. ``Seen``
   holds the count of deliveries and the time of the last one.
 - **Resume**: something outside the agent stopped a turn: an app stop or
-  crash (``interrupted``) or the daily budget (``budget``) (TASK-80.4).
+  crash (``interrupted``), the daily budget (``budget``) (TASK-80.4), or a
+  spent provider quota or a provider rate limit (``provider``, TASK-169).
   The next turn continues the work of the stopped turn from its last safe
   step: the newest complete snapshot of the history.
 
@@ -47,7 +48,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
@@ -403,7 +404,9 @@ class Wake:
     - ``commit_reminder``: the dirty state, or ``None``.
     - ``chat``: the chat messages that wait.
     - ``resume``: the stopped turn to continue (``turn_id``, ``cause``:
-      ``interrupted`` or ``budget``, ``at``, ``attempt``), or ``None``.
+      ``interrupted``, ``budget``, ``provider`` or ``goal``, ``at``,
+      ``attempt``; ``provider`` also has ``retries`` and ``retry_at``), or
+      ``None``.
     - ``dropped``: the count of failures and texts that did not fit
       (``MAX_ENTRIES``).
     """
@@ -518,6 +521,15 @@ class Wake:
         the ones that wait. Return the count of items put back."""
         self.chat = [*turn.chat, *self.chat][-MAX_ITEMS:]
         return len(turn.chat)
+
+    def restore(self, turn: Wake) -> None:
+        """Put each reason of a turn that a provider quota or rate limit
+        stopped back (TASK-169): its chat messages in front of the ones
+        that wait, and its other reasons merged. The ``resume`` reason of
+        this wake stays."""
+        chat = [*turn.chat, *self.chat][-MAX_ITEMS:]
+        self.merge(replace(turn, chat=[], resume=None))
+        self.chat = chat
 
     def drop_chat(self, invocation_id: str) -> bool:
         """Remove the chat message ``invocation_id``. Return True if the

@@ -48,8 +48,12 @@ Cost of a stream that fails (``request_stream``):
 - The provider reports an error before any output, with no usage: no
   cost, as for an unstreamed request that fails with an HTTP error.
 - Any other end without usage (a read timeout, a cancel, the request
-  limit, an error after output): the meter charges the reservation,
-  because the provider can bill tokens that it made.
+  limit, an error after output, a stream with no usage event): the
+  provider can bill the tokens that it got and made, so the meter records
+  an estimate (``MeteredCall.usage_unknown``, TASK-169): the input of the
+  reservation and the streamed output estimate (``StreamWatch``).
+- A request that the provider refuses (``errors.provider_refused``) costs
+  nothing, with the cost source ``refused``.
 
 The reservation assumes a cold prompt cache and the full output limit:
 ``max_tokens`` from the model settings, or ``chat_max_output_tokens``. A

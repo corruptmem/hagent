@@ -9,7 +9,13 @@ from __future__ import annotations
 from typing import Any
 
 from openai import APIStatusError
-from pydantic_ai.exceptions import ModelHTTPError
+from pydantic_ai.exceptions import (
+    ModelAPIError,
+    ModelHTTPError,
+    ModelQuotaExceededError,
+    ModelRateLimitError,
+    ModelRequestRejectedError,
+)
 
 # The response header with the request ID of OpenAI and of OpenRouter.
 REQUEST_ID_HEADER = "x-request-id"
@@ -17,6 +23,12 @@ REQUEST_ID_HEADER = "x-request-id"
 _REQUEST_ID_ATTR = "hagent_request_id"
 # The longest request ID that the app keeps.
 MAX_REQUEST_ID = 200
+# The HTTP status range of a request that the provider refused (TASK-169).
+_HTTP_CLIENT_ERROR = range(400, 500)
+# A request timeout is no refusal: the provider can have done work.
+_HTTP_REQUEST_TIMEOUT = 408
+_HTTP_TOO_MANY = 429
+_HTTP_PAYMENT_REQUIRED = 402
 
 
 class ProviderError(Exception):
@@ -141,4 +153,72 @@ def _own_request_id(err: BaseException) -> str | None:
         return _clean(err.request_id)
     if isinstance(err, ModelHTTPError):
         return request_id_of(err.headers)
+    return None
+
+
+def provider_refused(err: BaseException) -> bool:
+    """True when the provider refused the request ``err`` before it
+    processed it (TASK-169), so it bills nothing: a spent quota, a rate
+    limit, a rejected request (for example HTTP 400, 401, 403 or 404), or
+    another HTTP 4xx status. A request timeout (HTTP 408) is no refusal.
+    Only ``err`` itself counts, not its causes: a cancel that follows a
+    refusal is a cancel."""
+    if isinstance(
+        err, ModelQuotaExceededError | ModelRateLimitError | ModelRequestRejectedError
+    ):
+        return True
+    status: int | None
+    if isinstance(err, ModelHTTPError):
+        status = err.status_code
+    elif isinstance(err, ProviderHTTPError):
+        status = err.status
+    else:
+        return False
+    return (
+        status is not None
+        and status in _HTTP_CLIENT_ERROR
+        and status != _HTTP_REQUEST_TIMEOUT
+    )
+
+
+def provider_unavailable(
+    err: BaseException,
+) -> ModelAPIError | ProviderHTTPError | None:
+    """The quota or rate limit error in ``err`` that stops each call to the
+    provider for a time (TASK-169), or ``None``: a spent quota or spend
+    limit (``ModelQuotaExceededError``, HTTP 402), or a rate limit
+    (``ModelRateLimitError``, HTTP 429). It looks at ``err`` and at the
+    errors of an exception group (for example the group of a fallback
+    model)."""
+    seen: set[int] = set()
+    todo: list[BaseException] = [err]
+    while todo:
+        current = todo.pop(0)
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(current, BaseExceptionGroup):
+            todo.extend(current.exceptions)
+            continue
+        if isinstance(current, ModelQuotaExceededError | ModelRateLimitError):
+            return current
+        if isinstance(current, ModelHTTPError) and current.status_code in (
+            _HTTP_TOO_MANY,
+            _HTTP_PAYMENT_REQUIRED,
+        ):
+            return current
+        if isinstance(current, ProviderHTTPError) and current.status in (
+            _HTTP_TOO_MANY,
+            _HTTP_PAYMENT_REQUIRED,
+        ):
+            return current
+    return None
+
+
+def retry_after(err: ModelAPIError | ProviderHTTPError) -> float | None:
+    """The wait in seconds that the provider asked for with ``err``, or
+    ``None``."""
+    value = getattr(err, "retry_after", None)
+    if isinstance(value, int | float) and value > 0:
+        return float(value)
     return None
