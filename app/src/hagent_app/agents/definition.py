@@ -225,8 +225,10 @@ class ModelJobs(_Model):
     Each field is optional. ``None`` uses the chat model (``models.chat``)
     with its reasoning effort. Read a job model with ``Models.job``.
 
-    - ``compaction``: the summary tier of the turn compaction
-      (``TieredCompaction``, also on request and before the cache expires).
+    - ``compaction``: not used since TASK-167. The turn compaction is a
+      reset (``ResetCompaction``) with no model call, or the provider
+      compaction with the chat model. The field stays, so that the stored
+      definitions and agent.toml files still load.
     - ``chat_compaction``: the epoch summary of a manual compaction
       (``POST /api/agents/{id}/chat/compact``).
     - ``advisor``: the harness ``Advisor``.

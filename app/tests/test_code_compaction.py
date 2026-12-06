@@ -7,6 +7,9 @@ the last 20 messages unchanged, and ``ClearToolResults`` cleared only the
 tool results. The tool call arguments stayed, and the arguments of a file
 write hold the whole file. A few such calls were larger than the target.
 
+Since TASK-167 the turn resets its history (``ResetCompaction``) instead of
+the tiers, and the test still holds each request near the target.
+
 The test model reports one input token for each 4 characters, as a provider
 does. The function model of Pydantic AI counts words, so a file of code
 would look small and no compaction would start.

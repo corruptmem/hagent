@@ -82,6 +82,7 @@ from pydantic_ai_harness.tool_output_limits import (
     ToolOutputLimits,
     Truncate,
 )
+from pydantic_ai_harness.work_log import InMemoryWorkLogStore, WorkLog
 from test_code_calls import TURN_ON
 from test_code_conversation import (
     CONTROL_KITCHEN,
@@ -107,7 +108,7 @@ ADDS: dict[str, str] = {
     "thinking": "Thinking",
     "announce_working_directory": "AnnounceWorkingDirectory",
     "report_stale_files": "ReportStaleFiles",
-    "current_time": "CurrentTime",
+    "current_time": "AnnounceCurrentTime",
     "goal": "Goal",
     "report_tool_errors": "ReportToolErrors",
     "handle_deferred_tool_calls": "HandleDeferredToolCalls",
@@ -200,27 +201,28 @@ def test_native_compaction_replaces_the_tiers_for_a_model_that_supports_it(
 ) -> None:
     runner = rig.runner
     plain = _model()
-    tiers = runner._compaction(plain, plain, limit=1000, native=True)
+    work_log = WorkLog(InMemoryWorkLogStore())
+    tiers = runner._compaction(plain, work_log, limit=1000, native=True)
     assert _kinds(tiers) == LOCAL
     native = FunctionModel(
         lambda _m, _i: _text("ok"),
         profile={"supports_compaction_on_demand": True},
     )
-    found = runner._compaction(native, plain, limit=1000, native=True)
+    found = runner._compaction(native, work_log, limit=1000, native=True)
     assert _kinds(found) == [
         "ClampOversizedMessages",
-        "CompactAtLimit",
+        "CompactionThreshold",
         "NativeCompaction",
         "CompactOnRequest",
         "PruneToolResults",
     ]
-    off = runner._compaction(native, plain, limit=1000, native=False)
+    off = runner._compaction(native, work_log, limit=1000, native=False)
     assert _kinds(off) == LOCAL
 
 
 LOCAL = [
     "ClampOversizedMessages",
-    "TieredCompaction",
+    "StepsResetCompaction",
     "CompactOnRequest",
     "PruneToolResults",
 ]

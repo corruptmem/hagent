@@ -915,14 +915,18 @@ function PartView({
             <>
               Context compacted{" "}
               <span className="muted">
-                {part.source === "provider" ? "by the provider" : "summary"}
+                {part.source === "provider"
+                  ? "by the provider"
+                  : part.source === "reset"
+                    ? "by a reset"
+                    : "summary"}
               </span>
             </>
           }
         >
           {() =>
             part.text ? (
-              full("text", "Summary")
+              full("text", part.source === "reset" ? "Notice" : "Summary")
             ) : (
               <p className="muted">The provider keeps the summary.</p>
             )

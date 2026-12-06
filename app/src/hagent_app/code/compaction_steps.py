@@ -1,24 +1,23 @@
 """The steps of a turn that a compaction removed from its history (TASK-116).
 
-A compaction of the history during a turn replaces the older messages with
-one compaction part: the provider compaction (``NativeCompaction``) or the
-summary of ``SummarizingCompaction``. ``StepPersistence`` then saves the
-compacted history, so the snapshot of the turn no longer holds the start of
-the turn. Before this module, the transcript showed only a compaction marker
-for these steps. A delegation (``delegate_task``, ``run_workflow``) in them
-was hidden, but the meter still showed the calls of its helper agent.
+A compaction of the history during a turn replaces the older messages: the
+provider compaction (``NativeCompaction``) with one compaction part, the
+reset (``ResetCompaction``, TASK-167) with a notice. ``StepPersistence``
+then saves the compacted history, so the snapshot of the turn no longer
+holds the start of the turn. Before this module, the transcript showed
+only a compaction marker for these steps. A delegation (``delegate_task``,
+``run_workflow``) in them was hidden, but the meter still showed the calls
+of its helper agent.
 
-Two paths compact a turn, and each gives the summarized messages:
+Two paths compact a turn, and each gives the removed messages:
 
 - The provider compaction sends a ``CompactionEndEvent``. Its record holds
   the summarized messages (``CompactionRecord.summarized``).
   ``CompactionSteps.on_event`` reads it.
-- ``TieredCompaction`` changes the history in its own model request hook
-  and sends no event. Its summary tier is ``StepsSummarizingCompaction``:
-  a ``SummarizingCompaction`` that gives the messages that it summarizes
-  to ``CompactionSteps.save``. ``ClearToolResults`` runs before the
-  summary tier. So the steps of this path can hold a cleared tool result
-  or cleared tool arguments, but each tool call still shows.
+- ``ResetCompaction`` changes the history in its own model request hook
+  (or as the strategy of ``CompactOnRequest``) and sends no event.
+  ``StepsResetCompaction`` gives the messages that it removes
+  (``removed_steps``) to ``CompactionSteps.save``.
 
 ``CompactionSteps.save`` keeps the messages of the model run of the turn
 and appends them as one JSON line to the steps file of the run:
@@ -36,19 +35,29 @@ from __future__ import annotations
 
 import asyncio
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 from pydantic_ai.capabilities import AbstractCapability
-from pydantic_ai.messages import CompactionEndEvent, ModelMessagesTypeAdapter
-from pydantic_ai_harness.compaction import SummarizingCompaction
+from pydantic_ai.messages import (
+    CompactionEndEvent,
+    ModelMessagesTypeAdapter,
+    ModelRequest,
+    ModelRequestPart,
+)
+from pydantic_ai_harness.compaction import (
+    ResetCompaction,
+    ResetNoticePart,
+)
+from pydantic_ai_harness.compaction._reset_compaction import is_reset_part
+from pydantic_ai_harness.compaction._shared import is_user_part, user_turn_starts
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
     from pydantic_ai import RunContext
     from pydantic_ai.messages import AgentStreamEvent, ModelMessage
-    from pydantic_ai_harness.compaction._summary import WrittenSummary
 
 # The steps file in the folder of a run of the history store.
 STEPS_FILE = "compacted-steps.jsonl"
@@ -96,31 +105,107 @@ class CompactionSteps(AbstractCapability[None]):
         await asyncio.to_thread(append_line, self.run_dir / STEPS_FILE, line)
 
 
+def removed_steps(
+    messages: Sequence[ModelMessage], compacted: Sequence[ModelMessage]
+) -> list[ModelMessage]:
+    """The messages of ``messages`` that a compaction to ``compacted`` took
+    out of the history. A request that the compaction rebuilt (it keeps
+    only the user prompts of a turn) gives its other parts. The user
+    prompts and the earlier reset notices are not steps."""
+    kept_messages = {id(m) for m in compacted}
+    kept_parts = {
+        id(part) for m in compacted if isinstance(m, ModelRequest) for part in m.parts
+    }
+    out: list[ModelMessage] = []
+    for message in messages:
+        if id(message) in kept_messages:
+            continue
+        if isinstance(message, ModelRequest):
+            parts = [
+                part
+                for part in message.parts
+                if id(part) not in kept_parts
+                and not is_user_part(part)
+                and not is_reset_part(part)
+            ]
+            if parts:
+                out.append(replace(message, parts=parts))
+            continue
+        out.append(message)
+    return out
+
+
 @dataclass
-class StepsSummarizingCompaction(SummarizingCompaction[None]):
-    """A ``SummarizingCompaction`` that gives the messages that it
-    summarizes to ``steps``, after the summary model wrote the summary."""
+class StepsResetCompaction(ResetCompaction[None]):
+    """The harness ``ResetCompaction`` of a code turn (TASK-167).
+
+    - It gives the messages that it removes to ``steps`` (TASK-116), so
+      the transcript still shows the steps of the turn.
+    - It keeps each user prompt of the current run (the turn prompt and
+      the chat messages that the inbox adds) after the notice. The
+      harness option ``keep_user_prompts`` keeps the prompts of every
+      earlier turn too: a conversation of a code agent never ends, and
+      its turn prompts hold up to 60,000 characters of events, so these
+      prompts alone would soon pass the trigger. So the app sets the
+      option to ``False`` and keeps only the prompts of the current run.
+    """
 
     steps: CompactionSteps | None = None
 
-    async def _summarize(
-        self,
-        messages: list[ModelMessage],
-        ctx: RunContext[None],
-        *,
-        previous_summary: str | None = None,
-    ) -> WrittenSummary | str:
-        written = await super()._summarize(
-            messages, ctx, previous_summary=previous_summary
-        )
+    async def compact(
+        self, messages: list[ModelMessage], ctx: RunContext[None]
+    ) -> list[ModelMessage]:
+        compacted = await super().compact(messages, ctx)
+        if compacted is messages:
+            return messages
+        compacted = _keep_run_prompts(messages, compacted, ctx.run_id)
         if self.steps is not None:
-            await self.steps.save(ctx, messages)
-        return written
+            await self.steps.save(ctx, removed_steps(messages, compacted))
+        return compacted
+
+
+def _keep_run_prompts(
+    messages: Sequence[ModelMessage],
+    compacted: list[ModelMessage],
+    run_id: str | None,
+) -> list[ModelMessage]:
+    """``compacted`` with the user prompts of the run ``run_id`` that it
+    lost, in one request after the reset notice."""
+    if run_id is None:
+        return compacted
+    kept = {
+        id(part) for m in compacted if isinstance(m, ModelRequest) for part in m.parts
+    }
+    lost: list[ModelRequestPart] = []
+    for index in user_turn_starts(messages):
+        message = messages[index]
+        if not isinstance(message, ModelRequest) or message.run_id != run_id:
+            continue
+        lost.extend(
+            part
+            for part in message.parts
+            if is_user_part(part) and id(part) not in kept
+        )
+    if not lost:
+        return compacted
+    at = next(
+        (
+            i + 1
+            for i, m in enumerate(compacted)
+            if isinstance(m, ModelRequest)
+            and any(isinstance(p, ResetNoticePart) for p in m.parts)
+        ),
+        None,
+    )
+    if at is None:
+        return compacted
+    return [*compacted[:at], ModelRequest(parts=lost, run_id=run_id), *compacted[at:]]
 
 
 __all__ = [
     "STEPS_FILE",
     "CompactionSteps",
-    "StepsSummarizingCompaction",
+    "StepsResetCompaction",
     "append_line",
+    "removed_steps",
 ]

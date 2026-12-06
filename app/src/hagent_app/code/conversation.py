@@ -56,13 +56,12 @@ merged wake reasons. The runner runs one Pydantic AI agent run:
   no other path, so the dirty files of the agent stay dirty.
   The context management is in ``code/context.py`` (TASK-121): the tools
   ``compact_context`` and ``prune_tool_result`` for the model, and the
-  automatic compaction as the guardrail. ``TieredCompaction`` keeps the
-  context small: the clamp of a runaway part, the superseded file reads,
-  ``ClearToolResults`` (also the arguments of the old tool calls, for
-  example the content of a file write), then ``SummarizingCompaction``
-  with the ``compaction`` job model (the chat model when it is unset).
-  The summary tier keeps a recent tail of a quarter of the target in
-  tokens, not a count of messages.
+  automatic compaction as the guardrail. ``ResetCompaction`` (TASK-167)
+  clears the history down to the first request, the user prompts of the
+  current run and the newest two messages. A notice tells the model to
+  read its earlier work from the work log (``code/work_log.py``). No
+  model call. A model that compacts on demand uses the provider
+  compaction instead.
 - **Update entries.** The change lines of each ``agent_toml_applied`` and
   ``agent_toml_apply_failed`` event (``code/declarations.py``) go into the
   next turn prompt as update entries, in the form of the history of
@@ -165,11 +164,9 @@ from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.usage import UsageLimits
 from pydantic_ai.workspaces import LocalWorkspaceBackend
 from pydantic_ai_harness.compaction import (
-    ClearToolResults,
     CompactOnRequest,
     PruneToolResults,
     ReportContextUsage,
-    TieredCompaction,
     estimate_context_tokens,
 )
 from pydantic_ai_harness.conversation_search import (
@@ -181,7 +178,7 @@ from pydantic_ai_harness.detect_loops import DetectLoops, LoopDetectedError
 from pydantic_ai_harness.planning import InMemoryPlanStore, PlanItem
 from pydantic_ai_harness.repair_tool_arguments import RepairToolArguments
 from pydantic_ai_harness.repo_context import RepoContext
-from pydantic_ai_harness.repo_context._loader import ContextFile
+from pydantic_ai_harness.repo_context._loader import ContextFile, LoadedContextFile
 from pydantic_ai_harness.skills import Skills
 from pydantic_ai_harness.step_persistence import (
     RunRecord,
@@ -193,6 +190,7 @@ from pydantic_ai_harness.step_persistence import (
 )
 from pydantic_ai_harness.system_reminders import Reminder, SystemReminders
 from pydantic_ai_harness.warn_on_cache_busts import WarnOnCacheBusts
+from pydantic_ai_harness.work_log import WorkLog
 
 from hagent_app.agents.service import AgentReader
 from hagent_app.code import turn_rows
@@ -219,7 +217,7 @@ from hagent_app.code.capabilities import (
 from hagent_app.code.cli_channel import cli_calls
 from hagent_app.code.compaction_steps import (
     CompactionSteps,
-    StepsSummarizingCompaction,
+    StepsResetCompaction,
 )
 from hagent_app.code.context import (
     MAX_REQUESTED_COMPACTIONS,
@@ -228,7 +226,6 @@ from hagent_app.code.context import (
     clamp,
     context_limit,
     context_window,
-    deduplicate,
     on_request_target,
 )
 from hagent_app.code.declarations import APPLIED, APPLY_FAILED, get_last_valid
@@ -290,6 +287,7 @@ from hagent_app.code.tree_workspace import (
     check_file,
 )
 from hagent_app.code.waker import TurnOutcome
+from hagent_app.code.work_log import BrainWorkLogStore
 from hagent_app.envs.store import CLIENT_UPDATED
 from hagent_app.guardrails.runtime import clear_context, start_invocation
 from hagent_app.pins import store as pin_store
@@ -396,14 +394,9 @@ MAX_BLOCK_CHARS = 12_000
 # so many repeats within the last LOOP_WINDOW tool calls (TASK-80.2).
 LOOP_WINDOW = 30
 LOOP_STOP_REPEATS = 12
-COMPACTION_KEEP_PAIRS = 2
-COMPACTION_MIN_CLEAR_TOKENS = 4_000
-SUMMARY_KEEP_MESSAGES = 20
-# The summary tier keeps a recent tail of at most this share of the target
-# of its compaction (``keep_tokens``), not a count of messages: a few large
-# tool calls (file writes) in a count of messages can be larger than the
-# target. The targets come from the effective limit (code/context.py).
-SUMMARY_KEEP_SHARE = 4
+# The newest messages that a reset keeps after its notice (the harness
+# default). A tool call stays with its result.
+RESET_KEEP_MESSAGES = 2
 # Model requests before the first commit reminder, and between two.
 REMINDER_INTERVAL = 8
 # The data frame of text that the agent code controls.
@@ -597,7 +590,13 @@ class CappedRepoContext(RepoContext[None]):
         files = self._context_files
         if files:
             self._context_files = [
-                replace(f, content=cut_utf8(f.content, AGENTS_MAX_BYTES)) for f in files
+                replace(
+                    f,
+                    file=replace(
+                        f.file, content=cut_utf8(f.file.content, AGENTS_MAX_BYTES)
+                    ),
+                )
+                for f in files
             ]
 
     def _use_accepted(self, text: str) -> None:
@@ -605,11 +604,19 @@ class CappedRepoContext(RepoContext[None]):
         if root is None:
             return
         target = root / AGENTS_FILE
-        files = [f for f in self._context_files or [] if f.path != target]
+        files = [f for f in self._context_files or [] if f.file.path != target]
         # An empty text still replaces the file: an earlier context element
         # of the history stays in effect until a later one replaces it.
         files.insert(
-            0, ContextFile(directory=root, path=target, content=text or NO_ACCEPTED)
+            0,
+            LoadedContextFile(
+                file=ContextFile(
+                    directory=root, path=target, content=text or NO_ACCEPTED
+                ),
+                authority="operator",
+                source="walk_up",
+                label=AGENTS_FILE,
+            ),
         )
         self._context_files = files
         if self._unloaded_file is not None and self._unloaded_file.path == target:
@@ -1542,14 +1549,19 @@ def _ref(ref: ModelRef) -> dict[str, Any]:
     )
 
 
+def _provider_compacts(agent: Agent, chat: Model) -> bool:
+    """True when the turns of ``agent`` with the chat model ``chat``
+    compact at the provider (``NativeCompaction``), else they reset."""
+    return agent.definition.capabilities.native_compaction and (
+        supports_native_compaction(chat)
+    )
+
+
 def _summary_ref(agent: Agent) -> dict[str, Any]:
     """The model reference of the summary call of a turn compaction of
-    ``agent``: the chat model with native compaction, else the job model
-    ``compaction``."""
-    models = agent.definition.models
-    if agent.definition.capabilities.native_compaction:
-        return _ref(models.chat)
-    return _ref(models.job("compaction"))
+    ``agent``: the chat model, because only the provider compaction makes
+    a model call (the reset makes none, TASK-167)."""
+    return _ref(agent.definition.models.chat)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1915,11 +1927,14 @@ class ConversationRunner:
         ``agent`` (its chat model is the model of the next turn).
 
         When the history of the next turn is above the limit of the turns
-        (``_limit``, measured as ``TieredCompaction`` measures it), the
-        turn starts with a summary call, and the meter settles it before
-        the turn request reserves. So the estimate is the sum of the
-        summary call and the turn request. The turn request then gets the
-        compacted history: its input is capped at the limit.
+        (``_limit``, measured as ``ResetCompaction`` measures it), the turn
+        starts with a compaction. The turn request then gets the compacted
+        history: its input is capped at the limit, which errs high (a reset
+        keeps much less). With the provider compaction, the compaction is a
+        summary call, and the meter settles it before the turn request
+        reserves, so the estimate is the sum of the summary call and the
+        turn request. A reset makes no model call (TASK-167), so it adds
+        nothing.
 
         With no known turn request (only a summary request is known), a
         plain turn request stands in (review N1): the chat model of the
@@ -1953,9 +1968,10 @@ class ConversationRunner:
         )
         if tokens <= limit:
             return shape.pusd(messages, model)
-        return self._summary_pusd(agent, chat, kept, history) + shape.pusd(
-            messages, model, max_input_tokens=limit
-        )
+        turn = shape.pusd(messages, model, max_input_tokens=limit)
+        if not _provider_compacts(agent, chat):
+            return turn
+        return self._summary_pusd(agent, chat, kept, history) + turn
 
     def _summary_pusd(
         self,
@@ -1964,25 +1980,13 @@ class ConversationRunner:
         kept: _Shapes,
         history: list[ModelMessage],
     ) -> int:
-        """The reservation of the summary call of a turn compaction of
-        ``history``. The input is the whole history: the summary keeps a
-        tail, so this errs high. The model is the chat model with native
-        compaction, else the job model ``compaction``. A known summary
-        shape gives the settings and the instructions."""
-        ref = _summary_ref(agent)
-        if kept.summary is not None and kept.summary.ref == ref:
+        """The reservation of the provider compaction call of ``history``
+        with the chat model ``chat``. The input is the whole history, so
+        this errs high. A known summary shape gives the settings and the
+        instructions."""
+        if kept.summary is not None and kept.summary.ref == _summary_ref(agent):
             return kept.summary.shape.pusd(history)
-        definition = agent.definition
-        built = (
-            chat
-            if definition.capabilities.native_compaction
-            else self.parts.model_for(
-                definition.models.job("compaction"),
-                agent.id,
-                cache_lifetime=definition.models.cache_lifetime,
-            )
-        )
-        model = _metered(built)
+        model = _metered(chat)
         if model is None:
             msg = f"no metered compaction model for code agent {agent.id}"
             raise PriceUnknownError(msg)
@@ -2854,12 +2858,7 @@ class ConversationRunner:
         # The agent retries a failed request (RetryOnModelErrors).
         chat = self._chat_model(agent)
         model, retries = agent_model(chat)
-        # The summary tier of the turn compaction (TASK-143: the job model
-        # ``compaction``, else the chat model).
-        summary = self.parts.model_for(
-            definition.models.job("compaction"), agent.id, cache_lifetime=lifetime
-        )
-        limit = self._limit(agent, chat, summary)
+        limit = self._limit(agent, chat)
         native = flags.native_compaction and supports_native_compaction(model)
         if native:
             model = CompactionPurposeModel(model, PURPOSE_COMPACTION)
@@ -2881,6 +2880,9 @@ class ConversationRunner:
         else:
             workspace = TreeWorkspace(tree=tree, agent_id=agent.id)
         steps = CompactionSteps(run_dir=brain.history_root(tree) / rid)
+        # The work log of the turn (TASK-167): each tool call with its full
+        # result, in the run folder of the turn.
+        work_log = WorkLog(BrainWorkLogStore(brain.history_root(tree), rid))
         capabilities: list[AbstractCapability[None]] = [
             workspace,
             *edits,
@@ -2899,9 +2901,10 @@ class ConversationRunner:
                 accepted=None if guard is None else guard.accepted_agents,
             ),
             skills,
+            work_log,
             *self._compaction(
                 model,
-                summary,
+                work_log,
                 limit=limit,
                 native=native,
                 steps=steps,
@@ -3264,22 +3267,15 @@ class ConversationRunner:
             metered.reasoning_effort_sent = effort_applies(metered.wrapped)
         return model
 
-    def _limit(self, agent: Agent, chat: Model, summary: Model | None = None) -> int:
+    def _limit(self, agent: Agent, chat: Model) -> int:
         """The effective limit of the turns of ``agent`` (``code/context.py``):
         the lowest context limit of the models that can get the history.
-        These are the chat model ``chat``, the model of the job
-        ``compaction`` (``summary``, else built here) and the refusal
-        fallback model, if any. The other job models get no history: the
-        advisor gets a question, the trajectory judge a window of the turn,
-        and the goal verifier trims its own input (TASK-143)."""
-        definition = agent.definition
-        if summary is None:
-            summary = self.parts.model_for(
-                definition.models.job("compaction"),
-                agent.id,
-                cache_lifetime=definition.models.cache_lifetime,
-            )
-        models = [chat, summary]
+        These are the chat model ``chat`` and the refusal fallback model, if
+        any. The job models get no history: the turn compaction is a reset
+        with no model call (TASK-167), the advisor gets a question, the
+        trajectory judge a window of the turn, and the goal verifier trims
+        its own input (TASK-143)."""
+        models = [chat]
         fallback = self._refusal_model(agent, thinking=False)
         if fallback is not None:
             models.append(fallback)
@@ -3288,7 +3284,7 @@ class ConversationRunner:
     def _compaction(  # noqa: PLR0913 - one argument for each part
         self,
         model: Model,
-        summary: Model,
+        work_log: WorkLog[None],
         *,
         limit: int,
         native: bool,
@@ -3302,28 +3298,29 @@ class ConversationRunner:
           runaway part.
         - The automatic compaction at ``limit``: at the provider for a model
           that compacts on demand (``native_compaction``), else
-          ``TieredCompaction``.
-        - ``CompactOnRequest`` (a ``TieredCompaction`` to
+          ``ResetCompaction`` (TASK-167). The reset points the model at
+          ``work_log``.
+        - ``CompactOnRequest`` (a reset, refused below
           ``ON_REQUEST_COMPACTION_FRACTION`` of ``limit``) and
           ``PruneToolResults``. The cache expiry compaction has them too:
           its request must offer the tools of the turn to read its cache.
         - ``ReportContextUsage`` and ``gauge``, after the compactions, so
           that the reading shows the compacted history.
 
-        Each summary tier gives the steps that it summarizes to ``steps``
+        Each reset gives the steps that it removes to ``steps``
         (TASK-116)."""
         out: list[AbstractCapability[None]] = [clamp()]
         if native and supports_native_compaction(model):
             out.extend(native_compaction(limit))
         else:
-            out.append(self._tiered(summary, limit, steps=steps))
+            out.append(self._reset(work_log, steps, max_tokens=limit))
         target = on_request_target(limit)
         out.append(
             CompactOnRequest(
-                self._tiered(summary, target, steps=steps),
-                # Below the target the strategy changes nothing: the model
-                # gets a refusal, not an empty acknowledgement. Above it,
-                # each request runs.
+                self._reset(work_log, steps),
+                # Below the target the model gets a refusal: a reset there
+                # frees little and busts the prompt cache. Above it, each
+                # request runs.
                 min_tokens=target,
                 max_per_run=MAX_REQUESTED_COMPACTIONS,
             )
@@ -3335,32 +3332,23 @@ class ConversationRunner:
             out.append(gauge)
         return out
 
-    def _tiered(
-        self, summary: Model, target: int, *, steps: CompactionSteps | None
-    ) -> TieredCompaction[None]:
-        """A ``TieredCompaction`` to ``target`` tokens: the clamp, the
-        superseded file reads, the old tool results (also the arguments of
-        the old tool calls, for example the content of a file write), then
-        a summary that keeps a tail of a quarter of the target."""
-        return TieredCompaction(
-            tiers=[
-                clamp(),
-                deduplicate(),
-                ClearToolResults(
-                    max_tokens=1,
-                    keep_pairs=COMPACTION_KEEP_PAIRS,
-                    min_clear_tokens=COMPACTION_MIN_CLEAR_TOKENS,
-                    clear_tool_inputs=True,
-                ),
-                StepsSummarizingCompaction(
-                    steps=steps,
-                    model=PurposeModel(summary, PURPOSE_COMPACTION),
-                    max_messages=1,
-                    keep_messages=SUMMARY_KEEP_MESSAGES,
-                    keep_tokens=target // SUMMARY_KEEP_SHARE,
-                ),
-            ],
-            target_tokens=target,
+    def _reset(
+        self,
+        work_log: WorkLog[None],
+        steps: CompactionSteps | None,
+        *,
+        max_tokens: int | None = None,
+    ) -> StepsResetCompaction:
+        """A ``ResetCompaction`` of a turn: with ``max_tokens`` on the
+        agent (the automatic compaction), else as the strategy of
+        ``CompactOnRequest``. It keeps the user prompts of the current run
+        only (``StepsResetCompaction``)."""
+        return StepsResetCompaction(
+            work_log,
+            max_tokens=max_tokens,
+            keep_messages=RESET_KEEP_MESSAGES,
+            keep_user_prompts=False,
+            steps=steps,
         )
 
     def _gauge(self, agent_id: str, turn_id: int, limit: int) -> ContextGauge:

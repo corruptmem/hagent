@@ -52,6 +52,7 @@ from pydantic_ai import Agent as ModelAgent
 from pydantic_ai import Tool as ModelTool
 from pydantic_ai.capabilities import (
     AbstractCapability,
+    CompactionThreshold,
     FileUnderstanding,
     HandleDeferredToolCalls,
     NativeCompaction,
@@ -62,17 +63,16 @@ from pydantic_ai.capabilities import (
     WebFetch,
     WebSearch,
 )
-from pydantic_ai.messages import ToolCallPart
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.native_tools import WebFetchTool, WebSearchTool
 from pydantic_ai.tools import DeferredToolResults, ToolDenied
 from pydantic_ai.toolsets import AbstractToolset, CombinedToolset, FunctionToolset
 from pydantic_ai.usage import UsageLimits
 from pydantic_ai_harness.advisor import Advisor
+from pydantic_ai_harness.announce_current_time import AnnounceCurrentTime
 from pydantic_ai_harness.announce_working_directory import AnnounceWorkingDirectory
 from pydantic_ai_harness.background_tools import BackgroundTools
 from pydantic_ai_harness.code_mode import CodeMode
-from pydantic_ai_harness.current_time import CurrentTime
 from pydantic_ai_harness.dynamic_workflow import DynamicWorkflow
 from pydantic_ai_harness.goal import Goal, GoalVerifier
 from pydantic_ai_harness.memory import Memory
@@ -93,7 +93,6 @@ from pydantic_ai_harness.tool_output_limits import (
 from pydantic_ai_harness.trajectory_judge import TrajectoryJudge
 
 from hagent_app.agents.definition import ModelRef
-from hagent_app.code.context import CompactAtLimit
 from hagent_app.providers.allowed_models import model_key
 from hagent_app.providers.errors import ProviderError
 from hagent_app.providers.meter import current_purpose
@@ -189,6 +188,9 @@ EAGER_TOOLS = frozenset(
         # in the work, so the model must see them without a search.
         "compact_context",
         "prune_tool_result",
+        # TASK-167: the notice of a reset points the model at the work log.
+        "search_work_log",
+        "read_work_log",
     }
 )
 # The description of the search tool where the search runs in hagent (the
@@ -357,34 +359,6 @@ def supports_native_compaction(model: Model) -> bool:
     """True when the provider of ``model`` compacts on demand (the OpenAI
     Responses API)."""
     return bool(model.profile.get("supports_compaction_on_demand", False))
-
-
-def _context_tokens(request_context: ModelRequestContext) -> int:
-    """The tokens of the context of a request: the input and the output of
-    the newest response as the provider reported them, or an estimate (4
-    characters for each token) of the history, the instructions and the
-    tool definitions when that is larger. A stream that stopped early can
-    report less."""
-    messages = request_context.messages
-    reported = 0
-    for message in reversed(messages):
-        usage = getattr(message, "usage", None)
-        if message.kind == "response" and usage is not None:
-            reported = int(usage.input_tokens) + int(usage.output_tokens)
-            break
-    chars = 0
-    for message in messages:
-        for part in message.parts:
-            if isinstance(part, ToolCallPart):
-                chars += len(part.args_as_json_str())
-            else:
-                chars += len(str(getattr(part, "content", "")))
-    last = next((m for m in reversed(messages) if m.kind == "request"), None)
-    chars += len(getattr(last, "instructions", None) or "")
-    for tool in request_context.model_request_parameters.function_tools:
-        chars += len(tool.name) + len(tool.description or "")
-        chars += len(str(tool.parameters_json_schema))
-    return max(reported, chars // CHARS_PER_TOKEN)
 
 
 def refuse_deferred(
@@ -607,7 +581,7 @@ def _prompt_capabilities(  # noqa: PLR0912 - one branch for each flag
     if flags.report_stale_files:
         out.append(ReportStaleFiles())
     if flags.current_time:
-        out.append(CurrentTime(timezone=parts.time_zone, precision="hour"))
+        out.append(AnnounceCurrentTime(timezone=parts.time_zone, precision="hour"))
     if flags.goal:
         out.append(goal_capability(parts))
     if flags.report_tool_errors:
@@ -695,10 +669,13 @@ def _model_capabilities(parts: CapabilityParts) -> list[AbstractCapability[None]
     return out
 
 
-def native_compaction(limit: int) -> list[AbstractCapability[None]]:
-    """The provider compaction of a turn: the trigger at the effective limit
-    ``limit`` (``code/context.py``), and ``NativeCompaction``."""
+def native_compaction(limit: int) -> list[AbstractCapability[Any]]:
+    """The provider compaction of a turn: the Pydantic AI trigger
+    ``CompactionThreshold`` at the effective limit ``limit`` in tokens
+    (``code/context.py``), and ``NativeCompaction``. The limit is not a
+    share of the window (it also stays below the price tier start), so the
+    trigger gets tokens, not a fraction."""
     return [
-        CompactAtLimit(tokens=_context_tokens, limit=limit),
+        CompactionThreshold(tokens=limit),
         NativeCompaction(),
     ]

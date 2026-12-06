@@ -20,10 +20,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from hagent_app.code import capabilities, conversation
 from hagent_app.code.capabilities import PURPOSE_COMPACTION, PURPOSE_SUB_AGENT
 from hagent_app.code.compaction_steps import STEPS_FILE
-from hagent_app.code.context import AUTO_COMPACTION_FRACTION, FALLBACK_CONTEXT_WINDOW
 from hagent_app.code.history import history_store
 from hagent_app.code.transcript import (
     TranscriptReader,
@@ -35,6 +33,7 @@ from hagent_app.code.transcript import (
 from hagent_app.providers.meter import current_purpose
 from hagent_app.repos import brain
 from helpers.code import PLAIN_CAPABILITIES
+from pydantic_ai.capabilities import compaction_threshold
 from pydantic_ai.messages import (
     CompactionPart,
     ModelMessage,
@@ -45,7 +44,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.usage import RequestUsage
-from pydantic_ai_harness.compaction import _tiered_compaction as tiered
+from pydantic_ai_harness.compaction import _reset_compaction as reset
 from test_code_conversation import _chat, _text, _tool_returns, rig
 from test_code_transcript import SECRET, Api, _path, api
 
@@ -133,8 +132,8 @@ async def _turn(
     answers each task. With ``native``, the provider compacts the history
     each time the result of a new call of ``LATER_TOOL`` is in: the
     compaction keeps the newest exchange, so a delegation must be older, as
-    in the live turn. With no ``native``, ``TieredCompaction`` compacts at
-    the same point, and its summary tier keeps only the newest exchange.
+    in the live turn. With no ``native``, ``ResetCompaction`` resets at
+    the same point, and keeps only the newest exchange.
     Return the agent, the turn ID and the meter purpose of each helper
     request."""
     rig = api.rig
@@ -167,12 +166,14 @@ async def _turn(
             usage=RequestUsage(input_tokens=1000, output_tokens=100),
         )
 
-    def tokens(request_context: Any) -> int:
-        return 10**9 if _new_look(request_context.messages, compacted) else 0
-
     def estimate(messages: list[ModelMessage], *_args: Any, **_kwargs: Any) -> int:
-        summarized = SUMMARY in str(messages)
-        return 10**9 if _new_look(messages, compacted) and not summarized else 0
+        return 10**9 if _new_look(messages, compacted) else 0
+
+    def exceeds(messages: list[ModelMessage], *_args: Any, **_kwargs: Any) -> bool:
+        look = _new_look(messages, compacted)
+        if look is not None:
+            compacted.add(look)
+        return look is not None
 
     script = rig.script
     script.reply = reply
@@ -186,14 +187,8 @@ async def _turn(
         )
 
     monkeypatch.setattr(_CompactingModel, "compact_messages", compact)
-    monkeypatch.setattr(capabilities, "_context_tokens", tokens)
-    monkeypatch.setattr(tiered, "estimate_context_tokens", estimate)
-    # The summary tier keeps only the newest exchange (``keep_tokens`` 1).
-    monkeypatch.setattr(
-        conversation,
-        "SUMMARY_KEEP_SHARE",
-        int(FALLBACK_CONTEXT_WINDOW * AUTO_COMPACTION_FRACTION),
-    )
+    monkeypatch.setattr(compaction_threshold, "estimate_context_tokens", estimate)
+    monkeypatch.setattr(reset, "exceeds", exceeds)
     rig.runner.parts.model_for = model_for
     flags = dict(PLAIN_CAPABILITIES, native_compaction=native, **{flag: True})
     agent = await rig.agent(capabilities=flags)
@@ -332,20 +327,22 @@ async def test_two_compactions_in_a_turn_keep_each_step_once(
     assert [p["text"] for p in texts] == ["done"]
 
 
-async def test_a_summary_compaction_keeps_the_steps(
+async def test_a_reset_keeps_the_steps(
     api: Api, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With no provider compaction, the summary tier of
-    ``TieredCompaction`` (``SummarizingCompaction``) compacts the turn."""
+    """With no provider compaction, ``ResetCompaction`` compacts the turn
+    (TASK-167). No model call writes a summary."""
     agent, turn_id, purposes = await _turn(
         api, monkeypatch, "sub_agents", _one_compaction(None), native=False
     )
     assert purposes == [PURPOSE_SUB_AGENT, PURPOSE_SUB_AGENT]
-    # The summary keeps the first prompt in the snapshot, but not the
-    # delegations.
+    # The reset keeps the first prompt in the snapshot, but not the
+    # delegations. Its notice shows as a compaction marker.
     read = await _snapshot_only(api, agent, turn_id)
     assert read.start_lost is False
-    assert [p["kind"] for p in read.parts].count("compaction") == 1
+    markers = [p for p in read.parts if p["kind"] == "compaction"]
+    assert [m["source"] for m in markers] == ["reset"]
+    assert "search_work_log" in markers[0]["text"]
     assert not [p for p in read.parts if p.get("tool") == "delegate_task"]
     assert len(read.steps.read_bytes().splitlines()) == 1
 

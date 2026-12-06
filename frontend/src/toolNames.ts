@@ -133,6 +133,8 @@ export const TOOL_NAMES: Record<string, ToolName> = {
   search_memory: { label: "Search memory", group: "memory" },
   compact_context: { label: "Compact context", group: "context" },
   prune_tool_result: { label: "Trim tool result", group: "context" },
+  search_work_log: { label: "Search work log", group: "context" },
+  read_work_log: { label: "Read work log", group: "context" },
   search_conversation_history: {
     label: "Search conversation",
     group: "history",

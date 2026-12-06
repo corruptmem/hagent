@@ -136,6 +136,7 @@ from hagent_app.code.precompaction import EVENT as CACHE_EVENT
 from hagent_app.code.precompaction import META_CACHE, RUN_SUFFIX
 from hagent_app.code.refusal import EVENT as REFUSAL_EVENT
 from hagent_app.code.wake_store import load as load_wake
+from hagent_app.code.work_log import original_results
 from hagent_app.http.errors import ApiError, json_response
 from hagent_app.pins import store as pin_store
 from hagent_app.providers.prices import from_pusd
@@ -182,6 +183,8 @@ BACKGROUND_MARK = "is running in background (task "
 # The metadata of a summary of ``SummarizingCompaction``.
 SUMMARY_TIME = "pydantic-ai-harness.compaction.summary.created_at"
 REDACTED = "[redacted]"
+# The capability part kind of the notice of a reset (harness ResetNoticePart).
+RESET_NOTICE_KIND = "reset_compaction.notice"
 # The shortest secret value that the redaction replaces (as the chat routes).
 MIN_SECRET_CHARS = 8
 # The cache of the parts of ended turns: the most turns and the most
@@ -335,6 +338,17 @@ class _Builder:
                     "tool": str(tool_name or ""),
                     "failed": getattr(part, "outcome", None) == "failed",
                     "text": content,
+                }
+            )
+            return
+        if part.kind == RESET_NOTICE_KIND:
+            # The notice of ``ResetCompaction`` (TASK-167): the history before
+            # it was cleared, and the earlier work is in the work log.
+            self.add(
+                {
+                    "kind": "compaction",
+                    "source": "reset",
+                    "text": str(getattr(part, "content", "")),
                 }
             )
             return
@@ -880,6 +894,29 @@ def with_steps(
     return out
 
 
+def with_originals(
+    parts: Sequence[dict[str, Any]], originals: Mapping[str, str]
+) -> list[dict[str, Any]]:
+    """``parts`` with the full result of each tool call that the work log
+    of the run recorded when the tool returned (TASK-167). A compaction
+    can clear a result in the history (``[tool result cleared]``), and
+    ``ToolOutputLimits`` or ``prune_tool_result`` can cut it; the chat
+    shows the original result. A call with no entry keeps its result."""
+    out: list[dict[str, Any]] = []
+    for part in parts:
+        call = part.get("tool_call_id")
+        original = originals.get(call) if isinstance(call, str) else None
+        if (
+            original is not None
+            and part.get("kind") == "tool_call"
+            and part.get("status") == "ok"
+        ):
+            out.append({**part, "result": original})
+        else:
+            out.append(part)
+    return out
+
+
 # ------------------------------------------------------------ the cost
 
 
@@ -1245,6 +1282,9 @@ class TranscriptReader:
                 if running:
                     events = await self._store.list_events(run_id=record.run_id)
                     parts = add_running(parts, events)
+                parts = with_originals(
+                    parts, original_results(self._root / record.run_id)
+                )
                 parts = redact(parts, self._forms)
                 return _Read("ok" if parts else "empty", parts, lost)
             except _READ_ERRORS:
