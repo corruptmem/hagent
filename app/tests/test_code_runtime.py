@@ -1436,15 +1436,26 @@ async def test_a_start_with_no_build_builds_first_and_runs(tmp_path: Path) -> No
     builds: dict[str, Path] = {}
     missing: dict[str, Path] = {}
 
+    reloads: list[asyncio.Task[str]] = []
+    made: list[Rig] = []
+
     async def ensure_build(agent_id: str) -> Path | None:
         asked.append(agent_id)
         build = missing.pop(agent_id, None)
         if build is not None:
             builds[agent_id] = build
+            # As the real service: a good build reloads the agent
+            # (``on_built``) while the start goes on.
+            reloads.append(
+                asyncio.get_running_loop().create_task(
+                    made[0].runtime.reload(agent_id, "environment")
+                )
+            )
         return build
 
     rig = await make_rig(tmp_path, ensure_build=ensure_build)
     builds = rig.builds
+    made.append(rig)
     try:
         agent = await rig.add_agent()
         rig.handler(agent, code("def handle(inv):\n    return {}\n"))
@@ -1454,6 +1465,7 @@ async def test_a_start_with_no_build_builds_first_and_runs(tmp_path: Path) -> No
         assert outcome.ok, outcome.record
         assert outcome.record.build == "b-test"
         assert asked == [agent.id]
+        assert [await t for t in reloads] in (["no_worker"], ["reloaded"])
         # A build in force needs no new build.
         outcome = await rig.invoke(agent, "inv-2", source="event")
         assert outcome.ok, outcome.record
@@ -1476,3 +1488,21 @@ async def test_a_failed_build_on_demand_keeps_the_start_error(tmp_path: Path) ->
         assert "not built yet" in (outcome.error or "")
     finally:
         await rig.close()
+
+
+async def test_no_run_folder_goes_while_a_start_makes_its_run_tree(
+    rig: Rig,
+) -> None:
+    """TASK-178: a reload after a build on demand cleans the run folders
+    while the start of the invocation makes its run tree. The cleanup then
+    keeps each run folder."""
+    agent = await rig.add_agent()
+    folder = rig.repos.paths(agent.id).base / RUN_DIR / "making"
+    folder.mkdir(parents=True)
+    slot = rig.runtime._slot(agent.id)
+    slot.making += 1
+    await rig.runtime._clean(agent.id)
+    assert folder.is_dir()
+    slot.making -= 1
+    await rig.runtime._clean(agent.id)
+    assert not folder.exists()

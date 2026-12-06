@@ -149,8 +149,8 @@ The app keeps each agent repository under its data folder:
 | `/data/agents/<agent ID>/tree/` | The working tree. | The outer UID of the agent (`docs/design.md` section 19.1). |
 | `/data/agents/<agent ID>/git/` | The git directory. | The app (root), mode 0700. The sandbox never sees it. |
 | `/data/agents/<agent ID>/run/` | The current run tree. | The app, read-only for the sandbox. |
-| `/data/envs/<agent ID>/` | The Python environment (section 8.2): one folder for each build, and the links `current` and `previous`. The backup leaves the folder out; the app builds the environment again after a restore (TASK-178). | The app, read-only for the sandbox. |
-| `/data/uv-cache/` | The uv cache of all environments (section 8.2). The backup leaves the folder out; the next build fills it again (TASK-178). | The app, mode 0700. The sandbox never sees it. |
+| `/data/envs/<agent ID>/` | The Python environment (section 8.2): one folder for each build, and the links `current` and `previous`. The backup leaves the folder out. The app builds the environment again after a restore (TASK-178). | The app, read-only for the sandbox. |
+| `/data/uv-cache/` | The uv cache of all environments (section 8.2). The backup leaves the folder out. The next build fills it again (TASK-178). | The app, mode 0700. The sandbox never sees it. |
 | `/data/shared-skills/` | The shared skill repository (section 15). | The app, read-only for the sandbox. |
 | `/data/tool-output/<agent ID>/<run ID>/` | The spill store of one turn: the full text of each large tool result (section 19.1, TASK-173). The runner removes the folder when the turn ends, and the app removes all spill folders at its start. The backup leaves the folder out. | The app. The turn folder has mode 0700. The sandbox never sees it. |
 
