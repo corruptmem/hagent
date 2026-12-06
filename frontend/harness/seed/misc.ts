@@ -17,6 +17,8 @@ import type {
   SettingsResponse,
   Skill,
   SkillDetail,
+  DiagnosticsStatus,
+  MemoryReport,
   Store,
   StoreFolder,
   StoreFolderEntry,
@@ -873,6 +875,88 @@ export const SANDBOX: SandboxStatus = {
     runs_per_turn: 10,
   },
   min_free_disk_mb: 500,
+};
+
+const MIB = 1024 * 1024;
+
+/** The loop figures with one past stall (TASK-180). */
+export const DIAGNOSTICS: DiagnosticsStatus = {
+  now: ago(0),
+  loop: {
+    running: true,
+    started_at: ago(6 * HOUR),
+    stall_seconds: 2,
+    beat_seconds: 0.25,
+    window_seconds: 300,
+    max_lag_seconds: 13.6,
+    recent_max_lag_seconds: 0.012,
+    recent_mean_lag_seconds: 0.0011,
+    last_beat_seconds_ago: 0.1,
+    stalled: false,
+    stall_count: 1,
+    stalls: [
+      {
+        started_at: ago(25 * MINUTE),
+        seconds: 13.6,
+        starved: false,
+        stack: [
+          '  File "hagent_app/scheduler/component.py", line 210, in _tick\n',
+        ],
+      },
+    ],
+  },
+  tracemalloc: {
+    enabled: false,
+    frames: null,
+    since: null,
+    traced_bytes: null,
+    traced_peak_bytes: null,
+    overhead_bytes: null,
+  },
+};
+
+const memorySum = (processes: number, rss: number, complete = true) => ({
+  processes,
+  rss_bytes: rss * MIB,
+  swap_bytes: 4 * MIB,
+  pss_bytes: rss * MIB,
+  pss_complete: complete,
+});
+
+/** The memory report: the app and two code workers (TASK-180). */
+export const MEMORY_REPORT: MemoryReport = {
+  now: ago(0),
+  processes: [],
+  totals: {
+    all: memorySum(11, 640, false),
+    roles: {
+      app: memorySum(1, 410),
+      code_worker: memorySum(8, 190, false),
+      render_worker: memorySum(1, 30),
+      other: memorySum(1, 10),
+    },
+    agents: [
+      { agent_id: HEATING, ...memorySum(4, 110, false) },
+      { agent_id: LIGHTING, ...memorySum(4, 80, false) },
+    ],
+  },
+  cgroup: {
+    available: true,
+    version: 2,
+    current_bytes: 980 * MIB,
+    peak_bytes: 1300 * MIB,
+    max_bytes: null,
+    swap_bytes: 260 * MIB,
+    swap_max_bytes: null,
+    anon_bytes: 700 * MIB,
+    file_bytes: 250 * MIB,
+    kernel_bytes: 20 * MIB,
+    shmem_bytes: 1 * MIB,
+    slab_bytes: 10 * MIB,
+    sock_bytes: 0,
+    stat: {},
+  },
+  allocations: DIAGNOSTICS.tracemalloc,
 };
 
 export const HA_USERS: HaUsers = {

@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { ApiError, api } from "../api/client";
+import { Diagnostics } from "./settings/Diagnostics";
 import { ThemeSetting } from "./settings/ThemeSetting";
 import {
   cacheLifetimesQuery,
@@ -166,6 +167,7 @@ export function Settings() {
               ])}
               data={settings.data}
             />
+            <Diagnostics />
             <SettingsHistory data={settings.data} />
           </SettingsDefaults>
         </SectionIndex>

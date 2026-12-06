@@ -887,11 +887,31 @@ export const SETTINGS_SECTIONS = {
     intro:
       "Agents with the sandbox tool group run bash and Python code in an isolated sandbox. The sandbox has no network, sees only the workspace of its agent, and runs as a separate user for each workspace. At start, the app runs one test command in the sandbox. The status shows the result. These limits apply to each agent whose definition sets none.",
   },
+  diagnostics: {
+    title: "Diagnostics",
+    intro:
+      "The app checks that its event loop runs. The event loop runs every request, agent turn and HA call of the app. A stall is a time in which the loop runs nothing, because one call blocks it. The app log gets the stack of each stall, in a record that starts with 'loop stall'. The memory report shows the memory of each process of the app container and of the container as a whole.",
+  },
   history: {
     title: "Settings history",
     intro:
       "Each change of the settings, the newest first. Undo returns the settings to the state before a change. It never changes an API key.",
   },
+} as const;
+
+/** The help texts of the Diagnostics section (TASK-180). */
+export const DIAGNOSTICS_TEXT = {
+  lag: "The delay of a small check that the app runs on the event loop every 0.25 s. A healthy loop has a delay of a few milliseconds. A long delay is a stall.",
+  stallSeconds:
+    "A delay above this many seconds is a stall: the app writes the stack of the blocked call to the log. 0.5 to 60. A restart sets 2 s again.",
+  trace:
+    "On: the app records the Python source line of each memory allocation. The memory report then shows the lines that hold the most memory, and the lines whose memory grew most since you turned the trace on. The trace costs memory and CPU time. Turn it off after the analysis. A restart turns it off.",
+  container:
+    "The memory of the whole app container, from its cgroup. Anonymous memory is heap and stacks. File cache holds file pages, which the kernel can drop when it needs memory.",
+  processes:
+    "RSS is the memory of a process in RAM. Shared pages count in each process. PSS divides each shared page between its processes, so the PSS values add up to the real use. The app cannot read the PSS of a sandbox process.",
+  growth:
+    "The Python source lines whose memory grew most since the trace started.",
 } as const;
 
 // ---------------------------------------------------------- store settings

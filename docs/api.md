@@ -6654,6 +6654,209 @@ by local day of HA, with today included:
   Cost view shows `reasoning_tokens` next to `output_tokens` in each
   table.
 
+## Diagnostics
+
+The diagnostics routes help the operator to find a stall of the app or the
+cause of memory growth (TASK-180). They are for the operator only: no agent
+tool reaches them. Terms:
+
+- **Event loop**: the asyncio loop of the app process. It runs every
+  request, every agent turn and every HA call of the app.
+- **Stall**: a time in which the event loop runs no callback, because one
+  call blocks it.
+- **Heartbeat**: a small callback that the app runs on the event loop every
+  0.25 s. **Lag** is how much later than due a heartbeat ran.
+- **Watch thread**: a thread of the app that checks the heartbeat. When the
+  last heartbeat is older than the stall threshold, it logs the stack of
+  the event loop thread.
+- **RSS**, **PSS**, **swap** and **cgroup**: see "Read the memory report".
+- **tracemalloc**: the Python module that records the source line of each
+  Python allocation.
+
+The app log holds each stall. Each record starts with `loop stall`:
+
+- `loop stall: the event loop ran no callback for 2.3 s (threshold 2.0 s);
+  loop thread stack, innermost last:` and the stack. The last lines of
+  the stack name the blocking call.
+- `loop stall: the event loop runs again after a stall of 13.6 s`.
+- When a call holds the GIL (the global interpreter lock of CPython), the
+  watch thread cannot run either. The stall record then says that the
+  watch thread woke late, and that its stack is from after the block. For
+  this case, the app also arms the Python `faulthandler`: when the watch
+  thread does not run for 10 s, `faulthandler` writes the stack of each
+  thread to the log, with the header `Timeout (0:00:10)!`.
+
+### Read the loop figures
+
+`GET api/diagnostics` returns the loop figures and the state of
+tracemalloc. It reads no file and is cheap:
+
+```json
+{
+  "now": "2026-12-06T18:00:00+00:00",
+  "loop": {
+    "running": true,
+    "started_at": "2026-12-06T12:00:00+00:00",
+    "stall_seconds": 2.0,
+    "beat_seconds": 0.25,
+    "window_seconds": 300.0,
+    "max_lag_seconds": 13.61,
+    "recent_max_lag_seconds": 0.012,
+    "recent_mean_lag_seconds": 0.0011,
+    "last_beat_seconds_ago": 0.1,
+    "stalled": false,
+    "stall_count": 1,
+    "stalls": [
+      {"started_at": "2026-12-06T17:35:00+00:00", "seconds": 13.61,
+       "starved": false,
+       "stack": ["  File \".../app.py\", line 10, in run\n    ...\n"]}
+    ]
+  },
+  "tracemalloc": {"enabled": false, "frames": null, "since": null,
+                  "traced_bytes": null, "traced_peak_bytes": null,
+                  "overhead_bytes": null}
+}
+```
+
+- `max_lag_seconds` is the largest lag since the start of the app.
+- `recent_max_lag_seconds` and `recent_mean_lag_seconds` cover the last
+  `window_seconds`.
+- `stalled` is `true` while a stall goes on.
+- `stalls` holds the last 20 stalls, newest first. `seconds` is `null`
+  while the stall goes on. `starved` is `true` when the watch thread woke
+  late: the stack is then from after the block. `stack` holds at most 40
+  frames, innermost last.
+- `tracemalloc` is the state of the allocation trace (see "Change the
+  diagnostics").
+
+### Read the memory report
+
+`GET api/diagnostics/memory?top=20` returns the memory of each process of
+the app container, their sums, the figures of the container cgroup and,
+when tracemalloc runs, the largest Python allocation sites of the app
+process. `top` (1 to 50, default 20) is the length of each allocation
+list. The app reads `/proc` in a thread, so the report does not block the
+event loop. Terms:
+
+- **RSS** (resident set size): the memory of a process that is in RAM.
+  Shared pages count in each process that shares them.
+- **PSS** (proportional set size): RSS with each shared page divided by
+  the number of processes that share it. The PSS of all processes adds up
+  to the real use. The kernel shows PSS only to a process with ptrace
+  access, so PSS is `null` for the sandbox processes of other users.
+- **Swap**: the memory of a process that the kernel moved to swap.
+- **cgroup**: the kernel group of the container. Its figures split the
+  memory of the whole container into anonymous memory (heap and stacks)
+  and file cache (file pages, which the kernel can drop).
+
+```json
+{
+  "now": "2026-12-06T18:00:00+00:00",
+  "processes": [
+    {"pid": 120, "ppid": 1, "name": "python3", "role": "app",
+     "agent_id": null, "uid": 0, "rss_bytes": 409600000,
+     "rss_anon_bytes": 380000000, "rss_file_bytes": 29600000,
+     "swap_bytes": 10240000, "pss_bytes": 399360000,
+     "swap_pss_bytes": 10240000}
+  ],
+  "totals": {
+    "all": {"processes": 9, "rss_bytes": 560000000, "swap_bytes": 12000000,
+            "pss_bytes": 520000000, "pss_complete": false},
+    "roles": {"app": {"processes": 1, "rss_bytes": 409600000,
+                      "swap_bytes": 10240000, "pss_bytes": 399360000,
+                      "pss_complete": true}},
+    "agents": [{"agent_id": "<32 hex>", "processes": 4,
+                "rss_bytes": 95000000, "swap_bytes": 0, "pss_bytes": 2000000,
+                "pss_complete": false}]
+  },
+  "cgroup": {
+    "available": true, "version": 2,
+    "current_bytes": 1073741824, "peak_bytes": 1400000000,
+    "max_bytes": null, "swap_bytes": 268435456, "swap_max_bytes": null,
+    "anon_bytes": 734003200, "file_bytes": 314572800,
+    "kernel_bytes": 20971520, "shmem_bytes": 1048576,
+    "slab_bytes": 10485760, "sock_bytes": 4096,
+    "stat": {"anon": 734003200, "file": 314572800}
+  },
+  "allocations": {"enabled": false, "frames": null, "since": null,
+                  "traced_bytes": null, "traced_peak_bytes": null,
+                  "overhead_bytes": null}
+}
+```
+
+- `processes` is sorted by `rss_bytes`, largest first. `name` is the
+  process name of the kernel (at most 15 characters). The report never
+  gives the command line.
+- `role` is one of these:
+  - `app`: the app process.
+  - `code_worker`: a process of the process tree of a code worker.
+    `agent_id` names the agent.
+  - `sandbox`: a process that runs as the sandbox user of an agent outside
+    a code worker tree, for example a `sandbox.run` call. `agent_id` names
+    the agent.
+  - `render_worker`: a template worker of the rules.
+  - `child`: another process below the app, for example `git`.
+  - `other`: any other process of the container, for example the s6
+    supervisor.
+- A field is `null` when the kernel does not give it.
+- `totals.all`, each entry of `totals.roles` and each entry of
+  `totals.agents` add up their processes. `pss_complete` is `false` when
+  the PSS of one or more of the processes is not known: `pss_bytes` is
+  then too low.
+- `cgroup` reads cgroup v2 (`memory.stat`, `memory.current`,
+  `memory.peak`, `memory.max`, `memory.swap.current`,
+  `memory.swap.max`). `stat` holds each number of `memory.stat`. A `max`
+  value of the kernel is `null`. On cgroup v1, `version` is `1` and the
+  summary comes from `total_rss`, `total_cache`, `total_shmem` and
+  `total_swap`. When the app finds no readable file, `cgroup` is
+  `{"available": false, "reason": "..."}`.
+- `allocations` is the state of tracemalloc. While it runs, it also has
+  `largest` and `growth`:
+
+```json
+{
+  "enabled": true, "frames": 1, "since": "2026-12-06T17:00:00+00:00",
+  "traced_bytes": 52000000, "traced_peak_bytes": 60000000,
+  "overhead_bytes": 9000000,
+  "largest": [{"where": "hagent_app/ha/state_cache.py:120",
+               "size_bytes": 8000000, "count": 40000, "stack": null}],
+  "growth": [{"where": "hagent_app/ha/state_cache.py:120",
+              "size_bytes": 8000000, "size_diff_bytes": 3000000,
+              "count_diff": 15000, "stack": null}]
+}
+```
+
+- `largest` lists the source lines that hold the most traced memory now.
+- `growth` lists the source lines whose memory grew most since the trace
+  started. Use it to find a leak.
+- `where` is the innermost frame. `stack` lists every frame when
+  `frames` is more than 1, else it is `null`.
+- tracemalloc sees only Python allocations after its start. It does not
+  see memory that C libraries allocate on their own, or other processes.
+- A report with tracemalloc on takes a snapshot of all traces. The
+  snapshot holds the GIL, so it can stall the event loop for a second or
+  more. The stall watch then logs that stall.
+
+### Change the diagnostics
+
+`PATCH api/diagnostics` changes the stall threshold or turns tracemalloc
+on or off. The change stays until the app stops: a restart sets the
+defaults again (threshold 2 s, tracemalloc off). The body holds one or
+more of these keys:
+
+| Key | Value |
+| --- | --- |
+| `stall_seconds` | The stall threshold, 0.5 to 60 seconds. |
+| `tracemalloc` | `true` starts the trace and takes the baseline for `growth`. `false` stops it and drops the traces. |
+| `tracemalloc_frames` | The frames of each trace, 1 to 25 (default 1). More frames cost more memory. A new value with `tracemalloc` `true` starts the trace again. |
+
+The response is the body of `GET api/diagnostics`. An unknown key or a
+value out of range gives 400 `invalid_body`.
+
+tracemalloc costs memory (about 30 to 60 bytes for each live Python
+object) and CPU time (each allocation is slower). Turn it on for the time
+of an analysis only.
+
 ## Change events
 
 `GET api/events` opens a WebSocket. The app sends one JSON object for each

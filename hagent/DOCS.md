@@ -67,6 +67,39 @@ Settings page replaces the option. The options are defaults only.
 | `link.host` | Optional. The host name that the integration connects to. The default is the host name of the app container (`local-hagent` for a local app). |
 | `states.report_refresh_seconds` | Optional. How often the app reads `last_reported` of every entity again from HA, in seconds. The default is 300 (5 minutes). 0 turns the refresh off. Any other value must be at least 10. |
 
+## Stalls and memory
+
+The app checks its event loop all the time. The **event loop** runs every
+request, agent turn and HA call of the app. A **stall** is a time in which
+the event loop runs nothing, because one call blocks it. During a stall,
+the web UI does not answer, and the HA calls of code agents wait.
+
+When the event loop runs nothing for 2 seconds, the app log gets one
+warning with the stack of the blocked call. When the loop runs again, the
+log gets one more warning with the length of the stall. Each record starts
+with `loop stall`. To find them, run this command on the HA host:
+
+```sh
+ha apps logs local_hagent | grep -A 45 "loop stall"
+```
+
+The last lines of the stack name the call that blocked the loop. When the
+record says that the watch thread woke late, a call held the Python GIL
+and the stack is from after the block. The app then also writes the stack
+of each thread to the log when the stall lasts 10 seconds or more. That
+dump starts with `Timeout (0:00:10)!`.
+
+The **Diagnostics** section of the Settings page shows the largest loop
+delay and the memory of the app container: the app process, the code
+worker of each agent, and the split of the container memory into
+anonymous memory and file cache. The management API gives the full
+figures (`api/diagnostics`, `api/diagnostics/memory`). The project
+document `docs/api.md` ("Diagnostics") describes them.
+
+To find the Python code that holds memory, turn on **Trace allocations**
+in the Diagnostics section. The trace costs memory and CPU time, so turn
+it off after the analysis. A restart turns it off too.
+
 ## Code sandbox
 
 Agents with the `sandbox` tool group run bash and Python code in an

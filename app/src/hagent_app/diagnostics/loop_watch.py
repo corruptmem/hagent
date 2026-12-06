@@ -1,0 +1,305 @@
+"""The stall watch of the main event loop (TASK-180).
+
+A **stall** is a time in which the event loop runs no callback, because one
+callback or one step of a coroutine blocks the loop thread. While the loop
+stalls, the app answers no request, and code workers wait for their HA
+calls.
+
+How the watch works:
+
+- A **heartbeat** is one ``call_later`` callback on the loop. It runs every
+  ``beat_seconds`` (default 0.25 s). It writes the monotonic time of its run
+  and its **lag**: how much later than due it ran. One heartbeat costs a few
+  microseconds of loop time.
+- A daemon thread (the **watch thread**) wakes every ``beat_seconds`` and
+  reads the time of the last heartbeat. When the last heartbeat is older
+  than ``stall_seconds`` (default 2 s), the watch thread logs one WARNING
+  record with the stack of the loop thread. When the heartbeat runs again,
+  it logs one WARNING record with the length of the stall.
+- A call in C code that holds the GIL (the global interpreter lock of
+  CPython) stops the watch thread too. The watch thread then wakes late. It
+  logs that it was **starved**: the stack that it shows then comes from
+  after the block, not from the block. For that case, the watch thread
+  also arms ``faulthandler.dump_traceback_later`` again on each wake. The
+  faulthandler timer runs in C without the GIL. When the watch thread does
+  not wake for ``fallback_seconds`` (default 10 s), it writes the stack of
+  each thread to stderr. stderr goes to the app log too.
+
+The watch never raises into the loop and never stops the app: each step
+catches its errors and logs them.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import faulthandler
+import logging
+import sys
+import threading
+import time
+import traceback
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+_LOG = logging.getLogger(__name__)
+
+# The prefix of each log record of the watch, so that ``grep`` finds them.
+LOG_PREFIX = "loop stall"
+DEFAULT_STALL_SECONDS = 2.0
+MIN_STALL_SECONDS = 0.5
+MAX_STALL_SECONDS = 60.0
+DEFAULT_BEAT_SECONDS = 0.25
+DEFAULT_FALLBACK_SECONDS = 10.0
+# The recent lag figures cover this many seconds.
+DEFAULT_WINDOW_SECONDS = 300.0
+# The watch keeps this many stalls for the API.
+KEPT_STALLS = 20
+# The most frames of a stack in the log and in the API, innermost first.
+STACK_FRAMES = 40
+# The watch thread arms the faulthandler timer at most this often.
+_REARM_SECONDS = 1.0
+
+
+@dataclass(slots=True)
+class Stall:
+    """One stall that the watch saw."""
+
+    started_at: datetime
+    # The stack of the loop thread when the watch saw the stall.
+    stack: list[str]
+    # True when the watch thread woke late: the stack is from after the
+    # block.
+    starved: bool
+    # The length of the stall, when the loop ran again.
+    seconds: float | None = None
+
+    def view(self) -> dict[str, Any]:
+        """The JSON form for the API."""
+        return {
+            "started_at": self.started_at.isoformat(),
+            "seconds": None if self.seconds is None else round(self.seconds, 3),
+            "starved": self.starved,
+            "stack": self.stack,
+        }
+
+
+class LoopWatch:
+    """The stall watch of one event loop. See the module text."""
+
+    def __init__(
+        self,
+        *,
+        stall_seconds: float = DEFAULT_STALL_SECONDS,
+        beat_seconds: float = DEFAULT_BEAT_SECONDS,
+        fallback_seconds: float | None = DEFAULT_FALLBACK_SECONDS,
+        window_seconds: float = DEFAULT_WINDOW_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._stall_seconds = stall_seconds
+        self._beat = beat_seconds
+        self._fallback = fallback_seconds
+        self._window = window_seconds
+        self._clock = clock
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._handle: asyncio.TimerHandle | None = None
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+        self._loop_ident: int | None = None
+        # Written by the heartbeat (loop thread), read by the watch thread.
+        # Each is one reference: a read sees the old or the new value.
+        self._last_beat = 0.0
+        self._due = 0.0
+        self._last_lag = 0.0
+        self._max_lag = 0.0
+        self._beats: deque[tuple[float, float]] = deque(
+            maxlen=max(int(window_seconds / beat_seconds) + 1, 1)
+        )
+        self._stalls: deque[Stall] = deque(maxlen=KEPT_STALLS)
+        self._stall_count = 0
+        self._open: Stall | None = None
+        self._open_beat = 0.0
+        self._started_at: datetime | None = None
+        self._armed_at: float | None = None
+
+    # ------------------------------------------------------------ control
+
+    @property
+    def stall_seconds(self) -> float:
+        """The stall threshold in seconds."""
+        return self._stall_seconds
+
+    @stall_seconds.setter
+    def stall_seconds(self, value: float) -> None:
+        if not MIN_STALL_SECONDS <= value <= MAX_STALL_SECONDS:
+            msg = f"stall_seconds must be {MIN_STALL_SECONDS} to {MAX_STALL_SECONDS}"
+            raise ValueError(msg)
+        self._stall_seconds = value
+
+    @property
+    def running(self) -> bool:
+        """True while the watch thread runs."""
+        return self._thread is not None and self._thread.is_alive()
+
+    def start(self) -> None:
+        """Start the heartbeat and the watch thread. Call it on the loop."""
+        if self._thread is not None:
+            return
+        self._loop = asyncio.get_running_loop()
+        self._loop_ident = threading.get_ident()
+        now = self._clock()
+        self._last_beat = now
+        self._due = now + self._beat
+        self._started_at = datetime.now(UTC)
+        self._handle = self._loop.call_later(self._beat, self._heartbeat)
+        self._stop.clear()
+        self._thread = threading.Thread(
+            target=self._watch, name="hagent-loop-watch", daemon=True
+        )
+        self._thread.start()
+
+    def stop(self, timeout: float = 1.0) -> None:
+        """Stop the heartbeat and the watch thread."""
+        self._stop.set()
+        if self._handle is not None:
+            self._handle.cancel()
+            self._handle = None
+        thread, self._thread = self._thread, None
+        if thread is not None:
+            thread.join(timeout)
+        if self._armed_at is not None:
+            with contextlib.suppress(Exception):
+                faulthandler.cancel_dump_traceback_later()
+            self._armed_at = None
+
+    # ------------------------------------------------------------ loop side
+
+    def _heartbeat(self) -> None:
+        try:
+            now = self._clock()
+            lag = max(now - self._due, 0.0)
+            self._last_lag = lag
+            self._max_lag = max(self._max_lag, lag)
+            self._beats.append((now, lag))
+            self._last_beat = now
+            self._due = now + self._beat
+        except Exception:  # pragma: no cover - a heartbeat never stops
+            _LOG.exception("%s: heartbeat failed", LOG_PREFIX)
+        loop = self._loop
+        if self._stop.is_set() or loop is None or loop.is_closed():
+            return
+        try:
+            self._handle = loop.call_later(self._beat, self._heartbeat)
+        except RuntimeError:  # pragma: no cover - the loop closes
+            self._handle = None
+
+    # ------------------------------------------------------------ thread
+
+    def _watch(self) -> None:
+        expected = self._clock() + self._beat
+        while not self._stop.wait(self._beat):
+            try:
+                woke = self._clock()
+                late = woke - expected
+                expected = woke + self._beat
+                self._check(woke, starved=late > self._stall_seconds, late=late)
+                self._rearm(woke)
+            except Exception:
+                _LOG.exception("%s: watch step failed", LOG_PREFIX)
+
+    def _rearm(self, now: float) -> None:
+        if self._fallback is None:
+            return
+        if self._armed_at is not None and now - self._armed_at < _REARM_SECONDS:
+            return
+        faulthandler.dump_traceback_later(self._fallback, file=sys.stderr)
+        self._armed_at = now
+
+    def _check(self, now: float, *, starved: bool, late: float) -> None:
+        last = self._last_beat
+        if self._open is not None:
+            if last != self._open_beat:
+                self._close(self._open)
+            return
+        since = now - last
+        if since <= self._stall_seconds:
+            if starved:
+                _LOG.warning(
+                    "%s: the watch thread woke %.1f s late, but the loop ran: "
+                    "a call held the GIL and released it",
+                    LOG_PREFIX,
+                    late,
+                )
+            return
+        stall = Stall(
+            started_at=datetime.now(UTC) - timedelta(seconds=since),
+            stack=self._loop_stack(),
+            starved=starved,
+        )
+        self._open = stall
+        self._open_beat = last
+        self._stall_count += 1
+        self._stalls.append(stall)
+        note = (
+            f"; the watch thread woke {late:.1f} s late, so a call held the GIL "
+            "and this stack is from after the block (see the faulthandler "
+            "dump on stderr)"
+            if starved
+            else ""
+        )
+        _LOG.warning(
+            "%s: the event loop ran no callback for %.1f s (threshold %.1f s)%s; "
+            "loop thread stack, innermost last:\n%s",
+            LOG_PREFIX,
+            since,
+            self._stall_seconds,
+            note,
+            "".join(stall.stack).rstrip("\n"),
+        )
+
+    def _close(self, stall: Stall) -> None:
+        # The lag of the first heartbeat after the stall is the time that
+        # the loop did not run it.
+        stall.seconds = max(self._last_lag, self._stall_seconds)
+        self._open = None
+        _LOG.warning(
+            "%s: the event loop runs again after a stall of %.1f s",
+            LOG_PREFIX,
+            stall.seconds,
+        )
+
+    def _loop_stack(self) -> list[str]:
+        ident = self._loop_ident
+        frame = sys._current_frames().get(ident) if ident is not None else None
+        if frame is None:
+            return ["(no stack: the loop thread is not running)\n"]
+        return traceback.format_stack(frame, limit=STACK_FRAMES)
+
+    # ------------------------------------------------------------ report
+
+    def snapshot(self) -> dict[str, Any]:
+        """The lag figures and the kept stalls, for the API."""
+        now = self._clock()
+        recent = [lag for at, lag in list(self._beats) if now - at <= self._window]
+        since = now - self._last_beat if self.running else None
+        return {
+            "running": self.running,
+            "started_at": (
+                None if self._started_at is None else self._started_at.isoformat()
+            ),
+            "stall_seconds": self._stall_seconds,
+            "beat_seconds": self._beat,
+            "window_seconds": self._window,
+            "max_lag_seconds": round(self._max_lag, 4),
+            "recent_max_lag_seconds": round(max(recent, default=0.0), 4),
+            "recent_mean_lag_seconds": (
+                round(sum(recent) / len(recent), 4) if recent else 0.0
+            ),
+            "last_beat_seconds_ago": None if since is None else round(since, 3),
+            "stalled": self._open is not None,
+            "stall_count": self._stall_count,
+            "stalls": [s.view() for s in reversed(self._stalls)],
+        }

@@ -1,9 +1,11 @@
 ---
 id: TASK-180
 title: 'App diagnostics: event-loop stall watchdog and per-process memory report'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-06 18:23'
+updated_date: '2026-12-06 18:44'
 labels: []
 dependencies: []
 ordinal: 223000
@@ -25,3 +27,21 @@ Live: the app event loop froze for 13.6 s once (a scheduler tick that normally t
 - [ ] #6 Tests cover stall detection with a deliberately blocked loop, the route output shape, and scope (no agent tool reaches the route)
 - [ ] #7 docs/api.md and DOCS.md updated; changelog fragment
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. New package hagent_app/diagnostics: LoopWatch (call_later heartbeat stamps monotonic time; daemon thread polls, logs one WARNING record with the main thread stack per stall and one record with the stall length on recovery; flags a starved watch thread (GIL held by C code); re-arms faulthandler.dump_traceback_later about once per second as a C-level fallback for that case; keeps max lag and a window of recent lags).
+2. Memory report: scan /proc in a thread (status VmRSS/VmSwap/RssAnon/RssFile, smaps_rollup Pss/SwapPss where readable), attribute subtrees of code worker chain PIDs to agent IDs, label the main app and render workers, comm for others; cgroup v2 memory.stat/current/swap.current/max, v1 fallback, else available false. Roots injectable for tests.
+3. tracemalloc opt-in by API toggle (not persisted): baseline snapshot at enable, report top N growth sites with compare_to.
+4. DiagnosticsComponent first in default_components; routes GET api/diagnostics/loop, GET api/diagnostics/memory, PUT api/diagnostics/tracemalloc; stall threshold changeable at run time by API (default 2 s).
+5. UI: compact diagnostics section (loop lag, memory totals per process/agent, cgroup anon/file), help text in help.ts.
+6. Tests: blocked loop stall detection, recovery record, route shapes with fixture proc/cgroup trees, scope (no agent tool reaches diagnostics; ingress guard).
+7. docs/api.md, hagent/DOCS.md, changes/TASK-180.md, report.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Built hagent_app/diagnostics: LoopWatch (heartbeat 0.25 s, watch thread, one log record per stall with the loop thread stack, recovery record with the length, starved flag when the watch thread wakes late, faulthandler re-armed about once per second with 10 s timeout as the GIL fallback), memory report (/proc status and smaps_rollup per process, roles app/code_worker/sandbox/render_worker/child/other, agent by worker chain subtree or sandbox UID, cgroup v2 then v1 then available false), tracemalloc toggle with baseline and growth list. Routes GET/PATCH api/diagnostics, GET api/diagnostics/memory. Settings UI section Diagnostics. Threshold and trace are runtime-only (PATCH), not settings. Tests: app/tests/test_diagnostics.py (14), frontend Diagnostics.test.tsx (3). Not verified live.
+<!-- SECTION:NOTES:END -->

@@ -442,6 +442,122 @@ export interface SandboxStatus {
   min_free_disk_mb: number;
 }
 
+/** One stall of the event loop (docs/api.md, "Diagnostics"). */
+export interface LoopStall {
+  started_at: string;
+  /** null while the stall goes on. */
+  seconds: number | null;
+  starved: boolean;
+  stack: string[];
+}
+
+export interface LoopFigures {
+  running: boolean;
+  started_at: string | null;
+  stall_seconds: number;
+  beat_seconds: number;
+  window_seconds: number;
+  max_lag_seconds: number;
+  recent_max_lag_seconds: number;
+  recent_mean_lag_seconds: number;
+  last_beat_seconds_ago: number | null;
+  stalled: boolean;
+  stall_count: number;
+  stalls: LoopStall[];
+}
+
+export interface AllocationSite {
+  where: string;
+  size_bytes: number;
+  count?: number;
+  size_diff_bytes?: number;
+  count_diff?: number;
+  stack: string[] | null;
+}
+
+export interface AllocationStatus {
+  enabled: boolean;
+  frames: number | null;
+  since: string | null;
+  traced_bytes: number | null;
+  traced_peak_bytes: number | null;
+  overhead_bytes: number | null;
+  largest?: AllocationSite[];
+  growth?: AllocationSite[];
+}
+
+/** GET api/diagnostics. */
+export interface DiagnosticsStatus {
+  now: string;
+  loop: LoopFigures;
+  tracemalloc: AllocationStatus;
+}
+
+/** PATCH api/diagnostics. */
+export interface DiagnosticsPatch {
+  stall_seconds?: number;
+  tracemalloc?: boolean;
+  tracemalloc_frames?: number;
+}
+
+export type ProcessRole =
+  "app" | "code_worker" | "sandbox" | "render_worker" | "child" | "other";
+
+export interface ProcessMemory {
+  pid: number;
+  ppid: number;
+  name: string;
+  role: ProcessRole;
+  agent_id: string | null;
+  uid: number | null;
+  rss_bytes: number;
+  rss_anon_bytes: number | null;
+  rss_file_bytes: number | null;
+  swap_bytes: number | null;
+  pss_bytes: number | null;
+  swap_pss_bytes: number | null;
+}
+
+export interface MemorySum {
+  processes: number;
+  rss_bytes: number;
+  swap_bytes: number;
+  pss_bytes: number;
+  pss_complete: boolean;
+}
+
+export type CgroupMemory =
+  | { available: false; reason: string }
+  | {
+      available: true;
+      version: 1 | 2;
+      current_bytes: number | null;
+      peak_bytes: number | null;
+      max_bytes: number | null;
+      swap_bytes: number | null;
+      swap_max_bytes?: number | null;
+      anon_bytes: number | null;
+      file_bytes: number | null;
+      kernel_bytes?: number | null;
+      shmem_bytes: number | null;
+      slab_bytes?: number | null;
+      sock_bytes?: number | null;
+      stat: Record<string, number>;
+    };
+
+/** GET api/diagnostics/memory. */
+export interface MemoryReport {
+  now: string;
+  processes: ProcessMemory[];
+  totals: {
+    all: MemorySum;
+    roles: Partial<Record<ProcessRole, MemorySum>>;
+    agents: (MemorySum & { agent_id: string })[];
+  };
+  cgroup: CgroupMemory;
+  allocations: AllocationStatus;
+}
+
 // The wake-up note (named review_prompt) and the summary instructions
 // (docs/api.md, "Prompts").
 export type PromptName = "review_prompt" | "summary_instructions";
