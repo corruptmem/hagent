@@ -69,7 +69,7 @@ from hagent_app.code.test_runs import (
     copy_tree_for_test,
     uid_key_of_test_runs,
 )
-from hagent_app.code.tree_workspace import PROVIDER, ROOT
+from hagent_app.code.tree_workspace import MAX_READ_BYTES, PROVIDER, ROOT
 from hagent_app.repos.render import ENV_PATHS
 from hagent_app.repos.service import RepoService
 from hagent_app.sandbox import service as sandbox_service
@@ -1977,7 +1977,8 @@ async def test_the_descriptions_say_when_to_use_each_tool(rig: Rig) -> None:
     )
     search = tools["search_files"].description or ""
     assert search == SEARCH_FILES_DESCRIPTION
-    assert "every match" in search and "smart_search" in search
+    assert "narrower" in search and "smart_search" in search
+    assert "every match" not in search
     assert "file_outline" in tools
     assert FILE_READING_GUIDANCE in str(info.instructions)
 
@@ -2024,6 +2025,55 @@ def test_an_outline_stays_under_the_tool_output_band() -> None:
     text = outline("a.py", source.encode(), MAX_READ_CHARS)
     assert len(text) <= MAX_READ_CHARS < TOOL_RESULT_CHARS
     assert text.endswith(CUT_NOTE)
+
+
+def test_an_outline_numbers_lines_as_read_file_does() -> None:
+    """A form feed and the other separators of ``str.splitlines`` do not
+    end a line: the harness splits on newline only."""
+    from hagent_app.code.outline import outline  # noqa: PLC0415
+
+    text = outline("f.txt", b"a\x0cb\nc\x1cd\n", MAX_READ_CHARS)
+    assert text.startswith("[f.txt | 2 lines | no outline; the first 2 lines]")
+    assert "     1\ta\x0cb\n" in text and "     2\tc\x1cd\n" in text
+    assert "     3\t" not in text
+    py = outline("f.py", b"\x0c\ndef a():\n\x0c\n    pass\n\n\n", MAX_READ_CHARS)
+    assert py.startswith("[f.py | 6 lines | outline]")
+    assert "def a: lines 2-4" in py
+
+
+def test_read_header_numbers_lines_as_the_harness_does() -> None:
+    # A form feed inside a shown line does not split it.
+    text = (
+        "[x.py | 9 lines | hash:abc]\n     1\ta\n     2\tb\x0c     7\tz\n"
+        "... (7 more lines. Use offset=3 to continue reading.)\n"
+    )
+    out = read_header(text)
+    assert out.startswith("[x.py | lines 1-2 of 9 | hash:abc]\n")
+    assert "     2\tb\x0c     7\tz\n" in out
+
+
+def test_an_outline_of_a_too_deep_python_file_gives_the_head() -> None:
+    from hagent_app.code.outline import outline  # noqa: PLC0415
+
+    source = ("x = 1" + "+1" * 200_000 + "\ny = 2\n").encode()
+    text = outline("data.py", source, MAX_READ_CHARS)
+    assert text.startswith("[data.py | 2 lines | no outline; the first 2 lines]")
+
+
+def test_an_outline_of_a_python_file_with_a_bom() -> None:
+    from hagent_app.code.outline import outline  # noqa: PLC0415
+
+    text = outline("a.py", b"\xef\xbb\xbfdef a():\n    pass\n", MAX_READ_CHARS)
+    assert text.startswith("[a.py | 2 lines | outline]")
+    assert "def a: lines 1-2" in text
+
+
+async def test_file_outline_names_the_read_rule_of_a_refused_file(rig: Rig) -> None:
+    agent = await rig.agent()
+    rig.write(agent, "big.py", "x" * (MAX_READ_BYTES + 1))
+    await rig.turn(agent, ("file_outline", {"path": "big.py"}))
+    [text] = rig.returns()
+    assert text.startswith("Cannot outline big.py: it has more than")
 
 
 async def test_file_outline_never_reaches_another_tree(rig: Rig) -> None:

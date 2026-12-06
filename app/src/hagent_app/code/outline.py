@@ -7,9 +7,15 @@ needs with ``read_file`` ``offset`` and ``limit``.
 - A Python file: the classes, functions and methods from the standard
   ``ast`` module. A range starts at the first decorator and ends at the
   last line of the body. A class shows its methods and its nested classes.
-  A function does not show its nested functions.
+  A function does not show its nested functions. The outline lists only
+  the direct children of the module and of a class: a definition inside an
+  ``if`` or ``try`` block is not in it.
 - Each other file, and a Python file that does not parse: the line count
   and the first ``HEAD_LINES`` lines.
+
+The lines are split on ``\n`` only, the same rule as the harness
+``read_file`` (and rg and grep). So the line numbers of the outline are the
+line numbers of ``read_file``.
 - A binary file: its size only.
 
 The text stays under ``max_chars``: an outline that is longer ends with a
@@ -62,12 +68,15 @@ def _entries(nodes: list[ast.stmt], depth: int) -> list[Entry]:
     return out
 
 
-def python_outline(text: str) -> list[Entry] | None:
-    """The classes, functions and methods of the Python source ``text``, or
-    ``None`` when it does not parse."""
+def python_outline(source: bytes) -> list[Entry] | None:
+    """The classes, functions and methods of the Python source ``source``,
+    or ``None`` when it does not parse. The parser gets the bytes, so it
+    applies a BOM and a PEP 263 coding line itself. A source that is too
+    deep for the parser (``RecursionError``, ``MemoryError``) has no
+    outline either."""
     try:
-        tree = ast.parse(text)
-    except SyntaxError, ValueError:
+        tree = ast.parse(source)
+    except SyntaxError, ValueError, RecursionError, MemoryError:
         return None
     return _entries(tree.body, 0)
 
@@ -89,9 +98,11 @@ def outline(path: str, data: bytes, max_chars: int) -> str:
     if b"\x00" in data[:8192]:
         return f"[{path} | binary file, {len(data)} bytes | no outline]\n"
     text = data.decode("utf-8", "replace")
-    lines = text.splitlines()
+    lines = text.split("\n")
+    if lines[-1] == "":
+        lines.pop()
     total = len(lines)
-    entries = python_outline(text) if path.endswith((".py", ".pyi")) else None
+    entries = python_outline(data) if path.endswith((".py", ".pyi")) else None
     if entries:
         body = [f"[{path} | {total} lines | outline]\n"]
         body += [

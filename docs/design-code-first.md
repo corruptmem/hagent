@@ -2098,8 +2098,8 @@ holds the runner. The app binds it to the wake service at start.
     for a compaction at a break in its work. The strategy is a reset
     (harness `ResetCompaction`, TASK-167). The tool accepts each request
     above 0.2 of the effective limit (`ON_REQUEST_COMPACTION_FRACTION`,
-    about 52,000 tokens for gpt-6.1-terra; 0.4 before TASK-171). It refuses a request below
-    it, because a reset there frees little and busts the prompt cache, and
+    about 52,000 tokens for gpt-6.1-terra; 0.4 before TASK-171). It
+    refuses a request below it, because a reset there frees little and busts the prompt cache, and
     more than 20 requests in one turn (a runaway). The reset puts the
     focus after its notice as a `CurrentStatePart` (harness
     `SupportsFocus`). The model wrote the text, so its source is the tool

@@ -44,6 +44,7 @@ A ``ModelRetry`` of the harness tool goes back to the model as a retry.
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import re
 from collections.abc import Awaitable, Callable, Mapping
@@ -114,8 +115,10 @@ READ_LIMIT_DESCRIPTION = (
 )
 SEARCH_FILES_DESCRIPTION = (
     "Search file contents for exact text or a regular expression. It "
-    "returns every match as file:line_number:text. Use it when you need "
-    "each occurrence: a rename, all call sites, an exact name or message. "
+    "returns the matches as file:line_number:text, up to a size limit. "
+    "When the result is cut, search again with a narrower `path` or "
+    "`include_glob`. Use it for exact text: a rename, all call sites, an "
+    "exact name or message. "
     "To find where a behaviour is handled, use `smart_search` when you "
     "have it."
 )
@@ -227,7 +230,9 @@ def read_header(text: str) -> str:
     head = _READ_HEADER.match(text)
     if head is None:
         return text
-    body = text[head.end() :].splitlines(keepends=True)
+    # Split on "\n" only, as the harness numbers the lines.
+    body = text[head.end() :].split("\n")
+    body = [line + "\n" for line in body[:-1]] + ([body[-1]] if body[-1] else [])
     more = _MORE.match(body[-1]) if body else None
     numbered = [_NUMBERED.match(line) for line in (body[:-1] if more else body)]
     if not numbered or numbered[0] is None or numbered[-1] is None:
@@ -237,8 +242,8 @@ def read_header(text: str) -> str:
     if more:
         body[-1] = (
             f"... ({more['more']} more lines. Read on with offset={more['next']}, "
-            f"or read the part that you need with offset and limit (at most "
-            f"{MAX_READ_LINES} lines).)\n"
+            f"or read the part that you need with offset and limit (a read "
+            f"stops at {MAX_READ_CHARS} characters).)\n"
         )
     return out + "".join(body)
 
@@ -376,10 +381,14 @@ async def _outline(files: RepoFiles, path: str) -> str:
     try:
         data = await files.read_bytes(path)
     except FileNotFoundError, IsADirectoryError, NotADirectoryError:
-        return f"Path not found: {path}"
+        reason = (await files.check(path)).reason
+        if reason is None or reason == "it does not exist":
+            return f"Path not found: {path}"
+        return f"Cannot outline {path}: {reason}."
     except PermissionError as err:
         raise ModelRetry(str(err)) from err
-    return outline(path, data, MAX_READ_CHARS)
+    # ast.parse of a large file takes up to a second: keep it off the loop.
+    return await asyncio.to_thread(outline, path, data, MAX_READ_CHARS)
 
 
 @dataclass

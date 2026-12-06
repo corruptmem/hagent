@@ -258,6 +258,10 @@ class TreeBackend:
     async def read_bytes(self, path: str) -> bytes:
         return await asyncio.to_thread(_read, self._tree, path, self._limit)
 
+    async def check(self, path: str) -> FileCheck:
+        """Tell why the read rules refuse the file ``path`` (``check_file``)."""
+        return await asyncio.to_thread(check_file, self._tree, path, self._limit)
+
     async def write_bytes(self, path: str, data: bytes) -> Never:
         raise WorkspaceReadOnlyError(_READ_ONLY)
 
