@@ -18,6 +18,16 @@ Terms:
   the memory of the whole container into anonymous memory (``anon``: heap
   and stacks) and file cache (``file``: pages of files, which the kernel can
   drop).
+- **Pressure** (PSI, cgroup v2 ``memory.pressure``): the share of time in
+  which tasks of the group waited for memory, for example for a swap-in.
+  ``some`` counts the time in which at least one task waited, ``full`` the
+  time in which all tasks waited. ``avg10`` is the share in percent over the
+  last 10 s; ``total_usec`` is the sum since the group started.
+- **Throttle** (cgroup v2 ``cpu.stat``): ``nr_throttled`` and
+  ``throttled_usec`` count the periods and the time in which the CPU limit
+  of the group stopped its tasks. When a stall record says "starved", these
+  figures and the pressure tell a CPU limit or a swap-in from a call that
+  held the GIL.
 
 Roles of a process:
 
@@ -79,6 +89,8 @@ _V1_FILES = {
     "peak_bytes": "memory.max_usage_in_bytes",
     "max_bytes": "memory.limit_in_bytes",
 }
+# The keys of cpu.stat (v2) in the report.
+_CPU_KEYS = ("usage_usec", "nr_periods", "nr_throttled", "throttled_usec")
 # cgroup v1 writes a huge number for "no limit".
 _V1_NO_LIMIT = 1 << 60
 
@@ -323,12 +335,40 @@ def _candidates(root: Path, path: str | None) -> list[Path]:
     return found
 
 
+def _pressure(text: str | None) -> dict[str, dict[str, float]] | None:
+    """The ``some`` and ``full`` lines of a PSI file, or None."""
+    if text is None:
+        return None
+    found: dict[str, dict[str, float]] = {}
+    for line in text.splitlines():
+        kind, *fields = line.split()
+        values: dict[str, float] = {}
+        for field in fields:
+            key, sep, value = field.partition("=")
+            if not sep:
+                continue
+            with contextlib.suppress(ValueError):
+                values["total_usec" if key == "total" else key] = float(value)
+        if kind in {"some", "full"} and values:
+            found[kind] = values
+    return found or None
+
+
+def _cpu(text: str | None) -> dict[str, int | None] | None:
+    if text is None:
+        return None
+    stat = _stat_numbers(text)
+    return {key: stat.get(key) for key in _CPU_KEYS}
+
+
 def _v2(folder: Path, stat: dict[str, int]) -> dict[str, Any]:
     report: dict[str, Any] = {"available": True, "version": 2}
     for key, name in _V2_FILES.items():
         report[key] = _number(_read(folder / name))
     for key, name in _V2_SUMMARY.items():
         report[key] = stat.get(name)
+    report["memory_pressure"] = _pressure(_read(folder / "memory.pressure"))
+    report["cpu"] = _cpu(_read(folder / "cpu.stat"))
     report["stat"] = stat
     return report
 
@@ -341,6 +381,9 @@ def _v1(folder: Path, stat: dict[str, int]) -> dict[str, Any]:
         report["max_bytes"] = None
     for key, name in _V1_SUMMARY.items():
         report[key] = stat.get(name)
+    # cgroup v1 has no pressure file, and cpu.stat is in another controller.
+    report["memory_pressure"] = None
+    report["cpu"] = None
     report["stat"] = stat
     return report
 

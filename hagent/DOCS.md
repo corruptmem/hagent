@@ -84,10 +84,12 @@ ha apps logs local_hagent | grep -A 90 "loop stall"
 ```
 
 The last lines of the stack name the call that blocked the loop. When the
-record says that the watch thread woke late, a call held the Python GIL
-and the stack is from after the block. The app then also writes the stack
-of each thread to the log when the stall lasts 10 seconds or more. That
-dump starts with `Timeout (0:00:10)!`.
+record says that the watch thread woke late, a call held the GIL, or the
+process did not run (swap, CPU limit). The stack is then from after the
+block. The memory report gives the memory pressure and the CPU throttle
+of the container, which tell the two causes apart. The app also writes
+the stack of each thread to the log when the stall lasts 10 seconds or
+more. That dump starts with `Timeout (0:00:10)!`.
 
 The **Diagnostics** section of the Settings page shows the largest loop
 delay and the memory of the app container: the app process, the code
@@ -97,8 +99,10 @@ figures (`api/diagnostics`, `api/diagnostics/memory`). The project
 document `docs/api.md` ("Diagnostics") describes them.
 
 To find the Python code that holds memory, turn on **Trace allocations**
-in the Diagnostics section. The trace costs memory and CPU time, so turn
-it off after the analysis. A restart turns it off too.
+in the Diagnostics section. Each memory report then lists the code whose
+memory grew most since the previous report. A leak grows in each report.
+The trace costs memory and CPU time, so turn it off after the analysis. A
+restart turns it off too.
 
 ## Code sandbox
 

@@ -890,7 +890,7 @@ export const SETTINGS_SECTIONS = {
   diagnostics: {
     title: "Diagnostics",
     intro:
-      "The app checks that its event loop runs. The event loop runs every request, agent turn and HA call of the app. A stall is a time in which the loop runs nothing, because one call blocks it. The app log gets the stack of each stall, in a record that starts with 'loop stall'. The memory report shows the memory of each process of the app container and of the container as a whole.",
+      "A stall is a time in which the event loop of the app runs nothing, because one call blocks it. The app log gets the stack of each stall, in a record that starts with 'loop stall'. The memory report shows the memory of each process and of the container.",
   },
   history: {
     title: "Settings history",
@@ -905,13 +905,13 @@ export const DIAGNOSTICS_TEXT = {
   stallSeconds:
     "A delay above this many seconds is a stall: the app writes the stack of the blocked call to the log. 0.5 to 60. A restart sets 2 s again.",
   trace:
-    "On: the app records the Python source line of each memory allocation. The memory report then shows the lines that hold the most memory, and the lines whose memory grew most since you turned the trace on. The trace costs memory and CPU time. Turn it off after the analysis. A restart turns it off.",
+    "On: the memory report shows the Python lines that grew most since the previous report. The trace costs memory and CPU time. Turn it off after the analysis.",
   container:
-    "The memory of the whole app container, from its cgroup. Anonymous memory is heap and stacks. File cache holds file pages, which the kernel can drop when it needs memory.",
+    "The memory of the whole app container. Anonymous memory is heap and stacks. The kernel can drop file cache. Pressure is the share of time in which tasks waited for memory.",
   processes:
-    "RSS is the memory of a process in RAM. Shared pages count in each process. PSS divides each shared page between its processes, so the PSS values add up to the real use. The app cannot read the PSS of a sandbox process.",
+    "RSS is the memory of a process in RAM. PSS divides each shared page between its processes, so PSS values add up. A + marks a sum with unknown PSS.",
   growth:
-    "The Python source lines whose memory grew most since the trace started.",
+    "The Python lines whose memory grew most since the previous report. A leak grows in each report.",
 } as const;
 
 // ---------------------------------------------------------- store settings

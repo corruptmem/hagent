@@ -6680,11 +6680,15 @@ The app log holds each stall. Each record starts with `loop stall`:
   the stack name the blocking call.
 - `loop stall: the event loop runs again after a stall of 13.6 s`.
 - When a call holds the GIL (the global interpreter lock of CPython), the
-  watch thread cannot run either. The stall record then says that the
-  watch thread woke late, and that its stack is from after the block. For
-  this case, the app also arms the Python `faulthandler`: when the watch
-  thread does not run for 10 s, `faulthandler` writes the stack of each
-  thread to the log, with the header `Timeout (0:00:10)!`.
+  watch thread cannot run either. The same occurs when the kernel does not
+  run the app process: a swap-in, the CPU limit of the cgroup, or a pause
+  of the container. The stall record then says that the watch thread woke
+  late: "a call held the GIL, or the process did not run (swap, CPU
+  limit)". Its stack is from after the block. The `memory_pressure` and
+  `cpu` figures of the memory report tell the causes apart. For a held
+  GIL, the app also arms the Python `faulthandler`: when the watch thread
+  does not run for 10 s, `faulthandler` writes the stack of each thread to
+  the log, with the header `Timeout (0:00:10)!`.
 
 ### Read the loop figures
 
@@ -6724,7 +6728,8 @@ tracemalloc. It reads no file and is cheap:
 - `stalled` is `true` while a stall goes on.
 - `stalls` holds the last 20 stalls, newest first. `seconds` is `null`
   while the stall goes on. `starved` is `true` when the watch thread woke
-  late: the stack is then from after the block. When the loop ran before
+  late: a call held the GIL, or the process did not run (swap, CPU
+  limit). The stack is then from after the block. When the loop ran before
   the late watch thread, the stall has no stack, only a note. `stack`
   holds at most 40 frames, innermost last.
 - `tracemalloc` is the state of the allocation trace (see "Change the
@@ -6749,6 +6754,10 @@ event loop. Terms:
 - **cgroup**: the kernel group of the container. Its figures split the
   memory of the whole container into anonymous memory (heap and stacks)
   and file cache (file pages, which the kernel can drop).
+- **Pressure** (PSI, pressure stall information): the share of time in
+  which tasks of the cgroup waited for memory, for example for a swap-in.
+- **Throttle**: a time in which the CPU limit of the cgroup stopped its
+  tasks.
 
 ```json
 {
@@ -6777,6 +6786,13 @@ event loop. Terms:
     "anon_bytes": 734003200, "file_bytes": 314572800,
     "kernel_bytes": 20971520, "shmem_bytes": 1048576,
     "slab_bytes": 10485760, "sock_bytes": 4096,
+    "memory_pressure": {
+      "some": {"avg10": 1.5, "avg60": 0.4, "avg300": 0.1,
+               "total_usec": 123456},
+      "full": {"avg10": 0.75, "avg60": 0.2, "avg300": 0.05,
+               "total_usec": 65432}},
+    "cpu": {"usage_usec": 900000, "nr_periods": 40, "nr_throttled": 3,
+            "throttled_usec": 2500000},
     "stat": {"anon": 734003200, "file": 314572800}
   },
   "allocations": {"enabled": false, "frames": null, "since": null,
@@ -6811,6 +6827,20 @@ event loop. Terms:
   summary comes from `total_rss`, `total_cache`, `total_shmem` and
   `total_swap`. When the app finds no readable file, `cgroup` is
   `{"available": false, "reason": "..."}`.
+- `memory_pressure` comes from `memory.pressure` (cgroup v2). `some` is
+  the time in which at least one task waited for memory, `full` the time
+  in which all tasks waited. `avg10`, `avg60` and `avg300` are the share
+  in percent over the last 10, 60 and 300 seconds. `total_usec` is the
+  sum in microseconds. It is `null` when the file is not readable, and on
+  cgroup v1.
+- `cpu` comes from `cpu.stat` (cgroup v2). `nr_throttled` and
+  `throttled_usec` count the periods and the time in which the CPU limit
+  stopped the cgroup. It is `null` when the file is not readable, and on
+  cgroup v1.
+- To find the cause of a `starved` stall, read the report after the
+  stall and compare it with an earlier report. When `throttled_usec`, or
+  the `total_usec` of `memory_pressure`, grew by about the stall length,
+  the process did not run. Else a call held the GIL.
 - `allocations` is the state of tracemalloc. While it runs, it also has
   `largest` and `growth`:
 
@@ -6828,15 +6858,20 @@ event loop. Terms:
 ```
 
 - `largest` lists the source lines that hold the most traced memory now.
-- `growth` lists the source lines whose memory grew most since the trace
-  started. Use it to find a leak.
+- `growth` lists the source lines whose memory grew most since the
+  previous report. Before the first report, the trace start is the
+  baseline. `since` gives the time of the baseline. After each report,
+  the app keeps the size and the count of each source line as the next
+  baseline, not the snapshot. A cache that fills once grows in one report
+  only. A leak grows in each report. Use it to find a leak.
 - `where` is the innermost frame. `stack` lists every frame when
   `frames` is more than 1, else it is `null`.
 - tracemalloc sees only Python allocations after its start. It does not
   see memory that C libraries allocate on their own, or other processes.
 - A report with tracemalloc on takes a snapshot of all traces. The
   snapshot holds the GIL, so it can stall the event loop for a second or
-  more. The stall watch then logs that stall.
+  more. The stall watch then logs that stall. The snapshot also needs
+  memory for a copy of the traces for the time of the report.
 
 ### Change the diagnostics
 
@@ -6848,11 +6883,12 @@ more of these keys:
 | Key | Value |
 | --- | --- |
 | `stall_seconds` | The stall threshold, 0.5 to 60 seconds. |
-| `tracemalloc` | `true` starts the trace and takes the baseline for `growth`. `false` stops it and drops the traces. |
-| `tracemalloc_frames` | The frames of each trace, 1 to 25 (default 1). More frames cost more memory. A new value with `tracemalloc` `true` starts the trace again. |
+| `tracemalloc` | `true` starts the trace and takes the baseline for `growth`. While the trace runs, `true` changes nothing. `false` stops it and drops the traces. The app stops only a trace that it started: a trace of another user (for example `PYTHONTRACEMALLOC`) stays on. |
+| `tracemalloc_frames` | The frames of each trace, 1 to 25. Only with `tracemalloc` `true`. Without it, a running trace keeps its frame count, and a new trace has 1 frame. More frames cost more memory. A different value starts the trace again and drops the traces. |
 
-The response is the body of `GET api/diagnostics`. An unknown key or a
-value out of range gives 400 `invalid_body`.
+The response is the body of `GET api/diagnostics`. An unknown key, a
+value out of range, or `tracemalloc_frames` without `tracemalloc` `true`
+gives 400 `invalid_body`.
 
 tracemalloc costs memory (about 30 to 60 bytes for each live Python
 object) and CPU time (each allocation is slower). Turn it on for the time

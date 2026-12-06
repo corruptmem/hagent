@@ -4,12 +4,18 @@
 memory allocation. It costs memory and CPU time, so it is off by default.
 The operator turns it on through the API. A restart turns it off again.
 
-When tracing starts, ``AllocationTrace`` takes a **baseline**: a snapshot of
-the traced memory at that time. The report then gives two lists:
+Each report compares the traced memory with a **baseline**: the size and
+the count of each allocation site at the previous report (or at the start
+of the trace, before the first report). The report gives two lists:
 
 - ``largest``: the source lines that hold the most traced memory now.
-- ``growth``: the source lines whose memory grew most since the baseline.
-  This list locates a leak.
+- ``growth``: the source lines whose memory grew most since the previous
+  report. A cache that fills once grows in one report only. A leak grows in
+  each report. ``since`` gives the time of the baseline.
+
+The baseline keeps only the grouped figures (one entry per site), not the
+snapshot. A snapshot holds one entry per live trace, and after some hours
+that can be 100 MB or more.
 
 tracemalloc sees only the memory that Python allocates after the start.
 It does not see the memory of C libraries that allocate without Python
@@ -17,7 +23,11 @@ It does not see the memory of C libraries that allocate without Python
 
 A snapshot holds the GIL while it copies the traces: with many traces it
 can take a second or more, and the event loop stalls for that time. The
-stall watch then reports it.
+stall watch then reports it. The snapshot also needs memory for a copy of
+the traces while the report runs.
+
+``AllocationTrace`` stops only a trace that it started. When another user
+started tracemalloc (for example ``PYTHONTRACEMALLOC``), the trace stays on.
 """
 
 from __future__ import annotations
@@ -26,6 +36,9 @@ import threading
 import tracemalloc
 from datetime import UTC, datetime
 from typing import Any
+
+# The grouped figures of one snapshot: (size, count) for each site.
+type _Grouped = dict[tracemalloc.Traceback, tuple[int, int]]
 
 MIN_FRAMES = 1
 MAX_FRAMES = 25
@@ -67,37 +80,55 @@ class AllocationTrace:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._baseline: tracemalloc.Snapshot | None = None
+        self._baseline: _Grouped | None = None
         self._since: datetime | None = None
         self._frames = DEFAULT_FRAMES
+        # True when this object started the trace, so that it may stop it.
+        self._owned = False
 
     @property
     def enabled(self) -> bool:
         """True while tracemalloc traces."""
         return tracemalloc.is_tracing()
 
-    def enable(self, frames: int = DEFAULT_FRAMES) -> None:
-        """Start tracing and take the baseline. A second call does nothing,
-        except that a new frame count restarts the trace."""
-        if not MIN_FRAMES <= frames <= MAX_FRAMES:
+    @property
+    def owned(self) -> bool:
+        """True when this object started the running trace."""
+        return self._owned and tracemalloc.is_tracing()
+
+    def enable(self, frames: int | None = None) -> None:
+        """Start tracing and take the baseline.
+
+        With no ``frames``, a running trace keeps its frame count. A second
+        call does nothing, except that a new frame count restarts the trace.
+        """
+        if frames is not None and not MIN_FRAMES <= frames <= MAX_FRAMES:
             msg = f"frames must be {MIN_FRAMES} to {MAX_FRAMES}"
             raise ValueError(msg)
         with self._lock:
-            if tracemalloc.is_tracing() and frames == self._frames:
-                if self._baseline is None:
-                    self._baseline = self._snapshot()
-                    self._since = datetime.now(UTC)
-                return
+            if tracemalloc.is_tracing():
+                current = tracemalloc.get_traceback_limit()
+                if frames is None or frames == current:
+                    self._frames = current
+                    if self._baseline is None:
+                        self._baseline = _grouped(self._snapshot())
+                        self._since = datetime.now(UTC)
+                    return
+            frames = DEFAULT_FRAMES if frames is None else frames
             tracemalloc.stop()
             tracemalloc.start(frames)
+            self._owned = True
             self._frames = frames
-            self._baseline = self._snapshot()
+            self._baseline = _grouped(self._snapshot())
             self._since = datetime.now(UTC)
 
     def disable(self) -> None:
-        """Stop tracing and drop the traces."""
+        """Drop the baseline. Stop the trace and drop the traces when this
+        object started the trace."""
         with self._lock:
-            tracemalloc.stop()
+            if self._owned:
+                tracemalloc.stop()
+                self._owned = False
             self._baseline = None
             self._since = None
 
@@ -129,37 +160,46 @@ class AllocationTrace:
     def report(self, top: int) -> dict[str, Any]:
         """The status, with the largest and the fastest-growing sites.
 
-        It takes a snapshot, so run it in a thread (see the module text).
+        The report then keeps the grouped figures as the next baseline. It
+        takes a snapshot, so run it in a thread (see the module text).
         """
         top = max(1, min(top, MAX_TOP))
         with self._lock:
             status = self.status()
             if not status["enabled"]:
                 return {**status, "largest": [], "growth": []}
-            snapshot = self._snapshot()
-            baseline = self._baseline
+            stats = self._snapshot().statistics("traceback")
+            baseline = self._baseline or {}
+            self._baseline = {s.traceback: (s.size, s.count) for s in stats}
+            self._since = datetime.now(UTC)
+        stack = self._frames > 1
         largest = [
             {
                 "where": _where(stat.traceback),
                 "size_bytes": stat.size,
                 "count": stat.count,
-                "stack": _stack(stat.traceback) if self._frames > 1 else None,
+                "stack": _stack(stat.traceback) if stack else None,
             }
-            for stat in snapshot.statistics("traceback")[:top]
+            for stat in stats[:top]
         ]
-        growth: list[dict[str, Any]] = []
-        if baseline is not None:
-            diffs = [
-                d for d in snapshot.compare_to(baseline, "traceback") if d.size_diff > 0
-            ]
-            growth = [
-                {
-                    "where": _where(diff.traceback),
-                    "size_bytes": diff.size,
-                    "size_diff_bytes": diff.size_diff,
-                    "count_diff": diff.count_diff,
-                    "stack": _stack(diff.traceback) if self._frames > 1 else None,
-                }
-                for diff in diffs[:top]
-            ]
+        diffs = []
+        for stat in stats:
+            size, count = baseline.get(stat.traceback, (0, 0))
+            if stat.size > size:
+                diffs.append((stat.size - size, stat.count - count, stat))
+        diffs.sort(key=lambda d: d[0], reverse=True)
+        growth = [
+            {
+                "where": _where(stat.traceback),
+                "size_bytes": stat.size,
+                "size_diff_bytes": size_diff,
+                "count_diff": count_diff,
+                "stack": _stack(stat.traceback) if stack else None,
+            }
+            for size_diff, count_diff, stat in diffs[:top]
+        ]
         return {**status, "largest": largest, "growth": growth}
+
+
+def _grouped(snapshot: tracemalloc.Snapshot) -> _Grouped:
+    return {s.traceback: (s.size, s.count) for s in snapshot.statistics("traceback")}

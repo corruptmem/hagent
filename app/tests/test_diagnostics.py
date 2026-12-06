@@ -22,6 +22,7 @@ import logging
 import os
 import time
 import tracemalloc
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -30,7 +31,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.config import Config
 from hagent_app.diagnostics import DiagnosticsComponent
 from hagent_app.diagnostics.allocations import AllocationTrace
-from hagent_app.diagnostics.loop_watch import LOG_PREFIX, LoopWatch
+from hagent_app.diagnostics.loop_watch import LOG_PREFIX, LoopWatch, Stall
 from hagent_app.diagnostics.memory import (
     Owners,
     cgroup_report,
@@ -118,7 +119,57 @@ def test_a_starved_watch_thread_records_a_stall(
     assert stall["starved"] is True
     assert stall["seconds"] == 5.0
     assert not snap["stalled"]
-    assert "held the GIL" in caplog.records[0].getMessage()
+    message = caplog.records[0].getMessage()
+    assert "held the GIL" in message
+    assert "the process did not run (swap, CPU limit)" in message
+
+
+def test_a_closed_stall_takes_the_largest_lag_after_it() -> None:
+    # The watch can wake after the second heartbeat after a stall. The
+    # length then comes from the first one, not from the last lag.
+    watch = LoopWatch(stall_seconds=1.0, fallback_seconds=None)
+    watch._open_beat = 10.0
+    watch._beats.extend([(9.0, 0.5), (10.0, 0.0), (13.1, 3.0), (13.3, 0.01)])
+    watch._last_lag = 0.01
+    stall = Stall(started_at=datetime.now(UTC), stack=[], starved=False)
+    watch._close(stall)
+    assert stall.seconds == 3.0
+
+
+async def test_a_restart_drops_a_stall_that_was_open_at_stop() -> None:
+    watch = LoopWatch(beat_seconds=0.05, fallback_seconds=None)
+    watch._open = Stall(started_at=datetime.now(UTC), stack=[], starved=False)
+    watch.start()
+    try:
+        assert watch._open is None
+    finally:
+        watch.stop()
+
+
+def test_no_rearm_after_stop(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[float] = []
+    monkeypatch.setattr(
+        faulthandler, "dump_traceback_later", lambda t, **_k: calls.append(t)
+    )
+    watch = LoopWatch(fallback_seconds=10.0)
+    watch._stop.set()
+    watch._rearm(1.0)
+    assert calls == []
+
+
+def test_the_watch_thread_ends_when_the_loop_closes() -> None:
+    loop = asyncio.new_event_loop()
+    watch = LoopWatch(beat_seconds=0.05, fallback_seconds=None)
+
+    async def _start() -> None:
+        watch.start()
+
+    loop.run_until_complete(_start())
+    thread = watch._thread
+    assert thread is not None
+    loop.close()
+    thread.join(2.0)
+    assert not thread.is_alive()
 
 
 def test_a_failing_fallback_turns_itself_off(
@@ -261,6 +312,15 @@ def _cgroup_v2(root: Path) -> None:
     (root / "memory.peak").write_text("1400000000\n", encoding="utf-8")
     (root / "memory.max").write_text("max\n", encoding="utf-8")
     (root / "memory.swap.current").write_text("268435456\n", encoding="utf-8")
+    (root / "memory.pressure").write_text(
+        "some avg10=1.50 avg60=0.40 avg300=0.10 total=123456\n"
+        "full avg10=0.75 avg60=0.20 avg300=0.05 total=65432\n",
+        encoding="utf-8",
+    )
+    (root / "cpu.stat").write_text(
+        "usage_usec 900\nnr_periods 40\nnr_throttled 3\nthrottled_usec 2500000\n",
+        encoding="utf-8",
+    )
 
 
 def test_cgroup_v2_in_a_cgroup_namespace(tmp_path: Path) -> None:
@@ -277,6 +337,10 @@ def test_cgroup_v2_in_a_cgroup_namespace(tmp_path: Path) -> None:
     assert report["swap_bytes"] == 268435456
     assert report["max_bytes"] is None
     assert report["stat"]["sock"] == 4096
+    assert report["memory_pressure"]["some"]["avg10"] == 1.5
+    assert report["memory_pressure"]["full"]["total_usec"] == 65432
+    assert report["cpu"]["nr_throttled"] == 3
+    assert report["cpu"]["throttled_usec"] == 2500000
 
 
 def test_cgroup_v2_below_the_root(tmp_path: Path) -> None:
@@ -337,6 +401,61 @@ def test_the_allocation_trace_reports_growth() -> None:
     finally:
         trace.disable()
     assert not tracemalloc.is_tracing()
+
+
+def _alloc_growth(count: int) -> list[bytearray]:
+    return [bytearray(1024) for _ in range(count)]
+
+
+def test_growth_is_against_the_previous_report() -> None:
+    # A site that grew before the last report and not after it is not in
+    # the growth list of the next report.
+    if tracemalloc.is_tracing():
+        pytest.skip("tracemalloc already runs in this process")
+    trace = AllocationTrace()
+    trace.enable()
+    try:
+        held = _alloc_growth(2000)
+        first = trace.report(50)
+        assert any(g["size_diff_bytes"] >= 1_000_000 for g in first["growth"]), first[
+            "growth"
+        ]
+        second = trace.report(50)
+        assert all(g["size_diff_bytes"] < 1_000_000 for g in second["growth"])
+        assert second["since"] is not None
+        more = _alloc_growth(2000)
+        third = trace.report(50)
+        assert any(g["size_diff_bytes"] >= 1_000_000 for g in third["growth"])
+        del held, more
+    finally:
+        trace.disable()
+
+
+def test_a_second_enable_keeps_the_frame_count() -> None:
+    if tracemalloc.is_tracing():
+        pytest.skip("tracemalloc already runs in this process")
+    trace = AllocationTrace()
+    trace.enable(5)
+    try:
+        trace.enable()
+        assert tracemalloc.get_traceback_limit() == 5
+        assert trace.status()["frames"] == 5
+    finally:
+        trace.disable()
+
+
+def test_a_trace_of_another_user_stays_on() -> None:
+    if tracemalloc.is_tracing():
+        pytest.skip("tracemalloc already runs in this process")
+    tracemalloc.start(3)
+    try:
+        trace = AllocationTrace()
+        trace.enable()
+        assert trace.status()["frames"] == 3
+        trace.disable()
+        assert tracemalloc.is_tracing()
+    finally:
+        tracemalloc.stop()
 
 
 # ------------------------------------------------------------ routes
@@ -425,6 +544,8 @@ async def test_the_routes_give_the_documented_shape(tmp_path: Path) -> None:
             {"stall_seconds": True},
             {"tracemalloc": "yes"},
             {"tracemalloc": True, "tracemalloc_frames": 99},
+            {"tracemalloc_frames": 5},
+            {"tracemalloc": False, "tracemalloc_frames": 5},
             {"other": 1},
         ):
             bad = await client.patch("/api/diagnostics", json=body)

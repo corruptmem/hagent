@@ -542,8 +542,28 @@ export type CgroupMemory =
       shmem_bytes: number | null;
       slab_bytes?: number | null;
       sock_bytes?: number | null;
+      memory_pressure?: Partial<
+        Record<"some" | "full", PressureFigures>
+      > | null;
+      cpu?: CgroupCpu | null;
       stat: Record<string, number>;
     };
+
+/** One line of a cgroup PSI file (memory.pressure). */
+export interface PressureFigures {
+  avg10?: number;
+  avg60?: number;
+  avg300?: number;
+  total_usec?: number;
+}
+
+/** The figures of the cgroup cpu.stat. */
+export interface CgroupCpu {
+  usage_usec: number | null;
+  nr_periods: number | null;
+  nr_throttled: number | null;
+  throttled_usec: number | null;
+}
 
 /** GET api/diagnostics/memory. */
 export interface MemoryReport {

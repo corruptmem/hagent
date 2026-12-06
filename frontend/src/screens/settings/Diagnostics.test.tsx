@@ -54,6 +54,13 @@ const MEMORY: MemoryReport = {
     anon_bytes: 700 * MIB,
     file_bytes: 300 * MIB,
     shmem_bytes: 0,
+    memory_pressure: { some: { avg10: 2.5, total_usec: 100 } },
+    cpu: {
+      usage_usec: 1,
+      nr_periods: 10,
+      nr_throttled: 2,
+      throttled_usec: 3_500_000,
+    },
     stat: {},
   },
   allocations: {
@@ -159,6 +166,11 @@ describe("Diagnostics", () => {
     expect(
       within(box).getByLabelText("Container memory").textContent,
     ).toContain("anonymous 734.0 MB");
+    const container = within(box).getByLabelText("Container memory");
+    expect(container.textContent).toContain("Memory pressure 2.5 %");
+    expect(container.textContent).toContain("throttled 3.5 s");
+    expect(within(box).getByLabelText("Allocation growth")).toBeTruthy();
+    expect(box.textContent).toContain("since the previous report");
     expect(
       within(box).getByRole("list", { name: "Allocation growth" }).textContent,
     ).toContain("hagent_app/ha/state_cache.py:120");

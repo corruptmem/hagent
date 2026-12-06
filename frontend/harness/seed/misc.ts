@@ -954,9 +954,45 @@ export const MEMORY_REPORT: MemoryReport = {
     shmem_bytes: 1 * MIB,
     slab_bytes: 10 * MIB,
     sock_bytes: 0,
+    memory_pressure: {
+      some: { avg10: 2.4, avg60: 0.8, avg300: 0.2, total_usec: 41_000_000 },
+      full: { avg10: 1.1, avg60: 0.3, avg300: 0.1, total_usec: 12_000_000 },
+    },
+    cpu: {
+      usage_usec: 9_000_000_000,
+      nr_periods: 0,
+      nr_throttled: 0,
+      throttled_usec: 0,
+    },
     stat: {},
   },
-  allocations: DIAGNOSTICS.tracemalloc,
+  // The trace runs, so that the capture shows the growth list.
+  allocations: {
+    enabled: true,
+    frames: 1,
+    since: ago(HOUR),
+    traced_bytes: 52 * MIB,
+    traced_peak_bytes: 60 * MIB,
+    overhead_bytes: 9 * MIB,
+    largest: [],
+    growth: [
+      {
+        where:
+          "hagent_app/code/runtime/very_long_module_name_for_wrapping.py:1234",
+        size_bytes: 8 * MIB,
+        size_diff_bytes: 3 * MIB,
+        count_diff: 15000,
+        stack: null,
+      },
+      {
+        where: "aiohttp/client_reqrep.py:88",
+        size_bytes: 2 * MIB,
+        size_diff_bytes: 1 * MIB,
+        count_diff: 400,
+        stack: null,
+      },
+    ],
+  },
 };
 
 export const HA_USERS: HaUsers = {

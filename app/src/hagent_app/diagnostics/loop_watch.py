@@ -17,9 +17,12 @@ How the watch works:
   record with the stack of the loop thread. When the heartbeat runs again,
   it logs one WARNING record with the length of the stall.
 - A call in C code that holds the GIL (the global interpreter lock of
-  CPython) stops the watch thread too. The watch thread then wakes late. It
-  logs that it was **starved**: the stack that it shows then comes from
-  after the block, not from the block. For that case, the watch thread
+  CPython) stops the watch thread too. So does a time in which the kernel
+  does not run the process at all: swap-in, the CPU limit of the cgroup, or
+  a pause of the container. The watch thread then wakes late. It logs that
+  it was **starved**: the stack that it shows then comes from after the
+  block, not from the block. The memory report gives the cgroup pressure and
+  throttle figures, which tell the two causes apart. For that case, the watch thread
   also arms ``faulthandler.dump_traceback_later`` again on each wake. The
   faulthandler timer runs in C without the GIL. When the watch thread does
   not wake for ``fallback_seconds`` (default 10 s), it writes the stack of
@@ -62,6 +65,8 @@ KEPT_STALLS = 20
 STACK_FRAMES = 40
 # The watch thread arms the faulthandler timer at most this often.
 _REARM_SECONDS = 1.0
+# Why the watch thread woke late. The log, the API and the docs use it.
+STARVED_CAUSE = "a call held the GIL, or the process did not run (swap, CPU limit)"
 
 
 @dataclass(slots=True)
@@ -148,6 +153,8 @@ class LoopWatch:
         """Start the heartbeat and the watch thread. Call it on the loop."""
         if self._thread is not None:
             return
+        # A stall that was open at the last stop never closes now.
+        self._open = None
         self._loop = asyncio.get_running_loop()
         self._loop_ident = threading.get_ident()
         now = self._clock()
@@ -201,6 +208,11 @@ class LoopWatch:
     def _watch(self) -> None:
         expected = self._clock() + self._beat
         while not self._stop.wait(self._beat):
+            loop = self._loop
+            if loop is not None and loop.is_closed():
+                # The app ended without stop: no heartbeat comes again.
+                self._stop.set()
+                break
             woke = self._clock()
             late = woke - expected
             expected = woke + self._beat
@@ -213,7 +225,7 @@ class LoopWatch:
             self._rearm(woke)
 
     def _rearm(self, now: float) -> None:
-        if self._fallback is None:
+        if self._fallback is None or self._stop.is_set():
             return
         if self._armed_at is not None and now - self._armed_at < _REARM_SECONDS:
             return
@@ -226,6 +238,10 @@ class LoopWatch:
             self._fallback = None
             return
         self._armed_at = now
+        if self._stop.is_set():
+            # stop ran while this thread armed the timer: cancel it again.
+            with contextlib.suppress(Exception):
+                faulthandler.cancel_dump_traceback_later()
 
     def _check(self, now: float, *, starved: bool, late: float) -> None:
         last = self._last_beat
@@ -248,7 +264,7 @@ class LoopWatch:
         self._stall_count += 1
         self._stalls.append(stall)
         note = (
-            f"; the watch thread woke {late:.1f} s late, so a call held the GIL "
+            f"; the watch thread woke {late:.1f} s late, so {STARVED_CAUSE}, "
             "and this stack is from after the block (see the faulthandler "
             "dump on stderr)"
             if starved
@@ -270,7 +286,7 @@ class LoopWatch:
         seconds = max(late, self._last_lag)
         stall = Stall(
             started_at=datetime.now(UTC) - timedelta(seconds=seconds),
-            stack=["(no stack: a call held the GIL; see the faulthandler dump)\n"],
+            stack=[f"(no stack: {STARVED_CAUSE})\n"],
             starved=True,
             seconds=seconds,
         )
@@ -278,17 +294,24 @@ class LoopWatch:
         self._stalls.append(stall)
         _LOG.warning(
             "%s: the watch thread woke %.1f s late, and the loop ran before it: "
-            "a call held the GIL for about %.1f s and then released it (see the "
-            "faulthandler dump on stderr when it was 10 s or more)",
+            "for about %.1f s, %s (see the faulthandler dump on stderr when it "
+            "was 10 s or more, and the cgroup figures of the memory report)",
             LOG_PREFIX,
             late,
             seconds,
+            STARVED_CAUSE,
         )
 
     def _close(self, stall: Stall) -> None:
         # The lag of the first heartbeat after the stall is the time that
-        # the loop did not run it.
-        stall.seconds = max(self._last_lag, self._stall_seconds)
+        # the loop did not run it. The watch can wake after a later
+        # heartbeat, so take the largest lag after the stalled heartbeat.
+        opened = self._open_beat
+        lag = max(
+            (lag for at, lag in list(self._beats) if at > opened),
+            default=self._last_lag,
+        )
+        stall.seconds = max(lag, self._stall_seconds)
         self._open = None
         _LOG.warning(
             "%s: the event loop runs again after a stall of %.1f s",

@@ -3158,6 +3158,16 @@ a.agent-name {
   font-weight: var(--hg-font-weight-medium);
 }
 
+/* The growth list of the memory report: a long source line breaks. */
+.diagnostics-growth code {
+  overflow-wrap: anywhere;
+}
+
+/* A size stays on one line; the table scrolls in its TableWrap. */
+.diagnostics-memory td.num {
+  white-space: nowrap;
+}
+
 /* A table with the "cards" class shows each row as a card at phone width.
  * Each cell shows its column name from data-label. */
 @media (max-width: 720px) {

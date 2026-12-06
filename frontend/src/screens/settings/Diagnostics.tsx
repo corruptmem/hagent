@@ -8,6 +8,7 @@ import {
   memoryReportQuery,
 } from "../../api/queries";
 import type {
+  CgroupMemory,
   DiagnosticsPatch,
   LoopFigures,
   MemoryReport,
@@ -18,6 +19,7 @@ import { formatDate } from "../../components/dateTime";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { Toggletip } from "../../components/Explain";
 import { formatBytes } from "../../components/format";
+import { TableWrap } from "../../components/ui/TableWrap";
 import { DIAGNOSTICS_TEXT, SETTINGS_SECTIONS } from "../../help";
 
 const SECTION = SETTINGS_SECTIONS.diagnostics;
@@ -60,16 +62,33 @@ function loopLine(loop: LoopFigures): string {
   return parts.join(" ");
 }
 
+/** The container line: memory use, then pressure and CPU throttle. */
+function containerLine(cgroup: CgroupMemory): string {
+  if (!cgroup.available) return `not readable: ${cgroup.reason}.`;
+  const parts = [
+    `${bytes(cgroup.current_bytes)} in use (anonymous ${bytes(cgroup.anon_bytes)}, file cache ${bytes(cgroup.file_bytes)}), swap ${bytes(cgroup.swap_bytes)}, peak ${bytes(cgroup.peak_bytes)}.`,
+  ];
+  const some = cgroup.memory_pressure?.some?.avg10;
+  if (some != null) {
+    parts.push(`Memory pressure ${some.toFixed(1)} % in the last 10 s.`);
+  }
+  const throttled = cgroup.cpu?.throttled_usec;
+  if (throttled != null) {
+    parts.push(`CPU limit throttled ${seconds(throttled / 1e6)} in all.`);
+  }
+  return parts.join(" ");
+}
+
 function SumCells({ sum }: { sum: MemorySum }) {
   return (
     <>
-      <td>{String(sum.processes)}</td>
-      <td>{formatBytes(sum.rss_bytes)}</td>
-      <td>
+      <td className="num">{String(sum.processes)}</td>
+      <td className="num">{formatBytes(sum.rss_bytes)}</td>
+      <td className="num">
         {formatBytes(sum.pss_bytes)}
         {sum.pss_complete ? "" : " +"}
       </td>
-      <td>{formatBytes(sum.swap_bytes)}</td>
+      <td className="num">{formatBytes(sum.swap_bytes)}</td>
     </>
   );
 }
@@ -86,60 +105,60 @@ function MemoryView({ report }: { report: MemoryReport }) {
         <Toggletip name="Container memory">
           {DIAGNOSTICS_TEXT.container}
         </Toggletip>
-        :{" "}
-        {cgroup.available
-          ? `${bytes(cgroup.current_bytes)} in use (anonymous ${bytes(cgroup.anon_bytes)}, file cache ${bytes(cgroup.file_bytes)}), swap ${bytes(cgroup.swap_bytes)}, peak ${bytes(cgroup.peak_bytes)}.`
-          : `not readable: ${cgroup.reason}.`}
+        : {containerLine(cgroup)}
       </p>
-      <table className="data" aria-label="Process memory">
-        <thead>
-          <tr>
-            <th scope="col">
-              Processes{" "}
-              <Toggletip name="Process memory">
-                {DIAGNOSTICS_TEXT.processes}
-              </Toggletip>
-            </th>
-            <th scope="col">Count</th>
-            <th scope="col">RSS</th>
-            <th scope="col">PSS</th>
-            <th scope="col">Swap</th>
-          </tr>
-        </thead>
-        <tbody>
-          {Object.entries(report.totals.roles).map(([role, sum]) => (
-            <tr key={role}>
-              <th scope="row">{ROLE_NAMES[role as ProcessRole]}</th>
-              <SumCells sum={sum} />
-            </tr>
-          ))}
-          {report.totals.agents.map((sum) => (
-            <tr key={sum.agent_id}>
-              <th scope="row">
-                Agent {names.get(sum.agent_id) ?? sum.agent_id.slice(0, 8)}
+      <TableWrap>
+        <table className="data" aria-label="Process memory">
+          <thead>
+            <tr>
+              <th scope="col">
+                Processes{" "}
+                <Toggletip name="Process memory">
+                  {DIAGNOSTICS_TEXT.processes}
+                </Toggletip>
               </th>
-              <SumCells sum={sum} />
+              <th scope="col">Count</th>
+              <th scope="col">RSS</th>
+              <th scope="col">PSS</th>
+              <th scope="col">Swap</th>
             </tr>
-          ))}
-          <tr>
-            <th scope="row">All</th>
-            <SumCells sum={report.totals.all} />
-          </tr>
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {Object.entries(report.totals.roles).map(([role, sum]) => (
+              <tr key={role}>
+                <th scope="row">{ROLE_NAMES[role as ProcessRole]}</th>
+                <SumCells sum={sum} />
+              </tr>
+            ))}
+            {report.totals.agents.map((sum) => (
+              <tr key={sum.agent_id}>
+                <th scope="row">
+                  Agent {names.get(sum.agent_id) ?? sum.agent_id.slice(0, 8)}
+                </th>
+                <SumCells sum={sum} />
+              </tr>
+            ))}
+            <tr>
+              <th scope="row">All</th>
+              <SumCells sum={report.totals.all} />
+            </tr>
+          </tbody>
+        </table>
+      </TableWrap>
       {report.allocations.enabled ? (
         <>
           <p>
             Python memory traced: {bytes(report.allocations.traced_bytes)}{" "}
             (trace cost {bytes(report.allocations.overhead_bytes)}). Growth
-            since {formatDate(report.allocations.since ?? report.now)}{" "}
+            since the previous report (
+            {formatDate(report.allocations.since ?? report.now)}){" "}
             <Toggletip name="Allocation growth">
               {DIAGNOSTICS_TEXT.growth}
             </Toggletip>
           </p>
-          <ol aria-label="Allocation growth">
-            {growth.map((site) => (
-              <li key={site.where}>
+          <ol className="diagnostics-growth" aria-label="Allocation growth">
+            {growth.map((site, index) => (
+              <li key={`${String(index)}-${site.where}`}>
                 <code>{site.where}</code> +
                 {formatBytes(site.size_diff_bytes ?? 0)}
               </li>

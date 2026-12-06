@@ -25,7 +25,6 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from hagent_app.diagnostics.allocations import (
-    DEFAULT_FRAMES,
     MAX_FRAMES,
     MAX_TOP,
     MIN_FRAMES,
@@ -90,8 +89,7 @@ class DiagnosticsComponent:
     async def stop(self) -> None:
         """Stop the stall watch and the allocation trace."""
         self.watch.stop()
-        if self.trace.enabled:
-            self.trace.disable()
+        self.trace.disable()
         self._ctx = None
 
     # ------------------------------------------------------------ data
@@ -159,15 +157,19 @@ class DiagnosticsComponent:
             raise ApiError(400, "invalid_body", f"unknown keys: {', '.join(unknown)}")
         stall = body.get("stall_seconds")
         trace = body.get("tracemalloc")
-        frames = body.get("tracemalloc_frames", DEFAULT_FRAMES)
+        frames = body.get("tracemalloc_frames")
         _check(stall, trace, frames)
         if stall is not None:
             self.watch.stall_seconds = float(stall)
             _LOG.info("diagnostics: stall threshold is now %.1f s", float(stall))
         if trace is True:
-            await asyncio.to_thread(self.trace.enable, int(frames))
-            _LOG.info("diagnostics: tracemalloc on (%d frames)", int(frames))
-        elif trace is False and self.trace.enabled:
+            count = frames if isinstance(frames, int) else None
+            await asyncio.to_thread(self.trace.enable, count)
+            _LOG.info(
+                "diagnostics: tracemalloc on (%d frames)",
+                self.trace.status()["frames"] or 0,
+            )
+        elif trace is False:
             await asyncio.to_thread(self.trace.disable)
             _LOG.info("diagnostics: tracemalloc off")
         return json_response(self.status())
@@ -186,6 +188,11 @@ def _check(stall: object, trace: object, frames: object) -> None:
         raise ApiError(400, "invalid_body", msg)
     if trace is not None and not isinstance(trace, bool):
         raise ApiError(400, "invalid_body", "tracemalloc must be true or false")
+    if frames is None:
+        return
+    if trace is not True:
+        msg = "tracemalloc_frames needs tracemalloc: true"
+        raise ApiError(400, "invalid_body", msg)
     if (
         isinstance(frames, bool)
         or not isinstance(frames, int)
