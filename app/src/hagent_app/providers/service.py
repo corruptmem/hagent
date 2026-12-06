@@ -38,10 +38,11 @@ from hagent_app.providers.allowed_models import (
     ModelUnknownError,
     model_allowed,
 )
-from hagent_app.providers.cache import CacheTable
+from hagent_app.providers.cache import NO_CACHE, CacheTable, no_cache_settings
 from hagent_app.providers.catalogue import ModelCatalogue
 from hagent_app.providers.chat import MeteredModel, build_chat_model
 from hagent_app.providers.config import (
+    PROVIDERS,
     ConfigKeySource,
     KeySource,
     Provider,
@@ -283,6 +284,14 @@ class ProvidersComponent:
             return True
         return model_allowed(self._settings.allowed_models(), provider, model)
 
+    def has_key(self, provider: str) -> bool:
+        """True when the provider has an API key (TASK-168). False before
+        start."""
+        keys = self._keys
+        if keys is None or provider not in PROVIDERS:
+            return False
+        return keys.key(provider) is not None
+
     def routes(self) -> list[web.RouteDef]:
         """The model catalogue routes (``docs/api.md``, "Models") and the
         use of an agent today."""
@@ -375,6 +384,9 @@ class ProvidersComponent:
         default. So the summary model and the review model use the lifetime
         of the chat model where they support it.
 
+        ``cache_lifetime`` ``NO_CACHE`` asks for no prompt cache at all
+        (``cache.no_cache_settings``, TASK-168).
+
         ``reasoning_effort`` is the reasoning effort of the model reference
         (``reasoning.py``). ``None`` sends nothing. The meter records the
         effort and whether the request carries it.
@@ -386,9 +398,17 @@ class ProvidersComponent:
         if self._config is None or self._keys is None or self._client is None:
             raise NotStartedError(self.name)
         self.check_allowed(provider, model, agent_id)
-        requested = cache_lifetime or self._default_cache_lifetime
-        use = self.cache_table.resolve(provider, model, requested)
-        if cache_lifetime is not None and (use is None or not use.sent):
+        entry = self.cache_table.entry(provider, model)
+        if cache_lifetime == NO_CACHE:
+            # TASK-168: no prompt cache, so no cache write and no lifetime
+            # for the meter.
+            use = None
+            cache_settings = no_cache_settings(entry)
+        else:
+            requested = cache_lifetime or self._default_cache_lifetime
+            use = self.cache_table.resolve(provider, model, requested)
+            cache_settings = self.cache_table.settings_for(provider, model, use)
+        if cache_lifetime not in (None, NO_CACHE) and (use is None or not use.sent):
             _LOG.debug(
                 "%s:%s does not support the cache lifetime %s; "
                 "the call uses the provider default",
@@ -397,7 +417,7 @@ class ProvidersComponent:
                 cache_lifetime,
             )
         settings = {
-            **self.cache_table.settings_for(provider, model, use),
+            **cache_settings,
             **reasoning_settings(reasoning_effort),
             # Pydantic AI enforces ``request_timeout`` around the whole
             # request (TASK-76). The read timeout is on the SDK client.
@@ -422,9 +442,7 @@ class ProvidersComponent:
             agent_id=agent_id,
             max_output_tokens=self._config.chat_max_output_tokens,
             cache=use,
-            cache_form=entry.form
-            if (entry := self.cache_table.entry(provider, model))
-            else None,
+            cache_form=entry.form if entry is not None else None,
             reasoning_effort=reasoning_effort,
             reasoning_effort_sent=reasoning_effort is not None
             and effort_applies(inner),

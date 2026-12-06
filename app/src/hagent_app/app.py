@@ -22,6 +22,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Protocol
 
 from hagent_app.agents import AgentsComponent
+from hagent_app.agents.job_models import JobDefaults
 from hagent_app.backup import BackupComponent
 from hagent_app.backup.snapshot import (
     database_files,
@@ -256,6 +257,18 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         providers.model_known(provider, model)
         and providers.model_allowed(provider, model)
     )
+    # TASK-168: the installation default of each job model of a code agent.
+    # A default that the app does not know, that allowed_models refuses or
+    # whose provider has no API key falls back to the chat model.
+    job_defaults = JobDefaults(
+        settings.job_model,
+        lambda provider, model: (
+            providers.model_known(provider, model)
+            and providers.model_allowed(provider, model)
+            and providers.has_key(provider)
+        ),
+    )
+    code.job_default = job_defaults
     code.model_efforts = lambda provider, model: (
         ()
         if (entry := providers.catalogue.get(provider, model)) is None
@@ -296,6 +309,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     turns = TurnsComponent(providers, tools, model_for=models)
     # The review prompt and summary instructions of the settings (task-26).
     turns.prompt_settings = settings.prompt_text
+    turns.job_default = job_defaults
     # The default threshold for large tool results (task-37).
     turns.tool_result_threshold = settings.tool_result_threshold_chars
     turns.tool_result_retention = settings.tool_result_retention_days

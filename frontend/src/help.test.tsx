@@ -43,6 +43,12 @@ function start(text: FieldText): string {
  * The controls whose description is missing or empty. Each control of a
  * form must name a help text with `aria-describedby`.
  */
+const LUNA = {
+  provider: "openai" as const,
+  model: "gpt-6-luna",
+  reasoning_effort: "low" as const,
+};
+
 function undescribed(container: HTMLElement): string[] {
   return [...container.querySelectorAll<HTMLElement>("input, select, textarea")]
     .filter((el) => {
@@ -116,6 +122,7 @@ function settings(): SettingsResponse {
     max_workers: null,
     repo_git_warning_mb: null,
     refusal_fallback_model: null,
+    job_models: null,
     allowed_models: null,
     library_skills_default: null,
     pin_notify: null,
@@ -173,6 +180,15 @@ function settings(): SettingsResponse {
       refusal_fallback_model: {
         provider: "openrouter",
         model: "anthropic/claude-opus-5.5",
+      },
+      job_models: {
+        compaction: LUNA,
+        chat_compaction: LUNA,
+        advisor: "chat",
+        trajectory_judge: LUNA,
+        smart_search: LUNA,
+        file_understanding: LUNA,
+        goal_verify: "chat",
       },
       allowed_models: ["*"],
       library_skills_default: ["agent-notes", "systematic-debugging"],

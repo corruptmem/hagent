@@ -28,10 +28,16 @@ from pydantic import (
     model_validator,
 )
 
-from hagent_app.agents.definition import MAX_LIBRARY_SKILLS, SandboxLimits, SkillName
+from hagent_app.agents.definition import (
+    MAX_LIBRARY_SKILLS,
+    ModelJob,
+    SandboxLimits,
+    SkillName,
+)
 from hagent_app.agents.prompts import MAX_PROMPT_CHARS
 from hagent_app.providers.allowed_models import MAX_ENTRIES, AllowedModelEntry
 from hagent_app.providers.cache import CacheLifetime, RequestForm, entry_from_data
+from hagent_app.providers.reasoning import ReasoningEffort
 from hagent_app.skills_library import unknown_names
 
 USER_ID = re.compile(r"[0-9a-f]{32}")
@@ -78,6 +84,24 @@ DEFAULT_REFUSAL_FALLBACK_MODEL: dict[str, str] = {
     "model": "anthropic/claude-opus-5.5",
 }
 REFUSAL_FALLBACK_OFF = "off"
+# The default model of each job of a code agent that models.jobs leaves
+# unset (TASK-168). "chat" uses the chat model of the agent. The advisor
+# and the goal verifier judge correctness, so they keep the chat model.
+JOB_CHAT = "chat"
+_LIGHT_JOB_MODEL: dict[str, str] = {
+    "provider": "openai",
+    "model": "gpt-6-luna",
+    "reasoning_effort": "low",
+}
+DEFAULT_JOB_MODELS: dict[str, dict[str, str] | str] = {
+    "compaction": dict(_LIGHT_JOB_MODEL),
+    "chat_compaction": dict(_LIGHT_JOB_MODEL),
+    "advisor": JOB_CHAT,
+    "trajectory_judge": dict(_LIGHT_JOB_MODEL),
+    "smart_search": dict(_LIGHT_JOB_MODEL),
+    "file_understanding": dict(_LIGHT_JOB_MODEL),
+    "goal_verify": JOB_CHAT,
+}
 # The names of the settings in SettingsPatch, in display order.
 SETTING_NAMES = (
     "installation_daily_budget_usd",
@@ -101,6 +125,7 @@ SETTING_NAMES = (
     "max_workers",
     "repo_git_warning_mb",
     "refusal_fallback_model",
+    "job_models",
     "allowed_models",
     "library_skills_default",
     "pin_notify",
@@ -177,6 +202,14 @@ class DecisionModelEntry(_Strict):
     model: Annotated[str, Field(min_length=1, max_length=200, pattern=r"^\S+$")]
 
 
+class JobModelEntry(_Strict):
+    """The default model of a job of a code agent (TASK-168)."""
+
+    provider: Literal["openai", "openrouter"]
+    model: Annotated[str, Field(min_length=1, max_length=200, pattern=r"^\S+$")]
+    reasoning_effort: ReasoningEffort | None = None
+
+
 class PinNotifySettings(_Strict):
     """The targets of the notice of a new pin of a code agent (TASK-158).
 
@@ -250,6 +283,10 @@ class SettingsPatch(_Strict):
     repo_git_warning_mb: Annotated[int, Field(ge=1, le=1_000_000)] | None = None
     # The refusal fallback model of code agents (TASK-90): a model, or "off".
     refusal_fallback_model: DecisionModelEntry | Literal["off"] | None = None
+    # TASK-168: the default model of each job of a code agent that
+    # ``models.jobs`` leaves unset: a model, or "chat". A job that the map
+    # does not name keeps its built-in default (``DEFAULT_JOB_MODELS``).
+    job_models: dict[ModelJob, JobModelEntry | Literal["chat"]] | None = None
     # TASK-109: the models that agents may use, as patterns of
     # ``<provider>/<model>`` (``allowed_models.py``). ``None``: each model.
     allowed_models: (

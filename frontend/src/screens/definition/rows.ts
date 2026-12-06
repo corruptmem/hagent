@@ -131,7 +131,7 @@ export function rowText(
       : (modelText(value, true) ?? undefined);
   if (path.startsWith("models.jobs."))
     return value === null || value === undefined
-      ? "Chat model"
+      ? "Settings default"
       : (modelText(value, true) ?? undefined);
   if (path === "models.refusal_fallback") {
     if (value === "off") return "off";

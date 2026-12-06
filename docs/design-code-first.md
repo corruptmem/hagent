@@ -1851,9 +1851,9 @@ At the final answer of a turn it decides in this order:
 4. An open claim: run the judge (see below).
 5. An answer turn: accept.
 6. The judge of an open claim. The judge is a Pydantic AI agent on the
-   model of the job `goal_verify` (`models.jobs`, else the chat model,
-   TASK-143) with the meter purpose `code_goal_verify`, so the meter
-   records it and the daily budget applies. Its prompt holds the operator
+   model of the job `goal_verify` (`models.jobs`, else the setting
+   `job_models`, else the chat model, TASK-143, TASK-168) with the meter
+   purpose `code_goal_verify`, so the meter records it and the daily budget applies. Its prompt holds the operator
    instructions, the goal, the criteria, the claim and the evidence files,
    which the app reads itself with the read rules of section 5.4 (at most
    20 KB each, 80 KB in total). When the criteria changed since the last
@@ -3503,7 +3503,9 @@ A **job** is a part of a code turn that makes model calls of its own.
 Before TASK-143, each job used the summary model (`models.summary`). The
 operator decided on 2026-12-04 to choose a model for each job. The table
 `[core.models.jobs]` of `agent.toml` holds one optional model for each
-job. A job with no model uses the chat model with its reasoning effort.
+job. A job with no model uses the installation default of the job (the
+setting `job_models`, TASK-168), else the chat model with its reasoning
+effort.
 A code agent has no summary model: the definition check refuses
 `models.summary` for the kind `code`. A pipeline agent keeps
 `models.summary` and has no job models.
@@ -3530,6 +3532,22 @@ Rules:
   only its window counts in the effective limit (section 11.3).
 - **Guard.** TASK-159 removed the guard judge and its setting
   `guard_judge_model`. Fixed rules check the guarded paths, with no model.
+- **Installation default (TASK-168).** A cost analysis of 29 November to
+  6 December showed that each job ran on the chat model. The setting
+  `job_models` gives the default of each job: gpt-6-luna with reasoning
+  effort low for `compaction`, `chat_compaction`, `trajectory_judge`,
+  `smart_search` and `file_understanding`. `advisor` and `goal_verify`
+  keep the chat model, because they judge if the work is correct. A
+  default that the app does not know, that `allowed_models` refuses, or
+  whose provider has no API key, falls back to the chat model with one
+  log line. The budget reservation of a compaction uses the price of the
+  resolved job model.
+- **No prompt cache for the judge (TASK-168).** Each judge call sends a
+  new window of the turn, so a cache write is never read back. The live
+  meter showed 99 % cache writes and 0 % cache reads for the purpose
+  `code_judge`. The judge model asks for no cache: for the OpenAI form
+  `openai_ttl`, the request sends `prompt_cache_options.mode` `explicit`
+  with no breakpoint. The other forms write no cache without markers.
 - **Migration.** Migration `20261204124430_code_job_models` sets
   `models.summary` to null in each stored version of each code agent. So
   each job of an existing code agent runs on the chat model until the

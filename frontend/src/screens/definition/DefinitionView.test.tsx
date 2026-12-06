@@ -126,7 +126,7 @@ describe("definition view", () => {
     const verify = container.querySelector(
       '[data-path="models.jobs.goal_verify"]',
     );
-    expect(verify).toHaveTextContent("Chat model");
+    expect(verify).toHaveTextContent("Settings default");
     expect(container.querySelector('[data-path="models.summary"]')).toBeNull();
   });
 

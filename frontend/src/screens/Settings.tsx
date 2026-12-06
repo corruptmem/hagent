@@ -20,11 +20,13 @@ import {
   type DecisionModelRef,
   type EmbeddingModel,
   type HaUser,
+  type ModelJob,
   type PinNotifySettings,
   type ModelRef,
   type PriceOverride,
   type PromptName,
   type Provider,
+  type ReasoningEffort,
   type SandboxLimits,
   type SettingName,
   type SettingValues,
@@ -47,7 +49,13 @@ import {
 import { Checkbox, Field, PromptField } from "../components/fields";
 import { fieldProps, helpContent, helpId } from "../components/helpProps";
 import { HelpText, Intro } from "../components/helpText";
-import { NOTES, SETTINGS_FIELDS, SETTINGS_SECTIONS as SECTION } from "../help";
+import {
+  DEFINITION_FIELDS,
+  NOTES,
+  SETTINGS_FIELDS,
+  SETTINGS_SECTIONS as SECTION,
+} from "../help";
+import { EFFORTS } from "./chat/modelChoice";
 import {
   Card,
   Dialog,
@@ -125,6 +133,10 @@ export function Settings() {
               data={settings.data}
             />
             <CodeAgents data={settings.data} />
+            <JobModels
+              key={JSON.stringify(settings.data.settings.job_models ?? null)}
+              data={settings.data}
+            />
             <PinNotify
               key={JSON.stringify(settings.data.settings.pin_notify)}
               data={settings.data}
@@ -190,6 +202,7 @@ const SETTING_NAMES: readonly SettingName[] = [
   "max_workers",
   "repo_git_warning_mb",
   "refusal_fallback_model",
+  "job_models",
   "allowed_models",
   "library_skills_default",
   "pin_notify",
@@ -208,9 +221,19 @@ const INHERITED: readonly SettingName[] = [
 function effective(data: SettingsResponse): SettingValues {
   const out = { ...data.settings };
   for (const name of SETTING_NAMES) {
-    if (out[name] === null && !INHERITED.includes(name)) {
+    if (
+      (out[name] === null || out[name] === undefined) &&
+      !INHERITED.includes(name)
+    ) {
       (out as Record<string, unknown>)[name] = data.defaults[name];
     }
+  }
+  // TASK-168: a job that the stored map does not name keeps its default.
+  if (data.settings.job_models && data.defaults.job_models) {
+    out.job_models = {
+      ...data.defaults.job_models,
+      ...data.settings.job_models,
+    };
   }
   return out;
 }
@@ -250,6 +273,22 @@ function formatSetting(path: string, value: unknown): string | undefined {
       const m = value as DecisionModelRef;
       return `${m.provider}:${m.model}`;
     }
+  }
+  if (path === "job_models" && value && typeof value === "object") {
+    const groups = new Map<string, number>();
+    for (const one of Object.values(value as Record<string, unknown>)) {
+      const label =
+        one === "chat" ? "the chat model" : jobModelText(one as ModelRef);
+      groups.set(label, (groups.get(label) ?? 0) + 1);
+    }
+    return [...groups]
+      .map(([label, n]) => `${label} for ${count(n, "job", "jobs")}`)
+      .join("; ");
+  }
+  if (path.startsWith("job_models.")) {
+    if (value === "chat") return "the chat model";
+    if (value && typeof value === "object")
+      return jobModelText(value as ModelRef);
   }
   if (path === "allowed_models" && Array.isArray(value))
     return (value as string[]).join(", ");
@@ -1613,6 +1652,184 @@ function CodeAgents({ data }: { data: SettingsResponse }) {
             allowed_models: allowedValue(),
             library_skills_default: skillsValue(),
           });
+        }}
+      >
+        Save
+      </button>
+      <SettingsError error={patch.error} />
+    </FormSection>
+  );
+}
+
+// -------------------------------------------------------- job models
+
+/** The jobs of a code agent (TASK-143), in the order of the API. */
+const JOBS: readonly ModelJob[] = [
+  "compaction",
+  "chat_compaction",
+  "advisor",
+  "trajectory_judge",
+  "smart_search",
+  "file_understanding",
+  "goal_verify",
+];
+
+/** The choice of one job: the chat model, or a model of a provider. */
+interface JobRow {
+  provider: Provider | "chat";
+  model: string;
+  effort: ReasoningEffort | "";
+}
+
+function jobModelText(ref: ModelRef): string {
+  const effort = ref.reasoning_effort ? `, effort ${ref.reasoning_effort}` : "";
+  return `${ref.provider}:${ref.model}${effort}`;
+}
+
+function jobRow(value: ModelRef | "chat" | undefined): JobRow {
+  if (!value || value === "chat")
+    return { provider: "chat", model: "", effort: "" };
+  return {
+    provider: value.provider,
+    model: value.model,
+    effort: value.reasoning_effort ?? "",
+  };
+}
+
+function jobValue(row: JobRow): ModelRef | "chat" {
+  if (row.provider === "chat") return "chat";
+  return {
+    provider: row.provider,
+    model: row.model.trim(),
+    reasoning_effort: row.effort || null,
+  };
+}
+
+/**
+ * The default model of each job of a code agent (TASK-168). The save
+ * sends only the jobs that differ from the built-in default, or null when
+ * no job differs.
+ */
+function JobModels({ data }: { data: SettingsResponse }) {
+  const patch = usePatch();
+  const defaults = data.defaults.job_models ?? {};
+  const stored = data.settings.job_models ?? {};
+  const [rows, setRows] = useState<Record<ModelJob, JobRow>>(
+    () =>
+      Object.fromEntries(
+        JOBS.map((job) => [job, jobRow(stored[job] ?? defaults[job])]),
+      ) as Record<ModelJob, JobRow>,
+  );
+  function setRow(job: ModelJob, change: Partial<JobRow>) {
+    setRows({ ...rows, [job]: { ...rows[job], ...change } });
+  }
+  function storedValue(): Partial<Record<ModelJob, ModelRef | "chat">> | null {
+    const out: Partial<Record<ModelJob, ModelRef | "chat">> = {};
+    for (const job of JOBS) {
+      const value = jobValue(rows[job]);
+      if (!sameValue(value, jobValue(jobRow(defaults[job])))) out[job] = value;
+    }
+    return Object.keys(out).length ? out : null;
+  }
+  const incomplete = JOBS.some(
+    (job) => rows[job].provider !== "chat" && !rows[job].model.trim(),
+  );
+  const describedBy = helpId("job_models");
+  return (
+    <FormSection
+      legend={SECTION.jobModels.title}
+      help={SECTION.jobModels.intro}
+      paths={["job_models"]}
+    >
+      <Field path="job_models" {...fieldProps(text("job_models"))}>
+        <TableWrap>
+          <table data-path="job_models">
+            <thead>
+              <tr>
+                <th scope="col">Job</th>
+                <th scope="col">Provider</th>
+                <th scope="col">Model</th>
+                <th scope="col">Effort</th>
+              </tr>
+            </thead>
+            <tbody>
+              {JOBS.map((job) => {
+                const row = rows[job];
+                const label =
+                  DEFINITION_FIELDS[`models.jobs.${job}`]?.label ?? job;
+                const chat = row.provider === "chat";
+                return (
+                  <tr key={job} data-path={`job_models.${job}`}>
+                    <th scope="row">{label}</th>
+                    <td>
+                      <select
+                        aria-label={`${label} provider`}
+                        aria-describedby={describedBy}
+                        value={row.provider}
+                        onChange={(e) => {
+                          setRow(job, {
+                            provider: e.target.value as JobRow["provider"],
+                          });
+                        }}
+                      >
+                        <option value="chat">Chat model</option>
+                        {PROVIDERS.map((p) => (
+                          <option key={p} value={p}>
+                            {PROVIDER_NAMES[p]}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                    <td>
+                      <input
+                        aria-label={label}
+                        aria-describedby={describedBy}
+                        list={chat ? undefined : `job-models-${job}`}
+                        disabled={chat}
+                        value={row.model}
+                        onChange={(e) => {
+                          setRow(job, { model: e.target.value });
+                        }}
+                      />
+                      {chat ? null : (
+                        <ModelSuggestions
+                          id={`job-models-${job}`}
+                          provider={row.provider as Provider}
+                        />
+                      )}
+                    </td>
+                    <td>
+                      <select
+                        aria-label={`${label} effort`}
+                        aria-describedby={describedBy}
+                        disabled={chat}
+                        value={row.effort}
+                        onChange={(e) => {
+                          setRow(job, {
+                            effort: e.target.value as JobRow["effort"],
+                          });
+                        }}
+                      >
+                        <option value="">Provider default</option>
+                        {EFFORTS.map((effort) => (
+                          <option key={effort} value={effort}>
+                            {effort}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </TableWrap>
+      </Field>
+      <button
+        type="button"
+        disabled={patch.isPending || incomplete}
+        onClick={() => {
+          patch.mutate({ job_models: storedValue() });
         }}
       >
         Save

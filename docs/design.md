@@ -239,7 +239,7 @@ API keys. An agent with the `manage` group can change the other settings.
 | Field | Content |
 |---|---|
 | Name and instructions | What the agent is for, in plain text. The instructions are the fallback instructions. |
-| Models | The fallback model (`models.chat`), and an optional low-cost model for compaction summaries. The summary model defaults to the fallback model. Only a pipeline agent has a summary model. A code agent has an optional model for each **job** instead (`models.jobs`, TASK-143). A job is a part of a code turn that makes model calls of its own: the turn compaction, the chat compaction, the advisor, the trajectory judge, the smart search, the file understanding and the goal verifier. A job with no model uses the fallback model (design-code-first section 19). Each model has a provider and an optional reasoning effort (section 16). The decision model of rule handlers is a pipeline setting (section 7.4). |
+| Models | The fallback model (`models.chat`), and an optional low-cost model for compaction summaries. The summary model defaults to the fallback model. Only a pipeline agent has a summary model. A code agent has an optional model for each **job** instead (`models.jobs`, TASK-143). A job is a part of a code turn that makes model calls of its own: the turn compaction, the chat compaction, the advisor, the trajectory judge, the smart search, the file understanding and the goal verifier. A job with no model uses the installation setting `job_models` (TASK-168), else the fallback model (design-code-first section 19). Each model has a provider and an optional reasoning effort (section 16). The decision model of rule handlers is a pipeline setting (section 7.4). |
 | Guardrails | The recursion limits: the handler chain depth (default 10), the model calls of handlers in one invocation (default: no limit, because the daily budget limits the cost), the pipeline changes in one day (default 50), and the nesting depth of sub-agents (default 0), and the number of managed outputs (default 100, section 11). The limits of the automatic pipeline rollback. The app enforces them outside the agent (section 7.5). The budget and scopes are guardrails too. |
 | Inputs | Entities or devices whose current values go into every invocation. |
 | Outputs | Entities that the agent may set. |
@@ -3516,9 +3516,12 @@ model known: genai-prices matches such an ID by a rule, so a typing error
 would get a price. An OpenRouter price with no input or output rate counts
 as unknown, not as zero. A save also refuses a model that the app does
 not know (`model_unknown`): the definition check of each save, the
-pipeline writes of an agent, and the setting `refusal_fallback_model`. The call check stays, because a known model can
+pipeline writes of an agent, and the settings `refusal_fallback_model`
+and `job_models`. The call check stays, because a known model can
 leave the catalogue. The refusal fallback is optional: when a turn cannot
-build it, the turn runs with no fallback and the app logs one warning.
+build it, the turn runs with no fallback and the app logs one warning. A
+default job model (`job_models`, TASK-168) that the app cannot use falls
+back to the chat model, and the app logs one warning.
 
 Cache lifetime (task-29). Providers let the caller choose the lifetime of
 a prompt cache entry (section 13.2). The request form depends on the

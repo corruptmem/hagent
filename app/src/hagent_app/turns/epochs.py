@@ -34,6 +34,8 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from hagent_app.agents.definition import ModelJob, ModelRef
+from hagent_app.agents.job_models import no_defaults
 from hagent_app.agents.models import Agent
 from hagent_app.agents.prompts import PromptSettings, effective_prompt
 from hagent_app.turns.config import TurnsConfig
@@ -137,6 +139,8 @@ class EpochManager:
         self._locks: dict[str, asyncio.Lock] = {}
         # The stored prompt texts of the settings (task-26), or None.
         self.prompt_settings: PromptSettings | None = None
+        # The installation default of each job model (TASK-168).
+        self.job_default: Callable[[ModelJob], ModelRef | None] = no_defaults
 
     def _lock(self, agent_id: str) -> asyncio.Lock:
         return self._locks.setdefault(agent_id, asyncio.Lock())
@@ -257,7 +261,7 @@ class EpochManager:
         error: str | None = None
         model: str | None = None
         if old:
-            ref = summary_model_ref(agent)
+            ref = summary_model_ref(agent, self.job_default("chat_compaction"))
             model = f"{ref.provider}/{ref.model}"
             try:
                 summary = await summarize_epoch(
@@ -265,6 +269,7 @@ class EpochManager:
                     agent,
                     old,
                     reasons,
+                    ref=ref,
                     limit=self._config.summary_max_chars,
                     previous_version=current.agent_version if current else None,
                     instructions=effective_prompt(

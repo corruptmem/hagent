@@ -279,6 +279,55 @@ describe("settings", () => {
     });
   });
 
+  it("saves only the job models that differ from the default", async () => {
+    const luna = {
+      provider: "openai" as const,
+      model: "gpt-6-luna",
+      reasoning_effort: "low" as const,
+    };
+    const settings = makeSettings();
+    settings.defaults.job_models = {
+      compaction: luna,
+      chat_compaction: luna,
+      advisor: "chat",
+      trajectory_judge: luna,
+      smart_search: luna,
+      file_understanding: luna,
+      goal_verify: "chat",
+    };
+    const api = fakeApi((call) => {
+      if (call.method === "GET" && call.path === "/api/settings")
+        return ok(settings);
+      if (call.method === "PATCH") return ok(settings);
+      if (call.path === "/api/knowledge/settings")
+        return ok({ embedding: null });
+      return undefined;
+    });
+    renderApp("/settings");
+    await screen.findByRole("heading", { name: "Settings" });
+    const section = (
+      await screen.findByText("Job models", { selector: "legend" })
+    ).closest("fieldset");
+    if (!section) throw new Error("no job models section");
+    const scope = within(section);
+    expect(scope.getByLabelText("Trajectory judge model")).toHaveValue(
+      "gpt-6-luna",
+    );
+    expect(scope.getByLabelText("Advisor model")).toBeDisabled();
+    await userEvent.selectOptions(
+      scope.getByLabelText("Trajectory judge model provider"),
+      "chat",
+    );
+    await userEvent.click(scope.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(api.calls).toContainEqual({
+        method: "PATCH",
+        path: "/api/settings",
+        body: { job_models: { trajectory_judge: "chat" } },
+      });
+    });
+  });
+
   it("offers the catalogue models of the provider as fallback model suggestions", async () => {
     const settings = makeSettings();
     settings.defaults.refusal_fallback_model = {

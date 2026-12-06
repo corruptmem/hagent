@@ -788,6 +788,11 @@ export interface SettingValues {
   repo_git_warning_mb: number | null;
   /** The refusal fallback model of code agents (TASK-90), or "off". */
   refusal_fallback_model: DecisionModelRef | "off" | null;
+  /** The default model of each code agent job that models.jobs leaves
+   * unset (TASK-168): a model, or "chat" for the chat model. A job that
+   * the map does not name keeps its built-in default. An older app has no
+   * field. */
+  job_models?: Partial<Record<ModelJob, ModelRef | "chat">> | null;
   /** The installation list of allowed models (TASK-109): patterns of
    * `<provider>/<model>`, or null for each model. */
   allowed_models: string[] | null;

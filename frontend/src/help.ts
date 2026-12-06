@@ -79,31 +79,31 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "models.jobs.compaction": {
     label: "Turn compaction model",
-    help: "Only for a code agent. The model that writes the summary when the conversation history of a turn gets too long, also on request of the agent and before the prompt cache expires. This model gets the history, so its context window limits the history of the turns. When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and the definition checks of the app check each change. The model must be allowed by the settings.",
+    help: "Only for a code agent. The model that writes the summary when the conversation history of a turn gets too long, also on request of the agent and before the prompt cache expires. This model gets the history, so its context window limits the history of the turns. When it is not set, the agent uses the default of the settings (Job models), else the chat model. The agent can change this model in agent.toml, and the definition checks of the app check each change. The model must be allowed by the settings.",
   },
   "models.jobs.chat_compaction": {
     label: "Chat compaction model",
-    help: "Only for a code agent. The model that writes the summary of the old history when the operator compacts the chat history with the API. When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and the definition checks of the app check each change. The model must be allowed by the settings.",
+    help: "Only for a code agent. The model that writes the summary of the old history when the operator compacts the chat history with the API. When it is not set, the agent uses the default of the settings (Job models), else the chat model. The agent can change this model in agent.toml, and the definition checks of the app check each change. The model must be allowed by the settings.",
   },
   "models.jobs.advisor": {
     label: "Advisor model",
-    help: "Only for a code agent. The model that the agent asks for advice (the Advisor capability). When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and the definition checks of the app check each change. The model must be allowed by the settings.",
+    help: "Only for a code agent. The model that the agent asks for advice (the Advisor capability). When it is not set, the agent uses the default of the settings (Job models), else the chat model. The agent can change this model in agent.toml, and the definition checks of the app check each change. The model must be allowed by the settings.",
   },
   "models.jobs.trajectory_judge": {
     label: "Trajectory judge model",
-    help: "Only for a code agent. The model that reviews the recent steps of a turn every 10 requests and can steer it (the Trajectory judge capability). When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and the definition checks of the app check each change. The model must be allowed by the settings.",
+    help: "Only for a code agent. The model that reviews the recent steps of a turn every 10 requests and can steer it (the Trajectory judge capability). When it is not set, the agent uses the default of the settings (Job models), else the chat model. The agent can change this model in agent.toml, and the definition checks of the app check each change. The model must be allowed by the settings.",
   },
   "models.jobs.smart_search": {
     label: "Smart search model",
-    help: "Only for a code agent. The model that judges the code snippets of a search by description (the Smart search capability). One search can make up to 128 calls, so a low-cost model saves money. When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and the definition checks of the app check each change. The model must be allowed by the settings.",
+    help: "Only for a code agent. The model that judges the code snippets of a search by description (the Smart search capability). One search can make up to 128 calls, so a low-cost model saves money. When it is not set, the agent uses the default of the settings (Job models), else the chat model. The agent can change this model in agent.toml, and the definition checks of the app check each change. The model must be allowed by the settings.",
   },
   "models.jobs.file_understanding": {
     label: "File understanding model",
-    help: "Only for a code agent. The model that reads a file that the chat model cannot read, for example an image (the File understanding capability). When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and the definition checks of the app check each change. The model must be allowed by the settings.",
+    help: "Only for a code agent. The model that reads a file that the chat model cannot read, for example an image (the File understanding capability). When it is not set, the agent uses the default of the settings (Job models), else the chat model. The agent can change this model in agent.toml, and the definition checks of the app check each change. The model must be allowed by the settings.",
   },
   "models.jobs.goal_verify": {
     label: "Goal verifier model",
-    help: "Only for a code agent. The model that checks a claim that the goal is done (the Goal capability). When it is not set, the agent uses the chat model. The agent can change this model in agent.toml, and the definition checks of the app check each change. The model must be allowed by the settings.",
+    help: "Only for a code agent. The model that checks a claim that the goal is done (the Goal capability). When it is not set, the agent uses the default of the settings (Job models), else the chat model. The agent can change this model in agent.toml, and the definition checks of the app check each change. The model must be allowed by the settings.",
   },
   "guardrails.max_chain_depth": {
     label: "Maximum handlers per call",
@@ -756,6 +756,11 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     help: 'The model that gets a conversation request of a code agent when the provider refuses it, for example with "This request was blocked by our safety systems". First the app finds the message that causes the refusal with at most about log2(n) + 2 short probe requests (n: the count of messages), replaces its content with a note and sends the request again. When the provider refuses again, or no single message causes it, the request goes to this model. The conversation stays on this model while its prompt cache is warm (5 minutes for an Anthropic model through OpenRouter, or 1 hour with the default cache lifetime 1h; 5 minutes for a model with no known cache lifetime). After that, the chat model gets the requests again. When it refuses again, the recovery runs again. When this model fails in a later turn, the request goes back to the chat model. Each turn on this model shows a note. Off: the turn fails with the refusal error. The budgets apply to each probe and to this model. An agent can name its own model, or off, in models.refusal_fallback of its definition. The default is OpenRouter anthropic/claude-opus-5.5.',
     example: "OpenRouter · anthropic/claude-opus-5.5",
   },
+  job_models: {
+    label: "Job models",
+    help: "The default model of each job of a code agent. A job is a part of a code turn that sends model calls of its own, for example the turn compaction or the trajectory judge. An agent that sets a model for a job in models.jobs of its definition uses that model. Chat model: the job uses the chat model of the agent. A default model that the app does not know, that the allowed models do not allow, or whose provider has no API key, falls back to the chat model, and the app logs a warning. The defaults: OpenAI gpt-6-luna with reasoning effort low for the light jobs. The advisor and the goal verifier keep the chat model, because they judge if the work of the agent is correct.",
+    example: "OpenAI · gpt-6-luna · low",
+  },
   allowed_models: {
     label: "Allowed models",
     help: "The models that agents may use, one entry on each line, as <provider>/<model>. * matches any text, for example openai/* or openrouter/anthropic/claude-*. An agent can choose its own models only inside this list. A save of an agent definition with another model fails, and the app refuses a model call of an agent with another model. The list has no price limits: the installation daily budget limits cost. Empty: each model. Only a person can change this setting.",
@@ -846,6 +851,11 @@ export const SETTINGS_SECTIONS = {
     title: "Code agents",
     intro:
       "A code agent keeps its logic as Python code in a git repository. This feature is in development.",
+  },
+  jobModels: {
+    title: "Job models",
+    intro:
+      "A code agent sends some model calls outside its conversation, for example for the turn compaction or the trajectory judge. Here you choose the default model of each such job.",
   },
   prices: {
     title: "Prices",
