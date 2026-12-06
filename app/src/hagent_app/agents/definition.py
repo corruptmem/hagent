@@ -218,12 +218,22 @@ type ModelJob = Literal[
 ]
 
 
+# TASK-168: the keys of the installation setting ``job_models``: each job,
+# and ``sub_agent``, the default model of a sub-agent of ``delegate_task``
+# (and of a workflow helper) when the agent names no model. A definition
+# has no ``sub_agent`` job: the agent chooses a model at each delegation.
+SUB_AGENT_JOB: Literal["sub_agent"] = "sub_agent"
+type DefaultJob = ModelJob | Literal["sub_agent"]
+
+
 class ModelJobs(_Model):
     """The model of each job of a code agent (TASK-143).
 
     A **job** is a part of a code turn that sends model calls of its own.
-    Each field is optional. ``None`` uses the chat model (``models.chat``)
-    with its reasoning effort. Read a job model with ``Models.job``.
+    Each field is optional. ``None`` uses the installation default of the
+    job (the setting ``job_models``, TASK-168), else the chat model
+    (``models.chat``) with its reasoning effort. Read a job model with
+    ``Models.job``.
 
     - ``compaction``: not used since TASK-167. The turn compaction is a
       reset (``ResetCompaction``) with no model call, or the provider
@@ -267,7 +277,8 @@ class Models(_Model):
     pipeline agent. If it is not set, the runtime uses ``chat`` with its
     reasoning effort. Read it with ``summary_model``. A code agent has no
     summary model (TASK-143): it sets a model for each job in ``jobs``
-    instead, and a job with no model uses ``chat``. Read it with ``job``.
+    instead. A job with no model uses the installation default of the job
+    (TASK-168), else ``chat``. Read it with ``job``.
 
     ``cache_lifetime`` is the prompt cache lifetime of the chat model
     (design section 16). ``None`` uses the default of the settings, else the
@@ -299,11 +310,14 @@ class Models(_Model):
         """The model for compaction summaries of a pipeline agent."""
         return self.summary or self.chat
 
-    def job(self, name: ModelJob) -> ModelRef:
-        """The model of the job ``name`` of a code agent: the job model, or
-        else the chat model (TASK-143)."""
+    def job(self, name: ModelJob, default: ModelRef | None = None) -> ModelRef:
+        """The model of the job ``name`` of a code agent: the job model of
+        the definition (TASK-143), else ``default`` (the installation default
+        of the job, TASK-168), else the chat model."""
         ref: ModelRef | None = getattr(self.jobs, name)
-        return ref if ref is not None else self.chat
+        if ref is not None:
+            return ref
+        return default if default is not None else self.chat
 
 
 class Inputs(_Model):

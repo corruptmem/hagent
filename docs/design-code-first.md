@@ -1851,9 +1851,9 @@ At the final answer of a turn it decides in this order:
 4. An open claim: run the judge (see below).
 5. An answer turn: accept.
 6. The judge of an open claim. The judge is a Pydantic AI agent on the
-   model of the job `goal_verify` (`models.jobs`, else the chat model,
-   TASK-143) with the meter purpose `code_goal_verify`, so the meter
-   records it and the daily budget applies. Its prompt holds the operator
+   model of the job `goal_verify` (`models.jobs`, else the setting
+   `job_models`, else the chat model, TASK-143, TASK-168) with the meter
+   purpose `code_goal_verify`, so the meter records it and the daily budget applies. Its prompt holds the operator
    instructions, the goal, the criteria, the claim and the evidence files,
    which the app reads itself with the read rules of section 5.4 (at most
    20 KB each, 80 KB in total). When the criteria changed since the last
@@ -3503,13 +3503,13 @@ turn from the flags. A pipeline agent ignores the table.
 | harness `ClampOversizedMessages` | always | none | A standing guard. A part above 50,000 tokens keeps 2,000 characters at each end. It busts the prompt cache; a failed request is the other outcome. |
 | harness `ReportContextUsage` | always | none | The context gauge of the chat, as a share of the effective limit. |
 | harness `Memory` | yes | `capabilities.memory` | The notebook in `knowledge/memory/`, behind the tool executor (section 11.3). Only with the file tools. |
-| harness `Advisor` | yes | `capabilities.advisor` | The model asks the job model `advisor` for advice, at most 100 times in a turn. Local only, so the call goes through the meter (purpose `code_advisor`). |
+| harness `Advisor` | yes | `capabilities.advisor` | The model asks the job model `advisor` for advice, at most 100 times in a turn. Local only, so the call goes through the meter (purpose `code_advisor`). The tool is in the eager tool set, so the model sees it with no search (TASK-168). The instructions say when to ask: before a risky or irreversible change to HA or to the agent's own code, after two failed attempts at the same problem, and when a design choice has no clear winner. |
 | harness `BackgroundTools` | yes | `capabilities.background_tools` | `run_command` (also with `hagent invoke`) runs in the background. Each call still goes through the tool executor. |
 | Pydantic AI `FileUnderstanding` | yes | `capabilities.file_understanding` | A file that the chat model cannot read goes to the job model `file_understanding` (purpose `code_file_understanding`). |
 | Pydantic AI `WebSearch` | yes | `capabilities.web_search` | Runs at the provider. The native tool is optional: a model without it leaves it out, and the turn does not fail. No local fallback. |
 | Pydantic AI `WebFetch` | yes | `capabilities.web_fetch` | As `WebSearch`. OpenAI and OpenRouter do not offer it today, so it has no effect there. |
-| harness `SubAgents` | yes | `capabilities.sub_agents` | `delegate_task` runs a helper agent on the chat model (purpose `code_sub_agent`) with the same tool functions as the turn, so each of its tool calls goes through the tool executor. A model menu lets the model pick another model for one delegation (TASK-123). The menu holds the chat model and each job model of the agent, each with a note (TASK-157: the core has no model allowlist). A model is on the menu only if the app knows it and the installation setting `allowed_models` allows it. `delegate_task` refuses a key off the menu before any request. The meter records each delegation with its model, so the turn footer and the step show it. A menu with one model is no menu. Definition files of sub-agents stay off. At most 100 delegations, 1000 requests and 2 hours each, depth 2: runaway detectors only, the cost budget is the real limit. |
-| harness `DynamicWorkflow` | yes | `capabilities.dynamic_workflow` | `run_workflow` runs a Monty script that calls the helper agent on the chat model. The harness has no model menu for a workflow. At most 100 helper calls, sharing the 1000 requests of the helper. The same tool rule as `SubAgents`. |
+| harness `SubAgents` | yes | `capabilities.sub_agents` | `delegate_task` runs a helper agent on the installation default `sub_agent` of the setting `job_models` (TASK-168, default gpt-6-luna with reasoning effort low), else on the chat model (purpose `code_sub_agent`) with the same tool functions as the turn, so each of its tool calls goes through the tool executor. A model menu lets the model pick another model for one delegation (TASK-123). The menu holds the sub-agent default, the chat model and each job model of the agent, each with a note. The instructions say: use the lightest model that can do a bounded task (search, summary, test run, data check), and the chat model or a stronger one only for design work or a risky change (TASK-157: the core has no model allowlist). A model is on the menu only if the app knows it and the installation setting `allowed_models` allows it. `delegate_task` refuses a key off the menu before any request. The meter records each delegation with its model, so the turn footer and the step show it. A menu with one model is no menu. Definition files of sub-agents stay off. At most 100 delegations, 1000 requests and 2 hours each, depth 2: runaway detectors only, the cost budget is the real limit. |
+| harness `DynamicWorkflow` | yes | `capabilities.dynamic_workflow` | `run_workflow` runs a Monty script that calls the helper agent on the sub-agent default (TASK-168), else on the chat model. The harness has no model menu for a workflow. At most 100 helper calls, sharing the 1000 requests of the helper. The same tool rule as `SubAgents`. |
 | harness `CodeMode` | yes | `capabilities.code_mode` | `run_code` runs a Monty script that calls the hagent tools of the core (`ha.*`, `knowledge.*`, `llm.*`, `output.set`). Monty has no files and no network. Each tool call goes through the tool executor. The harness `CodeMode` puts a tool either in `run_code` or on the wire. `DirectCodeMode` wraps its own copy of the core tools, so each core tool is also a direct tool (TASK-124). The tool search does not defer the functions of `run_code`. |
 | harness `TrajectoryJudge` | yes | `capabilities.trajectory_judge` | Every 10 requests, the job model `trajectory_judge` reviews the recent turn and can steer it (purpose `code_judge`). Its review focus states the mode: in shadow mode it steers towards delivery (`SHADOW_FOCUS`), in live mode it keeps its caution (`LIVE_FOCUS`, TASK-114). With an open goal, the focus also holds the goal, its criteria and the milestones. |
 | harness `RefineOutput` | no (TASK-114) | `capabilities.refine_output` | One more request before the turn ends: the model reviews its final text and gives it again. Own instructions (`REFINE_INSTRUCTIONS`, TASK-114): fix real errors and missing parts only, add no caveats or hedges. |
@@ -3555,7 +3555,9 @@ A **job** is a part of a code turn that makes model calls of its own.
 Before TASK-143, each job used the summary model (`models.summary`). The
 operator decided on 2026-12-04 to choose a model for each job. The table
 `[core.models.jobs]` of `agent.toml` holds one optional model for each
-job. A job with no model uses the chat model with its reasoning effort.
+job. A job with no model uses the installation default of the job (the
+setting `job_models`, TASK-168), else the chat model with its reasoning
+effort.
 A code agent has no summary model: the definition check refuses
 `models.summary` for the kind `code`. A pipeline agent keeps
 `models.summary` and has no job models.
@@ -3582,6 +3584,25 @@ Rules:
   model window counts in the effective limit (section 11.3).
 - **Guard.** TASK-159 removed the guard judge and its setting
   `guard_judge_model`. Fixed rules check the guarded paths, with no model.
+- **Installation default (TASK-168).** A cost analysis of 29 November to
+  6 December showed that each job ran on the chat model. The setting
+  `job_models` gives the default of each job: gpt-6-luna with reasoning
+  effort low for `compaction`, `chat_compaction`, `trajectory_judge`,
+  `smart_search`, `file_understanding` and `sub_agent` (a delegation that
+  names no model). `advisor` defaults to Claude Opus 5.5 through
+  OpenRouter with reasoning effort high: it is the stronger model that the
+  agent asks before a risky change. `goal_verify` keeps the chat model,
+  because it judges if the work is correct. A
+  default that the app does not know, that `allowed_models` refuses, or
+  whose provider has no API key, falls back to the chat model with one
+  log line. The budget reservation of a compaction uses the price of the
+  resolved job model.
+- **No prompt cache for the judge (TASK-168).** Each judge call sends a
+  new window of the turn, so a cache write is never read back. The live
+  meter showed 99 % cache writes and 0 % cache reads for the purpose
+  `code_judge`. The judge model asks for no cache: for the OpenAI form
+  `openai_ttl`, the request sends `prompt_cache_options.mode` `explicit`
+  with no breakpoint. The other forms write no cache without markers.
 - **Migration.** Migration `20261204124430_code_job_models` sets
   `models.summary` to null in each stored version of each code agent. So
   each job of an existing code agent runs on the chat model until the

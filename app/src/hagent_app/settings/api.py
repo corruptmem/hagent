@@ -21,6 +21,7 @@ from hagent_app.providers.config import PROVIDERS, Provider
 from hagent_app.providers.decisions import DEFAULT_DECISION_MODELS
 from hagent_app.settings.keys import KeyFormatError, check_key, hint
 from hagent_app.settings.model import (
+    DEFAULT_JOB_MODELS,
     DEFAULT_MAX_WORKERS,
     DEFAULT_REFUSAL_FALLBACK_MODEL,
     DEFAULT_REPO_GIT_WARNING_MB,
@@ -126,6 +127,10 @@ def settings_view(component: SettingsComponent) -> dict[str, Any]:
             "max_workers": DEFAULT_MAX_WORKERS,
             "repo_git_warning_mb": DEFAULT_REPO_GIT_WARNING_MB,
             "refusal_fallback_model": dict(DEFAULT_REFUSAL_FALLBACK_MODEL),
+            "job_models": {
+                job: dict(value) if isinstance(value, dict) else value
+                for job, value in DEFAULT_JOB_MODELS.items()
+            },
             "allowed_models": list(DEFAULT_ALLOWED_MODELS),
             "library_skills_default": list(DEFAULT_LIBRARY_SKILLS),
             "pin_notify": {"users": [], "services": []},
@@ -162,15 +167,25 @@ def unknown_model_details(
     if known is None:
         return []
     out: list[dict[str, Any]] = []
+    named: list[tuple[list[str], Mapping[str, Any]]] = []
     for name in MODEL_SETTINGS:
         value = changes.get(name)
-        if not isinstance(value, Mapping):
-            continue
+        if isinstance(value, Mapping):
+            named.append(([name], value))
+    # TASK-168: a map of job to a model or "chat".
+    jobs = changes.get("job_models")
+    if isinstance(jobs, Mapping):
+        named.extend(
+            (["job_models", str(job)], value)
+            for job, value in jobs.items()
+            if isinstance(value, Mapping)
+        )
+    for loc, value in named:
         provider, model = str(value["provider"]), str(value["model"])
         if not known(provider, model):
             out.append(
                 {
-                    "loc": [name],
+                    "loc": loc,
                     "msg": unknown_message(provider, model),
                     "type": "model_unknown",
                 }

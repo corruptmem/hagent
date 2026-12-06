@@ -7,6 +7,7 @@
   "default_cache_lifetime",
   "genai_prices_auto_update",
   "installation_daily_budget_usd",
+  "job_models",
   "library_skills_default",
   "max_workers",
   "pin_notify",

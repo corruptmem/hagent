@@ -3,7 +3,7 @@
  * entry of `DEFINITION_FIELDS`: a definition path with a label and a help
  * text. A row covers each field below its path.
  */
-import type { AgentDefinition } from "../../api/types";
+import type { AgentDefinition, DefaultJob, ModelRef } from "../../api/types";
 import { getPath } from "../../definition";
 import { onlyForCode, retiredForCode } from "../../definitionKinds";
 import {
@@ -118,10 +118,24 @@ function modelText(value: unknown, withEffort: boolean): string | null {
  * The value of a row as a short text, or undefined when the generic
  * readable form fits better (lists of objects, JSON values).
  */
+/** The installation default of each job (the setting job_models over its
+ * built-in defaults, TASK-168). */
+export type JobDefaults = Partial<Record<DefaultJob, ModelRef | "chat">>;
+
+/** The text of an unset job: the settings default, with the model that it
+ * names when the settings are at hand. */
+function jobDefaultText(value: ModelRef | "chat" | undefined): string {
+  if (value === undefined) return "Settings default";
+  if (value === "chat") return "Settings default (chat model)";
+  const effort = value.reasoning_effort ? `, ${value.reasoning_effort}` : "";
+  return `Settings default (${value.model}${effort})`;
+}
+
 export function rowText(
   path: string,
   d: AgentDefinition,
   agentName?: (id: string) => string,
+  jobDefaults?: JobDefaults,
 ): string | undefined {
   const value = getPath(d, path);
   if (path === "models.chat") return modelText(value, false) ?? undefined;
@@ -131,7 +145,9 @@ export function rowText(
       : (modelText(value, true) ?? undefined);
   if (path.startsWith("models.jobs."))
     return value === null || value === undefined
-      ? "Chat model"
+      ? jobDefaultText(
+          jobDefaults?.[path.slice("models.jobs.".length) as DefaultJob],
+        )
       : (modelText(value, true) ?? undefined);
   if (path === "models.refusal_fallback") {
     if (value === "off") return "off";

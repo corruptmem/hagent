@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
-from hagent_app.agents.definition import ModelRef
+from hagent_app.agents.definition import DefaultJob, ModelRef
 from hagent_app.agents.prompts import PromptName
 from hagent_app.pins.notify import PinTargets
 from hagent_app.providers.allowed_models import DEFAULT_ALLOWED_MODELS, model_allowed
@@ -33,6 +33,7 @@ from hagent_app.providers.config import ProvidersConfig
 from hagent_app.settings.api import SettingsApi
 from hagent_app.settings.keys import SettingsKeySource
 from hagent_app.settings.model import (
+    DEFAULT_JOB_MODELS,
     DEFAULT_MAX_WORKERS,
     DEFAULT_REFUSAL_FALLBACK_MODEL,
     DEFAULT_REPO_GIT_WARNING_MB,
@@ -245,6 +246,26 @@ class SettingsComponent:
             return None
         return ModelRef.model_validate(
             {"provider": data["provider"], "model": data["model"]}
+        )
+
+    def job_model(self, job: DefaultJob) -> ModelRef | None:
+        """The ``job_models`` setting of the job ``job`` of code agents
+        (TASK-168): the stored entry, else the built-in default (also before
+        start). ``None`` when the entry is ``"chat"``: the job then uses the
+        chat model. ``agents/job_models.py`` checks that the app can use the
+        model."""
+        stored = None if self._service is None else self._service.stored("job_models")
+        value = stored.get(job) if isinstance(stored, dict) else None
+        if value is None:
+            value = DEFAULT_JOB_MODELS.get(job)
+        if not isinstance(value, dict):
+            return None
+        return ModelRef.model_validate(
+            {
+                "provider": value["provider"],
+                "model": value["model"],
+                "reasoning_effort": value.get("reasoning_effort"),
+            }
         )
 
     def allowed_models(self) -> tuple[str, ...]:

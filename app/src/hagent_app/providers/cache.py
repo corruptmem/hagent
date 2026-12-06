@@ -322,6 +322,29 @@ def price_effect(lifetime: str, multiplier: Decimal) -> str:
     return f"{label}: cache writes cost {multiplier.normalize():f}x input"
 
 
+# The cache lifetime value that asks for no prompt cache (TASK-168). The
+# model factories pass it as ``cache_lifetime``. It is not a lifetime of the
+# table, and a definition cannot name it.
+NO_CACHE = "none"
+
+
+def no_cache_settings(entry: CacheEntry | None) -> dict[str, Any]:
+    """The Pydantic AI model settings of a request that writes no cache.
+
+    OpenAI GPT-5.6 and later (``openai_ttl``) cache each request at an
+    implicit breakpoint, and charge each write. ``mode`` ``explicit`` with
+    no instruction breakpoint and no ``CachePoint`` caches nothing. The
+    other forms write only at markers that the request asks for, or charge
+    no write (``openai_retention``), so they need no setting.
+    """
+    if entry is not None and entry.form == "openai_ttl":
+        return {
+            "openai_prompt_cache_options": {"mode": "explicit"},
+            "openai_cache_instructions": False,
+        }
+    return {}
+
+
 def request_settings(entry: CacheEntry, lifetime: str, provider: str) -> dict[str, Any]:
     """The Pydantic AI model settings that send ``lifetime``.
 

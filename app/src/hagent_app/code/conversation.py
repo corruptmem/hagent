@@ -192,6 +192,7 @@ from pydantic_ai_harness.system_reminders import Reminder, SystemReminders
 from pydantic_ai_harness.warn_on_cache_busts import WarnOnCacheBusts
 from pydantic_ai_harness.work_log import WorkLog
 
+from hagent_app.agents.definition import SUB_AGENT_JOB
 from hagent_app.agents.service import AgentReader
 from hagent_app.code import turn_rows
 from hagent_app.code.capabilities import (
@@ -294,7 +295,7 @@ from hagent_app.envs.store import CLIENT_UPDATED
 from hagent_app.guardrails.runtime import clear_context, start_invocation
 from hagent_app.pins import store as pin_store
 from hagent_app.providers.allowed_models import ModelNotAllowedError, ModelUnknownError
-from hagent_app.providers.cache import CacheTable
+from hagent_app.providers.cache import NO_CACHE, CacheTable
 from hagent_app.providers.chat import MeteredModel, RequestShape, current_shapes
 from hagent_app.providers.errors import (
     BudgetExceededError,
@@ -321,7 +322,12 @@ if TYPE_CHECKING:
     from pydantic_ai.models import Model, ModelRequestContext
     from pydantic_ai.workspaces import CommandResult
 
-    from hagent_app.agents.definition import AgentDefinition, ModelJob, ModelRef
+    from hagent_app.agents.definition import (
+        AgentDefinition,
+        DefaultJob,
+        ModelJob,
+        ModelRef,
+    )
     from hagent_app.agents.models import Agent
     from hagent_app.code.oneoff import OneOffRunner
     from hagent_app.code.runtime import CodeRuntime
@@ -1397,6 +1403,9 @@ class ConversationParts:
       (TASK-80.3).
     - ``refusal_fallback``: the installation setting of the refusal
       fallback model (TASK-90), or ``None`` when it is off.
+    - ``job_default``: the installation default of a job model (TASK-168,
+      ``agents/job_models.py``), or ``None``: the job then uses the chat
+      model. ``models.jobs`` of the definition wins.
     - ``guard``: the diff check of the guarded paths (TASK-109), or
       ``None``: the turn then has no diff check.
     - ``pins``: the pins of the agents (TASK-158), or ``None``: the stall
@@ -1426,6 +1435,7 @@ class ConversationParts:
     guard: Callable[[], GuardChecker | None] = lambda: None
     pins: StallPins | None = None
     refusal_fallback: Callable[[], ModelRef | None] = lambda: None
+    job_default: Callable[[DefaultJob], ModelRef | None] = lambda _job: None
     # The cache window of the refusal fallback model (``WarmFallback``).
     refusal_window: Callable[[Model], timedelta] = cache_window
     # The lifetime table of the providers, for the cost model of the cache
@@ -2954,8 +2964,18 @@ class ConversationRunner:
             # retries stay outside the purpose, so that agent_model can
             # take them off for the helper agent (code/capabilities.py).
             job = PURPOSE_JOBS.get(purpose)
-            ref = definition.models.chat if job is None else definition.models.job(job)
-            built = self.parts.model_for(ref, agent.id, cache_lifetime=lifetime)
+            ref = (
+                definition.models.chat
+                if job is None
+                else self._job_ref(definition, job)
+            )
+            # TASK-168: each judge call sends a new window of the turn, so a
+            # cache write is never read back. The judge asks for no cache.
+            built = self.parts.model_for(
+                ref,
+                agent.id,
+                cache_lifetime=NO_CACHE if purpose == PURPOSE_JUDGE else lifetime,
+            )
             plain, _ = agent_model(built)
             return retrying_like(built, PurposeModel(plain, purpose))
 
@@ -2968,10 +2988,19 @@ class ConversationRunner:
             return PurposeModel(plain, PURPOSE_SUB_AGENT)
 
         helpers = flags.sub_agents or flags.dynamic_workflow
+        # TASK-168: a sub-agent with no named model runs on the installation
+        # default ``sub_agent``, else on the chat model.
+        sub_default = self.parts.job_default(SUB_AGENT_JOB)
         helper_model = (
-            retrying_like(chat, sub_model(definition.models.chat)) if helpers else None
+            retrying_like(chat, sub_model(sub_default or definition.models.chat))
+            if helpers
+            else None
         )
-        sub_models = model_menu(definition, sub_model) if flags.sub_agents else {}
+        sub_models = (
+            model_menu(definition, sub_model, default=sub_default)
+            if flags.sub_agents
+            else {}
+        )
 
         goal_on = goal is not None and goal.has_operator
         # A done goal keeps the plain chat rule: no goal work is open.
@@ -3067,6 +3096,11 @@ class ConversationRunner:
             # accepted view, and each gate checks again.
             _LOG.warning("code agent %s: the guard check failed: %s", agent.id, err)
         return GuardHooks(checker, agent, turn_id, GuardConfig())
+
+    def _job_ref(self, definition: AgentDefinition, job: ModelJob) -> ModelRef:
+        """The model of the job ``job``: ``models.jobs`` of ``definition``,
+        else the installation default (TASK-168), else the chat model."""
+        return definition.models.job(job, self.parts.job_default(job))
 
     def _refusal_ref(self, agent: Agent) -> ModelRef | None:
         """The refusal fallback model of ``agent``: the definition, else the

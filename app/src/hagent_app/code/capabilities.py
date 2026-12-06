@@ -130,7 +130,20 @@ PURPOSE_COMPACTION = "code_compaction"
 # so each count and time limit sits far above legitimate use.
 # The notes of the model menu of delegate_task (model_menu, TASK-123).
 MENU_NOTE_CHAT = (
+    "your own chat model: design work or a risky change that needs the same "
+    "skill as you"
+)
+# The note of the chat model when the menu has no sub-agent default (the
+# default falls back, TASK-168): a delegation with no model then runs on the
+# chat model.
+MENU_NOTE_CHAT_DEFAULT = (
     "your own chat model, the default: tasks that need the same skill as you"
+)
+# The note of the sub-agent default (TASK-168), the model of a delegation
+# that names no model.
+MENU_NOTE_DEFAULT = (
+    "the default: a light model for a bounded task (search, summary, test "
+    "run, data check)"
 )
 MENU_NOTE_JOB = "your {job} job model: pick it for the task that it suits"
 # The most advisor calls of one turn.
@@ -191,6 +204,9 @@ EAGER_TOOLS = frozenset(
         # TASK-167: the notice of a reset points the model at the work log.
         "search_work_log",
         "read_work_log",
+        # TASK-168: the advisor is always visible, so the model asks it
+        # before a risky change without a search first.
+        "advisor",
     }
 )
 # The description of the search tool where the search runs in hagent (the
@@ -201,7 +217,7 @@ EAGER_TOOLS = frozenset(
 TOOL_SEARCH_DESCRIPTION = (
     "Find a tool that you need but do not see. The search finds each "
     "deferred tool of this turn: delegate_task (a helper agent), "
-    "run_workflow, advisor, the memory tools (read_memory, write_memory, "
+    "run_workflow, the memory tools (read_memory, write_memory, "
     "search_memory), the HA tools (ha__get_state, ha__find_entities, "
     "ha__get_history, ha__get_statistics, ha__call_service), the knowledge "
     "tools (knowledge__list, knowledge__read, knowledge__search, "
@@ -266,6 +282,21 @@ TOOL_RETRIES = 25
 DEFERRED_REFUSAL = (
     "This call needs a decision outside the tool executor, and a code turn "
     "has none. The tool executor decides each call by the scope of the agent."
+)
+# TASK-168: when to ask the advisor (a stronger model than the chat
+# model). The text is general: no rule for one incident.
+ADVISOR_GUIDANCE = (
+    "The `advisor` tool asks a stronger model. Ask it before a risky or "
+    "irreversible change to HA or to your own code, when two attempts at the "
+    "same problem failed, and when a design choice has no clear winner. Give "
+    "it the full question and the relevant facts: it does not see this "
+    "conversation."
+)
+# TASK-168: which model a sub-agent gets.
+SUB_AGENT_GUIDANCE = (
+    "When you delegate, use the lightest model that can do a bounded task "
+    "(search, summary, test run, data check). Use your chat model or a "
+    "stronger one only for design work or a risky change."
 )
 HELPER_INSTRUCTIONS = (
     "You are a helper of a code agent of hagent. Do the task that you get, "
@@ -373,6 +404,17 @@ def refuse_deferred(
     )
 
 
+@dataclass
+class Guidance(AbstractCapability[None]):
+    """Static instructions that come with a capability (TASK-168). The text
+    is the same at each request, so the prompt cache holds."""
+
+    text: str
+
+    def get_instructions(self) -> str:
+        return self.text
+
+
 def _deferred(_ctx: RunContext[None], tool_def: Any) -> bool:
     """True for each tool outside the eager set: the tool search defers it."""
     return str(tool_def.name) not in EAGER_TOOLS
@@ -459,9 +501,10 @@ class CapabilityParts:
       review focus of the trajectory judge, or ``None``.
     - ``plan``: the plan store of the turn, or ``None`` (a new plan for each
       run). The runner loads it from the brain folder of the agent.
-    - ``helper_model``: the model of the helper agent: the chat model of the
-      agent with the sub-agent meter purpose (TASK-123). ``None``: the
-      side model of that purpose (the chat model).
+    - ``helper_model``: the model of the helper agent: the sub-agent
+      default (TASK-168), else the chat model of the agent, with the
+      sub-agent meter purpose (TASK-123). ``None``: the side model of that
+      purpose (the chat model).
     - ``sub_models``: the model menu of ``delegate_task`` (``model_menu``),
       or empty: no menu, and the tool has no ``model`` argument.
     """
@@ -499,7 +542,8 @@ def goal_capability(parts: CapabilityParts) -> Goal[None]:
 
 def helper_agent(parts: CapabilityParts) -> ModelAgent[None, str]:
     """The helper agent of the sub-agents and of the dynamic workflow: the
-    chat model of the agent (``helper_model``), the tools of the turn, no
+    sub-agent default model (``helper_model``: the installation default
+    ``sub_agent``, else the chat model, TASK-168), the tools of the turn, no
     persistence. Its tool results have the same size limit as the results
     of the turn."""
     base = parts.helper_model
@@ -522,13 +566,20 @@ def helper_agent(parts: CapabilityParts) -> ModelAgent[None, str]:
 
 
 def model_menu(
-    definition: AgentDefinition, build: Callable[[ModelRef], Model]
+    definition: AgentDefinition,
+    build: Callable[[ModelRef], Model],
+    *,
+    default: ModelRef | None = None,
 ) -> dict[str, ModelOption]:
     """The model menu of ``delegate_task`` (TASK-123), keyed by model key
     (``<provider>/<model>``).
 
-    The menu holds the chat model (the default of a sub-agent) and each job
-    model of the agent (``models.jobs``), each with a note. The core has no
+    The menu holds ``default`` (the installation default of a sub-agent,
+    TASK-168), the chat model and each job model of the agent
+    (``models.jobs``), each with a note. A delegation that names no model
+    runs on ``default``, else on the chat model (``helper_agent``). With no
+    ``default`` on the menu, the note of the chat model says that it is the
+    default. The core has no
     model allowlist (TASK-157), and the harness needs a closed menu, so the
     menu holds the models that the agent chose in its core. A model is on
     the menu only if ``build`` makes it. ``build`` gives the model with the
@@ -542,9 +593,10 @@ def model_menu(
     choice, so the result is then empty.
     """
     models = definition.models
-    candidates: list[tuple[ModelRef, str]] = [
-        (models.chat, MENU_NOTE_CHAT),
-    ]
+    candidates: list[tuple[ModelRef, str]] = []
+    if default is not None:
+        candidates.append((default, MENU_NOTE_DEFAULT))
+    candidates.append((models.chat, MENU_NOTE_CHAT))
     candidates += [
         (ref, MENU_NOTE_JOB.format(job=job)) for job, ref in models.jobs.items()
     ]
@@ -558,6 +610,13 @@ def model_menu(
         except ProviderError:
             continue
         menu[key] = ModelOption(model, description=note)
+    chat = model_key(models.chat.provider, models.chat.model)
+    if chat in menu and (
+        default is None or model_key(default.provider, default.model) not in menu
+    ):
+        # No default on the menu: a delegation with no model runs on the
+        # chat model, so its note says that it is the default.
+        menu[chat] = ModelOption(menu[chat].model, description=MENU_NOTE_CHAT_DEFAULT)
     return menu if len(menu) > 1 else {}
 
 
@@ -624,6 +683,7 @@ def _model_capabilities(parts: CapabilityParts) -> list[AbstractCapability[None]
         out.append(
             Advisor(side(PURPOSE_ADVISOR), native=False, max_uses=ADVISOR_MAX_USES)
         )
+        out.append(Guidance(ADVISOR_GUIDANCE))
     if flags.file_understanding:
         out.append(
             FileUnderstanding(fallback_subagent_model=side(PURPOSE_FILE_UNDERSTANDING))
@@ -632,6 +692,7 @@ def _model_capabilities(parts: CapabilityParts) -> list[AbstractCapability[None]
         helper = helper_agent(parts)
         limits = UsageLimits(request_limit=HELPER_REQUESTS)
         if flags.sub_agents:
+            out.append(Guidance(SUB_AGENT_GUIDANCE))
             # Keep agent_folders unset (no definitions from files): the
             # agent can write its tree, so it could define its own
             # sub-agents. The model menu comes from the checked definition

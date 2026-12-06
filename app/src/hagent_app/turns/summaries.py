@@ -68,13 +68,14 @@ INSTRUCTIONS_CHANGED = (
 )
 
 
-def summary_model_ref(agent: Agent) -> ModelRef:
+def summary_model_ref(agent: Agent, default: ModelRef | None = None) -> ModelRef:
     """The model that writes the epoch summary of the agent: the summary
     model of a pipeline agent, or the model of the job
-    ``chat_compaction`` of a code agent (TASK-143)."""
+    ``chat_compaction`` of a code agent (TASK-143). ``default`` is the
+    installation default of that job (TASK-168)."""
     models = agent.definition.models
     if agent.definition.kind == "code":
-        return models.job("chat_compaction")
+        return models.job("chat_compaction", default)
     return models.summary_model
 
 
@@ -87,13 +88,17 @@ async def summarize_epoch(  # noqa: PLR0913
     limit: int,
     previous_version: int | None,
     instructions: str = SUMMARY_INSTRUCTIONS,
+    ref: ModelRef | None = None,
 ) -> str:
     """Ask the summary model for the summary of the old epoch.
 
     ``instructions`` is the effective text of the summary instructions. The
-    function never formats it, so braces in a custom text are safe.
+    function never formats it, so braces in a custom text are safe. ``ref``
+    is the summary model; ``None`` uses ``summary_model_ref`` with no
+    installation default.
     """
-    ref = summary_model_ref(agent)
+    if ref is None:
+        ref = summary_model_ref(agent)
     model, retries = agent_model(
         model_for(ref, agent.id, cache_lifetime=agent.definition.models.cache_lifetime)
     )

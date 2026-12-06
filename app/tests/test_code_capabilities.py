@@ -150,7 +150,9 @@ def _parts(flags: Capabilities, purposes: list[str] | None = None) -> Capability
 
 
 def _names(found: list[AbstractCapability[None]]) -> set[str]:
-    return {type(c).__name__ for c in found}
+    """The capability classes, without the ``Guidance`` text that comes with
+    the advisor and the sub-agents (TASK-168)."""
+    return {type(c).__name__ for c in found} - {"Guidance"}
 
 
 # ------------------------------------------------------------ AC2: the flags
@@ -290,9 +292,11 @@ async def test_a_turn_with_every_capability_runs(rig: Rig) -> None:
         "run_code",
         "write_plan",
         "logs__read",
+        # TASK-168: the advisor is always visible.
+        "advisor",
     } <= first
     # The tool search defers each tool outside the eager set (TASK-124).
-    assert not {CALL_SERVICE, "delegate_task", "run_workflow", "advisor"} & first
+    assert not {CALL_SERVICE, "delegate_task", "run_workflow"} & first
     native = {t.kind for t in seen[0].model_request_parameters.native_tools}
     assert {"web_search", "web_fetch"} <= native
     instructions = rig.script.instructions
@@ -494,7 +498,6 @@ async def test_the_search_tool_description_reaches_the_request() -> None:
     for name in (
         "delegate_task",
         "run_workflow",
-        "advisor",
         "write_memory",
         "ha__get_state",
         "knowledge__search",
