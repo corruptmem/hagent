@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.57
+
+- Code agents: `read_file` without `limit` now returns at most 100 lines, down from 200. A read with `limit` is unchanged.
+
+- Backups: the HA backup of the app now leaves out the Python environments of the code agents (`/data/envs`) and the uv download cache (`/data/uv-cache`). On one installation they held about 9 GB. After a restore, the app builds each environment again from the approved environment files in the database. The first builds download the packages again.
+- Code agents: a worker start, a one-off run or a test run of an agent with no environment now builds the environment first and then runs. Before, it failed with `environment_missing`. A build that failed before for the same files does not run again at once. If the agent has no environment, the next invocation tries the build again after 10 minutes. The next app start also tries it again.
+
+- HA integration: a message for one agent now writes only the entities of that agent, and only the entities whose state or attributes changed. Before, each agent message wrote every hagent entity. In the test with two agents of 10 entities each, a changed output of one agent now writes 1 entity (was 20), a status change writes 1 entity (was 20), and an unchanged snapshot writes none (was 20). A link change still writes each entity.
+- HA integration: the entities find their output, input and managed device in an index. The integration builds this index once per agent snapshot. Before, each property read scanned the outputs and copied the output and all managed devices. With about 385 entities, the HA log showed state updates of an output sensor of 1.4 to 1.5 seconds.
+
 ## 0.5.56
 
 - Code agents: the start of each turn moves the completed and cancelled plan steps to the plan archive `.hagent/plan-archive.jsonl`, with the time and the turn (TASK-170). The plan tool results and the plan reminder then show only the open plan steps and the plan steps of the current turn. On a test plan of 40 finished and 5 open steps, the plan reminder goes from 4,268 to 450 characters, and a status update result from 4,420 to 602 characters. The turn prompt gives the count of archived plan steps. Milestone progress, the goal stall count and `wait_for_milestone` do not change.
