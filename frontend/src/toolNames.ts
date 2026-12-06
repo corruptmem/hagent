@@ -97,6 +97,7 @@ export const TOOL_NAMES: Record<string, ToolName> = {
   // Files and commands of the working tree.
   read_file: { label: "Read file", group: "read" },
   file_info: { label: "File info", group: "read" },
+  file_outline: { label: "File outline", group: "read" },
   list_directory: { label: "List folder", group: "list" },
   search_files: { label: "Search files", group: "search" },
   find_files: { label: "Find files", group: "search" },

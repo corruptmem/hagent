@@ -28,6 +28,9 @@ step, as each other tool call of the conversation.
   (``RepoFiles.remove``), so the conversation can bring a full tree back
   under its limits. The harness has no remove tool. The protected paths
   and the read-only patterns of ``FileSystem`` apply to it too.
+- **Outline.** ``tree.file_outline`` gives the classes, functions and
+  methods of a file with line ranges (TASK-171). The harness has no such
+  tool. It reads the tree with the same rules as ``tree.read_file``.
 - **Audit.** Each write, edit, new folder, removal and command has an
   audit row. The row holds the path, the size and the SHA-256 of new
   content, not the content (``audit_request``). This is also true for a
@@ -305,6 +308,16 @@ class ReadFile(_TreeTool):
     default_path = None
 
 
+class FileOutline(_TreeTool):
+    name = "tree.file_outline"
+    harness_name = "file_outline"
+    description = (
+        "The classes, functions and methods of a file of the working tree, "
+        "with line ranges (TASK-171)."
+    )
+    default_path = None
+
+
 class ListDirectory(_TreeTool):
     name = "tree.list_directory"
     harness_name = "list_directory"
@@ -463,6 +476,7 @@ FILE_TOOLS: tuple[_TreeTool, ...] = (
     CreateDirectory(),
     FileInfo(),
     RemovePath(),
+    FileOutline(),
 )
 SHELL_TOOLS: tuple[_HarnessTool, ...] = (RunCommand(),)
 TREE_TOOLS: tuple[Tool, ...] = FILE_TOOLS + SHELL_TOOLS

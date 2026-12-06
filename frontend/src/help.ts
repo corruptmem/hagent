@@ -365,7 +365,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "capabilities.planning": {
     label: "Planning",
-    help: "Code agents only. The agent keeps a plan: a list of plan steps, each with a status. It changes the plan with the plan tools. The plan persists across turns in .hagent/plan.json, and the /plan view shows it. The plan works with the Goal capability off. With a goal, the plan steps are the work for the goal, and a completed plan step is goal progress. On by default.",
+    help: "Code agents only. The agent keeps a plan: a list of plan steps, each with a status. It changes the plan with the plan tools. The plan persists across turns in .hagent/plan.json, and the /plan view shows it. At the start of each turn, the app moves the completed and cancelled plan steps to the plan archive (.hagent/plan-archive.jsonl), so the agent sees only the open plan steps. The plan works with the Goal capability off. With a goal, the plan steps are the work for the goal, and a completed plan step is goal progress. On by default.",
   },
   "capabilities.smart_search": {
     label: "Smart search",
@@ -1551,7 +1551,7 @@ export const NOTES = {
     "A compaction replaced the start of this turn. The summary holds the earlier steps.",
   transcriptOlder: "Load the older turns of the conversation.",
   contextGauge:
-    "How full the context of the model was at its newest request. 100% is the context limit, where the app compacts it: 80% of the window, or lower when a longer context costs more. The agent can compact it earlier, at a break in its work.",
+    "How full the context of the model was at its newest request. 100% is the context limit, where the app compacts it: 80% of the window, or lower when a longer context costs more. The agent can compact it earlier, at a break in its work, from 20% of the limit.",
   contextGuess:
     "The app does not know the context window of this model, so it assumes 200,000 tokens.",
   goalPanel:
@@ -1568,6 +1568,8 @@ export const NOTES = {
   planPanel:
     "The plan of the agent: a list of plan steps, each with a status. The plan persists across turns. A plan step can wait for time or outside data: the note says since when, and for what.",
   planNone: "The agent has no plan steps.",
+  planArchived:
+    "At the start of each turn, the app moves the completed and cancelled plan steps to the plan archive. The agent does not see them in its plan.",
   planOff:
     "The Planning capability of this agent is off. The turns do not load or change the plan.",
   turnModel: "The model of this turn",

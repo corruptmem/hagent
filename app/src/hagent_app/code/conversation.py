@@ -175,7 +175,6 @@ from pydantic_ai_harness.conversation_search import (
     SnapshotStore,
 )
 from pydantic_ai_harness.detect_loops import DetectLoops, LoopDetectedError
-from pydantic_ai_harness.planning import InMemoryPlanStore, PlanItem
 from pydantic_ai_harness.repair_tool_arguments import RepairToolArguments
 from pydantic_ai_harness.repo_context import RepoContext
 from pydantic_ai_harness.repo_context._loader import ContextFile, LoadedContextFile
@@ -197,6 +196,7 @@ from hagent_app.agents.definition import SUB_AGENT_JOB
 from hagent_app.agents.service import AgentReader
 from hagent_app.code import spill_store, turn_rows
 from hagent_app.code.capabilities import (
+    FILE_READING_GUIDANCE,
     GOAL_RETRIES,
     PURPOSE_ADVISOR,
     PURPOSE_COMPACTION,
@@ -208,6 +208,7 @@ from hagent_app.code.capabilities import (
     TOOL_RETRIES,
     CapabilityParts,
     CompactionPurposeModel,
+    Guidance,
     PurposeModel,
     model_menu,
     native_compaction,
@@ -258,6 +259,7 @@ from hagent_app.code.message_model import (
     with_chat_model,
 )
 from hagent_app.code.message_model import usable as message_model_usable
+from hagent_app.code.plan_archive import ArchivePlanStore, archive_prompt, plan_data
 from hagent_app.code.precompaction import EVENT as CACHE_EVENT
 from hagent_app.code.precompaction import (
     META_CACHE,
@@ -280,6 +282,7 @@ from hagent_app.code.refusal import (
 from hagent_app.code.repo_tools import (
     Gate,
     file_system,
+    outline_tool,
     remove_tool,
     shell,
 )
@@ -657,24 +660,6 @@ def _json(data: Any) -> str:
 
 
 # ------------------------------------------------------------ the prompt
-
-
-def _plan_items(data: Sequence[Mapping[str, Any]]) -> list[PlanItem]:
-    """The steps of a plan file. A step that is not valid is skipped."""
-    items: list[PlanItem] = []
-    for entry in data:
-        try:
-            items.append(PlanItem.model_validate(entry))
-        except ValueError:
-            continue
-    return items
-
-
-async def _plan_data(plan: InMemoryPlanStore | None) -> list[dict[str, Any]]:
-    """The steps of a plan as JSON data, to see if a turn changed it."""
-    if plan is None:
-        return []
-    return [i.model_dump(mode="json") for i in await plan.get_items()]
 
 
 def _returned_calls(history: Sequence[ModelMessage]) -> set[str]:
@@ -1107,7 +1092,7 @@ class PlanSaver(AbstractCapability[None]):
     early then keeps its plan for the turn that resumes it. The end of the
     turn writes it once more."""
 
-    plan: InMemoryPlanStore | None = None
+    plan: ArchivePlanStore | None = None
     tree: Path | None = None
     saved: list[dict[str, Any]] | None = None
 
@@ -1116,11 +1101,12 @@ class PlanSaver(AbstractCapability[None]):
     ) -> ModelRequestContext:
         if self.plan is None or self.tree is None:
             return request_context
-        items = [i.model_dump(mode="json") for i in await self.plan.get_items()]
-        if items != (self.saved or []):
+        items = await plan_data(self.plan)
+        # The archive entries of the start of the turn go with the first
+        # write (TASK-170).
+        if items != (self.saved or []) or self.plan.unsaved():
             try:
-                await asyncio.to_thread(brain.write_plan, self.tree, items)
-                self.saved = items
+                self.saved = await self.plan.save(self.tree)
             except Exception:
                 _LOG.exception("the plan write before a model request failed")
         return request_context
@@ -2251,6 +2237,7 @@ class ConversationRunner:
         tree = repos.paths(agent.id).tree
         skills = turn_skills(library=agent.definition.library_skills)
         await self._agent_files(agent.id, tree, skills)
+        # The compaction run archives nothing: it writes no plan.
         plan_store = await self._load_plan(agent, tree)
         operator = await repos.operator_instructions(agent)
         goal = await self._goal(
@@ -2351,7 +2338,7 @@ class ConversationRunner:
         )
         files = await self._agent_files(agent.id, tree, skills)
         hidden = await self._hidden(agent.id)
-        plan = await self._load_plan(agent, tree)
+        plan = await self._load_plan(agent, tree, turn_id=turn_id)
         operator = await repos.operator_instructions(agent)
         goal = await self._goal(
             agent,
@@ -2407,6 +2394,7 @@ class ConversationRunner:
             new=history.new,
         )
         prompt += await self._open_requests(agent.id)
+        prompt += await archive_prompt(plan)
         goal_prompt = "" if goal is None else goal.prompt_text()
         if goal_prompt:
             prompt += "\n\n" + goal_prompt
@@ -2610,7 +2598,9 @@ class ConversationRunner:
             data["ran"] = ran[:MAX_UNRESOLVED]
         return replace(wake, resume=data)
 
-    async def _load_plan(self, agent: Agent, tree: Path) -> InMemoryPlanStore | None:
+    async def _load_plan(
+        self, agent: Agent, tree: Path, *, turn_id: int | None = None
+    ) -> ArchivePlanStore | None:
         """The plan store of the turn, or ``None`` with the ``planning``
         capability off. The plan of the agent persists in the brain folder
         (``.hagent/plan.json``): the turn loads it into the harness
@@ -2621,19 +2611,22 @@ class ConversationRunner:
         the agent (history, memory, knowledge, state), and the plan is part
         of it: git versions it with the turn, and a restore of the tree
         restores it. One turn runs at a time for each agent, so a load at
-        the start and a write at the end lose no change."""
+        the start and a write at the end lose no change.
+
+        With ``turn_id``, the start of the turn ``turn_id``, the store moves
+        the finished plan steps to the plan archive (TASK-170)."""
         if not agent.definition.capabilities.planning:
             return None
-        items = _plan_items(await asyncio.to_thread(brain.read_plan, tree))
-        plan = InMemoryPlanStore()
-        await plan.set_items(items)
+        plan = await ArchivePlanStore.load(tree)
+        if turn_id is not None:
+            await plan.archive(self.parts.now().isoformat(), turn_id)
         return plan
 
     async def _goal(  # noqa: PLR0913 - one argument for each part of the turn
         self,
         agent: Agent,
         tree: Path,
-        plan: InMemoryPlanStore | None,
+        plan: ArchivePlanStore | None,
         turn_id: int,
         *,
         operator: str,
@@ -2708,13 +2701,13 @@ class ConversationRunner:
         return GoalOperator(open_count, ask, withdraw, report, answered)
 
     async def _save_plan(
-        self, agent_id: str, tree: Path, plan: InMemoryPlanStore
+        self, agent_id: str, tree: Path, plan: ArchivePlanStore
     ) -> None:
-        """Write the plan of the turn to ``.hagent/plan.json``. A failure is
-        logged: the next turn then sees the older plan."""
+        """Write the plan of the turn to ``.hagent/plan.json``, after the new
+        entries of the plan archive. A failure is logged: the next turn then
+        sees the older plan and archives its finished steps again."""
         try:
-            items = await _plan_data(plan)
-            await asyncio.to_thread(brain.write_plan, tree, items)
+            await plan.save(tree)
         except Exception:
             _LOG.exception("code agent %s: the plan write failed", agent_id)
 
@@ -2908,7 +2901,7 @@ class ConversationRunner:
         cursor: int,
         repos: RepoService | None = None,
         goal: GoalState | None = None,
-        plan: InMemoryPlanStore | None = None,
+        plan: ArchivePlanStore | None = None,
         cache_compaction: bool = False,
         operator: str | None = None,
         guard: GuardHooks | None = None,
@@ -3326,6 +3319,8 @@ class ConversationRunner:
         capabilities: list[AbstractCapability[None]] = [
             file_system(gate, workspace.files_workspace()),
             remove_tool(gate, workspace.files_backend()),
+            outline_tool(gate, workspace.files_backend()),
+            Guidance(FILE_READING_GUIDANCE),
         ]
         if runner is not None:
             wall = runner.parts.limits_for(agent.definition).wall_seconds

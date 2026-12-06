@@ -1,0 +1,4 @@
+- Code agents: `read_file` without `limit` returns at most 200 lines. The header gives the lines shown and the total line count, and the note at the end names `offset` and `limit`.
+- Code agents: the new tool `file_outline` gives the classes, functions and methods of a Python file with line ranges. Another file gives its line count and its first 20 lines.
+- Code agents: the descriptions of `read_file` and `search_files` and the instructions say to search before a read, to outline a large file first and to read with `offset` and `limit`.
+- Code agents: `compact_context` accepts a request from 0.2 of the effective context limit (was 0.4), about 52,000 tokens on a limit of 260,000.

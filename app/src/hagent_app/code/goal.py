@@ -85,6 +85,7 @@ from pydantic_ai.exceptions import ModelAPIError, UnexpectedModelBehavior
 from pydantic_ai.framing import register_tag, wrap
 from pydantic_ai_harness.planning import TaskStatus
 
+from hagent_app.code.plan_archive import turn_plan
 from hagent_app.pins import store as pin_store
 from hagent_app.providers.retry import agent_model
 from hagent_app.repos import brain
@@ -714,7 +715,7 @@ class GoalState:
             operator_link=operator_link,
         )
         if plan is not None:
-            state.plan_before = [i.model_copy() for i in await plan.get_items()]
+            state.plan_before = [i.model_copy() for i in await turn_plan(plan)]
         if goal is None and await asyncio.to_thread(brain.goal_present, tree):
             _LOG.warning("the goal file is not readable; it keeps its escalation")
             state.carry = salvage(data, stall_turns)
@@ -927,7 +928,7 @@ class GoalState:
         """Milestone progress in this turn so far."""
         if self.plan is None:
             return False
-        return milestone_progress(self.plan_before, await self.plan.get_items())
+        return milestone_progress(self.plan_before, await turn_plan(self.plan))
 
     # -------------------------------------------------------- the tools
 

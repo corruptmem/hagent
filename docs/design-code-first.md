@@ -180,6 +180,7 @@ requests/                 package requests (section 8.3)
 .hagent/history/          conversation history (app-written, section 11.3)
 .hagent/chat.jsonl        chat transcript (app-written, section 11.5)
 .hagent/plan.json         plan: the milestones (app-written, section 11.2)
+.hagent/plan-archive.jsonl finished plan steps (app-written, section 11.2)
 .hagent/goal.json         goal of the agent (app-written, section 11.2)
 ```
 
@@ -1975,6 +1976,41 @@ the app database: the repository holds the full brain of the agent, so
 git versions the plan with each turn. One turn runs at a time for each
 agent, so a load at the start and a write at the end lose no change.
 
+TASK-170: the plan archive. The harness `Planning` capability shows the
+whole plan in each plan tool result and in each plan reminder. It has no
+option to leave out finished steps. A **finished plan step** is a step with
+the status `completed` or `cancelled`. At the start of each turn, the app
+store (`ArchivePlanStore`, a subclass of `InMemoryPlanStore`) moves the
+finished plan steps out of the plan. The first plan write of the turn
+appends them to `.hagent/plan-archive.jsonl`, one JSON line for each step,
+with the time and the turn. Then it writes `plan.json`. The model sees
+the open steps and the steps that it finished in the current turn. The
+turn prompt gives one line with the count of archived steps. The guidance
+(`PLAN_ARCHIVE_GUIDANCE`) names the archive file.
+
+- The store archives only at the start of a turn. The goal measures
+  milestone progress from the plan of the turn, and the trajectory judge
+  looks for the work of a step that the turn completed.
+- The count goes in the turn prompt, not in the plan as a fake step. A
+  fake step would go into `plan.json`, the plan views and the progress
+  count of the harness.
+- The history only grows. The first request of a turn after an archive
+  gets a new, short plan reminder. No earlier message changes, so the
+  prompt cache stays valid.
+- The **step key** of a plan step is its ID and its content. The store
+  and the plan route identify an archived step by its step key. The model
+  can give its own step IDs, and short IDs such as `1` recur. A new step
+  with the ID of an archived step and other content is a new step.
+- `write_plan` with the step key of an archived step brings it back. The
+  save then appends a **restore entry**
+  (`{"id": ..., "content": ..., "restored": true}`).
+- A stop of the app between the two writes leaves finished steps in
+  `plan.json`. The next turn archives them again. A step whose newest
+  archive entry has the same step key and status gets no new entry.
+- A stop of the app after the `plan.json` write and before the restore
+  entry leaves an archived step open in `plan.json`. The next load finds
+  this step, and the next save appends its restore entry.
+
 With an open goal, the preamble changes the chat rule: the agent goes on
 with the goal after a chat message, and the final text is a progress
 report that also answers each message. The trajectory judge gets the goal
@@ -2098,9 +2134,9 @@ holds the runner. The app binds it to the wake service at start.
   - `compact_context(focus)` (harness `CompactOnRequest`): the model asks
     for a compaction at a break in its work. The strategy is a reset
     (harness `ResetCompaction`, TASK-167). The tool accepts each request
-    above 0.4 of the effective limit (`ON_REQUEST_COMPACTION_FRACTION`,
-    about 104,000 tokens for gpt-6.1-terra). It refuses a request below
-    it, because a reset there frees little and busts the prompt cache, and
+    above 0.2 of the effective limit (`ON_REQUEST_COMPACTION_FRACTION`,
+    about 52,000 tokens for gpt-6.1-terra; 0.4 before TASK-171). It
+    refuses a request below it, because a reset there frees little and busts the prompt cache, and
     more than 20 requests in one turn (a runaway). The reset puts the
     focus after its notice as a `CurrentStatePart` (harness
     `SupportsFocus`). The model wrote the text, so its source is the tool
@@ -2491,6 +2527,7 @@ holds the runner. The app binds it to the wake service at start.
 | Tool | Source | Purpose |
 |---|---|---|
 | `read_file`, `write_file`, `edit_file`, `list_files`, `grep` | harness `FileSystem` on a sandbox workspace backend | Edit the working tree. Protected files are read-only. |
+| `file_outline` | hagent (TASK-171) | The classes, functions and methods of a Python file with line ranges. Another file gives its line count and its first 20 lines. |
 | `run_command` | harness `Shell` on the same backend | Run commands in a new sandbox process: `pytest`, `python`, `rg`. No network. |
 | `code.test_invoke` | hagent, channel only | `hagent invoke` in a command (section 10.4). Run the entry function on a synthetic invocation, or on a recorded one by ID, in test mode. Returns the result, the would-be writes, the logs and the time. |
 | `code.reload` | hagent | Make a reload point now. |
@@ -2517,6 +2554,29 @@ holds the runner. The app binds it to the wake service at start.
   `grep` need `rg` in the workspace, so they are not in the set.
   `FileSystem` sees the tree without commands, so a search walks the files
   and starts no sandbox process.
+- Reads in parts (TASK-171). A read of `read_file` without `limit` returns
+  at most 200 lines. An explicit `limit` goes up to the harness cap of
+  2,000 lines. Each read also stops at 7,500 characters. The header gives
+  the lines shown, the total line count and the hash:
+  `[path | lines 1-200 of 812 | hash:x]`. The note at the end gives the
+  next `offset` and names `limit`. The descriptions of `read_file` and
+  `search_files` say when to use each tool: `search_files` for exact text
+  and every occurrence, `smart_search` to find where a behaviour is
+  handled. The instructions (`FILE_READING_GUIDANCE`) say: search before
+  you read, outline a large file first, and read with `offset` and
+  `limit`.
+- `file_outline(path)` gives the **outline** of a file: a list of its
+  parts with line ranges. A Python file gives its classes, functions and
+  methods from the standard `ast` module. A range starts at the first
+  decorator. A file of another type, and a Python file that does not
+  parse, give the line count and the first 20 lines. The tool goes through
+  the tool executor (`tree.file_outline`) with the scope check of the
+  other read tools, and it reads with the read rules of section 5.4. It is
+  in the eager set. Measured on the Python files of the app (TASK-171):
+  a read without `limit` of a file over 200 lines already stopped at the
+  character limit after a median of 168 lines. So the 200-line default
+  changes few reads. The saving comes from the outline and from reads with
+  `offset` and `limit`.
 - `remove_path` removes a file, or a folder with all its entries. The
   harness has no remove tool, so hagent gives a function tool behind the
   same gate (`tree.remove_path`). The conversation uses it to bring a full
@@ -3531,7 +3591,7 @@ turn from the flags. A pipeline agent ignores the table.
 | harness `Goal` | yes | `capabilities.goal` | The goal of the agent in the instructions, distilled from the operator instructions, with the goal tools `set_goal` and `claim_goal_done` (section 11.2, TASK-100). `headless=False` (TASK-114): no harness text "nobody is available ... claim success without evidence". The verifier checks a claim with the job model `goal_verify` (purpose `code_goal_verify`), and only it marks the goal done. Off: no goal and no goal tools; a turn ends at its final answer. |
 | harness `ReportToolErrors` | yes | `capabilities.report_tool_errors` | An exception of a tool goes to the model as a failed result with the tool name and the exception type. A budget stop still ends the turn: the next chat request goes through the same meter. |
 | Pydantic AI `HandleDeferredToolCalls` | yes | `capabilities.handle_deferred_tool_calls` | Refuses each deferred call (a harness approval request or an external call), so the turn continues. hagent has no approvals (TASK-159): the tool executor decides each call. |
-| harness `Planning` | yes | `capabilities.planning` | Plan tools for the turn. The plan stays in the tool results, so the prompt cache stays valid. The plan persists across turns in `.hagent/plan.json` (TASK-80.1) and holds the milestones of the goal (TASK-100). Own guidance (`PLANNING_GUIDANCE`, TASK-114): the plan holds the goal milestones, not the steps of one turn. It replaces the harness text "for multi-step work, call it first". |
+| harness `Planning` | yes | `capabilities.planning` | Plan tools for the turn. The plan stays in the tool results, so the prompt cache stays valid. The plan persists across turns in `.hagent/plan.json` (TASK-80.1) and holds the milestones of the goal (TASK-100). Own guidance (`PLANNING_GUIDANCE`, TASK-114): the plan holds the goal milestones, not the steps of one turn. It replaces the harness text "for multi-step work, call it first". Own store (`ArchivePlanStore`, TASK-170): the start of each turn moves the finished steps to `.hagent/plan-archive.jsonl` (section 11.2). |
 | harness `SmartSearch` | yes | `capabilities.smart_search` | Code search by description in the tree. It needs a workspace with commands and `rg`, so it is offered only with `run_command`. Its file listing is a sandbox run of `rg`, which counts toward `sandbox.runs_per_turn`. The job model `smart_search` judges up to 128 snippets for each search: one model call each (purpose `code_smart_search`). It covers the code search of TASK-66.10, not the search of the invocation records and of the turns. |
 | Pydantic AI `ToolSearch` | yes | `capabilities.tool_search` | Each request sends only the eager set (`EAGER_TOOLS` in `code/capabilities.py`, TASK-124) in full. The eager set holds the most used tools of 326 live turns and the tools that the turn contract needs (the goal tools, `load_capability`, the tool search). The tool search defers each other tool, also the direct core tools (`ha.*`, `knowledge.*`, `llm.*`, `output.set`), until the model searches for it. Native search where the provider has it, a local keyword search elsewhere. A found tool is the same function, so it goes through the tool executor. |
 | Pydantic AI `UseThreadExecutor` | yes | `capabilities.use_thread_executor` | Synchronous tool functions run in a pool of 4 threads of the app. The context of the turn (meter purpose, invocation) goes with each call. |
@@ -3539,7 +3599,7 @@ turn from the flags. A pipeline agent ignores the table.
 | Cache expiry compaction (TASK-99) | yes | `capabilities.cache_expiry_compaction` | Between turns, when no turn is due before the prompt cache expires, Pydantic AI `Agent.compact_history` (reason `cache_expiry`) compacts the conversation with the provider compaction, shortly before the expiry (section 11.3). Only when the cost model says that it costs less. The call goes through the meter (purpose `code_compaction`). |
 | harness `WorkLog` | always | none | TASK-167. Records each tool call of a turn with its full result when the tool returns, and each reply, in `.hagent/history/<run>/work-log.jsonl` (`code/work_log.py`). The tools `search_work_log` and `read_work_log` are in the eager set, because the notice of a reset asks for them. They read the log of the agent: all runs that the tree keeps. They read only that log and never reach HA or a knowledge store. The chat reads the original tool results from it. The store cuts one entry to 256 Ki characters. |
 | harness `ResetCompaction` | always | none | TASK-167. The automatic compaction at the effective limit on a model with no provider compaction, and the strategy of `compact_context`. It clears the history down to the first request, the user prompts of the current run and the newest 2 messages, and adds a notice that points the model at the work log and says that the prompt of the current turn follows. It removes the prompt of the first request of the conversation (an old turn). After a reset that left more than 0.6 of the effective limit, the automatic reset waits until the context passes the effective ceiling. No model call. `StepsResetCompaction` keeps the prompts of the current run only (the harness option would keep the prompt of each old turn, and these hold up to 60,000 characters of events) and gives the removed steps to the steps file (TASK-116). |
-| harness `CompactOnRequest` | always | none | In the eager set (TASK-124), with `prune_tool_result`: the prompt asks for them. The tool `compact_context(focus)`: a reset, refused below 0.4 of the effective limit (section 11.3, "Context management", TASK-121). The reset puts the focus after its notice, and a later reset keeps it. |
+| harness `CompactOnRequest` | always | none | In the eager set (TASK-124), with `prune_tool_result`: the prompt asks for them. The tool `compact_context(focus)`: a reset, refused below 0.2 of the effective limit (section 11.3, "Context management", TASK-121). The reset puts the focus after its notice, and a later reset keeps it. |
 | harness `PruneToolResults` | always | none | The tool `prune_tool_result(tool_call_id, summary)`. |
 | harness `ClampOversizedMessages` | always | none | A standing guard. A part above 50,000 tokens keeps 2,000 characters at each end. It busts the prompt cache; a failed request is the other outcome. |
 | harness `ReportContextUsage` | always | none | The context gauge of the chat, as a share of the effective limit. |

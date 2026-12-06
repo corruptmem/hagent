@@ -1606,7 +1606,7 @@ ID that Pydantic AI writes on each message of one run.
 | `GET api/agents/{id}/conversation/turns/{turn_id}` | One turn, in the form of `turns` below. |
 | `GET api/agents/{id}/conversation/turns/{turn_id}/parts/{index}` | One part with each text up to 1,000,000 characters: `{"turn_id", "part"}`. |
 | `GET api/agents/{id}/conversation/goal` | The goal of the agent (TASK-100). See "The goal" below. |
-| `GET api/agents/{id}/conversation/plan` | The plan of the agent: its plan steps and their waits (TASK-166). See "The plan" below. |
+| `GET api/agents/{id}/conversation/plan` | The plan of the agent: its plan steps and their waits (TASK-166). Query `archived=1` adds the archived plan steps (TASK-170). See "The plan" below. |
 | `POST api/agents/{id}/conversation/goal/resume` | End the escalation of the goal (TASK-109): the operator answers "needs operator". The app records the repository event `goal_resumed` and wakes the agent. The next turn makes the goal active again. Response `{"agent_id", "resumed_at"}`. Error 409 `goal_not_escalated` when the goal is not escalated. |
 
 The page:
@@ -1979,8 +1979,17 @@ TASK-166. A **plan** is the list of plan steps of the agent. The harness
 tools. A **plan step** is one item of the plan: a text (`content`) and a
 status. The app keeps the plan in `.hagent/plan.json`. The plan persists
 across turns. The agent tools and the goal file call a plan step a
-"milestone". The route reads the plan file and the goal file. It never
-changes them. It works with the goal capability off.
+"milestone". The route reads the plan file, the plan archive and the goal
+file. It never changes them. It works with the goal capability off.
+
+TASK-170. A **finished plan step** has the status `completed` or
+`cancelled`. At the start of each turn, the app moves the finished plan
+steps out of the plan to the **plan archive**,
+`.hagent/plan-archive.jsonl`. So `steps` holds the open plan steps and the
+plan steps that the last turn finished. Query `archived=1` adds
+`archived`: the archived plan steps, newest first. The route identifies an
+archived plan step by its ID and its content. A plan step with the ID of
+an archived plan step and other content is a different step.
 
 ```json
 {
@@ -1991,8 +2000,12 @@ changes them. It works with the goal capability off.
     {"id": "e5f6a7b8", "content": "Check a week", "status": "pending",
      "wait": {"reason": "a week of readings", "at": "...", "turn": 5}}
   ],
-  "progress": {"total": 2, "completed": 1, "pending": 1},
-  "turn_numbers": {"5": 3}
+  "progress": {"total": 2, "completed": 1, "pending": 1, "archived": 1},
+  "archived": [
+    {"id": "c9d0e1f2", "content": "Read the sensors", "status": "completed",
+     "archived_at": "...", "turn": 4}
+  ],
+  "turn_numbers": {"4": 2, "5": 3}
 }
 ```
 
@@ -2008,9 +2021,15 @@ changes them. It works with the goal capability off.
   the goal removes old marks, so the marks of a goal that is off can be
   stale.
 - `progress` counts the plan steps of each status, and `total` counts all
-  of them.
+  of them. `archived` counts the archived plan steps that are not in the
+  plan now. `total` does not include them.
+- `archived` is only in the response with `archived=1`. It holds at most
+  500 steps. A step has one entry: its newest archive entry. A step that
+  the agent brought back to the plan is not in it. `archived_at` is the
+  time of the archive, and `turn` is the turn ID of the archive, or `null`.
+  Another `archived` value than `0` or `1` gives 400 `invalid_query`.
 - `turn_numbers` gives the number within the agent of each turn ID of a
-  wait, as on the goal route.
+  wait, and with `archived=1` of each archived step, as on the goal route.
 
 ### Repository of a code agent
 

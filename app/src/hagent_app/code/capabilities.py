@@ -193,6 +193,8 @@ EAGER_TOOLS = frozenset(
         "logs__errors",
         "list_directory",
         "search_conversation_history",
+        # TASK-171: the outline comes before a read of a large file.
+        "file_outline",
         # The turn contract.
         "set_goal",
         "claim_goal_done",
@@ -266,6 +268,14 @@ PLANNING_GUIDANCE = (
     "`update_task_statuses` to change the status of steps, and `read_plan` "
     "to see the step IDs."
 )
+# TASK-170: the plan archive. Static text, so the instructions stay
+# cache-stable; the turn prompt gives the count of archived steps.
+PLAN_ARCHIVE_GUIDANCE = (
+    "At the start of each turn, the app moves the completed and cancelled "
+    "steps out of your plan to `.hagent/plan-archive.jsonl`. Your plan then "
+    "holds the open steps and the steps that you finished in this turn. "
+    "Read that file when you need an earlier step."
+)
 # The most output retries of a turn with a goal: each rejection of the goal
 # verifier uses one. A runaway limit only (TASK-117, TASK-118): the verifier
 # accepts an answer only in a turn-end state and reads no retry count, so
@@ -302,6 +312,17 @@ SUB_AGENT_GUIDANCE = (
     "When you delegate, use the lightest model that can do a bounded task "
     "(search, summary, test run, data check). Use your chat model or a "
     "stronger one only for design work or a risky change."
+)
+# TASK-171: how to find and read code at a low cost. The text is general:
+# no rule for one incident. The harness ``SmartSearch`` adds its own text
+# when the turn has ``smart_search``.
+FILE_READING_GUIDANCE = (
+    "Search before you read. Use `search_files` for exact text and for "
+    "every occurrence (a rename, all call sites), and `smart_search`, when "
+    "you have it, to find where a behaviour is handled. Before you read a "
+    "large file, call `file_outline`. Then read only the lines that you "
+    "need with `read_file` `offset` and `limit`. A read without `limit` "
+    "returns at most 200 lines."
 )
 HELPER_INSTRUCTIONS = (
     "You are a helper of a code agent of hagent. Do the task that you get, "
@@ -845,7 +866,12 @@ def _prompt_capabilities(  # noqa: PLR0912 - one branch for each flag
     if flags.handle_deferred_tool_calls:
         out.append(HandleDeferredToolCalls(handler=refuse_deferred))
     if flags.planning:
-        out.append(Planning(guidance=PLANNING_GUIDANCE, store=parts.plan))
+        out.append(
+            Planning(
+                guidance=f"{PLANNING_GUIDANCE} {PLAN_ARCHIVE_GUIDANCE}",
+                store=parts.plan,
+            )
+        )
     if flags.tool_search:
         out.append(
             ToolSearch(tools=_deferred, tool_description=TOOL_SEARCH_DESCRIPTION)

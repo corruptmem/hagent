@@ -861,7 +861,7 @@ async def test_the_plan_route_shows_the_steps_and_their_waits(api: Api) -> None:
         "agent_id": agent.id,
         "enabled": True,
         "steps": [],
-        "progress": {"total": 0},
+        "progress": {"total": 0, "archived": 0},
         "turn_numbers": {},
     }
     turn_id = await api.turn(agent, run=False)
@@ -888,8 +888,66 @@ async def test_the_plan_route_shows_the_steps_and_their_waits(api: Api) -> None:
         "completed": 1,
         "pending": 1,
         "in_progress": 1,
+        "archived": 0,
     }
     assert data["turn_numbers"] == {str(turn_id): 1}
+    assert "archived" not in data
+
+
+async def test_the_plan_route_shows_the_archived_steps_on_request(api: Api) -> None:
+    """TASK-170: the plan route counts the archived plan steps. With
+    ``archived=1`` it returns them, newest first, with the time and the turn
+    number. A step that is in the plan again, or a second entry of one
+    step, does not count twice."""
+    agent = await api.rig.agent(capabilities=GOAL_CAPABILITIES)
+    turn_id = await api.turn(agent, run=False)
+    api.rig.write(agent, ".hagent/plan.json", json.dumps(_PLAN[1:]))
+    entries: list[dict[str, Any]] = [
+        {"id": "b1", "content": "Read the sensors", "status": "completed"},
+        {"id": "b2", "content": "Try a rule", "status": "cancelled"},
+        {"id": "b1", "content": "Read the sensors", "status": "completed"},
+        # Back in the plan: not archived now.
+        {"id": "a2", "content": "Check a week", "status": "completed"},
+        # Restored after its archive entry.
+        {"id": "b3", "content": "Fit again", "status": "completed"},
+        {"id": "b3", "restored": True},
+        # The ID of a plan step with other content: another step.
+        {"id": "a3", "content": "Tune the old curve", "status": "completed"},
+    ]
+    lines = [
+        json.dumps({**e, "archived_at": f"t{n}", "turn": turn_id})
+        for n, e in enumerate(entries)
+    ]
+    api.rig.write(agent, ".hagent/plan-archive.jsonl", "\n".join(lines) + "\nbad\n")
+    data = await api.get(_path(agent, "/plan"))
+    assert data["progress"]["archived"] == 3
+    assert "archived" not in data
+    data = await api.get(_path(agent, "/plan") + "?archived=1")
+    assert data["archived"] == [
+        {
+            "id": "a3",
+            "content": "Tune the old curve",
+            "status": "completed",
+            "archived_at": "t6",
+            "turn": turn_id,
+        },
+        {
+            "id": "b1",
+            "content": "Read the sensors",
+            "status": "completed",
+            "archived_at": "t2",
+            "turn": turn_id,
+        },
+        {
+            "id": "b2",
+            "content": "Try a rule",
+            "status": "cancelled",
+            "archived_at": "t1",
+            "turn": turn_id,
+        },
+    ]
+    assert data["turn_numbers"] == {str(turn_id): 1}
+    await api.get(_path(agent, "/plan") + "?archived=2", 400)
 
 
 async def test_the_plan_route_works_with_the_goal_off(api: Api) -> None:

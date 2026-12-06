@@ -9,6 +9,7 @@
   "delete_memory",
   "edit_file",
   "file_info",
+  "file_outline",
   "find_files",
   "git__commit",
   "git__diff",

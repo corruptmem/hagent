@@ -308,7 +308,8 @@ earlier UI.
   the managed outputs and the triggers of the agent in the chat. `/goal`
   shows only the goal: its text, done criteria, status, verdicts and
   blocker. `/plan` shows the plan steps, their status and their waits. The
-  plan exists with the goal capability off (TASK-166).
+  plan exists with the goal capability off (TASK-166). `/plan` also counts
+  the archived plan steps and shows them on request (TASK-170).
 - `/definition`, `/permissions`, `/knowledge` and `/skills` open their
   editor in a sheet.
 - `/shadow`, `/live`, `/enable`, `/disable` and `/compact` run at once.
