@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-06 17:12'
-updated_date: '2026-12-06 17:23'
+updated_date: '2026-12-06 18:26'
 labels: []
 dependencies: []
 type: bug
@@ -20,13 +20,13 @@ HA logs 'Updating state for sensor... (HagentOutputSensor) took 1.4 seconds'. Ea
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 An update for one agent writes only the entities of that agent (per-agent signal or an equivalent filter)
-- [ ] #2 An entity whose state and attributes did not change does not write its state
-- [ ] #3 Output lookup uses an index that the runtime builds once per snapshot, not a scan per property read
-- [ ] #4 Device and name lookups do not copy all devices per call
-- [ ] #5 Tests (pytest-homeassistant-custom-component) prove: a message for agent A does not write entities of agent B; an unchanged output does not write; changed outputs still update; availability changes still update all affected entities
-- [ ] #6 mypy against HA 2026.11 and both integration test suites pass
-- [ ] #7 Changelog fragment changes/TASK-<id>.md
+- [x] #1 An update for one agent writes only the entities of that agent (per-agent signal or an equivalent filter)
+- [x] #2 An entity whose state and attributes did not change does not write its state
+- [x] #3 Output lookup uses an index that the runtime builds once per snapshot, not a scan per property read
+- [x] #4 Device and name lookups do not copy all devices per call
+- [x] #5 Tests (pytest-homeassistant-custom-component) prove: a message for agent A does not write entities of agent B; an unchanged output does not write; changed outputs still update; availability changes still update all affected entities
+- [x] #6 mypy against HA 2026.11 and both integration test suites pass
+- [x] #7 Changelog fragment changes/TASK-<id>.md
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -45,4 +45,6 @@ HA logs 'Updating state for sensor... (HagentOutputSensor) took 1.4 seconds'. Ea
 
 <!-- SECTION:NOTES:BEGIN -->
 Implemented: per-agent signal signal_agent, AgentIndex per snapshot (runtime.index), and a source check per entity (agent entities: rendered state and attributes; outputs: output, name, availability; inputs: spec, availability). Link changes write every entity. tests/test_writes.py counts state_changed and state_reported events: before, one message for one of two agents (10 entities each) wrote 20 entities; after, a changed output writes 1, a status change writes 1, an unchanged snapshot writes 0. Both integration suites and the integration mypy pass.
+
+Round 2 (review S1, N2, N4): the output and input entities store the value_at of the current snapshot when HA adds them, so a later write without a new value (outputs withheld, a new name) carries no old context. New tests: withheld outputs carry no fixture context (fails without the fix), a new value_at for the same value fires state_reported with the new context, the hello after a reconnect writes a changed output. integration/tests 121 passed, tests_ha2611 21 passed, typecheck-integration no issues in 22 files, ruff passes.
 <!-- SECTION:NOTES:END -->
