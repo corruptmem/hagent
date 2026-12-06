@@ -840,7 +840,9 @@ async def test_the_goal_route_shows_the_stall_question(api: Api) -> None:
     goal = data["goal"]
     assert goal["needs_operator"] is True
     assert goal["escalation_request"] == "a" * 32
-    assert goal["escalation_reason"] == "no milestone progress in 6 turns"
+    # TASK-166: the stall reason of an old goal file shows in the words of
+    # the UI.
+    assert goal["escalation_reason"] == "no plan step completed in 6 turns"
 
 
 _PLAN = [
@@ -900,6 +902,11 @@ async def test_the_plan_route_works_with_the_goal_off(api: Api) -> None:
     data = await api.get(_path(agent, "/plan"))
     assert data["enabled"] is True
     assert len(data["steps"]) == 3
+    assert all(s["wait"] is None for s in data["steps"])
+    # The marks of an old goal file are stale with the goal off.
+    wait = {"reason": "a week of readings", "at": "t", "turn": 1}
+    _write_goal(api.rig, agent, waits=[{"milestone": "Check a week", **wait}])
+    data = await api.get(_path(agent, "/plan"))
     assert all(s["wait"] is None for s in data["steps"])
     off = await api.rig.agent(
         name="Off", capabilities={**GOAL_CAPABILITIES, "planning": False}

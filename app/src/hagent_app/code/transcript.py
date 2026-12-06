@@ -159,6 +159,9 @@ PLAN = f"{CONVERSATION}/plan"
 
 # The plan step statuses that end a step: such a step has no wait mark.
 _CLOSED_STEPS = frozenset({"completed", "cancelled"})
+# The stall reason of a goal file from before TASK-166. The goal route shows
+# it in the words of the UI.
+_OLD_STALL = re.compile(r"^no milestone progress in (\d+) turns$")
 
 # The turns of one page.
 DEFAULT_TURNS = 10
@@ -1506,6 +1509,9 @@ class TranscriptApi:
             if goal.operator_sha != current:
                 body["status"] = "stale"
             body["needs_operator"] = goal.status == "escalated"
+            body["escalation_reason"] = _OLD_STALL.sub(
+                r"no plan step completed in \1 turns", goal.escalation_reason
+            )
         ids = goal_turns(body) if body is not None else []
         numbers = await db.run(lambda c: turn_numbers(c, agent_id, ids))
         milestones = [
@@ -1546,7 +1552,10 @@ class TranscriptApi:
             lambda: (brain.read_goal(tree), brain.read_plan(tree))
         )
         goal = goal_file.load(data)
-        waits = {w.milestone: w for w in goal.waits} if goal is not None else {}
+        # Only the goal prunes the wait marks, so the marks of a goal that
+        # is now off can be stale: show them only with the goal on.
+        goal_on = found.definition.capabilities.goal
+        waits = {w.milestone: w for w in goal.waits} if goal and goal_on else {}
         steps: list[dict[str, Any]] = []
         counts: dict[str, int] = {"total": 0}
         for item in items:

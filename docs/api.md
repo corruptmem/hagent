@@ -1904,6 +1904,8 @@ changes them.
 - An `escalated` goal waits for the operator (TASK-109). The app
   escalates a goal with no milestone progress in `turns.goal_stall_turns`
   turns. `escalation_reason` says why, and `needs_operator` is `true`.
+  The route shows the old reason "no milestone progress in N turns" of a
+  goal file from before TASK-166 as "no plan step completed in N turns".
   `escalation_request` is the ID of the stall pin: the pinned chat
   message of the app about the stall (TASK-159), or an empty text. A
   reply of the operator to that pin, "Resume goal" (`POST
@@ -1975,7 +1977,9 @@ changes them. It works with the goal capability off.
   reason, and when the first mark was set. The marks are in `waits` of the
   goal file, so a step has a wait only when the goal file has a mark for
   its exact text. A `completed` or `cancelled` step has no wait. With no
-  goal file, each `wait` is `null`.
+  goal file, or with `capabilities.goal` off, each `wait` is `null`: only
+  the goal removes old marks, so the marks of a goal that is off can be
+  stale.
 - `progress` counts the plan steps of each status, and `total` counts all
   of them.
 - `turn_numbers` gives the number within the agent of each turn ID of a
