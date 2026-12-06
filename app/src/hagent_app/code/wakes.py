@@ -523,8 +523,9 @@ class Wake:
         return len(turn.chat)
 
     def restore(self, turn: Wake) -> None:
-        """Put each reason of a turn that a provider quota or rate limit
-        stopped back (TASK-169): its chat messages in front of the ones
+        """Put each reason of a turn that a provider quota or rate limit,
+        or the budget, stopped before its run left a complete snapshot back
+        (TASK-169): its chat messages in front of the ones
         that wait, and its other reasons merged. The ``resume`` reason of
         this wake stays."""
         chat = [*turn.chat, *self.chat][-MAX_ITEMS:]

@@ -2425,6 +2425,11 @@ class ConversationRunner:
         if plan is not None:
             await self._save_plan(agent.id, tree, plan)
         await self._drop_unused_run(agent.id, tree, rid, used=ok or tools.calls > 0)
+        # A provider or budget stop (TASK-169, review B1): the waker puts the
+        # reasons back only when the run left no complete snapshot.
+        snapshot = (held or unavailable is not None) and await self._left_snapshot(
+            agent.id, rid
+        )
         commit = await self._save_brain(
             agent.id, repos, wake, turn_id, (reply or "") if ok else None
         )
@@ -2446,7 +2451,22 @@ class ConversationRunner:
             progress=progress,
             unavailable=unavailable is not None,
             retry_after=None if unavailable is None else retry_after(unavailable),
+            snapshot=snapshot,
         )
+
+    async def _left_snapshot(self, agent_id: str, rid: str) -> bool:
+        """True when the run ``rid`` left a complete snapshot: the next turn
+        continues from it (TASK-169, review B1). The run got at least one
+        model response, so its history holds the turn prompt. A failure is
+        logged and gives False."""
+        try:
+            found = await self._newest_complete(agent_id)
+        except Exception:
+            _LOG.exception(
+                "code agent %s: cannot read the snapshot of %s", agent_id, rid
+            )
+            return False
+        return found is not None and found[0].run_id == rid
 
     def _message_model(self, agent: Agent, wake: Wake) -> Agent:
         """``agent`` with the model choice of the chat messages of the turn

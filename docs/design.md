@@ -1232,7 +1232,8 @@ chat turns never run on the same history at the same time. The Assist
 and chat queues use mode `queued`, outside the concurrency mode of the
 agent.
 
-A chat message of a code agent can wait for the budget in the pending
+A chat message of a code agent can wait for the budget, or for the
+provider after a spent quota or a rate limit (TASK-169), in the pending
 wake of the agent (TASK-151). The pending wake is the list of reasons for
 the next turn of a code agent. A held message stays `running` in the
 router, but it frees the chat queue. The next message then reaches the
@@ -3448,7 +3449,10 @@ unstreamed one. A failed stream is recorded as follows:
 A request that the provider refuses before it processes it costs nothing
 (TASK-169). A refusal is a spent quota or spend limit, a rate limit, a
 rejected request (for example HTTP 400, 401, 403 or 404) or another HTTP
-4xx status. HTTP 408 (request timeout) is not a refusal.
+4xx status. HTTP 408 (request timeout) is not a refusal. An error event
+inside an open stream is not a refusal either: the provider read the
+input and can have reasoned. With no output, such a call records `none`
+with cost 0.
 
 Decision and embedding requests do not stream. They keep the 60 s read
 timeout of the shared HTTP client. A native compaction request

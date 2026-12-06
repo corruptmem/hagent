@@ -1609,9 +1609,8 @@ app stops again counts one more attempt. After 20 attempts, the app adds no
 more `resume` reason.
 
 A spent provider quota or spend limit, or a provider rate limit, also
-stops a turn from outside the agent (TASK-169). Such a turn puts each of
-its wake reasons back into the pending wake, not only its chat messages.
-It gets the `resume` reason with the cause `provider`. The reason counts
+stops a turn from outside the agent (TASK-169). Such a turn keeps its
+wake reasons by the restore rule below. It gets the `resume` reason with the cause `provider`. The reason counts
 these stops in a row (`retries`) and holds the earliest time of the next
 turn (`retry_at`). The wait is 1 minute after the first stop. It doubles
 after each stop in a row, up to 1 hour. When the provider sends a longer
@@ -1619,7 +1618,24 @@ after each stop in a row, up to 1 hour. When the provider sends a longer
 before `retry_at`, also not for a new reason. The next turn is the test of
 the provider: a refused call costs nothing. Such a stop adds no attempt
 and does not count toward the chat retries, because the wait has no end,
-as a spent budget.
+as a spent budget. When the app stops during the test turn, the
+`interrupted` resume replaces the `provider` resume. So `retries` starts
+at 1 again.
+
+The restore rule applies to a provider stop and to a budget stop. A
+complete snapshot is a snapshot of the history that the harness can
+continue. The rule asks if the run of the stopped turn left a complete
+snapshot:
+
+- With a snapshot, the next turn continues from it. That history already
+  holds the prompt and the tool calls of the stopped turn. So only the
+  chat messages go back, for their reply tickets.
+- Without a snapshot, the first model request of the turn failed. The
+  model saw nothing of the turn. So each wake reason goes back into the
+  pending wake: triggers, failures, attention texts, warnings, the commit
+  reminder and chat messages.
+
+So the agent gets each wake reason one time.
 
 A turn that fails for another reason (another provider error, the loop
 check) does not resume.

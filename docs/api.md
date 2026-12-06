@@ -1416,8 +1416,8 @@ After an app start, an agent has no estimate until its first turn: a hold
 that only such agents wait on ends at its check. An app start deletes all
 refusals (TASK-164). A turn that
 the budget stops during the run fails with an `error` that starts with
-`budget: `. It puts its chat messages back without a count toward the
-limit of failed turns. No other turn row starts while the budget stays
+`budget: `. It keeps its wake reasons by the restore rule of the
+`resume` section, without a count toward the limit of failed turns. No other turn row starts while the budget stays
 spent. A new budget day, a higher budget (`PUT api/agents/{id}` or a
 settings change) or the end of other calls makes it free. A change of an
 agent or of the settings checks the pending wakes at once. The link
@@ -1461,9 +1461,18 @@ before it repeats such a call. A budget stop resumes with one turn when the budg
 app stops in a row of the same work, the app adds no more `resume`
 reason.
 
-A provider stop (`cause` `provider`) puts each wake reason of the turn
-back into the pending wake: its triggers, failures, attention texts,
-warnings, commit reminder and chat messages. The reason also has
+A provider stop (`cause` `provider`) and a budget stop keep the wake
+reasons of the turn by the restore rule:
+
+- When the run of the stopped turn left a complete snapshot of the
+  history, the next turn continues from it. That history holds the prompt
+  of the stopped turn, so only its chat messages go back.
+- When the run left no complete snapshot (its first model request
+  failed), each wake reason goes back into the pending wake: its
+  triggers, failures, attention texts, warnings, commit reminder and chat
+  messages.
+
+The provider `resume` reason also has
 `retries` (the provider stops in a row) and `retry_at` (the earliest
 start of the next turn). The wait is 1 minute after the first stop and
 doubles after each stop in a row, up to 1 hour. A longer `retry_after` of
@@ -1471,7 +1480,9 @@ the provider sets the wait, also at most 1 hour. No turn starts before
 `retry_at`, also not for a new reason. A pending chat message then has
 the `reason` "the provider refuses the calls of the agent". The stored
 `error` of such a turn starts with `provider: `, and the turn does not
-count toward the 20 failed turns that drop a chat message.
+count toward the 20 failed turns that drop a chat message. An app stop
+during the next turn replaces the `provider` resume with an
+`interrupted` resume, so `retries` starts at 1 again.
 
 A turn that fails for another reason does not resume.
 
@@ -5389,7 +5400,8 @@ streamed output estimate, at most the reservation (`cost_source`
 `estimated`, TASK-169). A stream that fails earlier, or with a provider
 error before any output, costs nothing. A request that the provider
 refuses (an HTTP 4xx status except 408, a spent quota or a rate limit)
-costs nothing (`cost_source` `refused`). A failed stream with usage costs
+costs nothing (`cost_source` `refused`). An error event inside an open
+stream is not a refusal. A failed stream with usage costs
 that usage.
 
 The other keys are in `ProvidersConfig` (`app/src/hagent_app/providers/config.py`).
@@ -6407,7 +6419,9 @@ conversation turn of a code agent has the differences in the list below.
   - `refused` (TASK-169): the provider refused the request before it
     processed it, so the cost is 0. A refusal is a spent quota or spend
     limit, a rate limit, a rejected request (for example HTTP 400, 401,
-    403 or 404) or another HTTP 4xx status, but not HTTP 408.
+    403 or 404) or another HTTP 4xx status, but not HTTP 408. An error
+    event inside an open stream is not a refusal: the provider read the
+    input. With no output, such a call records `none`.
   - `none`: no usage is known and the reservation did not count, for
     example a call that failed before the provider answered.
 

@@ -162,7 +162,11 @@ def provider_refused(err: BaseException) -> bool:
     limit, a rejected request (for example HTTP 400, 401, 403 or 404), or
     another HTTP 4xx status. A request timeout (HTTP 408) is no refusal.
     Only ``err`` itself counts, not its causes: a cancel that follows a
-    refusal is a cancel."""
+    refusal is a cancel. An error event inside an open stream
+    (``in_stream``) is no refusal: the provider read the input and can have
+    reasoned before it (review S1)."""
+    if getattr(err, "in_stream", False):
+        return False
     if isinstance(
         err, ModelQuotaExceededError | ModelRateLimitError | ModelRequestRejectedError
     ):

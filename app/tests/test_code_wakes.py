@@ -1869,6 +1869,33 @@ async def test_a_failed_turn_of_another_cause_does_not_wait(env: Env) -> None:
     assert pending.chat == [{"text": "hello"}]
 
 
+BUDGET_STOP = TurnOutcome(ok=False, error="spent", held=True)
+
+
+@pytest.mark.parametrize(
+    ("stop", "cause"), [(QUOTA, "provider"), (BUDGET_STOP, "budget")]
+)
+@pytest.mark.parametrize("snapshot", [True, False])
+async def test_a_stop_restores_the_reasons_by_the_snapshot(
+    env: Env, stop: TurnOutcome, cause: str, snapshot: bool
+) -> None:
+    """Review B1 of TASK-169: a provider stop or a budget stop whose run
+    left a complete snapshot puts back only its chat messages. The next
+    turn continues from that snapshot, and its history already holds the
+    trigger. A stop with no snapshot puts back each reason."""
+    agent = await env.agent()
+    env.starter.outcome = replace(stop, snapshot=snapshot)
+    await env.waker.trigger(agent.id, {"id": "r1"})
+    await env.waker.chat(agent.id, {"text": "hello"})
+    [(_, first, turn_id)] = await env.turn()
+    assert first.triggers and first.chat
+    pending = await env.pending(agent)
+    assert pending.chat == [{"text": "hello"}]
+    assert list(pending.triggers) == ([] if snapshot else ["r1"])
+    assert pending.resume is not None
+    assert (pending.resume["turn_id"], pending.resume["cause"]) == (turn_id, cause)
+
+
 class _NoKeys:
     def key(self, _provider: Any) -> None:
         return None

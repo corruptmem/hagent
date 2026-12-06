@@ -1045,6 +1045,54 @@ async def test_a_spent_provider_quota_marks_the_turn_unavailable(rig: Rig) -> No
     assert not outcome.held
 
 
+async def test_a_quota_stop_on_the_first_request_leaves_no_snapshot(rig: Rig) -> None:
+    """Review B1 of TASK-169: the first model request fails, so the run
+    leaves no complete snapshot, and the waker puts each reason back."""
+    agent = await rig.agent()
+
+    def spent(_m: list[ModelMessage], _i: AgentInfo) -> ModelResponse:
+        raise ModelHTTPError(429, "gpt", {"message": "rate limit"})
+
+    rig.script.reply = spent
+    outcome = await rig.turn(agent)
+    assert outcome.unavailable
+    assert not outcome.snapshot
+
+
+async def test_a_quota_stop_on_the_second_request_leaves_a_snapshot(rig: Rig) -> None:
+    """Review B1 of TASK-169: the first model response called a tool, then
+    the second model request fails. The run left a complete snapshot that
+    holds the turn prompt, so the waker puts back only the chat."""
+    agent = await rig.agent(tools__ha=CONTROL_KITCHEN)
+
+    def reply(messages: list[ModelMessage], _i: AgentInfo) -> ModelResponse:
+        if _tool_returns(messages[-1:]):
+            raise ModelHTTPError(429, "gpt", {"message": "rate limit"})
+        return ModelResponse(
+            parts=[
+                ToolCallPart(
+                    model_tool_name("ha.get_state"),
+                    {"entity_id": "light.kitchen"},
+                    tool_call_id="c1",
+                )
+            ]
+        )
+
+    rig.script.reply = reply
+    outcome = await rig.turn(agent)
+    assert not outcome.ok
+    assert outcome.unavailable
+    assert outcome.snapshot
+
+
+async def test_a_turn_that_ends_ok_reports_no_snapshot_flag(rig: Rig) -> None:
+    """Only a provider or budget stop reads the snapshot."""
+    agent = await rig.agent()
+    outcome = await rig.turn(agent)
+    assert outcome.ok
+    assert not outcome.snapshot
+
+
 async def test_a_bad_request_does_not_mark_the_turn_unavailable(rig: Rig) -> None:
     agent = await rig.agent()
 

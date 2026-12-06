@@ -20,7 +20,7 @@ from hagent_app.agents.models import Agent
 from hagent_app.chat import queries
 from hagent_app.chat.api import ChatApi
 from hagent_app.code import wake_store
-from hagent_app.code.waker import BUDGET_HELD, TurnOutcome
+from hagent_app.code.waker import BUDGET_HELD, PROVIDER_HELD, TurnOutcome
 from hagent_app.providers.errors import BudgetExceededError
 from hagent_app.providers.meter import OperatorTurn
 from hagent_app.router import store as router_store
@@ -195,6 +195,25 @@ async def test_a_turn_that_the_budget_stops_frees_the_chat_queue(henv: Env) -> N
     state = env.waker.chat_state("inv-1")
     assert state is not None
     assert (state["state"], state["reason"]) == ("pending", BUDGET_HELD)
+
+
+async def test_a_turn_that_the_provider_stops_frees_the_chat_queue(henv: Env) -> None:
+    """TASK-169: a provider stop holds the message as a budget stop does,
+    so its hold callback runs and the router frees the chat queue."""
+    env = henv
+    agent = await env.agent()
+    env.starter.outcome = TurnOutcome(
+        ok=False, error="ModelQuotaExceededError: spend limit", unavailable=True
+    )
+    held: list[str] = []
+    await env.waker.send_chat(
+        agent.id, "inv-1", "hello", on_held=lambda: held.append("inv-1")
+    )
+    await env.waker.idle()
+    assert held == ["inv-1"]
+    state = env.waker.chat_state("inv-1")
+    assert state is not None
+    assert (state["state"], state["reason"]) == ("pending", PROVIDER_HELD)
 
 
 async def test_a_free_budget_keeps_one_chat_message_at_a_time(henv: Env) -> None:

@@ -114,6 +114,23 @@ def _estimate_pusd(row: dict[str, Any]) -> int:
         (ModelHTTPError(429, "m"), True),
         (ModelHTTPError(408, "m"), False),
         (ModelHTTPError(500, "m"), False),
+        # An error event inside an open stream: the provider read the input
+        # (review S1).
+        (
+            ModelHTTPError.for_category(
+                ModelRateLimitError, status_code=429, model_name="m", in_stream=True
+            ),
+            False,
+        ),
+        (
+            ModelHTTPError.for_category(
+                ModelRequestRejectedError,
+                status_code=400,
+                model_name="m",
+                in_stream=True,
+            ),
+            False,
+        ),
         (ModelServerError("m", "down"), False),
         (ModelAPIError("m", "lost"), False),
         (ProviderHTTPError("bad", status=400), True),
