@@ -152,7 +152,7 @@ The app keeps each agent repository under its data folder:
 | `/data/envs/<agent ID>/` | The Python environment (section 8.2): one folder for each build, and the links `current` and `previous`. | The app, read-only for the sandbox. |
 | `/data/uv-cache/` | The uv cache of all environments (section 8.2). | The app, mode 0700. The sandbox never sees it. |
 | `/data/shared-skills/` | The shared skill repository (section 15). | The app, read-only for the sandbox. |
-| `/data/tool-output/<agent ID>/<run ID>/` | The spill store of one turn: the full text of each large tool result (section 19.1, TASK-173). The runner removes the folder when the turn ends. | The app, mode 0700. The sandbox never sees it. |
+| `/data/tool-output/<agent ID>/<run ID>/` | The spill store of one turn: the full text of each large tool result (section 19.1, TASK-173). The runner removes the folder when the turn ends, and the app removes all spill folders at its start. The backup leaves the folder out. | The app. The turn folder has mode 0700. The sandbox never sees it. |
 
 HA backups include `/data`, so a backup holds each repository with its
 full history. The app writes files in the working tree with the outer UID
@@ -3651,9 +3651,11 @@ Rules:
     tools of the agent cannot write it.
   - The runner removes the turn folder when the turn ends. At the start
     of a turn it removes each turn folder of the agent that is older than
-    6 hours (a crash can skip the removal). A handle of an earlier turn
-    gets the harness answer "no stored tool result". The work log keeps
-    the full result.
+    6 hours (a crash can skip the removal). At app start, the component
+    removes the spill folders of all agents: no turn runs then, and a
+    deleted agent has no next turn. A handle of an earlier turn gets the
+    harness answer "no stored tool result". The work log keeps the result
+    up to 256 Ki characters. The HA backup leaves the folder out.
   - The per-tool rules: `read_file` keeps its own cap and a `Truncate`
     band, because it has its own read window. `search_work_log` and
     `read_work_log` pass through. The harness also exempts them by kind.
@@ -3664,7 +3666,19 @@ Rules:
   - A tool call of the code of `run_code` keeps its full result: the
     harness runs the tool hooks for these nested calls too, and a cut text
     would break the code. Only the result of `run_code` is reduced.
-    `CodeModeHints` marks the running `run_code` call for this rule.
+    `CodeModeHints` marks the running `run_code` call for this rule. The
+    mark holds the run ID and the call ID. A tool in `run_code` can start
+    a task with another run (`peer.send` starts the turn of a peer). That
+    task copies the context, so the rule checks the run ID, and the runner
+    clears the mark at the start of each turn.
+  - A result that is JSON text and reaches the band, but that the
+    serializer makes shorter than the band (indented JSON), goes to the
+    bands as the original text.
+  - The harness exempts `read_tool_result` and `grep_tool_result` from the
+    bands, and its own page cap is 50,000 characters. `HagentOutputLimits`
+    cuts each page to whole lines below the band minus 500 characters, and
+    clamps a `unit="bytes"` read to the same size. The note under a cut
+    page names the next `offset` of a forward line read.
   - `read_tool_result` and `grep_tool_result` stay out of the tool
     search, because a spill marker names them. `SPILL_GUIDANCE` in the
     instructions says how to read a spill and how long it lives.

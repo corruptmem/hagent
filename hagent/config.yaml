@@ -52,11 +52,15 @@ backup_post: /opt/venv/bin/python -m hagent_app.backup post
 # large. The backup leaves them out. An agent saves a file that it must keep
 # to a knowledge store, which is in the database. The backup also leaves out
 # the instance token (/data/backup-token): its absence tells the app that a
-# restore happened. The database files and their WAL files stay in the
+# restore happened. The spill stores of the code turns (/data/tool-output)
+# live for one turn and hold copies of tool results, so the backup leaves
+# them out too. The database files and their WAL files stay in the
 # backup: a backup of a stopped app needs them.
 backup_exclude:
   - "*/workspaces"
   - "*/workspaces/*"
+  - "*/tool-output"
+  - "*/tool-output/*"
   - "*/backup-token"
 options:
   log_level: info

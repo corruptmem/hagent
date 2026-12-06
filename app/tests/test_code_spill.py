@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import time
@@ -523,3 +524,134 @@ def test_a_handle_is_relative_to_the_turn_folder(tmp_path: Path) -> None:
     store = spill_store.turn_store(tmp_path, AGENT_A, RID_A)
     assert isinstance(store, LocalFileOverflowStore)
     assert store.base_dir == tmp_path / AGENT_A / RID_A
+
+
+# ------------------------------------------------------------ review fixes
+
+
+def test_the_run_code_mark_stays_in_its_own_run(tmp_path: Path) -> None:
+    """B1: a task that a tool in ``run_code`` starts copies the context (as
+    ``peer.send`` starts the turn of a peer). The run of that task is
+    another run, so its large result is still reduced. The two runs use
+    different call IDs, so only the run ID can tell them apart."""
+    sizes: list[int] = []
+
+    async def child(ctx: RunContext[None]) -> str:
+        def inner_reply(
+            messages: list[ModelMessage], _info: AgentInfo
+        ) -> ModelResponse:
+            if _returns(messages):
+                return _text("done")
+            return ModelResponse(
+                parts=[ToolCallPart(HISTORY, {}, tool_call_id="inner1")]
+            )
+
+        async def inner() -> None:
+            agent = Agent(
+                FunctionModel(inner_reply), tools=_tools(), capabilities=output_limits()
+            )
+            result = await agent.run("go")
+            sizes.extend(len(str(p.content)) for p in _returns(result.all_messages()))
+
+        await asyncio.create_task(inner())
+        return "ok"
+
+    tools: list[Tool[None]] = [*_tools(), Tool(child, name="child", takes_ctx=True)]
+    store = spill_store.turn_store(tmp_path, AGENT_A, RID_A)
+    caps = [
+        *output_limits(store=store),
+        DirectCodeMode(sandboxed=tools),
+        CodeModeHints(),
+    ]
+    reply, _seen = _calls(("run_code", {"code": "await child()"}))
+    _run(reply, caps, tools)
+    assert sizes == [TOOL_RESULT_CHARS]
+
+
+def test_indented_json_above_the_band_is_reduced(tmp_path: Path) -> None:
+    """S1: the serializer makes the data shorter than the band, but the
+    original text reaches it, so the bands act on the original text."""
+    rows = [{"a": i, "b": "x"} for i in range(300)]
+    pretty = json.dumps(rows, indent=2)
+    compact = sum(len(json.dumps(r)) + 1 for r in rows)
+    assert compact < TOOL_RESULT_CHARS < len(pretty)
+
+    async def indented(ctx: RunContext[None]) -> str:
+        return pretty
+
+    store = spill_store.turn_store(tmp_path, AGENT_A, RID_A)
+    reply, _seen = _calls(("indented", {}))
+    messages = _run(
+        reply,
+        output_limits(store=store),
+        [Tool(indented, name="indented", takes_ctx=True)],
+    )
+    (result,) = _returns(messages)
+    text = str(result.content)
+    assert text.startswith("[Tool output too large"), text[:80]
+    assert len(text) < TOOL_RESULT_CHARS
+
+
+def _stored(tmp_path: Path, text: str) -> LocalFileOverflowStore:
+    store = spill_store.turn_store(tmp_path, AGENT_A, RID_A)
+    folder = spill_store.turn_folder(tmp_path, AGENT_A, RID_A) / "run"
+    folder.mkdir(parents=True)
+    (folder / "c1.0").write_text(text)
+    return store
+
+
+def _read(store: LocalFileOverflowStore, name: str, args: dict[str, Any]) -> str:
+    reply, _seen = _calls((name, {"handle": "run/c1.0", **args}))
+    (result,) = _returns(_run(reply, output_limits(store=store)))
+    return str(result.content)
+
+
+LONG_LINES = "".join(f"line {i:03d} " + "x" * 90 + "\n" for i in range(400))
+
+
+def test_a_spill_read_stays_below_the_band(tmp_path: Path) -> None:
+    """S2: the harness allows a spill read of 50,000 characters. hagent cuts
+    each page to whole lines below the band, and the note names the next
+    offset of a forward line read."""
+    store = _stored(tmp_path, LONG_LINES)
+    first = _read(store, READ_TOOL_NAME, {})
+    assert len(first) <= TOOL_RESULT_CHARS
+    body = first.split("\n")[1:-1]
+    shown = len(body)
+    assert 0 < shown < 200
+    assert body[-1].startswith(f"line {shown - 1:03d} ")
+    assert f"Read on with offset={shown}," in first
+    nxt = _read(store, READ_TOOL_NAME, {"offset": shown})
+    assert nxt.split("\n")[1].startswith(f"line {shown:03d} ")
+    raw = _read(store, READ_TOOL_NAME, {"unit": "bytes", "limit": 50_000})
+    assert len(raw) <= TOOL_RESULT_CHARS
+    grep = _read(store, GREP_TOOL_NAME, {"pattern": "line", "max_matches": 200})
+    assert len(grep) <= TOOL_RESULT_CHARS
+    assert "narrower pattern" in grep
+    back = _read(store, READ_TOOL_NAME, {"from_end": True})
+    assert len(back) <= TOOL_RESULT_CHARS
+    assert "offset=" not in back.split("\n")[-1]
+
+
+def test_a_spill_read_of_one_long_line_is_cut(tmp_path: Path) -> None:
+    store = _stored(tmp_path, "y" * 30_000 + "\n")
+    text = _read(store, READ_TOOL_NAME, {})
+    assert len(text) <= TOOL_RESULT_CHARS
+    assert 'unit="bytes"' in text.split("\n")[-1]
+
+
+def test_a_small_spill_read_is_unchanged(tmp_path: Path) -> None:
+    store = _stored(tmp_path, "one\ntwo\n")
+    text = _read(store, READ_TOOL_NAME, {})
+    assert "hagent:" not in text
+    assert text.endswith("one\ntwo")
+
+
+def test_clear_all_removes_the_spill_folders_of_all_agents(tmp_path: Path) -> None:
+    for agent in (AGENT_A, AGENT_B):
+        (spill_store.turn_folder(tmp_path / "s", agent, RID_A) / "run").mkdir(
+            parents=True
+        )
+    spill_store.clear_all(tmp_path / "s")
+    assert not (tmp_path / "s").exists()
+    spill_store.clear_all(tmp_path / "s")

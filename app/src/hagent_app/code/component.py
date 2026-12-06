@@ -65,7 +65,7 @@ from hagent_app.code.guard_service import (
 from hagent_app.code.message_model import MODEL_KEY
 from hagent_app.code.runtime import CodeOutcome, CodeRuntime, RuntimeParts, quota_of
 from hagent_app.code.runtree import remove_others
-from hagent_app.code.spill_store import SPILL_FOLDER
+from hagent_app.code.spill_store import SPILL_FOLDER, clear_all
 from hagent_app.code.waker import (
     DIRTY_CHECK_SECONDS,
     SCHEDULE_CHECK_SECONDS,
@@ -502,6 +502,11 @@ class CodeComponent:
         self._track(self._after_connect(ctx))
         waker = self._waker
         runner = self._make_runner(ctx)
+        if runner is not None and runner.parts.spill_root is not None:
+            # The spill folders of the last app run (TASK-173): no turn runs
+            # before the waker has its starter.
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(clear_all, runner.parts.spill_root)
         if runner is not None:
             # The reasons that arrive during a turn join it (TASK-80.3).
             runner.parts.inbox = waker.deliver

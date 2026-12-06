@@ -22,7 +22,10 @@ Rules:
 - **Lifetime.** The runner removes the folder of a turn when the turn ends
   (``clear``). ``prune`` removes the turn folders of the agent that are
   older than ``RETENTION`` at the start of a turn: a crash can skip
-  ``clear``. A handle of an earlier turn then gets the harness answer "no
+  ``clear``. At app start, the component removes the spill folders of all
+  agents (``clear_all``): no turn runs then, and an agent that the
+  operator deleted after a crash has no next turn to prune its folder. A
+  handle of an earlier turn then gets the harness answer "no
   stored tool result", and the work log (TASK-167) still holds the full
   result.
 - The store makes its folders only at the first spill, so a turn with no
@@ -91,6 +94,12 @@ def _remove(folder: Path) -> None:
 def clear(root: Path, agent_id: str, rid: str) -> None:
     """Remove the spill folder of the turn ``rid`` of ``agent_id``."""
     _remove(turn_folder(root, agent_id, rid))
+
+
+def clear_all(root: Path) -> None:
+    """Remove the spill folders of all agents. Call it only when no turn
+    runs: at app start."""
+    _remove(root)
 
 
 def prune(

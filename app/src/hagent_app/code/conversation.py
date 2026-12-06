@@ -204,6 +204,7 @@ from hagent_app.code.capabilities import (
     PURPOSE_JUDGE,
     PURPOSE_SMART_SEARCH,
     PURPOSE_SUB_AGENT,
+    RUN_CODE_CALL,
     TOOL_RESULT_CHARS,
     TOOL_RETRIES,
     CapabilityParts,
@@ -1878,10 +1879,14 @@ class ConversationRunner:
         invocation = current_invocation.set(rid)
         shapes = _TurnShapes(agent.id)
         recorder = current_shapes.set(shapes)
+        # A turn that a tool of another turn starts (``peer.send``) copies
+        # its context: no run_code mark of that turn holds here (TASK-173).
+        mark = RUN_CODE_CALL.set(None)
         await self._spills(spill_store.prune, agent.id, keep=rid)
         try:
             return await self._turn(agent, wake, turn_id, rid, shapes)
         finally:
+            RUN_CODE_CALL.reset(mark)
             # The spill store lives for one turn (TASK-173).
             await asyncio.shield(self._spills(spill_store.clear, agent.id, rid))
             current_shapes.reset(recorder)

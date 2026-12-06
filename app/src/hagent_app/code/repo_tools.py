@@ -111,7 +111,7 @@ READ_FILE_DESCRIPTION = (
 )
 READ_LIMIT_DESCRIPTION = (
     f"The most lines to return. Default {DEFAULT_READ_LINES}; at most "
-    f"{MAX_READ_LINES}. A long read can also stop at the character limit."
+    f"{MAX_READ_LINES}. A read also stops at {MAX_READ_CHARS:,} characters."
 )
 SEARCH_FILES_DESCRIPTION = (
     "Search file contents for exact text or a regular expression. It "
@@ -243,7 +243,7 @@ def read_header(text: str) -> str:
         body[-1] = (
             f"... ({more['more']} more lines. Read on with offset={more['next']}, "
             f"or read the part that you need with offset and limit (a read "
-            f"stops at {MAX_READ_CHARS} characters).)\n"
+            f"stops at {MAX_READ_CHARS:,} characters).)\n"
         )
     return out + "".join(body)
 
