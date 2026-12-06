@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.58
+
+- Diagnostics: the app now checks its event loop every 0.25 s. When the loop runs nothing for 2 s (a stall), the app log gets one warning with the stack of the blocked call, and one more warning with the stall length when the loop runs again. Each record starts with `loop stall`. When the watch thread itself wakes late, the record says that a call held the GIL, or the process did not run (swap, CPU limit). For a held GIL, the Python `faulthandler` writes the stack of each thread to the log after 10 s.
+- Diagnostics: the new route `GET api/diagnostics/memory` gives the memory (RSS, PSS and swap) of each process of the app container, with the agent of each code worker and sandbox process, the split of the container memory into anonymous memory and file cache, and the memory pressure and CPU throttle figures of the container. `GET api/diagnostics` gives the loop delay and the last stalls. `PATCH api/diagnostics` changes the stall threshold and turns the Python allocation trace (tracemalloc) on or off until the next restart. With the trace on, the memory report lists the Python source lines that hold the most memory and the lines whose memory grew most since the previous report.
+- Settings: the new Diagnostics section shows the loop delay and the last stall, and reads the memory report on request.
+
 ## 0.5.57
 
 - Code agents: `read_file` without `limit` now returns at most 100 lines, down from 200. A read with `limit` is unchanged.
