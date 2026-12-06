@@ -56,10 +56,10 @@ backup_post: /opt/venv/bin/python -m hagent_app.backup post
 # live for one turn and hold copies of tool results, so the backup leaves
 # them out too. The Python environments of the code agents (/data/envs) and
 # the uv download cache (/data/uv-cache) held about 9 GB on one
-# installation. The app builds
-# them again from the approved environment files in the database, so the
-# backup leaves them out (TASK-178). The database files and their WAL files
-# stay in the backup: a backup of a stopped app needs them.
+# installation. The app builds them again from the approved environment
+# files in the database, so the backup leaves them out (TASK-178). The
+# database files and their WAL files stay in the backup: a backup of a
+# stopped app needs them.
 backup_exclude:
   - "*/workspaces"
   - "*/workspaces/*"

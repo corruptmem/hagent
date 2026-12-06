@@ -14,6 +14,7 @@ import dataclasses
 import errno
 import json
 import os
+import shutil
 import stat
 import statistics
 import time
@@ -26,6 +27,7 @@ from hagent_app.agents.models import Agent
 from hagent_app.app import AppContext
 from hagent_app.code import records
 from hagent_app.code import worker as worker_module
+from hagent_app.code.component import _reload_for_build
 from hagent_app.code.contract import (
     MAX_ATTENTION_CHARS,
     ReturnedValue,
@@ -1448,7 +1450,7 @@ async def test_a_start_with_no_build_builds_first_and_runs(tmp_path: Path) -> No
             # (``on_built``) while the start goes on.
             reloads.append(
                 asyncio.get_running_loop().create_task(
-                    made[0].runtime.reload(agent_id, "environment")
+                    _reload_for_build(made[0].runtime, agent_id)
                 )
             )
         return build
@@ -1465,13 +1467,38 @@ async def test_a_start_with_no_build_builds_first_and_runs(tmp_path: Path) -> No
         assert outcome.ok, outcome.record
         assert outcome.record.build == "b-test"
         assert asked == [agent.id]
-        assert [await t for t in reloads] in (["no_worker"], ["reloaded"])
+        # The reload runs before the start adopts its worker (``no_worker``)
+        # or after it (``current``: the worker runs on the new build).
+        assert [await t for t in reloads] in (["no_worker"], ["current"])
         # A build in force needs no new build.
         outcome = await rig.invoke(agent, "inv-2", source="event")
         assert outcome.ok, outcome.record
         assert asked == [agent.id]
     finally:
         await rig.close()
+
+
+async def test_the_reload_after_a_build_skips_a_worker_on_that_build(
+    rig: Rig,
+) -> None:
+    """TASK-178: the reload after a good build keeps a live worker that
+    already runs on the new build, and reloads one on an older build."""
+    agent = await rig.add_agent()
+    rig.handler(agent, code("def handle(inv):\n    return {}\n"))
+    outcome = await rig.invoke(agent, source="event")
+    assert outcome.ok, outcome.record
+    first = rig.runtime.worker(agent.id)
+    assert first is not None
+    assert await _reload_for_build(rig.runtime, agent.id) == "current"
+    assert rig.runtime.worker(agent.id) is first
+    newer = rig.builds[agent.id].with_name("b-newer")
+    shutil.copytree(rig.builds[agent.id], newer, symlinks=True)
+    rig.builds[agent.id] = newer
+    assert await _reload_for_build(rig.runtime, agent.id) == "reloaded"
+    second = rig.runtime.worker(agent.id)
+    assert second is not None
+    assert second is not first
+    assert second.build == newer
 
 
 async def test_a_failed_build_on_demand_keeps_the_start_error(tmp_path: Path) -> None:

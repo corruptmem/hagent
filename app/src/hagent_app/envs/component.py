@@ -118,6 +118,14 @@ class EnvsComponent:
             removed = await service.cleanup()
             if removed:
                 _LOG.info("removed %d half-built environment folders", removed)
+            # The agents with recent invocations get their build first: after
+            # a restore no agent has an environment (TASK-178). Imported
+            # here: the code package imports this package (import cycle).
+            from hagent_app.code import records  # noqa: PLC0415
+
+            recent = await self._ctx.db.run(records.recent_agents)
+            rank = {agent_id: i for i, agent_id in enumerate(recent)}
+            agents.sort(key=lambda agent_id: rank.get(agent_id, len(rank)))
             self._track(
                 asyncio.get_running_loop().create_task(self._first(agents, retry=retry))
             )

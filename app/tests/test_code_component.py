@@ -50,6 +50,20 @@ class FakeCtx:
 class FakeEnvService:
     builder: EnvBuilder
     on_built: list[Any] = field(default_factory=list)
+    asked: list[str] = field(default_factory=list)
+    error: Exception | None = None
+
+    async def build(self, agent_id: str) -> str:
+        """Make the build ``b-one`` in force, or raise ``error``."""
+        self.asked.append(agent_id)
+        if self.error is not None:
+            raise self.error
+        folder = self.builder.folder(agent_id)
+        (folder / "b-one").mkdir(parents=True, exist_ok=True)
+        (folder / "b-one" / "pyvenv.cfg").write_text("version_info = 3.14.0\n")
+        (folder / CURRENT).unlink(missing_ok=True)
+        (folder / CURRENT).symlink_to("b-one")
+        return "built"
 
 
 @dataclass
@@ -159,6 +173,37 @@ async def test_the_build_comes_from_the_current_link(
     finally:
         await code.stop()
     assert envs.service.on_built == []
+
+
+async def test_each_runner_builds_a_missing_environment_on_demand(
+    tmp_path: Path, db: Database
+) -> None:
+    """TASK-178: the worker starts, the one-off runs and the test runs share
+    one hook ``ensure_build``. It builds through the environment service and
+    gives the new build. An error of the service gives ``None``."""
+    flag = [True]
+    code, envs = component(tmp_path, flag)
+    ctx = FakeCtx(db, FakeHA())
+    await code.start(ctx)  # type: ignore[arg-type]
+    try:
+        runtime = code.runtime
+        assert runtime is not None
+        ensure = runtime.parts.ensure_build
+        assert ensure is not None
+        oneoff = code._oneoff_runner
+        assert oneoff is not None
+        assert oneoff.parts.ensure_build is ensure
+        files = code._file_tools(ctx)  # type: ignore[arg-type]
+        assert files.tests().parts.ensure_build is ensure
+        folder = envs.service.builder.folder(AGENT)
+        assert await ensure(AGENT) == folder / "b-one"
+        assert envs.service.asked == [AGENT]
+        (folder / CURRENT).unlink()
+        envs.service.error = RuntimeError("the build broke")
+        assert await ensure(AGENT) is None
+        assert envs.service.asked == [AGENT, AGENT]
+    finally:
+        await code.stop()
 
 
 async def test_turning_the_flag_off_stops_each_worker(

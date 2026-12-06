@@ -121,6 +121,17 @@ def _model_choice(value: object) -> dict[str, Any] | None:
     return dict(value) if isinstance(value, Mapping) else None
 
 
+async def _reload_for_build(runtime: CodeRuntime, agent_id: str) -> str:
+    """Reload the worker of ``agent_id`` after a new build. Skip the reload
+    when the live worker already runs on the new build: a start that built
+    on demand (TASK-178) can adopt its worker before this task runs."""
+    worker = runtime.worker(agent_id)
+    build = runtime.parts.build(agent_id)
+    if worker is not None and build is not None and worker.build == build:
+        return "current"
+    return await runtime.reload(agent_id, "environment")
+
+
 IDLE_CHECK_SECONDS = 15.0
 # The longest wait for HA to finish its boot before the first starts.
 RUNNING_WAIT_SECONDS = 600.0
@@ -940,4 +951,4 @@ class CodeComponent:
     def _on_built(self, agent_id: str) -> None:
         runtime = self._runtime
         if runtime is not None and runtime.enabled():
-            self._track(runtime.reload(agent_id, "environment"))
+            self._track(_reload_for_build(runtime, agent_id))

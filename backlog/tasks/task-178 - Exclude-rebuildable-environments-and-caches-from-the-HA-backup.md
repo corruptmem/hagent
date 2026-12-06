@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-06 17:12'
-updated_date: '2026-12-06 17:28'
+updated_date: '2026-12-06 18:32'
 labels: []
 dependencies: []
 type: bug
@@ -44,10 +44,14 @@ The hagent app data holds per-agent Python environments (envs/, current and prev
 Excluded */envs, */envs/*, */uv-cache, */uv-cache/* (test_app_package checks both Supervisor rules). EnvBuilder.current needs pyvenv.cfg; _switch makes no previous link to a missing build. The previous link is only a keep-alive for running workers: no rollback reads it (package changes and client updates build from the approved files in the DB). New ensure_build hook (RuntimeParts, OneOffParts, TestRunParts) calls EnvService.build(retry=False) under the build lock, so an invocation after a restore waits for the build instead of environment_missing. Tests: test_code_envs (restore at start, restore with real uv, incomplete build), test_code_runtime (build on demand, failed build keeps error), test_app_package. Touched test files: 347 passed, 5 root-only skips; ruff and mypy clean.
 
 Review follow-up: a reload after a build on demand (on_built) could run _clean while the start made its run tree, before the worker entered slot.starting. New _Slot.making count: _clean removes nothing while a start makes its run tree (test_no_run_folder_goes_while_a_start_makes_its_run_tree). _start split into _sync_run_tree and _report_restored for the statement limit. Rollback check: no code reads the stored build name or the previous link to pick a build; guardrails/rollback is the pipeline rollback only. Wider run of all test files that use the builder, the envs component or the code parts: 839 passed, 6 skipped.
+
+Review round 2: EnvService.build tries a failed digest again on demand when the agent has no build in force, at most once each RETRY_MISSING_SECONDS (600 s). The time is in memory (EnvService.monotonic, _failed_at); no schema change. An agent with a build in force keeps failed_before. The start builds the agents with recent invocations first (records.recent_agents). The on_built reload skips a live worker that already runs on the new build (_reload_for_build). New tests: retry after a failed start build (fake clock), start order, ensure_build in one-off runs, test runs and the component wiring (with the exception path), reload skip. DOCS.md, design.md and the changelog say that a failed build tries again after 10 minutes. Touched test files: 322 passed, 5 skipped; ruff and mypy clean.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
 The HA backup leaves out /data/envs and /data/uv-cache. The app builds a missing or incomplete environment at start and on demand before code runs. Verified with the touched test files (simulated restore, real uv rebuild, runtime build on demand); no live restore.
+
+A failed build after a restore tries again on demand after 10 minutes, so a temporary network failure does not stop an agent until the next app start.
 <!-- SECTION:FINAL_SUMMARY:END -->
