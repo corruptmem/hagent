@@ -1,0 +1,29 @@
+---
+id: TASK-168
+title: >-
+  Light default model for code agent jobs; no prompt cache for the trajectory
+  judge
+status: To Do
+assignee: []
+created_date: '2026-12-06 02:25'
+labels:
+  - code-agents
+  - cost
+dependencies: []
+priority: high
+ordinal: 211000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Cost analysis 29 Nov to 6 Dec: the trajectory judge spent 10.04 of 10.82 USD on cache writes and never read the cache; compaction cost 21.59 USD, mostly uncached input on the chat model. All live code agents leave models.jobs unset, so every job runs on the chat model (gpt-6.2-sol medium). The operator wants gpt-6-luna with reasoning effort low as the default for the trajectory judge, compaction, summaries and the other jobs that do not need a heavy model, and no prompt cache for the trajectory judge.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 An installation setting gives the default model of each code agent job when models.jobs leaves it unset; its default is gpt-6-luna, reasoning effort low, for compaction, chat_compaction, trajectory_judge, smart_search and file_understanding. advisor and goal_verify keep the chat model by default (they judge correctness); the notes say why.
+- [ ] #2 An explicit models.jobs value in agent.toml still wins; allowed_models still applies, and a default that allowed_models refuses falls back to the chat model with a log line.
+- [ ] #3 The trajectory judge sends no prompt cache request (no cache write premium); a test proves it.
+- [ ] #4 The budget reservation uses the job model's price; docs/api.md, docs/design.md, the settings help and the UI that shows job models match; a changelog fragment exists.
+<!-- AC:END -->
