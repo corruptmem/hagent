@@ -42,6 +42,8 @@ from hagent_app.storage.modes import secure_data_folder
 from hagent_app.tools import ToolsComponent
 
 if TYPE_CHECKING:
+    from hagent_app.providers.meter import DueHold, SpentBudget
+    from hagent_app.providers.service import ProvidersComponent
     from hagent_app.router import RouterComponent
 
 _LOG = logging.getLogger(__name__)
@@ -78,6 +80,26 @@ class Component(Protocol):
 
     async def stop(self) -> None:
         """Stop the component and release its resources."""
+
+
+class _LazyHolds:
+    """The budget holds of the meter for the waker (TASK-164). The meter
+    exists only after the providers start, so each call reads it then."""
+
+    def __init__(self, providers: ProvidersComponent) -> None:
+        self._providers = providers
+
+    async def due_holds(self) -> list[DueHold]:
+        return await self._providers.meter.due_holds()
+
+    async def payers(self, agent_id: str) -> list[str | None]:
+        return await self._providers.meter.payers(agent_id)
+
+    async def spent_budgets(self, agent_id: str) -> Sequence[SpentBudget]:
+        return await self._providers.meter.spent_budgets(agent_id)
+
+    async def settle_hold(self, hold: DueHold, needed_pusd: int | None) -> bool | None:
+        return await self._providers.meter.settle_hold(hold, needed_pusd)
 
 
 def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
@@ -375,7 +397,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
 
     code.budget_left = agent_left
     code.operator_left = operator_left
-    code.holds = providers.meter
+    code.holds = _LazyHolds(providers)
     code.cache_table = providers.cache_table
 
     link = LinkComponent(
