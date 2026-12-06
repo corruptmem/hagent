@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.54
+
+- The UI shows the plan apart from the goal. `/goal` shows only the goal: its text, done criteria, status, verdicts and blocker. The new `/plan` view shows the plan steps, their status and their waits, with the count of completed plan steps. It works with the goal capability off. The new route `GET api/agents/{id}/conversation/plan` gives the plan; the goal route keeps `milestones` and `progress` for compatibility.
+
+- The steps of a turn group the goal tools ("Worked on the goal") apart from the plan tools ("Updated the plan"). The UI says "plan step", never "milestone". The help of the Planning capability now says that the plan persists across turns. A stalled goal now gives the reason "no plan step completed in N turns".
+
 ## 0.5.53
 
 - The chat names more notes of the app in the steps of a turn: plan reminder, memory snapshot, repeated tool call, new wake reasons and an answer sent back to the agent. An empty memory snapshot does not show.
