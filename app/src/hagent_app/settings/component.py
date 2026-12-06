@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
-from hagent_app.agents.definition import ModelJob, ModelRef
+from hagent_app.agents.definition import DefaultJob, ModelRef
 from hagent_app.agents.prompts import PromptName
 from hagent_app.pins.notify import PinTargets
 from hagent_app.providers.allowed_models import DEFAULT_ALLOWED_MODELS, model_allowed
@@ -248,7 +248,7 @@ class SettingsComponent:
             {"provider": data["provider"], "model": data["model"]}
         )
 
-    def job_model(self, job: ModelJob) -> ModelRef | None:
+    def job_model(self, job: DefaultJob) -> ModelRef | None:
         """The ``job_models`` setting of the job ``job`` of code agents
         (TASK-168): the stored entry, else the built-in default (also before
         start). ``None`` when the entry is ``"chat"``: the job then uses the

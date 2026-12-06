@@ -6,6 +6,9 @@ A **job** is a part of a code turn that sends model calls of its own
 installation setting ``job_models``: a model, or ``"chat"`` for the chat
 model of the agent.
 
+The setting also has the key ``sub_agent``: the default model of a
+sub-agent when the agent names no model.
+
 ``JobDefaults`` gives the default of a job. A default model that the app
 cannot use falls back to the chat model, so that a narrowed list of allowed
 models or a missing API key does not stop each turn. The app logs one line
@@ -17,7 +20,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 
-from hagent_app.agents.definition import ModelJob, ModelRef
+from hagent_app.agents.definition import DefaultJob, ModelRef
 
 _LOG = logging.getLogger(__name__)
 
@@ -37,14 +40,14 @@ class JobDefaults:
 
     def __init__(
         self,
-        configured: Callable[[ModelJob], ModelRef | None],
+        configured: Callable[[DefaultJob], ModelRef | None],
         usable: Callable[[str, str], bool],
     ) -> None:
         self._configured = configured
         self._usable = usable
         self._warned: set[tuple[str, str, str]] = set()
 
-    def __call__(self, job: ModelJob) -> ModelRef | None:
+    def __call__(self, job: DefaultJob) -> ModelRef | None:
         ref = self._configured(job)
         if ref is None:
             return None
@@ -64,6 +67,6 @@ class JobDefaults:
         return None
 
 
-def no_defaults(_job: ModelJob) -> ModelRef | None:
+def no_defaults(_job: DefaultJob) -> ModelRef | None:
     """No installation default: each unset job uses the chat model."""
     return None

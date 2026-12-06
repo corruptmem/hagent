@@ -294,6 +294,7 @@ describe("settings", () => {
       smart_search: luna,
       file_understanding: luna,
       goal_verify: "chat",
+      sub_agent: luna,
     };
     const api = fakeApi((call) => {
       if (call.method === "GET" && call.path === "/api/settings")
@@ -314,6 +315,7 @@ describe("settings", () => {
       "gpt-6-luna",
     );
     expect(scope.getByLabelText("Advisor model")).toBeDisabled();
+    expect(scope.getByLabelText("Sub-agent model")).toHaveValue("gpt-6-luna");
     await userEvent.selectOptions(
       scope.getByLabelText("Trajectory judge model provider"),
       "chat",

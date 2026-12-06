@@ -34,7 +34,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from hagent_app.agents.definition import ModelJob, ModelRef
+from hagent_app.agents.definition import DefaultJob, ModelRef
 from hagent_app.agents.job_models import no_defaults
 from hagent_app.agents.models import Agent
 from hagent_app.agents.prompts import PromptSettings, effective_prompt
@@ -140,7 +140,7 @@ class EpochManager:
         # The stored prompt texts of the settings (task-26), or None.
         self.prompt_settings: PromptSettings | None = None
         # The installation default of each job model (TASK-168).
-        self.job_default: Callable[[ModelJob], ModelRef | None] = no_defaults
+        self.job_default: Callable[[DefaultJob], ModelRef | None] = no_defaults
 
     def _lock(self, agent_id: str) -> asyncio.Lock:
         return self._locks.setdefault(agent_id, asyncio.Lock())

@@ -30,7 +30,7 @@ from pydantic import (
 
 from hagent_app.agents.definition import (
     MAX_LIBRARY_SKILLS,
-    ModelJob,
+    DefaultJob,
     SandboxLimits,
     SkillName,
 )
@@ -85,22 +85,31 @@ DEFAULT_REFUSAL_FALLBACK_MODEL: dict[str, str] = {
 }
 REFUSAL_FALLBACK_OFF = "off"
 # The default model of each job of a code agent that models.jobs leaves
-# unset (TASK-168). "chat" uses the chat model of the agent. The advisor
-# and the goal verifier judge correctness, so they keep the chat model.
+# unset, and of a sub-agent with no named model (TASK-168). "chat" uses
+# the chat model of the agent. The goal verifier judges correctness, so it
+# keeps the chat model. The advisor is the stronger model that the agent
+# asks before a risky change, so it defaults to a model above the chat
+# model.
 JOB_CHAT = "chat"
 _LIGHT_JOB_MODEL: dict[str, str] = {
     "provider": "openai",
     "model": "gpt-6-luna",
     "reasoning_effort": "low",
 }
+_ADVISOR_MODEL: dict[str, str] = {
+    "provider": "openrouter",
+    "model": "anthropic/claude-opus-5.5",
+    "reasoning_effort": "high",
+}
 DEFAULT_JOB_MODELS: dict[str, dict[str, str] | str] = {
     "compaction": dict(_LIGHT_JOB_MODEL),
     "chat_compaction": dict(_LIGHT_JOB_MODEL),
-    "advisor": JOB_CHAT,
+    "advisor": dict(_ADVISOR_MODEL),
     "trajectory_judge": dict(_LIGHT_JOB_MODEL),
     "smart_search": dict(_LIGHT_JOB_MODEL),
     "file_understanding": dict(_LIGHT_JOB_MODEL),
     "goal_verify": JOB_CHAT,
+    "sub_agent": dict(_LIGHT_JOB_MODEL),
 }
 # The names of the settings in SettingsPatch, in display order.
 SETTING_NAMES = (
@@ -284,9 +293,10 @@ class SettingsPatch(_Strict):
     # The refusal fallback model of code agents (TASK-90): a model, or "off".
     refusal_fallback_model: DecisionModelEntry | Literal["off"] | None = None
     # TASK-168: the default model of each job of a code agent that
-    # ``models.jobs`` leaves unset: a model, or "chat". A job that the map
-    # does not name keeps its built-in default (``DEFAULT_JOB_MODELS``).
-    job_models: dict[ModelJob, JobModelEntry | Literal["chat"]] | None = None
+    # ``models.jobs`` leaves unset, and of a sub-agent (``sub_agent``): a
+    # model, or "chat". A job that the map does not name keeps its built-in
+    # default (``DEFAULT_JOB_MODELS``).
+    job_models: dict[DefaultJob, JobModelEntry | Literal["chat"]] | None = None
     # TASK-109: the models that agents may use, as patterns of
     # ``<provider>/<model>`` (``allowed_models.py``). ``None``: each model.
     allowed_models: (

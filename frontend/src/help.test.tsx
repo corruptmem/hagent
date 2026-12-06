@@ -184,11 +184,16 @@ function settings(): SettingsResponse {
       job_models: {
         compaction: LUNA,
         chat_compaction: LUNA,
-        advisor: "chat",
+        advisor: {
+          provider: "openrouter",
+          model: "anthropic/claude-opus-5.5",
+          reasoning_effort: "high",
+        },
         trajectory_judge: LUNA,
         smart_search: LUNA,
         file_understanding: LUNA,
         goal_verify: "chat",
+        sub_agent: LUNA,
       },
       allowed_models: ["*"],
       library_skills_default: ["agent-notes", "systematic-debugging"],

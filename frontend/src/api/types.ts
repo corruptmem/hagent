@@ -20,6 +20,10 @@ export type ModelJob =
   | "file_understanding"
   | "goal_verify";
 
+/** A key of the setting job_models (TASK-168): each job, and the default
+ * model of a sub-agent that names no model. */
+export type DefaultJob = ModelJob | "sub_agent";
+
 /** A reasoning effort of a chat or summary model (design section 16). */
 export type ReasoningEffort = "minimal" | "low" | "medium" | "high";
 /** A decision model. It takes no reasoning effort. */
@@ -792,7 +796,7 @@ export interface SettingValues {
    * unset (TASK-168): a model, or "chat" for the chat model. A job that
    * the map does not name keeps its built-in default. An older app has no
    * field. */
-  job_models?: Partial<Record<ModelJob, ModelRef | "chat">> | null;
+  job_models?: Partial<Record<DefaultJob, ModelRef | "chat">> | null;
   /** The installation list of allowed models (TASK-109): patterns of
    * `<provider>/<model>`, or null for each model. */
   allowed_models: string[] | null;

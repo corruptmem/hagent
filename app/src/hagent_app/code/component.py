@@ -87,7 +87,7 @@ from hagent_app.settings.model import (
 from hagent_app.tools.component import ToolsUnavailableError
 
 if TYPE_CHECKING:
-    from hagent_app.agents.definition import ModelJob, ModelRef
+    from hagent_app.agents.definition import DefaultJob, ModelRef
     from hagent_app.agents.models import Agent
     from hagent_app.app import AppContext
     from hagent_app.code.conversation import StallPins
@@ -172,7 +172,7 @@ class CodeComponent:
         # The installation default of each job model (TASK-168,
         # ``agents/job_models.py``). The default: no default, so each unset
         # job uses the chat model.
-        self.job_default: Callable[[ModelJob], ModelRef | None] = lambda _job: None
+        self.job_default: Callable[[DefaultJob], ModelRef | None] = lambda _job: None
         # The reasoning efforts that the catalogue lists for a model.
         self.model_efforts: Callable[[str, str], Sequence[str]] | None = None
         self._sandbox = sandbox

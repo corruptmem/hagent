@@ -194,6 +194,7 @@ from pydantic_ai_harness.step_persistence import (
 from pydantic_ai_harness.system_reminders import Reminder, SystemReminders
 from pydantic_ai_harness.warn_on_cache_busts import WarnOnCacheBusts
 
+from hagent_app.agents.definition import SUB_AGENT_JOB
 from hagent_app.agents.service import AgentReader
 from hagent_app.code import turn_rows
 from hagent_app.code.capabilities import (
@@ -321,7 +322,12 @@ if TYPE_CHECKING:
     from pydantic_ai.models import Model, ModelRequestContext
     from pydantic_ai.workspaces import CommandResult
 
-    from hagent_app.agents.definition import AgentDefinition, ModelJob, ModelRef
+    from hagent_app.agents.definition import (
+        AgentDefinition,
+        DefaultJob,
+        ModelJob,
+        ModelRef,
+    )
     from hagent_app.agents.models import Agent
     from hagent_app.code.oneoff import OneOffRunner
     from hagent_app.code.runtime import CodeRuntime
@@ -1420,7 +1426,7 @@ class ConversationParts:
     guard: Callable[[], GuardChecker | None] = lambda: None
     pins: StallPins | None = None
     refusal_fallback: Callable[[], ModelRef | None] = lambda: None
-    job_default: Callable[[ModelJob], ModelRef | None] = lambda _job: None
+    job_default: Callable[[DefaultJob], ModelRef | None] = lambda _job: None
     # The cache window of the refusal fallback model (``WarmFallback``).
     refusal_window: Callable[[Model], timedelta] = cache_window
     # The lifetime table of the providers, for the cost model of the cache
@@ -2979,10 +2985,19 @@ class ConversationRunner:
             return PurposeModel(plain, PURPOSE_SUB_AGENT)
 
         helpers = flags.sub_agents or flags.dynamic_workflow
+        # TASK-168: a sub-agent with no named model runs on the installation
+        # default ``sub_agent``, else on the chat model.
+        sub_default = self.parts.job_default(SUB_AGENT_JOB)
         helper_model = (
-            retrying_like(chat, sub_model(definition.models.chat)) if helpers else None
+            retrying_like(chat, sub_model(sub_default or definition.models.chat))
+            if helpers
+            else None
         )
-        sub_models = model_menu(definition, sub_model) if flags.sub_agents else {}
+        sub_models = (
+            model_menu(definition, sub_model, default=sub_default)
+            if flags.sub_agents
+            else {}
+        )
 
         goal_on = goal is not None and goal.has_operator
         # A done goal keeps the plain chat rule: no goal work is open.

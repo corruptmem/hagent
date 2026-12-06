@@ -15,7 +15,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
-from hagent_app.agents.definition import AgentDefinition, ModelJob, ModelRef
+from hagent_app.agents.definition import AgentDefinition, DefaultJob, ModelRef
 from hagent_app.agents.job_models import JobDefaults
 from hagent_app.code.capabilities import PURPOSE_JUDGE
 from hagent_app.providers.cache import NO_CACHE, CacheEntry, no_cache_settings
@@ -23,6 +23,7 @@ from hagent_app.settings.component import SettingsComponent
 from hagent_app.settings.model import DEFAULT_JOB_MODELS
 from hagent_app.turns.summaries import summary_model_ref
 from helpers.code import CODE_DEFINITION
+from helpers.code import PLAIN_CAPABILITIES as PLAIN
 from helpers.fake_providers import Reply, fixture, route
 from helpers.providers_env import ProvidersEnv
 from pydantic_ai import Agent
@@ -35,6 +36,9 @@ __all__ = ["env", "rig"]
 
 StartEnv = Callable[..., Awaitable[ProvidersEnv]]
 LUNA = ModelRef(provider="openai", model="gpt-6-luna", reasoning_effort="low")
+OPUS = ModelRef(
+    provider="openrouter", model="anthropic/claude-opus-5.5", reasoning_effort="high"
+)
 NANO = {"provider": "openai", "model": "gpt-5-nano"}
 
 
@@ -56,8 +60,9 @@ def test_the_definition_wins_then_the_default_then_the_chat_model() -> None:
 
 
 def test_the_built_in_defaults() -> None:
-    """AC #1: gpt-6-luna, effort low, for the light jobs; the advisor and
-    the goal verifier keep the chat model."""
+    """AC #1, #5 and #6: gpt-6-luna, effort low, for the light jobs and for
+    a sub-agent; Claude Opus 5.5, effort high, for the advisor; the chat
+    model for the goal verifier."""
     settings = SettingsComponent()
     for job in (
         "compaction",
@@ -65,9 +70,10 @@ def test_the_built_in_defaults() -> None:
         "trajectory_judge",
         "smart_search",
         "file_understanding",
+        "sub_agent",
     ):
         assert settings.job_model(job) == LUNA, job
-    assert settings.job_model("advisor") is None
+    assert settings.job_model("advisor") == OPUS
     assert settings.job_model("goal_verify") is None
     assert set(DEFAULT_JOB_MODELS) == {
         "compaction",
@@ -77,6 +83,7 @@ def test_the_built_in_defaults() -> None:
         "smart_search",
         "file_understanding",
         "goal_verify",
+        "sub_agent",
     }
 
 
@@ -138,7 +145,10 @@ async def test_the_setting_replaces_a_default(env: Env) -> None:
         "model": "gpt-6-luna",
         "reasoning_effort": "low",
     }
-    assert view["defaults"]["job_models"]["advisor"] == "chat"
+    assert view["defaults"]["job_models"]["goal_verify"] == "chat"
+    assert view["defaults"]["job_models"]["advisor"]["model"] == (
+        "anthropic/claude-opus-5.5"
+    )
 
 
 async def test_the_setting_refuses_an_unknown_model(env: Env) -> None:
@@ -283,7 +293,7 @@ def _recording(rig: Rig) -> list[tuple[ModelRef, str | None]]:
     return seen
 
 
-def _light(job: ModelJob) -> ModelRef | None:
+def _light(job: DefaultJob) -> ModelRef | None:
     return None if job in {"advisor", "goal_verify"} else LUNA
 
 
@@ -344,3 +354,87 @@ def test_the_judge_purpose_is_the_trajectory_judge() -> None:
     from hagent_app.code.conversation import PURPOSE_JOBS  # noqa: PLC0415
 
     assert PURPOSE_JOBS[PURPOSE_JUDGE] == "trajectory_judge"
+
+
+# ------------------------------------------------------------ advisor (AC #5)
+
+
+async def test_an_unusable_advisor_default_falls_back(env: Env) -> None:
+    """A narrowed allowed_models list refuses the advisor default: the
+    advisor then runs on the chat model."""
+    providers = env.providers
+
+    def usable(provider: str, model: str) -> bool:
+        return providers.model_known(provider, model) and providers.model_allowed(
+            provider, model
+        )
+
+    defaults = JobDefaults(env.settings.job_model, usable)
+    assert defaults("advisor") == OPUS
+    await env.request("PATCH", "/api/settings", {"allowed_models": ["openai/*"]})
+    assert defaults("advisor") is None
+    assert _code().models.job("advisor", defaults("advisor")) == _code().models.chat
+
+
+def test_the_advisor_is_always_visible_with_its_guidance() -> None:
+    from hagent_app.code import capabilities as caps  # noqa: PLC0415
+
+    assert "advisor" in caps.EAGER_TOOLS
+    assert "advisor" not in caps.TOOL_SEARCH_DESCRIPTION
+    text = caps.ADVISOR_GUIDANCE
+    for part in ("irreversible", "two attempts", "no clear winner"):
+        assert part in text
+
+
+def _guidance(flags: dict[str, bool]) -> list[str]:
+    from hagent_app.agents.definition import Capabilities  # noqa: PLC0415
+    from hagent_app.code import capabilities as caps  # noqa: PLC0415
+    from test_code_capabilities import _parts  # noqa: PLC0415
+
+    parts = _parts(Capabilities(**{**PLAIN, **flags}))
+    return [
+        c.text for c in caps.turn_capabilities(parts) if isinstance(c, caps.Guidance)
+    ]
+
+
+def test_the_guidance_comes_with_its_capability() -> None:
+    from hagent_app.code import capabilities as caps  # noqa: PLC0415
+
+    assert _guidance({"advisor": True}) == [caps.ADVISOR_GUIDANCE]
+    assert _guidance({"sub_agents": True}) == [caps.SUB_AGENT_GUIDANCE]
+    assert _guidance({}) == []
+
+
+# ------------------------------------------------------------ sub-agents (AC #6)
+
+
+def test_the_menu_puts_the_sub_agent_default_first() -> None:
+    from hagent_app.code import capabilities as caps  # noqa: PLC0415
+    from pydantic_ai.models.test import TestModel  # noqa: PLC0415
+
+    d = _code()
+    menu = caps.model_menu(d, lambda _ref: TestModel(), default=LUNA)
+    keys = list(menu)
+    assert keys[0] == "openai/gpt-6-luna"
+    assert menu[keys[0]].description == caps.MENU_NOTE_DEFAULT
+    assert menu[keys[1]].description == caps.MENU_NOTE_CHAT
+    # No default: the chat model alone is no choice.
+    assert caps.model_menu(d, lambda _ref: TestModel()) == {}
+
+
+async def test_a_sub_agent_with_no_named_model_runs_on_the_default(
+    rig: Rig,
+) -> None:
+    seen = _recording(rig)
+    rig.runner.parts.job_default = _light
+    agent = await rig.agent(capabilities={**PLAIN, "sub_agents": True})
+    outcome = await rig.turn(agent)
+    assert outcome.ok, outcome.error
+    # The helper model and the menu entry of the default.
+    assert [ref for ref, _ in seen].count(LUNA) >= 1
+    plain = rig.runner.parts.job_default
+    rig.runner.parts.job_default = lambda _job: None
+    seen.clear()
+    await rig.turn(agent)
+    assert LUNA not in [ref for ref, _ in seen]
+    rig.runner.parts.job_default = plain

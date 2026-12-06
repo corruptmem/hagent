@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from pydantic_ai.models import Model
 
-from hagent_app.agents.definition import ModelJob, ModelRef
+from hagent_app.agents.definition import DefaultJob, ModelRef
 from hagent_app.agents.job_models import no_defaults
 from hagent_app.agents.models import Agent
 from hagent_app.agents.prompts import PromptSettings
@@ -92,7 +92,7 @@ class TurnsComponent:
         # The installation default of each job model of a code agent
         # (TASK-168, ``agents/job_models.py``): the epoch summary of a code
         # agent uses the default of ``chat_compaction``.
-        self.job_default: Callable[[ModelJob], ModelRef | None] = no_defaults
+        self.job_default: Callable[[DefaultJob], ModelRef | None] = no_defaults
         # The ``tool_result_threshold_chars`` setting (task-37).
         self.tool_result_threshold: Callable[[], int | None] | None = None
         self.tool_result_retention: Callable[[], int | None] | None = None

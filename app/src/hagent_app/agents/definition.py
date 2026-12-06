@@ -218,6 +218,14 @@ type ModelJob = Literal[
 ]
 
 
+# TASK-168: the keys of the installation setting ``job_models``: each job,
+# and ``sub_agent``, the default model of a sub-agent of ``delegate_task``
+# (and of a workflow helper) when the agent names no model. A definition
+# has no ``sub_agent`` job: the agent chooses a model at each delegation.
+SUB_AGENT_JOB: Literal["sub_agent"] = "sub_agent"
+type DefaultJob = ModelJob | Literal["sub_agent"]
+
+
 class ModelJobs(_Model):
     """The model of each job of a code agent (TASK-143).
 

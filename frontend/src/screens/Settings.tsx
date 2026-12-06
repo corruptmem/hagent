@@ -20,7 +20,7 @@ import {
   type DecisionModelRef,
   type EmbeddingModel,
   type HaUser,
-  type ModelJob,
+  type DefaultJob,
   type PinNotifySettings,
   type ModelRef,
   type PriceOverride,
@@ -1663,8 +1663,9 @@ function CodeAgents({ data }: { data: SettingsResponse }) {
 
 // -------------------------------------------------------- job models
 
-/** The jobs of a code agent (TASK-143), in the order of the API. */
-const JOBS: readonly ModelJob[] = [
+/** The jobs of a code agent (TASK-143), in the order of the API, and the
+ * sub-agent default (TASK-168). */
+const JOBS: readonly DefaultJob[] = [
   "compaction",
   "chat_compaction",
   "advisor",
@@ -1672,7 +1673,9 @@ const JOBS: readonly ModelJob[] = [
   "smart_search",
   "file_understanding",
   "goal_verify",
+  "sub_agent",
 ];
+const SUB_AGENT_LABEL = "Sub-agent model";
 
 /** The choice of one job: the chat model, or a model of a provider. */
 interface JobRow {
@@ -1714,17 +1717,19 @@ function JobModels({ data }: { data: SettingsResponse }) {
   const patch = usePatch();
   const defaults = data.defaults.job_models ?? {};
   const stored = data.settings.job_models ?? {};
-  const [rows, setRows] = useState<Record<ModelJob, JobRow>>(
+  const [rows, setRows] = useState<Record<DefaultJob, JobRow>>(
     () =>
       Object.fromEntries(
         JOBS.map((job) => [job, jobRow(stored[job] ?? defaults[job])]),
-      ) as Record<ModelJob, JobRow>,
+      ) as Record<DefaultJob, JobRow>,
   );
-  function setRow(job: ModelJob, change: Partial<JobRow>) {
+  function setRow(job: DefaultJob, change: Partial<JobRow>) {
     setRows({ ...rows, [job]: { ...rows[job], ...change } });
   }
-  function storedValue(): Partial<Record<ModelJob, ModelRef | "chat">> | null {
-    const out: Partial<Record<ModelJob, ModelRef | "chat">> = {};
+  function storedValue(): Partial<
+    Record<DefaultJob, ModelRef | "chat">
+  > | null {
+    const out: Partial<Record<DefaultJob, ModelRef | "chat">> = {};
     for (const job of JOBS) {
       const value = jobValue(rows[job]);
       if (!sameValue(value, jobValue(jobRow(defaults[job])))) out[job] = value;
@@ -1756,7 +1761,9 @@ function JobModels({ data }: { data: SettingsResponse }) {
               {JOBS.map((job) => {
                 const row = rows[job];
                 const label =
-                  DEFINITION_FIELDS[`models.jobs.${job}`]?.label ?? job;
+                  job === "sub_agent"
+                    ? SUB_AGENT_LABEL
+                    : (DEFINITION_FIELDS[`models.jobs.${job}`]?.label ?? job);
                 const chat = row.provider === "chat";
                 return (
                   <tr key={job} data-path={`job_models.${job}`}>
