@@ -1,11 +1,11 @@
 ---
 id: TASK-164
 title: A stale budget refusal holds a code agent for the rest of the day
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-05 23:09'
-updated_date: '2026-12-06 00:08'
+updated_date: '2026-12-06 00:16'
 labels: []
 dependencies: []
 type: bug
@@ -20,10 +20,10 @@ A code agent that a daily budget stopped does not start again while its budget h
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The holds of the current day do not survive an app restart, so a release that changes the estimate does not inherit old holds.
-- [ ] #2 A test reproduces the stuck agent (hold needed > rest, rest > 0) and shows that the turn starts after the fix.
-- [ ] #3 docs/design.md and docs/api.md describe the hold rule; a changelog fragment exists.
-- [ ] #4 A hold does not keep a code agent from a turn forever while its budget has room: every 30 minutes a silent budget check (no turn, no provider call, no chat message) estimates the next call and clears the hold when it fits.
+- [x] #1 The holds of the current day do not survive an app restart, so a release that changes the estimate does not inherit old holds.
+- [x] #2 A test reproduces the stuck agent (hold needed > rest, rest > 0) and shows that the turn starts after the fix.
+- [x] #3 docs/design.md and docs/api.md describe the hold rule; a changelog fragment exists.
+- [x] #4 A hold does not keep a code agent from a turn forever while its budget has room: every 30 minutes a silent budget check (no turn, no provider call, no chat message) estimates the next call and clears the hold when it fits.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -59,4 +59,12 @@ Tests: test_providers_chat (refusal carries its request; same estimate), test_pr
 Third version: RefusedRequest and BudgetExceededError.request removed. MeteredModel._call gives a RequestShape (model, messages, settings, params, compaction instructions, purpose) to the recorder of chat.current_shapes before it reserves. ConversationRunner.__call__ sets a _TurnShapes recorder: first code_turn request of the turn, and a code_compaction request only when it is the first request. _keep_shapes keeps the newest shapes per agent with the key of the definition parts (models, capabilities, tools, instructions, operator_instructions, skills, library_skills); a turn that gives no shape keeps the older one. next_call_pusd(agent, model): drops on a key change; reprices with the chat model of the next turn when the ref differs; above the compaction limit (estimate_context_tokens of the harness against _limit) the estimate is summary call + turn request with input capped at the limit. forget() on an agent delete (component). Waker.check_holds walks the enabled code agents: busy keeps; known estimates (with NEXT_CALL_MARGIN_PERCENT = 10) decide by the largest; only unknown pending agents: expiry; only idle agents: keep as is; no code agent: expiry. Meter.due_holds returns DueHold (payer, held_at); settle_hold(hold, needed) is a compare and set and returns None when a newer refusal changed the hold. N4: the code agent sends its instructions and the capability instructions through instruction_parts; SystemPromptParts appear only in the history (legacy reminders and code mode), and the stand-in prompt keeps them too. Tests: test_code_wakes (fake estimator knows an agent only after a turn or seen(); B1, N1 race, N2, no code agent, model choice passed), test_code_cache_compaction (real runner: refused and ok turn shapes, agent with no turn gives None, forget, S2 both ways, definition change, S1 refused native compaction summary), test_providers_budget (compare and set), test_providers_chat (recorder). 398 touched tests pass.
 
 Fourth version: Waker.check_holds classifies the code agents of the due holds first (_hold_payers: busy, idle, pending; a pending agent with a spent budget that is not a due hold counts as idle), then settles the holds deepest first (agent, ancestors, installation). Per hold: busy keeps and stops its agents for the wider holds; no ready agent keeps; else the ready agents are estimated once each and needed = sum of the known estimates (None for unknown only or no agent: expiry). A hold that is not cleared stops its ready agents for the wider holds. BudgetHolds protocol has spent_budgets. _TurnShapes(agent_id) ignores a shape whose agent_id (MeteredModel.agent_id, RequestShape.agent_id) differs, and keeps the turn shape with messages=[prompt] and the summary shape with messages=[]. _price: with no turn shape a plain RequestShape on the metered chat model (no tools, settings, instructions) goes through the same limit branch. component._track and runtime._spawn reset current_shapes. _SHAPE_EXCLUDED lists the definition fields that do not change the first request; the key itself is unchanged. Left as they are (lead decision): N2 (the summary model of the estimate ignores supports_native_compaction of the chat model) and N6 (a model choice that is not usable logs a warning at each check). Tests: test_code_wakes (sum keeps a shared hold, agent stopped by another budget does not count, agent hold settles before installation hold, no estimate for a busy or idle-only hold, renamed sum test), test_code_cache_compaction (summary-only estimate, kept shape holds no history, shape key decides each field, recorder ignores another agent). Touched tests pass.
+
+Lead: merged fb084ed9; startup fix (lazy meter holds adapter in app.py) after the first full check failed on app start. Full check passed: 4759 app, 562 frontend, 135 integration tests.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+A stored budget refusal no longer holds a code agent for the rest of the day. Every 30 minutes a silent check estimates the next call of each held agent from its recorded request shape (same reservation helper, current history, next-turn model, compaction summary when due, 10 % margin) and clears a hold when the sum of the ready agents' estimates fits the rest; no turn, no provider call, no chat change. App start clears all holds. Two review rounds; full check passed.
+<!-- SECTION:FINAL_SUMMARY:END -->
