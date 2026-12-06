@@ -175,6 +175,9 @@ def pending_agents(conn: sqlite3.Connection) -> list[str]:
 
 # The error prefix of a turn that the daily budget stopped (TASK-68).
 BUDGET_PREFIX = "budget: "
+# The error prefix of a turn that a spent provider quota or a provider rate
+# limit stopped (TASK-169).
+PROVIDER_PREFIX = "provider: "
 
 # ------------------------------------------------------------------ turns
 
@@ -311,7 +314,8 @@ def failed_streak(conn: sqlite3.Connection, agent_id: str, limit: int) -> int:
     first, that failed or were interrupted, up to the first such turn that
     ended ``ok``. Turns of other reasons do not count, and
     neither do turns that the daily budget stopped (their error starts with
-    ``BUDGET_PREFIX``). At most ``limit``."""
+    ``BUDGET_PREFIX``) or that a provider quota or rate limit stopped
+    (``PROVIDER_PREFIX``, TASK-169). At most ``limit``."""
     rows = conn.execute(
         "SELECT status, error FROM code_turns WHERE agent_id = ? "
         "AND status != 'running' "
@@ -324,7 +328,7 @@ def failed_streak(conn: sqlite3.Connection, agent_id: str, limit: int) -> int:
     for status, error in rows:
         if status == "ok":
             break
-        if not (error or "").startswith(BUDGET_PREFIX):
+        if not (error or "").startswith((BUDGET_PREFIX, PROVIDER_PREFIX)):
             count += 1
     return count
 

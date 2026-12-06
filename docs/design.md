@@ -1232,7 +1232,8 @@ chat turns never run on the same history at the same time. The Assist
 and chat queues use mode `queued`, outside the concurrency mode of the
 agent.
 
-A chat message of a code agent can wait for the budget in the pending
+A chat message of a code agent can wait for the budget, or for the
+provider after a spent quota or a rate limit (TASK-169), in the pending
 wake of the agent (TASK-151). The pending wake is the list of reasons for
 the next turn of a code agent. A held message stays `running` in the
 router, but it frees the chat queue. The next message then reaches the
@@ -3438,8 +3439,20 @@ unstreamed one. A failed stream is recorded as follows:
   reports an error before any output: no cost, as for an unstreamed request
   that fails.
 - A read timeout, a cancel, the request limit or an error after the first
-  chunk, with no usage: the meter charges the reservation, because the
-  provider can bill the tokens that it made.
+  chunk, with no usage, or a stream that ends with no usage event: the
+  provider can bill the tokens that it got and made. The meter records an
+  estimate (TASK-169): the input tokens of the reservation at the uncached
+  input rate, plus the streamed output estimate, at most the reservation.
+  The estimate is not the bill. Hidden reasoning tokens send no text, so
+  the output part can be low. With no price, the reservation counts.
+
+A request that the provider refuses before it processes it costs nothing
+(TASK-169). A refusal is a spent quota or spend limit, a rate limit, a
+rejected request (for example HTTP 400, 401, 403 or 404) or another HTTP
+4xx status. HTTP 408 (request timeout) is not a refusal. An error event
+inside an open stream is not a refusal either: the provider read the
+input and can have reasoned. With no output, such a call records `none`
+with cost 0.
 
 Decision and embedding requests do not stream. They keep the 60 s read
 timeout of the shared HTTP client. A native compaction request
@@ -3802,11 +3815,12 @@ keys to HA and never writes them to logs.
 | The internet connection is down. | Template rules continue. Decision rules decline. Agent turns return the fallback (section 9.7). |
 | A decision call fails. | The runtime retries with backoff. If it still fails, the rule declines, and the router starts an agent turn. |
 | A chat model call fails. | The runtime retries the request with backoff. It never repeats the whole turn. An agent run retries with the Pydantic AI capability `RetryOnModelErrors`. A model that a Pydantic AI capability gives to an agent of its own retries in `RetryingModel`. The wait doubles after each attempt. In an agent run, the wait has jitter. When the provider sends `retry_after`, an agent run waits that long. It does not retry when that wait is longer than `retry_max_delay`. `RetryingModel` adds no jitter and does not read `retry_after`. One `chat_request_timeout_seconds` deadline covers all attempts and waits. If the request still fails, the router returns the fallback. |
-| A chat model stream stops. | No chunk for `chat_read_timeout_seconds`: the call fails with a timeout and the runtime retries it. A request that runs longer than `chat_request_timeout_seconds` fails with `ModelRequestTimeout`, with no retry. After the first chunk, a stopped stream with no usage costs the reservation (section 16). |
+| A chat model stream stops. | No chunk for `chat_read_timeout_seconds`: the call fails with a timeout and the runtime retries it. A request that runs longer than `chat_request_timeout_seconds` fails with `ModelRequestTimeout`, with no retry. After the first chunk, a stopped stream with no usage costs an estimate from the input and the streamed output, at most the reservation (section 16). |
 | The embedding provider fails. | Search falls back to keyword search. The runtime embeds the queued texts later. |
 | A rule fails. | The runtime records the error against the rule, and starts an agent turn. |
 | A service call fails. | The tool returns the error to the model. |
 | The budget is spent. | Rules continue. Agent turns return the fallback until the next day. |
+| The provider quota is spent, or the provider rate limit stops the calls. | A refused call costs nothing. A code agent turn that fails for this cause keeps each wake reason and resumes after a wait: 1 minute, doubled after each such turn in a row, at most 1 hour, or the `retry_after` of the provider when that is longer (design-code-first section 11.1, TASK-169). |
 | A guardrail refuses a handler model call. | The handler fails with the reason. The next handler, and at the end the fallback, gets the invocation (section 7.5). |
 | A pipeline change raises failures, cost or fallback invocations. | The app rolls back to the last good version and tells the fallback why (section 7.5). |
 

@@ -91,7 +91,12 @@ from hagent_app.tools.executor import CODE_TOOL_NAMES, ToolExecutor
 from helpers.code import PLAIN_CAPABILITIES
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
-from pydantic_ai.exceptions import ContentFilterError, ModelAPIError, ModelHTTPError
+from pydantic_ai.exceptions import (
+    ContentFilterError,
+    ModelAPIError,
+    ModelHTTPError,
+    ModelQuotaExceededError,
+)
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -1020,6 +1025,84 @@ async def test_a_budget_stop_ends_the_turn_without_a_reload(rig: Rig) -> None:
     assert outcome.held
     assert not outcome.reloaded
     assert rig.runtime.calls == []
+
+
+async def test_a_spent_provider_quota_marks_the_turn_unavailable(rig: Rig) -> None:
+    """TASK-169: the provider refuses the call for a spent quota. The turn
+    fails, and its outcome says that the provider is unavailable, with the
+    wait that the provider asked for."""
+    agent = await rig.agent()
+
+    def spent(_m: list[ModelMessage], _i: AgentInfo) -> ModelResponse:
+        raise ModelQuotaExceededError("gpt", "spend limit", retry_after=120)
+
+    rig.script.reply = spent
+    outcome = await rig.turn(agent)
+    assert not outcome.ok
+    assert "ModelQuotaExceededError" in (outcome.error or "")
+    assert outcome.unavailable
+    assert outcome.retry_after == 120
+    assert not outcome.held
+
+
+async def test_a_quota_stop_on_the_first_request_leaves_no_snapshot(rig: Rig) -> None:
+    """Review B1 of TASK-169: the first model request fails, so the run
+    leaves no complete snapshot, and the waker puts each reason back."""
+    agent = await rig.agent()
+
+    def spent(_m: list[ModelMessage], _i: AgentInfo) -> ModelResponse:
+        raise ModelHTTPError(429, "gpt", {"message": "rate limit"})
+
+    rig.script.reply = spent
+    outcome = await rig.turn(agent)
+    assert outcome.unavailable
+    assert not outcome.snapshot
+
+
+async def test_a_quota_stop_on_the_second_request_leaves_a_snapshot(rig: Rig) -> None:
+    """Review B1 of TASK-169: the first model response called a tool, then
+    the second model request fails. The run left a complete snapshot that
+    holds the turn prompt, so the waker puts back only the chat."""
+    agent = await rig.agent(tools__ha=CONTROL_KITCHEN)
+
+    def reply(messages: list[ModelMessage], _i: AgentInfo) -> ModelResponse:
+        if _tool_returns(messages[-1:]):
+            raise ModelHTTPError(429, "gpt", {"message": "rate limit"})
+        return ModelResponse(
+            parts=[
+                ToolCallPart(
+                    model_tool_name("ha.get_state"),
+                    {"entity_id": "light.kitchen"},
+                    tool_call_id="c1",
+                )
+            ]
+        )
+
+    rig.script.reply = reply
+    outcome = await rig.turn(agent)
+    assert not outcome.ok
+    assert outcome.unavailable
+    assert outcome.snapshot
+
+
+async def test_a_turn_that_ends_ok_reports_no_snapshot_flag(rig: Rig) -> None:
+    """Only a provider or budget stop reads the snapshot."""
+    agent = await rig.agent()
+    outcome = await rig.turn(agent)
+    assert outcome.ok
+    assert not outcome.snapshot
+
+
+async def test_a_bad_request_does_not_mark_the_turn_unavailable(rig: Rig) -> None:
+    agent = await rig.agent()
+
+    def bad(_m: list[ModelMessage], _i: AgentInfo) -> ModelResponse:
+        raise ModelHTTPError(400, "gpt", {"message": "bad request"})
+
+    rig.script.reply = bad
+    outcome = await rig.turn(agent)
+    assert not outcome.ok
+    assert not outcome.unavailable
 
 
 async def test_a_loop_of_the_same_call_stops_the_turn(rig: Rig) -> None:

@@ -32,6 +32,9 @@ const SOURCES: Record<string, string> = {
   provider: "reported by the provider",
   price_table: "computed from the price table",
   reserved: "no price: the reserved amount counts",
+  estimated:
+    "no usage reported: an estimate from the input and the streamed output",
+  refused: "the provider refused the request: no cost",
   none: "no cost",
 };
 

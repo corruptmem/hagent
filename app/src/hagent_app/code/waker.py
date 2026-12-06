@@ -90,6 +90,32 @@ conversation turn only for them:
   A change of an agent or of the settings checks the pending wakes at once
   (``code/component.py``), so a budget increase does not wait for the
   tick.
+- **Provider wait** (TASK-169). A turn that fails on a spent provider
+  quota or spend limit, or on a provider rate limit
+  (``errors.provider_unavailable``), keeps its wake reasons by the
+  restore rule below. It gets the ``resume`` reason with the cause
+  ``provider``, the count of such stops in a row (``retries``) and the
+  earliest time of the next turn (``retry_at``). The wait is
+  ``PROVIDER_WAIT_START`` times 2 to the power
+  ``retries - 1``, at most ``PROVIDER_WAIT_CAP``, or the ``retry_after``
+  of the provider when that is longer (also at most the cap). No turn
+  starts before ``retry_at``, also not for a new reason: the provider
+  refuses the calls of each turn. The next turn after ``retry_at`` is the
+  probe. A refused call costs nothing (``meter.py``). Such a turn does not
+  count toward ``MAX_REQUEUES`` (its error starts with ``provider: ``),
+  and it adds no resume attempt: the wait has no end, as a spent budget.
+  When the app stops during the probe turn, the ``interrupted`` resume
+  replaces the ``provider`` resume, so ``retries`` starts at 1 again.
+- **Restore rule** (review B1 of TASK-169). A provider stop and a budget
+  stop choose by ``TurnOutcome.snapshot``. A snapshot is a complete
+  snapshot of the history that the run of the stopped turn left. With a
+  snapshot, the next turn continues from it, and that history already
+  holds the prompt and the tool calls of the stopped turn. So only the
+  chat messages go back, for their reply tickets. Without a snapshot
+  (the first model request failed), each reason of the turn goes back
+  into the pending wake (``Wake.restore``): triggers, failures,
+  attention, warnings, the commit reminder and chat. So the agent gets
+  each reason one time.
 - **Budget check** (TASK-164). With ``holds`` and an ``estimator``, each
   tick checks the holds of the meter that are due
   (``meter.HOLD_CHECK_INTERVAL``, 30 minutes from the refusal or the last
@@ -141,8 +167,9 @@ conversation turn only for them:
   The meter still records them. Each turn and each compaction sets the
   value explicitly, so a later turn never inherits it.
 - **Held chat messages** (TASK-151). The router sends the chat messages of
-  an agent one at a time. When the budget holds a message (its reason is
-  ``BUDGET_HELD``), its ticket calls ``on_held``, and the router frees the
+  an agent one at a time. When the budget or a provider wait holds a
+  message (its reason is ``BUDGET_HELD`` or ``PROVIDER_HELD``), its
+  ticket calls ``on_held``, and the router frees the
   chat queue. When a turn takes the held message, its ticket calls
   ``on_taken``, and the router holds the chat queue again. A message that
   arrives after the budget is free, but before the turn of the held
@@ -241,6 +268,16 @@ OPERATOR_RUNS = (
 MAX_REQUEUES = 20
 # The most app stops in a row of one resumed turn (TASK-80.4).
 MAX_RESUMES = 20
+# The wait after a turn that a provider quota or rate limit stopped
+# (TASK-169): ``PROVIDER_WAIT_START`` x 2^(retries - 1), at most
+# ``PROVIDER_WAIT_CAP``.
+PROVIDER_WAIT_START = timedelta(minutes=1)
+PROVIDER_WAIT_CAP = timedelta(hours=1)
+# The chat state of a message while the provider refuses the calls.
+PROVIDER_HELD = (
+    "the provider refuses the calls of the agent (a spent quota or a rate "
+    "limit); the message waits for the next try"
+)
 # The most goal follow-up turns in a row (review B2-R1). After them, the
 # goal waits for the next other wake reason. Runaway detectors only
 # (TASK-117): the cost budget is the real guardrail.
@@ -292,6 +329,17 @@ class TurnOutcome:
     goal: str | None = field(default=None, compare=False)
     # The turn moved its plan on (``plan_progress``).
     progress: bool = field(default=False, compare=False)
+    # A spent provider quota or a provider rate limit stopped the turn
+    # (TASK-169). Its error starts with ``PROVIDER_PREFIX``, so it does not
+    # count toward ``MAX_REQUEUES``.
+    unavailable: bool = field(default=False, compare=False)
+    # The wait in seconds that the provider asked for, or None.
+    retry_after: float | None = field(default=None, compare=False)
+    # The run of the turn left a complete snapshot (review B1 of TASK-169).
+    # The next turn continues from it, and its history holds the prompt of
+    # this turn. A provider or budget stop with a snapshot puts back only
+    # its chat messages; a stop without one puts back each reason.
+    snapshot: bool = field(default=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -336,9 +384,9 @@ class _ChatWait:
 
     def set_reason(self, reason: str | None) -> None:
         """Set the reason of a pending message. A change to ``BUDGET_HELD``
-        calls ``on_held``."""
+        or ``PROVIDER_HELD`` calls ``on_held``."""
         self.reason = reason
-        if reason == BUDGET_HELD and not self.held:
+        if reason in (BUDGET_HELD, PROVIDER_HELD) and not self.held:
             self.held = True
             self._signal(self.on_held)
 
@@ -753,6 +801,30 @@ def _quiet_success(fp: FingerprintRow, at: str, quiet: timedelta) -> bool:
     return datetime.fromisoformat(at) - datetime.fromisoformat(since) >= quiet
 
 
+def provider_wait(retries: int, retry_after: float | None = None) -> timedelta:
+    """The wait before the next turn after ``retries`` turns in a row that a
+    provider quota or rate limit stopped (TASK-169, module docstring)."""
+    # Above 12 stops the wait is at the cap; the power stays small.
+    wait = PROVIDER_WAIT_START * (1 << min(max(retries, 1) - 1, 12))
+    if retry_after is not None:
+        wait = max(wait, timedelta(seconds=retry_after))
+    return min(wait, PROVIDER_WAIT_CAP)
+
+
+def provider_retry_at(wake: Wake) -> datetime | None:
+    """The earliest time of the next turn while the provider refuses the
+    calls (the ``retry_at`` of a ``resume`` reason with the cause
+    ``provider``), or ``None``. A time that the app cannot read is
+    ``None``: the turn starts."""
+    resume = wake.resume
+    if resume is None or resume.get("cause") != "provider":
+        return None
+    try:
+        return datetime.fromisoformat(str(resume.get("retry_at")))
+    except ValueError:
+        return None
+
+
 def _resume(  # noqa: PLR0913 - one argument for each part of the reason
     conn: sqlite3.Connection,
     agent_id: str,
@@ -761,15 +833,22 @@ def _resume(  # noqa: PLR0913 - one argument for each part of the reason
     *,
     cause: str,
     now: str,
+    retry_after: float | None = None,
 ) -> bool:
     """Add the ``resume`` reason for a turn that something outside the agent
-    stopped (TASK-80.4): an app stop (``interrupted``) or the daily budget
-    of the agent or of the installation (``budget``). The next turn
+    stopped (TASK-80.4): an app stop (``interrupted``), the daily budget
+    of the agent or of the installation (``budget``), or a provider quota
+    or rate limit (``provider``, TASK-169). The next turn
     continues its work from the last safe step of the history. A turn that
     resumes and stops again counts one more attempt; after ``MAX_RESUMES``
     app stops in a row, the app adds no more.
     A budget stop adds no attempt: the budget holds the next turn until it
-    is free again. ``earlier`` keeps the IDs of the stopped turns before
+    is free again. A provider stop adds no attempt either. It counts the
+    provider stops in a row (``retries``) and sets the earliest time of the
+    next turn (``retry_at``, ``provider_wait``). An ``interrupted`` resume
+    replaces a ``provider`` resume, so ``retries`` starts at 1 again after
+    an app stop. ``earlier`` keeps the IDs
+    of the stopped turns before
     it in a row, so that the next turn lists their cut-off calls too
     (review S-R4). The caller holds a transaction. Return True if it added
     the reason."""
@@ -798,6 +877,20 @@ def _resume(  # noqa: PLR0913 - one argument for each part of the reason
     }
     if earlier:
         reason["earlier"] = earlier
+    if cause == "provider":
+        retries = 1
+        if wake.resume is not None and wake.resume.get("cause") == "provider":
+            retries = int(wake.resume.get("retries", 1)) + 1
+        wait = provider_wait(retries, retry_after)
+        reason["retries"] = retries
+        reason["retry_at"] = (datetime.fromisoformat(now) + wait).isoformat()
+        _LOG.warning(
+            "code agent %s: the provider refuses the calls (%d turns in a "
+            "row); the next turn starts after %s",
+            agent_id,
+            retries,
+            reason["retry_at"],
+        )
     row = wake_store.load(conn, agent_id)
     row.wake.add_resume(reason)
     wake_store.save(conn, agent_id, row, now)
@@ -846,6 +939,30 @@ def _follow_goal(  # noqa: PLR0913 - one argument for each part of the reason
     )
     wake_store.save(conn, agent_id, row, now)
     return True
+
+
+def _turn_error(outcome: TurnOutcome) -> str | None:
+    """The stored error of a turn: a budget stop starts with
+    ``BUDGET_PREFIX``, a provider stop (TASK-169) with ``PROVIDER_PREFIX``,
+    so that neither counts toward ``MAX_REQUEUES``."""
+    if outcome.ok or outcome.error is None:
+        return outcome.error
+    if outcome.held:
+        return f"{wake_store.BUDGET_PREFIX}{outcome.error}"
+    if outcome.unavailable:
+        return f"{wake_store.PROVIDER_PREFIX}{outcome.error}"
+    return outcome.error
+
+
+def _restore(conn: sqlite3.Connection, agent_id: str, wake: Wake, now: str) -> None:
+    """Put each reason of a turn that a provider quota or rate limit, or
+    the budget, stopped before its run left a complete snapshot back into
+    the pending wake (TASK-169, ``Wake.restore``, the restore rule of the
+    module docstring). The caller ended the turn first and holds a
+    transaction."""
+    row = wake_store.load(conn, agent_id)
+    row.wake.restore(wake)
+    wake_store.save(conn, agent_id, row, now)
 
 
 def _requeue(conn: sqlite3.Connection, agent_id: str, wake: Wake, now: str) -> bool:
@@ -1549,11 +1666,19 @@ class Waker:
             return False
         operator = budget == "operator"
         now = self.parts.now()
+        waiting = False
 
         def take(conn: sqlite3.Connection) -> _Started | None:
+            nonlocal waiting
             with transaction(conn):
                 row = wake_store.load(conn, agent_id)
                 if row.wake.empty() or not _still_on(conn, agent_id):
+                    return None
+                # The provider refuses the calls (TASK-169): no turn starts
+                # before the next try.
+                retry_at = provider_retry_at(row.wake)
+                if retry_at is not None and retry_at > now:
+                    waiting = True
                     return None
                 # A new turn takes the model of the oldest chat message;
                 # the messages with another model wait (TASK-161). An
@@ -1587,7 +1712,9 @@ class Waker:
                 return False
             started = await self.parts.db.run(take)
             if started is None:
-                if operator:
+                if waiting:
+                    self._mark_held(agent_id, PROVIDER_HELD)
+                elif operator:
                     # Only other reasons wait: they need the budget.
                     state.held = BUDGET_HELD
                     self._hold_unflagged(agent_id)
@@ -1783,6 +1910,12 @@ class Waker:
         state = self._state(agent.id)
         reloaded = outcome.reloaded or state.reloaded
         kept_wake = started.wake
+        # A budget stop resumes as a budget stop, not as a provider stop.
+        waits = outcome.unavailable and not outcome.ok and not outcome.held
+        # A provider or budget stop whose run left no complete snapshot: the
+        # next turn does not see the prompt of this turn, so each reason of
+        # it waits (review B1 of TASK-169).
+        restores = (waits or outcome.held) and not outcome.ok and not outcome.snapshot
 
         def end(conn: sqlite3.Connection) -> bool:
             kept = True
@@ -1793,16 +1926,28 @@ class Waker:
                     ended,
                     "ok" if outcome.ok else "failed",
                     reloaded=reloaded,
-                    error=(
-                        f"{wake_store.BUDGET_PREFIX}{outcome.error}"
-                        if outcome.held
-                        else outcome.error
-                    ),
+                    error=_turn_error(outcome),
                     reply=outcome.reply if outcome.ok else None,
                     request_id=None if outcome.ok else outcome.request_id,
                 )
-                if not outcome.ok:
+                if restores:
+                    _restore(conn, agent.id, kept_wake, ended)
+                elif not outcome.ok:
+                    # With a snapshot, the next turn continues the work of
+                    # this turn: only the chat messages go back, for their
+                    # reply tickets.
                     kept = _requeue(conn, agent.id, kept_wake, ended)
+                if waits:
+                    # The provider refuses the calls (TASK-169).
+                    _resume(
+                        conn,
+                        agent.id,
+                        started.turn_id,
+                        started.wake,
+                        cause="provider",
+                        now=ended,
+                        retry_after=outcome.retry_after,
+                    )
                 if outcome.held:
                     _resume(
                         conn,
@@ -1843,6 +1988,8 @@ class Waker:
                 # The budget stopped the turn: each pending chat message
                 # waits for it too, and frees the chat queue (TASK-151).
                 self._mark_held(agent.id, BUDGET_HELD)
+            elif waits:
+                self._mark_held(agent.id, PROVIDER_HELD)
 
     def _settle_chat(
         self,
@@ -1885,6 +2032,9 @@ class Waker:
                 # The budget stopped the turn (TASK-151): the message frees
                 # the chat queue of the router.
                 wait.set_reason(BUDGET_HELD)
+                continue
+            if outcome.unavailable:
+                wait.set_reason(PROVIDER_HELD)
                 continue
             wait.reason = (
                 f"turn {started.turn_id} failed ({outcome.error}); the message "

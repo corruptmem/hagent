@@ -1416,8 +1416,8 @@ After an app start, an agent has no estimate until its first turn: a hold
 that only such agents wait on ends at its check. An app start deletes all
 refusals (TASK-164). A turn that
 the budget stops during the run fails with an `error` that starts with
-`budget: `. It puts its chat messages back without a count toward the
-limit of failed turns. No other turn row starts while the budget stays
+`budget: `. It keeps its wake reasons by the restore rule of the
+`resume` section, without a count toward the limit of failed turns. No other turn row starts while the budget stays
 spent. A new budget day, a higher budget (`PUT api/agents/{id}` or a
 settings change) or the end of other calls makes it free. A change of an
 agent or of the settings checks the pending wakes at once. The link
@@ -1445,7 +1445,9 @@ follows an operator turn is an operator turn only if it is one of its own.
 
 A turn that something outside the agent stopped gets the wake reason
 `resume` (TASK-80.4): an app stop or crash (`cause` `interrupted`) or the
-daily budget of the agent or of the installation (`cause` `budget`). The
+daily budget of the agent or of the installation (`cause` `budget`), or a
+spent provider quota or spend limit or a provider rate limit (`cause`
+`provider`, TASK-169). The
 next turn continues the work of the stopped turn from its last safe step:
 the newest complete snapshot of its run in the history. Its prompt lists
 each tool call of the stopped turn that started and did not end
@@ -1457,7 +1459,32 @@ that ended after that snapshot (`ran`: the same fields and the `status`
 and both lists cover these turns too. The agent must check the state
 before it repeats such a call. A budget stop resumes with one turn when the budget is free again. After 20
 app stops in a row of the same work, the app adds no more `resume`
-reason. A turn that fails for another reason does not resume.
+reason.
+
+A provider stop (`cause` `provider`) and a budget stop keep the wake
+reasons of the turn by the restore rule:
+
+- When the run of the stopped turn left a complete snapshot of the
+  history, the next turn continues from it. That history holds the prompt
+  of the stopped turn, so only its chat messages go back.
+- When the run left no complete snapshot (its first model request
+  failed), each wake reason goes back into the pending wake: its
+  triggers, failures, attention texts, warnings, commit reminder and chat
+  messages.
+
+The provider `resume` reason also has
+`retries` (the provider stops in a row) and `retry_at` (the earliest
+start of the next turn). The wait is 1 minute after the first stop and
+doubles after each stop in a row, up to 1 hour. A longer `retry_after` of
+the provider sets the wait, also at most 1 hour. No turn starts before
+`retry_at`, also not for a new reason. A pending chat message then has
+the `reason` "the provider refuses the calls of the agent". The stored
+`error` of such a turn starts with `provider: `, and the turn does not
+count toward the 20 failed turns that drop a chat message. An app stop
+during the next turn replaces the `provider` resume with an
+`interrupted` resume, so `retries` starts at 1 again.
+
+A turn that fails for another reason does not resume.
 
 A turn that ends ok with its goal open and with milestone progress gets
 the `resume` reason with `cause` `goal`: the next turn continues the goal,
@@ -1532,7 +1559,7 @@ drops them and logs a warning. Failed turns of other reasons do not count.
 
 | Field | Meaning |
 |---|---|
-| `pending` | The pending wake. `schedule`, `failures` (one object for each fingerprint: `fingerprint`, `kind`, `count`, `first_at`, `last_at`, `source`, `commit`, `dirty`, `case`, `validation_errors`, `result`, `invocation_ids`), `attention` (one object for each text: `text`, `count`, `first_at`, `last_at`, `invocation_ids`), `warnings` (one object for each fingerprint: `fingerprint`, `kind` (`log` or `warning`), `source`, `level`, `file`, `function`, `text`, `count`, `first_at`, `last_at`, `invocation_ids`), `commit_reminder` (`dirty_since`, `count`, `files`), `chat`, `resume` (`turn_id`, `cause`: `interrupted`, `budget` or `goal`, `at`, `attempt`) and `dropped` (the failures and texts past the limit of 50 entries). A field with no content is left out. |
+| `pending` | The pending wake. `schedule`, `failures` (one object for each fingerprint: `fingerprint`, `kind`, `count`, `first_at`, `last_at`, `source`, `commit`, `dirty`, `case`, `validation_errors`, `result`, `invocation_ids`), `attention` (one object for each text: `text`, `count`, `first_at`, `last_at`, `invocation_ids`), `warnings` (one object for each fingerprint: `fingerprint`, `kind` (`log` or `warning`), `source`, `level`, `file`, `function`, `text`, `count`, `first_at`, `last_at`, `invocation_ids`), `commit_reminder` (`dirty_since`, `count`, `files`), `chat`, `resume` (`turn_id`, `cause`: `interrupted`, `budget`, `provider` or `goal`, `at`, `attempt`; `provider` also has `retries` and `retry_at`) and `dropped` (the failures and texts past the limit of 50 entries). A field with no content is left out. |
 | `reasons` | The wake reason kinds of `pending`. |
 | `dirty_since` | The first time when the 15-minute check saw a dirty tree, or `null`. |
 | `fingerprints` | The fix attempts of each blocked fingerprint, then of the 100 other fingerprints with the newest `last_at`: `fingerprint`, `failed_attempts`, `attempt_at`, `attempt_turn`, `adopted_at` (the time when the new worker of the attempt took over), `blocked_at`, `blocked_count`, `last_at`, `attempt_code` (the code identity at the reload point of the open attempt), `failed_code` (the code identity of the last failed attempt), `shown_count` (the count of deliveries) and `shown_at` (the start of the last delivery). A code identity is one git object ID for each of `src`, `agent.toml` and `env`, with the changes that no commit holds. A fingerprint has a row only from its first delivery on. The row of an attention text has the fingerprint `attention:<hash of the text>`. `blocked_at` is the time of the repair issue. Each part of a fingerprint (a class, file or function name, a result path) has at most 120 characters: a longer part ends with `~` and a hash. |
@@ -5380,10 +5407,16 @@ provider sends the reply in chunks as it makes them.
 | `chat_read_timeout_seconds` | `120` | The longest wait for the next chunk of a chat request, in seconds. A stream with no chunk for this time fails with a timeout, and the runtime retries the request. The connect timeout is 10 s. A value above `chat_request_timeout_seconds` is cut to that limit, and the app logs a warning at start. |
 | `chat_request_timeout_seconds` | `900` | The longest time for one chat request, in seconds. It includes all retries and the read of the whole reply. A request past this limit fails with `ModelRequestTimeout` and is not retried. A native compaction request (`/responses/compact`) does not stream: this value is its read timeout and its deadline. |
 
-A failed stream costs the reservation when it fails after the first chunk
-of the provider and has no usage (a read timeout, a cancel, the request
-limit). A stream that fails earlier, or with a provider error before any
-output, costs nothing. A failed stream with usage costs that usage.
+A failed stream costs an estimate when it fails after the first chunk of
+the provider and has no usage (a read timeout, a cancel, the request
+limit): the input of the reservation at the uncached input rate, plus the
+streamed output estimate, at most the reservation (`cost_source`
+`estimated`, TASK-169). A stream that fails earlier, or with a provider
+error before any output, costs nothing. A request that the provider
+refuses (an HTTP 4xx status except 408, a spent quota or a rate limit)
+costs nothing (`cost_source` `refused`). An error event inside an open
+stream is not a refusal. A failed stream with usage costs
+that usage.
 
 The other keys are in `ProvidersConfig` (`app/src/hagent_app/providers/config.py`).
 
@@ -6353,6 +6386,10 @@ conversation turn of a code agent has the differences in the list below.
     call arguments. It excludes signatures and encrypted reasoning.
   - `estimated_output_tokens` is `bytes / 4`. It is a lower limit: hidden
     reasoning sends no text.
+  - `estimate` is set only when `cost_source` is `estimated` (TASK-169):
+    `{"input_tokens", "output_tokens"}`, the token counts that the meter
+    priced. `input_tokens` is the input of the reservation.
+    `output_tokens` is `estimated_output_tokens`.
 - `reasoning_effort` is the requested reasoning effort: the effort of the
   model reference of the call (see "Agent definition"). It is not the
   level that went out: Pydantic AI can send the nearest level that the
@@ -6386,8 +6423,26 @@ conversation turn of a code agent has the differences in the list below.
   - `price_table`: the meter computed the cost from the price table.
   - `reserved`: no price was known, so the reserved amount
     (`reserved_usd`) counts.
+  - `estimated` (TASK-169): the call ran, but the provider reported no
+    usage, for example a stream that a cancel, a timeout or a cut
+    connection ended after its first chunk, or a stream with no usage
+    event. The cost is an estimate, not the bill: the input tokens of the
+    reservation at the uncached input rate, plus the streamed output
+    estimate (`stream.estimate`), at most `reserved_usd`. The token fields
+    stay 0: they hold reported usage only.
+  - `refused` (TASK-169): the provider refused the request before it
+    processed it, so the cost is 0. A refusal is a spent quota or spend
+    limit, a rate limit, a rejected request (for example HTTP 400, 401,
+    403 or 404) or another HTTP 4xx status, but not HTTP 408. An error
+    event inside an open stream is not a refusal: the provider read the
+    input. With no output, such a call records `none`.
   - `none`: no usage is known and the reservation did not count, for
     example a call that failed before the provider answered.
+
+  The meter writes `cost_usd` and `cost_source` once, when the call ends.
+  Calls from before TASK-169 keep their values: a failed call of that time
+  can show `reserved` with the full reservation as its cost. The budget
+  totals and the cost routes sum the stored `cost_usd`.
 - `price_source` is the price table entry that the meter used:
   `override`, `openrouter` or `genai-prices:<provider>`. `price_version`
   is the version of that entry, or `null`.

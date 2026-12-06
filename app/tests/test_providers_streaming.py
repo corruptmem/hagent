@@ -338,7 +338,7 @@ async def test_stalled_stream_fails_with_a_timeout(
 ) -> None:
     """The stream stalls before or after its first chunk. Before it, the
     stream is not open and the call costs nothing, as an unstreamed call
-    that times out. After it, the reservation counts."""
+    that times out. After it, the meter records an estimate (TASK-169)."""
     provider, model, _path = case
     first = _first_chunk(provider) if opened else ""
     async with SSEServer([stall(first)]) as server, httpx2.AsyncClient() as client:
@@ -355,8 +355,8 @@ async def test_stalled_stream_fails_with_a_timeout(
         assert row["status"] == "error"
         assert "Timeout" in row["error"] or "timed out" in row["error"]
         if opened:
-            assert row["cost_source"] == "reserved"
-            assert row["cost_pusd"] == row["reserved_pusd"] > 0
+            assert row["cost_source"] == "estimated"
+            assert 0 < row["cost_pusd"] < row["reserved_pusd"]
         else:
             assert (row["cost_source"], row["cost_pusd"]) == ("none", 0)
         assert await env.reservations() == 0
@@ -406,7 +406,7 @@ async def test_stream_that_breaks_records_its_output(
         assert stats["parts"] == {"text": 1}
         assert stats["bytes"] > 0
         assert stats["estimated_output_tokens"] > 0
-        assert row["cost_source"] == "reserved"
+        assert row["cost_source"] == "estimated"
 
 
 @pytest.mark.parametrize("form", RETRY_FORMS)
@@ -415,7 +415,7 @@ async def test_request_timeout_ends_a_stream_that_never_answers(
 ) -> None:
     """A first chunk, then keep-alive comments without end: the read timeout
     never fires, the overall request limit does. It is not retried, and the
-    reservation counts."""
+    meter records an estimate (TASK-169)."""
     script = keep_alive(
         "OPENROUTER PROCESSING",
         every=0.05,
@@ -442,8 +442,8 @@ async def test_request_timeout_ends_a_stream_that_never_answers(
         stats = _stream(row)
         assert stats["events"] > 0
         assert stats["last_event_s"] < stats["silent_s"]
-        assert row["cost_source"] == "reserved"
-        assert row["cost_pusd"] == row["reserved_pusd"] > 0
+        assert row["cost_source"] == "estimated"
+        assert 0 < row["cost_pusd"] < row["reserved_pusd"]
         assert await env.reservations() == 0
 
 
@@ -536,9 +536,9 @@ async def test_cancel_after_the_first_event_closes_the_stream(
         [row] = await env.calls()
         assert row["status"] == "error"
         assert "CancelledError" in row["error"]
-        # The provider can bill the tokens that it made: the reservation counts.
-        assert row["cost_source"] == "reserved"
-        assert row["cost_pusd"] == row["reserved_pusd"] > 0
+        # The provider can bill the tokens that it made: an estimate counts.
+        assert row["cost_source"] == "estimated"
+        assert 0 < row["cost_pusd"] < row["reserved_pusd"]
         assert await env.reservations() == 0
 
 
@@ -659,8 +659,8 @@ async def test_stream_is_not_retried_after_its_first_event(
     assert len(env.fake.seen) == 1
     [row] = await env.calls()
     assert row["status"] == "error"
-    # An error after output, with no usage: the reservation counts.
-    assert row["cost_source"] == "reserved"
+    # An error after output, with no usage: an estimate counts.
+    assert row["cost_source"] == "estimated"
     assert await env.reservations() == 0
 
 
