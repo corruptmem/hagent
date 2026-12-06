@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import type { Agent, AgentDefinition } from "../../api/types";
+import type { Agent, AgentDefinition, SettingsResponse } from "../../api/types";
 import { leafPaths } from "../../definition";
 import {
   ONLY_FOR_CODE,
@@ -128,6 +128,50 @@ describe("definition view", () => {
     );
     expect(verify).toHaveTextContent("Settings default");
     expect(container.querySelector('[data-path="models.summary"]')).toBeNull();
+  });
+
+  it("shows the model of the settings default of each unset job", async () => {
+    const agent = codeAgent();
+    agent.definition.models = { ...agent.definition.models, jobs: {} };
+    const luna = {
+      provider: "openai" as const,
+      model: "gpt-6-luna",
+      reasoning_effort: "low" as const,
+    };
+    // Only the job models of the settings response matter here.
+    const settings = {
+      settings: { job_models: { smart_search: "chat" } },
+      defaults: {
+        job_models: {
+          compaction: luna,
+          smart_search: luna,
+          goal_verify: "chat",
+        },
+      },
+    } as unknown as SettingsResponse;
+    fakeApi((call) => {
+      if (call.method !== "GET") return undefined;
+      if (call.path === `/api/agents/${AGENT_ID}`)
+        return { status: 200, body: agent };
+      if (call.path === "/api/settings") return { status: 200, body: settings };
+      return undefined;
+    });
+    const { container } = renderApp(`/agents/${AGENT_ID}/chat?view=definition`);
+    await shown();
+    const row = (job: string) =>
+      container.querySelector(`[data-path="models.jobs.${job}"]`);
+    await waitFor(() => {
+      expect(row("compaction")).toHaveTextContent(
+        "Settings default (gpt-6-luna, low)",
+      );
+    });
+    expect(row("goal_verify")).toHaveTextContent(
+      "Settings default (chat model)",
+    );
+    // A stored setting wins over the built-in default.
+    expect(row("smart_search")).toHaveTextContent(
+      "Settings default (chat model)",
+    );
   });
 
   it("shows the raw definition only after a press of Show raw", async () => {

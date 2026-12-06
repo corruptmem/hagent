@@ -134,6 +134,12 @@ MENU_NOTE_CHAT = (
     "your own chat model: design work or a risky change that needs the same "
     "skill as you"
 )
+# The note of the chat model when the menu has no sub-agent default (the
+# default falls back, TASK-168): a delegation with no model then runs on the
+# chat model.
+MENU_NOTE_CHAT_DEFAULT = (
+    "your own chat model, the default: tasks that need the same skill as you"
+)
 # The note of the sub-agent default (TASK-168), the model of a delegation
 # that names no model.
 MENU_NOTE_DEFAULT = (
@@ -597,7 +603,9 @@ def model_menu(
     The menu holds ``default`` (the installation default of a sub-agent,
     TASK-168), the chat model and each job model of the agent
     (``models.jobs``), each with a note. A delegation that names no model
-    runs on ``default``, else on the chat model (``helper_agent``). The core has no
+    runs on ``default``, else on the chat model (``helper_agent``). With no
+    ``default`` on the menu, the note of the chat model says that it is the
+    default. The core has no
     model allowlist (TASK-157), and the harness needs a closed menu, so the
     menu holds the models that the agent chose in its core. A model is on
     the menu only if ``build`` makes it. ``build`` gives the model with the
@@ -628,6 +636,13 @@ def model_menu(
         except ProviderError:
             continue
         menu[key] = ModelOption(model, description=note)
+    chat = model_key(models.chat.provider, models.chat.model)
+    if chat in menu and (
+        default is None or model_key(default.provider, default.model) not in menu
+    ):
+        # No default on the menu: a delegation with no model runs on the
+        # chat model, so its note says that it is the default.
+        menu[chat] = ModelOption(menu[chat].model, description=MENU_NOTE_CHAT_DEFAULT)
     return menu if len(menu) > 1 else {}
 
 

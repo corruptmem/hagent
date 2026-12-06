@@ -1774,8 +1774,13 @@ function JobModels({ data }: { data: SettingsResponse }) {
                         aria-describedby={describedBy}
                         value={row.provider}
                         onChange={(e) => {
+                          // A model ID of one provider is no model ID of
+                          // another, so a provider change clears the model
+                          // and the effort.
                           setRow(job, {
                             provider: e.target.value as JobRow["provider"],
+                            model: "",
+                            effort: "",
                           });
                         }}
                       >

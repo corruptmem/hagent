@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { ApiError, api } from "../../api/client";
-import { agentQuery, keys } from "../../api/queries";
+import { agentQuery, keys, settingsQuery } from "../../api/queries";
 import type { Agent, AgentDefinition } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { Intro } from "../../components/helpText";
@@ -11,7 +11,7 @@ import { getPath, issuePath } from "../../definition";
 import { DEFINITION_FIELDS, NOTES } from "../../help";
 import { ago, useAgentNames, when } from "../inspect/format";
 import { LibrarySkills } from "./LibrarySkills";
-import { SECTIONS, rowsOf, rowText } from "./rows";
+import { type JobDefaults, SECTIONS, rowsOf, rowText } from "./rows";
 import "./definition.css";
 
 /**
@@ -199,6 +199,15 @@ function OperatorInstructions({
 /** The definition in sections of label and value rows. */
 function Sections({ definition: d }: { definition: AgentDefinition }) {
   const agentName = useAgentNames();
+  // The settings give the model of each unset job (TASK-168). Without them
+  // the row shows only "Settings default".
+  const settings = useQuery(settingsQuery());
+  const jobDefaults: JobDefaults | undefined = settings.data
+    ? {
+        ...(settings.data.defaults.job_models ?? {}),
+        ...(settings.data.settings.job_models ?? {}),
+      }
+    : undefined;
   return (
     <div className="definition-sections">
       {SECTIONS.map((section) => {
@@ -214,7 +223,7 @@ function Sections({ definition: d }: { definition: AgentDefinition }) {
             <dl className="definition-rows">
               {rows.map((path) => {
                 const entry = DEFINITION_FIELDS[path];
-                const shown = rowText(path, d, agentName);
+                const shown = rowText(path, d, agentName, jobDefaults);
                 return (
                   <div key={path} data-path={path}>
                     <dt title={entry?.help}>

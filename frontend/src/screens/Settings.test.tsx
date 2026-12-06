@@ -330,6 +330,42 @@ describe("settings", () => {
     });
   });
 
+  it("clears the job model and effort when the provider changes", async () => {
+    const luna = {
+      provider: "openai" as const,
+      model: "gpt-6-luna",
+      reasoning_effort: "low" as const,
+    };
+    const settings = makeSettings();
+    settings.defaults.job_models = { compaction: luna };
+    fakeApi((call) => {
+      if (call.method === "GET" && call.path === "/api/settings")
+        return ok(settings);
+      if (call.path === "/api/knowledge/settings")
+        return ok({ embedding: null });
+      return undefined;
+    });
+    renderApp("/settings");
+    const section = (
+      await screen.findByText("Job models", { selector: "legend" })
+    ).closest("fieldset");
+    if (!section) throw new Error("no job models section");
+    const scope = within(section);
+    expect(scope.getByLabelText("Turn compaction model")).toHaveValue(
+      "gpt-6-luna",
+    );
+    await userEvent.selectOptions(
+      scope.getByLabelText("Turn compaction model provider"),
+      "openrouter",
+    );
+    expect(scope.getByLabelText("Turn compaction model")).toHaveValue("");
+    expect(scope.getByLabelText("Turn compaction model effort")).toHaveValue(
+      "",
+    );
+    // An empty model blocks the save.
+    expect(scope.getByRole("button", { name: "Save" })).toBeDisabled();
+  });
+
   it("offers the catalogue models of the provider as fallback model suggestions", async () => {
     const settings = makeSettings();
     settings.defaults.refusal_fallback_model = {

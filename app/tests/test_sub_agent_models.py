@@ -92,7 +92,7 @@ class _Calls:
 def test_the_menu_holds_the_chat_and_job_models_with_notes() -> None:
     menu = model_menu(_definition(), _Calls().build)
     assert list(menu) == [CHAT, SMALL, DEEP]
-    assert menu[CHAT].description == caps.MENU_NOTE_CHAT
+    assert menu[CHAT].description == caps.MENU_NOTE_CHAT_DEFAULT
     assert menu[SMALL].description == caps.MENU_NOTE_JOB.format(job="compaction")
     assert menu[DEEP].description == caps.MENU_NOTE_JOB.format(job="advisor")
 

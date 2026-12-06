@@ -422,6 +422,31 @@ def test_the_menu_puts_the_sub_agent_default_first() -> None:
     assert caps.model_menu(d, lambda _ref: TestModel()) == {}
 
 
+def test_the_chat_note_says_default_when_the_sub_agent_default_falls_back() -> None:
+    from hagent_app.code import capabilities as caps  # noqa: PLC0415
+    from hagent_app.providers.allowed_models import (  # noqa: PLC0415
+        ModelNotAllowedError,
+    )
+    from pydantic_ai.models.test import TestModel  # noqa: PLC0415
+
+    d = _code(jobs={"compaction": NANO})
+    chat = f"{d.models.chat.provider}/{d.models.chat.model}"
+    # No default (the default falls back): the chat entry is the default.
+    menu = caps.model_menu(d, lambda _ref: TestModel())
+    assert menu[chat].description == caps.MENU_NOTE_CHAT_DEFAULT
+
+    # A default that the menu cannot build: the same.
+    def build(ref: ModelRef) -> TestModel:
+        if ref.model == "gpt-6-luna":
+            raise ModelNotAllowedError(ref.provider, ref.model)
+        return TestModel()
+
+    d2 = _code()
+    assert caps.model_menu(d2, build, default=LUNA) == {}
+    menu = caps.model_menu(_code(jobs={"advisor": NANO}), build, default=LUNA)
+    assert menu[chat].description == caps.MENU_NOTE_CHAT_DEFAULT
+
+
 async def test_a_sub_agent_with_no_named_model_runs_on_the_default(
     rig: Rig,
 ) -> None:
