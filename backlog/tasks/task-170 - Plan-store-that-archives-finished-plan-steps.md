@@ -1,0 +1,28 @@
+---
+id: TASK-170
+title: Plan store that archives finished plan steps
+status: To Do
+assignee: []
+created_date: '2026-12-06 02:51'
+labels:
+  - code-agents
+  - cost
+dependencies: []
+priority: high
+ordinal: 213000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Code agents keep the harness Planning plan in .hagent/plan.json across turns. Finished steps never leave it, so each plan reminder (76 in 69 turns, median 7,900 characters) and each plan tool result (update_task_status(es) median 6,300-6,700 characters, because the harness returns the whole plan) carries dozens of completed steps. Measured cost about 11.60 USD over 29 Nov-6 Dec. The harness has no prune option, but Planning takes a custom PlanStore (store/store_resolver). The operator approved a plan store with an archive.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 A hagent PlanStore moves completed and cancelled steps to an archive file (for example .hagent/plan-archive.jsonl, with the time and turn) at the start of each turn, or when the count of finished steps passes a small limit; the model sees open steps plus one line with the count of archived steps.
+- [ ] #2 Plan tool results and the plan reminder are short: status changes return a one-line acknowledgement or only the open steps (use the harness options such as inject where they fit; own code only where the harness has no option).
+- [ ] #3 The goal verifier, the goal stall count (plan step progress), wait_for_milestone and the /plan view (TASK-166) still work; the /plan view can show the archived steps on request.
+- [ ] #4 Measured on a test plan of 40 finished and 5 open steps, the reminder and a status update result are each under 1,500 characters; tests cover archive, restore of an open step, and cache stability (no history rewrite).
+- [ ] #5 docs/design.md, docs/api.md and the help texts match; a changelog fragment exists.
+<!-- AC:END -->
