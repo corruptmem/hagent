@@ -161,6 +161,8 @@ PLAN = f"{CONVERSATION}/plan"
 
 # The plan step statuses that end a step: such a step has no wait mark.
 _CLOSED_STEPS = frozenset({"completed", "cancelled"})
+# The most archived plan steps of one response of the plan route (TASK-170).
+MAX_ARCHIVED_STEPS = 500
 # The stall reason of a goal file from before TASK-166. The goal route shows
 # it in the words of the UI.
 _OLD_STALL = re.compile(r"^no milestone progress in (\d+) turns$")
@@ -1468,6 +1470,35 @@ def _real_folders(root: Path) -> bool:
         return False
 
 
+def _archived_steps(
+    entries: Sequence[Mapping[str, Any]], live: set[str]
+) -> list[dict[str, Any]]:
+    """The steps of the plan archive that are not in the plan (``live``),
+    newest first. For a step with more than one entry, the newest entry
+    counts: a restore entry means that the step is not archived."""
+    seen: set[str] = set()
+    steps: list[dict[str, Any]] = []
+    for entry in reversed(entries):
+        step_id = str(entry.get("id", ""))
+        if step_id in seen or step_id in live:
+            continue
+        seen.add(step_id)
+        if entry.get("restored") is True:
+            # Brought back to the plan after its newest archive entry.
+            continue
+        turn = entry.get("turn")
+        steps.append(
+            {
+                "id": step_id,
+                "content": str(entry.get("content", "")),
+                "status": str(entry.get("status", "")),
+                "archived_at": str(entry.get("archived_at", "")),
+                "turn": turn if isinstance(turn, int) else None,
+            }
+        )
+    return steps
+
+
 def _int(request: web.Request, name: str, low: int, high: int) -> int | None:
     text = request.query.get(name)
     if text is None or text == "":
@@ -1634,9 +1665,15 @@ class TranscriptApi:
         ``.hagent/plan.json`` with their status, the count of each status,
         and the wait mark of each open step. The wait marks are in the goal
         file (``waits``), so a step has a wait only when a goal file holds
-        one for its content. The route works with the goal capability off."""
+        one for its content. The route works with the goal capability off.
+
+        ``progress.archived`` counts the steps of the plan archive
+        (TASK-170) that are not in the plan. With ``archived=1``, the
+        response also holds them (``archived``), newest first, at most
+        ``MAX_ARCHIVED_STEPS``."""
         reader, agent_id = await self._reader(request)
         del reader
+        show_archived = _int(request, "archived", 0, 1) == 1
         db = self._db()
         repos = self._repos()
         assert db is not None  # noqa: S101 - checked in _reader
@@ -1644,8 +1681,12 @@ class TranscriptApi:
         found = await db.run(lambda c: find_agent(c, agent_id))
         assert found is not None  # noqa: S101 - checked in _reader
         tree = repos.paths(agent_id).tree
-        data, items = await asyncio.to_thread(
-            lambda: (brain.read_goal(tree), brain.read_plan(tree))
+        data, items, archive = await asyncio.to_thread(
+            lambda: (
+                brain.read_goal(tree),
+                brain.read_plan(tree),
+                brain.read_plan_archive(tree),
+            )
         )
         goal = goal_file.load(data)
         # Only the goal prunes the wait marks, so the marks of a goal that
@@ -1670,17 +1711,21 @@ class TranscriptApi:
             )
             counts["total"] += 1
             counts[status] = counts.get(status, 0) + 1
-        ids = sorted({s["wait"]["turn"] for s in steps if s["wait"] is not None})
-        numbers = await db.run(lambda c: turn_numbers(c, agent_id, ids))
-        return await self._json(
-            {
-                "agent_id": agent_id,
-                "enabled": found.definition.capabilities.planning,
-                "steps": steps,
-                "progress": counts,
-                "turn_numbers": numbers,
-            }
-        )
+        archived = _archived_steps(archive, {s["id"] for s in steps})
+        counts["archived"] = len(archived)
+        turns = {s["wait"]["turn"] for s in steps if s["wait"] is not None}
+        body: dict[str, Any] = {
+            "agent_id": agent_id,
+            "enabled": found.definition.capabilities.planning,
+            "steps": steps,
+            "progress": counts,
+        }
+        if show_archived:
+            body["archived"] = archived[:MAX_ARCHIVED_STEPS]
+            turns |= {s["turn"] for s in body["archived"] if isinstance(s["turn"], int)}
+        ids = sorted(turns)
+        body["turn_numbers"] = await db.run(lambda c: turn_numbers(c, agent_id, ids))
+        return await self._json(body)
 
     async def _json(self, data: Any) -> web.Response:
         """A JSON response with each secret value replaced: a second pass

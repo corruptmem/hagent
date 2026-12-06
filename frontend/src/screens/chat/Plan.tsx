@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
 import { Navigate } from "@tanstack/react-router";
 import { agentQuery } from "../../api/queries";
 import {
@@ -6,6 +7,7 @@ import {
   transcriptHeadQuery,
   transcriptPlanQuery,
   turnVersion,
+  type ArchivedPlanStep,
   type PlanStep,
   type PlanView,
 } from "../../api/transcript";
@@ -43,19 +45,28 @@ export function PlanTab({ agentId }: { agentId: string }) {
 
 /**
  * The plan of a code agent. The version of the newest turn loads the plan
- * again when a turn ends.
+ * again when a turn ends. The archived plan steps load only on request
+ * (TASK-170).
  */
 export function PlanPanel({ agentId }: { agentId: string }) {
+  const [archived, setArchived] = useState(false);
   const head = useQuery(transcriptHeadQuery(agentId));
   const newest = head.data?.turns.at(-1);
   const query = useQuery({
-    ...transcriptPlanQuery(agentId, turnVersion(newest)),
+    ...transcriptPlanQuery(agentId, turnVersion(newest), archived),
     enabled: head.data != null || head.error != null,
   });
   const error = query.error ?? (head.data ? null : head.error);
   if (error) return <ErrorMessage error={error} />;
   if (!query.data) return <Loading />;
-  return <PlanDetails view={query.data} />;
+  return (
+    <PlanDetails
+      view={query.data}
+      onArchived={() => {
+        setArchived((shown) => !shown);
+      }}
+    />
+  );
 }
 
 /** The plan step count: "1 of 2 plan steps completed". */
@@ -78,7 +89,75 @@ function WaitNote({ view, step }: { view: PlanView; step: PlanStep }) {
   );
 }
 
-export function PlanDetails({ view }: { view: PlanView }) {
+/** The archived plan steps, newest first, with the turn of the archive. */
+function ArchivedSteps({
+  view,
+  steps,
+}: {
+  view: PlanView;
+  steps: ArchivedPlanStep[];
+}) {
+  return (
+    <ul aria-label="Archived plan steps">
+      {steps.map((step, i) => (
+        <li key={`${String(i)}-${step.id}`}>
+          <StatusChip tone={STEP_TONE[step.status] ?? "neutral"}>
+            {step.status}
+          </StatusChip>{" "}
+          {step.content}
+          {step.turn == null ? null : (
+            <span className="muted" title={`Archived at ${step.archived_at}`}>
+              {" "}
+              (archived in turn {goalTurn(view, step.turn)})
+            </span>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** The count of archived plan steps, and the button that shows them. */
+function ArchiveNote({
+  view,
+  onArchived,
+}: {
+  view: PlanView;
+  onArchived: (() => void) | undefined;
+}) {
+  const count = view.progress.archived ?? 0;
+  if (count === 0) return null;
+  return (
+    <>
+      <p className="muted">
+        <span title={NOTES.planArchived}>
+          {count === 1
+            ? "1 archived plan step"
+            : `${String(count)} archived plan steps`}
+        </span>
+        {onArchived ? (
+          <>
+            {" "}
+            <button type="button" className="link" onClick={onArchived}>
+              {view.archived ? "Hide" : "Show"}
+            </button>
+          </>
+        ) : null}
+      </p>
+      {view.archived ? (
+        <ArchivedSteps view={view} steps={view.archived} />
+      ) : null}
+    </>
+  );
+}
+
+export function PlanDetails({
+  view,
+  onArchived,
+}: {
+  view: PlanView;
+  onArchived?: () => void;
+}) {
   return (
     <section className="plan-view" aria-label="Plan">
       <p className="plan-summary">
@@ -103,6 +182,7 @@ export function PlanDetails({ view }: { view: PlanView }) {
           ))}
         </ul>
       )}
+      <ArchiveNote view={view} onArchived={onArchived} />
     </section>
   );
 }

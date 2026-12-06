@@ -80,6 +80,57 @@ describe("PlanDetails", () => {
     expect(document.body.textContent).not.toMatch(/milestone|goal/i);
   });
 
+  it("counts the archived plan steps and shows them on request", () => {
+    const view = planView({
+      turn_numbers: { "9": 4 },
+      progress: { total: 3, completed: 1, pending: 1, archived: 2 },
+    });
+    let asked = 0;
+    const { rerender } = render(
+      <PlanDetails view={view} onArchived={() => (asked += 1)} />,
+    );
+    expect(screen.getByText("2 archived plan steps")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("list", { name: "Archived plan steps" }),
+    ).toBeNull();
+    screen.getByRole("button", { name: "Show" }).click();
+    expect(asked).toBe(1);
+    rerender(
+      <PlanDetails
+        view={{
+          ...view,
+          archived: [
+            {
+              id: "b1",
+              content: "Read the sensors",
+              status: "completed",
+              archived_at: "2026-12-02T00:30:00Z",
+              turn: 9,
+            },
+            {
+              id: "b2",
+              content: "Try a rule",
+              status: "cancelled",
+              archived_at: "2026-12-01T00:30:00Z",
+              turn: null,
+            },
+          ],
+        }}
+        onArchived={() => (asked += 1)}
+      />,
+    );
+    const list = screen.getByRole("list", { name: "Archived plan steps" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(2);
+    expect(within(list).getByText("(archived in turn 4)")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Hide" })).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/milestone/i);
+  });
+
+  it("shows no archive note without archived plan steps", () => {
+    render(<PlanDetails view={planView()} onArchived={() => undefined} />);
+    expect(screen.queryByText(/archived/)).toBeNull();
+  });
+
   it("says when the plan has no plan steps", () => {
     render(
       <PlanDetails view={planView({ steps: [], progress: { total: 0 } })} />,

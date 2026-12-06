@@ -347,14 +347,25 @@ export interface PlanStep {
   wait: PlanStepWait | null;
 }
 
+/** A finished plan step of the plan archive (TASK-170). */
+export interface ArchivedPlanStep {
+  id: string;
+  content: string;
+  status: string;
+  archived_at: string;
+  turn: number | null;
+}
+
 /** `GET api/agents/{id}/conversation/plan` (TASK-166). */
 export interface PlanView {
   agent_id: string;
   /** `capabilities.planning`. */
   enabled: boolean;
   steps: PlanStep[];
-  /** The count of plan steps of each status, and `total`. */
+  /** The count of plan steps of each status, `total`, and `archived`. */
   progress: Record<string, number>;
+  /** The archived plan steps, newest first: only with `archived=1`. */
+  archived?: ArchivedPlanStep[];
   /** The per-agent number of each turn ID of a wait. */
   turn_numbers?: Record<string, number>;
 }
@@ -390,7 +401,11 @@ export const transcriptApi = {
   turn: (id: string, turn: number) =>
     request<TranscriptTurn>("GET", `${base(id)}/turns/${String(turn)}`),
   goal: (id: string) => request<GoalView>("GET", `${base(id)}/goal`),
-  plan: (id: string) => request<PlanView>("GET", `${base(id)}/plan`),
+  plan: (id: string, archived = false) =>
+    request<PlanView>(
+      "GET",
+      archived ? `${base(id)}/plan?archived=1` : `${base(id)}/plan`,
+    ),
   resumeGoal: (id: string) =>
     request<{ agent_id: string; resumed_at: string }>(
       "POST",
@@ -410,8 +425,8 @@ export const transcriptKeys = {
   head: (id: string) => ["conversation", id, "head"] as const,
   goal: (id: string, version: string) =>
     ["conversation", id, "goal", version] as const,
-  plan: (id: string, version: string) =>
-    ["conversation", id, "plan", version] as const,
+  plan: (id: string, version: string, archived = false) =>
+    ["conversation", id, "plan", version, archived] as const,
   turn: (id: string, turn: number) =>
     ["conversation", id, "turn", turn] as const,
   older: (id: string, start: number) =>
@@ -487,10 +502,14 @@ export const transcriptGoalQuery = (id: string, version: string) =>
  * The plan of the agent (TASK-166). `version` names the newest turn and
  * its status, so the plan loads again when a turn ends.
  */
-export const transcriptPlanQuery = (id: string, version: string) =>
+export const transcriptPlanQuery = (
+  id: string,
+  version: string,
+  archived = false,
+) =>
   queryOptions({
-    queryKey: transcriptKeys.plan(id, version),
-    queryFn: () => transcriptApi.plan(id),
+    queryKey: transcriptKeys.plan(id, version, archived),
+    queryFn: () => transcriptApi.plan(id, archived),
     placeholderData: keepPreviousData,
   });
 

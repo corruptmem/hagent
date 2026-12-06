@@ -13,7 +13,11 @@ the parts that only the app writes in one folder at the top of the tree,
 - ``.hagent/plan.json``: the plan of the goal (TASK-80). A turn of an agent
   with an operator goal reads it at its start and writes it at its end, so
   the next turn sees the plan. A JSON list of the steps of the harness
-  ``Planning`` capability.
+  ``Planning`` capability. It holds the open plan steps and the plan steps
+  that the current turn finished.
+- ``.hagent/plan-archive.jsonl``: the finished plan steps (TASK-170). At
+  the start of a turn, the app moves each completed or cancelled step out
+  of ``plan.json`` to one JSON line here, with the time and the turn.
 - ``.hagent/goal.json``: the goal of the agent (TASK-100). The agent
   distils it from the operator instructions with the goal tool
   (``code/goal.py``). Only the app writes it: the agent cannot edit it or
@@ -66,6 +70,9 @@ BRAIN_DIR = ".hagent"
 HISTORY_DIR = f"{BRAIN_DIR}/history"
 CHAT_FILE = f"{BRAIN_DIR}/chat.jsonl"
 PLAN_FILE = f"{BRAIN_DIR}/plan.json"
+# The finished plan steps (TASK-170): one JSON line for each completed or
+# cancelled step that a turn moved out of ``PLAN_FILE``.
+PLAN_ARCHIVE_FILE = f"{BRAIN_DIR}/plan-archive.jsonl"
 # The largest plan file that a turn reads.
 MAX_PLAN_BYTES = 1024 * 1024
 # The temporary files of ``write_plan``, in the folder of ``PLAN_FILE``.
@@ -520,21 +527,38 @@ def prune_runs(
 def append_chat(tree: Path, entries: Iterable[Mapping[str, Any]]) -> int:
     """Append ``entries`` to the chat transcript of ``tree``. Return the count
     of the new lines. It runs in a thread. Raise ``TreeError``."""
+    return _append_lines(tree, CHAT_FILE, entries)
+
+
+def append_plan_archive(tree: Path, entries: Iterable[Mapping[str, Any]]) -> int:
+    """Append ``entries`` to the plan archive of ``tree`` (TASK-170). Return
+    the count of the new lines. It runs in a thread. Raise ``TreeError``."""
+    return _append_lines(tree, PLAN_ARCHIVE_FILE, entries)
+
+
+def read_plan_archive(tree: Path) -> list[dict[str, Any]]:
+    """The entries of the plan archive of ``tree``, oldest first. A line
+    that is not a JSON object is skipped."""
+    return _read_lines(tree, PLAN_ARCHIVE_FILE)
+
+
+def _append_lines(tree: Path, path: str, entries: Iterable[Mapping[str, Any]]) -> int:
+    """Append ``entries`` as JSON lines to the brain file ``path``."""
     lines = [json.dumps(dict(e), ensure_ascii=False, sort_keys=True) for e in entries]
     if not lines:
         return 0
-    path = tree / CHAT_FILE
+    target = tree / path
     try:
-        info = os.lstat(path)
+        info = os.lstat(target)
     except FileNotFoundError:
         info = None
     if info is not None and not stat.S_ISREG(info.st_mode):
-        msg = f"{CHAT_FILE} is not a regular file"
+        msg = f"{path} is not a regular file"
         raise TreeError(msg)
     text = "\n".join(lines) + "\n"
     # The folder belongs to the app (``ensure``), so a plain append is safe.
     fd = os.open(
-        path,
+        target,
         os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
         0o644,
     )
@@ -545,6 +569,22 @@ def append_chat(tree: Path, entries: Iterable[Mapping[str, Any]]) -> int:
     finally:
         os.close(fd)
     return len(lines)
+
+
+def _read_lines(tree: Path, path: str) -> list[dict[str, Any]]:
+    """The JSON object lines of the brain file ``path``, oldest first."""
+    data = read_file(tree, path, MAX_FILE_BYTES, any_mode=True)
+    if isinstance(data, Refusal):
+        return []
+    found: list[dict[str, Any]] = []
+    for line in data.decode("utf-8", "replace").splitlines():
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(item, dict):
+            found.append(item)
+    return found
 
 
 def is_temp(path: str) -> bool:
@@ -712,18 +752,7 @@ def write_goal(tree: Path, data: Mapping[str, Any]) -> None:
 def read_chat(tree: Path) -> list[dict[str, Any]]:
     """The entries of the chat transcript of ``tree``, oldest first. A line
     that is not a JSON object is skipped."""
-    data = read_file(tree, CHAT_FILE, MAX_FILE_BYTES, any_mode=True)
-    if isinstance(data, Refusal):
-        return []
-    found: list[dict[str, Any]] = []
-    for line in data.decode("utf-8", "replace").splitlines():
-        try:
-            item = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(item, dict):
-            found.append(item)
-    return found
+    return _read_lines(tree, CHAT_FILE)
 
 
 __all__ = [
@@ -738,6 +767,7 @@ __all__ = [
     "MAX_SNAPSHOT_BYTES",
     "MAX_TOTAL_BYTES",
     "MAX_TREE_RUNS",
+    "PLAN_ARCHIVE_FILE",
     "PLAN_FILE",
     "TARGET_TOTAL_BYTES",
     "TEMP_PATTERNS",
@@ -746,6 +776,7 @@ __all__ = [
     "BrainFiles",
     "RunSize",
     "append_chat",
+    "append_plan_archive",
     "batches",
     "brain_bytes",
     "drop_run",
@@ -763,6 +794,7 @@ __all__ = [
     "prune_runs",
     "read_chat",
     "read_plan",
+    "read_plan_archive",
     "run_files",
     "run_sizes",
     "write_plan",
