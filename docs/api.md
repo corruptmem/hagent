@@ -1407,9 +1407,11 @@ its rest is 0 or less. After a refusal of a model call, it stays spent
 while its rest is smaller than the refused call (TASK-131). Each 30
 minutes, a budget check estimates the next call of the agent with no turn
 and no provider call, with the model that the next turn uses (the model of
-the oldest chat message, else the model of the agent). When the estimate
-fits the rest, the check ends the hold, and the next check of the wake
-starts the turn. Else the hold stays, with no turn row and no chat message.
+the oldest chat message, else the model of the agent). On a shared budget
+(the installation or an ancestor), the estimates of all agents that can
+start on that check add up, because their turns start together. When the
+estimate fits the rest, the check ends the hold, and the next check of the
+wake starts the turn. Else the hold stays, with no turn row and no chat message.
 After an app start, an agent has no estimate until its first turn: a hold
 that only such agents wait on ends at its check. An app start deletes all
 refusals (TASK-164). A turn that

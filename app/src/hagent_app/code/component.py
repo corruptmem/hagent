@@ -77,6 +77,7 @@ from hagent_app.code.waker import (
 )
 from hagent_app.outputs.store import new_context_id
 from hagent_app.providers.cache import CacheTable
+from hagent_app.providers.chat import current_shapes
 from hagent_app.providers.meter import current_operator
 from hagent_app.sandbox.service import SandboxUids, effective_limits
 from hagent_app.settings.model import (
@@ -769,9 +770,11 @@ class CodeComponent:
     def _track(self, coro: Any) -> None:
         """Run ``coro`` as a background task of the component. The task does
         not inherit ``current_operator``: an event listener can start it
-        inside an operator turn, and the task outlives the turn (TASK-142)."""
+        inside an operator turn, and the task outlives the turn (TASK-142).
+        It does not inherit ``current_shapes`` of a turn either (TASK-164)."""
         context = contextvars.copy_context()
         context.run(current_operator.set, None)
+        context.run(current_shapes.set, None)
         task = asyncio.get_running_loop().create_task(coro, context=context)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)

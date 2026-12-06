@@ -19,11 +19,16 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
-from hagent_app.agents.definition import ModelRef
+from hagent_app.agents.definition import AgentDefinition, ModelRef
 from hagent_app.agents.models import Agent
 from hagent_app.code.compaction_steps import STEPS_FILE
 from hagent_app.code.context import AUTO_COMPACTION_FRACTION, FALLBACK_CONTEXT_WINDOW
-from hagent_app.code.conversation import run_id
+from hagent_app.code.conversation import (
+    _SHAPE_EXCLUDED,
+    _SHAPE_FIELDS,
+    _TurnShapes,
+    run_id,
+)
 from hagent_app.code.history import NEW_CONVERSATION
 from hagent_app.code.precompaction import (
     EVENT,
@@ -831,3 +836,88 @@ async def test_a_refused_compaction_summary_gives_an_estimate(
         messages, max_input_tokens=limit
     )
     assert estimate > await rig.h.db.run(_needed)
+
+
+async def test_with_only_a_summary_shape_the_turn_request_counts(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Re-review N1: only the refused summary request is known (the first
+    turn since the app start began with a compaction). The estimate is the
+    summary call plus a plain stand-in turn request: the chat model of the
+    next turn with the capped history. So the hold does not clear for the
+    summary call alone, only to refuse the turn request after it."""
+    budget = _budgeted(rig, monkeypatch)
+    agent = await rig.agent(models=_LUNA_MODELS, capabilities=_caps())
+    large = RequestUsage(input_tokens=TARGET * 2, output_tokens=100)
+    monkeypatch.setattr(function_model, "_estimate_usage", lambda *_a, **_k: large)
+    assert (await rig.turn(agent)).ok
+    budget[0] = 0.000_001
+    assert (await rig.turn(agent)).held
+    kept = rig.runner._shapes[agent.id]
+    rig.runner._shapes[agent.id] = replace(kept, turn=None)
+    summary = _kept(rig, agent, "summary")
+    history = list((await rig.runner.history(agent.id)).messages)
+    chat = rig.runner._chat_model(agent)
+    assert isinstance(chat, MeteredModel)
+    limit = rig.runner._limit(agent, chat)
+    plain = RequestShape(chat, [], None, ModelRequestParameters(), None, "code_turn")
+    estimate = await rig.runner.next_call_pusd(agent)
+    assert estimate == summary.pusd(history) + plain.pusd(
+        history, max_input_tokens=limit
+    )
+    assert estimate > summary.pusd(history)
+
+
+async def test_a_kept_shape_does_not_hold_the_history(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Re-review S2: the check prices each kept shape with the current
+    history. So a kept turn shape holds only its prompt request, and a kept
+    summary shape holds no messages."""
+    budget = _budgeted(rig, monkeypatch)
+    agent = await rig.agent(models=_LUNA_MODELS, capabilities=_caps())
+    large = RequestUsage(input_tokens=TARGET * 2, output_tokens=100)
+    monkeypatch.setattr(function_model, "_estimate_usage", lambda *_a, **_k: large)
+    assert (await rig.turn(agent)).ok
+    assert (await rig.turn(agent)).ok
+    history = list((await rig.runner.history(agent.id)).messages)
+    assert len(history) > 2
+    turn = _kept(rig, agent)
+    prompt = turn.prompt()
+    assert prompt is not None
+    assert list(turn.messages) == [prompt]
+    budget[0] = 0.000_001
+    assert (await rig.turn(agent)).held
+    assert list(_kept(rig, agent, "summary").messages) == []
+
+
+def test_the_shape_key_decides_each_definition_field() -> None:
+    """Re-review N4: each field of the definition is either in the shape
+    key or deliberately left out. A new field fails this test until it
+    joins one of the two sets."""
+    fields = set(AgentDefinition.model_fields)
+    assert not _SHAPE_FIELDS & _SHAPE_EXCLUDED
+    assert fields == _SHAPE_FIELDS | _SHAPE_EXCLUDED
+
+
+async def test_the_turn_recorder_ignores_another_agent(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Re-review N5: a task that copied the context of a turn sends a
+    request of another agent. The recorder of the turn does not keep it
+    and does not count it as the first request."""
+    _budgeted(rig, monkeypatch)
+    agent = await rig.agent()
+    other = await rig.agent(name="other")
+    recorder = _TurnShapes(agent.id)
+    model = _model(rig, other, _MINI)
+    recorder(
+        RequestShape(model, [], None, ModelRequestParameters(), None, "code_compaction")
+    )
+    recorder(RequestShape(model, [], None, ModelRequestParameters(), None, "code_turn"))
+    assert (recorder.calls, recorder.turn, recorder.summary) == (0, None, None)
+    own = _model(rig, agent, _MINI)
+    recorder(
+        RequestShape(own, [], None, ModelRequestParameters(), None, "code_compaction")
+    )
+    assert recorder.summary is not None

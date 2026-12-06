@@ -433,6 +433,11 @@ class RequestShape:
     instructions: str | None
     purpose: str | None
 
+    @property
+    def agent_id(self) -> str | None:
+        """The agent that the request belongs to (the payer of the model)."""
+        return self.model.agent_id
+
     def prompt(self) -> ModelRequest | None:
         """The newest request of the messages with a user prompt or a
         system prompt, with those parts only, or ``None``. For the first
@@ -499,6 +504,11 @@ class MeteredModel(WrapperModel):
         self._agent_id = agent_id
         self._max_output_tokens = max_output_tokens
         self.cache = cache
+
+    @property
+    def agent_id(self) -> str | None:
+        """The agent that pays for the calls, or ``None``."""
+        return self._agent_id
 
     @property
     def context_window(self) -> int | None:

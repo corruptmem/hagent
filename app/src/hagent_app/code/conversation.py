@@ -1476,22 +1476,61 @@ class _Expiry:
 
 # The parts of a definition that make the request shape of a turn
 # (TASK-164): a change of one of them drops the kept shapes of the agent.
-_SHAPE_FIELDS = {
-    "models",
-    "capabilities",
-    "tools",
-    "instructions",
-    "operator_instructions",
-    "skills",
-    "library_skills",
-}
+_SHAPE_FIELDS = frozenset(
+    {
+        "models",
+        "capabilities",
+        "tools",
+        "instructions",
+        "operator_instructions",
+        "skills",
+        "library_skills",
+    }
+)
+# The parts of a definition that do not change the model, the settings,
+# the tools or the instructions of the first request of a code agent turn
+# (review N4). The tools of a code agent come from the client library and
+# the capabilities. ``knowledge``, ``peers``, ``inputs``, ``outputs`` and
+# ``workspace`` set the scope of the library calls in the sandbox, not the
+# request. ``history``, ``tool_results`` and ``turns`` change the history
+# and the limits of a turn, and the check reads the history fresh. A new
+# field of ``AgentDefinition`` goes in one of the two sets
+# (``test_the_shape_key_decides_each_definition_field``).
+_SHAPE_EXCLUDED = frozenset(
+    {
+        "name",
+        "kind",
+        "mode",
+        "guardrails",
+        "inputs",
+        "outputs",
+        "result",
+        "knowledge",
+        "retrieval",
+        "approval",
+        "assist",
+        "budget",
+        "concurrency",
+        "on_failure",
+        "scheduling",
+        "wake_up",
+        "summary",
+        "history",
+        "workspace",
+        "tool_results",
+        "sandbox",
+        "worker",
+        "turns",
+        "peers",
+    }
+)
 
 
 def _shape_key(agent: Agent) -> str:
     """The key of the parts of the definition of ``agent`` that make its
     request shapes."""
     return json.dumps(
-        agent.definition.model_dump(mode="json", include=_SHAPE_FIELDS),
+        agent.definition.model_dump(mode="json", include=set(_SHAPE_FIELDS)),
         sort_keys=True,
     )
 
@@ -1539,19 +1578,28 @@ class _TurnShapes:
     of the start of a turn. It keeps a compaction summary request
     (``compaction``) only when it is the first request of the turn. Other
     purposes (sub-agents, judges, the advisor) do not repeat at the start
-    of the next turn."""
+    of the next turn. A request of another agent (a task that copied the
+    context of the turn) does not count (review N5).
 
-    def __init__(self) -> None:
+    A kept shape holds only what the check uses (review S2): the prompt
+    request of a turn request, and no messages of a summary request. The
+    check prices each shape with the current history."""
+
+    def __init__(self, agent_id: str) -> None:
+        self.agent_id = agent_id
         self.calls = 0
         self.turn: RequestShape | None = None
         self.summary: RequestShape | None = None
 
     def __call__(self, shape: RequestShape) -> None:
+        if shape.agent_id != self.agent_id:
+            return
         if shape.purpose == PURPOSE:
             if self.turn is None:
-                self.turn = shape
+                prompt = shape.prompt()
+                self.turn = replace(shape, messages=[] if prompt is None else [prompt])
         elif shape.purpose == PURPOSE_COMPACTION and self.calls == 0:
-            self.summary = shape
+            self.summary = replace(shape, messages=[])
         self.calls += 1
 
 
@@ -1807,7 +1855,7 @@ class ConversationRunner:
         start_invocation(agent.id, agent.definition)
         purpose = current_purpose.set(PURPOSE)
         invocation = current_invocation.set(rid)
-        shapes = _TurnShapes()
+        shapes = _TurnShapes(agent.id)
         recorder = current_shapes.set(shapes)
         try:
             return await self._turn(agent, wake, turn_id, rid, shapes)
@@ -1871,22 +1919,34 @@ class ConversationRunner:
         turn starts with a summary call, and the meter settles it before
         the turn request reserves. So the estimate is the sum of the
         summary call and the turn request. The turn request then gets the
-        compacted history: its input is capped at the limit. With no known
-        turn request, the estimate is the summary call only."""
+        compacted history: its input is capped at the limit.
+
+        With no known turn request (only a summary request is known), a
+        plain turn request stands in (review N1): the chat model of the
+        next turn with the history and no tools, settings or instructions.
+        It errs low by the tools and the instructions."""
         chat = self._chat_model(agent)
+        metered = _metered(chat)
         if kept.turn is None:
-            return self._summary_pusd(agent, chat, kept, history)
-        shape = kept.turn.shape
-        prompt = shape.prompt()
-        messages = [*history, prompt] if prompt is not None else history
-        model = (
-            shape.model
-            if kept.turn.ref == _ref(agent.definition.models.chat)
-            else _metered(chat)
-        )
+            if metered is None:
+                msg = f"no metered chat model for code agent {agent.id}"
+                raise PriceUnknownError(msg)
+            shape = RequestShape(
+                metered, [], None, ModelRequestParameters(), None, PURPOSE
+            )
+            model: MeteredModel | None = metered
+        else:
+            shape = kept.turn.shape
+            model = (
+                shape.model
+                if kept.turn.ref == _ref(agent.definition.models.chat)
+                else metered
+            )
         if model is None:
             msg = f"no metered chat model for code agent {agent.id}"
             raise PriceUnknownError(msg)
+        prompt = shape.prompt()
+        messages = [*history, prompt] if prompt is not None else history
         limit = self._limit(agent, chat)
         tokens = estimate_context_tokens(
             messages, model_request_parameters=shape.params

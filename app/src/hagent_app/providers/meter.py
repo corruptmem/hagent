@@ -44,7 +44,7 @@ While the rest of the budget is smaller than that amount, the budget
 counts as spent (``spent_budgets``), and the waker starts no turn. Every
 ``HOLD_CHECK_INTERVAL`` the waker checks each hold with rest: it estimates
 the next call of each held agent, and ``settle_hold`` deletes the hold when
-the largest estimate fits the rest, or stores the new estimate and time.
+the sum of the estimates fits the rest, or stores that sum and the time.
 ``settle_hold`` is a compare and set on ``held_at``, so a refusal during
 the check is not lost. An app start deletes all holds.
 """
@@ -546,8 +546,8 @@ class Meter:
 
     async def settle_hold(self, hold: DueHold, needed_pusd: int | None) -> bool | None:
         """The budget check of ``hold`` (TASK-164, from ``due_holds``).
-        ``needed_pusd`` is the largest known estimate of the next call of
-        the agents that the hold stops, or ``None`` for a plain expiry.
+        ``needed_pusd`` is the sum of the known estimates of the next call
+        of the agents that the hold stops, or ``None`` for a plain expiry.
         Delete the hold when there is no estimate or when the estimate fits
         the rest, and return True. Else store the estimate and the time of
         the check, and return False.

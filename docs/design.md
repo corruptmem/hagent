@@ -3719,8 +3719,10 @@ keys to HA and never writes them to logs.
   newest turn that sent a model request, whatever its outcome and whoever
   started it (also an operator turn). It keeps the first turn request of
   the turn and a compaction summary request when that is the first request
-  of the turn. The shapes live in memory, because an app start deletes all
-  holds.
+  of the turn. A kept turn shape holds only its prompt request, and a kept
+  summary shape holds no messages: the check prices each shape with the
+  current history. A request of another agent does not count. The shapes
+  live in memory, because an app start deletes all holds.
 - The check estimates the first model calls of the next turn of each code
   agent with a pending wake that pays from the budget. It prices the kept
   turn request with the history that the next turn sends and with the turn
@@ -3731,7 +3733,10 @@ keys to HA and never writes them to logs.
   compaction limit, the turn starts with a summary call, and the meter
   settles it before the turn request reserves. So the estimate is then the
   sum of the summary call and the turn request, with the input of the turn
-  request capped at the limit. `MeteredModel.reservation` and
+  request capped at the limit. When only a summary shape is known, a plain
+  turn request stands in for the turn request: the chat model of the next
+  turn with the history, and no tools, settings or instructions. It errs
+  low by the tools and the instructions. `MeteredModel.reservation` and
   `Meter.estimate` price each call, as for a real request.
 - The waker adds a margin of 10 % (`NEXT_CALL_MARGIN_PERCENT`) to each
   estimate. The next turn prompt gets the update events, the state and the
@@ -3740,19 +3745,31 @@ keys to HA and never writes them to logs.
   changes the turn state.
 - A change of the definition that changes the model, the settings, the
   tools or the instructions drops the shapes of the agent. A delete of the
-  agent drops them too.
-- Per hold, the largest known estimate decides. When it fits the rest, the
-  meter deletes the hold, and the same tick starts the turns. Else the hold
-  stays with the new estimate and time. The trade-off: a small agent waits
-  behind a large agent on the same shared budget, but no agent starts a
-  turn only to be refused.
+  agent drops them too. Each field of the definition is in the key of the
+  shapes or in an explicit list of fields that do not change the request.
+- The check classifies the agents of each due hold first, and estimates
+  only the agents of a hold that can settle. It settles the hold of an
+  agent before the holds of its ancestors and of the installation. A
+  pending agent is ready when no other spent budget stops it: a budget
+  with no rest, a hold that is not due, or a hold that this check keeps.
+- Per hold, the sum of the known estimates of the ready agents decides.
+  The same tick starts all ready agents, and each first call reserves
+  before the first call of another ends. When the sum fits the rest, the
+  meter deletes the hold, and the same tick starts the turns. Else the
+  hold stays with the sum and the time of the check. The trade-off: the
+  agents on a shared budget wait until their next calls fit together, so a
+  small agent waits behind a large agent. In return, no ready agent with a
+  known estimate starts a turn only to be refused.
 - An agent with no known shape (after an app start, before its first
-  turn) does not end a hold that a known estimate keeps. A hold that only
+  turn) adds nothing to the sum and does not end a hold that a known
+  estimate keeps. It starts with the other agents when the hold clears, so
+  its first call can be refused. A hold that only
   such agents pay from ends at its check, as a plain expiry. Then one
   refused turn can show a stop box, and that turn gives the shape for the
   next check.
-- A hold whose code agents have no pending wake stays as it is. It stays
-  due, so the first tick with a wake checks it. A running turn of an agent
+- A hold whose code agents are not ready (no pending wake, or another
+  budget stops them) stays as it is. It stays due, so the first tick with
+  a ready agent checks it. A running turn of an agent
   that pays from the budget keeps the hold until the next tick. A hold that
   no enabled code agent pays from (for example, a refusal of a pipeline
   agent) ends at its check.

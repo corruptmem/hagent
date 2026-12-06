@@ -84,6 +84,7 @@ from hagent_app.code.worker import (
     WorkerConfig,
     WorkerStartError,
 )
+from hagent_app.providers.chat import current_shapes
 from hagent_app.providers.meter import current_operator
 from hagent_app.repos.brain import BRAIN_DIR, BrainError
 from hagent_app.repos.git import GitError
@@ -300,9 +301,11 @@ class CodeRuntime:
     def _spawn(self, coro: Coroutine[Any, Any, Any]) -> None:
         """Run ``coro`` as a background task. The task does not inherit
         ``current_operator``: it outlives the invocation that starts it, and
-        a reload can apply an accepted ``[core]`` (TASK-142)."""
+        a reload can apply an accepted ``[core]`` (TASK-142). It does not
+        inherit ``current_shapes`` of a turn either (TASK-164)."""
         context = contextvars.copy_context()
         context.run(current_operator.set, None)
+        context.run(current_shapes.set, None)
         task = asyncio.get_running_loop().create_task(coro, context=context)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
