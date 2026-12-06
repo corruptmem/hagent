@@ -35,7 +35,7 @@ from typing import Any
 
 import pytest
 from hagent_app.agents.models import Agent
-from hagent_app.code.capabilities import TOOL_RETRIES
+from hagent_app.code.capabilities import FILE_READING_GUIDANCE, TOOL_RETRIES
 from hagent_app.code.cli_channel import CliCalls
 from hagent_app.code.conversation import (
     ConversationParts,
@@ -46,10 +46,15 @@ from hagent_app.code.conversation import (
 )
 from hagent_app.code.history import history_store
 from hagent_app.code.repo_tools import (
+    DEFAULT_READ_LINES,
     MAX_OUTPUT_CHARS,
     MAX_READ_CHARS,
+    READ_FILE_DESCRIPTION,
+    READ_LIMIT_DESCRIPTION,
     READ_ONLY_PATTERNS,
+    SEARCH_FILES_DESCRIPTION,
     Gate,
+    read_header,
 )
 from hagent_app.code.repo_workspace import (
     RepoCommands,
@@ -64,7 +69,7 @@ from hagent_app.code.test_runs import (
     copy_tree_for_test,
     uid_key_of_test_runs,
 )
-from hagent_app.code.tree_workspace import PROVIDER, ROOT
+from hagent_app.code.tree_workspace import MAX_READ_BYTES, PROVIDER, ROOT
 from hagent_app.repos.render import ENV_PATHS
 from hagent_app.repos.service import RepoService
 from hagent_app.sandbox import service as sandbox_service
@@ -1890,4 +1895,207 @@ async def test_remove_path_never_reaches_another_tree(rig: Rig) -> None:
     entries = await _entries(rig, agent, "tree.remove_path")
     denied = [e for e in entries if e.decision == "denied"]
     assert [e.reason_code for e in denied] == ["out_of_scope", "out_of_scope"]
+    assert await rig.h.audit.entries(other.id) == []
+
+
+# ------------------------------------------------------------ TASK-171: reads
+
+
+async def test_a_read_without_a_limit_returns_200_lines(rig: Rig) -> None:
+    """Short lines, so the line cap binds before the character cap. The
+    header names the lines shown and the total, and the note names
+    offset and limit."""
+    agent = await rig.agent()
+    rig.write(agent, "big.txt", "x\n" * 1000)
+    await rig.turn(
+        agent,
+        ("read_file", {"path": "big.txt"}),
+        ("read_file", {"path": "big.txt", "offset": 201, "limit": 500}),
+        ("read_file", {"path": "big.txt", "offset": 991}),
+    )
+    first, second, last = rig.returns()
+    assert first.startswith("[big.txt | lines 1-200 of 1000 | hash:"), first[:80]
+    assert first.count("\tx\n") == DEFAULT_READ_LINES
+    assert "Read on with offset=201" in first and "limit" in first
+    # An explicit limit goes past the default, up to the caps.
+    assert second.startswith("[big.txt | lines 201-700 of 1000 | hash:")
+    assert second.count("\tx\n") == 500
+    assert last.startswith("[big.txt | lines 991-1000 of 1000 | hash:")
+    assert "more lines" not in last
+
+
+async def test_the_header_keeps_the_hash_for_an_edit(rig: Rig) -> None:
+    agent = await rig.agent()
+    rig.write(agent, "state/a.txt", "one\n")
+    await rig.turn(agent, ("read_file", {"path": "state/a.txt"}))
+    [text] = rig.returns()
+    digest = text.split("hash:")[1].split("]")[0]
+    await rig.turn(
+        agent,
+        (
+            "edit_file",
+            {
+                "path": "state/a.txt",
+                "old_text": "one",
+                "new_text": "two",
+                "expected_hash": digest,
+            },
+        ),
+    )
+    assert (rig.tree(agent) / "state/a.txt").read_text() == "two\n"
+
+
+def test_read_header_leaves_other_results_alone() -> None:
+    for text in (
+        "Path not found: x.py",
+        "[x.py | 0 lines | hash:abc]\n(empty file)\n",
+        "[x.py | 3 lines | hash:abc]\n... (Line 1 is 9,999 characters and "
+        "does not fit the read window. Use offset=2 to skip it.)\n",
+    ):
+        assert read_header(text) == text
+    cut = (
+        "[x.py | 9 lines]\n     4\ta\n     5\tb\n"
+        "... (4 more lines. Use offset=6 to continue reading.)\n"
+    )
+    out = read_header(cut)
+    assert out.startswith("[x.py | lines 4-5 of 9]\n")
+    assert "Read on with offset=6" in out
+
+
+async def test_the_descriptions_say_when_to_use_each_tool(rig: Rig) -> None:
+    agent = await rig.agent()
+    await rig.turn(agent)
+    _messages, info = rig.script.requests[-1]
+    tools = {t.name: t for t in info.function_tools}
+    read = tools["read_file"]
+    assert read.description == READ_FILE_DESCRIPTION
+    assert "200 lines" in read.description and "file_outline" in read.description
+    limit = read.parameters_json_schema["properties"]["limit"]["description"]
+    assert limit == READ_LIMIT_DESCRIPTION
+    assert "defaults to, and is capped at" not in json.dumps(
+        read.parameters_json_schema
+    )
+    search = tools["search_files"].description or ""
+    assert search == SEARCH_FILES_DESCRIPTION
+    assert "narrower" in search and "smart_search" in search
+    assert "every match" not in search
+    assert "file_outline" in tools
+    assert FILE_READING_GUIDANCE in str(info.instructions)
+
+
+async def test_file_outline_lists_the_parts_of_a_python_file(rig: Rig) -> None:
+    agent = await rig.agent()
+    rig.write(
+        agent,
+        "src/agent/mod.py",
+        "import os\n\n\n@dataclass\nclass Box:\n    size: int\n\n"
+        "    def grow(self) -> None:\n        self.size += 1\n\n"
+        "    async def save(self) -> None:\n        pass\n\n\n"
+        "def main() -> None:\n    def inner() -> None:\n        pass\n",
+    )
+    rig.write(agent, "notes.md", "# Notes\n" + "line\n" * 40)
+    rig.write(agent, "broken.py", "def (:\n")
+    await rig.turn(
+        agent,
+        ("file_outline", {"path": "src/agent/mod.py"}),
+        ("file_outline", {"path": "notes.md"}),
+        ("file_outline", {"path": "broken.py"}),
+        ("file_outline", {"path": "missing.py"}),
+    )
+    py, md, broken, missing = rig.returns()
+    assert py.startswith("[src/agent/mod.py | 17 lines | outline]")
+    assert "class Box: lines 4-12" in py
+    assert "  def grow: lines 8-9" in py
+    assert "  async def save: lines 11-12" in py
+    assert "def main: lines 15-17" in py
+    assert "inner" not in py
+    assert md.startswith("[notes.md | 41 lines | no outline; the first 20 lines]")
+    assert "     1\t# Notes" in md and "offset=21" in md
+    assert broken.startswith("[broken.py | 1 lines | no outline;")
+    assert missing == "Path not found: missing.py"
+    # A read has no audit row; the outline is a read.
+    assert await _entries(rig, agent, "tree.file_outline") == []
+
+
+def test_an_outline_stays_under_the_tool_output_band() -> None:
+    from hagent_app.code.capabilities import TOOL_RESULT_CHARS  # noqa: PLC0415
+    from hagent_app.code.outline import CUT_NOTE, outline  # noqa: PLC0415
+
+    source = "".join(f"def f{n}() -> None:\n    pass\n" for n in range(2000))
+    text = outline("a.py", source.encode(), MAX_READ_CHARS)
+    assert len(text) <= MAX_READ_CHARS < TOOL_RESULT_CHARS
+    assert text.endswith(CUT_NOTE)
+
+
+def test_an_outline_numbers_lines_as_read_file_does() -> None:
+    """A form feed and the other separators of ``str.splitlines`` do not
+    end a line: the harness splits on newline only."""
+    from hagent_app.code.outline import outline  # noqa: PLC0415
+
+    text = outline("f.txt", b"a\x0cb\nc\x1cd\n", MAX_READ_CHARS)
+    assert text.startswith("[f.txt | 2 lines | no outline; the first 2 lines]")
+    assert "     1\ta\x0cb\n" in text and "     2\tc\x1cd\n" in text
+    assert "     3\t" not in text
+    py = outline("f.py", b"\x0c\ndef a():\n\x0c\n    pass\n\n\n", MAX_READ_CHARS)
+    assert py.startswith("[f.py | 6 lines | outline]")
+    assert "def a: lines 2-4" in py
+
+
+def test_read_header_numbers_lines_as_the_harness_does() -> None:
+    # A form feed inside a shown line does not split it.
+    text = (
+        "[x.py | 9 lines | hash:abc]\n     1\ta\n     2\tb\x0c     7\tz\n"
+        "... (7 more lines. Use offset=3 to continue reading.)\n"
+    )
+    out = read_header(text)
+    assert out.startswith("[x.py | lines 1-2 of 9 | hash:abc]\n")
+    assert "     2\tb\x0c     7\tz\n" in out
+
+
+def test_an_outline_of_a_too_deep_python_file_gives_the_head() -> None:
+    from hagent_app.code.outline import outline  # noqa: PLC0415
+
+    source = ("x = 1" + "+1" * 200_000 + "\ny = 2\n").encode()
+    text = outline("data.py", source, MAX_READ_CHARS)
+    assert text.startswith("[data.py | 2 lines | no outline; the first 2 lines]")
+
+
+def test_an_outline_of_a_python_file_with_a_bom() -> None:
+    from hagent_app.code.outline import outline  # noqa: PLC0415
+
+    text = outline("a.py", b"\xef\xbb\xbfdef a():\n    pass\n", MAX_READ_CHARS)
+    assert text.startswith("[a.py | 2 lines | outline]")
+    assert "def a: lines 1-2" in text
+
+
+async def test_file_outline_names_the_read_rule_of_a_refused_file(rig: Rig) -> None:
+    agent = await rig.agent()
+    rig.write(agent, "big.py", "x" * (MAX_READ_BYTES + 1))
+    await rig.turn(agent, ("file_outline", {"path": "big.py"}))
+    [text] = rig.returns()
+    assert text.startswith("Cannot outline big.py: it has more than")
+
+
+async def test_file_outline_never_reaches_another_tree(rig: Rig) -> None:
+    """AGENTS.md: a traversal, an absolute path into the tree of another
+    agent and a symlink never give its content; the executor refuses the
+    first two as out of scope."""
+    agent = await rig.agent()
+    other = await rig.agent()
+    other_tree = rig.tree(other)
+    rig.write(other, "knowledge/secret.py", "def OTHER_SECRET() -> None:\n    pass\n")
+    (rig.tree(agent) / "link").symlink_to(other_tree / "knowledge")
+    rel = "../../" + other_tree.parent.name + "/tree"
+    await rig.turn(
+        agent,
+        ("file_outline", {"path": f"{rel}/knowledge/secret.py"}),
+        ("file_outline", {"path": f"{other_tree}/knowledge/secret.py"}),
+        ("file_outline", {"path": "link/secret.py"}),
+    )
+    assert "OTHER_SECRET" not in json.dumps(rig.returns() + rig.retries())
+    entries = await _entries(rig, agent, "tree.file_outline")
+    assert [e.reason_code for e in entries if e.decision == "denied"] == [
+        "out_of_scope",
+        "out_of_scope",
+    ]
     assert await rig.h.audit.entries(other.id) == []

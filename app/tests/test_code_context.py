@@ -343,7 +343,9 @@ def test_the_limit_stays_below_the_price_tier(monkeypatch: pytest.MonkeyPatch) -
     flat = _model(lambda _m, _i: ModelResponse(parts=[]), context_window=LARGE_WINDOW)
     _tiered_price(monkeypatch, tiered)
     assert model_limit(tiered) == TIER_LIMIT == 260_000
-    assert on_request_target(TIER_LIMIT) == 104_000
+    # TASK-171: 0.2 of the limit (was 0.4).
+    assert ON_REQUEST_COMPACTION_FRACTION == 0.2
+    assert on_request_target(TIER_LIMIT) == 52_000
     # A model with no price tier: 0.8 of the window.
     assert model_limit(flat) == 840_000
 
@@ -446,7 +448,7 @@ async def test_a_requested_compaction_above_the_target_runs(
     rig: Rig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A history of about 150,000 tokens, below the limit (260,000) and
-    above the target (104,000): the model asks, the tool accepts, and the
+    above the target (52,000): the model asks, the tool accepts, and the
     reset runs before the next request."""
     ask = ToolCallPart("compact_context", {"focus": FOCUS}, tool_call_id="c1")
     script = _Script([ask])
@@ -454,11 +456,28 @@ async def test_a_requested_compaction_above_the_target_runs(
         rig, script, tmp_path=tmp_path, window=LARGE_WINDOW, tiered=True, mp=monkeypatch
     )
     history = _history(10)
-    assert 104_000 < _chars(history) // 4 < TIER_LIMIT
+    assert 52_000 < _chars(history) // 4 < TIER_LIMIT
     await agent.run("next", message_history=history)
     assert "scheduled" in _return_of(script.requests[-1][0], "c1").lower()
     assert _resets(script) == [len(script.requests) - 1]
-    assert _chars(script.requests[-1][0]) // 4 < 104_000
+    assert _chars(script.requests[-1][0]) // 4 < 52_000
+
+
+async def test_a_requested_compaction_runs_from_a_fifth_of_the_limit(
+    rig: Rig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-171: a history between 0.2 and 0.4 of the limit (52,000 and
+    104,000 tokens). Before, the tool refused it; now the reset runs."""
+    ask = ToolCallPart("compact_context", {"focus": FOCUS}, tool_call_id="c1")
+    script = _Script([ask])
+    agent, _steps = _agent(
+        rig, script, tmp_path=tmp_path, window=LARGE_WINDOW, tiered=True, mp=monkeypatch
+    )
+    history = _history(5)
+    assert 52_000 < _chars(history) // 4 < 104_000
+    await agent.run("next", message_history=history)
+    assert "scheduled" in _return_of(script.requests[-1][0], "c1").lower()
+    assert _resets(script) == [len(script.requests) - 1]
 
 
 # ------------------------------------------------------------ AC5: the tools

@@ -188,6 +188,8 @@ EAGER_TOOLS = frozenset(
         "logs__errors",
         "list_directory",
         "search_conversation_history",
+        # TASK-171: the outline comes before a read of a large file.
+        "file_outline",
         # The turn contract.
         "set_goal",
         "claim_goal_done",
@@ -297,6 +299,17 @@ SUB_AGENT_GUIDANCE = (
     "When you delegate, use the lightest model that can do a bounded task "
     "(search, summary, test run, data check). Use your chat model or a "
     "stronger one only for design work or a risky change."
+)
+# TASK-171: how to find and read code at a low cost. The text is general:
+# no rule for one incident. The harness ``SmartSearch`` adds its own text
+# when the turn has ``smart_search``.
+FILE_READING_GUIDANCE = (
+    "Search before you read. Use `search_files` for exact text and for "
+    "every occurrence (a rename, all call sites), and `smart_search`, when "
+    "you have it, to find where a behaviour is handled. Before you read a "
+    "large file, call `file_outline`. Then read only the lines that you "
+    "need with `read_file` `offset` and `limit`. A read without `limit` "
+    "returns at most 200 lines."
 )
 HELPER_INSTRUCTIONS = (
     "You are a helper of a code agent of hagent. Do the task that you get, "

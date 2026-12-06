@@ -1551,7 +1551,7 @@ export const NOTES = {
     "A compaction replaced the start of this turn. The summary holds the earlier steps.",
   transcriptOlder: "Load the older turns of the conversation.",
   contextGauge:
-    "How full the context of the model was at its newest request. 100% is the context limit, where the app compacts it: 80% of the window, or lower when a longer context costs more. The agent can compact it earlier, at a break in its work.",
+    "How full the context of the model was at its newest request. 100% is the context limit, where the app compacts it: 80% of the window, or lower when a longer context costs more. The agent can compact it earlier, at a break in its work, from 20% of the limit.",
   contextGuess:
     "The app does not know the context window of this model, so it assumes 200,000 tokens.",
   goalPanel:

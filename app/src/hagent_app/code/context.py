@@ -115,8 +115,10 @@ CEILING_FRACTION = 0.9
 # a share of the effective limit. Operator decision 2026-12-02: the cheap
 # tiers run first, and a summary only when the history is still above the
 # target. The model asks at a break in its work, so the history can shrink
-# far below the guardrail, and the next phase starts with room.
-ON_REQUEST_COMPACTION_FRACTION = 0.4
+# far below the guardrail, and the next phase starts with room. TASK-171:
+# 0.2 (was 0.4), so the model can clear a phase of work at about 52,000
+# tokens on a limit of 260,000.
+ON_REQUEST_COMPACTION_FRACTION = 0.2
 # The window when the model and the registry state none: the harness
 # default (200,000 tokens). An early compaction costs a reread of some
 # earlier work; a window that is too large costs a failed request.

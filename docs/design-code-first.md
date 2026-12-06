@@ -2097,9 +2097,9 @@ holds the runner. The app binds it to the wake service at start.
   - `compact_context(focus)` (harness `CompactOnRequest`): the model asks
     for a compaction at a break in its work. The strategy is a reset
     (harness `ResetCompaction`, TASK-167). The tool accepts each request
-    above 0.4 of the effective limit (`ON_REQUEST_COMPACTION_FRACTION`,
-    about 104,000 tokens for gpt-6.1-terra). It refuses a request below
-    it, because a reset there frees little and busts the prompt cache, and
+    above 0.2 of the effective limit (`ON_REQUEST_COMPACTION_FRACTION`,
+    about 52,000 tokens for gpt-6.1-terra; 0.4 before TASK-171). It
+    refuses a request below it, because a reset there frees little and busts the prompt cache, and
     more than 20 requests in one turn (a runaway). The reset puts the
     focus after its notice as a `CurrentStatePart` (harness
     `SupportsFocus`). The model wrote the text, so its source is the tool
@@ -2486,6 +2486,7 @@ holds the runner. The app binds it to the wake service at start.
 | Tool | Source | Purpose |
 |---|---|---|
 | `read_file`, `write_file`, `edit_file`, `list_files`, `grep` | harness `FileSystem` on a sandbox workspace backend | Edit the working tree. Protected files are read-only. |
+| `file_outline` | hagent (TASK-171) | The classes, functions and methods of a Python file with line ranges. Another file gives its line count and its first 20 lines. |
 | `run_command` | harness `Shell` on the same backend | Run commands in a new sandbox process: `pytest`, `python`, `rg`. No network. |
 | `code.test_invoke` | hagent, channel only | `hagent invoke` in a command (section 10.4). Run the entry function on a synthetic invocation, or on a recorded one by ID, in test mode. Returns the result, the would-be writes, the logs and the time. |
 | `code.reload` | hagent | Make a reload point now. |
@@ -2512,6 +2513,29 @@ holds the runner. The app binds it to the wake service at start.
   `grep` need `rg` in the workspace, so they are not in the set.
   `FileSystem` sees the tree without commands, so a search walks the files
   and starts no sandbox process.
+- Reads in parts (TASK-171). A read of `read_file` without `limit` returns
+  at most 200 lines. An explicit `limit` goes up to the harness cap of
+  2,000 lines. Each read also stops at 7,500 characters. The header gives
+  the lines shown, the total line count and the hash:
+  `[path | lines 1-200 of 812 | hash:x]`. The note at the end gives the
+  next `offset` and names `limit`. The descriptions of `read_file` and
+  `search_files` say when to use each tool: `search_files` for exact text
+  and every occurrence, `smart_search` to find where a behaviour is
+  handled. The instructions (`FILE_READING_GUIDANCE`) say: search before
+  you read, outline a large file first, and read with `offset` and
+  `limit`.
+- `file_outline(path)` gives the **outline** of a file: a list of its
+  parts with line ranges. A Python file gives its classes, functions and
+  methods from the standard `ast` module. A range starts at the first
+  decorator. A file of another type, and a Python file that does not
+  parse, give the line count and the first 20 lines. The tool goes through
+  the tool executor (`tree.file_outline`) with the scope check of the
+  other read tools, and it reads with the read rules of section 5.4. It is
+  in the eager set. Measured on the Python files of the app (TASK-171):
+  a read without `limit` of a file over 200 lines already stopped at the
+  character limit after a median of 168 lines. So the 200-line default
+  changes few reads. The saving comes from the outline and from reads with
+  `offset` and `limit`.
 - `remove_path` removes a file, or a folder with all its entries. The
   harness has no remove tool, so hagent gives a function tool behind the
   same gate (`tree.remove_path`). The conversation uses it to bring a full
@@ -3529,7 +3553,7 @@ turn from the flags. A pipeline agent ignores the table.
 | Cache expiry compaction (TASK-99) | yes | `capabilities.cache_expiry_compaction` | Between turns, when no turn is due before the prompt cache expires, Pydantic AI `Agent.compact_history` (reason `cache_expiry`) compacts the conversation with the provider compaction, shortly before the expiry (section 11.3). Only when the cost model says that it costs less. The call goes through the meter (purpose `code_compaction`). |
 | harness `WorkLog` | always | none | TASK-167. Records each tool call of a turn with its full result when the tool returns, and each reply, in `.hagent/history/<run>/work-log.jsonl` (`code/work_log.py`). The tools `search_work_log` and `read_work_log` are in the eager set, because the notice of a reset asks for them. They read the log of the agent: all runs that the tree keeps. They read only that log and never reach HA or a knowledge store. The chat reads the original tool results from it. The store cuts one entry to 256 Ki characters. |
 | harness `ResetCompaction` | always | none | TASK-167. The automatic compaction at the effective limit on a model with no provider compaction, and the strategy of `compact_context`. It clears the history down to the first request, the user prompts of the current run and the newest 2 messages, and adds a notice that points the model at the work log and says that the prompt of the current turn follows. It removes the prompt of the first request of the conversation (an old turn). After a reset that left more than 0.6 of the effective limit, the automatic reset waits until the context passes the effective ceiling. No model call. `StepsResetCompaction` keeps the prompts of the current run only (the harness option would keep the prompt of each old turn, and these hold up to 60,000 characters of events) and gives the removed steps to the steps file (TASK-116). |
-| harness `CompactOnRequest` | always | none | In the eager set (TASK-124), with `prune_tool_result`: the prompt asks for them. The tool `compact_context(focus)`: a reset, refused below 0.4 of the effective limit (section 11.3, "Context management", TASK-121). The reset puts the focus after its notice, and a later reset keeps it. |
+| harness `CompactOnRequest` | always | none | In the eager set (TASK-124), with `prune_tool_result`: the prompt asks for them. The tool `compact_context(focus)`: a reset, refused below 0.2 of the effective limit (section 11.3, "Context management", TASK-121). The reset puts the focus after its notice, and a later reset keeps it. |
 | harness `PruneToolResults` | always | none | The tool `prune_tool_result(tool_call_id, summary)`. |
 | harness `ClampOversizedMessages` | always | none | A standing guard. A part above 50,000 tokens keeps 2,000 characters at each end. It busts the prompt cache; a failed request is the other outcome. |
 | harness `ReportContextUsage` | always | none | The context gauge of the chat, as a share of the effective limit. |

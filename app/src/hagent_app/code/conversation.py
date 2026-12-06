@@ -196,6 +196,7 @@ from hagent_app.agents.definition import SUB_AGENT_JOB
 from hagent_app.agents.service import AgentReader
 from hagent_app.code import turn_rows
 from hagent_app.code.capabilities import (
+    FILE_READING_GUIDANCE,
     GOAL_RETRIES,
     PURPOSE_ADVISOR,
     PURPOSE_COMPACTION,
@@ -207,6 +208,7 @@ from hagent_app.code.capabilities import (
     TOOL_RETRIES,
     CapabilityParts,
     CompactionPurposeModel,
+    Guidance,
     PurposeModel,
     model_menu,
     native_compaction,
@@ -279,6 +281,7 @@ from hagent_app.code.refusal import (
 from hagent_app.code.repo_tools import (
     Gate,
     file_system,
+    outline_tool,
     remove_tool,
     shell,
 )
@@ -3299,6 +3302,8 @@ class ConversationRunner:
         capabilities: list[AbstractCapability[None]] = [
             file_system(gate, workspace.files_workspace()),
             remove_tool(gate, workspace.files_backend()),
+            outline_tool(gate, workspace.files_backend()),
+            Guidance(FILE_READING_GUIDANCE),
         ]
         if runner is not None:
             wall = runner.parts.limits_for(agent.definition).wall_seconds
