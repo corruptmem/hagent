@@ -5,6 +5,7 @@ import type { Agent } from "../api/types";
 import { BUDGET_TEXT, SUB_AGENTS } from "../help";
 import { AGENT_ID, fakeApi, makeAgent } from "../test/fakeApi";
 import { renderApp } from "../test/render";
+import { FakeWebSocket } from "../test/setup";
 
 /** GET api/usage/today with one budget for the test agent (TASK-182). */
 function budgets(agent: {
@@ -92,6 +93,28 @@ describe("agents list budget (TASK-182)", () => {
     expect(cell).toHaveAccessibleName(BUDGET_TEXT.noneLabel("Test agent"));
     expect(fills[0]).toHaveClass("tone-error");
     expect(fills[0]?.style.width).toBe("100%");
+  });
+
+  it("loads the budgets again after an agents event", async () => {
+    const api = fakeApi((call) =>
+      call.method === "GET" && call.path === "/api/usage/today"
+        ? {
+            status: 200,
+            body: budgets({ spent_usd: 1, reserved_usd: 0, budget_usd: 50 }),
+          }
+        : undefined,
+    );
+    renderApp("/agents");
+    await budgetCell();
+    const count = () =>
+      api.calls.filter((c) => c.path === "/api/usage/today").length;
+    const before = count();
+    const socket = FakeWebSocket.instances[0];
+    socket?.emit({ topic: "events", action: "ready", id: "" });
+    socket?.emit({ topic: "agents", action: "created", id: "new" });
+    await waitFor(() => {
+      expect(count()).toBe(before + 1);
+    });
   });
 
   it("shows a dash when the budgets do not load, and the list renders", async () => {

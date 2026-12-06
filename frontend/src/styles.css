@@ -3444,6 +3444,14 @@ table.data th.num {
   table.data.cards td.col-actions::before {
     content: none;
   }
+
+  /* The budget cell takes its own line: label, bar and amount on one
+   * centre line (TASK-182). */
+  table.data.cards td.col-budget {
+    display: flex;
+    flex-basis: 100%;
+    align-items: center;
+  }
 }
 
 /* A visually hidden label in a wide table must not escape the scroll
@@ -6464,6 +6472,7 @@ button.status-button[aria-expanded="true"] {
 .agent-budget {
   display: inline-flex;
   align-items: center;
+  vertical-align: middle;
   gap: 6px;
   white-space: nowrap;
 }
