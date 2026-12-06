@@ -358,6 +358,11 @@ async def test_a_reset_keeps_the_steps(
     assert [p.get("tool") for p in parts].count(LATER_TOOL) == 1
     texts = [p["text"] for p in parts if p["kind"] in {"text", "thinking"}]
     assert texts.count("done") == 1
+    # Review B1: prompt, the removed steps, the marker, the kept tail.
+    kinds = [p["kind"] for p in parts]
+    marker = kinds.index("compaction")
+    assert kinds[0] == "prompt"
+    assert all(parts.index(c) < marker for c in calls)
 
 
 async def test_a_turn_with_no_compaction_stores_no_steps(api: Api) -> None:

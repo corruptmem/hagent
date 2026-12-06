@@ -217,6 +217,7 @@ from hagent_app.code.capabilities import (
 from hagent_app.code.cli_channel import cli_calls
 from hagent_app.code.compaction_steps import (
     CompactionSteps,
+    ResetState,
     StepsResetCompaction,
 )
 from hagent_app.code.context import (
@@ -224,6 +225,7 @@ from hagent_app.code.context import (
     ContextGauge,
     Reading,
     clamp,
+    context_ceiling,
     context_limit,
     context_window,
     on_request_target,
@@ -2906,6 +2908,7 @@ class ConversationRunner:
                 model,
                 work_log,
                 limit=limit,
+                ceiling=self._ceiling(agent, chat),
                 native=native,
                 steps=steps,
                 gauge=None
@@ -3275,11 +3278,21 @@ class ConversationRunner:
         with no model call (TASK-167), the advisor gets a question, the
         trajectory judge a window of the turn, and the goal verifier trims
         its own input (TASK-143)."""
+        return context_limit(self._history_models(agent, chat))
+
+    def _ceiling(self, agent: Agent, chat: Model) -> int:
+        """The context ceiling of the turns of ``agent``
+        (``code/context.py``): above it, the automatic reset always runs."""
+        return context_ceiling(self._history_models(agent, chat))
+
+    def _history_models(self, agent: Agent, chat: Model) -> list[Model]:
+        """The models that can get the history of a turn: the chat model
+        ``chat`` and the refusal fallback model, if any."""
         models = [chat]
         fallback = self._refusal_model(agent, thinking=False)
         if fallback is not None:
             models.append(fallback)
-        return context_limit(models)
+        return models
 
     def _compaction(  # noqa: PLR0913 - one argument for each part
         self,
@@ -3288,6 +3301,7 @@ class ConversationRunner:
         *,
         limit: int,
         native: bool,
+        ceiling: int | None = None,
         steps: CompactionSteps | None = None,
         gauge: ContextGauge | None = None,
     ) -> list[AbstractCapability[None]]:
@@ -3308,16 +3322,21 @@ class ConversationRunner:
           that the reading shows the compacted history.
 
         Each reset gives the steps that it removes to ``steps``
-        (TASK-116)."""
+        (TASK-116). The resets of the turn share one ``ResetState``: after
+        a reset that left most of ``limit``, the automatic reset waits
+        until the context passes ``ceiling``."""
         out: list[AbstractCapability[None]] = [clamp()]
+        state = ResetState()
         if native and supports_native_compaction(model):
             out.extend(native_compaction(limit))
         else:
-            out.append(self._reset(work_log, steps, max_tokens=limit))
+            out.append(
+                self._reset(work_log, steps, state, max_tokens=limit, ceiling=ceiling)
+            )
         target = on_request_target(limit)
         out.append(
             CompactOnRequest(
-                self._reset(work_log, steps),
+                self._reset(work_log, steps, state),
                 # Below the target the model gets a refusal: a reset there
                 # frees little and busts the prompt cache. Above it, each
                 # request runs.
@@ -3336,8 +3355,10 @@ class ConversationRunner:
         self,
         work_log: WorkLog[None],
         steps: CompactionSteps | None,
+        state: ResetState,
         *,
         max_tokens: int | None = None,
+        ceiling: int | None = None,
     ) -> StepsResetCompaction:
         """A ``ResetCompaction`` of a turn: with ``max_tokens`` on the
         agent (the automatic compaction), else as the strategy of
@@ -3349,6 +3370,8 @@ class ConversationRunner:
             keep_messages=RESET_KEEP_MESSAGES,
             keep_user_prompts=False,
             steps=steps,
+            ceiling=ceiling,
+            state=state,
         )
 
     def _gauge(self, agent_id: str, turn_id: int, limit: int) -> ContextGauge:

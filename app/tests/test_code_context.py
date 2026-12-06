@@ -17,7 +17,11 @@ from typing import TYPE_CHECKING, Any, cast
 import pytest
 from hagent_app.code import context
 from hagent_app.code.capabilities import native_compaction
-from hagent_app.code.compaction_steps import STEPS_FILE, CompactionSteps
+from hagent_app.code.compaction_steps import (
+    STEPS_FILE,
+    TURN_PROMPT_NOTE,
+    CompactionSteps,
+)
 from hagent_app.code.context import (
     AUTO_COMPACTION_FRACTION,
     FALLBACK_CONTEXT_WINDOW,
@@ -406,9 +410,10 @@ async def test_a_history_above_the_price_tier_compacts_at_the_start(
     [(first, _info)] = script.requests
     assert _reset(first)
     assert _chars(first) // 4 < TIER_LIMIT
-    # The reset keeps the first request and the prompt of the run.
+    # The reset keeps the prompt of the run, not the first request of an
+    # old turn (review S2).
     text = str(first)
-    assert "'Start'" in text and "'next'" in text and "go on 3" not in text
+    assert "'Start'" not in text and "'next'" in text and "go on 3" not in text
 
 
 async def test_a_model_with_no_price_tier_keeps_the_history(
@@ -513,7 +518,9 @@ async def test_a_reset_drops_the_prompts_of_old_turns(rig: Rig, tmp_path: Path) 
     prompt can hold 60,000 characters of events. Twenty old turns with
     such prompts are above the trigger. The reset keeps the first request
     and the prompt of the current run, not the prompts of the old turns,
-    so the next steps stay below the trigger and the reset runs once."""
+    so the next steps stay below the trigger and the reset runs once.
+    Review S2: the first request of the conversation (an old turn) goes
+    too, and the notice says that the prompt of the current turn follows."""
     history: list[ModelMessage] = [ModelRequest(parts=[UserPromptPart("Start")])]
     for n in range(20):
         history.append(ModelResponse(parts=[TextPart(f"answer {n}")], run_id=f"o{n}"))
@@ -528,7 +535,9 @@ async def test_a_reset_drops_the_prompts_of_old_turns(rig: Rig, tmp_path: Path) 
     trigger = int(WINDOW * AUTO_COMPACTION_FRACTION)
     assert all(_chars(m) // 4 <= trigger for m, _ in script.requests)
     first = str(script.requests[0][0])
-    assert "'Start'" in first and "Check the heating code" in first
+    assert "'Start'" not in first and "Check the heating code" in first
+    assert TURN_PROMPT_NOTE.strip() in first
+    assert "original request" not in first
     assert "turn 3 events" not in first
     # One reset: each later request extends the history after it.
     sizes = [len(m) for m, _ in script.requests]

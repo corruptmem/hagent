@@ -13,14 +13,18 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
+from hagent_app.code import work_log
 from hagent_app.code.history import conversation_id
 from hagent_app.code.transcript import with_originals
 from hagent_app.code.work_log import (
+    CUT_MARK,
+    MAX_ENTRY_CHARS,
     WORK_LOG_FILE,
     BrainWorkLogStore,
     original_results,
@@ -124,10 +128,10 @@ def test_the_transcript_shows_the_original_of_a_cleared_result(tmp_path: Path) -
         json.dumps(entry) + "\n" + json.dumps(failed) + "\n"
     )
     originals = original_results(run)
-    assert originals == {"c1": "the full list"}
+    assert originals == {("c1", TOOL): "the full list"}
     parts: list[dict[str, Any]] = [
-        {"kind": "tool_call", "tool_call_id": "c1", "status": "ok"},
-        {"kind": "tool_call", "tool_call_id": "c2", "status": "failed"},
+        {"kind": "tool_call", "tool_call_id": "c1", "tool": TOOL, "status": "ok"},
+        {"kind": "tool_call", "tool_call_id": "c2", "tool": TOOL, "status": "failed"},
         {"kind": "text", "text": "done"},
     ]
     parts[0]["result"] = "[tool result cleared]"
@@ -136,6 +140,130 @@ def test_the_transcript_shows_the_original_of_a_cleared_result(tmp_path: Path) -
     assert shown[0]["result"] == "the full list"
     assert shown[1]["result"] == "boom: the error"
     assert shown[2] == {"kind": "text", "text": "done"}
+
+
+def _call(call: str, result: str | None, tool: str = TOOL) -> dict[str, Any]:
+    return {
+        "kind": "tool_call",
+        "tool_call_id": call,
+        "tool": tool,
+        "status": "ok",
+        "result": result,
+    }
+
+
+def _write(run: Path, *entries: Mapping[str, Any]) -> None:
+    run.mkdir(exist_ok=True)
+    lines = [json.dumps({**e, "seq": n}) for n, e in enumerate(entries, 1)]
+    (run / WORK_LOG_FILE).write_text("\n".join(lines) + "\n")
+
+
+def test_a_reused_tool_call_id_keeps_the_snapshot_result(tmp_path: Path) -> None:
+    """Review S3: some models use one tool call ID again in a later step.
+    Two calls of one run share the ID ``x``: the work log cannot tell which
+    entry belongs to which call, so both keep their snapshot results. A
+    call of another tool with the same ID (a bridged call) has its own
+    key."""
+    run = tmp_path / "run-1"
+    other = {**_record("k3", "the bridged result", "x"), "tool_name": "inner"}
+    _write(
+        run,
+        _record("k1", "first full", "x"),
+        _record("k2", "second full", "x"),
+        other,
+    )
+    originals = original_results(run)
+    assert originals == {("x", "inner"): "the bridged result"}
+    cleared = "[tool result cleared]"
+    parts = [_call("x", cleared), _call("x", cleared), _call("x", cleared, "inner")]
+    shown = with_originals(parts, originals)
+    assert [p["result"] for p in shown] == [cleared, cleared, "the bridged result"]
+    # Two parts with one key and one entry: still not clear.
+    single = original_results(run) | {("y", TOOL): "only"}
+    shown = with_originals([_call("y", cleared), _call("y", cleared)], single)
+    assert [p["result"] for p in shown] == [cleared, cleared]
+
+
+def test_only_a_cleared_or_cut_result_shows_the_original(tmp_path: Path) -> None:
+    """Review N1: a full snapshot result keeps its form. The work log holds
+    a placeholder for an image and another form of a structured result. A
+    cleared, pruned or cut result, or no result, shows the original."""
+    run = tmp_path / "run-1"
+    _write(
+        run,
+        _record("k1", "[image/png content not logged]", "img"),
+        _record("k2", '{\n  "a": 1\n}', "json"),
+        *(_record(f"k{n}", f"full {n}", f"c{n}") for n in range(3, 8)),
+    )
+    parts = [
+        _call("img", "a camera picture"),
+        _call("json", '{"a":1}'),
+        _call("c3", "[tool result cleared]"),
+        _call("c4", "[tool result pruned] the list"),
+        _call("c5", "head\n\n[truncated: showing first 10 of 20 chars]"),
+        _call("c6", "head\n[clamped: removed 5 of 10 characters]\ntail"),
+        _call("c7", None),
+    ]
+    shown = with_originals(parts, original_results(run))
+    assert [p["result"] for p in shown] == [
+        "a camera picture",
+        '{"a":1}',
+        "full 3",
+        "full 4",
+        "full 5",
+        "full 6",
+        "full 7",
+    ]
+
+
+async def test_the_store_cuts_a_large_entry(tmp_path: Path) -> None:
+    """Review S4: a command can print megabytes. The store keeps
+    ``MAX_ENTRY_CHARS`` of the content and of the arguments, with a cut
+    mark; ``chars`` keeps the real length. Git keeps the work log, so the
+    cut bounds what one call adds to git."""
+    store = BrainWorkLogStore(tmp_path, "run-1")
+    big = "x" * (MAX_ENTRY_CHARS * 3)
+    record = {**_record("k1", big), "args": json.dumps({"text": big})}
+    await store.append(LOG, WorkLogRecord(**record))  # type: ignore[typeddict-item]
+    [entry] = await store.read(LOG)
+    assert entry["chars"] == len(big)
+    assert len(entry["content"]) < MAX_ENTRY_CHARS + 100
+    assert entry["content"].endswith(CUT_MARK.format(chars=len(big)))
+    assert entry["args"] is not None
+    assert len(entry["args"]) < MAX_ENTRY_CHARS + 100
+    size = (tmp_path / "run-1" / WORK_LOG_FILE).stat().st_size
+    assert size < 3 * MAX_ENTRY_CHARS
+
+
+async def test_a_read_of_one_entry_opens_one_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review S4: ``read_work_log(seq)`` reads only the file whose
+    sequence range holds ``seq``. The parsed entries of a file stay in a
+    cache until the file changes."""
+    for n in range(1, 4):
+        await BrainWorkLogStore(tmp_path, f"run-{n}").append(
+            LOG, _record(f"k{n}", f"entry {n}", f"c{n}")
+        )
+    store = BrainWorkLogStore(tmp_path, "run-3")
+    opened: list[str] = []
+    real = work_log.read_entries
+
+    def spy(path: Path) -> list[Any]:
+        opened.append(path.parent.name)
+        return real(path)
+
+    monkeypatch.setattr(work_log, "read_entries", spy)
+    assert [e["content"] for e in await store.read(LOG, 2, 3)] == ["entry 2"]
+    assert opened == ["run-2"]
+    opened.clear()
+    assert len(await store.read(LOG)) == 3
+    assert opened == ["run-1", "run-2", "run-3"]
+
+    path = tmp_path / "run-2" / WORK_LOG_FILE
+    assert real(path) is real(path)
+    await BrainWorkLogStore(tmp_path, "run-2").append(LOG, _record("k9", "new", "c9"))
+    assert [e["content"] for e in real(path)] == ["entry 2", "new"]
 
 
 # ------------------------------------------------------------ a turn

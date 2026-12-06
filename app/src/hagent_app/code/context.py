@@ -19,13 +19,23 @@ that can get its history: the chat model and the refusal fallback model
 (``context_limit``). The reset (TASK-167) makes no model call, so the model
 of the job ``compaction`` gets no history.
 
+The **context ceiling** of a model is the lower of two sizes:
+``CEILING_FRACTION`` of its window, and its price tier start. Above it, a
+request comes near a failure or pays the higher price. The **effective
+ceiling** of a turn is the lowest context ceiling of the same models
+(``context_ceiling``). After a reset that left more than
+``RESET_SKIP_FRACTION`` of the effective limit, the automatic reset waits
+until the context passes the effective ceiling. Without this rule, a reset
+runs at each step and rewrites the prompt cache at each step.
+
 The model manages its context. The app gives it these harness parts:
 
 - ``CompactOnRequest``: the tool ``compact_context(focus)``. The model
   calls it at the end of a phase of work. The strategy is
   ``ResetCompaction`` (TASK-167). The tool accepts each request above
   ``ON_REQUEST_COMPACTION_FRACTION`` of the effective limit, and refuses
-  a request below it. A reset ignores the focus of the request.
+  a request below it. The reset puts the focus of the request after its
+  notice, and a later reset keeps it.
 - ``PruneToolResults``: the tool ``prune_tool_result(tool_call_id,
   summary)``. The model replaces a tool result that it just read with its
   own summary.
@@ -93,6 +103,9 @@ AUTO_COMPACTION_FRACTION = 0.8
 # input tokens on gpt-6.1-terra and gpt-6-luna). The margin covers the
 # messages that a step adds after the check.
 PRICE_TIER_MARGIN = 12_000
+# The context ceiling of a model is at most this share of its window
+# (TASK-167 review, S5): the automatic reset always runs above it.
+CEILING_FRACTION = 0.9
 # The target of a compaction that the model asks for (compact_context), as
 # a share of the effective limit. Operator decision 2026-12-02: the cheap
 # tiers run first, and a summary only when the history is still above the
@@ -145,6 +158,22 @@ def context_limit(models: Iterable[Model]) -> int:
     """The effective limit of a turn: the lowest context limit of the
     models that can get its history."""
     return min(model_limit(m) for m in models)
+
+
+def model_ceiling(model: Model) -> int:
+    """The context ceiling of ``model`` in tokens. It is never below the
+    context limit."""
+    ceiling = int(context_window(model)[0] * CEILING_FRACTION)
+    tier = price_tier_start(model)
+    if tier is not None:
+        ceiling = min(ceiling, tier)
+    return max(ceiling, model_limit(model))
+
+
+def context_ceiling(models: Iterable[Model]) -> int:
+    """The effective ceiling of a turn: the lowest context ceiling of the
+    models that can get its history."""
+    return min(model_ceiling(m) for m in models)
 
 
 def on_request_target(limit: int) -> int:
@@ -210,6 +239,7 @@ def gauge_json(
 
 __all__ = [
     "AUTO_COMPACTION_FRACTION",
+    "CEILING_FRACTION",
     "CLAMP_KEEP_CHARS",
     "CLAMP_PART_TOKENS",
     "FALLBACK_CONTEXT_WINDOW",
@@ -219,9 +249,11 @@ __all__ = [
     "ContextGauge",
     "Reading",
     "clamp",
+    "context_ceiling",
     "context_limit",
     "context_window",
     "gauge_json",
+    "model_ceiling",
     "model_limit",
     "on_request_target",
     "price_tier_start",

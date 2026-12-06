@@ -2069,8 +2069,12 @@ holds the runner. The app binds it to the wake service at start.
     above 0.4 of the effective limit (`ON_REQUEST_COMPACTION_FRACTION`,
     about 104,000 tokens for gpt-6.1-terra). It refuses a request below
     it, because a reset there frees little and busts the prompt cache, and
-    more than 20 requests in one turn (a runaway). A reset ignores the
-    focus.
+    more than 20 requests in one turn (a runaway). The reset puts the
+    focus after its notice as a `CurrentStatePart` (harness
+    `SupportsFocus`). The model wrote the text, so its source is the tool
+    `compact_context`, not the operator. A later reset of the turn keeps
+    the focus. This is not a summary, so it keeps to the harness advice
+    not to combine a reset with a summary.
   - `prune_tool_result(tool_call_id, summary)` (harness
     `PruneToolResults`): the model replaces a tool result that it just
     read with its own summary.
@@ -2085,9 +2089,21 @@ holds the runner. The app binds it to the wake service at start.
     `.hagent/history/<run>/work-log.jsonl`, so the log goes with its run:
     the tree prunes it and git keeps it. The tools `search_work_log` and
     `read_work_log` read the log of all runs that the tree keeps.
+  - Decision (TASK-167 review): the brain git keeps the work-log results,
+    with a bound. The store cuts the content and the arguments of one entry
+    to 256 KiB (`MAX_ENTRY_CHARS`) and adds a cut mark. The field `chars`
+    keeps the real length. The model gets at most 8,000 characters of a
+    result, so the cut loses only text that no model request held. A
+    turn then adds at most a few MiB to git, below the file limit of the
+    brain commit (16 MiB), so the commit does not skip the file and the
+    prune does not drop the run. The snapshot and the steps file go to git
+    with no redaction of secret values, and the work log does the same. The
+    difference: the snapshot holds a result after the cut to 8,000
+    characters, and the work log holds up to 256 KiB of it. A read parses
+    each file once for each change of the file (a cache of at most 32 MiB),
+    and a read of one entry opens only the file that holds it.
   - A **reset** (harness `ResetCompaction`, TASK-167) clears the history
-    down to the first request of the conversation, the user prompts of
-    the current run and the newest 2 messages. It adds a notice: the
+    down to the user prompts of the current run and the newest 2 messages. It adds a notice: the
     history before this point was cleared, and the earlier work is in the
     work log. No model call. The reset rewrites the prompt cache once, and
     between two resets each request extends the cached prefix. The harness
@@ -2095,7 +2111,21 @@ holds the runner. The app binds it to the wake service at start.
     conversation of a code agent never ends, and a turn prompt holds up to
     60,000 characters of events, so these prompts alone would pass the
     limit and a reset would follow each response. `StepsResetCompaction`
-    keeps the prompts of the current run only.
+    keeps the prompts of the current run only. It also removes the user
+    prompt of the first request of the conversation: the harness keeps
+    that request, but in a code agent it is the prompt of an old turn, up
+    to 15,000 tokens, and the model could take it for the current task.
+    The order after each reset is the same: the notice, the prompts of the
+    current run, the newest messages. The notice says that the prompt of
+    the current turn follows it.
+  - After a reset that left more than 0.6 of the effective limit
+    (`RESET_SKIP_FRACTION`), the kept shape alone is close to the limit,
+    and a reset at each step would rewrite the prompt cache at each step.
+    The automatic reset then waits until the context passes the
+    **effective ceiling**: the lowest of 0.9 of the window and the price
+    tier start of each model that gets the history (`context_ceiling`).
+    Above the ceiling it always runs. The app logs the first skip of a
+    turn.
   - Operator decision 2026-12-06 (TASK-167): upgrade to harness 0.79 and
     apply its recommendations. Before, `TieredCompaction` (the clamp,
     `DeduplicateFileReads`, `ClearToolResults`, then a summary of the job
@@ -2737,10 +2767,12 @@ turn removes the older steps of the turn from the snapshot. The capability
 compaction marker (TASK-116). The provider compaction gives the messages in
 its compaction event. `ResetCompaction` sends no event, so
 `StepsResetCompaction` gives the messages that it removes (TASK-167). The
-chat shows the notice of a reset as a compaction marker. Each tool call
-with the status `ok` shows the full result from the work log of the run
-(`work-log.jsonl`), not the result in the history: `prune_tool_result` or a
-compaction can clear or cut that one (TASK-167). A running turn shows its
+chat shows the notice of a reset as a compaction marker, after the prompt
+of the turn and the removed steps. A tool call with the status `ok` whose
+result in the history was cleared, pruned or cut shows the full result from
+the work log of the run (`work-log.jsonl`, TASK-167). A full result keeps
+the form of the history. The key is the tool call ID and the tool name.
+When two calls of a run share a key, they keep the result of the history. A running turn shows its
 saved steps, and the tool calls that started and did not end (from the step
 events). The screen polls while a turn runs. The pipeline agents keep their
 timeline.
@@ -3464,9 +3496,9 @@ turn from the flags. A pipeline agent ignores the table.
 | Pydantic AI `UseThreadExecutor` | yes | `capabilities.use_thread_executor` | Synchronous tool functions run in a pool of 4 threads of the app. The context of the turn (meter purpose, invocation) goes with each call. |
 | Pydantic AI `NativeCompaction` | yes | `capabilities.native_compaction` | On a model that compacts on demand (the OpenAI Responses API), the provider compacts the history when the context is above the effective limit of the turn (Pydantic AI `CompactionThreshold` with the limit in tokens, section 11.3, TASK-121 and TASK-167). The context is the reported usage of the last response, and an estimate of the messages after it. It then replaces `ResetCompaction`. Each compaction call goes through the meter (purpose `code_compaction`). Other models (OpenRouter) reset. |
 | Cache expiry compaction (TASK-99) | yes | `capabilities.cache_expiry_compaction` | Between turns, when no turn is due before the prompt cache expires, Pydantic AI `Agent.compact_history` (reason `cache_expiry`) compacts the conversation with the provider compaction, shortly before the expiry (section 11.3). Only when the cost model says that it costs less. The call goes through the meter (purpose `code_compaction`). |
-| harness `WorkLog` | always | none | TASK-167. Records each tool call of a turn with its full result when the tool returns, and each reply, in `.hagent/history/<run>/work-log.jsonl` (`code/work_log.py`). The tools `search_work_log` and `read_work_log` are in the eager set, because the notice of a reset asks for them. They read the log of the agent: all runs that the tree keeps. They read only that log and never reach HA or a knowledge store. The chat reads the original tool results from it. |
-| harness `ResetCompaction` | always | none | TASK-167. The automatic compaction at the effective limit on a model with no provider compaction, and the strategy of `compact_context`. It clears the history down to the first request, the user prompts of the current run and the newest 2 messages, and adds a notice that points the model at the work log. No model call. `StepsResetCompaction` keeps the prompts of the current run only (the harness option would keep the prompt of each old turn, and these hold up to 60,000 characters of events) and gives the removed steps to the steps file (TASK-116). |
-| harness `CompactOnRequest` | always | none | In the eager set (TASK-124), with `prune_tool_result`: the prompt asks for them. The tool `compact_context(focus)`: a reset, refused below 0.4 of the effective limit (section 11.3, "Context management", TASK-121). A reset ignores the focus. |
+| harness `WorkLog` | always | none | TASK-167. Records each tool call of a turn with its full result when the tool returns, and each reply, in `.hagent/history/<run>/work-log.jsonl` (`code/work_log.py`). The tools `search_work_log` and `read_work_log` are in the eager set, because the notice of a reset asks for them. They read the log of the agent: all runs that the tree keeps. They read only that log and never reach HA or a knowledge store. The chat reads the original tool results from it. The store cuts one entry to 256 KiB. |
+| harness `ResetCompaction` | always | none | TASK-167. The automatic compaction at the effective limit on a model with no provider compaction, and the strategy of `compact_context`. It clears the history down to the first request, the user prompts of the current run and the newest 2 messages, and adds a notice that points the model at the work log and says that the prompt of the current turn follows. It removes the prompt of the first request of the conversation (an old turn). After a reset that left more than 0.6 of the effective limit, the automatic reset waits until the context passes the effective ceiling. No model call. `StepsResetCompaction` keeps the prompts of the current run only (the harness option would keep the prompt of each old turn, and these hold up to 60,000 characters of events) and gives the removed steps to the steps file (TASK-116). |
+| harness `CompactOnRequest` | always | none | In the eager set (TASK-124), with `prune_tool_result`: the prompt asks for them. The tool `compact_context(focus)`: a reset, refused below 0.4 of the effective limit (section 11.3, "Context management", TASK-121). The reset puts the focus after its notice, and a later reset keeps it. |
 | harness `PruneToolResults` | always | none | The tool `prune_tool_result(tool_call_id, summary)`. |
 | harness `ClampOversizedMessages` | always | none | A standing guard. A part above 50,000 tokens keeps 2,000 characters at each end. It busts the prompt cache; a failed request is the other outcome. |
 | harness `ReportContextUsage` | always | none | The context gauge of the chat, as a share of the effective limit. |
