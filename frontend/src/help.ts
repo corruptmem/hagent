@@ -887,11 +887,31 @@ export const SETTINGS_SECTIONS = {
     intro:
       "Agents with the sandbox tool group run bash and Python code in an isolated sandbox. The sandbox has no network, sees only the workspace of its agent, and runs as a separate user for each workspace. At start, the app runs one test command in the sandbox. The status shows the result. These limits apply to each agent whose definition sets none.",
   },
+  diagnostics: {
+    title: "Diagnostics",
+    intro:
+      "A stall is a time in which the event loop of the app runs nothing, because one call blocks it. The app log gets the stack of each stall, in a record that starts with 'loop stall'. The memory report shows the memory of each process and of the container.",
+  },
   history: {
     title: "Settings history",
     intro:
       "Each change of the settings, the newest first. Undo returns the settings to the state before a change. It never changes an API key.",
   },
+} as const;
+
+/** The help texts of the Diagnostics section (TASK-180). */
+export const DIAGNOSTICS_TEXT = {
+  lag: "The delay of a small check that the app runs on the event loop every 0.25 s. A healthy loop has a delay of a few milliseconds. A long delay is a stall.",
+  stallSeconds:
+    "A delay above this many seconds is a stall: the app writes the stack of the blocked call to the log. 0.5 to 60. A restart sets 2 s again.",
+  trace:
+    "On: the memory report shows the Python lines that grew most since the previous report. The trace costs memory and CPU time. Turn it off after the analysis.",
+  container:
+    "The memory of the whole app container. Anonymous memory is heap and stacks. The kernel can drop file cache. Pressure is the share of time in which tasks waited for memory.",
+  processes:
+    "RSS is the memory of a process in RAM. PSS divides each shared page between its processes, so PSS values add up. A + marks a sum with unknown PSS.",
+  growth:
+    "The Python lines whose memory grew most since the previous report. A leak grows in each report.",
 } as const;
 
 // ---------------------------------------------------------- store settings

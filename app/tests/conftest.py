@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from datetime import datetime
@@ -10,6 +11,8 @@ from typing import Any
 
 import httpx2
 import pytest
+from hagent_app.diagnostics import component as diagnostics_component
+from hagent_app.diagnostics import loop_watch
 from hagent_app.providers import service as providers_service
 from hagent_app.storage import database
 from hagent_app.storage.migrate import migrate
@@ -65,6 +68,20 @@ def _no_genai_prices_fetch() -> Iterator[None]:
     test may fetch the genai-prices data from GitHub."""
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(providers_service, "UpdatePrices", _NoPriceUpdate)
+        yield
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _no_stall_fallback() -> Iterator[None]:
+    """The default stall watch of ``default_components`` arms the
+    process-global faulthandler timer. A test that does not stop its app
+    leaves that timer for the rest of the worker, so tests turn it off."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(
+            diagnostics_component,
+            "LoopWatch",
+            functools.partial(loop_watch.LoopWatch, fallback_seconds=None),
+        )
         yield
 
 

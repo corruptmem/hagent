@@ -190,6 +190,33 @@ export const EMPTY_COST = {
   by_day_agent: [],
 };
 
+/** A healthy loop with no stall and no trace (TASK-180). */
+export const DIAGNOSTICS = {
+  now: "2026-12-06T18:00:00+00:00",
+  loop: {
+    running: true,
+    started_at: "2026-12-06T12:00:00+00:00",
+    stall_seconds: 2,
+    beat_seconds: 0.25,
+    window_seconds: 300,
+    max_lag_seconds: 0.02,
+    recent_max_lag_seconds: 0.004,
+    recent_mean_lag_seconds: 0.001,
+    last_beat_seconds_ago: 0.1,
+    stalled: false,
+    stall_count: 0,
+    stalls: [],
+  },
+  tracemalloc: {
+    enabled: false,
+    frames: null,
+    since: null,
+    traced_bytes: null,
+    traced_peak_bytes: null,
+    overhead_bytes: null,
+  },
+};
+
 /**
  * Replace `fetch` with a fake management API. `handler` answers first; the
  * default routes answer the rest. Every call is recorded in `calls`.
@@ -222,6 +249,9 @@ export function fakeApi(handler: Handler = () => undefined, base = "") {
         return { status: 200, body: agent };
       case `GET /api/agents/${AGENT_ID}/versions`:
         return { status: 200, body: { versions: VERSIONS } };
+      // The loop figures of the Diagnostics section (TASK-180).
+      case "GET /api/diagnostics":
+        return { status: 200, body: DIAGNOSTICS };
       // No open pins (TASK-158).
       case "GET /api/pins":
         return { status: 200, body: { pins: [] } };

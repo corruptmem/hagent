@@ -32,6 +32,7 @@ from hagent_app.backup.snapshot import (
 from hagent_app.code import CodeComponent
 from hagent_app.code.definition_writer import AcceptedDefinitionWriter
 from hagent_app.config import Config
+from hagent_app.diagnostics import DiagnosticsComponent
 from hagent_app.envs import EnvsComponent
 from hagent_app.ha import HAClient, StateCache, StatesConfig
 from hagent_app.ha_catalog import CatalogComponent
@@ -505,7 +506,13 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # The backup control socket (TASK-135). It stops late: its stop ends a
     # backup pause of the git writes.
     backup = BackupComponent()
+    # The stall watch and the memory report (TASK-180). It starts first and
+    # stops last, so that the watch sees the start and the stop of the
+    # other components.
+    diagnostics = DiagnosticsComponent(runtime=lambda: code.runtime)
+    http.add_routes(diagnostics.routes())
     return [
+        diagnostics,
         backup,
         settings,
         providers,

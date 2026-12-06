@@ -414,6 +414,15 @@ class Worker:
         return self.stop_reason is None and self._proc is not None
 
     @property
+    def chain_pid(self) -> int | None:
+        """The PID of the chain process (the outer bwrap) while it runs. The
+        worker process and its children are below it (TASK-180)."""
+        proc = self._proc
+        if proc is None or proc.returncode is not None:
+            return None
+        return proc.pid
+
+    @property
     def busy(self) -> bool:
         """True while an invocation runs."""
         return self._active is not None

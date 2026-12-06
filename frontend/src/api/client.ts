@@ -10,6 +10,9 @@ import type {
   WorkspaceSort,
   SortOrder,
   SandboxStatus,
+  DiagnosticsPatch,
+  DiagnosticsStatus,
+  MemoryReport,
   Agent,
   AgentDefaults,
   ChatTimelinePage,
@@ -183,6 +186,11 @@ export interface StoreChange {
 export const api = {
   getSandbox: () => request<SandboxStatus>("GET", "api/sandbox"),
   probeSandbox: () => request<SandboxStatus>("POST", "api/sandbox/probe"),
+  getDiagnostics: () => request<DiagnosticsStatus>("GET", "api/diagnostics"),
+  patchDiagnostics: (body: DiagnosticsPatch) =>
+    request<DiagnosticsStatus>("PATCH", "api/diagnostics", body),
+  getMemoryReport: (top = 10) =>
+    request<MemoryReport>("GET", `api/diagnostics/memory?top=${String(top)}`),
   getWorkspace: (id: string) =>
     request<WorkspaceListing>("GET", `${agentPath(id)}/workspace`),
   deleteWorkspaceFile: (id: string, path: string) =>

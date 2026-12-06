@@ -19,6 +19,8 @@ export const keys = {
   agent: (id: string) => ["agents", id] as const,
   workspaces: ["workspaces"] as const,
   sandbox: ["sandbox"] as const,
+  diagnostics: ["diagnostics"] as const,
+  memoryReport: ["diagnostics-memory"] as const,
   workspace: (id: string) => ["workspaces", id] as const,
   workspaceFolder: (id: string, path: string, sort: string, order: string) =>
     ["workspaces", id, "folder", path, sort, order] as const,
@@ -106,6 +108,22 @@ export const agentQuery = (id: string) =>
 
 export const sandboxQuery = () =>
   queryOptions({ queryKey: keys.sandbox, queryFn: api.getSandbox });
+
+/** The loop figures. The query reads them again every 10 seconds: the
+ * route reads no file. */
+export const diagnosticsQuery = () =>
+  queryOptions({
+    queryKey: keys.diagnostics,
+    queryFn: api.getDiagnostics,
+    refetchInterval: 10_000,
+  });
+
+/** The memory report. It reads /proc, so it loads only on request. */
+export const memoryReportQuery = () =>
+  queryOptions({
+    queryKey: keys.memoryReport,
+    queryFn: () => api.getMemoryReport(),
+  });
 
 export const workspaceQuery = (id: string) =>
   queryOptions({

@@ -31,6 +31,8 @@ import {
   PIPELINE_VERSIONS,
   ROLLBACKS,
   SANDBOX,
+  DIAGNOSTICS,
+  MEMORY_REPORT,
   SETTINGS,
   SETTINGS_HISTORY,
   SKILLS,
@@ -397,6 +399,8 @@ const GET: Route[] = [
   [/^api\/settings$/, () => ok(SETTINGS)],
   [/^api\/settings\/history$/, () => ok({ entries: SETTINGS_HISTORY })],
   [/^api\/sandbox$/, () => ok(SANDBOX)],
+  [/^api\/diagnostics$/, () => ok(DIAGNOSTICS)],
+  [/^api\/diagnostics\/memory$/, () => ok(MEMORY_REPORT)],
   [/^api\/inspect\/invocations$/, (_m, q) => ok(invocationPage(q))],
   [/^api\/inspect\/invocations\/summary$/, (_m, q) => ok(invocationSummary(q))],
   [
