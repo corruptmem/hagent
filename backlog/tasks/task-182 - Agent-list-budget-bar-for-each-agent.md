@@ -1,11 +1,11 @@
 ---
 id: TASK-182
 title: 'Agent list: budget bar for each agent'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-06 22:17'
-updated_date: '2026-12-06 22:35'
+updated_date: '2026-12-06 22:40'
 labels:
   - frontend
   - ui
@@ -46,3 +46,9 @@ Back end: Meter.budgets_today() and GET api/usage/today (one budget_state per li
 
 Round 2: the phone card gives the budget cell its own line (flex, centre alignment); the desktop cell uses vertical-align: middle. The harness fake API has the route api/usage/today. An agents event refreshes the budgets. AC #4 checked with the harness at 360, 390 and 1440 px, light and dark; shots.mjs reports no overflow, no small targets and no missed taps. Screenshots: /tmp/claude-1001/-home-corruptmem-projects-hagent/71926502-42bb-4f6f-a212-9c77a89e2515/scratchpad/shots-182/agents-{360,390,1440}-{light,dark}.png
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Agent list column 'Budget today': shared BudgetBar (moved from StatusPopover), one route GET api/usage/today for all live agents, refresh with inspect events and on the agents topic, harness route and screenshots at 360/390/1440 px in both themes. Full check passed after merge.
+<!-- SECTION:FINAL_SUMMARY:END -->
