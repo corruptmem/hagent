@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-06 17:12'
-updated_date: '2026-12-06 17:15'
+updated_date: '2026-12-06 17:23'
 labels: []
 dependencies: []
 type: bug
@@ -40,3 +40,9 @@ HA logs 'Updating state for sensor... (HagentOutputSensor) took 1.4 seconds'. Ea
 6. Tests: count state writes per message (agent A vs agent B, unchanged output, changed output, link down/up). Run integration tests (2026.10 and 2026.11), ruff and integration mypy.
 7. Changelog fragment changes/TASK-179.md and report.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Implemented: per-agent signal signal_agent, AgentIndex per snapshot (runtime.index), and a source check per entity (agent entities: rendered state and attributes; outputs: output, name, availability; inputs: spec, availability). Link changes write every entity. tests/test_writes.py counts state_changed and state_reported events: before, one message for one of two agents (10 entities each) wrote 20 entities; after, a changed output writes 1, a status change writes 1, an unchanged snapshot writes 0. Both integration suites and the integration mypy pass.
+<!-- SECTION:NOTES:END -->

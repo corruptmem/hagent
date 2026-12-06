@@ -38,9 +38,6 @@ from .runtime import (
 
 type HagentConfigEntry = ConfigEntry[HagentRuntime]
 
-# The agent fields that only the output and input entities read.
-LIST_FIELDS = frozenset({"outputs", "inputs", "devices"})
-
 # The source of an entity before its first state write.
 _UNSEEN: Any = object()
 
@@ -76,18 +73,14 @@ class HagentAgentEntity(Entity):
         return self.runtime.connected and self.agent_id in self.runtime.agents
 
     def _source(self) -> Any:
-        """The data that the state of the entity reads, with the
+        """The data that the state of the entity shows, with the
         availability (TASK-179). The entity writes its state on an agent
         change only when this changed.
 
-        The default holds each agent field but the output, input and device
-        lists. A subclass that reads other data gives its own source.
+        The default is the state and the extra attributes. The output and
+        input entities give the item that they read instead.
         """
-        agent = self.agent
-        return (
-            self.available,
-            {k: v for k, v in agent.items() if k not in LIST_FIELDS},
-        )
+        return (self.available, self.state, self.extra_state_attributes)
 
     async def async_added_to_hass(self) -> None:
         """Write the state again on each change of the agent and on each

@@ -164,10 +164,10 @@ async def test_an_unchanged_snapshot_writes_nothing(
     assert writes.of(ids_a | ids_b) == 0
 
 
-async def test_an_agent_field_change_writes_only_that_agent(
+async def test_an_agent_field_change_writes_only_the_entity_that_shows_it(
     hass: HomeAssistant, fake_app: FakeApp
 ) -> None:
-    entry, ids_a, ids_b = await start(hass, fake_app)
+    entry, _ids_a, _ids_b = await start(hass, fake_app)
     writes = Writes(hass)
 
     await push(hass, fake_app, entry, agent_a(status="running", running=1))
@@ -177,11 +177,8 @@ async def test_an_agent_field_change_writes_only_that_agent(
     current = hass.states.get(status)
     assert current is not None
     assert current.state == "running"
-    assert writes.counts[status] == 1
-    assert writes.of(ids_a) >= 1
-    assert writes.of(ids_b) == 0
-    # The outputs of agent A did not change, so they do not write.
-    assert writes.of({output_id(hass, A, f"out{n}") for n in range(3)}) == 0
+    # Only the status sensor shows the changed fields.
+    assert writes.counts == Counter({status: 1})
 
 
 async def test_withheld_outputs_write_each_output_of_that_agent(
