@@ -158,6 +158,13 @@ def _relink(folder: Path, name: str, target: str) -> None:
     temp.replace(folder / name)
 
 
+def _complete(build: Path) -> bool:
+    """True when ``build`` is a real build folder with its ``pyvenv.cfg``."""
+    return (
+        build.is_dir() and not build.is_symlink() and (build / "pyvenv.cfg").is_file()
+    )
+
+
 def _link_target(link: Path) -> str | None:
     try:
         target = str(link.readlink())
@@ -292,13 +299,19 @@ class EnvBuilder:
         return self.root / agent_id
 
     def current(self, agent_id: str) -> Path | None:
-        """The current build of ``agent_id`` (a real folder), or ``None``."""
+        """The current build of ``agent_id``, or ``None``.
+
+        A build counts only as a real folder with its ``pyvenv.cfg``. After a
+        restore the backup holds no environment (``backup_exclude``), so the
+        link ``current`` or the build can be missing. The app then builds
+        the environment again (TASK-178).
+        """
         folder = self.folder(agent_id)
         target = _link_target(folder / CURRENT)
         if target is None:
             return None
         build = folder / target
-        return build if build.is_dir() and not build.is_symlink() else None
+        return build if _complete(build) else None
 
     def cleanup(self) -> int:
         """Remove half-built folders: each build that ``current`` and
@@ -403,8 +416,14 @@ class EnvBuilder:
         One build runs at a time, so no other build of the agent is in
         progress here."""
         old = _link_target(folder / CURRENT)
+        if old is not None and not _complete(folder / old):
+            # A link to a missing build (for example after a restore) is
+            # no previous build: no worker can run on it.
+            old = None
         if old is not None:
             _relink(folder, PREVIOUS, old)
+        else:
+            (folder / PREVIOUS).unlink(missing_ok=True)
         _relink(folder, CURRENT, name)
         keep = {name, old} | self.in_use(folder.name)
         for entry in folder.iterdir():

@@ -582,8 +582,13 @@ async def test_a_reload_inside_an_operator_turn_has_no_operator_value(
     seen: list[OperatorTurn | None] = []
 
     class _Runtime:
+        parts = SimpleNamespace(build=lambda _agent_id: None)
+
         def enabled(self) -> bool:
             return True
+
+        def worker(self, _agent_id: str) -> None:
+            return None
 
         async def reload(self, _agent_id: str, _reason: str) -> None:
             # The judge call of ``_check_guarded`` runs in this task.

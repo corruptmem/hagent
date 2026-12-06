@@ -4,8 +4,10 @@ The service builds only when the setting ``code_agents`` is on, and only
 for a live code agent. It builds one environment at a time for the whole
 app, because a build downloads and unpacks large wheels. It skips a build
 when the current build comes from the approved digest. It does not try a
-failed digest again, except on a retry (at app start). The removal of
-half-built folders takes the same lock as a build.
+failed digest again, except on a retry (at app start). An agent with no
+build in force is an exception: a build on demand tries its failed digest
+again, at most once each ``RETRY_MISSING_SECONDS`` (TASK-178). The removal
+of half-built folders takes the same lock as a build.
 
 The client wheel ``hagent`` belongs to the app. An app update can change
 it, but it does not change the approved locks. So ``update_client`` writes
@@ -17,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
@@ -40,6 +43,12 @@ if TYPE_CHECKING:
 _LOG = logging.getLogger(__name__)
 
 MIN_PACKAGE_AGE = timedelta(days=7)
+
+# A build on demand for an agent with no build in force tries a failed
+# digest again after this time (TASK-178). After a restore the backup holds
+# no environment, so a temporary network failure must not stop the agent
+# until the next app start. A far value: it only stops a rebuild loop.
+RETRY_MISSING_SECONDS = 600.0
 
 type Outcome = Literal["off", "not_code", "current", "failed_before", "built", "failed"]
 type ClientOutcome = Literal[
@@ -78,6 +87,11 @@ class EnvService:
         # add (TASK-66.9.2): uv lock --exclude-newer <now - min_age>.
         self.min_age = MIN_PACKAGE_AGE
         self.clock: Callable[[], datetime] = lambda: datetime.now(UTC)
+        # The monotonic time of the last failed build of each agent, in
+        # memory only (TASK-178). The start build after an app start runs
+        # with retry, so the empty map after a start loses nothing.
+        self.monotonic: Callable[[], float] = time.monotonic
+        self._failed_at: dict[str, float] = {}
 
     async def apply_requirements(
         self,
@@ -237,6 +251,15 @@ class EnvService:
         async with self._one:
             return await asyncio.to_thread(self.builder.cleanup)
 
+    def _retry_missing(self, agent_id: str) -> bool:
+        """Return whether a build on demand tries a failed digest again: the
+        agent has no build in force, and its last failed build in this
+        process is ``RETRY_MISSING_SECONDS`` old or more (TASK-178)."""
+        if self.builder.current(agent_id) is not None:
+            return False
+        last = self._failed_at.get(agent_id)
+        return last is None or self.monotonic() - last >= RETRY_MISSING_SECONDS
+
     async def build(  # noqa: PLR0911 - one return for each outcome
         self, agent_id: str, *, retry: bool = False
     ) -> Outcome:
@@ -258,7 +281,12 @@ class EnvService:
                 and self.builder.current(agent_id) is not None
             ):
                 return "current"
-            if record is not None and record.failed_digest == digest and not retry:
+            if (
+                record is not None
+                and record.failed_digest == digest
+                and not retry
+                and not self._retry_missing(agent_id)
+            ):
                 return "failed_before"
             _LOG.info("building the environment of code agent %s", agent_id)
             result = await self.builder.build(agent_id, files)
@@ -268,11 +296,13 @@ class EnvService:
                 _LOG.info(
                     "code agent %s: environment %s in force", agent_id, result.build
                 )
+                self._failed_at.pop(agent_id, None)
                 self._built(agent_id)
                 return "built"
             await self.store.failed(
                 agent_id, digest, result.stage or "build", result.error or ""
             )
+            self._failed_at[agent_id] = self.monotonic()
             _LOG.warning(
                 "code agent %s: the environment build failed (%s): %s",
                 agent_id,

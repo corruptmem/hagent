@@ -89,7 +89,7 @@ from hagent_app.providers.meter import current_operator
 from hagent_app.repos.brain import BRAIN_DIR, BrainError
 from hagent_app.repos.git import GitError
 from hagent_app.repos.render import PROTECTED_PATHS
-from hagent_app.repos.service import RepoService
+from hagent_app.repos.service import RepoService, SyncReport
 from hagent_app.sandbox.launcher import MIB, SANDBOX_PYTHON, Runtime
 from hagent_app.sandbox.service import UID_BASE, effective_limits
 
@@ -126,6 +126,10 @@ class RuntimeParts:
     - ``repos``: the repository service.
     - ``build``: the environment build in force of an agent
       (``EnvBuilder.current``), or ``None``.
+    - ``ensure_build``: builds the environment of an agent that has no
+      build in force and returns the new build, or ``None`` (TASK-178).
+      The backup holds no environment, so after a restore a worker start
+      waits for the build and does not fail. ``None``: no build on demand.
     - ``specs`` and ``set_outputs``: the managed outputs of an agent.
       ``set_outputs`` takes the agent ID, the values and the invocation ID.
     - ``inputs``: the current values of the declared inputs of an agent
@@ -176,6 +180,7 @@ class RuntimeParts:
     interpreter: str = SANDBOX_PYTHON
     clock: Callable[[], float] = time.monotonic
     start_seconds: float = START_SECONDS
+    ensure_build: Callable[[str], Awaitable[Path | None]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,6 +222,10 @@ class _Slot:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     reload_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     starting: set[Worker] = field(default_factory=set)
+    # The count of starts that make a run tree and have no worker in
+    # ``starting`` yet. A cleanup then removes no run folder (TASK-178): the
+    # reload after a build on demand runs during such a start.
+    making: int = 0
 
     def live(self) -> Worker | None:
         worker = self.worker
@@ -638,6 +647,63 @@ class CodeRuntime:
 
     # ------------------------------------------------------------ start
 
+    async def _build_of(self, agent_id: str) -> Path:
+        """The build in force of ``agent_id``. Without one, build it first
+        (``ensure_build``, TASK-178). Raise ``_StartFailedError``."""
+        build = self.parts.build(agent_id)
+        if build is None and self.parts.ensure_build is not None:
+            build = await self.parts.ensure_build(agent_id)
+        if build is None:
+            raise _StartFailedError(
+                "environment_missing",
+                "the Python environment of the agent is not built yet",
+                fingerprint="start:environment_missing",
+            )
+        return build
+
+    async def _sync_run_tree(
+        self, repos: RepoService, agent: Agent, group: int | None
+    ) -> RunTree:
+        """Sync the protected files and make a new run tree. Report each
+        protected file that the sync wrote back. Raise
+        ``_StartFailedError``."""
+        try:
+            # The sync writes back each changed protected file.
+            report = await repos.sync(agent.id)
+            # The worker binds the brain folder read-only, so it must be a
+            # real folder of the app first (TASK-66.18).
+            await repos.ensure_brain(agent.id)
+            run_tree = await self._make_run_tree(repos, agent, group)
+        except (GitError, OSError, BrainError) as err:
+            raise _StartFailedError(
+                "repository",
+                f"the run tree cannot be made: {err}",
+                fingerprint="start:repository",
+            ) from err
+        await self._report_restored(agent.id, report, run_tree)
+        return run_tree
+
+    async def _report_restored(
+        self, agent_id: str, report: SyncReport | None, run_tree: RunTree
+    ) -> None:
+        """Report each protected file that the sync wrote back."""
+        if report is None:
+            return
+        for item in report.restored:
+            await self._report(
+                agent_id,
+                Failure(
+                    fingerprint=f"protected_file:{fingerprint_part(str(item.path))}",
+                    kind="error",
+                    at=_now(),
+                    source="protected_file",
+                    commit=run_tree.commit,
+                    dirty=run_tree.dirty,
+                    case=f"the app restored the protected file {item.path} "
+                    f"(reason {item.reason})",
+                ),
+            )
+
     async def _start(self, agent: Agent) -> Worker:
         """Start a worker for ``agent`` on a new run tree. One start runs at a
         time. Raise ``_StartFailedError``."""
@@ -661,13 +727,7 @@ class CodeRuntime:
                 "the repository service is not running",
                 fingerprint="start:repository",
             )
-        build = parts.build(agent.id)
-        if build is None:
-            raise _StartFailedError(
-                "environment_missing",
-                "the Python environment of the agent is not built yet",
-                fingerprint="start:environment_missing",
-            )
+        build = await self._build_of(agent.id)
         limits = effective_limits(agent.definition, parts.settings_limits())
         async with self._start_lock:
             await self._make_room(agent.id, float(limits.wall_seconds))
@@ -676,45 +736,22 @@ class CodeRuntime:
             if parts.uid_for is not None:
                 uid = await parts.uid_for(agent.id)
                 group = uid
-            try:
-                # The sync writes back each changed protected file.
-                report = await repos.sync(agent.id)
-                # The worker binds the brain folder read-only, so it must be a
-                # real folder of the app first (TASK-66.18).
-                await repos.ensure_brain(agent.id)
-                run_tree = await self._make_run_tree(repos, agent, group)
-            except (GitError, OSError, BrainError) as err:
-                raise _StartFailedError(
-                    "repository",
-                    f"the run tree cannot be made: {err}",
-                    fingerprint="start:repository",
-                ) from err
-            if report is not None:
-                for item in report.restored:
-                    await self._report(
-                        agent.id,
-                        Failure(
-                            fingerprint=f"protected_file:{fingerprint_part(str(item.path))}",
-                            kind="error",
-                            at=_now(),
-                            source="protected_file",
-                            commit=run_tree.commit,
-                            dirty=run_tree.dirty,
-                            case=f"the app restored the protected file {item.path} "
-                            f"(reason {item.reason})",
-                        ),
-                    )
-            plan = await self._plan(agent, run_tree)
-            config = self._config(agent, uid, repos, run_tree, build)
-            if plan is not None:
-                config = dataclasses.replace(
-                    config, entry=plan.entry, invocation=plan.invocation
-                )
-            worker = Worker(runtime, config, clock=parts.clock)
             slot = self._slot(agent.id)
-            # The worker stays in ``starting`` until the caller assigns it
-            # (``_adopt``), so a cleanup in between keeps its run folder.
-            slot.starting.add(worker)
+            slot.making += 1
+            try:
+                run_tree = await self._sync_run_tree(repos, agent, group)
+                plan = await self._plan(agent, run_tree)
+                config = self._config(agent, uid, repos, run_tree, build)
+                if plan is not None:
+                    config = dataclasses.replace(
+                        config, entry=plan.entry, invocation=plan.invocation
+                    )
+                worker = Worker(runtime, config, clock=parts.clock)
+                # The worker stays in ``starting`` until the caller assigns it
+                # (``_adopt``), so a cleanup in between keeps its run folder.
+                slot.starting.add(worker)
+            finally:
+                slot.making -= 1
             try:
                 await worker.start()
             except (WorkerStartError, OSError) as err:
@@ -1023,7 +1060,8 @@ class CodeRuntime:
 
     async def _clean(self, agent_id: str) -> None:
         repos = self.parts.repos()
-        if repos is None:
+        slot = self._slots.get(agent_id)
+        if repos is None or (slot is not None and slot.making):
             return
         keep = self._run_trees_in_use(agent_id)
         base = repos.paths(agent_id).base

@@ -2768,10 +2768,23 @@ After the agent is deleted, a tool call that still runs fails with
 
 **Backups.** The app uses a hot backup (TASK-135). The workspaces hold
 derived data, and they can be large. So the app configuration asks the HA
-backup to leave them out (`backup_exclude`). The exact pattern rules of the
-Supervisor are not confirmed yet: check a backup of a test installation. An
-agent that must keep a result saves it to a knowledge store, which is in the
-database and in the backup.
+backup to leave them out (`backup_exclude`). The backup also leaves out the
+agent environments (`envs/`) and the uv cache (`uv-cache/`) (TASK-178).
+The app builds an environment again from the approved files in the database
+(`docs/design-code-first.md` section 8.2). At start, the envs component builds
+each environment that has no complete current build. A worker start, a
+one-off run or a test run with no build asks for the same build
+(`ensure_build`) and waits for it. The start builds the agents with recent
+invocations first. The app does not try a failed build of the same files
+again. An agent with no build in force is an exception: a request for its
+build tries again at most once each 10 minutes (`RETRY_MISSING_SECONDS`).
+A link
+`current` or `previous` to a missing build counts as no link. While a
+start makes its run tree, a cleanup of the run folders of that agent
+removes nothing. The exact pattern rules of the Supervisor are not
+confirmed yet: check a backup of a test installation. An agent that must
+keep a result saves it to a knowledge store, which is in the database and
+in the backup.
 
 A copy of a live SQLite file can be inconsistent, and so can a copy of a
 git repository during a commit. The `hagent_app.backup` package handles

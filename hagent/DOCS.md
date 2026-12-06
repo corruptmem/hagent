@@ -123,8 +123,10 @@ A backup has three steps:
    write runs. Then it writes a marker and makes the snapshots
    `hagent.db.snapshot` and `scheduler.sqlite.snapshot` in `/data/backup`.
 2. The Supervisor copies `/data`. It leaves out the workspaces, the
-   spill stores of the code turns (`/data/tool-output`) and the file
-   `/data/backup-token`. It keeps the live database files.
+   spill stores of the code turns (`/data/tool-output`), the Python
+   environments of the code agents (`/data/envs`), the uv download cache
+   (`/data/uv-cache`) and the file `/data/backup-token`. It keeps the live
+   database files and the git repositories of the agents.
 3. The Supervisor runs `backup_post`. The command removes the snapshots and
    the marker, and resumes the git writes. The log line `the backup took
    N s` gives the time of the backup.
@@ -151,6 +153,16 @@ moves each snapshot into the place of its database file and logs
 `restored hagent.db from its backup snapshot`. The restore needs no other
 step. A backup without snapshots (a backup of a stopped app, or of an
 older version) holds the database files: the app uses them as they are.
+
+A restored app has no Python environments and no uv cache. At its first
+start, the app builds the environment of each code agent again, one agent at
+a time. The agents with recent invocations come first. It uses the approved environment files in the database. The builds
+download the packages again, so they need network access. An invocation of
+an agent whose environment is not ready waits for the build and then runs.
+If a build fails (for example, the network is not ready yet), the agent has
+no environment, and its invocations fail with `environment_missing`. The
+next invocation after 10 minutes tries the build again. The next app start
+also tries it again.
 
 ### Stop
 

@@ -14,6 +14,7 @@ import dataclasses
 import errno
 import json
 import os
+import shutil
 import stat
 import statistics
 import time
@@ -26,6 +27,7 @@ from hagent_app.agents.models import Agent
 from hagent_app.app import AppContext
 from hagent_app.code import records
 from hagent_app.code import worker as worker_module
+from hagent_app.code.component import _reload_for_build
 from hagent_app.code.contract import (
     MAX_ATTENTION_CHARS,
     ReturnedValue,
@@ -1423,3 +1425,111 @@ async def test_a_failed_guard_check_blocks_the_reload(tmp_path: Path) -> None:
     finally:
         await rig.runtime.close()
         await rig.db.close()
+
+
+# ------------------------------------------------------------ after a restore
+
+
+async def test_a_start_with_no_build_builds_first_and_runs(tmp_path: Path) -> None:
+    """TASK-178: the backup holds no environment. A worker start with no
+    build in force asks for a build (``ensure_build``) and runs on it. It
+    does not fail with ``environment_missing``."""
+    asked: list[str] = []
+    builds: dict[str, Path] = {}
+    missing: dict[str, Path] = {}
+
+    reloads: list[asyncio.Task[str]] = []
+    made: list[Rig] = []
+
+    async def ensure_build(agent_id: str) -> Path | None:
+        asked.append(agent_id)
+        build = missing.pop(agent_id, None)
+        if build is not None:
+            builds[agent_id] = build
+            # As the real service: a good build reloads the agent
+            # (``on_built``) while the start goes on.
+            reloads.append(
+                asyncio.get_running_loop().create_task(
+                    _reload_for_build(made[0].runtime, agent_id)
+                )
+            )
+        return build
+
+    rig = await make_rig(tmp_path, ensure_build=ensure_build)
+    builds = rig.builds
+    made.append(rig)
+    try:
+        agent = await rig.add_agent()
+        rig.handler(agent, code("def handle(inv):\n    return {}\n"))
+        # As after a restore: the build is not in force yet.
+        missing[agent.id] = rig.builds.pop(agent.id)
+        outcome = await rig.invoke(agent, source="event")
+        assert outcome.ok, outcome.record
+        assert outcome.record.build == "b-test"
+        assert asked == [agent.id]
+        # The reload runs before the start adopts its worker (``no_worker``)
+        # or after it (``current``: the worker runs on the new build).
+        assert [await t for t in reloads] in (["no_worker"], ["current"])
+        # A build in force needs no new build.
+        outcome = await rig.invoke(agent, "inv-2", source="event")
+        assert outcome.ok, outcome.record
+        assert asked == [agent.id]
+    finally:
+        await rig.close()
+
+
+async def test_the_reload_after_a_build_skips_a_worker_on_that_build(
+    rig: Rig,
+) -> None:
+    """TASK-178: the reload after a good build keeps a live worker that
+    already runs on the new build, and reloads one on an older build."""
+    agent = await rig.add_agent()
+    rig.handler(agent, code("def handle(inv):\n    return {}\n"))
+    outcome = await rig.invoke(agent, source="event")
+    assert outcome.ok, outcome.record
+    first = rig.runtime.worker(agent.id)
+    assert first is not None
+    assert await _reload_for_build(rig.runtime, agent.id) == "current"
+    assert rig.runtime.worker(agent.id) is first
+    newer = rig.builds[agent.id].with_name("b-newer")
+    shutil.copytree(rig.builds[agent.id], newer, symlinks=True)
+    rig.builds[agent.id] = newer
+    assert await _reload_for_build(rig.runtime, agent.id) == "reloaded"
+    second = rig.runtime.worker(agent.id)
+    assert second is not None
+    assert second is not first
+    assert second.build == newer
+
+
+async def test_a_failed_build_on_demand_keeps_the_start_error(tmp_path: Path) -> None:
+    async def ensure_build(_agent_id: str) -> Path | None:
+        return None
+
+    rig = await make_rig(tmp_path, ensure_build=ensure_build)
+    try:
+        agent = await rig.add_agent()
+        rig.handler(agent, code("def handle(inv):\n    return {}\n"))
+        rig.builds.pop(agent.id)
+        outcome = await rig.invoke(agent, source="event")
+        assert not outcome.ok
+        assert "not built yet" in (outcome.error or "")
+    finally:
+        await rig.close()
+
+
+async def test_no_run_folder_goes_while_a_start_makes_its_run_tree(
+    rig: Rig,
+) -> None:
+    """TASK-178: a reload after a build on demand cleans the run folders
+    while the start of the invocation makes its run tree. The cleanup then
+    keeps each run folder."""
+    agent = await rig.add_agent()
+    folder = rig.repos.paths(agent.id).base / RUN_DIR / "making"
+    folder.mkdir(parents=True)
+    slot = rig.runtime._slot(agent.id)
+    slot.making += 1
+    await rig.runtime._clean(agent.id)
+    assert folder.is_dir()
+    slot.making -= 1
+    await rig.runtime._clean(agent.id)
+    assert not folder.exists()

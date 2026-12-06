@@ -24,6 +24,7 @@ change record no false restore) and the 5.4 checks before a commit.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import os
 import shutil
@@ -1097,6 +1098,38 @@ async def test_test_invoke_runs_in_test_mode_with_dry_run_writes(real: Real) -> 
     assert await real.h.db.run(count) == 0
     assert await _rows(real.h, agent) == []
     assert real.sandbox.runs_in(TURN) == 1
+
+
+async def test_test_invoke_with_no_build_builds_first_or_keeps_the_error(
+    real: Real,
+) -> None:
+    """TASK-178: a one-off run with no build in force asks for a build
+    (``ensure_build``) and runs on it. With no build after the request, it
+    fails with ``environment_missing``."""
+    agent = await _code_agent(real, tools__ha=CONTROL_KITCHEN)
+    real.turn.write(agent, "src/agent/__init__.py", HANDLER)
+    missing = {agent.id: real.rig.builds.pop(agent.id)}
+    asked: list[str] = []
+
+    async def ensure_build(agent_id: str) -> Path | None:
+        asked.append(agent_id)
+        build = missing.pop(agent_id, None)
+        if build is not None:
+            real.rig.builds[agent_id] = build
+        return build
+
+    real.runner.parts = dataclasses.replace(
+        real.runner.parts, ensure_build=ensure_build
+    )
+    result = await real.turn.cli(agent, "code.test_invoke", {"kind": "event"})
+    assert result.ok, result
+    assert result.data["status"] == "ok", json.dumps(result.data)
+    assert asked == [agent.id]
+    real.rig.builds.pop(agent.id)
+    result = await real.turn.cli(agent, "code.test_invoke", {"kind": "event"})
+    assert not result.ok
+    assert "environment_missing" in str(result)
+    assert asked == [agent.id, agent.id]
 
 
 async def test_test_invoke_of_a_recorded_invocation(real: Real) -> None:

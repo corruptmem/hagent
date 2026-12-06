@@ -920,6 +920,59 @@ async def test_parallel_commands_keep_the_run_limit(
         assert [e.code for e in errors] == ["sandbox_run_limit"]
 
 
+async def test_a_command_with_no_build_builds_first_or_keeps_the_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-178: a test run with no build in force asks for a build
+    (``ensure_build``) and runs on it. With no build after the request, it
+    fails with ``environment_missing`` and launches nothing."""
+    if shutil.which("git") is None:
+        pytest.skip("needs git")
+    launches: list[Path] = []
+
+    async def launch(*_args: Any, **kwargs: Any) -> RunResult:
+        launches.append(kwargs["workspace"])
+        return RunResult(0, b"ok", b"", 2, 0, 0.01)
+
+    monkeypatch.setattr(sandbox_service, "run", launch)
+    async with harness(tmp_path) as h:
+        h.agents._code_agents = lambda: True
+        repos = RepoService(h.db, tmp_path / "agents")
+        agent = await h.agent(kind="code", capabilities=PLAIN_CAPABILITIES)
+        await repos.sync(agent.id)
+        sandbox = Sandbox(None, tmp_path / "data", Runtime(drop_user=False))
+        sandbox._status = SimpleNamespace(available=True, reason=None)  # type: ignore[assignment]
+        build = tmp_path / "build"
+        build.mkdir()
+        asked: list[str] = []
+        made: list[Path | None] = [build]
+
+        async def ensure_build(agent_id: str) -> Path | None:
+            asked.append(agent_id)
+            return made[0]
+
+        runner = TestRunner(
+            TestRunParts(
+                sandbox=lambda: sandbox,
+                repos=lambda: repos,
+                build=lambda _a: None,
+                ensure_build=ensure_build,
+                limits_for=lambda d: effective_limits(d, {}),
+                quota=lambda _d: (1024 * 1024, 1000),
+            )
+        )
+        data = await runner.run(agent, "true", invocation_id="turn-1")
+        assert data["mode"] == "test"
+        assert asked == [agent.id]
+        assert len(launches) == 1
+        made[0] = None
+        with pytest.raises(TestRunError) as caught:
+            await runner.run(agent, "true", invocation_id="turn-2")
+        assert caught.value.code == "environment_missing"
+        assert asked == [agent.id, agent.id]
+        assert len(launches) == 1
+
+
 @dataclass
 class FailingTests(FakeTests):
     """A test runner whose commands cannot start."""

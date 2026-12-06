@@ -121,6 +121,17 @@ def _model_choice(value: object) -> dict[str, Any] | None:
     return dict(value) if isinstance(value, Mapping) else None
 
 
+async def _reload_for_build(runtime: CodeRuntime, agent_id: str) -> str:
+    """Reload the worker of ``agent_id`` after a new build. Skip the reload
+    when the live worker already runs on the new build: a start that built
+    on demand (TASK-178) can adopt its worker before this task runs."""
+    worker = runtime.worker(agent_id)
+    build = runtime.parts.build(agent_id)
+    if worker is not None and build is not None and worker.build == build:
+        return "current"
+    return await runtime.reload(agent_id, "environment")
+
+
 IDLE_CHECK_SECONDS = 15.0
 # The longest wait for HA to finish its boot before the first starts.
 RUNNING_WAIT_SECONDS = 600.0
@@ -407,6 +418,19 @@ class CodeComponent:
             service = self._envs.service if self._envs is not None else None
             return None if service is None else service.builder.current(agent_id)
 
+        async def ensure_build(agent_id: str) -> Any:
+            # After a restore the backup holds no environment (TASK-178).
+            # The build waits for the build lock, so a build of the start
+            # that is in progress completes first.
+            service = self._envs.service if self._envs is not None else None
+            if service is None:
+                return None
+            try:
+                await service.build(agent_id)
+            except Exception:
+                _LOG.exception("code agent %s: the environment build failed", agent_id)
+            return service.builder.current(agent_id)
+
         outputs = self._outputs
         inputs = self._inputs
 
@@ -466,6 +490,7 @@ class CodeComponent:
             unavailable=unavailable,
             repos=lambda: self._repos.service if self._repos is not None else None,
             build=build,
+            ensure_build=ensure_build,
             enabled=self._code_agents,
             max_workers=self._max_workers,
             settings_limits=self._sandbox_limits,
@@ -700,6 +725,7 @@ class CodeComponent:
                 sandbox=sandbox,
                 repos=parts.repos,
                 build=parts.build,
+                ensure_build=parts.ensure_build,
                 settings_limits=parts.settings_limits,
                 quota=parts.quota,
                 specs=parts.specs,
@@ -733,6 +759,7 @@ class CodeComponent:
                 sandbox=sandbox,
                 repos=parts.repos,
                 build=parts.build,
+                ensure_build=parts.ensure_build,
                 limits_for=limits_for,
                 quota=parts.quota,
                 interpreter=parts.interpreter,
@@ -924,4 +951,4 @@ class CodeComponent:
     def _on_built(self, agent_id: str) -> None:
         runtime = self._runtime
         if runtime is not None and runtime.enabled():
-            self._track(runtime.reload(agent_id, "environment"))
+            self._track(_reload_for_build(runtime, agent_id))
