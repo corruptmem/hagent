@@ -263,6 +263,14 @@ PLANNING_GUIDANCE = (
     "`update_task_statuses` to change the status of steps, and `read_plan` "
     "to see the step IDs."
 )
+# TASK-170: the plan archive. Static text, so the instructions stay
+# cache-stable; the turn prompt gives the count of archived steps.
+PLAN_ARCHIVE_GUIDANCE = (
+    "At the start of each turn, the app moves the completed and cancelled "
+    "steps out of your plan to `.hagent/plan-archive.jsonl`. Your plan then "
+    "holds the open steps and the steps that you finished in this turn. "
+    "Read that file when you need an earlier step."
+)
 # The most output retries of a turn with a goal: each rejection of the goal
 # verifier uses one. A runaway limit only (TASK-117, TASK-118): the verifier
 # accepts an answer only in a turn-end state and reads no retry count, so
@@ -661,7 +669,12 @@ def _prompt_capabilities(  # noqa: PLR0912 - one branch for each flag
     if flags.handle_deferred_tool_calls:
         out.append(HandleDeferredToolCalls(handler=refuse_deferred))
     if flags.planning:
-        out.append(Planning(guidance=PLANNING_GUIDANCE, store=parts.plan))
+        out.append(
+            Planning(
+                guidance=f"{PLANNING_GUIDANCE} {PLAN_ARCHIVE_GUIDANCE}",
+                store=parts.plan,
+            )
+        )
     if flags.tool_search:
         out.append(
             ToolSearch(tools=_deferred, tool_description=TOOL_SEARCH_DESCRIPTION)

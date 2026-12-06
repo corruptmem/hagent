@@ -179,6 +179,7 @@ requests/                 package requests (section 8.3)
 .hagent/history/          conversation history (app-written, section 11.3)
 .hagent/chat.jsonl        chat transcript (app-written, section 11.5)
 .hagent/plan.json         plan: the milestones (app-written, section 11.2)
+.hagent/plan-archive.jsonl finished plan steps (app-written, section 11.2)
 .hagent/goal.json         goal of the agent (app-written, section 11.2)
 ```
 
@@ -1974,6 +1975,41 @@ the app database: the repository holds the full brain of the agent, so
 git versions the plan with each turn. One turn runs at a time for each
 agent, so a load at the start and a write at the end lose no change.
 
+TASK-170: the plan archive. The harness `Planning` capability shows the
+whole plan in each plan tool result and in each plan reminder. It has no
+option to leave out finished steps. A **finished plan step** is a step with
+the status `completed` or `cancelled`. At the start of each turn, the app
+store (`ArchivePlanStore`, a subclass of `InMemoryPlanStore`) moves the
+finished plan steps out of the plan. The first plan write of the turn
+appends them to `.hagent/plan-archive.jsonl`, one JSON line for each step,
+with the time and the turn. Then it writes `plan.json`. The model sees
+the open steps and the steps that it finished in the current turn. The
+turn prompt gives one line with the count of archived steps. The guidance
+(`PLAN_ARCHIVE_GUIDANCE`) names the archive file.
+
+- The store archives only at the start of a turn. The goal measures
+  milestone progress from the plan of the turn, and the trajectory judge
+  looks for the work of a step that the turn completed.
+- The count goes in the turn prompt, not in the plan as a fake step. A
+  fake step would go into `plan.json`, the plan views and the progress
+  count of the harness.
+- The history only grows. The first request of a turn after an archive
+  gets a new, short plan reminder. No earlier message changes, so the
+  prompt cache stays valid.
+- The **step key** of a plan step is its ID and its content. The store
+  and the plan route identify an archived step by its step key. The model
+  can give its own step IDs, and short IDs such as `1` recur. A new step
+  with the ID of an archived step and other content is a new step.
+- `write_plan` with the step key of an archived step brings it back. The
+  save then appends a **restore entry**
+  (`{"id": ..., "content": ..., "restored": true}`).
+- A stop of the app between the two writes leaves finished steps in
+  `plan.json`. The next turn archives them again. A step whose newest
+  archive entry has the same step key and status gets no new entry.
+- A stop of the app after the `plan.json` write and before the restore
+  entry leaves an archived step open in `plan.json`. The next load finds
+  this step, and the next save appends its restore entry.
+
 With an open goal, the preamble changes the chat rule: the agent goes on
 with the goal after a chat message, and the final text is a progress
 report that also answers each message. The trajectory judge gets the goal
@@ -3545,7 +3581,7 @@ turn from the flags. A pipeline agent ignores the table.
 | harness `Goal` | yes | `capabilities.goal` | The goal of the agent in the instructions, distilled from the operator instructions, with the goal tools `set_goal` and `claim_goal_done` (section 11.2, TASK-100). `headless=False` (TASK-114): no harness text "nobody is available ... claim success without evidence". The verifier checks a claim with the job model `goal_verify` (purpose `code_goal_verify`), and only it marks the goal done. Off: no goal and no goal tools; a turn ends at its final answer. |
 | harness `ReportToolErrors` | yes | `capabilities.report_tool_errors` | An exception of a tool goes to the model as a failed result with the tool name and the exception type. A budget stop still ends the turn: the next chat request goes through the same meter. |
 | Pydantic AI `HandleDeferredToolCalls` | yes | `capabilities.handle_deferred_tool_calls` | Refuses each deferred call (a harness approval request or an external call), so the turn continues. hagent has no approvals (TASK-159): the tool executor decides each call. |
-| harness `Planning` | yes | `capabilities.planning` | Plan tools for the turn. The plan stays in the tool results, so the prompt cache stays valid. The plan persists across turns in `.hagent/plan.json` (TASK-80.1) and holds the milestones of the goal (TASK-100). Own guidance (`PLANNING_GUIDANCE`, TASK-114): the plan holds the goal milestones, not the steps of one turn. It replaces the harness text "for multi-step work, call it first". |
+| harness `Planning` | yes | `capabilities.planning` | Plan tools for the turn. The plan stays in the tool results, so the prompt cache stays valid. The plan persists across turns in `.hagent/plan.json` (TASK-80.1) and holds the milestones of the goal (TASK-100). Own guidance (`PLANNING_GUIDANCE`, TASK-114): the plan holds the goal milestones, not the steps of one turn. It replaces the harness text "for multi-step work, call it first". Own store (`ArchivePlanStore`, TASK-170): the start of each turn moves the finished steps to `.hagent/plan-archive.jsonl` (section 11.2). |
 | harness `SmartSearch` | yes | `capabilities.smart_search` | Code search by description in the tree. It needs a workspace with commands and `rg`, so it is offered only with `run_command`. Its file listing is a sandbox run of `rg`, which counts toward `sandbox.runs_per_turn`. The job model `smart_search` judges up to 128 snippets for each search: one model call each (purpose `code_smart_search`). It covers the code search of TASK-66.10, not the search of the invocation records and of the turns. |
 | Pydantic AI `ToolSearch` | yes | `capabilities.tool_search` | Each request sends only the eager set (`EAGER_TOOLS` in `code/capabilities.py`, TASK-124) in full. The eager set holds the most used tools of 326 live turns and the tools that the turn contract needs (the goal tools, `load_capability`, the tool search). The tool search defers each other tool, also the direct core tools (`ha.*`, `knowledge.*`, `llm.*`, `output.set`), until the model searches for it. Native search where the provider has it, a local keyword search elsewhere. A found tool is the same function, so it goes through the tool executor. |
 | Pydantic AI `UseThreadExecutor` | yes | `capabilities.use_thread_executor` | Synchronous tool functions run in a pool of 4 threads of the app. The context of the turn (meter purpose, invocation) goes with each call. |
