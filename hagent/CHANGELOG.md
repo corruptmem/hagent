@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.59
+
+- The agent list shows a budget bar for each agent: the spend of today, with
+  the sub-agents and the calls that run now, against the daily budget of the
+  agent. The bar has the same colours as the bar of the chat status. A new
+  route, `GET api/usage/today`, gives the budgets of all agents in one
+  request.
+
 ## 0.5.58
 
 - Diagnostics: the app now checks its event loop every 0.25 s. When the loop runs nothing for 2 s (a stall), the app log gets one warning with the stack of the blocked call, and one more warning with the stall length when the loop runs again. Each record starts with `loop stall`. When the watch thread itself wakes late, the record says that a call held the GIL, or the process did not run (swap, CPU limit). For a held GIL, the Python `faulthandler` writes the stack of each thread to the log after 10 s.
