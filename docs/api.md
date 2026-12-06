@@ -6724,8 +6724,9 @@ tracemalloc. It reads no file and is cheap:
 - `stalled` is `true` while a stall goes on.
 - `stalls` holds the last 20 stalls, newest first. `seconds` is `null`
   while the stall goes on. `starved` is `true` when the watch thread woke
-  late: the stack is then from after the block. `stack` holds at most 40
-  frames, innermost last.
+  late: the stack is then from after the block. When the loop ran before
+  the late watch thread, the stall has no stack, only a note. `stack`
+  holds at most 40 frames, innermost last.
 - `tracemalloc` is the state of the allocation trace (see "Change the
   diagnostics").
 

@@ -80,7 +80,7 @@ log gets one more warning with the length of the stall. Each record starts
 with `loop stall`. To find them, run this command on the HA host:
 
 ```sh
-ha apps logs local_hagent | grep -A 45 "loop stall"
+ha apps logs local_hagent | grep -A 90 "loop stall"
 ```
 
 The last lines of the stack name the call that blocked the loop. When the

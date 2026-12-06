@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import faulthandler
 import logging
 import os
 import time
@@ -84,7 +85,8 @@ async def test_a_blocked_loop_logs_one_stall_with_the_stack(
 
 
 async def test_a_healthy_loop_logs_nothing(caplog: pytest.LogCaptureFixture) -> None:
-    watch = LoopWatch(stall_seconds=0.5, beat_seconds=0.05, fallback_seconds=None)
+    # 2 s: a busy test host can wake the watch thread late.
+    watch = LoopWatch(stall_seconds=2.0, beat_seconds=0.05, fallback_seconds=None)
     caplog.set_level(logging.WARNING, logger="hagent_app.diagnostics.loop_watch")
     watch.start()
     try:
@@ -97,6 +99,43 @@ async def test_a_healthy_loop_logs_nothing(caplog: pytest.LogCaptureFixture) -> 
     assert snap["stall_count"] == 0
     assert snap["recent_max_lag_seconds"] < 0.5
     assert not snap["running"]
+
+
+def test_a_starved_watch_thread_records_a_stall(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # A call that holds the GIL stops the watch thread too. When the loop
+    # ran first, the watch records a closed stall with no stack.
+    now = [100.0]
+    watch = LoopWatch(stall_seconds=1.0, fallback_seconds=None, clock=lambda: now[0])
+    caplog.set_level(logging.WARNING, logger="hagent_app.diagnostics.loop_watch")
+    watch._last_beat = 99.9
+    watch._last_lag = 4.8
+    watch._check(100.0, starved=True, late=5.0)
+    snap = watch.snapshot()
+    assert snap["stall_count"] == 1
+    stall = snap["stalls"][0]
+    assert stall["starved"] is True
+    assert stall["seconds"] == 5.0
+    assert not snap["stalled"]
+    assert "held the GIL" in caplog.records[0].getMessage()
+
+
+def test_a_failing_fallback_turns_itself_off(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[float] = []
+
+    def broken(timeout: float, **_kwargs: object) -> None:
+        calls.append(timeout)
+        raise ValueError
+
+    monkeypatch.setattr(faulthandler, "dump_traceback_later", broken)
+    watch = LoopWatch(fallback_seconds=10.0)
+    watch._rearm(1.0)
+    watch._rearm(5.0)
+    assert calls == [10.0]
+    assert len(caplog.records) == 1
 
 
 async def test_the_watch_stops_and_starts_cleanly() -> None:

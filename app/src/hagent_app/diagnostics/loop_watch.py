@@ -201,21 +201,30 @@ class LoopWatch:
     def _watch(self) -> None:
         expected = self._clock() + self._beat
         while not self._stop.wait(self._beat):
+            woke = self._clock()
+            late = woke - expected
+            expected = woke + self._beat
+            # Two separate steps: a failed check must not stop the re-arm,
+            # else the faulthandler timer fires a false dump.
             try:
-                woke = self._clock()
-                late = woke - expected
-                expected = woke + self._beat
                 self._check(woke, starved=late > self._stall_seconds, late=late)
-                self._rearm(woke)
             except Exception:
                 _LOG.exception("%s: watch step failed", LOG_PREFIX)
+            self._rearm(woke)
 
     def _rearm(self, now: float) -> None:
         if self._fallback is None:
             return
         if self._armed_at is not None and now - self._armed_at < _REARM_SECONDS:
             return
-        faulthandler.dump_traceback_later(self._fallback, file=sys.stderr)
+        try:
+            faulthandler.dump_traceback_later(self._fallback, file=sys.stderr)
+        except Exception:
+            # For example a stderr with no file descriptor. Log once and go
+            # on without the fallback.
+            _LOG.exception("%s: faulthandler fallback is off", LOG_PREFIX)
+            self._fallback = None
+            return
         self._armed_at = now
 
     def _check(self, now: float, *, starved: bool, late: float) -> None:
@@ -227,12 +236,7 @@ class LoopWatch:
         since = now - last
         if since <= self._stall_seconds:
             if starved:
-                _LOG.warning(
-                    "%s: the watch thread woke %.1f s late, but the loop ran: "
-                    "a call held the GIL and released it",
-                    LOG_PREFIX,
-                    late,
-                )
+                self._starved_stall(late)
             return
         stall = Stall(
             started_at=datetime.now(UTC) - timedelta(seconds=since),
@@ -258,6 +262,27 @@ class LoopWatch:
             self._stall_seconds,
             note,
             "".join(stall.stack).rstrip("\n"),
+        )
+
+    def _starved_stall(self, late: float) -> None:
+        """The watch thread woke late, and the loop ran before it: a call
+        held the GIL and stopped both. Record the stall, without a stack."""
+        seconds = max(late, self._last_lag)
+        stall = Stall(
+            started_at=datetime.now(UTC) - timedelta(seconds=seconds),
+            stack=["(no stack: a call held the GIL; see the faulthandler dump)\n"],
+            starved=True,
+            seconds=seconds,
+        )
+        self._stall_count += 1
+        self._stalls.append(stall)
+        _LOG.warning(
+            "%s: the watch thread woke %.1f s late, and the loop ran before it: "
+            "a call held the GIL for about %.1f s and then released it (see the "
+            "faulthandler dump on stderr when it was 10 s or more)",
+            LOG_PREFIX,
+            late,
+            seconds,
         )
 
     def _close(self, stall: Stall) -> None:
