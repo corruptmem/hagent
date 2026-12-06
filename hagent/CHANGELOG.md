@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.53
+
+- The chat names more notes of the app in the steps of a turn: plan reminder, memory snapshot, repeated tool call, new wake reasons and an answer sent back to the agent. An empty memory snapshot does not show.
+
+- A budget refusal no longer holds a code agent for the rest of the day while its budget has money left. Every 30 minutes a silent budget check estimates the next call of each held agent, with no turn and no provider call. It uses the model of the next turn and the newest request of each agent, also of an ok turn, an operator turn or a compaction call. When the call fits, the hold ends and the turn starts. Agents that share a budget start only when their next calls fit together. Else the hold stays, with no new stop message in the chat. An app start deletes all refusals, so a release with a new cost estimate does not inherit old ones.
+
 ## 0.5.52
 
 - The chat text fades out above the message box. A mask fades the text itself, with no fill over the page background.

@@ -1,1 +1,0 @@
-- The chat names more notes of the app in the steps of a turn: plan reminder, memory snapshot, repeated tool call, new wake reasons and an answer sent back to the agent. An empty memory snapshot does not show.
