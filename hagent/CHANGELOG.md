@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.5.56
+
+- Code agents: the start of each turn moves the completed and cancelled plan steps to the plan archive `.hagent/plan-archive.jsonl`, with the time and the turn (TASK-170). The plan tool results and the plan reminder then show only the open plan steps and the plan steps of the current turn. On a test plan of 40 finished and 5 open steps, the plan reminder goes from 4,268 to 450 characters, and a status update result from 4,420 to 602 characters. The turn prompt gives the count of archived plan steps. Milestone progress, the goal stall count and `wait_for_milestone` do not change.
+- The `/plan` view counts the archived plan steps and shows them on request. The plan route has the query `archived=1` and the count `progress.archived`.
+
+- Code agents: `read_file` without `limit` returns at most 200 lines. The header gives the lines shown and the total line count, and the note at the end names `offset` and `limit`.
+- Code agents: the new tool `file_outline` gives the classes, functions and methods of a Python file with line ranges. Another file gives its line count and its first 20 lines.
+- Code agents: the descriptions of `read_file` and `search_files` and the instructions say to search before a read, to outline a large file first and to read with `offset` and `limit`.
+- Code agents: `compact_context` accepts a request from 0.2 of the effective context limit (was 0.4), about 52,000 tokens on a limit of 260,000.
+
+- Code agents: a tool result above 8,000 characters is now stored for the rest of the turn, and the agent gets a preview of 2,000 characters with a handle. The agent reads the full result with `read_tool_result` or searches it with `grep_tool_result`. Before, the app cut the result to 8,000 characters. The store is one folder for each agent and turn in the app data area (`tool-output/`), outside the agent repository and out of reach of the agent shell. The app removes it when the turn ends, and removes all such folders when the app starts. One read of a stored result returns at most about 7,500 characters. `read_file` keeps its own read limit and does not store its result.
+- Code agents: the instructions and the `run_code` description now tell the agent to use `run_code` for a large result (history, logs, entity lists) or for several calls that feed one answer, and to return only what it needs. Each tool result is sent again with each later request, so a small result costs less.
+- Code agents: a tool call inside `run_code` now gives the code the full result. Before, the code got the result cut to 8,000 characters.
+- Backups: the HA backup of the app now leaves out the stored tool results (`/data/tool-output`). They live for one turn only.
+
 ## 0.5.55
 
 - Code agents use Pydantic AI Harness 0.79 (Pydantic AI 2.79). When the history of a turn gets too long, the app now clears it in one step and leaves the agent a note. The earlier tool calls and their full results stay in a work log, which the agent can search and read again. This compaction makes no model call and rewrites the prompt cache only once. The old compaction missed its target and broke the cache on each clear. Models that compact at the provider (OpenAI Responses) keep the provider compaction.
