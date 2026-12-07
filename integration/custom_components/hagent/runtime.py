@@ -76,9 +76,10 @@ sends. It keeps HA in step with the app:
   entity then has no extra attributes.
 - Credit balance (link revision 12, TASK-186): the ``hello`` field and
   the message ``credit`` hold the low state of the OpenRouter credit
-  balance. ``low`` raises one repair issue for the installation (severity
-  warning). A state that is not low removes it, for example after a
-  top-up. A ``hello`` without the field changes no issue.
+  balance. ``low`` true raises one repair issue for the installation
+  (severity warning). ``low`` false removes it, for example after a
+  top-up. ``low`` null (no read yet) and a ``hello`` without the field
+  change no issue.
 - State writes (TASK-179): a dispatcher signal is an HA event inside one
   process that the runtime sends to its entities. The signal
   ``signal_agents`` tells the platforms to add the entities of new agents,
@@ -668,11 +669,15 @@ class HagentRuntime:
 
     def _sync_credit_issue(self, credit: Mapping[str, Any]) -> None:
         """Raise the repair issue of a low credit balance while the app
-        reports ``low``, and remove it when the balance is no longer low,
-        for example after a top-up (TASK-186)."""
+        reports ``low`` true, and remove it on ``low`` false, for example
+        after a top-up (TASK-186). Another value (``null``: the app has not
+        read the balance yet) changes no issue."""
         ident = credit_issue_id(self.entry.entry_id)
-        if credit.get("low") is not True:
+        low = credit.get("low")
+        if low is False:
             ir.async_delete_issue(self.hass, DOMAIN, ident)
+            return
+        if low is not True:
             return
         ir.async_create_issue(
             self.hass,

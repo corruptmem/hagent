@@ -477,12 +477,13 @@ The `credit` object has these fields:
 
 | Field | Meaning |
 |---|---|
-| `low` | True while the balance is below the threshold (the setting `low_credit_threshold_usd`). False without an OpenRouter key, before the first good read, and when the threshold is 0. |
+| `low` | True while the balance is below the threshold (the setting `low_credit_threshold_usd`). False when the balance is at or above the threshold, when the threshold is 0, and without an OpenRouter key. `null` when a key is set but the app has no good read yet, for example in the first minute after an app start. |
 | `balance_usd` | The balance in USD, or `null` when it is unknown. |
 | `threshold_usd` | The threshold in USD, or `null` without an OpenRouter key. |
 
 The app sends the object in the `hello` and in a `credit` message each
-time `low` changes. A failed read keeps the last good balance, so one
+time `low` changes. The first good read after a start always sends a
+`credit` message. A failed read keeps the last good balance, so one
 failure does not change `low`.
 
 ## Messages from the app
@@ -714,7 +715,8 @@ Error codes of the link:
   for the installation (`low_credit`, severity warning). The issue names
   the balance and the threshold. A `credit` object with `low` false (for
   example after a top-up) and the removal of the config entry remove it.
-  A `hello` without the field changes no issue.
+  `low` null and a `hello` without the field change no issue, so that an
+  app restart does not remove the issue before the first read.
 
 ## HA features
 

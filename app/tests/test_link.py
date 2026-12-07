@@ -1163,6 +1163,13 @@ async def test_the_hello_and_a_message_send_the_credit_balance(env: Env) -> None
         "balance_usd": None,
         "threshold_usd": None,
     }
+    await ws.close()
+    # A key, but no read yet (an app start): low is null, so that the
+    # integration keeps an open issue until the first read.
+    status = {"low": False, "balance_usd": None, "threshold_usd": 5.0}
+    ws = await env.connect()
+    hello = await receive_type(ws, "hello")
+    assert hello["credit"]["low"] is None
     status = {"low": True, "balance_usd": 2.5, "threshold_usd": 5.0, "error": None}
     env.link.credit_changed()
     message = await receive_type(ws, "credit")

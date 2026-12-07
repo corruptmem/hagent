@@ -47,14 +47,17 @@ def credit_state(status: dict[str, Any] | None) -> dict[str, Any]:
     """The ``credit`` object of the ``hello`` and the ``credit`` message.
 
     ``low`` is true while the balance is below the threshold. The
-    integration then shows one repair issue. ``balance_usd`` and
-    ``threshold_usd`` are for the issue text. ``status`` is
-    ``CreditWatcher.status()``, or ``None`` without an OpenRouter key.
+    integration then shows one repair issue. False removes the issue.
+    ``None`` (a key, but no good read yet, for example just after an app
+    start) changes no issue. ``balance_usd`` and ``threshold_usd`` are for
+    the issue text. ``status`` is ``CreditWatcher.status()``, or ``None``
+    without an OpenRouter key: never low.
     """
     if status is None:
         return {"low": False, "balance_usd": None, "threshold_usd": None}
+    known = status.get("balance_usd") is not None
     return {
-        "low": bool(status.get("low")),
+        "low": bool(status.get("low")) if known else None,
         "balance_usd": status.get("balance_usd"),
         "threshold_usd": status.get("threshold_usd"),
     }

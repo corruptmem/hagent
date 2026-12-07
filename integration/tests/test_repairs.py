@@ -352,6 +352,15 @@ async def test_a_hello_sets_the_low_credit_issue(
     await wait_for(hass, lambda: fake_app.connects > connects)
     await hass.async_block_till_done()
     assert len(issues(hass)) == 1
+    # A hello before the first read of the app (low null) keeps the issue.
+    fake_app.hello_extra = {
+        "credit": {"low": None, "balance_usd": None, "threshold_usd": 5.0}
+    }
+    connects = fake_app.connects
+    await fake_app.drop()
+    await wait_for(hass, lambda: fake_app.connects > connects)
+    await hass.async_block_till_done()
+    assert len(issues(hass)) == 1
     # A hello with a balance that is not low removes it.
     fake_app.hello_extra = {"credit": {"low": False}}
     connects = fake_app.connects

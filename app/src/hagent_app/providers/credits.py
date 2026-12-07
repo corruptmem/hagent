@@ -3,7 +3,9 @@
 The credit balance is the amount that the OpenRouter account can still
 spend: ``total_credits`` minus ``total_usage`` of ``GET /api/v1/credits``.
 The endpoint needs the API key. The watcher reads it only when an
-OpenRouter key is set.
+OpenRouter key is set. OpenRouter documents that this endpoint needs a
+management key: an inference key gets HTTP 403, and the balance then stays
+unknown (open question of TASK-186).
 
 The watcher reads the balance every ``CHECK_INTERVAL`` seconds. It also
 reads it soon after a provider call fails with an HTTP 402 (``kick``), but
@@ -18,8 +20,9 @@ does not clear the warning. The watcher logs a failure with the error
 class and the HTTP status only, never with the key or the request
 headers.
 
-``on_change`` runs after each read that changes the low state, so that the
-link can raise or clear the HA repair issue.
+``on_change`` runs after each read that changes the low state
+(``low_state``: true, false, or unknown), so that the link can raise or
+clear the HA repair issue. An unknown state changes no issue.
 """
 
 from __future__ import annotations
@@ -44,6 +47,7 @@ _LOG = logging.getLogger(__name__)
 # USD (setting ``low_credit_threshold_usd``). 0 turns the warning off.
 DEFAULT_LOW_CREDIT_THRESHOLD_USD = 5.0
 CREDITS_PATH = "/credits"
+_HTTP_FORBIDDEN = 403
 CHECK_INTERVAL = 900.0
 KICK_GAP = 60.0
 FIRST_CHECK_DELAY = 60.0
@@ -115,7 +119,9 @@ class CreditWatcher:
         # The error class (and HTTP status) of the last failed read.
         self.error: str | None = None
         self.on_change: Callable[[], None] | None = None
-        self._low = False
+        # The low state that ``on_change`` last reported: None while the
+        # balance is unknown.
+        self._low: bool | None = None
 
     # ------------------------------------------------------------ state
 
@@ -150,10 +156,18 @@ class CreditWatcher:
             "error": self.error,
         }
 
+    @property
+    def low_state(self) -> bool | None:
+        """``low``, or ``None`` while the balance is unknown (no key, or no
+        good read yet). The link sends ``None`` as "no change", so that an
+        app start does not clear the repair issue before the first read."""
+        return None if self.balance is None else self.low
+
     def recheck(self) -> None:
-        """Run ``on_change`` when the low state changed without a read, for
-        example after a change of the threshold."""
-        low = self.low
+        """Run ``on_change`` when the low state changed. The first good read
+        always reports its state, so that it clears an issue of a balance
+        that a top-up raised while the app was down."""
+        low = self.low_state
         if low != self._low:
             self._low = low
             self._changed()
@@ -201,8 +215,11 @@ class CreditWatcher:
         try:
             await self.check()
         except Exception as err:
-            self.error = _error_text(err)
-            _LOG.warning("OpenRouter credit balance read failed: %s", self.error)
+            error = _error_text(err)
+            if error != self.error:
+                # One line for each new failure, not one each 15 minutes.
+                _LOG.warning("OpenRouter credit balance read failed: %s", error)
+            self.error = error
             return False
         return True
 
@@ -238,5 +255,10 @@ def _error_text(err: Exception) -> str:
     """The error class, with the HTTP status of a status error. It holds no
     URL and no header, so it never holds the key."""
     if isinstance(err, httpx2.HTTPStatusError):
-        return f"{type(err).__name__}: HTTP {err.response.status_code}"
+        status = err.response.status_code
+        text = f"{type(err).__name__}: HTTP {status}"
+        if status == _HTTP_FORBIDDEN:
+            # OpenRouter gives the credits only to a management key.
+            text += " (the credits endpoint needs an OpenRouter management key)"
+        return text
     return type(err).__name__

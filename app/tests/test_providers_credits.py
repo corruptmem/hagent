@@ -71,6 +71,7 @@ def watcher(
     )
     changes: list[bool] = []
     w.on_change = lambda: changes.append(w.low)
+    assert w.low_state is None
     w._limit = limit  # type: ignore[attr-defined]  # the test changes it
     return w, changes
 
@@ -114,7 +115,8 @@ async def test_a_read_sends_the_key_and_gives_the_balance() -> None:
     assert w.balance is not None
     assert w.balance.balance_usd == 40.0
     assert not low(w)
-    assert changes == []
+    # The first good read reports its state, also when it is not low.
+    assert changes == [False]
     assert w.status() == {
         "balance_usd": 40.0,
         "total_usd": 50.0,
@@ -150,14 +152,14 @@ async def test_a_new_threshold_rechecks_without_a_read() -> None:
     fake = FakeCredits(total=50, used=40)
     w, changes = watcher(fake)
     await w.check()
-    assert changes == []
+    assert changes == [False]
     w._limit["usd"] = 20.0  # type: ignore[attr-defined]
     w.recheck()
-    assert changes == [True]
+    assert changes == [False, True]
     # 0 turns the warning off.
     w._limit["usd"] = 0.0  # type: ignore[attr-defined]
     w.recheck()
-    assert list(changes) == [True, False]
+    assert list(changes) == [False, True, False]
     assert len(fake.requests) == 1
 
 
@@ -251,3 +253,24 @@ def test_credit_state_of_the_link() -> None:
         "balance_usd": 1.5,
         "threshold_usd": 5.0,
     }
+    # A key, but no good read yet (an app start): no change of the issue.
+    assert credit_state({"low": False, "balance_usd": None, "threshold_usd": 5.0}) == {
+        "low": None,
+        "balance_usd": None,
+        "threshold_usd": 5.0,
+    }
+
+
+async def test_a_403_names_the_management_key_and_logs_once(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    fake = FakeCredits()
+    fake.status = 403
+    w, changes = watcher(fake)
+    with caplog.at_level(logging.WARNING):
+        assert await w.check_safely() is False
+        assert await w.check_safely() is False
+    assert w.error is not None
+    assert "management key" in w.error
+    assert caplog.text.count("credit balance read failed") == 1
+    assert changes == []

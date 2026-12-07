@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 01:16'
-updated_date: '2026-12-07 01:38'
+updated_date: '2026-12-07 01:44'
 labels:
   - providers
   - reliability
@@ -50,4 +50,6 @@ Implemented on branch credit-402.
 - HA: link revision 12, hello field and message credit; integration repair issue low_credit (warning), cleared when low is false.
 - UI: threshold field and balance line in the Settings Budgets card.
 - Not done: rules decision requests (rules/stage.py) keep their own retry loop and do not retry the in-flight 402.
+
+Follow-up commit: the credit low state is three-valued (true, false, null before the first read), so an app restart keeps an open low_credit issue; the first good read always reports. A 403 from /credits names the management key, and a repeated failure logs once. Open: OpenRouter documents that GET /api/v1/credits needs a management key; an inference key gets 403, so the warning stays off until the lead decides on a key.
 <!-- SECTION:NOTES:END -->
