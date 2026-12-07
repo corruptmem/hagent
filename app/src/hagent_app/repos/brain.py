@@ -291,7 +291,8 @@ def files(
                 # A write in progress, or the rest of a stopped one: never a
                 # brain file (TASK-148).
                 continue
-            if len(found) >= MAX_FILES:
+            # The file bound counts the files in same too (TASK-192).
+            if len(found) + len(result.same) >= MAX_FILES:
                 msg = f"the brain folder of {tree} holds more than {MAX_FILES} files"
                 raise BrainError(msg)
             data = read_file(tree, path, file_limit(path), any_mode=True)

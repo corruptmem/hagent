@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 02:33'
-updated_date: '2026-12-07 02:53'
+updated_date: '2026-12-07 03:04'
 labels:
   - performance
   - app
@@ -48,4 +48,6 @@ Findings (2026-12-07):
 - Fix 1: brain.files skips files that main holds with the same blob ID (mode 100644). A full commit now keeps and hashes only new and changed files. The byte bound still counts every file read. gone is computed from found plus same.
 - Fix 2: MALLOC_MMAP_THRESHOLD_=131072 in the s6 run script. Local test (3 concurrent agents, 50 runs x 5 files): exact-size reads of 200-900 KB in threads give 760 MB RSS with 0 B traced; with the fixed threshold 123 MB. MALLOC_ARENA_MAX=2 alone: 650 MB.
 - AC2: step_persistence and conversation.py entries are in-flight snapshot loads; ha/client JSON is the state cache (bounded by entities); traceback/linecache is bounded by source files; PartCache and work_log caches are bounded.
+
+Round 2 (review fixes): the file bound of brain.files counts the files in same too (B1, it was bypassed by the known-blob shortcut). The mmap threshold is a candidate measure, not a proven cause (S1): local probes with the shipped read path show flat RSS with and without it. New tests: file bound with same files, path in main with mode 100755 or 120000, batch commit with runs, SHA-256 repository. S2 (_newest_complete per commit) is a separate task.
 <!-- SECTION:NOTES:END -->
