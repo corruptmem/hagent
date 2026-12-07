@@ -18,6 +18,16 @@ brain folder of its tree, at ``.hagent/history/`` (``repos/brain.py``).
   snapshots.
 
 The store has no media store, so a large part stays in the snapshot JSON.
+
+A **log race** (TASK-207): the harness ``FileStepStore`` checks the key of
+an event in ``events.jsonl`` under a lock, but it writes the line after it
+releases the lock. A background tool (``BackgroundTools``) writes its
+events from another thread while the turn writes its own. So a check can
+read a line that another thread did not finish, and it fails with a JSON
+error. The same race exists for ``tool_effects.jsonl``, which the store
+reads back for each finished call. The harness has no option for it.
+``LockedFileStepStore`` holds one lock of the run for each check, write
+and read of these logs, and for each snapshot save.
 The tree keeps the newest ``MAX_TREE_RUNS`` runs, and fewer when the brain
 folder is above ``TARGET_TOTAL_BYTES`` (``brain.prune_plan``). git keeps
 the older ones.
@@ -39,17 +49,30 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import shutil
 import sqlite3
+import threading
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from pydantic_ai.exceptions import ContentFilterError, ModelAPIError
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelResponse,
+    RetryPromptPart,  # pyright: ignore[reportDeprecated] - in stored histories
+    ToolCallPart,
+    ToolReturnPart,
+)
 from pydantic_ai_harness.step_persistence import (
+    ContinuableSnapshot,
     FileStepStore,
     SqliteStepStore,
+    StepEvent,
     StepStore,
+    ToolEffectRecord,
 )
 
 from hagent_app.providers.errors import ProviderError
@@ -81,12 +104,162 @@ REFUSAL_TEXTS = ("safety system", "content_filter", "content management policy")
 REFUSAL_HINT_TURNS = 2
 
 
-def history_store(root: Path) -> FileStepStore:
-    """The step store of one agent: the harness ``FileStepStore`` on the
-    history folder ``root`` of its tree."""
-    return FileStepStore(
+# The count of run locks of ``LockedFileStepStore``. A run maps to one lock
+# by its folder, so the locks take a fixed amount of memory. Two runs on
+# the same lock only wait for each other.
+RUN_LOCKS = 64
+_RUN_LOCKS = tuple(threading.Lock() for _ in range(RUN_LOCKS))
+
+
+def _run_lock(run_dir: Path) -> threading.Lock:
+    """The lock of the run folder ``run_dir``. Each store instance on the
+    same folder gets the same lock (the transcript opens its own store)."""
+    return _RUN_LOCKS[hash(run_dir.absolute()) % RUN_LOCKS]
+
+
+class LockedFileStepStore(FileStepStore):
+    """The harness ``FileStepStore`` with one lock of the run for each
+    check, write and read of its JSON Lines logs and for each snapshot save
+    (module docstring, "log race"). A reader then never sees a line that
+    another thread did not finish."""
+
+    def _lock(self, run_id: str) -> threading.Lock:
+        return _run_lock(self._run_dir(run_id))
+
+    def _sync_append_event(self, event: StepEvent) -> None:
+        with self._lock(event.run_id):
+            super()._sync_append_event(event)
+
+    def _sync_list_events(self, run_id: str) -> list[StepEvent]:
+        with self._lock(run_id):
+            return super()._sync_list_events(run_id)
+
+    def _sync_save_snapshot(
+        self, snapshot: ContinuableSnapshot, messages_json: object
+    ) -> None:
+        with self._lock(snapshot.run_id):
+            super()._sync_save_snapshot(snapshot, messages_json)
+
+    def _sync_record_tool_effect(self, record: ToolEffectRecord) -> None:
+        with self._lock(record.run_id):
+            super()._sync_record_tool_effect(record)
+
+    def _sync_get_tool_effect(
+        self, run_id: str, tool_call_id: str
+    ) -> ToolEffectRecord | None:
+        with self._lock(run_id):
+            return super()._sync_get_tool_effect(run_id, tool_call_id)
+
+    def _sync_list_unresolved_tool_effects(self, run_id: str) -> list[ToolEffectRecord]:
+        with self._lock(run_id):
+            return super()._sync_list_unresolved_tool_effects(run_id)
+
+    async def complete_snapshot_saved(self, run_id: str) -> bool:
+        """True when the run ``run_id`` holds a complete snapshot file
+        (TASK-207). The check reads the file names and the ``state`` of
+        each file, not the messages: ``latest_snapshot`` parses and
+        validates each message of a file of some MB."""
+        return await asyncio.to_thread(self._sync_complete_saved, run_id)
+
+    def _sync_complete_saved(self, run_id: str) -> bool:
+        folder = self._run_dir(run_id) / "snapshots"
+        if not folder.is_dir():
+            return False
+        for path in folder.glob("*.json"):
+            if not path.stem.isdigit():
+                continue
+            try:
+                if _snapshot_state(path) == "complete":
+                    return True
+            except OSError, ValueError:
+                continue
+        return False
+
+
+# The start of a snapshot file that holds its ``state``: the harness writes
+# the state before the messages.
+_STATE_HEAD_BYTES = 4096
+_STATE = re.compile(rb'"state": "([a-z_]+)"')
+
+
+def _snapshot_state(path: Path) -> str:
+    """The ``state`` of the snapshot file ``path``. It reads only the start
+    of the file. If the start does not hold the state before the messages,
+    it parses the whole file. A file with no state is complete, as in the
+    harness."""
+    with path.open("rb") as file:
+        head = file.read(_STATE_HEAD_BYTES)
+    cut = head.find(b'"messages"')
+    found = _STATE.search(head[:cut]) if cut >= 0 else None
+    if found is not None:
+        return found.group(1).decode()
+    data = json.loads(path.read_bytes())
+    state = data.get("state") if isinstance(data, dict) else None
+    return "complete" if state is None else str(state)
+
+
+def history_store(root: Path) -> LockedFileStepStore:
+    """The step store of one agent: ``LockedFileStepStore`` on the history
+    folder ``root`` of its tree."""
+    return LockedFileStepStore(
         root, media_store=None, max_snapshots_per_run=MAX_SNAPSHOTS_PER_RUN
     )
+
+
+# The repository event of a turn that ended ok but saved no complete
+# snapshot (TASK-207). The next turn then continues from an older run.
+SNAPSHOT_MISSING = "snapshot_missing"
+
+
+def _message_text(index: int, message: ModelMessage) -> str:
+    parts = ", ".join(type(p).__name__ for p in message.parts)
+    return (
+        f"message {index} ({type(message).__name__}, run {message.run_id}, "
+        f"parts: {parts})"
+    )
+
+
+def pairing_break(messages: Sequence[ModelMessage]) -> str | None:
+    """The first point where ``messages`` breaks the tool pairing, as text,
+    or ``None``. The rules are those of the harness ``is_provider_valid``:
+    the harness saves a complete snapshot only of a history that keeps
+    them. Each tool call needs a later return, each return answers an open
+    call, and no response repeats an open call ID. Pydantic AI repairs a
+    broken pairing before each request, so the model never sees it."""
+    open_calls: dict[str, tuple[int, str]] = {}
+    for index, message in enumerate(messages):
+        if isinstance(message, ModelResponse):
+            ids = [p.tool_call_id for p in message.parts if isinstance(p, ToolCallPart)]
+            for call_id in ids:
+                if call_id in open_calls or ids.count(call_id) > 1:
+                    return (
+                        f"{_message_text(index, message)} repeats the open tool "
+                        f"call ID {call_id}"
+                    )
+            for part in message.parts:
+                if isinstance(part, ToolCallPart):
+                    open_calls[part.tool_call_id] = (index, part.tool_name)
+            continue
+        for item in message.parts:
+            if isinstance(item, ToolReturnPart) or (
+                isinstance(item, RetryPromptPart) and item.tool_name is not None
+            ):
+                call_id, name = item.tool_call_id, item.tool_name
+            else:
+                continue
+            if call_id not in open_calls:
+                return (
+                    f"{_message_text(index, message)} returns the tool call "
+                    f"{call_id} ({name}) with no open call"
+                )
+            del open_calls[call_id]
+    if open_calls:
+        call_id, (index, name) = next(iter(open_calls.items()))
+        return (
+            f"{_message_text(index, messages[index])} has the tool call "
+            f"{call_id} ({name}) with no return"
+        )
+    return None
 
 
 def conversation_id(agent_id: str) -> str:

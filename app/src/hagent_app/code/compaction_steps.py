@@ -45,7 +45,11 @@ from pydantic_ai.messages import (
     ModelMessagesTypeAdapter,
     ModelRequest,
     ModelRequestPart,
+    ModelResponse,
+    RetryPromptPart,
+    ToolCallPart,
     ToolResultSource,
+    ToolReturnPart,
 )
 from pydantic_ai_harness.compaction import (
     CurrentStatePart,
@@ -246,7 +250,9 @@ class StepsResetCompaction(ResetCompaction[None]):
       option to ``False`` and keeps only the prompts of the current run.
     - It removes the user prompts of the first request of the
       conversation. The harness keeps that request, but in a code agent
-      it is the prompt of an old turn. The order is the same in each
+      it is the prompt of an old turn. It also removes the tool returns of
+      that request: the reset removed their calls (TASK-207,
+      ``clean_head``). The order is the same in each
       turn: current prompts, notice, kept messages (TASK-197). The
       notice is a system message. Pydantic AI puts the instructions after
       the leading system messages of the history, so a notice at the
@@ -363,19 +369,88 @@ def _notice_index(messages: Sequence[ModelMessage]) -> int | None:
     )
 
 
+def _reply_id(part: ModelRequestPart) -> str | None:
+    """The ID of the tool call that ``part`` answers, or ``None``. The
+    rules are those of the harness ``is_provider_valid``."""
+    if isinstance(part, ToolReturnPart) or (
+        isinstance(part, RetryPromptPart) and part.tool_name is not None
+    ):
+        return part.tool_call_id
+    return None
+
+
+def clean_head(messages: Sequence[ModelMessage], end: int) -> list[ModelMessage]:
+    """``messages`` with no broken tool pairing in the head
+    ``messages[:end]`` (TASK-207).
+
+    In the head, a tool return with no open call before it goes, and a
+    tool call with no return in ``messages`` goes. A message with no other
+    part goes too. The messages from ``end`` stay as they are. Pydantic AI
+    removes the same tool returns before each model request, so the model
+    gets the same request, and the prompt cache prefix stays the same. For
+    a call with no return, Pydantic AI adds a result instead. The head
+    holds no response in practice, so this difference has no effect."""
+    answered = {
+        call_id
+        for m in messages
+        if isinstance(m, ModelRequest)
+        for p in m.parts
+        if (call_id := _reply_id(p)) is not None
+    }
+    open_calls: set[str] = set()
+    head: list[ModelMessage] = []
+    for message in messages[:end]:
+        if isinstance(message, ModelResponse):
+            parts = [
+                p
+                for p in message.parts
+                if not isinstance(p, ToolCallPart) or p.tool_call_id in answered
+            ]
+            open_calls.update(
+                p.tool_call_id for p in parts if isinstance(p, ToolCallPart)
+            )
+            if len(parts) == len(message.parts):
+                head.append(message)
+            elif parts:
+                head.append(replace(message, parts=parts))
+            continue
+        kept: list[ModelRequestPart] = []
+        for part in message.parts:
+            call_id = _reply_id(part)
+            if call_id is None:
+                kept.append(part)
+            elif call_id in open_calls:
+                open_calls.discard(call_id)
+                kept.append(part)
+        if len(kept) == len(message.parts):
+            head.append(message)
+        elif kept:
+            head.append(replace(message, parts=kept))
+    return [*head, *messages[end:]]
+
+
 def _with_run_head(
     compacted: list[ModelMessage], run_id: str | None
 ) -> list[ModelMessage]:
-    """``compacted`` with no user prompt before the notice, and with the
-    run ID ``run_id`` on the notice request.
+    """``compacted`` with no user prompt and no broken tool pairing before
+    the notice, and with the run ID ``run_id`` on the notice request.
 
-    The harness keeps the first request of the conversation before the
-    notice. Its other parts (for example a system prompt) stay. Its user
-    prompts go: an old prompt is stale, and ``_keep_run_prompts`` adds a
-    prompt of the current run again directly before the notice."""
+    The harness keeps the first request of the conversation that holds a
+    user prompt before the notice, with all its parts. Its user prompts
+    go: an old prompt is stale, and ``_keep_run_prompts`` adds a prompt of
+    the current run again directly before the notice. Its tool returns go
+    (``clean_head``): the reset removed their calls. Such a request comes
+    from a turn that continued from a snapshot that ended with tool
+    returns: Pydantic AI merges the turn prompt into that request. A tool
+    return with no call breaks the tool pairing, and ``StepPersistence``
+    then saves no complete snapshot (TASK-207). Its other parts (for
+    example a system prompt or an instruction change) stay. With no
+    ``run_id`` (outside an agent run), only ``clean_head`` applies."""
     at = _notice_index(compacted)
-    if at is None or run_id is None:
+    if at is None:
         return compacted
+    if run_id is None:
+        return clean_head(compacted, at)
     head: list[ModelMessage] = []
     for message in compacted[:at]:
         if not isinstance(message, ModelRequest):
@@ -387,7 +462,7 @@ def _with_run_head(
     notice = compacted[at]
     if notice.run_id is None:
         notice = replace(notice, run_id=run_id)
-    return [*head, notice, *compacted[at + 1 :]]
+    return clean_head([*head, notice, *compacted[at + 1 :]], len(head))
 
 
 def _keep_run_prompts(
@@ -429,6 +504,7 @@ __all__ = [
     "StepsResetCompaction",
     "append_line",
     "carry_focus",
+    "clean_head",
     "focus_part",
     "focus_restate",
     "removed_steps",

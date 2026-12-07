@@ -18,6 +18,7 @@ from hagent_app.storage import database
 from hagent_app.storage.migrate import migrate
 from helpers.fake_ha import FakeHA
 from helpers.providers_env import ProvidersEnv
+from helpers.reset_check import check_resets
 
 # A migrated in-memory database, made once per test process: (connection,
 # the versions that its migrate call applied).
@@ -83,6 +84,18 @@ def _no_stall_fallback() -> Iterator[None]:
             functools.partial(loop_watch.LoopWatch, fallback_seconds=None),
         )
         yield
+
+
+@pytest.fixture(autouse=True)
+def reset_pairing(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[list[str]]:
+    """The check of each reset in each ``test_code_*`` module (TASK-207,
+    ``helpers/reset_check.py``). Other modules get an empty list."""
+    if not request.module.__name__.startswith("test_code_"):
+        yield []
+        return
+    yield from check_resets(monkeypatch)
 
 
 @pytest.fixture
