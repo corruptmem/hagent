@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 01:48'
-updated_date: '2026-12-07 01:55'
+updated_date: '2026-12-07 02:14'
 labels:
   - sandbox
   - code-agents
@@ -41,3 +41,9 @@ Code agents saw 'fork: retry: Resource temporarily unavailable', BlockingIOError
 6. Shared headroom: one lock per outer UID key for every one-off run (workspace, scratch, tree, one-off worker), with a note when a run waited over 1 s. A command reserves the full allowance of the worker (max of the UID tasks at start and worker.processes + 3). The live worker gets room for one command (sandbox.processes + 2) on its own limit.
 7. Tests for notes, hints, env, prelude, limit arithmetic, lock wait. Docs: design.md 19.1, design-code-first, api.md, DOCS.md, help.ts. Changelog fragment, report.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Implemented in ac26ef05. Notes: sandbox/notes.py (constant wording per limit). Hints: rg panic, OpenBLAS, Python thread texts, process hint also on exit 0. Launcher samples the process tree (tasks, RssAnon) every 0.5 s; run_memory_mb is now the private memory bound of a run and no longer lowers processes; default processes 128, range 1 to 1024. THREAD_ENV for every run; test runs cap rg via a config file in /tmp. Sandbox.uid_lock: workspace runs, commands and one-off workers of one UID take turns, with a wait note; scratch runs keep a separate lock namespace (rule fast path). Commands reserve the worker allowance; the worker holds room for one command. Tests: touched files pass (836 passed, 10 skipped: root-only or template env). Frontend npm run check passes. Not moved to Done: the lead reviews.
+<!-- SECTION:NOTES:END -->
