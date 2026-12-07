@@ -162,7 +162,7 @@ from pydantic_ai.messages import BaseToolReturnPart, ModelResponse, RetryPromptP
 from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.usage import UsageLimits
-from pydantic_ai.workspaces import LocalWorkspaceBackend
+from pydantic_ai.workspaces import LocalWorkspaceBackend, WorkspaceError
 from pydantic_ai_harness.compaction import (
     CompactOnRequest,
     PruneToolResults,
@@ -289,6 +289,7 @@ from hagent_app.code.repo_tools import (
     shell,
 )
 from hagent_app.code.repo_workspace import RepoWorkspace
+from hagent_app.code.test_runs import TestRunError, TestRunner
 from hagent_app.code.tree_workspace import (
     MAX_READ_BYTES,
     TreeBackend,
@@ -318,9 +319,10 @@ from hagent_app.providers.reasoning import effort_applies
 from hagent_app.providers.retry import agent_model, retrying_like
 from hagent_app.repos import brain
 from hagent_app.skills_library import APP_SKILLS, library_source
-from hagent_app.tools.base import ToolContext, ToolResult
+from hagent_app.tools.base import ToolContext, ToolResult, ToolUnavailableError
 from hagent_app.tools.conversation_tools import SERVICES, TURN_TOOLS, TurnServices
 from hagent_app.tools.executor import CODE_TOOL_NAMES, RENAMED_TOOLS
+from hagent_app.tools.stores import StoreError
 from hagent_app.tools.tree_tools import TREE_TOOLS
 from hagent_app.turns.entries import update_entry
 
@@ -341,7 +343,6 @@ if TYPE_CHECKING:
     from hagent_app.agents.models import Agent
     from hagent_app.code.oneoff import OneOffRunner
     from hagent_app.code.runtime import CodeRuntime
-    from hagent_app.code.test_runs import TestRunner
     from hagent_app.code.wakes import Wake
     from hagent_app.repos.service import RepoService
     from hagent_app.storage import Database
@@ -3333,11 +3334,37 @@ class ConversationRunner:
         def runs_left() -> int:
             return 0 if runner is None else runner.runs_left(agent, rid)
 
-        commands = None
+        commands = shell_commands = None
         if runner is not None:
             test_runner = runner
 
             async def commands(
+                script: str,
+                timeout: float | None,  # noqa: ASYNC109 - the harness protocol
+                env: Mapping[str, str] | None,
+            ) -> CommandResult:
+                # A command of a harness tool (``smart_search``): raw output
+                # with no channel. A run that cannot start is a failed tool
+                # call with the code of the error, not a failed turn
+                # (TASK-206). The executor maps the same errors for
+                # ``run_command``.
+                try:
+                    return await test_runner.command(
+                        agent,
+                        script,
+                        invocation_id=rid,
+                        timeout=timeout,
+                        env=env,
+                        raw=True,
+                    )
+                except (TestRunError, StoreError) as err:
+                    msg = f"the command could not start ({err.code}): {err.message}"
+                    raise WorkspaceError(msg) from err
+                except ToolUnavailableError as err:
+                    msg = f"the command could not start (unavailable): {err}"
+                    raise WorkspaceError(msg) from err
+
+            async def shell_commands(
                 script: str,
                 timeout: float | None,  # noqa: ASYNC109 - the harness protocol
                 env: Mapping[str, str] | None,
@@ -3367,9 +3394,10 @@ class ConversationRunner:
             outline_tool(gate, workspace.files_backend()),
             Guidance(FILE_READING_GUIDANCE),
         ]
-        if runner is not None:
+        if shell_commands is not None and runner is not None:
             wall = runner.parts.limits_for(agent.definition).wall_seconds
-            capabilities.append(shell(gate, float(wall)))
+            framed = workspace.commands_workspace(shell_commands)
+            capabilities.append(shell(gate, float(wall), framed))
         memory = TreeMemoryStore(gate, workspace.files_backend())
         return workspace, capabilities, memory
 

@@ -39,6 +39,12 @@ Two backends:
 - ``RepoCommands``: files and commands. ``run`` gives each command to the
   test runner (``code/test_runs.py``): a new sandbox process in place on
   the tree (TASK-87). ``Shell`` uses it.
+
+The workspace of the run gives the raw output of a command: a harness tool
+such as ``smart_search`` reads it (``rg`` and its exit status line on the
+stderr). ``Shell`` gets its own workspace on the same tree
+(``commands_workspace``). Its runner puts the output in ``hagent_data``
+frames and adds the notes of the app (TASK-206).
 """
 
 from __future__ import annotations
@@ -355,6 +361,21 @@ class RepoWorkspace(AbstractCapability[None]):
     def files_workspace(self) -> Workspace:
         """The tree as a workspace without commands, for the file tools."""
         return Workspace(self.files_backend())
+
+    def commands_workspace(self, commands: CommandRunner) -> Workspace:
+        """The tree as a workspace whose commands go to ``commands``. The
+        ``Shell`` tool gets it with a runner that frames the output for the
+        model. The workspace of the run keeps the raw runner (TASK-206)."""
+        return Workspace(
+            RepoCommands(
+                self.tree,
+                self.agent_id,
+                commands=commands,
+                owner=self.owner,
+                lock=self.lock,
+                quota=self.quota,
+            )
+        )
 
     def get_workspace(
         self, ctx: RunContext[None], *, ref: WorkspaceRef | None
