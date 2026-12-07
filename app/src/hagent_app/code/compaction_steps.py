@@ -156,18 +156,20 @@ def removed_steps(
 # automatic reset then waits until the history passes ``ceiling``.
 RESET_SKIP_FRACTION = 0.6
 # The text that the notice adds (TASK-167, TASK-197): the reset keeps the
-# prompt and the chat messages of the current turn before the notice, and
-# never the first request of an earlier turn.
+# prompt and the chat messages of the current turn, and never the first
+# request of an earlier turn. The text gives no position. An automatic reset
+# and ``compact_context`` put the prompt before the notice. A cold reset at
+# the start of a turn keeps the prompt in the newest messages, after the
+# notice (TASK-197 review S1).
 TURN_PROMPT_NOTE = (
-    " The reset kept the prompt of the current turn and the chat messages of"
-    " this turn: they are directly before this notice."
+    " The reset kept the prompt of the current turn and the chat messages of this turn."
 )
 
 
 def turn_notice(facts: ResetNotice) -> str:
     """The text of the reset notice of a code turn: the harness text with
     no claim about the first request of the conversation, and a sentence
-    that says that the prompt of the current turn is directly before it."""
+    that says that the reset kept the prompt of the current turn."""
     return default_reset_notice(replace(facts, kept_first_request=False)) + (
         TURN_PROMPT_NOTE
     )

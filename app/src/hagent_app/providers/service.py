@@ -476,7 +476,7 @@ class ProvidersComponent:
             # Pydantic AI enforces ``request_timeout`` around the whole
             # request (TASK-76). The read timeout is on the SDK client.
             "request_timeout": self._config.chat_request_timeout_seconds,
-            **session_settings(provider, agent_id),
+            **session_settings(provider, agent_id, model),
         }
         inner = build_chat_model(
             provider,
@@ -506,8 +506,10 @@ class ProvidersComponent:
         )
 
 
-def session_settings(provider: Provider, agent_id: str | None) -> dict[str, Any]:
-    """The OpenRouter session of the calls of an agent (TASK-197).
+def session_settings(
+    provider: Provider, agent_id: str | None, model: str
+) -> dict[str, Any]:
+    """The OpenRouter session of the calls of an agent on one model (TASK-197).
 
     OpenRouter serves a model such as ``anthropic/claude-opus-5.5`` from
     more than one upstream provider. Each upstream has its own prompt
@@ -516,13 +518,16 @@ def session_settings(provider: Provider, agent_id: str | None) -> dict[str, Any]
     conversation to the upstream of its first requests. Without a session,
     the sticky key is a hash of the first system message and the first
     other message, and stickiness starts only after a cache hit. The
-    session ``hagent-<agent ID>`` keeps one key for all calls of the agent
-    from its first successful request. It does not stop a fallback to
+    session ``hagent-<agent ID>-<model>`` keeps one key for all calls of
+    the agent on that model from its first successful request. The model is
+    part of the key: the docs do not say that a session is per model, and a
+    judge or a helper on another model must not pin the chat model to its
+    upstream (TASK-197 review S2). The session does not stop a fallback to
     another upstream when the sticky one fails. Other providers get
     nothing."""
     if provider != "openrouter" or not agent_id:
         return {}
-    return {"extra_body": {"session_id": f"hagent-{agent_id}"}}
+    return {"extra_body": {"session_id": f"hagent-{agent_id}-{model}"}}
 
 
 def chat_read_timeout(config: ProvidersConfig) -> float:

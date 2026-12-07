@@ -14,8 +14,9 @@ API (``helpers/wire.py``) and compare the request bodies:
 - A reset keeps the instructions and the turn prompt in the cached
   prefix: the notice comes after them. The reset itself changes the
   history after the turn prompt (a deliberate bust).
-- Each OpenRouter request names the session of the agent, so that
-  OpenRouter keeps the conversation on one upstream provider.
+- Each OpenRouter request names the session of the agent and its model,
+  so that OpenRouter keeps the conversation on one upstream provider, and
+  a call on another model does not move it.
 
 The deliberate changes stay out of these turns: ``prune_tool_result``,
 ``search_tools`` (it adds tool definitions) and a goal change between
@@ -35,6 +36,7 @@ from hagent_app.code.conversation import COMMIT_REMINDER, ConversationRunner
 from hagent_app.code.wakes import Wake
 from hagent_app.providers.service import session_settings
 from helpers.wire import (
+    OPUS,
     Step,
     WireRig,
     answer,
@@ -228,17 +230,29 @@ async def test_a_reset_keeps_the_instructions_before_the_notice(
 
 async def test_each_openrouter_request_names_the_session(wr: WireRig) -> None:
     """Each request of the chat model and of the side jobs on OpenRouter
-    names the session of the agent (OpenRouter sticky routing)."""
+    names the session of the agent and of the model of the request
+    (OpenRouter sticky routing)."""
     agent = await wr.agent()
     outcome, _ = await wr.turn(agent, [answer("done")])
     assert outcome.ok, outcome.error
     for body in [*wr.script.bodies, *wr.script.side]:
-        assert body["session_id"] == f"hagent-{agent.id}"
+        assert body["session_id"] == f"hagent-{agent.id}-{body['model']}"
 
 
 def test_only_openrouter_gets_a_session() -> None:
-    assert session_settings("openrouter", "a1") == {
-        "extra_body": {"session_id": "hagent-a1"}
+    assert session_settings("openrouter", "a1", OPUS) == {
+        "extra_body": {"session_id": f"hagent-a1-{OPUS}"}
     }
-    assert session_settings("openai", "a1") == {}
-    assert session_settings("openrouter", None) == {}
+    assert session_settings("openai", "a1", OPUS) == {}
+    assert session_settings("openrouter", None, OPUS) == {}
+
+
+def test_each_model_of_an_agent_gets_its_own_session() -> None:
+    """Review S2: a judge or a helper on another model does not share the
+    session of the chat model, so it cannot pin the chat model to the
+    upstream that served it."""
+    sonnet = "anthropic/claude-sonnet-5.5"
+    chat = session_settings("openrouter", "a1", OPUS)["extra_body"]["session_id"]
+    other = session_settings("openrouter", "a1", sonnet)["extra_body"]["session_id"]
+    assert chat != other
+    assert len(chat) <= 256 and len(other) <= 256

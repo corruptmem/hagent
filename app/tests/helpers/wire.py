@@ -302,6 +302,10 @@ async def wire_rig(tmp_path: Path, tests: Any) -> AsyncIterator[WireRig]:
         )
         rig = WireRig(h, repos, script, runner)
         runner.parts.now = rig.now
+        # Private Pydantic AI API: ``_now_utc_clock`` is the context
+        # variable that ``now_utc`` reads, so the rig moves the request time
+        # here. A Pydantic AI upgrade can rename or remove it. Check it first
+        # when the wire tests fail after an upgrade.
         token = _now_utc_clock.set(rig.now)
         try:
             yield rig

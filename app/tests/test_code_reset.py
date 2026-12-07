@@ -7,8 +7,8 @@ file and transcript functions:
 - B1: a reset in a turn that continues an earlier conversation shows in
   the chat as prompt, removed steps, marker, kept tail.
 - S2: the reset drops the first request of an old turn, and the notice
-  says that the prompt of the current turn is directly before it
-  (TASK-197: the prompts come before the notice).
+  says that the reset kept the prompt of the current turn (TASK-197: the
+  prompts come before the notice).
 - N2: a chat message that the inbox adds in the turn survives a reset.
 - S1: the focus of ``compact_context`` survives its reset and a later
   automatic reset.
@@ -183,10 +183,9 @@ async def test_a_reset_in_a_later_turn_shows_prompt_steps_marker_tail(
 ) -> None:
     """Review B1 and S2. The history comes from an earlier turn. The turn
     resets after some steps. The model sees no old prompt after the reset;
-    the prompt comes directly before the notice, and the notice says so
-    (TASK-197). The chat
-    shows the prompt first, then the removed steps, the reset marker and
-    the kept tail."""
+    the prompt comes directly before the notice, and the notice says that
+    the reset kept it (TASK-197). The chat shows the prompt first, then the
+    removed steps, the reset marker and the kept tail."""
     script = _Script()
     agent, _log = _agent(tmp_path, script)
     started = datetime.now(UTC)
