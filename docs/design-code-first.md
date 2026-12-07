@@ -1087,8 +1087,10 @@ A long-lived worker changes these parts of the current sandbox:
   One-off sandbox runs do not get this rule.
 - **Memory.** RLIMIT_AS limits the address space of one process. With
   one process, it limits the whole worker. The worker gets the memory
-  per run (default 4096 MiB) as its address space limit. The bound is for
-  each worker.
+  per run (default 2048 MiB since TASK-187, 4096 MiB before) as its
+  address space limit. In spike task-66.1 a worker had a VmSize of about
+  500 MiB after the imports and about 530 MiB after a pandas job, so
+  2048 MiB leaves room. The bound is for each worker.
   The total bound is `max_workers` times this limit.
 - **Child processes.** Code in the worker cannot start a child process.
   `subprocess`, `multiprocessing` and the joblib loky back end (used by
@@ -1159,8 +1161,8 @@ A long-lived worker changes these parts of the current sandbox:
 |---|---|---|
 | Wall time of one invocation | 60 s | The app stops the worker. The invocation fails with `timeout`. |
 | CPU time of one invocation | 30 s | The same, with `cpu_limit`. |
-| Memory of the worker | 4096 MiB address space for the worker process | A system call fails, or the app stops the worker (`memory_limit`). |
-| Processes of the worker | 32 tasks (threads), plus 2 for bwrap and 1 for the RLIMIT_FSIZE helper | A thread start fails (`processes` hint, section 12). |
+| Memory of the worker | 2048 MiB address space for the worker process (the memory per run) | A system call fails, or the app stops the worker (`memory_limit`). |
+| Processes of the worker | 32 tasks (threads), plus 2 for bwrap and 1 for the RLIMIT_FSIZE helper | The guard stops the worker above 32 threads (`processes`, TASK-187). The kernel limit is higher: it also holds room for one command. |
 | CPU time of the worker between invocations | 10 s for each idle period | The app stops the worker (`idle_cpu`). |
 | CPU time of the start (the import) | The CPU time of one invocation | The start fails (`start_cpu`). |
 | Tool calls of one invocation (`worker.tool_calls`) | 500 | The call fails with `tool_call_limit`. |
@@ -1254,16 +1256,22 @@ forks. So each side holds room for the other (TASK-187):
 
 - A command gets the process limit of the definition plus room for the
   worker. The room is the full allowance of the worker
-  (`worker.processes` + 3), or the count of tasks of the UID at the start
-  of the command (`tasks_of`, from `/proc`), whichever is larger. The
-  command keeps its own processes when the worker grows.
+  (`worker.processes` + 3).
 - The live worker gets its own allowance plus room for one command
-  (`sandbox.processes` + 2 for bwrap).
+  (`sandbox.processes` + 2 for bwrap). So a command cannot starve the
+  worker.
+- The guard of the worker reads the thread count of the worker every
+  0.1 s. Above `worker.processes` threads it stops the worker
+  (`processes`). So the worker cannot take the room of a command, and the
+  command keeps its own processes.
 - The commands of one agent take turns (`Sandbox.uid_lock`). A command
-  that waited more than 1 s gets a note.
+  waits at most its wall time for its turn, then fails with
+  `sandbox_busy`. A command that waited more than 1 s gets a note.
 
-The total of the UID stays bounded by the two allowances. When the worker
-is small, a command can use part of the room of the worker. The PID
+The total of the UID stays at most the two allowances, apart from the
+threads that a worker starts in the 0.1 s before the guard sees them.
+When the worker is small, a command can use part of the room of the
+worker. The PID
 namespace of the command ends each of its processes when the command ends
 or passes its wall time. The operator accepts this: a fork flood in a
 command is unlikely, so the app builds no cgroup for it.
@@ -1417,8 +1425,9 @@ A test run also caps ripgrep. ripgrep has no thread variable and starts
 one thread for each CPU. The prelude of a test run writes
 `/tmp/hagent-bin/ripgreprc` with `--threads=2`, and
 `RIPGREP_CONFIG_PATH` names it. `rg -j N` wins over the file, and an empty
-`RIPGREP_CONFIG_PATH` turns the file off. Only test runs set the variable:
-a missing file makes rg fail.
+`RIPGREP_CONFIG_PATH` turns the file off. Only test runs set the variable.
+Without the file, rg still runs, but it writes a warning to stderr in each
+run. Only the prelude of a test run writes the file.
 
 ### 10.3 Library
 

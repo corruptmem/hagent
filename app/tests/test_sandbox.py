@@ -27,6 +27,7 @@ from typing import Any
 import pytest
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.code.test_runs import RG_CONFIG, env_of_test_runs, script_of_test_run
+from hagent_app.rules.python import rule_uid_key
 from hagent_app.sandbox import seccomp
 from hagent_app.sandbox.checks import NETWORK_CHECKS, check_code, isolation_report
 from hagent_app.sandbox.launcher import (
@@ -38,10 +39,12 @@ from hagent_app.sandbox.launcher import (
     Runtime,
     SandboxStartError,
     _hint_from,
+    _Sampler,
     bwrap_argv,
     command_for,
     hint_in,
     launch_argv,
+    parse_status,
     run,
     strip_keyring_line,
     tree_use,
@@ -56,6 +59,7 @@ from hagent_app.sandbox.service import (
     UID_BASE,
     EffectiveLimits,
     Sandbox,
+    SandboxBusyError,
     SandboxUids,
     SandboxUnavailableError,
     changes,
@@ -1092,11 +1096,11 @@ def test_the_run_memory_no_longer_lowers_the_process_limit() -> None:
     limits = effective_limits(plain, {})
     assert (limits.memory_mb, limits.processes, limits.run_memory_mb) == (
         1024,
-        128,
-        4096,
+        48,
+        2048,
     )
     big = effective_limits(plain, {"memory_mb": 4096, "run_memory_mb": 4096})
-    assert big.processes == 128
+    assert big.processes == 48
     stopgap = effective_limits(plain, {"processes": 16, "run_memory_mb": 16384})
     assert (stopgap.processes, stopgap.run_memory_mb) == (16, 16384)
     small_run = effective_limits(plain, {"memory_mb": 2048, "run_memory_mb": 1024})
@@ -1158,9 +1162,9 @@ def test_changes_list_created_modified_and_deleted(tmp_path: Path) -> None:
 
 def _values(**changes: Any) -> NoteValues:
     values: dict[str, Any] = {
-        "processes": 128,
+        "processes": 48,
         "memory_mb": 1024,
-        "run_memory_mb": 4096,
+        "run_memory_mb": 2048,
         "cpu_seconds": 30,
         "wall_seconds": 60,
         "output_kb": 32,
@@ -1171,10 +1175,10 @@ def _values(**changes: Any) -> NoteValues:
 
 
 def test_each_limit_has_a_note_with_its_setting_and_value() -> None:
-    values = _values(peak_tasks=130, peak_rss_bytes=5000 * 1024 * 1024)
+    values = _values(peak_tasks=50, peak_rss_bytes=3000 * 1024 * 1024)
     expected = {
-        "processes": ("sandbox.processes", "128 tasks", "the most tasks seen: 128"),
-        "memory": ("sandbox.run_memory_mb", "4096 MiB", "5000 MiB"),
+        "processes": ("sandbox.processes", "48 tasks", "the most tasks seen: 48"),
+        "memory": ("sandbox.run_memory_mb", "2048 MiB", "3000 MiB", "RAM and swap"),
         "file_size": ("file size limit", "64 MiB"),
         "cpu_time": ("sandbox.cpu_seconds", "30 s"),
         "wall_time": ("sandbox.wall_seconds", "60 s"),
@@ -1187,6 +1191,7 @@ def test_each_limit_has_a_note_with_its_setting_and_value() -> None:
         assert note is not None
         assert note.startswith(f"limit {name}: "), note
         assert "(from the error text)" not in note
+        assert "probably" not in note
         for part in parts:
             assert part in note, (name, note)
     # The quota limits have their own notes in the service.
@@ -1198,13 +1203,20 @@ def test_a_hint_note_says_it_comes_from_the_error_text() -> None:
     values = _values(reserved_tasks=35)
     processes = limit_note(None, "processes", values)
     assert processes is not None
-    assert processes.startswith("limit processes (from the error text): ")
+    assert processes.startswith(
+        "limit processes (from the error text): the run probably reached its "
+        "task limit of 48 tasks"
+    )
     assert "plus room for 35 tasks of other processes of this agent" in processes
     assert "Run fewer commands" in processes
     memory = limit_note(None, "memory", values)
     assert memory is not None
+    assert "a process probably reached" in memory
     assert "address space limit of 1024 MiB (sandbox.memory_mb)" in memory
-    assert limit_note(None, "file_size", values) is not None
+    # Review S1: the note does not state a hint as a fact.
+    file_size = limit_note(None, "file_size", values)
+    assert file_size is not None
+    assert "a file probably reached the file size limit" in file_size
 
 
 def test_a_note_has_constant_wording() -> None:
@@ -1236,9 +1248,71 @@ def test_a_process_hint_also_counts_for_a_run_with_exit_code_0() -> None:
     assert _hint_from(0, b"bash: fork: retry: Resource temporarily unavailable") == (
         "processes"
     )
+    for text in (
+        b"failed to spawn thread: Os { code: 11, kind: WouldBlock }",
+        b"RuntimeError: can't start new thread",
+        b"OpenBLAS blas_thread_init: pthread_create failed for thread 1 of 6",
+    ):
+        assert _hint_from(0, text) == "processes", text
     # The memory text counts only for a failed run.
     assert _hint_from(0, b"MemoryError") is None
     assert _hint_from(1, b"MemoryError") == "memory"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        b"Traceback (most recent call last):\n"
+        b"BlockingIOError: [Errno 11] Resource temporarily unavailable\n",
+        b"Error: Resource temporarily unavailable (os error 11)\n",
+        b"Os { code: 11, kind: WouldBlock }\n",
+    ],
+)
+def test_io_eagain_text_of_a_passing_run_is_no_process_hint(text: bytes) -> None:
+    # Review S1: non-blocking I/O writes these texts in a run that works
+    # (an asyncio warning in a passing test suite). They count only for a
+    # failed run.
+    assert _hint_from(0, text) is None
+    assert _hint_from(1, text) == "processes"
+
+
+def test_the_status_counts_private_memory_in_ram_and_in_swap() -> None:
+    # Review B1: a run in swap has less RssAnon, but the same RssAnon +
+    # VmSwap, so the bound still holds.
+    text = (
+        b"Name:\tpython3\nPPid:\t42\nThreads:\t7\n"
+        b"RssAnon:\t  102400 kB\nRssFile:\t 5000 kB\nVmSwap:\t  51200 kB\n"
+    )
+    assert parse_status(text) == (42, 7, (102400 + 51200) * 1024)
+    assert parse_status(b"Name:\tkthreadd\nPPid:\t0\nThreads:\t1\n") == (0, 1, 0)
+
+
+def test_the_sampler_thread_stops_a_run_while_the_event_loop_is_blocked() -> None:
+    # Review B1: the sampler thread does not need the event loop of the app.
+    # No event loop runs here at all: the thread alone kills the process
+    # group above the bound.
+    child = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import time\nx = b'a' * (300 << 20)\ntime.sleep(30)",
+        ],
+        start_new_session=True,
+    )
+    sampler = _Sampler(child.pid, 128 << 20, lambda: child.poll() is None)
+    sampler.start()
+    try:
+        started = time.monotonic()
+        while child.poll() is None and time.monotonic() - started < 10:
+            time.sleep(0.05)  # a blocked loop: no await
+        assert child.poll() == -9
+        assert sampler.over
+        assert sampler.use.rss_bytes > 128 << 20
+    finally:
+        sampler.close()
+        if child.poll() is None:
+            child.kill()
+        child.wait()
 
 
 def test_the_tree_use_counts_the_tasks_and_memory_below_a_process() -> None:
@@ -1351,33 +1425,82 @@ async def test_the_run_memory_stops_a_run_above_it(
     note = next(n for n in data["notes"] if n.startswith("limit memory: "))
     assert "more than 256 MiB" in note
     assert "sandbox.run_memory_mb" in note
+    # The sampler killed the chain with SIGKILL: the run names the memory
+    # bound, not the kernel (review nit).
+    assert not any(n.startswith("limit killed") for n in data["notes"])
+
+
+async def test_the_run_memory_holds_when_the_event_loop_stalls(
+    runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
+) -> None:
+    # Review B1: the app loop stalls (here: 3 s of a blocking call) while
+    # a run allocates. The sampler thread still stops the run.
+    sandbox = await sandbox_for(runtime, tmp_path / "data", db)
+    task = asyncio.ensure_future(
+        sandbox.run(
+            workspaces.get(AGENT_A),
+            limits(memory_mb=1024, run_memory_mb=256),
+            "python",
+            "import time\nx = b'a' * (400 << 20)\ntime.sleep(30)",
+        )
+    )
+    await asyncio.sleep(0.5)
+    time.sleep(3)  # noqa: ASYNC251 - the stalled loop of the test
+    data = await task
+    assert data["limit"] == "memory", data
+    assert data["seconds"] < 10
 
 
 async def test_runs_of_one_agent_take_turns(
     runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
 ) -> None:
-    # TASK-187: two scratch runs of one agent share one outer UID, so the
-    # second waits and says so. A run of another agent does not wait, and a
-    # rule run does not wait for a workspace run (design section 10.8).
+    # TASK-187: two rule runs of one agent share one outer UID, so the
+    # second waits and says so. A run of another agent does not wait. A
+    # rule run has its own outer UID (review S4), so it never waits for a
+    # workspace run of its agent (design section 10.8).
     sandbox = await sandbox_for(runtime, tmp_path / "data", db)
-    slow = asyncio.ensure_future(
-        sandbox.run_scratch(AGENT_A, limits(), "bash", "sleep 2.5")
-    )
+    rule = rule_uid_key(AGENT_A)
     long_run = asyncio.ensure_future(
         sandbox.run(workspaces.get(AGENT_A), limits(), "bash", "sleep 2.5")
     )
     await asyncio.sleep(0.3)
     started = time.monotonic()
+    slow = asyncio.ensure_future(
+        sandbox.run_scratch(AGENT_A, limits(), "bash", "sleep 2.5", uid_key=rule)
+    )
     other = await sandbox.run_scratch(AGENT_B, limits(), "bash", "true")
     assert time.monotonic() - started < 2
     assert not any("waited" in n for n in other["notes"])
-    same = await sandbox.run_scratch(AGENT_A, limits(), "bash", "true")
+    same = await sandbox.run_scratch(AGENT_A, limits(), "bash", "true", uid_key=rule)
     assert slow.done()
     [note] = [n for n in same["notes"] if "waited" in n]
     assert note.startswith("this run waited ")
     assert "share one task limit" in note
-    assert (await slow)["exit_code"] == 0
+    slow_data = await slow
+    assert slow_data["exit_code"] == 0
+    assert not any("waited" in n for n in slow_data["notes"])
     assert (await long_run)["exit_code"] == 0
+    assert sandbox._uid_locks == {}
+
+
+async def test_a_run_waits_at_most_its_wall_time_for_the_uid_lock(
+    tmp_path: Path,
+) -> None:
+    # Review S5: a queue of runs cannot hold a call for many wall times.
+    sandbox = Sandbox(None, tmp_path / "data", Runtime(drop_user=False))
+    async with sandbox.uid_lock(AGENT_A):
+        started = time.monotonic()
+        with pytest.raises(SandboxBusyError) as caught:
+            async with sandbox.uid_lock(AGENT_A, 0.3):
+                pytest.fail("the lock was free")
+        assert 0.25 < time.monotonic() - started < 2
+        assert caught.value.code == "sandbox_busy"
+        assert "Try again" in caught.value.message
+        # Another outer UID does not wait.
+        async with sandbox.uid_lock(AGENT_B, 0.3) as waited:
+            assert waited < 0.3
+    # The locks go away when no caller holds or waits for them.
+    assert sandbox._uid_locks == {}
 
 
 async def test_commands_of_one_agent_take_turns_with_a_note(

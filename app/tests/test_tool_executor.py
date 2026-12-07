@@ -2644,6 +2644,18 @@ async def test_sandbox_run_uses_the_invocation_agent_and_is_audited(
     assert entry.request["limits"]["runs_per_turn"] == 10
 
 
+async def test_sandbox_run_of_a_code_agent_starts_no_run(h: Harness) -> None:
+    # Review S6 (TASK-187): a code agent has no agent workspace, so a
+    # workspace run never shares the outer UID of its live worker.
+    h.agents._code_agents = lambda: True
+    agent = await h.agent(**SB, kind="code")
+    result = await h.call(agent, "sandbox.run", RUN)
+    assert not result.ok
+    assert result.error_code == "unavailable"
+    assert "no analysis workspace" in (result.error or "")
+    assert h.sandbox.calls == []
+
+
 async def test_sandbox_run_in_a_test_invocation_runs_no_code(h: Harness) -> None:
     agent = await h.agent(**SB)
     result = await h.call(agent, "sandbox.run", RUN, dry_run=True)

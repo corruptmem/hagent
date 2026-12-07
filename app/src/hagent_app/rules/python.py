@@ -217,6 +217,12 @@ def parse_output(result: Mapping[str, Any]) -> Any:
     return output
 
 
+def rule_uid_key(agent_id: str) -> str:
+    """The ``sandbox_uids`` key of the outer UID of the rule runs of an
+    agent (TASK-187)."""
+    return f"{agent_id}/rule"
+
+
 async def run_script(
     agent_id: str,
     definition: AgentDefinition,
@@ -243,7 +249,15 @@ async def run_script(
     limits = rule_limits(env.sandbox.limits_for(definition), action)
     try:
         result = await service.run_scratch(
-            agent_id, limits, "python", action.script, stdin=document
+            agent_id,
+            limits,
+            "python",
+            action.script,
+            stdin=document,
+            # Not the UID of the agent: a rule run must not share the process
+            # limit of a long workspace run, and must not wait for it
+            # (design section 10.8, TASK-187).
+            uid_key=rule_uid_key(agent_id),
         )
     except StoreError as err:
         msg = f"{err.code}: {err.message}"

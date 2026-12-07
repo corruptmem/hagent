@@ -185,10 +185,10 @@ every default value.
 | `sandbox.wall_seconds` | integer or `null` | `null` | 1 to 600. The clock time of one sandbox run. |
 | `sandbox.memory_mb` | integer or `null` | `null` | 256 to 8192. The address space of each sandbox process in MiB. |
 | `sandbox.processes` | integer or `null` | `null` | 1 to 1024. The tasks of the code at one time. A task is a process or a thread: RLIMIT_NPROC counts both. The app adds 2 for bwrap itself. A command of a code agent also gets room for its worker (see "Code sandbox"). |
-| `sandbox.run_memory_mb` | integer or `null` | `null` | 256 to 32,768. The private memory (RssAnon) of all processes of one run in MiB. The app samples it every 0.5 s and stops the run above it (`limit` `memory`). It does not lower the process limit. For a code agent it is also the address space of the worker. |
+| `sandbox.run_memory_mb` | integer or `null` | `null` | 256 to 32,768. The private memory (RssAnon + VmSwap: in RAM and in swap) of all processes of one run in MiB. The app samples it every 0.1 s and stops the run above it (`limit` `memory`). It does not lower the process limit. For a code agent it is also the address space of the worker. |
 | `sandbox.output_kb` | integer or `null` | `null` | 1 to 1024. The output of stdout and of stderr that the app reads, in KiB. |
 | `sandbox.runs_per_turn` | integer or `null` | `null` | 1 to 10000. The sandbox runs in one agent turn. For a code agent, each test run and each one-off run of a turn counts too. The `sandbox_limits` setting, or else the built-in default, is a ceiling for each `sandbox` value: a definition value can only lower it. `null` uses the ceiling (see "Code sandbox"). |
-| `worker.processes` | integer | `32` | 1 to 64. Code agents only. The most threads of the worker. The app adds 2 for bwrap itself. |
+| `worker.processes` | integer | `32` | 1 to 64. Code agents only. The most threads of the worker. Above it, the app stops the worker (`processes`). The kernel limit of the worker is higher: it adds 2 for bwrap, 1 for a helper and room for one command (see "Code sandbox"). |
 | `worker.idle_cpu_seconds` | integer | `10` | 1 to 600. Code agents only. The most CPU time of the worker while no invocation runs, for each idle period. |
 | `worker.idle_minutes` | integer | `30` | 1 to 1440. Code agents only. A worker with no invocation for this time stops. |
 | `worker.life_hours` | integer | `24` | 1 to 168. Code agents only. The app replaces the worker after this time, at the next idle moment. |
@@ -824,7 +824,7 @@ function is `def` or `async def`.
   `sandbox_limits` ceiling. The app reads the CPU clock of the worker
   process. Past a limit the app stops the worker, and the next invocation
   starts a new worker. The address space of the worker is
-  `sandbox.run_memory_mb` (default 4096). The `worker` fields of the
+  `sandbox.run_memory_mb` (default 2048). The `worker` fields of the
   definition set the other limits.
 - The app also checks the worker while it starts and between
   invocations: the CPU time of an idle period (`worker.idle_cpu_seconds`),
@@ -4313,7 +4313,7 @@ limits:
   "mode": "isolated_uid",
   "rootfs": "/opt/sandbox-root",
   "limits": {"cpu_seconds": 30, "wall_seconds": 60, "memory_mb": 1024,
-             "processes": 128, "run_memory_mb": 4096, "output_kb": 32,
+             "processes": 48, "run_memory_mb": 2048, "output_kb": 32,
              "runs_per_turn": 1000},
   "min_free_disk_mb": 1024
 }
@@ -4344,9 +4344,12 @@ The tool writes (a test invocation runs no code) and the audit log records
 each permitted run with its code and limits. The check, in order: the
 `workspace` tool group (`workspace_off`), the runs of the turn
 (`sandbox_run_limit`), the probe (`unavailable`, with the probe reason),
-and the quota (`workspace_quota`). When the run starts, the entry limit
-(`workspace_entries`) and the free space of the data folder
-(`disk_space`) apply too.
+and the quota (`workspace_quota`). A code agent has no analysis workspace,
+so its call fails with `unavailable` and starts no run. When the run
+starts, the entry limit (`workspace_entries`) and the free space of the
+data folder (`disk_space`) apply too. A run that waits for another run of
+the same outer UID for its whole wall time fails with `sandbox_busy` (see
+"One run at a time for each outer UID").
 
 The result:
 
@@ -4380,7 +4383,7 @@ signal or the app sets it:
 | `cpu_time` | The CPU time limit of a process (SIGXCPU). |
 | `file_size` | A file reached the file size limit (SIGXFSZ). Python ignores this signal and gets an error instead (see `limit_hint`). |
 | `wall_time` | The wall time limit. The app stops every process of the run. |
-| `memory` | The private memory of the processes of the run passed `run_memory_mb`. The app samples it every 0.5 s and stops the run. |
+| `memory` | The private memory (in RAM and in swap) of the processes of the run passed `run_memory_mb`. A sampler thread of the app checks it every 0.1 s and stops the run. |
 | `output` | More output than the output limit. The app stops the run. |
 | `workspace_quota` | The workspace passed its quota during or after the run. |
 | `workspace_entries` | The workspace passed its entry limit during or after the run. |
@@ -4392,21 +4395,26 @@ the matching error text (for example `MemoryError`). The `processes` text
 also covers a thread pool that cannot start a thread ("can't spawn ...
 thread", "Resource temporarily unavailable (os error 11)"). These limits
 make a system call fail; they do not stop the run. The code can write any text,
-so `limit_hint` is only a hint. The `processes` text also counts for a run
+so `limit_hint` is only a hint. The texts include "fork: retry: Resource
+temporarily unavailable", `BlockingIOError`, "failed to spawn thread"
+(Rust), "pthread_create failed" (OpenBLAS) and "can't start new thread"
+(Python). The texts of a failed spawn ("fork: ... Resource temporarily
+unavailable", "failed to spawn thread", "can't spawn ... thread",
+"pthread_create failed", "can't start new thread") also count for a run
 with exit code 0, because a shell or a test runner goes on after a failed
-fork. The texts include "fork: retry: Resource temporarily unavailable",
-`BlockingIOError`, "failed to spawn thread" (Rust), "pthread_create
-failed" (OpenBLAS) and "can't start new thread" (Python).
+fork. The general EAGAIN texts (`BlockingIOError`, "os error 11",
+`WouldBlock`) count only for a failed run: non-blocking I/O writes them
+in a run that works.
 
 **Limit notes** (TASK-187). A run that hit a limit has one note in `notes`
 for it. The wording of each note is constant; only the values change. The
 note names the limit, its setting and value, the peak use that the app
 saw (when a sample ran), and what the code can change. A note from
-`limit_hint` says "from the error text". Examples:
+`limit_hint` says "from the error text" and "probably". Examples:
 
 ```text
-limit processes (from the error text): the run reached its task limit of 128 tasks (sandbox.processes; each thread counts as a task), plus room for 35 tasks of other processes of this agent; the most tasks seen: 61. Run fewer commands or workers at once, or start fewer threads (for example rg -j 2, pytest -n 2).
-limit memory: the processes of the run used more than 4096 MiB of private memory (sandbox.run_memory_mb), so the run stopped; the most private memory seen: 4180 MiB. Process the data in parts, or run fewer processes at once.
+limit processes (from the error text): the run probably reached its task limit of 48 tasks (sandbox.processes; each thread counts as a task), plus room for 35 tasks of other processes of this agent; the most tasks seen: 41. Run fewer commands or workers at once, or start fewer threads (for example rg -j 2, pytest -n 2).
+limit memory: the processes of the run used more than 2048 MiB of private memory in RAM and swap (sandbox.run_memory_mb), so the run stopped; the most private memory seen: 2130 MiB. Process the data in parts, or run fewer processes at once.
 limit cpu_time: a process used its CPU time of 30 s (sandbox.cpu_seconds), so it stopped. Do less work in one process, or split the work over more commands.
 limit wall_time: the run passed its wall time of 60 s (sandbox.wall_seconds, or the shorter timeout of the call), so it stopped. Split long work into shorter commands.
 limit output: the output passed 32 KiB on one stream (sandbox.output_kb), so the run stopped. Write large output to a file and read parts of it.
@@ -4418,17 +4426,22 @@ code agent puts each note after the error output, with the prefix
 `[hagent]`.
 
 **One run at a time for each outer UID** (TASK-187). RLIMIT_NPROC counts
-every task of a UID. So the workspace runs, the commands of a code agent
-and the one-off workers of one UID take turns, and each run gets its full
-task limit. Rule scripts take turns among themselves only, so that a rule
-run never waits for a long `sandbox.run`. A run that waited more than 1 s
-has the note "this run waited N s for another run of this agent. The runs
-of one agent take turns, because they share one task limit." A command of
-a code agent runs on the UID of the live worker. Its task limit is
-`sandbox.processes` plus the full allowance of the worker
-(`worker.processes` + 3), or plus the tasks of the UID at its start when
-they are more. The worker gets `worker.processes` + 3 plus room for one
-command (`sandbox.processes` + 2).
+every task of a UID. So the workspace runs, the scratch runs, the commands
+of a code agent and the one-off workers of one UID take turns, and each
+run gets its full task limit. A rule script runs on its own outer UID (the
+key `<agent ID>/rule`), so a rule run never waits for a long
+`sandbox.run` and never shares its task limit. A run waits at most its
+wall time for its turn. Then it fails with the error code `sandbox_busy`:
+`sandbox.run` and `run_command` return it as the error of the call,
+`code.test_invoke` returns it as its error, and a rule declines. A run
+that waited more than 1 s has the note "this run waited N s for another
+run of this agent. The runs of one agent take turns, because they share
+one task limit." A command of a code agent runs on the UID of the live
+worker. Its task limit is `sandbox.processes` plus the full allowance of
+the worker (`worker.processes` + 3). The worker gets `worker.processes` +
+3 plus room for one command (`sandbox.processes` + 2). The app stops a
+worker with more than `worker.processes` threads (`processes`), so the
+worker cannot take the room of the command.
 
 **Thread caps** (TASK-187). Each run has small thread pools:
 `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS`, `MKL_NUM_THREADS`,
@@ -5237,8 +5250,8 @@ The app never writes a key to the log.
     "allowed_models": ["*"],
     "library_skills_default": ["agent-notes", "choosing-a-model", "..."],
     "sandbox_limits": {"cpu_seconds": 30, "wall_seconds": 60,
-                       "memory_mb": 1024, "processes": 128,
-                       "run_memory_mb": 4096,
+                       "memory_mb": 1024, "processes": 48,
+                       "run_memory_mb": 2048,
                        "output_kb": 32, "runs_per_turn": 1000}
   },
   "built_in_decision_models": [

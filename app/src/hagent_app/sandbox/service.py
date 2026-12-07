@@ -28,10 +28,11 @@ around the launcher:
   and a run never overlap, and two runs of one workspace never overlap.
 - **UID lock** (TASK-187): RLIMIT_NPROC counts every task of an outer UID.
   So the one-off runs of one outer UID (workspace runs, commands in a
-  working tree, one-off workers) take turns: each run gets its full
-  process limit. Scratch runs take turns among themselves only
-  (``SCRATCH_LOCK``): a rule run must not wait for a long workspace run
-  (design section 10.8). A run that waited more than
+  working tree, one-off workers, scratch runs) take turns: each run gets
+  its full process limit. A rule run has its own outer UID (the key
+  ``<agent ID>/rule``), so it never waits for a long workspace run (design
+  section 10.8). A run waits at most its wall time for the lock, then
+  fails with ``sandbox_busy``. A run that waited more than
   ``WAIT_NOTE_SECONDS`` gets a note.
 - **Limit notes** (TASK-187): a run that hit a limit gets a note that names
   the limit, its setting and value, and the observed use
@@ -83,6 +84,7 @@ from hagent_app.settings.model import (
 )
 from hagent_app.storage import Database
 from hagent_app.tools.base import ToolUnavailableError
+from hagent_app.tools.stores import StoreError
 from hagent_app.workspace.files import (
     AgentWorkspace,
     WorkspaceError,
@@ -139,8 +141,27 @@ WALK_EVERY = 5
 MIN_PROCESS_MEMORY_MB = 256
 # A run that waited longer than this for the UID lock gets a note.
 WAIT_NOTE_SECONDS = 1.0
-# The prefix of the UID lock keys of scratch runs.
-SCRATCH_LOCK = "scratch:"
+
+
+class SandboxBusyError(StoreError):
+    """Another run of the same outer UID held the UID lock for the whole
+    wait (``Sandbox.uid_lock``). ``code`` is ``sandbox_busy``."""
+
+    def __init__(self, waited: float) -> None:
+        super().__init__(
+            "sandbox_busy",
+            f"another run of this agent held the sandbox for {round(waited)} s, "
+            "the wall time of this run, so this run did not start. The runs "
+            "of one agent take turns. Try again when the other run ends.",
+        )
+
+
+@dataclass(slots=True)
+class _UidLock:
+    """The lock of one outer UID and the count of its holders and waiters."""
+
+    lock: asyncio.Lock
+    users: int = 0
 
 
 class SandboxUnavailableError(ToolUnavailableError):
@@ -208,7 +229,10 @@ def effective_limits(
     The process limit no longer goes down until memory times processes
     fits in ``run_memory_mb`` (TASK-187): RLIMIT_NPROC counts threads, and
     the threads of a process share one address space. The launcher bounds
-    the private memory of a run with ``run_memory_mb`` instead.
+    the private memory of a run with ``run_memory_mb`` instead. The kernel
+    still bounds the address space of a run with ``processes`` times
+    ``memory_mb``; the low default of ``processes`` keeps that product
+    finite.
     """
     own = definition.sandbox.model_dump()
     values: dict[str, int] = {}
@@ -665,7 +689,7 @@ class Sandbox:
             str(self.runtime.rootfs),
         )
         self._runs: OrderedDict[str, int] = OrderedDict()
-        self._uid_locks: dict[str, asyncio.Lock] = {}
+        self._uid_locks: dict[str, _UidLock] = {}
 
     def _mode(self) -> str:
         return "isolated_uid" if self.runtime.as_root else "same_uid"
@@ -789,7 +813,9 @@ class Sandbox:
     ) -> dict[str, Any]:
         """Run code in the workspace of an agent. Return the tool result.
 
-        The run counts as a run of the invocation (``runs_per_turn``).
+        The run counts as a run of the invocation (``runs_per_turn``). A
+        code agent has no agent workspace (``workspace_of`` refuses it), so
+        no workspace run shares the outer UID of a live worker.
         """
         self.require_available()
         self._count(invocation_id)
@@ -810,7 +836,6 @@ class Sandbox:
         workspace_mount: str = WORKSPACE_MOUNT,
         extra_env: Mapping[str, str] | None = None,
         inherit_fds: tuple[int, ...] = (),
-        lock_key: str | None = None,
     ) -> dict[str, Any]:
         """One run in ``workspace``. The callers check and count it.
 
@@ -821,11 +846,11 @@ class Sandbox:
         ``interpreter``, ``workspace_mount`` and ``extra_env`` go to the
         launcher (``launcher.run``). ``fill`` writes the first files of the
         folder in a thread, before the walk and before the folder goes to the
-        outer UID. ``lock_key`` names the UID lock; the default is the key
-        of the outer UID.
+        outer UID. The run holds the UID lock of its outer UID
+        (``uid_lock``).
         """
         key = uid_key or workspace.agent_id
-        async with self.uid_lock(lock_key or key) as waited:
+        async with self.uid_lock(key, limits.wall_seconds) as waited:
             data = await self._run_locked(
                 workspace,
                 limits,
@@ -1093,7 +1118,9 @@ class Sandbox:
         return _remove_entry(parent, name)
 
     @contextlib.asynccontextmanager
-    async def uid_lock(self, key: str) -> AsyncIterator[float]:
+    async def uid_lock(
+        self, key: str, max_wait: float | None = None
+    ) -> AsyncIterator[float]:
         """Hold the lock of the outer UID of the ``sandbox_uids`` key ``key``.
         Yield the seconds that the caller waited for it.
 
@@ -1102,13 +1129,32 @@ class Sandbox:
         starve the other (TASK-187). With the lock, the one-off runs of one
         UID take turns. The live worker of a code agent is not a one-off
         run: a command reserves room for it (``run_in_tree``).
+
+        The callers give their wall time as ``max_wait``. So a run waits at
+        most one wall time for the lock, and a queue of runs cannot hold a
+        call for many wall times. After ``max_wait`` the lock raises
+        ``SandboxBusyError``. The lock of a key goes away when no caller
+        holds it or waits for it.
         """
-        lock = self._uid_locks.get(key)
-        if lock is None:
-            lock = self._uid_locks[key] = asyncio.Lock()
+        entry = self._uid_locks.get(key)
+        if entry is None:
+            entry = self._uid_locks[key] = _UidLock(asyncio.Lock())
+        entry.users += 1
         started = time.monotonic()
-        async with lock:
-            yield time.monotonic() - started
+        try:
+            try:
+                async with asyncio.timeout(max_wait):
+                    await entry.lock.acquire()
+            except TimeoutError as err:
+                raise SandboxBusyError(time.monotonic() - started) from err
+            try:
+                yield time.monotonic() - started
+            finally:
+                entry.lock.release()
+        finally:
+            entry.users -= 1
+            if entry.users == 0 and self._uid_locks.get(key) is entry:
+                del self._uid_locks[key]
 
     async def run_scratch(  # noqa: PLR0913 - one argument for each launch part
         self,
@@ -1138,17 +1184,18 @@ class Sandbox:
         ``inherit_fds`` (the control socket of a command of a code turn).
 
         ``uid_key`` names another outer UID (a key of ``sandbox_uids``) in
-        place of the UID of the agent. The import check uses it: RLIMIT_NPROC
-        counts each task of a UID, so a run on the UID of the agent would
-        share the thread limit of its worker (design-code-first 9.5).
+        place of the UID of the agent. The import check and the rule runs use
+        it: RLIMIT_NPROC counts each task of a UID, so a run on the UID of the
+        agent would share the process limit of its worker and of its
+        workspace runs (design-code-first 9.5, TASK-187).
 
         ``ro_binds`` and ``interpreter`` are opt-in parts of the launch
         (``launcher.run``). The import check of an agent environment uses
         them (design-code-first 8.3).
 
-        The agent workspace is not visible. The run holds the scratch lock
-        of its outer UID (``SCRATCH_LOCK``), not the lock of the agent
-        workspace, and does not count as a run of the invocation. The
+        The agent workspace is not visible. The run holds the UID lock of
+        its outer UID, not the lock of the agent workspace, and does not
+        count as a run of the invocation. The
         folder goes away after the run, also when the run fails. Every
         other part of a run (UID, limits, quota watch, disk guard) is the
         same as in ``run``.
@@ -1175,7 +1222,6 @@ class Sandbox:
                 ro_binds=ro_binds,
                 interpreter=interpreter,
                 uid_key=uid_key or agent_id,
-                lock_key=SCRATCH_LOCK + (uid_key or agent_id),
                 fill=fill,
                 workspace_mount=workspace_mount,
                 extra_env=extra_env,
@@ -1213,23 +1259,25 @@ class Sandbox:
           worker has the same tree. RLIMIT_NPROC counts each task of that
           UID, also the threads of a live worker. So the process limit of
           the run is its own limit plus room for the other tasks of the UID:
-          the tasks at the start or ``reserve_tasks`` (the full allowance
-          of the worker), whichever is larger. The command gets its own
-          processes also when the worker grows during the command, and the
-          total of the UID stays bounded (TASK-187).
+          ``reserve_tasks`` (the full allowance of the worker), or else the
+          tasks at the start. The worker guard stops a worker above its own
+          allowance, so the command gets its own processes also when the
+          worker grows, and the total of the UID stays at most the two
+          allowances (TASK-187).
         - The app never changes the owner or the mode of a tree file here:
           the live worker can write the tree at the same time.
         - The tree quota (``quota_bytes``, ``max_entries``, the brain folder
           left out, as for the worker) and the free disk space apply before
           and during the run. Nothing is evicted.
-        - One run at a time for each outer UID (``uid_lock``). The run does
-          not count as a run of the invocation: the caller counts it.
+        - One run at a time for each outer UID (``uid_lock``). The run waits
+          at most its wall time for the lock (``SandboxBusyError``). The run
+          does not count as a run of the invocation: the caller counts it.
 
         The result has ``changed``: the entries that the run created,
         modified and deleted, from a bounded walk without the brain folder.
         """
         self.require_available()
-        async with self.uid_lock(agent_id) as waited:
+        async with self.uid_lock(agent_id, limits.wall_seconds) as waited:
             uid = UID_BASE
             if self.runtime.as_root:
                 if self._uids is None:
@@ -1246,7 +1294,10 @@ class Sandbox:
             min_free = self.min_free_disk_bytes()
             shared = 0
             if self.runtime.as_root:
-                shared = max(await asyncio.to_thread(tasks_of, uid), reserve_tasks)
+                # The worker guard keeps the live worker within its own
+                # allowance (``reserve_tasks``), so the room is exact. With
+                # no reservation, the room is the tasks at the start.
+                shared = reserve_tasks or await asyncio.to_thread(tasks_of, uid)
             launch = Limits(
                 cpu_seconds=limits.cpu_seconds,
                 wall_seconds=float(limits.wall_seconds),

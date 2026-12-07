@@ -594,7 +594,9 @@ class WorkerLimits(_Model):
     ``run_memory_mb`` is its address space limit.
 
     - ``processes``: the most threads of the worker. The kernel counts each
-      thread toward the process limit. bwrap adds two.
+      thread toward the process limit. bwrap adds two. The guard of the
+      app stops a worker with more threads (TASK-187): the kernel limit of
+      the worker also holds room for one command of a turn.
     - ``idle_cpu_seconds``: the most CPU time of the worker while no
       invocation runs, for each idle period.
     - ``idle_minutes``: a worker with no invocation for this time stops.

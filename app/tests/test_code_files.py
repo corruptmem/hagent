@@ -879,10 +879,11 @@ async def test_a_command_runs_in_place_as_the_worker_uid(
         assert call["limits"].processes == limits.processes + room
         assert sandbox.runs_in("turn-1") == 1
         # More tasks at the start than the allowance of the worker: the
-        # command still gets its own limit on top of them.
+        # worker guard stops such a worker, so the room stays the allowance
+        # (TASK-187, review S2). The UID holds at most the two allowances.
         monkeypatch.setattr(sandbox_service, "tasks_of", lambda _uid: room + 7)
         await runner.run(agent, "true", invocation_id="turn-1")
-        assert seen[-1]["limits"].processes == limits.processes + room + 7
+        assert seen[-1]["limits"].processes == limits.processes + room
 
 
 async def test_parallel_commands_keep_the_run_limit(

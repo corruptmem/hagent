@@ -334,6 +334,31 @@ def handle(inv):
     assert worker.stop_reason == "idle_cpu"
 
 
+async def test_the_guard_stops_a_worker_with_too_many_threads(rig: Rig) -> None:
+    # Review S2 (TASK-187): the kernel limit of the worker also holds room
+    # for one command of a turn. The guard keeps the worker in its own
+    # allowance of worker.processes threads.
+    agent = await rig.add_agent(worker={"processes": 8})
+    rig.handler(
+        agent,
+        code("""
+import threading, time
+def handle(inv):
+    event = threading.Event()
+    for _ in range(int(inv["data"]["threads"])):
+        threading.Thread(target=event.wait, daemon=True).start()
+    time.sleep(1)
+    event.set()
+    return {"log": "done"}
+"""),
+    )
+    ok = await rig.invoke(agent, "a", data={"threads": 2})
+    assert ok.ok, ok.record
+    stopped = await rig.invoke(agent, "b", data={"threads": 20})
+    assert not stopped.ok
+    assert stopped.record.limit_name == "processes", stopped.record
+
+
 async def test_the_quota_guard_runs_between_invocations(rig: Rig) -> None:
     agent = await rig.add_agent(workspace={"quota_mb": 8})
     rig.handler(
@@ -1274,7 +1299,7 @@ async def test_as_root_the_worker_runs_as_the_agent_uid(rig: Rig) -> None:
     rig.handler(
         first,
         code("""
-import os, resource, threading
+import os, resource
 def handle(inv):
     out = {
         "uid": os.getuid(),
@@ -1284,16 +1309,6 @@ def handle(inv):
         "nproc": list(resource.getrlimit(resource.RLIMIT_NPROC)),
         "as": list(resource.getrlimit(resource.RLIMIT_AS)),
     }
-    event = threading.Event()
-    started = 0
-    try:
-        for _ in range(400):
-            threading.Thread(target=event.wait, daemon=True).start()
-            started += 1
-    except RuntimeError as err:
-        out["thread_error"] = str(err)
-    event.set()
-    out["threads"] = started
     return {"log": out}
 """),
     )
@@ -1306,12 +1321,13 @@ def handle(inv):
     assert log["sched"] == os.SCHED_OTHER
     # 32 threads plus 2 for bwrap and 1 for the RLIMIT_FSIZE helper; the
     # main thread is one of the 32. TASK-187: plus room for one command of
-    # a turn on the same UID (sandbox.processes plus 2 for its bwrap).
-    room = effective_limits(first.definition, rig.settings).processes + 2
+    # a turn on the same UID (sandbox.processes plus 2 for its bwrap). The
+    # guard, not the kernel, stops a worker with more than 32 threads
+    # (test_the_guard_stops_a_worker_with_too_many_threads).
+    limits = effective_limits(first.definition, rig.settings)
+    room = limits.processes + 2
     assert log["nproc"] == [35 + room, 35 + room]
-    assert log["as"] == [4096 * MIB, 4096 * MIB]
-    assert "thread_error" in log
-    assert log["threads"] < 33
+    assert log["as"] == [limits.run_memory_mb * MIB] * 2
     worker = rig.runtime.worker(first.id)
     assert worker is not None
     uid = await SandboxUids(rig.db).uid_for(first.id)

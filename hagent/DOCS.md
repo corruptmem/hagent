@@ -120,10 +120,12 @@ isolated sandbox. Turn the group on in the agent definition, with the
 Limits apply to each run: CPU time per process, wall time, memory per
 process, processes, memory per run, output, and runs per agent turn. The
 Settings page sets them, and an agent definition can only lower them. The
-process count counts threads too, and the default (128) is far above
-normal use: the limits catch runaway code. The memory per run bounds the
-private memory of all processes of a run: the app stops a run above it.
-Choose the memory per run for the memory of your host. Sandbox code runs
+process count counts threads too, and the default (48) is above normal
+use: the limits catch runaway code. The memory per run bounds the private
+memory (in RAM and in swap) of all processes of a run: the app stops a run
+above it. The default is 2048 MiB. Choose the memory per run for the
+memory of your host. For a code agent it is also the memory of the
+worker. Sandbox code runs
 at the lowest CPU priority. A run that hits a limit gets a note that names
 the limit and its value.
 

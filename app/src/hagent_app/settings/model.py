@@ -60,11 +60,14 @@ DEFAULT_SANDBOX_LIMITS: dict[str, int] = {
     "wall_seconds": 60,
     "memory_mb": 1024,
     # Runaway guards only (TASK-187): RLIMIT_NPROC counts threads, and a
-    # test runner or rg on 6 CPUs starts dozens of them.
-    "processes": 128,
-    # The private memory of all processes of one run (the launcher samples
-    # it), and the address space of a worker.
-    "run_memory_mb": 4096,
+    # test runner or rg on 6 CPUs starts dozens of them. The kernel bound of
+    # a run is processes x memory_mb of address space (48 GiB), so this
+    # value stays low: the memory sampler of the launcher is the real bound.
+    "processes": 48,
+    # The private memory (RAM and swap) of all processes of one run (the
+    # launcher samples it), and the address space of a worker. 2048 MiB is
+    # about a third of a host with 6 GB of RAM.
+    "run_memory_mb": 2048,
     "output_kb": 32,
     "runs_per_turn": 1000,
 }

@@ -56,7 +56,8 @@ worker:
   the config file.
 - A command reserves the full process allowance of the live worker
   (``worker_tasks``), and the commands of one agent take turns
-  (``Sandbox.uid_lock``). A run that hit a limit gets a note that names
+  (``Sandbox.uid_lock``). A command waits at most its wall time for its
+  turn, then fails with ``sandbox_busy``. A run that hit a limit gets a note that names
   the limit (``sandbox/notes.py``).
 """
 
@@ -90,7 +91,7 @@ from hagent_app.sandbox.launcher import (
     WORKER_ENV,
 )
 from hagent_app.sandbox.notes import NOTED_LIMITS
-from hagent_app.sandbox.service import SandboxUnavailableError
+from hagent_app.sandbox.service import SandboxBusyError, SandboxUnavailableError
 
 if TYPE_CHECKING:
     from hagent_app.agents.definition import AgentDefinition
@@ -110,8 +111,9 @@ BIN_DIR = "/tmp/hagent-bin"  # noqa: S108 - a private tmpfs inside the sandbox
 ENV_SITE = f"{ENV_MOUNT}/lib/python3.14/site-packages"
 # The ripgrep config of a test run (TASK-187). ripgrep has no variable for
 # its thread count and starts one thread for each CPU of the host. The
-# prelude writes this file; a missing file would make rg fail, so only test
-# runs set ``RIPGREP_CONFIG_PATH``.
+# prelude writes this file. Without the file, rg still runs, but it writes
+# a warning to stderr in each run. So only test runs, which write the file,
+# set ``RIPGREP_CONFIG_PATH``.
 RG_CONFIG = f"{BIN_DIR}/ripgreprc"
 RG_THREADS = 2
 # The most changed paths that a note names.
@@ -476,13 +478,16 @@ class TestRunner:
                 reserve_tasks=worker_tasks(definition.worker.processes),
             )
 
-        if channel is None:
-            data = await launch((), env or {})
-        else:
-            async with open_channel(channel) as fd:
-                # The variable of the app wins over a variable of the model.
-                extra = {**(env or {}), CHANNEL_ENV: str(fd)}
-                data = await launch((fd,), extra)
+        try:
+            if channel is None:
+                data = await launch((), env or {})
+            else:
+                async with open_channel(channel) as fd:
+                    # The variable of the app wins over a variable of the model.
+                    extra = {**(env or {}), CHANNEL_ENV: str(fd)}
+                    data = await launch((fd,), extra)
+        except SandboxBusyError as err:
+            raise TestRunError(err.code, err.message) from err
         data["notes"] = _notes(data)
         data["mode"] = TEST_MODE
         return data

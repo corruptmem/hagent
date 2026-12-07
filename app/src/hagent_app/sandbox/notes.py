@@ -16,7 +16,8 @@ Sources of the limit, most certain first:
   stop of the app (wall time, output, run memory).
 - ``limit_hint``: the error text of the run (EAGAIN of a fork,
   ``MemoryError``, ``File too large``). The code can write such text
-  itself, so the note says "from the error text".
+  itself, and some texts also come from other errors. So the note says
+  "from the error text" and "probably".
 """
 
 from __future__ import annotations
@@ -68,6 +69,14 @@ def _seen_memory(values: NoteValues) -> str:
     return f"; the most private memory seen: {_mib(values.peak_rss_bytes)} MiB"
 
 
+_HINT = " (from the error text)"
+
+
+def _reached(source: str) -> str:
+    """The verb of a note: a hint is not certain."""
+    return "probably reached" if source else "reached"
+
+
 def _processes(values: NoteValues, source: str) -> str:
     reserved = ""
     if values.reserved_tasks > 0:
@@ -76,7 +85,7 @@ def _processes(values: NoteValues, source: str) -> str:
             "processes of this agent"
         )
     return (
-        f"limit processes{source}: the run reached its task limit of "
+        f"limit processes{source}: the run {_reached(source)} its task limit of "
         f"{values.processes} tasks (sandbox.processes; each thread counts as "
         f"a task){reserved}{_seen_tasks(values)}. Run fewer commands or "
         "workers at once, or start fewer threads (for example rg -j 2, "
@@ -88,13 +97,14 @@ def _memory(values: NoteValues, source: str) -> str:
     if not source:
         return (
             f"limit memory: the processes of the run used more than "
-            f"{values.run_memory_mb} MiB of private memory "
+            f"{values.run_memory_mb} MiB of private memory in RAM and swap "
             f"(sandbox.run_memory_mb), so the run stopped"
             f"{_seen_memory(values)}. Process the data in parts, or run "
             "fewer processes at once."
         )
     return (
-        f"limit memory{source}: a process reached its address space limit of "
+        f"limit memory{source}: a process {_reached(source)} its address space "
+        "limit of "
         f"{values.memory_mb} MiB (sandbox.memory_mb){_seen_memory(values)}. "
         "Process the data in parts, or start fewer threads: each thread "
         "stack uses address space."
@@ -103,7 +113,8 @@ def _memory(values: NoteValues, source: str) -> str:
 
 def _file_size(values: NoteValues, source: str) -> str:
     return (
-        f"limit file_size{source}: a file reached the file size limit of "
+        f"limit file_size{source}: a file {_reached(source)} the file size "
+        "limit of "
         f"{_mib(values.file_bytes)} MiB (the free quota, at most 64 MiB). "
         "Write smaller files, or remove files first."
     )
@@ -169,7 +180,7 @@ def limit_note(limit: str | None, hint: str | None, values: NoteValues) -> str |
     if limit is None:
         if hint not in _HINTED:
             return None
-        return _NOTES[hint](values, " (from the error text)")
+        return _NOTES[hint](values, _HINT)
     build = _NOTES.get(limit)
     return None if build is None else build(values, "")
 
