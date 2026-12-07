@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 
 function matches(query: string): boolean {
   return typeof window.matchMedia === "function"
@@ -26,3 +26,16 @@ export function useMediaQuery(query: string): boolean {
 
 /** The phone layout of the UI: 720 px wide or less (see styles.css). */
 export const PHONE_QUERY = "(max-width: 720px)";
+
+/**
+ * True inside a box that is as narrow as a phone in a wide window: the
+ * side panel of the chat views (TASK-183).
+ */
+export const NarrowBox = createContext(false);
+
+/** The phone layout: a phone-width window, or a box in `NarrowBox`. */
+export function usePhoneLayout(): boolean {
+  const phone = useMediaQuery(PHONE_QUERY);
+  const narrow = useContext(NarrowBox);
+  return phone || narrow;
+}

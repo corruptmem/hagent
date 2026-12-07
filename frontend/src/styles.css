@@ -4674,21 +4674,33 @@ main.main-chat .chat-thread {
   background: var(--hg-color-primary-tint);
 }
 
-/* A slash-command view: inline in the chat, or in a sheet. */
+/* A slash-command view (TASK-183): a side panel next to the chat in a
+ * wide window (SIDE_PANEL_QUERY in screens/chat/views.ts, 1000 px), a
+ * full-screen modal in a narrow one. The head stays at the top while the
+ * view scrolls, so the close button is always there. */
 .view-head {
+  position: sticky;
+  /* Above the raised controls of a view (Show raw: 2). */
+  z-index: 5;
+  top: 0;
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-bottom: var(--hg-space-2);
+  margin: 0 calc(-1 * var(--hg-space-4)) var(--hg-space-2);
+  padding: var(--hg-space-2) var(--hg-space-4);
+  border-bottom: 1px solid var(--hg-color-divider);
+  background: var(--hg-color-bg);
 }
 
 .view-head h2 {
+  flex: 1;
   margin: 0;
   font-size: var(--hg-font-size-l);
 }
 
-.view-head .meta {
-  flex: 1;
+/* The script moves the focus to the title; it is no control. */
+.view-head h2:focus {
+  outline: none;
 }
 
 .view-slash {
@@ -4696,32 +4708,47 @@ main.main-chat .chat-thread {
   font-family: var(--hg-font-family-code);
 }
 
-.chat-view {
-  max-height: 50vh;
-  margin: var(--hg-space-3) 0;
-  padding: var(--hg-space-3);
-  overflow-y: auto;
-  border: 1px solid var(--hg-color-border);
-  border-radius: 14px;
-  background: var(--hg-color-surface);
+.chat-layout.docked {
+  display: flex;
+  align-items: flex-start;
 }
 
-.sheet-scrim {
+.chat-layout.docked > .chat {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.chat-side {
+  position: sticky;
+  top: var(--hg-topbar-height);
+  flex: 0 0 clamp(420px, 42vw, 720px);
+  height: calc(100vh - var(--hg-topbar-height));
+  height: calc(100dvh - var(--hg-topbar-height));
+  padding: 0 var(--hg-space-4) var(--hg-space-4);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-left: 1px solid var(--hg-color-divider);
+  background: var(--hg-color-bg);
+}
+
+/* The views in the panel take their phone layout (@container rules). */
+.chat-side-body {
+  container-type: inline-size;
+}
+
+.view-modal {
   position: fixed;
   z-index: 30;
   inset: 0;
-  display: flex;
-  justify-content: flex-end;
-  background: var(--hg-scrim);
+  padding: 0 var(--hg-space-4)
+    calc(var(--hg-space-4) + env(safe-area-inset-bottom));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--hg-color-bg);
 }
 
-.sheet {
-  width: min(760px, 100vw);
-  height: 100%;
-  padding: var(--hg-space-4);
-  overflow-y: auto;
-  background: var(--hg-color-bg);
-  box-shadow: var(--hg-elevation-dialog);
+.view-modal > .view-head {
+  padding-top: calc(var(--hg-space-2) + env(safe-area-inset-top));
 }
 
 /* The segmented control of the report and the theme setting. */

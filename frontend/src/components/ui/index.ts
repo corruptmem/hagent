@@ -10,7 +10,13 @@ export { ErrorMessage } from "../ErrorMessage";
 export { ruleTone, statusTone } from "./tones";
 export { CodeBlock } from "./CodeBlock";
 export { LazyDetails } from "./LazyDetails";
-export { PHONE_QUERY, useMediaQuery } from "./useMediaQuery";
+export {
+  NarrowBox,
+  PHONE_QUERY,
+  useMediaQuery,
+  usePhoneLayout,
+} from "./useMediaQuery";
+export { useModalFocus } from "./useModalFocus";
 export { Icon, type IconName } from "./Icon";
 export { SectionIndex } from "./SectionIndex";
 export { TOAST_TIME, Toast, type ToastTone } from "./Toast";
