@@ -162,7 +162,7 @@ from pydantic_ai.messages import BaseToolReturnPart, ModelResponse, RetryPromptP
 from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.usage import UsageLimits
-from pydantic_ai.workspaces import LocalWorkspaceBackend
+from pydantic_ai.workspaces import LocalWorkspaceBackend, WorkspaceError
 from pydantic_ai_harness.compaction import (
     CompactOnRequest,
     PruneToolResults,
@@ -289,6 +289,7 @@ from hagent_app.code.repo_tools import (
     shell,
 )
 from hagent_app.code.repo_workspace import RepoWorkspace
+from hagent_app.code.test_runs import TestRunError, TestRunner
 from hagent_app.code.tree_workspace import (
     MAX_READ_BYTES,
     TreeBackend,
@@ -341,7 +342,6 @@ if TYPE_CHECKING:
     from hagent_app.agents.models import Agent
     from hagent_app.code.oneoff import OneOffRunner
     from hagent_app.code.runtime import CodeRuntime
-    from hagent_app.code.test_runs import TestRunner
     from hagent_app.code.wakes import Wake
     from hagent_app.repos.service import RepoService
     from hagent_app.storage import Database
@@ -3333,11 +3333,32 @@ class ConversationRunner:
         def runs_left() -> int:
             return 0 if runner is None else runner.runs_left(agent, rid)
 
-        commands = None
+        commands = shell_commands = None
         if runner is not None:
             test_runner = runner
 
             async def commands(
+                script: str,
+                timeout: float | None,  # noqa: ASYNC109 - the harness protocol
+                env: Mapping[str, str] | None,
+            ) -> CommandResult:
+                # A command of a harness tool (``smart_search``): raw output
+                # with no channel. A run that cannot start is a failed tool
+                # call, not a failed turn (TASK-206).
+                try:
+                    return await test_runner.command(
+                        agent,
+                        script,
+                        invocation_id=rid,
+                        timeout=timeout,
+                        env=env,
+                        raw=True,
+                    )
+                except TestRunError as err:
+                    msg = f"the command could not start ({err.code}): {err.message}"
+                    raise WorkspaceError(msg) from err
+
+            async def shell_commands(
                 script: str,
                 timeout: float | None,  # noqa: ASYNC109 - the harness protocol
                 env: Mapping[str, str] | None,
@@ -3367,9 +3388,10 @@ class ConversationRunner:
             outline_tool(gate, workspace.files_backend()),
             Guidance(FILE_READING_GUIDANCE),
         ]
-        if runner is not None:
+        if shell_commands is not None and runner is not None:
             wall = runner.parts.limits_for(agent.definition).wall_seconds
-            capabilities.append(shell(gate, float(wall)))
+            framed = workspace.commands_workspace(shell_commands)
+            capabilities.append(shell(gate, float(wall), framed))
         memory = TreeMemoryStore(gate, workspace.files_backend())
         return workspace, capabilities, memory
 

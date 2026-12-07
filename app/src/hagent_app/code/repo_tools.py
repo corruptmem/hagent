@@ -318,13 +318,18 @@ class GatedFileSystem(FileSystem[None]):
 @dataclass
 class GatedShell(Shell[None]):
     """The harness ``Shell`` (``run_command`` only) behind the tool
-    executor."""
+    executor. ``commands``, if set, replaces the workspace of the run: the
+    workspace whose runner frames the output for the model (TASK-206)."""
 
     gate: Gate | None = field(default=None, kw_only=True)
+    commands: Workspace | None = field(default=None, kw_only=True)
 
     def get_toolset(self) -> AbstractToolset[None]:  # type: ignore[override]
         return GatedToolset(
-            super().get_toolset(), gate=self.gate, names=SHELL_TOOL_NAMES
+            super().get_toolset(),
+            gate=self.gate,
+            names=SHELL_TOOL_NAMES,
+            workspace=self.commands,
         )
 
 
@@ -444,13 +449,17 @@ def file_system(gate: Gate, files: Workspace) -> GatedFileSystem:
     )
 
 
-def shell(gate: Gate, wall_seconds: float) -> GatedShell:
+def shell(
+    gate: Gate, wall_seconds: float, commands: Workspace | None = None
+) -> GatedShell:
     """The command tool of a turn: ``run_command`` with the wall time of
-    the definition as its default and highest timeout."""
+    the definition as its default and highest timeout. ``commands`` is the
+    workspace of its commands (``GatedShell``)."""
     return GatedShell(
         tools=["run_command"],
         default_timeout=wall_seconds,
         max_output_chars=MAX_OUTPUT_CHARS,
         persist_cwd=False,
         gate=gate,
+        commands=commands,
     )

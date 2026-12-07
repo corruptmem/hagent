@@ -41,6 +41,11 @@ worker:
   of the logs and of model replies. So ``command`` puts each one in a
   ``hagent_data`` frame for the model (``frame_streams``). The notes of
   the app go after the frames.
+- A raw command (``raw=True``) gives the stdout and the stderr as the
+  command wrote them, with no frame and no note. A harness tool that reads
+  the output, for example ``smart_search`` with ``rg``, needs this: the
+  harness reads the exit status of ``rg`` from the last line of the
+  stderr (TASK-206). Only ``Shell`` shows a command to the model.
 - ``hagent`` in ``BIN_DIR`` runs ``python -m hagent``: the scripts of
   ``/env/bin`` do not work in the sandbox.
 - ``/env`` is the current environment build, read-only. ``python`` and
@@ -526,11 +531,14 @@ class TestRunner:
         timeout: float | None = None,  # noqa: ASYNC109 - a wall time, not a wait
         env: Mapping[str, str] | None = None,
         channel: CallHandler | None = None,
+        raw: bool = False,
     ) -> CommandResult:
         """Run ``command`` for the ``Shell`` tool. A run past its wall time
         raises ``WorkspaceTimeoutError``. The notes go after the error
         output. With ``channel``, the stdout and the stderr are in
-        ``hagent_data`` frames (``frame_streams``)."""
+        ``hagent_data`` frames (``frame_streams``). With ``raw``, the
+        stdout and the stderr are as the command wrote them: no frame and
+        no note, for a harness tool that reads the output."""
         data = await self.run(
             agent,
             command,
@@ -541,6 +549,13 @@ class TestRunner:
         )
         stdout = str(data.get("stdout", ""))
         stderr = str(data.get("stderr", ""))
+        if raw:
+            if data.get("limit") == "wall_time":
+                msg = "the command passed its wall time"
+                raise WorkspaceTimeoutError(msg, stdout=stdout, stderr=stderr)
+            return CommandResult(
+                exit_code=int(data.get("exit_code", 1)), stdout=stdout, stderr=stderr
+            )
         notes = data.get("notes") or []
         tail = "\n".join(f"[hagent] {n}" for n in notes)
         if channel is not None:
