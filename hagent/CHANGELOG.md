@@ -1,5 +1,84 @@
 # Changelog
 
+## 0.5.60
+
+- Chat: Enter now sends the message, and Shift+Enter or Alt+Enter starts a new line. Ctrl+Enter (Cmd+Enter on a Mac) still sends. Enter does not send while an input method composes a word. On a phone or a tablet with no mouse, Enter starts a new line and the send button sends.
+- Chat: in a window of 1000 px or wider, a slash-command view (for example `/goal` or `/definition`) opens in a side panel right of the chat. The chat stays usable next to it. In a narrower window, the view opens as a full-screen modal. The focus stays in the composer when it opens the side panel. Escape or the close button closes the panel or the modal, and Escape in the composer also closes the side panel. A resize across 1000 px keeps the open view and its unsaved input. Escape on a toggletip in a view closes only the toggletip. In the side panel and on a phone, the Triggers and Knowledge views show cards, not a wide table. The views no longer show the note "Only you see this."
+- UI: the text font no longer changes after the first paint, so a long chat does not move while the page loads. The UI preloads the Latin Inter font file.
+
+- UI: short motion. Buttons, links, rows and menu items change colour with
+  a transition, and a compact button shrinks a little while it is pressed.
+  Popovers, menus, the slash palette, toggletips and dialogs fade in when
+  they open. The side panel of a slash-command view slides in from the
+  right, and the full-screen view modal fades in. An open step bar and an open step group fade in.
+  A new chat row fades in, but the first load, older pages and a refetch
+  do not animate. The page fades in when the screen changes. Each motion
+  takes 120 to 200 ms and stops when the system asks for reduced motion.
+
+- Chat: the chat of a code agent loads each page of turns in a brief form
+  (`parts=brief` on `GET api/agents/{id}/conversation`). The prompt, thinking
+  and tool texts are short, so a page of 10 busy turns is about a quarter of
+  its old size. The steps of a turn load in full when you open them.
+- Chat: a cut tool result now also gives its end (`result_end`), so the chat
+  marks a long command that failed with its exit code.
+- Chat: the chat of a code agent asks for its turns together with the agent
+  when the browser knows the agent, and shows the outline of the turns while
+  they load, in place of "Loading".
+- UI: a screen that opens again shows its last data at once and loads again in
+  the background. The Code view, the report, the trace, the pipeline screens,
+  Settings and the store and skill views load as separate parts, so the first
+  load of the UI is smaller.
+- App: the conversation route reads the cost, the models, the notes and the
+  posts of a turn in one database call, in place of four.
+- UI: the knowledge, skills, definition, triggers and outputs views also load
+  as separate parts. While a part loads, the side panel or the view modal
+  shows its title and an empty body.
+- UI: after an app update, an open tab that asks for an old screen part
+  reloads the page once, in place of an error.
+- UI: the Code tab of a code agent loads again when a turn ends. A request
+  that fails with a client error (for example a deleted agent) shows the
+  error at once, with no retry.
+
+- Providers: OpenRouter can refuse a chat request with HTTP 402 and the reason `in_flight_budget_exhausted`: the balance cannot cover the other requests that still run. The app now retries this error after the `Retry-After` of the error plus a random part, else after a backoff from 5 s (TASK-186). The random part spreads the retries of agents that got the error at the same moment. The app tries a request at most 8 times, and waits at most 120 s before one retry. The request timeout of a chat request also limits the total wait. Every other HTTP 402 still fails at once. The turn error and the log name the reason of a 402.
+- Providers: the app reads the credit balance of the OpenRouter account every 15 minutes, and soon after an HTTP 402. Below the new setting `low_credit_threshold_usd` (default 5 USD, 0 turns it off; only the operator changes it), HA shows the repair issue "The OpenRouter credit balance of hagent is low". The issue clears after a top-up. `GET api/usage/today` gives the balance as `credit`, and the Settings page shows it in the Budgets section. Link revision 12 adds the `hello` field and the message `credit`.
+
+- Sandbox: a run that hits a limit now gets one short note that names the
+  limit, its setting and value, and the peak use that the app saw. For
+  example: "limit processes (from the error text): the run probably
+  reached its task limit of 48 tasks (sandbox.processes; each thread
+  counts as a task) ...". The notes cover the task count, the memory, the
+  CPU time, the wall time, the file size, the output and SIGKILL. A note
+  from the error text says "probably". The process hint now also matches
+  the Rust "failed to spawn thread" panic of `rg`, the OpenBLAS
+  `pthread_create` error and Python "can't start new thread". These spawn
+  texts also count for a run with exit code 0. The general EAGAIN texts
+  (`BlockingIOError`, `WouldBlock`) count only for a failed run.
+- Sandbox: the default task limit (`sandbox_limits.processes`) is now 48,
+  up from 8, and the range is 1 to 1024. RLIMIT_NPROC counts threads, and
+  a test runner or `rg` starts dozens of them. `run_memory_mb` no longer
+  lowers the task limit (with the defaults it cut it to 4). It now bounds
+  the private memory (in RAM and in swap) of all processes of a run: a
+  sampler thread checks it every 0.1 s and stops the run above it
+  (`limit` `memory`). The default `run_memory_mb` is now 2048, down from
+  4096. For a code agent it is also the address space of the worker. A
+  `sandbox_limits` setting that raised `run_memory_mb` only to get more
+  processes should go back to 2048, or at most 4096.
+- Sandbox: each run caps the thread pools of OpenMP, OpenBLAS, MKL,
+  vecLib and numexpr (1), and of rayon, polars and tokio (2). A command of
+  a code agent also runs `rg` with 2 threads. A variable of the command or
+  of the call wins, and `rg -j N` wins over the config file.
+- Sandbox: the runs of one outer UID take turns, so one run can no longer
+  starve another of the task limit. A run waits at most its wall time for
+  its turn, then fails with `sandbox_busy`. A run that waited more than
+  1 s says so in a note. A command of a code agent holds room for the full
+  allowance of the live worker, and the worker holds room for one command.
+  The app stops a worker with more than `worker.processes` threads. Rule
+  scripts run on their own outer UID, so they never wait for a long
+  `sandbox.run` and never share its task limit.
+
+- Code agents: the brain commit at the end of a turn now keeps in memory only the brain files that changed since the last commit. Before, it held each file of the history (up to about 190 MB for an agent with a long history) and started one git process for each file. The file bound and the byte bound of the brain folder are unchanged (TASK-192).
+- App: the app process now starts with a fixed glibc mmap threshold of 128 KiB (`MALLOC_MMAP_THRESHOLD_`). This is a candidate measure against the memory growth of the app process, not a proven fix. With a fixed threshold, glibc gives each block of 128 KiB or more its own mapping and returns it to the system on free. Local tests show no cost in time. A live measurement must still show whether it keeps the memory of the app flat (TASK-192).
+
 ## 0.5.59
 
 - The agent list shows a budget bar for each agent: the spend of today, with
