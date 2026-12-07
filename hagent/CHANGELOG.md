@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.64
+
+- Code agents: `smart_search` works again. Since 0.5.12, each call failed with "ripgrep failed: `__harness_rg_status=0`". Each command of the turn workspace put its output in a `hagent_data` frame. It also added the notes of the app after the error output. The harness reads the exit status of `rg` from the last line of the error output. So the harness read each search as a failure. Now the turn workspace gives the raw output of a command to a harness tool. Only `run_command` frames the output for the model. A search run has an output limit of 1 MiB, so a file listing of a large tree fits. A search that cannot start or that stops at a sandbox limit now fails only the call, not the whole turn. The error names the code or the limit, for example `sandbox_run_limit` or `workspace_quota`.
+
 ## 0.5.63
 
 - Providers: each OpenRouter call of an `anthropic/*` model now goes to the first-party Anthropic API only, with no fallback to another upstream provider. One upstream keeps the prompt cache of an agent in one place. When the Anthropic API is not available, the call fails. The setting "Send Claude models on OpenRouter to Anthropic only" (`openrouter_anthropic_first_party`, default on) turns this off. Other models and the OpenAI provider are unchanged.
