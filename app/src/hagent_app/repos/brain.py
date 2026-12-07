@@ -62,7 +62,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from hagent_app.repos.tree import Refusal, TreeError, read_file
+from hagent_app.repos.tree import Refusal, TreeError, blob_id, read_file
 
 _LOG = logging.getLogger(__name__)
 
@@ -241,14 +241,21 @@ def file_limit(path: str) -> int:
 
 @dataclass(frozen=True, slots=True)
 class BrainFiles:
-    """The result of ``files``: the brain files that the app read, and the
-    brain files that it skipped, with the reason."""
+    """The result of ``files``: the brain files that the app read and that
+    ``main`` does not hold with the same bytes, the brain files that the app
+    read and that ``main`` holds with the same bytes, and the brain files
+    that it skipped, with the reason."""
 
     found: dict[str, bytes] = field(default_factory=dict)
+    same: set[str] = field(default_factory=set)
     skipped: list[tuple[str, str]] = field(default_factory=list)
 
 
-def files(tree: Path, runs: Collection[str] | None = None) -> BrainFiles:
+def files(
+    tree: Path,
+    runs: Collection[str] | None = None,
+    known: Mapping[str, str] | None = None,
+) -> BrainFiles:
     """The brain files of ``tree``: tree path to bytes. It reads with the
     rules of design-code-first 5.4 and skips each refused entry. It runs in
     a thread. Raise ``BrainError`` when the folder is not a folder of the
@@ -257,9 +264,16 @@ def files(tree: Path, runs: Collection[str] | None = None) -> BrainFiles:
     leaves ``main`` that the app did not read.
 
     With ``runs``, it reads only the run folders of the history with these
-    names. A name that is not a real folder is skipped."""
+    names. A name that is not a real folder is skipped.
+
+    ``known`` maps a tree path to the git object ID of its regular file in
+    ``main``. A file that the read finds with that object ID goes into
+    ``same``, not into ``found``: the result does not keep its bytes
+    (TASK-192). The bounds count each file that the read accepts, also the
+    files in ``same``."""
     result = BrainFiles()
     found = result.found
+    known = known or {}
     total = 0
     root = tree / BRAIN_DIR
     try:
@@ -277,7 +291,8 @@ def files(tree: Path, runs: Collection[str] | None = None) -> BrainFiles:
                 # A write in progress, or the rest of a stopped one: never a
                 # brain file (TASK-148).
                 continue
-            if len(found) >= MAX_FILES:
+            # The file bound counts the files in same too (TASK-192).
+            if len(found) + len(result.same) >= MAX_FILES:
                 msg = f"the brain folder of {tree} holds more than {MAX_FILES} files"
                 raise BrainError(msg)
             data = read_file(tree, path, file_limit(path), any_mode=True)
@@ -292,6 +307,10 @@ def files(tree: Path, runs: Collection[str] | None = None) -> BrainFiles:
                     f"{MAX_TOTAL_BYTES} bytes"
                 )
                 raise BrainError(msg)
+            sha = known.get(path)
+            if sha is not None and blob_id(data, len(sha)) == sha:
+                result.same.add(path)
+                continue
             found[path] = data
     return result
 

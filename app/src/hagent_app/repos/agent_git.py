@@ -49,7 +49,7 @@ from hagent_app.repos.accepted import AcceptedView
 from hagent_app.repos.brain import BRAIN_TOPS, refuses_agent_write
 from hagent_app.repos.git import BRANCH_REF, Git, GitError, Identity
 from hagent_app.repos.render import PROTECTED_PATHS
-from hagent_app.repos.tree import Refusal, read_file, write_file
+from hagent_app.repos.tree import Refusal, blob_id, read_file, write_file
 
 if TYPE_CHECKING:
     from hagent_app.agents.models import Agent
@@ -153,14 +153,6 @@ def cut(text: str, limit: int = MAX_OUTPUT_CHARS) -> tuple[str, bool]:
     if len(text) <= limit:
         return text, False
     return text[:limit], True
-
-
-def blob_id(data: bytes, length: int) -> str:
-    """The git object ID of a blob with ``data``."""
-    header = f"blob {len(data)}\0".encode()
-    if length == 64:  # noqa: PLR2004 - a SHA-256 repository
-        return hashlib.sha256(header + data).hexdigest()
-    return hashlib.sha1(header + data, usedforsecurity=False).hexdigest()
 
 
 @dataclass(slots=True)

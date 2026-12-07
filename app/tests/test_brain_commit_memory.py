@@ -1,0 +1,344 @@
+"""Tests of the memory of the brain commit (TASK-192).
+
+A full brain commit reads each brain file of the tree. The tests prove:
+
+- AC1: after many brain commits, no bytes that the read allocated stay
+  alive. This is also true for a commit that a cancel stops, and for a
+  commit that git fails.
+- The read keeps only the bytes of the files that ``main`` lacks, so the
+  memory of one commit does not grow with the history.
+- The bounds of ``brain.files`` still count each file that the read accepts.
+- The shortcut takes only regular files of ``main`` (mode 100644), works
+  for the batch commits of old runs, and works in a SHA-256 repository.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import gc
+import os
+import shutil
+import subprocess
+import tracemalloc
+from collections.abc import Iterator, Mapping
+from pathlib import Path
+from typing import Any
+
+import pytest
+from hagent_app.repos import brain
+from hagent_app.repos.git import BRANCH_REF, Git, GitError
+from hagent_app.repos.tree import blob_id
+from test_code_files import Rig
+
+# The fixture of the file tool tests, by another name: pytest finds it.
+from test_code_files import rig as files_rig  # noqa: F401
+
+RUNS = 12
+FILES = 3
+SIZE = 200_000
+
+
+@pytest.fixture
+def rig(files_rig: Rig) -> Rig:  # noqa: F811 - the fixture argument
+    return files_rig
+
+
+@pytest.fixture
+def traced() -> Iterator[None]:
+    tracemalloc.start(8)
+    try:
+        yield
+    finally:
+        tracemalloc.stop()
+
+
+def _read_bytes() -> int:
+    """The traced bytes that the tree read allocated and that are alive."""
+    snapshot = tracemalloc.take_snapshot().filter_traces(
+        [tracemalloc.Filter(inclusive=True, filename_pattern="*/repos/tree.py")]
+    )
+    return sum(stat.size for stat in snapshot.statistics("filename"))
+
+
+async def _history(rig: Rig) -> tuple[str, Path]:
+    """An agent after one turn, with ``RUNS`` runs of ``FILES`` snapshot
+    files of ``SIZE`` bytes each in its history."""
+    agent = await rig.agent()
+    await rig.turn(agent)
+    history = rig.tree(agent) / brain.HISTORY_DIR
+    for run in range(RUNS):
+        folder = history / f"run-{run:03d}" / brain.SNAPSHOTS_DIR
+        folder.mkdir(parents=True)
+        (folder.parent / "run.json").write_text("{}")
+        for index in range(FILES):
+            (folder / f"s{index}.json").write_bytes(os.urandom(SIZE))
+    return agent.id, history
+
+
+def _change(history: Path) -> Path:
+    path = history / "run-000" / brain.SNAPSHOTS_DIR / "s0.json"
+    path.write_bytes(os.urandom(SIZE))
+    return path
+
+
+async def _show(rig: Rig, agent_id: str, path: str) -> bytes:
+    return await rig.repos.git(agent_id).run("show", f"{BRANCH_REF}:{path}")
+
+
+@pytest.mark.usefixtures("traced")
+async def test_many_brain_commits_keep_no_read_bytes(rig: Rig) -> None:
+    """AC1: each commit holds the bytes of the tree, and no read bytes stay
+    alive after it, without a garbage collection."""
+    agent_id, history = await _history(rig)
+    await rig.repos.commit_brain(agent_id, "first")
+    tree = history.parents[1]
+    for index in range(20):
+        path = _change(history)
+        assert await rig.repos.commit_brain(agent_id, f"commit {index}") is not None
+        assert _read_bytes() < SIZE
+        name = path.relative_to(tree).as_posix()
+        assert await _show(rig, agent_id, name) == path.read_bytes()
+
+
+async def test_a_commit_keeps_only_the_bytes_that_main_lacks(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The commit after a change of one file gets only that file. The other
+    files stay in main, and no brain path leaves it."""
+    agent_id, history = await _history(rig)
+    await rig.repos.commit_brain(agent_id, "first")
+    given: list[Mapping[str, bytes]] = []
+    real = Git.commit_files
+
+    async def spy(self: Git, *args: Any, **kwargs: Any) -> str | None:
+        given.append(args[2])
+        return await real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Git, "commit_files", spy)
+    before = await rig.repos.git(agent_id).run(
+        "ls-tree", "-r", "--name-only", BRANCH_REF
+    )
+    _change(history)
+    assert await rig.repos.commit_brain(agent_id, "one change") is not None
+    assert [sorted(files) for files in given] == [
+        [f"{brain.HISTORY_DIR}/run-000/{brain.SNAPSHOTS_DIR}/s0.json"]
+    ]
+    after = await rig.repos.git(agent_id).run(
+        "ls-tree", "-r", "--name-only", BRANCH_REF
+    )
+    assert after == before
+    given.clear()
+    assert await rig.repos.commit_brain(agent_id, "no change") is None
+    assert given == [{}]
+
+
+async def test_a_removed_brain_file_still_leaves_main(rig: Rig) -> None:
+    agent_id, history = await _history(rig)
+    await rig.repos.commit_brain(agent_id, "first")
+    path = history / "run-001" / brain.SNAPSHOTS_DIR / "s1.json"
+    path.unlink()
+    assert await rig.repos.commit_brain(agent_id, "remove") is not None
+    names = await rig.repos.git(agent_id).run(
+        "ls-tree", "-r", "--name-only", BRANCH_REF
+    )
+    assert b"run-001/snapshots/s1.json" not in names
+    assert b"run-001/snapshots/s0.json" in names
+
+
+async def test_the_byte_bound_counts_the_files_that_main_holds(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bound of ``brain.files`` keeps its meaning: it counts each file
+    that the read accepts, also a file that main holds with the same
+    bytes."""
+    agent_id, _ = await _history(rig)
+    await rig.repos.commit_brain(agent_id, "first")
+    monkeypatch.setattr(brain, "MAX_TOTAL_BYTES", SIZE * 2)
+    with pytest.raises(brain.BrainError):
+        await rig.repos.commit_brain(agent_id, "over the bound")
+
+
+async def test_the_file_bound_counts_the_files_that_main_holds(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The file bound counts each file that the read accepts, also a file
+    that main holds with the same bytes. A commit with no change still
+    fails when the folder holds too many files."""
+    agent_id, _ = await _history(rig)
+    await rig.repos.commit_brain(agent_id, "first")
+    monkeypatch.setattr(brain, "MAX_FILES", RUNS)
+    with pytest.raises(brain.BrainError, match="files"):
+        await rig.repos.commit_brain(agent_id, "over the bound")
+
+
+def _plumb(rig: Rig, agent_id: str, *args: str, data: bytes = b"") -> str:
+    """Run git on the repository of ``agent_id`` with a test index, outside
+    the app. The tests use it to put a path with another mode into main."""
+    git_dir = rig.repos.paths(agent_id).git_dir
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "GIT_DIR": str(git_dir),
+        "GIT_INDEX_FILE": str(git_dir / "test-index"),
+        "GIT_AUTHOR_NAME": "test",
+        "GIT_AUTHOR_EMAIL": "test@example.invalid",
+        "GIT_COMMITTER_NAME": "test",
+        "GIT_COMMITTER_EMAIL": "test@example.invalid",
+    }
+    done = subprocess.run(  # noqa: S603 - fixed git arguments of the test
+        ["git", *args],  # noqa: S607
+        input=data,
+        env=env,
+        capture_output=True,
+        check=True,
+    )
+    return done.stdout.decode().strip()
+
+
+def _put_in_main(rig: Rig, agent_id: str, path: str, mode: str, data: bytes) -> None:
+    """Commit ``data`` at ``path`` with ``mode`` on main."""
+    sha = _plumb(rig, agent_id, "hash-object", "-w", "--stdin", data=data)
+    _plumb(rig, agent_id, "read-tree", BRANCH_REF)
+    _plumb(rig, agent_id, "update-index", "--cacheinfo", f"{mode},{sha},{path}")
+    tree = _plumb(rig, agent_id, "write-tree")
+    commit = _plumb(rig, agent_id, "commit-tree", tree, "-p", BRANCH_REF, "-m", "mode")
+    _plumb(rig, agent_id, "update-ref", BRANCH_REF, commit)
+
+
+@pytest.mark.parametrize("mode", ["100755", "120000"])
+async def test_a_path_that_main_holds_with_another_mode_is_read_again(
+    rig: Rig, mode: str
+) -> None:
+    """A path that main holds as an executable file or as a symlink, with
+    the blob of the bytes in the tree, is not in ``same``. The commit gets
+    the bytes of the tree and writes the path with mode 100644."""
+    agent_id, history = await _history(rig)
+    await rig.repos.commit_brain(agent_id, "first")
+    path = history / "run-002" / brain.SNAPSHOTS_DIR / "s2.json"
+    name = path.relative_to(history.parents[1]).as_posix()
+    _put_in_main(rig, agent_id, name, mode, path.read_bytes())
+    entry = await rig.repos.git(agent_id).run("ls-tree", BRANCH_REF, "--", name)
+    assert entry.startswith(mode.encode())
+    assert await rig.repos.commit_brain(agent_id, "mode") is not None
+    entry = await rig.repos.git(agent_id).run("ls-tree", BRANCH_REF, "--", name)
+    assert entry.startswith(b"100644 blob ")
+    assert await _show(rig, agent_id, name) == path.read_bytes()
+
+
+async def test_a_batch_commit_keeps_only_the_bytes_that_main_lacks(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A batch commit of old runs gets only the new and changed files of
+    those runs, and no path leaves main."""
+    agent_id, history = await _history(rig)
+    await rig.repos.commit_brain(agent_id, "first")
+    tree = history.parents[1]
+    changed = _change(history)
+    added = history / "run-001" / brain.SNAPSHOTS_DIR / "s9.json"
+    added.write_bytes(os.urandom(SIZE))
+    (history / "run-002" / brain.SNAPSHOTS_DIR / "s0.json").unlink()
+    given: list[Mapping[str, bytes]] = []
+    real = Git.commit_files
+
+    async def spy(self: Git, *args: Any, **kwargs: Any) -> str | None:
+        given.append(args[2])
+        return await real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Git, "commit_files", spy)
+    before = await rig.repos.git(agent_id).run(
+        "ls-tree", "-r", "--name-only", BRANCH_REF
+    )
+    runs = {"run-000", "run-001", "run-002"}
+    assert await rig.repos.commit_brain(agent_id, "batch", runs=runs) is not None
+    assert [sorted(files) for files in given] == [
+        sorted(p.relative_to(tree).as_posix() for p in (changed, added))
+    ]
+    after = await rig.repos.git(agent_id).run(
+        "ls-tree", "-r", "--name-only", BRANCH_REF
+    )
+    assert set(before.split(b"\n")) <= set(after.split(b"\n"))
+
+
+def test_a_sha256_repository_finds_the_same_files(tmp_path: Path) -> None:
+    """In a SHA-256 repository, ``blob_id`` gives the object IDs of git, so
+    a file that main holds with the same bytes goes into ``same``."""
+    if shutil.which("git") is None:
+        pytest.skip("needs git")
+    tree = tmp_path / "tree"
+    folder = tree / brain.BRAIN_DIR / "notes"
+    folder.mkdir(parents=True)
+    (folder / "a.md").write_bytes(b"same bytes\n")
+    (folder / "b.md").write_bytes(b"other bytes\n")
+    env = {"PATH": os.environ.get("PATH", ""), "GIT_DIR": str(tmp_path / "git")}
+
+    def git(*args: str) -> str:
+        done = subprocess.run(  # noqa: S603 - fixed git arguments of the test
+            ["git", *args],  # noqa: S607
+            cwd=tree,
+            env=env,
+            capture_output=True,
+            check=True,
+        )
+        return done.stdout.decode().strip()
+
+    git("init", "--quiet", "--object-format=sha256")
+    a = f"{brain.BRAIN_DIR}/notes/a.md"
+    b = f"{brain.BRAIN_DIR}/notes/b.md"
+    sha_a = git("hash-object", a)
+    assert len(sha_a) == 64
+    assert blob_id(b"same bytes\n", len(sha_a)) == sha_a
+    read = brain.files(tree, known={a: sha_a, b: blob_id(b"old\n", 64)})
+    assert read.same == {a}
+    assert set(read.found) == {b}
+
+
+@pytest.mark.usefixtures("traced")
+async def test_a_cancelled_commit_keeps_no_read_bytes(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cancel while git stores the blobs frees the read bytes."""
+    agent_id, history = await _history(rig)
+    real = Git._internal
+    started = asyncio.Event()
+
+    async def stuck(self: Git, *args: str, **kwargs: Any) -> str:
+        if args[0] == "hash-object":
+            started.set()
+            await asyncio.Event().wait()
+        return await real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Git, "_internal", stuck)
+    for index in range(3):
+        started.clear()
+        _change(history)
+        task = asyncio.create_task(rig.repos.commit_brain(agent_id, f"c{index}"))
+        await started.wait()
+        assert _read_bytes() >= SIZE
+        task.cancel()
+        await asyncio.wait([task])
+        assert task.cancelled()
+        del task
+    assert _read_bytes() < SIZE
+
+
+@pytest.mark.usefixtures("traced")
+async def test_a_failed_commit_keeps_no_read_bytes(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A git failure in the commit frees the read bytes."""
+    agent_id, history = await _history(rig)
+    real = Git._internal
+
+    async def late(self: Git, *args: str, **kwargs: Any) -> str:
+        if args[0] == "read-tree" and kwargs.get("index") is not None:
+            msg = "git read-tree took longer than 60 seconds"
+            raise GitError(msg, "git_timeout")
+        return await real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Git, "_internal", late)
+    for index in range(3):
+        _change(history)
+        with pytest.raises(GitError):
+            await rig.repos.commit_brain(agent_id, f"c{index}")
+    assert _read_bytes() < SIZE
+    gc.collect()
+    assert _read_bytes() < SIZE

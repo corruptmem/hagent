@@ -4,4 +4,12 @@
 # which holds SUPERVISOR_TOKEN and TZ.
 bashio::log.info "Starting hagent"
 cd /opt/hagent || exit 1
+# A fixed glibc mmap threshold (TASK-192). glibc raises its dynamic
+# threshold after each free of a large block. Then later blocks of up to
+# 32 MiB come from the heaps of the threads, and a free does not give that
+# memory back to the system. A fixed threshold keeps each block of 128 KiB
+# or more in its own mapping, which a free gives back.
+# This is a candidate measure against the memory growth of the app. A live
+# measurement must still confirm it.
+export MALLOC_MMAP_THRESHOLD_=131072
 exec python -m hagent_app

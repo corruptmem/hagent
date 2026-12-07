@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import hashlib
 import os
 import secrets
 import shutil
@@ -62,6 +63,24 @@ class Refusal:
     # None. The sync compares them with the approved content. A caller must
     # never return them as the result of a read.
     data: bytes | None = field(default=None, compare=False, repr=False)
+
+
+# The length of a SHA-256 object ID in hex.
+_SHA256_LENGTH = 64
+
+
+def blob_id(data: bytes, length: int) -> str:
+    """The git object ID of a blob with ``data``. ``length`` is the length
+    of an object ID of the repository: 64 for SHA-256, else SHA-1. The hash
+    reads ``data`` in place and makes no copy of it."""
+    digest = (
+        hashlib.sha256()
+        if length == _SHA256_LENGTH
+        else hashlib.sha1(usedforsecurity=False)
+    )
+    digest.update(f"blob {len(data)}\0".encode())
+    digest.update(data)
+    return digest.hexdigest()
 
 
 class TreeError(RuntimeError):

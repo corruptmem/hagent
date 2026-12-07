@@ -291,7 +291,11 @@ file during the commit cannot change what the commit holds.
   `Conversation turn <turn ID>` (`RepoService.commit_brain`). The commit
   uses the steps of an operator commit: the app reads each file of the
   folder with the rules of section 5.4 and stores the bytes with
-  `hash-object --no-filters`. Each brain path of `main` that the tree no
+  `hash-object --no-filters`. A file that `main` holds with the same bytes
+  (the same git object ID, mode 100644) needs no new blob. The read drops
+  its bytes at once, so the commit keeps only the bytes of new and changed
+  files (TASK-192). The file bound and the byte bound still count each
+  file that the read takes. Each brain path of `main` that the tree no
   longer has (an old run, section 11.3) leaves the commit and the index.
   The read takes a file of at most 16 MiB, and a conversation snapshot
   file (`.hagent/history/<run>/snapshots/<file>`) of at most 64 MiB
