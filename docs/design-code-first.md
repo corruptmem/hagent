@@ -2237,19 +2237,19 @@ holds the runner. The app binds it to the wake service at start.
     snapshot, and the next turn continued from the same old snapshot.
     Pydantic AI removes a return with no call before each request, so the
     model gets the same request, and the cache prefix stays the same.
-    When a turn loads a snapshot whose head (the messages before the first
-    notice) breaks the tool pairing, the app removes the parts with no
-    pair from the head before the turn (`repair_head`), and logs a
-    warning once for the turn. This is a guard only: a complete snapshot
-    already keeps the tool pairing, so `StepPersistence` never stores such
-    a head. A break after the head stays: it has another cause. A turn that ends ok with no complete snapshot logs an
-    error, and the chat shows the note `snapshot_missing` with the first
-    break (TASK-207).
+
     The order after each reset is the same: the prompts of the current
     run, the notice, the newest messages (TASK-197). The notice says that
     the reset kept the prompt of the current turn. It gives no position,
     because a reset before a cold request keeps the prompt after the notice
     (see below).
+
+    A turn that ends ok with no complete snapshot logs an error. The chat
+    shows the note `snapshot_missing` on the turn (TASK-207). The check
+    uses the messages of the run first: a break of the tool pairing is the
+    cause, and the note names the first break. If the messages keep the
+    pairing, the check reads only the names and states of the snapshot
+    files of the run, not the messages.
   - **Prompt cache prefix (TASK-197).** A request is **append-only** when
     it sends the tool definitions, the system messages and each message of
     the request before it with no change, and adds messages at the end

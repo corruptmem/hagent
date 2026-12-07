@@ -46,7 +46,6 @@ from hagent_app.router.component import RetryingChatModels
 from hagent_app.turns import TurnHistory, TurnInput, TurnRunner, TurnsConfig
 from hagent_app.turns.component import provider_chat_model
 from helpers.fake_providers import FakeProviders, Reply, route
-from helpers.reset_check import reset_pairing  # noqa: F401 - the check of each reset (TASK-207)
 from helpers.tools import Harness
 from pydantic_ai import Agent
 from pydantic_ai.capabilities import CompactionThreshold, NativeCompaction

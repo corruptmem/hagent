@@ -386,8 +386,10 @@ def clean_head(messages: Sequence[ModelMessage], end: int) -> list[ModelMessage]
     In the head, a tool return with no open call before it goes, and a
     tool call with no return in ``messages`` goes. A message with no other
     part goes too. The messages from ``end`` stay as they are. Pydantic AI
-    removes the same parts before each model request, so the model gets
-    the same request, and the prompt cache prefix stays the same."""
+    removes the same tool returns before each model request, so the model
+    gets the same request, and the prompt cache prefix stays the same. For
+    a call with no return, Pydantic AI adds a result instead. The head
+    holds no response in practice, so this difference has no effect."""
     answered = {
         call_id
         for m in messages
@@ -442,10 +444,13 @@ def _with_run_head(
     returns: Pydantic AI merges the turn prompt into that request. A tool
     return with no call breaks the tool pairing, and ``StepPersistence``
     then saves no complete snapshot (TASK-207). Its other parts (for
-    example a system prompt or an instruction change) stay."""
+    example a system prompt or an instruction change) stay. With no
+    ``run_id`` (outside an agent run), only ``clean_head`` applies."""
     at = _notice_index(compacted)
-    if at is None or run_id is None:
+    if at is None:
         return compacted
+    if run_id is None:
+        return clean_head(compacted, at)
     head: list[ModelMessage] = []
     for message in compacted[:at]:
         if not isinstance(message, ModelRequest):

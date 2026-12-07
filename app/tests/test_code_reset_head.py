@@ -19,22 +19,19 @@ The shape comes from three turns:
 
 The tests run these turns on the production runner and step store, and
 prove that each turn saves a snapshot again. A check on each reset of the
-tests (``_checked``) proves that each history after a reset keeps the
+tests (``reset_pairing``) proves that each history after a reset keeps the
 pairing.
 """
 
 from __future__ import annotations
 
-import logging
-from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
 import pytest
 from hagent_app.code.compaction_steps import clean_head
 from hagent_app.code.conversation import run_id
-from hagent_app.code.history import repair_head
-from helpers.reset_check import OK, reset_pairing
+from helpers.reset_check import OK
 from pydantic_ai.messages import (
     InstructionDeltaPart,
     ModelMessage,
@@ -53,7 +50,7 @@ from test_code_cache_compaction import _install
 from test_code_cold_reset import _after, _chat, _notices, _on
 from test_code_conversation import Rig, _text, rig
 
-__all__ = ["reset_pairing", "rig"]
+__all__ = ["rig"]
 
 
 def _two_calls_then_fail(
@@ -110,7 +107,7 @@ async def test_turns_after_a_failed_tool_step_save_snapshots(
     assert reset_pairing == [OK, OK, OK]
 
 
-# ------------------------------------------------------------ the repair
+# ------------------------------------------------------------ the clean head
 
 
 def _notice(run: str | None = "r1") -> ModelRequest:
@@ -153,26 +150,15 @@ def _live_shape() -> list[ModelMessage]:
     ]
 
 
-def test_the_repair_removes_the_orphan_parts_of_the_head_only() -> None:
-    """The repair removes the tool returns with no call from the head, and
-    keeps each other part and message."""
+def test_the_clean_head_removes_the_orphan_returns_of_the_live_head() -> None:
+    """``clean_head`` removes the tool returns with no call from the head of
+    the live shape. It keeps each other part and message."""
     broken = _live_shape()
     assert not is_provider_valid(broken)
-    repaired, cause = repair_head(broken)
-    assert is_provider_valid(repaired)
-    assert cause is not None
-    assert "message 0 (ModelRequest, run None" in cause
-    assert "a (logs__errors) with no open call" in cause
-    assert [type(p).__name__ for p in repaired[0].parts] == ["InstructionDeltaPart"]
-    assert repaired[1:] == broken[1:]
-    # A good history stays the same object list.
-    assert repair_head(repaired) == (repaired, None)
-
-
-def test_the_repair_leaves_a_break_after_the_head() -> None:
-    """A break after the notice has another cause: no repair."""
-    broken = [*_live_shape(), ModelRequest(parts=[_orphans().parts[0]])]
-    assert repair_head(broken) == (broken, None)
+    cleaned = clean_head(broken, 1)
+    assert is_provider_valid(cleaned)
+    assert [type(p).__name__ for p in cleaned[0].parts] == ["InstructionDeltaPart"]
+    assert cleaned[1:] == broken[1:]
 
 
 def test_the_clean_head_removes_a_call_with_no_return() -> None:
@@ -181,49 +167,3 @@ def test_the_clean_head_removes_a_call_with_no_return() -> None:
     call = ModelResponse(parts=[ToolCallPart("read_file", {}, tool_call_id="x")])
     messages: list[ModelMessage] = [call, _notice(), _text("done")]
     assert clean_head(messages, 1) == messages[1:]
-
-
-async def test_a_turn_repairs_a_stored_head_and_saves_snapshots_again(
-    rig: Rig, caplog: pytest.LogCaptureFixture
-) -> None:
-    """Task item 3: a stored snapshot with the live head. The next turn
-    removes the orphan returns, logs it once, saves a complete snapshot,
-    and keeps the rest of the history.
-
-    ``StepPersistence`` saves a complete snapshot only of a history that
-    keeps the tool pairing, so the live store holds no such snapshot: the
-    live break came from the reset in each turn. The test writes the
-    snapshot directly to prove the guard."""
-    agent = await rig.agent()
-    assert (await rig.turn(agent, _chat("first"))).ok
-    store = rig.runner.store(agent.id)
-    first = run_id(agent.id, 1)
-    snapshot = await store.latest_snapshot(run_id=first)
-    assert snapshot is not None
-    broken = [_orphans(), _notice(first), *snapshot.messages]
-    await store.save_snapshot(
-        replace(
-            snapshot,
-            messages=broken,
-            step_index=snapshot.step_index + 1,
-            idempotency_key=None,
-        )
-    )
-    loaded = await rig.runner.history(agent.id)
-    assert loaded.repaired is not None
-    assert "returns the tool call a (logs__errors) with no open call" in (
-        loaded.repaired
-    )
-    with caplog.at_level(logging.WARNING):
-        outcome = await rig.turn(agent, _chat("MESSAGE_2"))
-    assert outcome.ok, outcome.error
-    logged = [r for r in caplog.records if "no pair from the head" in r.message]
-    assert len(logged) == 1
-    assert await _saved(rig, agent, 2)
-    history = await rig.runner.history(agent.id)
-    assert history.repaired is None
-    assert is_provider_valid(history.messages)
-    text = str(history.messages)
-    assert "MESSAGE_2" in text
-    assert "an instruction change" in text
-    assert "logs__errors" not in text

@@ -186,6 +186,7 @@ from pydantic_ai_harness.step_persistence import (
     ToolEffectRecord,
     annotate_tool_effect,
     continue_run,
+    is_provider_valid,
 )
 from pydantic_ai_harness.system_reminders import Reminder, SystemReminders
 from pydantic_ai_harness.tool_output_limits import OverflowStore
@@ -251,11 +252,11 @@ from hagent_app.code.guard_service import GuardChecker, GuardCheckError, GuardHo
 from hagent_app.code.history import (
     REFUSAL_PREFIX,
     SNAPSHOT_MISSING,
+    LockedFileStepStore,
     conversation_id,
     conversation_start,
     is_refusal,
     pairing_break,
-    repair_head,
 )
 from hagent_app.code.memory_store import TreeMemoryStore
 from hagent_app.code.message_model import (
@@ -1451,6 +1452,15 @@ class ConversationParts:
     spill_root: Path | None = None
 
 
+async def _snapshot_saved(store: StepStore, rid: str) -> bool:
+    """True when the run ``rid`` holds a complete snapshot (TASK-207). The
+    app store reads only the file names and states (``LockedFileStepStore``).
+    Another store loads the snapshot."""
+    if isinstance(store, LockedFileStepStore):
+        return await store.complete_snapshot_saved(rid)
+    return await store.latest_snapshot(run_id=rid) is not None
+
+
 @dataclass(frozen=True, slots=True)
 class _History:
     messages: list[ModelMessage]
@@ -1461,22 +1471,6 @@ class _History:
     # The chat model that the run of the snapshot recorded (``META_MODEL``),
     # or ``None``: a change of model busts the prompt cache (TASK-194).
     model: dict[str, Any] | None = None
-    # The run of the snapshot and the first break of the tool pairing that
-    # ``repair_head`` removed from its head, or ``None`` (TASK-207).
-    repaired: str | None = None
-
-
-def _log_repair(agent_id: str, turn_id: int, history: _History) -> None:
-    """Log the repair of the head of the history of a turn (TASK-207).
-    The turn loads its history once, so the log comes once per turn."""
-    if history.repaired is not None:
-        _LOG.warning(
-            "code agent %s: the turn %d removes the tool parts with no"
-            " pair from the head of the history (TASK-207), run %s",
-            agent_id,
-            turn_id,
-            history.repaired,
-        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -2375,7 +2369,6 @@ class ConversationRunner:
         if isinstance(store, TurnOutcome):
             return store
         history = await self.history(agent.id)
-        _log_repair(agent.id, turn_id, history)
         updates = await self._updates(agent.id, history.cursor)
         cursor = max(history.cursor, updates.cursor)
         state = await self._state(agent, repos)
@@ -2549,23 +2542,30 @@ class ConversationRunner:
         """Make a turn that ended ``ok`` but saved no complete snapshot
         visible (TASK-207). A failed turn has its own error. The next turn
         then continues from an older run and loses the context of this
-        turn. The app logs an error and records the
-        repository event ``snapshot_missing``: the transcript shows it as a
-        note of the turn. The event gives the first point where the history
-        of the run breaks the tool pairing (``pairing_break``), the usual
-        cause. A failed read is only logged."""
+        turn. The app logs an error and records the repository event
+        ``snapshot_missing``. The transcript shows it as a note of the turn.
+
+        ``StepPersistence`` saves a complete snapshot only of a history that
+        passes ``is_provider_valid``. So the check uses the messages of the
+        run first, and the event gives the first break of the tool pairing
+        (``pairing_break``). A history that keeps the pairing can still
+        lose its save (for example a failed write). For it, the check reads
+        only the snapshot file names and states of the run, not the
+        messages. A failed read is only logged."""
         if not ok:
             return
-        try:
-            found = await store.latest_snapshot(run_id=rid)
-        except Exception:
-            _LOG.exception(
-                "code agent %s: cannot read the snapshot of %s", agent_id, rid
-            )
-            return
-        if found is not None:
-            return
-        reason = pairing_break(messages) or "the history keeps the tool pairing"
+        if is_provider_valid(list(messages)):
+            try:
+                if await _snapshot_saved(store, rid):
+                    return
+            except Exception:
+                _LOG.exception(
+                    "code agent %s: cannot read the snapshot of %s", agent_id, rid
+                )
+                return
+            reason = "unknown (the history keeps the tool pairing)"
+        else:
+            reason = pairing_break(messages) or "unknown (the history fails the check)"
         _LOG.error(
             "code agent %s: the turn %s ended ok but saved no complete "
             "snapshot; the next turn continues from an older run (%s)",
@@ -3742,9 +3742,8 @@ class ConversationRunner:
         """The messages of the newest complete snapshot of the conversation of
         the agent, and the event cursor of its run.
 
-        The head of the messages keeps the tool pairing (``repair_head``,
-        TASK-207). After the operator started a new conversation (TASK-88),
-        a run at or before the start gives no messages. The turn keeps the event cursor
+        After the operator started a new conversation (TASK-88), a run at or
+        before the start gives no messages. The turn keeps the event cursor
         of that run, so it shows no old update entry again."""
         start = await self.parts.db.run(lambda c: conversation_start(c, agent_id))
         found = await self._newest_complete(agent_id, warn=True)
@@ -3757,13 +3756,7 @@ class ConversationRunner:
             cursor = 0
         if start is not None and _turn_of(record) <= start:
             return _History([], cursor, new=True)
-        messages, broken = repair_head(messages)
-        return _History(
-            messages,
-            cursor,
-            model=_run_model(record.metadata),
-            repaired=None if broken is None else f"{record.run_id}: {broken}",
-        )
+        return _History(messages, cursor, model=_run_model(record.metadata))
 
     async def _newest_complete(
         self, agent_id: str, *, warn: bool = False

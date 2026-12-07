@@ -38,7 +38,6 @@ from hagent_app.code.context import (
 )
 from hagent_app.code.work_log import WORK_LOG_FILE, BrainWorkLogStore
 from hagent_app.providers.prices import PriceTable
-from helpers.reset_check import reset_pairing  # noqa: F401 - the check of each reset (TASK-207)
 from pydantic_ai import Agent, Tool
 from pydantic_ai.capabilities import AbstractCapability, CompactionThreshold
 from pydantic_ai.messages import (

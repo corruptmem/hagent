@@ -33,7 +33,6 @@ from hagent_app.code.compaction_steps import (
     StepsResetCompaction,
 )
 from hagent_app.code.work_log import BrainWorkLogStore
-from helpers.reset_check import reset_pairing  # noqa: F401 - the check of each reset (TASK-207)
 from pydantic_ai import Agent, RunContext
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import (

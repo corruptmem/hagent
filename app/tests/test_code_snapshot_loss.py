@@ -21,10 +21,12 @@ import asyncio
 import logging
 import pathlib
 import threading
+import types
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from hagent_app.code import history
 from hagent_app.code.conversation import run_id
 from hagent_app.code.history import (
     SNAPSHOT_MISSING,
@@ -43,6 +45,7 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai_harness.step_persistence import (
+    ContinuableSnapshot,
     FileStepStore,
     StepEvent,
     ToolEffectRecord,
@@ -197,6 +200,79 @@ def test_a_reader_never_sees_a_line_that_another_thread_writes(
         assert "EOF while parsing" in str(error)
 
 
+async def _async_race(
+    write: Any, read: Any, events: tuple[threading.Event, threading.Event]
+) -> BaseException | None:
+    """Run the coroutine functions ``write`` (slow) and ``read`` in two
+    tasks; ``read`` starts when half the line is on disk. Return the error
+    of ``read``."""
+    half, done = events
+
+    async def reader() -> BaseException | None:
+        await asyncio.to_thread(half.wait, 5)
+        try:
+            await read()
+        except Exception as err:
+            return err
+        finally:
+            done.set()
+        return None
+
+    task = asyncio.create_task(reader())
+    await write()
+    return await task
+
+
+@pytest.mark.parametrize("case", ["append_event", "list_events", "get_tool_effect"])
+@pytest.mark.parametrize("locked", [True, False])
+async def test_the_public_store_api_takes_the_lock(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    locked: bool,
+) -> None:
+    """Review S2: the race through the public async methods, as the
+    harness calls them from two tasks. A harness update that routes a
+    public method past an overridden private method fails this test."""
+    cls = LockedFileStepStore if locked else FileStepStore
+    store = cls(tmp_path, media_store=None, max_snapshots_per_run=1)
+    (tmp_path / RUN).mkdir()
+    if case == "get_tool_effect":
+        events = _slow_first_write(monkeypatch, "tool_effects.jsonl")
+        error = await _async_race(
+            lambda: store.record_tool_effect(_effect(1)),
+            lambda: store.get_tool_effect(run_id=RUN, tool_call_id="call-1"),
+            events,
+        )
+    else:
+        events = _slow_first_write(monkeypatch, "events.jsonl")
+        read = (
+            (lambda: store.append_event(_event(2)))
+            if case == "append_event"
+            else (lambda: store.list_events(run_id=RUN))
+        )
+        error = await _async_race(lambda: store.append_event(_event(1)), read, events)
+    if locked:
+        assert error is None
+    else:
+        assert isinstance(error, ValidationError | ValueError)
+        assert "EOF while parsing" in str(error)
+
+
+def test_each_overridden_method_exists_in_the_harness() -> None:
+    """Review S2: ``LockedFileStepStore`` overrides private methods of the
+    harness store. Each one must still exist there, else the override
+    is dead code and the lock does nothing."""
+    overridden = [
+        name
+        for name in vars(LockedFileStepStore)
+        if name.startswith("_sync_") and name != "_sync_complete_saved"
+    ]
+    assert len(overridden) == 6
+    for name in overridden:
+        assert callable(vars(FileStepStore).get(name)), name
+
+
 def test_each_store_on_one_folder_shares_the_lock(tmp_path: pathlib.Path) -> None:
     """The transcript opens its own store on the history folder: its reads
     take the lock of the turn store."""
@@ -337,7 +413,7 @@ async def test_an_ok_turn_with_no_snapshot_is_an_error_with_a_note(
     assert outcome.ok, outcome.error
     [record] = [r for r in caplog.records if "saved no complete" in r.message]
     assert record.levelno == logging.ERROR
-    assert "the history keeps the tool pairing" in record.getMessage()
+    assert "unknown (the history keeps the tool pairing)" in record.getMessage()
     events = [
         e for e in await rig.repos.events(agent.id) if e["kind"] == SNAPSHOT_MISSING
     ]
@@ -355,3 +431,52 @@ async def test_a_turn_with_a_snapshot_records_no_note(rig: Rig) -> None:
     assert (await rig.runner(agent, _chat("FIRST"), 1)).ok
     events = await rig.repos.events(agent.id)
     assert SNAPSHOT_MISSING not in [e["kind"] for e in events]
+
+
+def _no_full_parse(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make a full JSON parse in ``history`` fail."""
+
+    def loads(*_args: object, **_kwargs: object) -> object:
+        msg = "the check parsed the whole snapshot file"
+        raise AssertionError(msg)
+
+    monkeypatch.setattr(history, "json", types.SimpleNamespace(loads=loads))
+
+
+async def test_the_snapshot_check_reads_only_the_state(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review S1: the check of an ok turn reads the file names and the
+    ``state`` of the snapshot files, not the messages."""
+    store = LockedFileStepStore(tmp_path, media_store=None, max_snapshots_per_run=1)
+    assert not await store.complete_snapshot_saved(RUN)
+    messages: list[ModelMessage] = [PROMPT, _text("x" * 100_000)]
+    snapshot = ContinuableSnapshot(
+        run_id=RUN, step_index=1, messages=messages, state="interrupted"
+    )
+    await store.save_snapshot(snapshot)
+    with monkeypatch.context() as patch:
+        _no_full_parse(patch)
+        assert not await store.complete_snapshot_saved(RUN)
+    await store.save_snapshot(
+        ContinuableSnapshot(run_id=RUN, step_index=2, messages=messages)
+    )
+    with monkeypatch.context() as patch:
+        _no_full_parse(patch)
+        assert await store.complete_snapshot_saved(RUN)
+
+
+def test_a_snapshot_file_of_another_layout_is_parsed(tmp_path: pathlib.Path) -> None:
+    """A file with the messages before the state, or with no state, falls
+    back to a full parse. A file with no state is complete, as in the
+    harness."""
+    folder = tmp_path / RUN / "snapshots"
+    folder.mkdir(parents=True)
+    store = LockedFileStepStore(tmp_path, media_store=None)
+    path = folder / "0.json"
+    path.write_text('{"messages": [], "state": "interrupted"}')
+    assert history._snapshot_state(path) == "interrupted"
+    path.write_text('{"messages": []}')
+    assert history._snapshot_state(path) == "complete"
+    path.write_text("{not json")
+    assert not store._sync_complete_saved(RUN)

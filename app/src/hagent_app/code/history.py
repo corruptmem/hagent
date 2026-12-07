@@ -49,6 +49,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import shutil
 import sqlite3
 import threading
@@ -60,13 +61,11 @@ from typing import TYPE_CHECKING
 from pydantic_ai.exceptions import ContentFilterError, ModelAPIError
 from pydantic_ai.messages import (
     ModelMessage,
-    ModelRequest,
     ModelResponse,
     RetryPromptPart,  # pyright: ignore[reportDeprecated] - in stored histories
     ToolCallPart,
     ToolReturnPart,
 )
-from pydantic_ai_harness.compaction import ResetNoticePart
 from pydantic_ai_harness.step_persistence import (
     ContinuableSnapshot,
     FileStepStore,
@@ -74,10 +73,8 @@ from pydantic_ai_harness.step_persistence import (
     StepEvent,
     StepStore,
     ToolEffectRecord,
-    is_provider_valid,
 )
 
-from hagent_app.code.compaction_steps import clean_head
 from hagent_app.providers.errors import ProviderError
 
 if TYPE_CHECKING:
@@ -157,8 +154,51 @@ class LockedFileStepStore(FileStepStore):
         with self._lock(run_id):
             return super()._sync_list_unresolved_tool_effects(run_id)
 
+    async def complete_snapshot_saved(self, run_id: str) -> bool:
+        """True when the run ``run_id`` holds a complete snapshot file
+        (TASK-207). The check reads the file names and the ``state`` of
+        each file, not the messages: ``latest_snapshot`` parses and
+        validates each message of a file of some MB."""
+        return await asyncio.to_thread(self._sync_complete_saved, run_id)
 
-def history_store(root: Path) -> FileStepStore:
+    def _sync_complete_saved(self, run_id: str) -> bool:
+        folder = self._run_dir(run_id) / "snapshots"
+        if not folder.is_dir():
+            return False
+        for path in folder.glob("*.json"):
+            if not path.stem.isdigit():
+                continue
+            try:
+                if _snapshot_state(path) == "complete":
+                    return True
+            except OSError, ValueError:
+                continue
+        return False
+
+
+# The start of a snapshot file that holds its ``state``: the harness writes
+# the state before the messages.
+_STATE_HEAD_BYTES = 4096
+_STATE = re.compile(rb'"state": "([a-z_]+)"')
+
+
+def _snapshot_state(path: Path) -> str:
+    """The ``state`` of the snapshot file ``path``. It reads only the start
+    of the file. If the start does not hold the state before the messages,
+    it parses the whole file. A file with no state is complete, as in the
+    harness."""
+    with path.open("rb") as file:
+        head = file.read(_STATE_HEAD_BYTES)
+    cut = head.find(b'"messages"')
+    found = _STATE.search(head[:cut]) if cut >= 0 else None
+    if found is not None:
+        return found.group(1).decode()
+    data = json.loads(path.read_bytes())
+    state = data.get("state") if isinstance(data, dict) else None
+    return "complete" if state is None else str(state)
+
+
+def history_store(root: Path) -> LockedFileStepStore:
     """The step store of one agent: ``LockedFileStepStore`` on the history
     folder ``root`` of its tree."""
     return LockedFileStepStore(
@@ -220,38 +260,6 @@ def pairing_break(messages: Sequence[ModelMessage]) -> str | None:
             f"{call_id} ({name}) with no return"
         )
     return None
-
-
-def repair_head(
-    messages: Sequence[ModelMessage],
-) -> tuple[list[ModelMessage], str | None]:
-    """``messages`` with the broken tool pairing of its head removed, and
-    the first break as text (``pairing_break``), or ``messages`` and
-    ``None`` (TASK-207).
-
-    The head is the part before the first reset notice, or before the
-    first response when the history has no notice. Before the fix of
-    TASK-207, a reset could leave tool returns with no call there. Such a
-    history fails ``is_provider_valid``, so ``StepPersistence`` saves no
-    complete snapshot of the turns that start from it. The repair removes
-    the same parts as ``clean_head`` and keeps each other part. It applies
-    only when the repaired history keeps the tool pairing: a break after
-    the head has another cause, and the history then stays as it is."""
-    found = list(messages)
-    if is_provider_valid(found):
-        return found, None
-    notices = [
-        i
-        for i, m in enumerate(found)
-        if isinstance(m, ModelRequest)
-        and any(isinstance(p, ResetNoticePart) for p in m.parts)
-    ]
-    responses = [i for i, m in enumerate(found) if isinstance(m, ModelResponse)]
-    end = (notices or responses or [len(found)])[0]
-    repaired = clean_head(found, end)
-    if not is_provider_valid(repaired):
-        return found, None
-    return repaired, pairing_break(found)
 
 
 def conversation_id(agent_id: str) -> str:
@@ -447,6 +455,5 @@ __all__ = [
     "migrate",
     "migrated",
     "refusal_hint",
-    "repair_head",
     "start_conversation",
 ]

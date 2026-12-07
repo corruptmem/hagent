@@ -53,7 +53,6 @@ from hagent_app.providers.meter import Meter
 from hagent_app.providers.prices import PriceTable, TokenUsage
 from hagent_app.repos import brain
 from helpers.code import PLAIN_CAPABILITIES
-from helpers.reset_check import reset_pairing  # noqa: F401 - the check of each reset (TASK-207)
 from pydantic_ai.messages import (
     CompactionPart,
     ModelMessage,

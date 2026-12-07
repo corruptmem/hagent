@@ -25,7 +25,6 @@ from hagent_app.agents.definition import Capabilities
 from hagent_app.code.capabilities import PURPOSE_COMPACTION
 from hagent_app.code.context import AUTO_COMPACTION_FRACTION, FALLBACK_CONTEXT_WINDOW
 from hagent_app.providers.meter import current_purpose
-from helpers.reset_check import reset_pairing  # noqa: F401 - the check of each reset (TASK-207)
 from pydantic_ai import Tool
 from pydantic_ai.capabilities import Toolset
 from pydantic_ai.messages import (
