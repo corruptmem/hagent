@@ -5205,6 +5205,7 @@ The app never writes a key to the log.
     "low_credit_threshold_usd": null,
     "price_overrides": null,
     "genai_prices_auto_update": null,
+    "openrouter_anthropic_first_party": null,
     "decision_models": null,
     "review_prompt": null,
     "summary_instructions": null,
@@ -5232,6 +5233,7 @@ The app never writes a key to the log.
     "low_credit_threshold_usd": 5.0,
     "price_overrides": {},
     "genai_prices_auto_update": true,
+    "openrouter_anthropic_first_party": true,
     "decision_models": [],
     "review_prompt": "<built-in wake-up note>",
     "summary_instructions": "<built-in summary instructions>",
@@ -5291,6 +5293,7 @@ The settings:
 | `low_credit_threshold_usd` | TASK-186. The credit balance of the OpenRouter account below which HA shows the repair issue `low_credit`, in USD, 0 to 10000. 0 turns the warning off. The default is 5. Only the operator changes it, so that an agent cannot turn off the warning. See "Budgets of all agents today" and `docs/link.md`, "Credit balance". |
 | `price_overrides` | Prices in USD per million tokens, keyed by `"<price provider>:<model>"`, for example `"openai:gpt-6"`. Each value has `input`, and can have `output`, `cache_read`, `cache_write` and `cache_write_lifetimes`. `cache_write_lifetimes` maps a cache lifetime to its cache-write rate, for example `{"12h": 5.0}`. An override wins over the other price sources. |
 | `genai_prices_auto_update` | `true` lets genai-prices fetch its newest price data from GitHub once an hour. The model catalogue then lists a new OpenAI model without an app release. The default is `true`. |
+| `openrouter_anthropic_first_party` | `true` sends each OpenRouter call of an `anthropic/*` model to the first-party Anthropic API only (OpenRouter provider routing: order `["anthropic"]`, `allow_fallbacks` `false`). OpenRouter then uses no other upstream provider, such as Amazon Bedrock or Google Vertex. When the Anthropic API is not available, the call fails. `false` lets OpenRouter select the upstream. A change applies from the next turn of each agent, without a restart. A turn in progress keeps the old routing. Other models and the OpenAI provider get no routing. The default is `true`. |
 | `decision_models` | Extra decision models, as `{"provider": ..., "model": ...}` objects. They extend `built_in_decision_models`. |
 | `review_prompt` | Text, 1 to 20,000 characters, not blank. The wake-up note: the request text of each conversation trigger without instructions and of each review invocation. It replaces the built-in text for all agents. The instructions of a conversation trigger replace it for one trigger (see "Prompts"). |
 | `summary_instructions` | Text, 1 to 20,000 characters, not blank. It replaces the built-in summary instructions for all agents. A definition with `summary.instructions` replaces it for one agent (see "Prompts"). |
@@ -6306,6 +6309,7 @@ conversation turn of a code agent has the differences in the list below.
  "provider_calls": [{"id": 1, "started_at": "...", "finished_at": "...",
    "call_type": "chat", "purpose": "turn", "provider": "openai",
    "model": "...", "status": "ok", "error": null, "request_id": null,
+   "upstream": null,
    "stream": {"streamed": true, "events": 52, "first_event_s": 1.2,
               "last_event_s": 4.8, "silent_s": 0.1,
               "parts": {"thinking": 1, "text": 1}, "bytes": 610,
@@ -6464,6 +6468,11 @@ conversation turn of a code agent has the differences in the list below.
   invocations"). It is `null` for a call that did not fail, for a
   response without the header, and for calls from before this field. A
   call that failed inside an open stream has the ID of the stream.
+- `upstream` is the upstream provider that served an OpenRouter call
+  (TASK-198). OpenRouter names it in the `provider` field of its response.
+  The value is a display name, for example `Anthropic` or `Amazon
+  Bedrock`, not a routing slug. It is `null` for calls to other providers,
+  for calls without a response, and for calls from before this field.
 - `stream` is the stream statistics of the call (TASK-110). It is `null`
   for calls outside the chat model and for calls from before this field.
   `{"streamed": false}` marks an unstreamed call, for example a native

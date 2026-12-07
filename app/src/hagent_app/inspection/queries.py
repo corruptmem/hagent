@@ -424,7 +424,9 @@ def _provider_call(row: sqlite3.Row) -> dict[str, Any]:
     ``reasoning_effort`` is the reasoning effort of the model reference
     (task-40), or ``None``; ``reasoning_effort_sent`` says whether the
     request carried it. ``stream`` is the stream statistics of the call
-    (TASK-110, ``providers/chat.py``), or ``None``.
+    (TASK-110, ``providers/chat.py``), or ``None``. ``upstream`` is the
+    upstream provider that OpenRouter named for the call (TASK-198), or
+    ``None``.
     """
     tokens = {k: int(row[k]) for k in _TOKENS}
     tokens["uncached_input_tokens"] = uncached_input(
@@ -454,6 +456,7 @@ def _provider_call(row: sqlite3.Row) -> dict[str, Any]:
         "error": row["error"],
         "request_id": row["request_id"],
         "stream": _load(row["stream_stats"]),
+        "upstream": row["upstream"],
         **tokens,
         "cache_hit_ratio": _ratio(tokens["cache_read_tokens"], tokens["input_tokens"]),
         "cache_lifetime": row["cache_lifetime"],

@@ -390,6 +390,28 @@ async def test_genai_auto_update_toggle(env: Env) -> None:
     assert [u.running for u in FakeUpdater.instances] == [True]
 
 
+async def test_anthropic_first_party_toggle(env: Env) -> None:
+    """TASK-198: the setting changes the routing of new chat models at
+    once, without a restart."""
+    opus = "anthropic/claude-opus-5.5"
+
+    def routing() -> object:
+        model = env.providers.chat_model("openrouter", opus, agent_id=None)
+        return (model.settings or {}).get("openrouter_provider")
+
+    assert routing() == {"order": ["anthropic"], "allow_fallbacks": False}
+    status, body = await env.request(
+        "PATCH", "/api/settings", {"openrouter_anthropic_first_party": False}
+    )
+    assert status == 200
+    assert body["defaults"]["openrouter_anthropic_first_party"] is True
+    assert routing() is None
+    await env.request(
+        "PATCH", "/api/settings", {"openrouter_anthropic_first_party": None}
+    )
+    assert routing() == {"order": ["anthropic"], "allow_fallbacks": False}
+
+
 @pytest.mark.parametrize(
     "body",
     [

@@ -114,6 +114,7 @@ def settings_view(component: SettingsComponent) -> dict[str, Any]:
             "low_credit_threshold_usd": DEFAULT_LOW_CREDIT_THRESHOLD_USD,
             "price_overrides": dict(base.price_overrides),
             "genai_prices_auto_update": base.genai_prices_auto_update,
+            "openrouter_anthropic_first_party": base.openrouter_anthropic_first_party,
             "decision_models": [dict(m) for m in base.decision_models],
             "review_prompt": DEFAULTS["review_prompt"],
             "summary_instructions": DEFAULTS["summary_instructions"],
