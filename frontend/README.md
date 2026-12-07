@@ -208,7 +208,10 @@ To test the build with the app, run `npm run build`. The app serves
   agent request when the kind of the agent is known (`prefetchChat`).
   With no known kind it waits for the agent: a pipeline agent never reads
   the conversation. While the first page loads, the chat shows the
-  outline of two turns (`TurnsSkeleton`), not the word "Loading".
+  outline of two turns (`TurnsSkeleton`), not the word "Loading". The
+  outline is inside the scroll box, so the box does not move when the
+  turns replace it (no layout shift). Until the agent request ends, Send
+  waits (`agentLoading`): the agent can be off.
 - The chat loads the newest timeline page (the **head page**) with a key
   below `inspect`, so the `invocations` change events update it. While a
   message is queued or running, the head page also polls every 2 seconds.
@@ -477,6 +480,8 @@ shrink then.
   (`freshReady`), so the rows that the refetch adds do not animate.
 - When the path changes, the page under the top bar fades in
   (`src/theme/motion.ts`). A change of the search only does not fade.
+  While a screen chunk loads (`PagePending`), the fade waits for the
+  screen.
 
 ### Components
 

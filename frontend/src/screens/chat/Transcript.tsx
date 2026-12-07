@@ -289,7 +289,6 @@ export function Transcript({
       aria-label="Chat"
       style={height ? { height } : undefined}
     >
-      {head.isPending ? <TurnsSkeleton /> : null}
       <ErrorMessage error={head.error ?? older.error} />
       {empty ? <EmptyState>No messages yet.</EmptyState> : null}
       <PinProvider value={pinContext}>
@@ -314,6 +313,9 @@ export function Transcript({
               </span>
             ) : null}
           </div>
+          {/* Inside the scroll box: the box keeps its place and its size
+              when the turns replace the outline (no layout shift). */}
+          {head.isPending ? <TurnsSkeleton /> : null}
           <ol className="transcript-turns" aria-label="Conversation turns">
             {rows.map((row) =>
               row.kind === "post" ? (
@@ -371,7 +373,8 @@ export function Transcript({
             ? "Reply to the pin"
             : `Message ${agentName}, or / for commands`
         }
-        pending={send.isPending || agentLoading}
+        agentLoading={agentLoading}
+        pending={send.isPending}
         error={send.error ?? stop.error}
         onSubmit={submit}
         onCommand={onCommand}

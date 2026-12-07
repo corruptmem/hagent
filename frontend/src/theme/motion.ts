@@ -39,9 +39,39 @@ interface Resolved {
   pathChanged: boolean;
 }
 
+/** The most time that the fade waits for a screen chunk (ms). */
+const CHUNK_WAIT_MS = 10_000;
+
+/**
+ * Fade the page when it shows the screen. While a screen chunk loads
+ * (`PagePending`, TASK-185), the fade waits for the screen: a fade of the
+ * empty place and then a sudden screen looks wrong. After
+ * `CHUNK_WAIT_MS` the fade does not happen.
+ */
+function fadeWhenShown(win: Window): void {
+  const main = win.document.querySelector("main");
+  if (!main?.querySelector(".page-pending")) {
+    fadeScreen(win);
+    return;
+  }
+  const observer = new MutationObserver(() => {
+    if (main.querySelector(".page-pending")) return;
+    stop();
+    fadeScreen(win);
+  });
+  const timer = win.setTimeout(() => {
+    stop();
+  }, CHUNK_WAIT_MS);
+  const stop = () => {
+    observer.disconnect();
+    win.clearTimeout(timer);
+  };
+  observer.observe(main, { childList: true, subtree: true });
+}
+
 /** Calls `fadeScreen` after each navigation that changes the path. */
 export function screenFadeListener(win: Window) {
   return (e: Resolved) => {
-    if (e.fromLocation != null && e.pathChanged) fadeScreen(win);
+    if (e.fromLocation != null && e.pathChanged) fadeWhenShown(win);
   };
 }

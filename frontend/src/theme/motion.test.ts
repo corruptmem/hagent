@@ -41,4 +41,15 @@ describe("screen fade", () => {
     screenFadeListener(window)({ fromLocation: {}, pathChanged: true });
     expect(animate).not.toHaveBeenCalled();
   });
+
+  it("waits for the screen while its chunk loads (TASK-185)", async () => {
+    const animate = page("200ms");
+    const div = document.querySelector("main > div") as HTMLElement;
+    div.innerHTML = '<div class="page-pending"></div>';
+    screenFadeListener(window)({ fromLocation: {}, pathChanged: true });
+    expect(animate).not.toHaveBeenCalled();
+    div.innerHTML = "<h1>Settings</h1>";
+    await new Promise((r) => setTimeout(r, 0));
+    expect(animate).toHaveBeenCalledOnce();
+  });
 });

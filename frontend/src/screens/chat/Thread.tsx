@@ -487,7 +487,8 @@ export function Thread({
         setText={setText}
         kind="pipeline"
         disabled={disabled}
-        pending={send.isPending || agentLoading}
+        agentLoading={agentLoading}
+        pending={send.isPending}
         error={send.error}
         onSubmit={submit}
         onCommand={onCommand}

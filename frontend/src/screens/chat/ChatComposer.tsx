@@ -41,6 +41,7 @@ export function ChatComposer({
   setText,
   kind,
   disabled,
+  agentLoading = false,
   pending,
   error,
   onSubmit,
@@ -56,6 +57,8 @@ export function ChatComposer({
   /** The agent kind: it picks the commands. */
   kind: string | undefined;
   disabled: boolean;
+  /** True while the agent state loads: Send waits, with no busy mark. */
+  agentLoading?: boolean;
   pending: boolean;
   error: Error | null;
   onSubmit: (e: SyntheticEvent) => void;
@@ -77,7 +80,8 @@ export function ChatComposer({
   const found = slash ? matchCommands(text, kind) : [];
   const open = found.length > 0;
   const at = Math.min(active, Math.max(found.length - 1, 0));
-  const blocked = (disabled && !slashWord(text)) || !text.trim() || pending;
+  const blocked =
+    (disabled && !slashWord(text)) || !text.trim() || pending || agentLoading;
 
   useLayoutEffect(() => {
     const box = boxRef.current;
