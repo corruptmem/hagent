@@ -2226,6 +2226,84 @@ holds the runner. The app binds it to the wake service at start.
     The order after each reset is the same: the notice, the prompts of the
     current run, the newest messages. The notice says that the prompt of
     the current turn follows it.
+  - **Reset before a cold request (TASK-194).** A **cold request** is a
+    model request that the provider does not serve from the prompt cache
+    of the conversation. It pays a cache write for the whole history:
+    about $2 for a large Opus history. Operator decision 2026-12-07: the
+    app resets the conversation before each cold request of a turn. The
+    turn reason has no effect: a chat message, a trigger, a wake, a goal
+    follow-up and an operator turn get the same rule. The reset is the
+    reset of the turn (`StepsResetCompaction`): the same notice, the same
+    kept messages, the focus carry and the steps file. It makes no model
+    call. The model finds the earlier work in its work log.
+    `app/src/hagent_app/code/cold_reset.py` holds the check
+    (`ColdCacheReset`).
+    - The check runs before each model request of a turn, so a request
+      after a long wait inside a turn counts too. The reference time is
+      the last request of the conversation that wrote or read the cache:
+      the request of the newest response in the history (`last_answer_at`,
+      as for TASK-90 and TASK-99). After a cache expiry compaction, that
+      is the compaction response: no request precedes it.
+    - A failed or cancelled turn leaves no complete snapshot, so its
+      requests are not in the history. The reference time is then earlier
+      than the real last request. The error goes towards an extra reset,
+      never towards a missed reset.
+    - Cause `expired`: the cache window of the chat model
+      (`models.cache_lifetime`, else the provider default) passed since
+      the reference time. A request counts as cold 30 seconds before the
+      window ends (`MARGIN`). The request time in the history is the time
+      that the app built the request, before the send, so the reference
+      is early already. The margin covers the upload of a large prompt,
+      the provider queue, the first retries and a clock difference. The
+      cache expiry compaction uses the same limit (`LATEST`).
+    - Cause `model_changed`: the previous run of the conversation used
+      another provider or model (TASK-161, `hagent_chat_model` in the run
+      metadata). Only the first request of a run checks it. The model name
+      of a response is not used: providers return aliases and dated names.
+    - The notice starts with one sentence that gives the cause. The chat
+      shows the notice as the compaction marker, so the operator sees the
+      cause. The reset gets the span and the usage correction of the
+      automatic reset, and the notice number counts it with the other
+      resets. The span has the strategy name of the automatic reset
+      (`ResetCompaction`), so a trace query on that name counts the cold
+      resets too. The span attribute `hagent.cold_cache_reset.cause` gives
+      the cause. The app logs each cold reset.
+    - No reset when the history holds no response (a new conversation, a
+      helper agent, a sub-agent), when the reset would remove nothing,
+      or when the history has no new response since the newest reset. The
+      cache expiry compaction run gets no check: it starts inside the
+      window by design.
+    - Not covered: a model with no known cache lifetime (no cache, the
+      lifetime `none`, or a lifetime with no known length). The app cannot
+      tell a cold request, so it never resets there. A change of the
+      reasoning effort only: OpenAI keeps the cache, and the app does not
+      know the rule of each provider. The switch to the refusal fallback
+      model inside a request (`WarmFallback`): it happens after the check.
+      The refusal fallback window: `WarmFallback` keeps the fallback model
+      for its own window, but the check uses the window of the chat model.
+      When the chat window is shorter, the check resets while the fallback
+      cache is still warm. The reset is not necessary, and it breaks the
+      warm fallback cache. When the chat window is longer, the request
+      goes back to the chat model inside its window, with no reset. The
+      chat model never cached the turns of the fallback, so that request
+      misses part of the cache. A change of the instructions or the tool
+      definitions: the app keeps no fingerprint of the previous request.
+      A provider that drops a cache early (for example under load). A
+      retry wait above the margin (an OpenRouter in-flight wait can last
+      120 seconds).
+    - A trigger with the period of the cache lifetime fires at fixed
+      times. An example is an hourly check-in with a 1 hour cache. The gap
+      between two turns starts with the period. Subtract the time from the
+      fire to the last request of the previous turn. Add the time from the
+      next fire to its first request. Sometimes the previous turn ends
+      less than about 30 seconds after its first request. Then the gap
+      reaches the margin or the window, and the next turn resets. The
+      cache is cold or expires within seconds, so the reset is correct. A
+      turn with a few tool calls ends later and keeps the cache warm. A
+      period that is shorter than the lifetime by a few minutes always
+      reads the cache.
+    - The setting `capabilities.cold_cache_reset` (default on) turns it
+      off.
   - After a reset that left more than 0.6 of the effective limit
     (`RESET_SKIP_FRACTION`), the kept shape alone is close to the limit,
     and a reset at each step would rewrite the prompt cache at each step.
@@ -2453,14 +2531,21 @@ holds the runner. The app binds it to the wake service at start.
   timing.
   - **Cost model.** For the newest complete turn, the app prices three
     options of the next turn with the price table of the meter: nothing
-    (a cache write of the whole context; at the effective limit of the
-    turns, a compaction on a cold cache), a compaction now (a cached read of the
+    (a cache write of the whole context), a compaction now (a cached read of the
     context, the compaction item, and a cache write of an estimated
     compacted context of 20,000 tokens), and the longest cache lifetime of
     the request form (a cached read, but a dearer write for each cache
     write of a turn). The app compacts only when the compaction reads the
-    conversation cache and costs less than nothing. Only the provider
-    compaction (`NativeCompaction`, OpenAI Responses) reads that cache.
+    conversation cache and costs less than nothing. With the cold cache
+    reset on (TASK-194), a cold request resets first, with no model call.
+    The option nothing is then higher than the real cost: the next turn
+    writes the cache for the reset shape, not for the whole context. The
+    app keeps the full write, so the warm compaction still runs. With the
+    cold cache reset off, or with no known cache lifetime, the next turn
+    does not reset. At the effective limit of the turns, it compacts on a
+    cold cache, and the option nothing prices that compaction. Only the
+    provider compaction (`NativeCompaction`, OpenAI Responses) reads that
+    cache.
     The summary path sends a new prompt to the model of the job
     `compaction`, so its
     timing saves nothing, and the app never runs it before the expiry. The
@@ -3633,6 +3718,7 @@ turn from the flags. A pipeline agent ignores the table.
 | Pydantic AI `ToolSearch` | yes | `capabilities.tool_search` | Each request sends only the eager set (`EAGER_TOOLS` in `code/capabilities.py`, TASK-124) in full. The eager set holds the most used tools of 326 live turns and the tools that the turn contract needs (the goal tools, `load_capability`, the tool search). The tool search defers each other tool, also the direct core tools (`ha.*`, `knowledge.*`, `llm.*`, `output.set`), until the model searches for it. Native search where the provider has it, a local keyword search elsewhere. A found tool is the same function, so it goes through the tool executor. |
 | Pydantic AI `UseThreadExecutor` | yes | `capabilities.use_thread_executor` | Synchronous tool functions run in a pool of 4 threads of the app. The context of the turn (meter purpose, invocation) goes with each call. |
 | Pydantic AI `NativeCompaction` | yes | `capabilities.native_compaction` | On a model that compacts on demand (the OpenAI Responses API), the provider compacts the history when the context is above the effective limit of the turn (Pydantic AI `CompactionThreshold` with the limit in tokens, section 11.3, TASK-121 and TASK-167). The context is the reported usage of the last response, and an estimate of the messages after it. It then replaces `ResetCompaction`. Each compaction call goes through the meter (purpose `code_compaction`). Other models (OpenRouter) reset. |
+| Cold cache reset (TASK-194) | yes | `capabilities.cold_cache_reset` | Before each model request of a turn that would miss the prompt cache (the cache window passed, or the turn runs on another model), the turn reset clears the history (section 11.3, "Reset before a cold request"). No model call. The notice gives the cause. |
 | Cache expiry compaction (TASK-99) | yes | `capabilities.cache_expiry_compaction` | Between turns, when no turn is due before the prompt cache expires, Pydantic AI `Agent.compact_history` (reason `cache_expiry`) compacts the conversation with the provider compaction, shortly before the expiry (section 11.3). Only when the cost model says that it costs less. The call goes through the meter (purpose `code_compaction`). |
 | harness `WorkLog` | always | none | TASK-167. Records each tool call of a turn with its full result when the tool returns, and each reply, in `.hagent/history/<run>/work-log.jsonl` (`code/work_log.py`). The tools `search_work_log` and `read_work_log` are in the eager set, because the notice of a reset asks for them. They read the log of the agent: all runs that the tree keeps. They read only that log and never reach HA or a knowledge store. The chat reads the original tool results from it. The store cuts one entry to 256 Ki characters. |
 | harness `ResetCompaction` | always | none | TASK-167. The automatic compaction at the effective limit on a model with no provider compaction, and the strategy of `compact_context`. It clears the history down to the first request, the user prompts of the current run and the newest 2 messages, and adds a notice that points the model at the work log and says that the prompt of the current turn follows. It removes the prompt of the first request of the conversation (an old turn). After a reset that left more than 0.6 of the effective limit, the automatic reset waits until the context passes the effective ceiling. No model call. `StepsResetCompaction` keeps the prompts of the current run only (the harness option would keep the prompt of each old turn, and these hold up to 60,000 characters of events) and gives the removed steps to the steps file (TASK-116). |

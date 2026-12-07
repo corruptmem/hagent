@@ -167,8 +167,8 @@ def test_each_capability_is_on_by_default_except_refine_output() -> None:
     flags = Capabilities()
     for name in Capabilities.model_fields:
         assert getattr(flags, name) is (name not in OFF_BY_DEFAULT), name
-    # Two flags change the compaction, not the capabilities of a turn.
-    compaction = {"native_compaction", "cache_expiry_compaction"}
+    # Three flags change the compaction, not the capabilities of a turn.
+    compaction = {"native_compaction", "cache_expiry_compaction", "cold_cache_reset"}
     assert set(ADDS) | compaction == set(Capabilities.model_fields)
     assert _names(turn_capabilities(_parts(flags))) == set(ADDS.values()) - {
         ADDS[name] for name in OFF_BY_DEFAULT

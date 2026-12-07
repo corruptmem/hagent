@@ -211,6 +211,7 @@ every default value.
 | `capabilities.use_thread_executor` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.native_compaction` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.cache_expiry_compaction` | true or false | `true` | Code agents only. `false` turns off the compaction before the prompt cache expires (`docs/design-code-first.md` section 11.3, TASK-99). |
+| `capabilities.cold_cache_reset` | true or false | `true` | Code agents only. `false` turns off the reset before a model request that would miss the prompt cache (`docs/design-code-first.md` section 11.3, TASK-194). |
 | `capabilities.memory` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
 | `capabilities.advisor` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). The `advisor` tool is always visible (not behind the tool search, TASK-168), and the instructions say when to use it. |
 | `capabilities.background_tools` | true or false | `true` | Code agents only. `false` turns the capability off for the conversation turns (`docs/design-code-first.md` section 19.1). |
