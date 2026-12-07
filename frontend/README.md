@@ -317,6 +317,8 @@ the HA frontend, but it follows the light or dark mode of HA.
 | `src/theme/tokens.css`       | The design tokens (`--hg-*`): literal values for the light scheme (`:root`) and the dark scheme (`[data-scheme="dark"]`). |
 | `src/theme/haTheme.ts`       | Selects the scheme. `main.tsx` calls `startTheme(window)` before the first render.                                        |
 | `src/styles.css`             | The component styles. They take colour, type, spacing, radius, elevation and motion only from `--hg-*` tokens.            |
+| `src/theme/motion.css`       | The motion: hover and press feedback and the enter animations (see "Motion"). It loads after `styles.css`.                |
+| `src/theme/motion.ts`        | The screen fade after a change of the path.                                                                               |
 | `src/components/ui/`         | The shared components. Import them from `src/components/ui` (`index.ts`).                                                 |
 | `src/theme/contrast.test.ts` | Checks the WCAG 2.2 AA contrast of the token pairs in both schemes.                                                       |
 | `harness/`                   | The screenshot harness: the UI against a fake API with synthetic data (see `harness/README.md`).                          |
@@ -376,12 +378,40 @@ bundled font first and then the system fonts.
 | Spacing   | `--hg-space-1` to `--hg-space-6` (4, 8, 12, 16, 24, 32 px)                                                                                      |
 | Radius    | `--hg-radius-s` (4), `-m` (6), `-card` (10), `-dialog` (14), `-pill`                                                                            |
 | Elevation | `--hg-card-border`, `--hg-elevation-card`, `--hg-elevation-menu`, `--hg-elevation-dialog`                                                       |
-| Motion    | `--hg-duration-fast`, `--hg-duration`, `--hg-easing`. `prefers-reduced-motion` sets each duration to 0.                                         |
+| Motion    | `--hg-duration-fast`, `--hg-duration`, `--hg-easing`. `prefers-reduced-motion` sets each duration to 0. See "Motion".                           |
 | Size      | `--hg-control-height` (36), `--hg-control-height-s` (28), `--hg-nav-width`, `--hg-content-max-width`, `--hg-form-max-width`                     |
 
 A new text colour needs a pair in `contrast.test.ts`. The test fails when
 a pair is below 4.5:1 (text) or 3:1 (a control, a chart bar, the focus
 ring).
+
+### Motion
+
+Motion is short and quiet (TASK-184). Each transition and animation
+takes its time from `--hg-duration-fast` (120 ms) or `--hg-duration`
+(200 ms) and its curve from `--hg-easing`. `prefers-reduced-motion` sets
+both durations to 0 ms, so the motion stops. A pressed button does not
+shrink then.
+
+- An animation changes only opacity and the `translate` and `scale`
+  properties. It never sets `transform`, because a virtual chat row keeps
+  its position in its inline transform. No animation changes the layout.
+- Buttons, links, rows and menu items change colour with a transition. A
+  compact button shrinks to 97 % while it is pressed. A row-wide button,
+  a menu item and a text link do not shrink.
+- A popover, a menu, the slash palette, a toggletip, a dialog and the
+  sheet fade in when they open. They mount on open, so a keyframe is
+  enough.
+- An open step bar, the calls of an open step group and the content of an
+  open `details` element fade in. The close is immediate.
+- A **fresh row** is a chat row that arrives at the end of the list after
+  the first load. Only a fresh row fades in (`useFreshKeys` in
+  `src/components/ui/`). The first load, an older page, a refetch, more
+  than three rows at once and a row that replaces a pending row do not
+  animate. The row loses its class at the end of its animation, so a
+  virtual row that mounts again after a scroll does not animate again.
+- When the path changes, the page under the top bar fades in
+  (`src/theme/motion.ts`). A change of the search only does not fade.
 
 ### Components
 
