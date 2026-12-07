@@ -4,6 +4,12 @@ import { answer } from "./fakeApi";
 
 const realFetch = window.fetch.bind(window);
 
+// `?latency=MS` (TASK-185): each API answer waits MS milliseconds, as a
+// request through the HA cloud proxy does.
+const LATENCY = Number(
+  new URLSearchParams(location.search).get("latency") ?? 0,
+);
+
 window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(
     input instanceof Request ? input.url : String(input),
@@ -12,12 +18,21 @@ window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
   if (!url.pathname.includes("/api/")) return realFetch(input, init);
   const base = url.pathname.slice(0, url.pathname.indexOf("/api/") + 1);
   const reply = answer(init?.method ?? "GET", url, base);
-  return Promise.resolve(
+  const response = () =>
     new Response(JSON.stringify(reply.body), {
       status: reply.status,
       headers: { "Content-Type": "application/json" },
-    }),
-  );
+    });
+  if (LATENCY <= 0) return Promise.resolve(response());
+  const asked = performance.now();
+  return new Promise((resolve) => {
+    setTimeout(() => {
+      console.debug(
+        `[harness] ${url.pathname.slice(base.length)} ${String(Math.round(asked))}-${String(Math.round(performance.now()))}`,
+      );
+      resolve(response());
+    }, LATENCY);
+  });
 };
 
 /** A change-event socket that opens and stays quiet. */

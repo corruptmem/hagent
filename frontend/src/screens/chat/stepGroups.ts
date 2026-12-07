@@ -312,14 +312,26 @@ function isTest(part: TranscriptPart): boolean {
   return command != null && TEST_COMMAND.test(command);
 }
 
+/**
+ * The result of a call as far as the page gives it: the start, and the
+ * end of a cut result (TASK-185), where a command writes its exit code.
+ */
+function resultText(part: TranscriptPart): string | null {
+  if (part.kind !== "tool_call" || part.result == null) return null;
+  return part.result_cut && part.result_end
+    ? `${part.result}\n${part.result_end}`
+    : part.result;
+}
+
 /** True when the step did not end well. */
 export function stepFailed(part: TranscriptPart): boolean {
   if (part.kind === "background_result") return part.failed;
   if (part.kind !== "tool_call") return false;
   if (FAILED.has(part.status)) return true;
+  const result = resultText(part);
   return (
     part.tool === "run_command" &&
-    (exitCode(part.result) != null || failureNotice(part.result) != null)
+    (exitCode(result) != null || failureNotice(result) != null)
   );
 }
 
@@ -424,9 +436,10 @@ function details(
       if (lines.length > 0) out.push(...lines);
       else {
         const command = commandOf(part);
-        const code = exitCode(part.result);
+        const result = resultText(part);
+        const code = exitCode(result);
         const why =
-          code == null ? failureNotice(part.result) : `exit ${String(code)}`;
+          code == null ? failureNotice(result) : `exit ${String(code)}`;
         if (command)
           out.push({
             text: why == null ? command : `${command}  (${why})`,

@@ -3,6 +3,7 @@ export { Dialog } from "./Dialog";
 export { EmptyState } from "./EmptyState";
 export { Loading } from "./Loading";
 export { PageHeader } from "./PageHeader";
+export { PagePending } from "./PagePending";
 export { StatusChip, type Tone } from "./StatusChip";
 export { TableWrap } from "./TableWrap";
 export { TabGroup, Tabs } from "./Tabs";

@@ -5,6 +5,8 @@ import { createRoot } from "react-dom/client";
 import { routerBasePath } from "./base";
 import { restoreLastRoute, saveLastRoute } from "./lastRoute";
 import { makeRouter } from "./router";
+import { QUERY_DEFAULTS } from "./queryDefaults";
+import { preloadScreens } from "./lazyScreens";
 import "./theme/fonts.css";
 import "./theme/tokens.css";
 import "./styles.css";
@@ -16,9 +18,7 @@ import { screenFadeListener } from "./theme/motion";
 // flash of the wrong colours.
 startTheme(window);
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { refetchOnWindowFocus: false } },
-});
+const queryClient = new QueryClient({ defaultOptions: QUERY_DEFAULTS });
 const basepath = routerBasePath();
 // Open the last view again after a browser refresh (task-39).
 restoreLastRoute(window, basepath);
@@ -37,4 +37,8 @@ if (root) {
       </QueryClientProvider>
     </StrictMode>,
   );
+  // Load the other screens after the first view (TASK-185).
+  if ("requestIdleCallback" in window)
+    window.requestIdleCallback(preloadScreens, { timeout: 5000 });
+  else setTimeout(preloadScreens, 2000);
 }

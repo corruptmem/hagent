@@ -128,6 +128,8 @@ interface Cut {
   arguments_size?: number;
   result_cut?: boolean;
   result_size?: number;
+  /** The end of a cut result (TASK-185): the exit code of a command. */
+  result_end?: string;
 }
 
 export type ToolStatus =
@@ -252,6 +254,12 @@ export interface TranscriptTurn {
   /** The newest context reading of the turn (TASK-121), or null. */
   context?: ContextReading | null;
   parts: TranscriptPart[];
+  /**
+   * True when the parts are in the brief form (TASK-185): the step texts
+   * are short. `transcriptFullTurnQuery` loads the turn with the texts of
+   * the full list.
+   */
+  parts_brief?: boolean;
 }
 
 /** A chat message that waits for a turn. */
@@ -393,10 +401,13 @@ export function goalTurn(view: GoalView | PlanView, id: number): string {
 const base = (id: string) => `api/agents/${id}/conversation`;
 
 export const transcriptApi = {
+  // The chat loads each page in the brief form (TASK-185).
   page: (id: string, before?: number) =>
     request<Conversation>(
       "GET",
-      before == null ? base(id) : `${base(id)}?before=${String(before)}`,
+      before == null
+        ? `${base(id)}?parts=brief`
+        : `${base(id)}?parts=brief&before=${String(before)}`,
     ),
   turn: (id: string, turn: number) =>
     request<TranscriptTurn>("GET", `${base(id)}/turns/${String(turn)}`),
@@ -429,6 +440,8 @@ export const transcriptKeys = {
     ["conversation", id, "plan", version, archived] as const,
   turn: (id: string, turn: number) =>
     ["conversation", id, "turn", turn] as const,
+  full: (id: string, turn: number, version: string) =>
+    ["conversation-full", id, turn, version] as const,
   older: (id: string, start: number) =>
     ["conversation-older", id, start] as const,
   part: (id: string, turn: number, index: number, version: string) =>
@@ -483,6 +496,22 @@ export const transcriptTurnQuery = (id: string, turn: number) =>
       query.state.data == null || query.state.data.status === "running"
         ? POLL_MS
         : false,
+  });
+
+/**
+ * The turn with the texts of the full list, for the open steps of a turn
+ * in the brief form (TASK-185). An ended turn never changes, so its key
+ * holds its end and the query never goes stale.
+ */
+export const transcriptFullTurnQuery = (id: string, turn: TranscriptTurn) =>
+  queryOptions({
+    queryKey: transcriptKeys.full(
+      id,
+      turn.id,
+      `${turn.status}:${turn.ended_at ?? ""}`,
+    ),
+    queryFn: () => transcriptApi.turn(id, turn.id),
+    staleTime: turn.status === "running" ? 0 : Infinity,
   });
 
 /**

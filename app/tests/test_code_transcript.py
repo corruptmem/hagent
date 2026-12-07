@@ -36,7 +36,9 @@ from hagent_app.code.history import (
     start_conversation,
 )
 from hagent_app.code.transcript import (
+    MAX_BRIEF_CHARS,
     MAX_PART_CHARS,
+    RESULT_END_CHARS,
     SUMMARY_TIME,
     TranscriptApi,
     add_running,
@@ -313,6 +315,56 @@ def test_long_texts_are_cut_in_a_list() -> None:
     assert reply["text"] == BIG
 
 
+def test_a_cut_result_keeps_its_end() -> None:
+    """TASK-185: a shell command writes its exit code at the end of its
+    result, so a cut result also gives its end. A short result has none."""
+    result = BIG + "\n[exit code: 2]"
+    parts = build_parts(
+        [
+            _resp(ToolCallPart("run_command", {"command": "x"}, tool_call_id="c1")),
+            _req(ToolReturnPart("run_command", result, tool_call_id="c1")),
+            _resp(ToolCallPart("run_command", {"command": "y"}, tool_call_id="c2")),
+            _req(ToolReturnPart("run_command", "ok", tool_call_id="c2")),
+        ]
+    )
+    long, short = listed(parts)
+    assert long["result_cut"] is True
+    assert long["result_end"] == result[-RESULT_END_CHARS:]
+    assert long["result_end"].endswith("[exit code: 2]")
+    assert "result_end" not in short
+
+
+def test_the_brief_form_cuts_the_step_texts_shorter() -> None:
+    """TASK-185: the brief form cuts the prompt, thinking and tool texts at
+    MAX_BRIEF_CHARS. The final text, a progress text and a note keep the
+    limits of the full list: the chat shows them without a request."""
+    parts = build_parts(
+        [
+            _req(UserPromptPart(BIG)),
+            _resp(
+                ThinkingPart(BIG),
+                TextPart(BIG),
+                ToolCallPart("t", {"content": BIG}, tool_call_id="c1"),
+            ),
+            _req(ToolReturnPart("t", BIG, tool_call_id="c1")),
+            _resp(TextPart(BIG)),
+        ]
+    )
+    prompt, thinking, progress, call, reply = listed(parts, brief=True)
+    for part, name in ((prompt, "text"), (thinking, "text"), (call, "arguments")):
+        assert len(part[name]) == MAX_BRIEF_CHARS
+        assert part[f"{name}_cut"] is True
+        assert part[f"{name}_size"] > MAX_BRIEF_CHARS
+    assert len(call["result"]) == MAX_BRIEF_CHARS
+    assert call["result_size"] == len(BIG)
+    assert call["result_end"] == BIG[-RESULT_END_CHARS:]
+    assert progress["final"] is False
+    assert len(progress["text"]) == MAX_PART_CHARS
+    assert reply["text"] == BIG
+    note = listed([{"kind": "note", "index": 0, "name": "n", "text": BIG}], brief=True)
+    assert len(note[0]["text"]) == MAX_PART_CHARS
+
+
 def test_a_running_turn_shows_the_calls_that_did_not_end() -> None:
     parts = build_parts([_resp(ToolCallPart("ha__get_state", {}, tool_call_id="c1"))])
     events = [
@@ -530,6 +582,36 @@ async def test_the_conversation_shows_each_turn_with_its_parts(api: Api) -> None
     turn = await api.get(_path(agent, f"/turns/{second}"))
     assert turn["parts"][-1]["text"] == "second reply"
     assert turn["reply"] == "second reply"
+
+
+async def test_a_page_in_the_brief_form_has_short_step_texts(api: Api) -> None:
+    """TASK-185: ``parts=brief`` gives the short step texts and marks each
+    turn. The turn and the part routes still give the texts of the full
+    list and the whole text."""
+    rig = api.rig
+    rig.runner.parts.extras.append(_big_tool)
+    agent = await rig.agent(tools__ha=CONTROL_KITCHEN)
+    rig.script.reply = _read_big_then_done
+    first = await api.turn(agent, _chat("Read the file"))
+    full = await api.get(_path(agent))
+    brief = await api.get(_path(agent, "?parts=brief"))
+    assert full["turns"][0]["parts_brief"] is False
+    turn = brief["turns"][0]
+    assert turn["parts_brief"] is True
+    assert {k: v for k, v in turn.items() if k != "parts"} == {
+        k: v for k, v in full["turns"][0].items() if k not in {"parts", "parts_brief"}
+    } | {"parts_brief": True}
+    call = next(p for p in turn["parts"] if p["kind"] == "tool_call")
+    assert len(call["result"]) == MAX_BRIEF_CHARS
+    assert call["result_cut"] is True
+    assert call["result_end"].endswith("line of the file\n")
+    assert turn["parts"][-1]["text"] == "Read it."
+    assert len(json.dumps(brief)) < len(json.dumps(full))
+    one = await api.get(_path(agent, f"/turns/{first}"))
+    assert one["parts_brief"] is False
+    whole = await api.get(_path(agent, f"/turns/{first}/parts/{call['index']}"))
+    assert whole["part"]["result_size"] == call["result_size"]
+    await api.get(_path(agent, "?parts=all"), 400)
 
 
 async def test_pages_go_back_from_the_newest_turn(api: Api) -> None:

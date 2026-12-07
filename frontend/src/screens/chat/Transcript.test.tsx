@@ -1010,3 +1010,82 @@ describe("chat of a pipeline agent", () => {
     ).not.toBeInTheDocument();
   });
 });
+
+describe("brief pages (TASK-185)", () => {
+  // The page has the brief form: the edit arguments are cut, so the open
+  // steps show only the path until the full turn is there.
+  const edit = (args: string, cut: boolean): TranscriptPart => ({
+    kind: "tool_call",
+    index: 1,
+    tool_call_id: "e1",
+    tool: "edit_file",
+    category: "tool",
+    arguments: args,
+    arguments_cut: cut,
+    arguments_size: 60,
+    status: "ok",
+    result: "ok",
+  });
+  const full = JSON.stringify({
+    path: "src/a.py",
+    old_text: "a\n",
+    new_text: "a\nb\n",
+  });
+  const briefTurn = turn({
+    parts_brief: true,
+    parts: [
+      { kind: "prompt", index: 0, name: "user", text: "## Wake" },
+      edit(full.slice(0, 22), true),
+      { kind: "text", index: 2, final: true, text: "I fixed **the rule**." },
+    ],
+  });
+  const fullTurn = {
+    ...briefTurn,
+    parts_brief: false,
+    parts: briefTurn.parts.map((p) => (p.index === 1 ? edit(full, false) : p)),
+  };
+
+  it("asks for the brief form and loads the full turn when the steps open", async () => {
+    const { calls } = transcriptApi(
+      codeAgent(),
+      page({ turns: [briefTurn] }),
+      (call) =>
+        call.method === "GET" && call.path === `${BASE}/conversation/turns/7`
+          ? { status: 200, body: fullTurn }
+          : undefined,
+    );
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const turns = await screen.findByRole("list", {
+      name: "Conversation turns",
+    });
+    const head = calls.find((c) => c.path.startsWith(`${BASE}/conversation`));
+    expect(head?.path).toBe(`${BASE}/conversation?parts=brief`);
+    expect(paths(calls)).not.toContain(`${BASE}/conversation/turns/7`);
+    const steps = within(turns).getByRole("region", { name: "Steps" });
+    await userEvent.click(
+      within(steps).getByRole("button", { name: /Worked/ }),
+    );
+    // The full turn gives the line counts of the edit.
+    expect(
+      await within(steps).findByText(/^src\/a\.py\s+\+2 −1$/),
+    ).toBeVisible();
+    expect(
+      paths(calls).filter((p) => p === `${BASE}/conversation/turns/7`),
+    ).toHaveLength(1);
+  });
+
+  it("starts the conversation request with the agent request when the kind is known", async () => {
+    window.localStorage.setItem(
+      "hagent.agent-kinds",
+      JSON.stringify({ [AGENT_ID]: "code" }),
+    );
+    const { calls } = transcriptApi(codeAgent());
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    await screen.findByText("Fix the heating rule");
+    const order = paths(calls);
+    // The conversation request does not wait for the agent request.
+    expect(order.indexOf(`${BASE}/conversation`)).toBeLessThan(
+      order.indexOf(BASE),
+    );
+  });
+});

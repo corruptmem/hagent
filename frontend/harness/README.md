@@ -44,6 +44,14 @@ finds a seed that no longer matches the API.
    browser clock stops at 2026-11-30 12:00 UTC, so each run gives the same
    relative times.
 
+Add `?heavy=N` to the address for turns of the size of a busy live agent
+(TASK-185): each turn of a conversation page gets N tool calls, each with
+a thinking text, and each text at the cut size of the page. Add
+`?latency=MS` to delay each answer of the fake API by MS milliseconds, as
+the HA cloud proxy does. With a latency, the console logs each request
+with its start and end time. Use both to measure the time to the first
+content of a screen, for example `?heavy=30&latency=300`.
+
 Add `?turns=N` to the address of the page for a long transcript: the
 heating agent then has N generated turns on one page (TASK-162). Use it
 to measure the scroll of a long chat, for example `?turns=300`.

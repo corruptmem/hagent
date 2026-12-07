@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { useAgentKind } from "../api/prefetch";
 import { agentQuery } from "../api/queries";
 import { useMediaQuery } from "../components/ui";
 import { Thread } from "./chat/Thread";
@@ -38,7 +39,9 @@ export function Chat({
 }) {
   const agent = useQuery(agentQuery(agentId));
   const off = agent.data ? !agent.data.enabled : false;
-  const code = agent.data?.definition.kind === "code";
+  // A known kind shows the view before the agent request ends (TASK-185).
+  const { kind } = useAgentKind(agentId);
+  const code = kind === "code";
   const action = useChatAction(agentId);
   const docked = useMediaQuery(SIDE_PANEL_QUERY);
   const onCommand = (command: SlashCommand) => {
@@ -88,8 +91,8 @@ export function Chat({
             ? `${VIEW_TITLE[view]} is open in the side panel.`
             : ""}
         </span>
-        {/* Wait for the agent: the kind picks the view. */}
-        {!agent.data ? null : code ? (
+        {/* Wait for the kind: it picks the view. */}
+        {!kind ? null : code ? (
           <Transcript
             key={agentId}
             agentId={agentId}

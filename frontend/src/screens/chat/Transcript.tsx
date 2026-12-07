@@ -286,7 +286,7 @@ export function Transcript({
       aria-label="Chat"
       style={height ? { height } : undefined}
     >
-      {head.isPending ? <Loading /> : null}
+      {head.isPending ? <TurnsSkeleton /> : null}
       <ErrorMessage error={head.error ?? older.error} />
       {empty ? <EmptyState>No messages yet.</EmptyState> : null}
       <PinProvider value={pinContext}>
@@ -570,6 +570,22 @@ interface TurnContext {
   commitHours: number | null;
 }
 
+/** The outline of two turns while the first page loads (TASK-185). */
+function TurnsSkeleton() {
+  return (
+    <div className="turns-skeleton" role="status">
+      <span className="visually-hidden">Loading the conversation…</span>
+      {[0, 1].map((n) => (
+        <div key={n} className="turns-skeleton" aria-hidden="true">
+          <span className="bone op" />
+          <span className="bone" />
+          <span className="bone short" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /**
  * One conversation turn (TASK-161, design board Refined-Chat): the
  * messages of the operator, the marker of what started the turn, the
@@ -706,6 +722,7 @@ function TurnView({
           ) : null}
           {turn.error ? <RequestId id={turn.request_id} /> : null}
           <TurnSteps
+            agentId={agentId}
             turn={turn}
             renderPart={renderPart}
             onStop={onStop}

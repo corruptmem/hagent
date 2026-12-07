@@ -2,6 +2,7 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, configure } from "@testing-library/react";
 import { afterEach, beforeEach, vi } from "vitest";
 import { LAYOUT, installLayout, layout } from "./layout";
+import { KINDS_KEY } from "../api/prefetch";
 
 installLayout();
 
@@ -44,4 +45,6 @@ afterEach(() => {
   document.head.querySelectorAll("base").forEach((b) => {
     b.remove();
   });
+  // The tests share agent IDs across kinds: forget the stored kinds.
+  window.localStorage.removeItem(KINDS_KEY);
 });
