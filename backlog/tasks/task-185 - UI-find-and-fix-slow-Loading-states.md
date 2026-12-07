@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 01:12'
-updated_date: '2026-12-07 01:17'
+updated_date: '2026-12-07 02:53'
 labels:
   - frontend
   - performance
@@ -38,3 +38,18 @@ The management UI sometimes shows 'Loading' for seconds. For an app of this size
 6. Code-split heavy route screens (CodeView, Trace, Settings, Pipeline, knowledge), not the chat views.
 7. Tests, docs (frontend/README.md, docs/api.md if the API changes), changes/TASK-185.md, report.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Merge into ui-batch and review fix round (commits 9136e189 merge, 2f946294, 8a1fd699, 7adadf0d).
+- Merge: Chat.tsx keeps the TASK-183 layout and uses useAgentKind; main.tsx keeps the query defaults, the preload and theme/fonts.css.
+- S2: freshReady() gates useFreshKeys until the background refetch of a cached list ends.
+- S3: the open steps take only the parts from the full turn. S4: the full-turn query starts from the polled turn in the cache (initialData).
+- S5: prefetchChat uses query() with staleTime static. The Goal and Plan views do not refetch the head page on mount.
+- S6: chunkReload.ts reloads once on a failed screen chunk (sessionStorage flag).
+- N1: Send waits for the agent state (agentLoading). N2: a 404 of the agent forgets the stored kind; a cached agents list wins over it; queries do not retry a 4xx except 408 and 429. N3: turn_ended invalidates codeKeys. N4: parts, full turns and the polled turn keep 2 min in the cache. N5, N7 done. N6 not done.
+- Open question 3: the knowledge, skills, definition, triggers and outputs views load as chunks. Main bundle 151 to 143 KB gzip.
+- Found in the merge check: the turn outline above the scroll box caused cold CLS 0.168 (loading) and 0.048 (merge). The outline is now inside the box: 0.033. The screen fade waits while a chunk loads.
+- Timing (heavy=30, latency=300, 4x CPU, median of 5): equal to the loading branch within noise. AC #3 (loop stalls) stays open.
+<!-- SECTION:NOTES:END -->
