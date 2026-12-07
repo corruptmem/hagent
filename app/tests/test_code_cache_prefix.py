@@ -35,6 +35,7 @@ import pytest
 from hagent_app.code.conversation import COMMIT_REMINDER, ConversationRunner
 from hagent_app.code.wakes import Wake
 from hagent_app.providers.service import session_settings
+from helpers.reset_check import reset_pairing  # noqa: F401 - the check of each reset (TASK-207)
 from helpers.wire import (
     OPUS,
     Step,

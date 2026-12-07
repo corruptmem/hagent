@@ -255,6 +255,7 @@ from hagent_app.code.history import (
     conversation_start,
     is_refusal,
     pairing_break,
+    repair_head,
 )
 from hagent_app.code.memory_store import TreeMemoryStore
 from hagent_app.code.message_model import (
@@ -1460,6 +1461,22 @@ class _History:
     # The chat model that the run of the snapshot recorded (``META_MODEL``),
     # or ``None``: a change of model busts the prompt cache (TASK-194).
     model: dict[str, Any] | None = None
+    # The run of the snapshot and the first break of the tool pairing that
+    # ``repair_head`` removed from its head, or ``None`` (TASK-207).
+    repaired: str | None = None
+
+
+def _log_repair(agent_id: str, turn_id: int, history: _History) -> None:
+    """Log the repair of the head of the history of a turn (TASK-207).
+    The turn loads its history once, so the log comes once per turn."""
+    if history.repaired is not None:
+        _LOG.warning(
+            "code agent %s: the turn %d removes the tool parts with no"
+            " pair from the head of the history (TASK-207), run %s",
+            agent_id,
+            turn_id,
+            history.repaired,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -2358,6 +2375,7 @@ class ConversationRunner:
         if isinstance(store, TurnOutcome):
             return store
         history = await self.history(agent.id)
+        _log_repair(agent.id, turn_id, history)
         updates = await self._updates(agent.id, history.cursor)
         cursor = max(history.cursor, updates.cursor)
         state = await self._state(agent, repos)
@@ -3724,8 +3742,9 @@ class ConversationRunner:
         """The messages of the newest complete snapshot of the conversation of
         the agent, and the event cursor of its run.
 
-        After the operator started a new conversation (TASK-88), a run at or
-        before the start gives no messages. The turn keeps the event cursor
+        The head of the messages keeps the tool pairing (``repair_head``,
+        TASK-207). After the operator started a new conversation (TASK-88),
+        a run at or before the start gives no messages. The turn keeps the event cursor
         of that run, so it shows no old update entry again."""
         start = await self.parts.db.run(lambda c: conversation_start(c, agent_id))
         found = await self._newest_complete(agent_id, warn=True)
@@ -3738,7 +3757,13 @@ class ConversationRunner:
             cursor = 0
         if start is not None and _turn_of(record) <= start:
             return _History([], cursor, new=True)
-        return _History(messages, cursor, model=_run_model(record.metadata))
+        messages, broken = repair_head(messages)
+        return _History(
+            messages,
+            cursor,
+            model=_run_model(record.metadata),
+            repaired=None if broken is None else f"{record.run_id}: {broken}",
+        )
 
     async def _newest_complete(
         self, agent_id: str, *, warn: bool = False

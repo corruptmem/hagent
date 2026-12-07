@@ -24,6 +24,7 @@ from hagent_app.code.refusal import last_answer_at
 from hagent_app.code.transcript import build_parts
 from hagent_app.code.wakes import Wake
 from hagent_app.providers.cache import CacheUse
+from helpers.reset_check import reset_pairing  # noqa: F401 - the check of each reset (TASK-207)
 from pydantic_ai.messages import (
     CompactionPart,
     ModelMessage,
