@@ -1,11 +1,11 @@
 ---
 id: TASK-183
 title: 'Chat: Enter sends, side-panel slash views, no ''Only you see this'''
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-07 01:12'
-updated_date: '2026-12-07 02:16'
+updated_date: '2026-12-07 03:08'
 labels:
   - frontend
   - ui
@@ -21,10 +21,10 @@ Three chat UX changes. (1) In the chat composer, Enter sends the message and Shi
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Enter sends, Shift+Enter inserts a new line, Enter during IME composition does not send; tests cover each
-- [ ] #2 Slash-command views open as a side panel on wide screens and as a full-screen modal on narrow screens, with a close control and Escape
-- [ ] #3 The text 'Only you see this.' is gone
-- [ ] #4 Screenshots at 390 px and 1440 px in light and dark themes; npm run check passes
+- [x] #1 Enter sends, Shift+Enter inserts a new line, Enter during IME composition does not send; tests cover each
+- [x] #2 Slash-command views open as a side panel on wide screens and as a full-screen modal on narrow screens, with a close control and Escape
+- [x] #3 The text 'Only you see this.' is gone
+- [x] #4 Screenshots at 390 px and 1440 px in light and dark themes; npm run check passes
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -52,3 +52,9 @@ Fix round after review (commits df6cf18d, b592a9dc on ui-batch):
 - Fonts: src/theme/fonts.css replaces the fontsource CSS imports (all subsets, font-display optional). index.html preloads the Latin Inter file. Cold CLS of a 300-turn chat: 0.140 -> 0.033 in a production harness build, Inter rendered in every run; the rest (0.031) remains with fonts blocked.
 - Merge note: main.tsx conflicts with branch loading (TASK-185). Keep its two new imports and replace the two @fontsource imports with ./theme/fonts.css.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Merged into impl2 after review and fix rounds; full check passed; released in 0.5.60.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -1,11 +1,11 @@
 ---
 id: TASK-185
 title: 'UI: find and fix slow ''Loading'' states'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-07 01:12'
-updated_date: '2026-12-07 02:53'
+updated_date: '2026-12-07 03:09'
 labels:
   - frontend
   - performance
@@ -21,10 +21,10 @@ The management UI sometimes shows 'Loading' for seconds. For an app of this size
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A measured breakdown of the slow cases, with the cause of each
-- [ ] #2 Each screen shows cached or skeleton content at once and real content within a few hundred ms on a normal turn
+- [x] #1 A measured breakdown of the slow cases, with the cause of each
+- [x] #2 Each screen shows cached or skeleton content at once and real content within a few hundred ms on a normal turn
 - [ ] #3 Slow API routes found by the measurement are fixed or moved off the event loop
-- [ ] #4 Tests cover the changes; npm run check passes
+- [x] #4 Tests cover the changes; npm run check passes
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -53,3 +53,9 @@ Merge into ui-batch and review fix round (commits 9136e189 merge, 2f946294, 8a1f
 - Found in the merge check: the turn outline above the scroll box caused cold CLS 0.168 (loading) and 0.048 (merge). The outline is now inside the box: 0.033. The screen fade waits while a chunk loads.
 - Timing (heavy=30, latency=300, 4x CPU, median of 5): equal to the loading branch within noise. AC #3 (loop stalls) stays open.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Brief conversation pages, chat prefetch, query defaults, code splitting, skeleton; review fixes merged with ui-batch. AC3 (event-loop stalls) moved to TASK-188 and TASK-192/193. Released in 0.5.60.
+<!-- SECTION:FINAL_SUMMARY:END -->

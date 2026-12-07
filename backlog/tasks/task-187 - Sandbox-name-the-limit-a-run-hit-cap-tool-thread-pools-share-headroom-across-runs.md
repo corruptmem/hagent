@@ -3,11 +3,11 @@ id: TASK-187
 title: >-
   Sandbox: name the limit a run hit, cap tool thread pools, share headroom
   across runs
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-07 01:48'
-updated_date: '2026-12-07 02:45'
+updated_date: '2026-12-07 03:09'
 labels:
   - sandbox
   - code-agents
@@ -23,11 +23,11 @@ Code agents saw 'fork: retry: Resource temporarily unavailable', BlockingIOError
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 When a run ends after hitting a limit (process or thread count, memory, CPU time, wall time, file size, output size), the tool result has a short [hagent] note that names the limit, its value, the observed use where known, and what the agent can change (for example run fewer commands at once, limit threads)
-- [ ] #2 The sandbox environment caps common thread pools (OMP, OpenBLAS, MKL, numexpr, rayon, and a ripgrep default) to a small number, overridable by the command
-- [ ] #3 Concurrent runs of the same agent cannot starve each other: the process headroom is shared or reserved so that a run gets at least its own limit, or the second run waits or is refused with a clear note
-- [ ] #4 Threads no longer reduce the process limit through the memory rule, or the rule and the docs explain the count clearly; docs/api.md and the design match
-- [ ] #5 Tests cover each limit note, the thread caps and two concurrent runs
+- [x] #1 When a run ends after hitting a limit (process or thread count, memory, CPU time, wall time, file size, output size), the tool result has a short [hagent] note that names the limit, its value, the observed use where known, and what the agent can change (for example run fewer commands at once, limit threads)
+- [x] #2 The sandbox environment caps common thread pools (OMP, OpenBLAS, MKL, numexpr, rayon, and a ripgrep default) to a small number, overridable by the command
+- [x] #3 Concurrent runs of the same agent cannot starve each other: the process headroom is shared or reserved so that a run gets at least its own limit, or the second run waits or is refused with a clear note
+- [x] #4 Threads no longer reduce the process limit through the memory rule, or the rule and the docs explain the count clearly; docs/api.md and the design match
+- [x] #5 Tests cover each limit note, the thread caps and two concurrent runs
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -58,3 +58,9 @@ Round 2 (review fixes, commit df607218):
 - Nits: Limits.processes 48, UID locks pruned, a memory stop is not reported as killed.
 - The worker address space follows run_memory_mb, so the default worker goes from 4096 to 2048 MiB.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Merged into impl2 after review and fix rounds; full check passed; released in 0.5.60.
+<!-- SECTION:FINAL_SUMMARY:END -->

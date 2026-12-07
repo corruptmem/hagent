@@ -1,11 +1,11 @@
 ---
 id: TASK-184
 title: 'UI: motion for hovers, fade-ins and transitions'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-07 01:12'
-updated_date: '2026-12-07 02:16'
+updated_date: '2026-12-07 03:09'
 labels:
   - frontend
   - ui
@@ -21,10 +21,10 @@ Add short, consistent motion to the management UI: hover and press feedback on b
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Shared motion tokens (durations, easing) in the styles, used by every new transition
-- [ ] #2 Hover and press feedback on interactive elements; fade-in for chat entries, popovers, menus and panels
-- [ ] #3 prefers-reduced-motion turns the motion off
-- [ ] #4 No layout shift and no extra render work in long chats; npm run check passes
+- [x] #1 Shared motion tokens (durations, easing) in the styles, used by every new transition
+- [x] #2 Hover and press feedback on interactive elements; fade-in for chat entries, popovers, menus and panels
+- [x] #3 prefers-reduced-motion turns the motion off
+- [x] #4 No layout shift and no extra render work in long chats; npm run check passes
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -44,3 +44,9 @@ Add short, consistent motion to the management UI: hover and press feedback on b
 <!-- SECTION:NOTES:BEGIN -->
 Fix round (commit df6cf18d on ui-batch): the dead .sheet and .sheet-scrim rules are gone. .chat-side slides in (hg-slide-in) and .view-modal fades in (hg-fade). README Motion section and changes/TASK-184.md name the side panel and the view modal, not the sheet. The Inter font swap (open question) is fixed under TASK-183: font-display optional, cold CLS 0.140 -> 0.033.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Merged into impl2 after review and fix rounds; full check passed; released in 0.5.60.
+<!-- SECTION:FINAL_SUMMARY:END -->
