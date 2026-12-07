@@ -1461,6 +1461,88 @@ fieldset .empty-state,
   box-shadow: var(--hg-elevation-card);
 }
 
+/* The cards that replace a wide table on a phone and in the side panel of
+   the chat views (TASK-183): Triggers and Knowledge. Outputs has its own
+   cards (outputs.css). */
+.data-cards {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--hg-space-2);
+}
+
+.data-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--hg-color-border);
+  border-radius: 8px;
+  background: var(--hg-color-surface);
+}
+
+.data-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hg-space-2);
+  overflow-wrap: break-word;
+  min-width: 0;
+}
+
+.data-card-head > :first-child {
+  margin-right: auto;
+}
+
+.data-card-tags {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+}
+
+.data-card-main {
+  margin: 0;
+  overflow-wrap: break-word;
+  min-width: 0;
+}
+
+.data-card-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  gap: 2px 12px;
+  margin: 0;
+  font-size: 0.875rem;
+}
+
+.data-card-facts > div {
+  display: contents;
+}
+
+.data-card-facts dt {
+  color: var(--hg-color-text-muted);
+}
+
+.data-card-facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+
+/* At phone width a link in a card is a touch target of 44 px (TASK-106). */
+@media (max-width: 720px) {
+  .data-card a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+}
+
 table.data {
   width: 100%;
   border-collapse: collapse;

@@ -128,8 +128,7 @@ table.data tbody tr:active {
   animation: hg-fade var(--hg-duration-fast) var(--hg-easing) backwards;
 }
 
-.dialog-scrim,
-.sheet-scrim {
+.dialog-scrim {
   animation: hg-fade var(--hg-duration) var(--hg-easing) backwards;
 }
 
@@ -137,8 +136,15 @@ table.data tbody tr:active {
   animation: hg-pop var(--hg-duration) var(--hg-easing) backwards;
 }
 
-.sheet {
+/* The views of the slash commands (TASK-183): the side panel slides in
+   from the right, the full-screen modal fades in. Both change only
+   opacity and translate, so the chat next to the panel does not move. */
+.chat-side {
   animation: hg-slide-in var(--hg-duration) var(--hg-easing) backwards;
+}
+
+.view-modal {
+  animation: hg-fade var(--hg-duration) var(--hg-easing) backwards;
 }
 
 /* ------------------------------------------------------------- Chat */

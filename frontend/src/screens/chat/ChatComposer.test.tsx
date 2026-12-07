@@ -69,6 +69,15 @@ describe("composer keys", () => {
     expect(box).toHaveValue("One\nTwo");
   });
 
+  it("starts a new line with Alt+Enter and does not send", async () => {
+    const onSubmit = vi.fn();
+    render(<Box onSubmit={onSubmit} />);
+    const box = screen.getByLabelText("Message");
+    await userEvent.type(box, "One{Alt>}{Enter}{/Alt}Two");
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(box).toHaveValue("One\nTwo");
+  });
+
   it("does not send while an input method composes a word", () => {
     const onSubmit = vi.fn();
     render(<Box onSubmit={onSubmit} />);

@@ -1546,7 +1546,7 @@ export const NOTES = {
   explorerTreeMore:
     "This folder has more sub-folders. Open the folder to see all of them.",
   chatComposer:
-    "The agent answers with its own tools and scopes. Enter sends. Shift+Enter starts a new line.",
+    "The agent answers with its own tools and scopes. Enter sends. Shift+Enter or Alt+Enter starts a new line.",
   chatComposerTouch:
     "The agent answers with its own tools and scopes. Enter starts a new line. The Send button sends.",
   chatJump:

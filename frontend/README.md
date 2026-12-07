@@ -314,6 +314,7 @@ the HA frontend, but it follows the light or dark mode of HA.
 
 | File                         | Content                                                                                                                   |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `src/theme/fonts.css`        | The faces of the bundled fonts (see the paragraph on fonts above).                                                        |
 | `src/theme/tokens.css`       | The design tokens (`--hg-*`): literal values for the light scheme (`:root`) and the dark scheme (`[data-scheme="dark"]`). |
 | `src/theme/haTheme.ts`       | Selects the scheme. `main.tsx` calls `startTheme(window)` before the first render.                                        |
 | `src/styles.css`             | The component styles. They take colour, type, spacing, radius, elevation and motion only from `--hg-*` tokens.            |
@@ -358,11 +359,23 @@ no glass.
 
 The UI bundles two variable fonts from the npm packages
 `@fontsource-variable/inter` and `@fontsource-variable/jetbrains-mono`
-(TASK-162). Vite copies the font files into the build, with relative
+(TASK-162). `src/theme/fonts.css` declares their Latin and Latin Extended
+faces; other scripts use the system fonts. The CSS files of the packages
+are not imported. Vite copies the font files into the build, with relative
 URLs, so that the fonts load through the HA Ingress path. Each font file
 covers one script (`unicode-range`), and the browser loads only the files
 that a page needs. `--hg-font-family` and `--hg-font-family-code` name the
 bundled font first and then the system fonts.
+
+The faces use `font-display: optional` (TASK-183). The browser waits
+about 100 ms for a font. When the font comes later, the page keeps the
+system font until the next load. So the text never changes its font
+after the first paint, and a long chat does not move. `index.html`
+preloads the Latin Inter file, so that it is ready in time. With the
+package rules (`swap`), a chat of 300 turns moved by a cumulative layout
+shift (CLS) of 0.14 on its first load. With the new rules it is 0.03, and
+that rest does not come from the font. CLS is the browser measure of
+unexpected layout movement.
 
 ### Tokens
 
@@ -399,9 +412,10 @@ shrink then.
 - Buttons, links, rows and menu items change colour with a transition. A
   compact button shrinks to 97 % while it is pressed. A row-wide button,
   a menu item and a text link do not shrink.
-- A popover, a menu, the slash palette, a toggletip, a dialog and the
-  sheet fade in when they open. They mount on open, so a keyframe is
-  enough.
+- A popover, a menu, the slash palette, a toggletip and a dialog fade in
+  when they open. The side panel of a slash-command view slides in from
+  the right, and the full-screen modal of a view fades in. They mount on
+  open, so a keyframe is enough.
 - An open step bar, the calls of an open step group and the content of an
   open `details` element fade in. The close is immediate.
 - A **fresh row** is a chat row that arrives at the end of the list after
@@ -603,15 +617,28 @@ command never goes to the agent.
   A window of 1000 px or wider shows each view in a side panel
   (`SIDE_PANEL_QUERY` in `src/screens/chat/views.ts`). The chat needs
   about 560 px for its composer toolbar, and the panel needs at least
-  420 px. The panel is 42 % of the window, from 420 px to 720 px. When it
-  opens, the focus moves to its title. Escape or the close button closes
-  it, and the focus goes back to the composer.
-- A narrower window shows each view as a full-screen modal. The modal
-  keeps the focus inside. Escape or the close button closes it, and the
-  focus goes back.
+  420 px. The panel is 42 % of the window, from 420 px to 720 px.
+- When the composer opens the side panel, the focus stays in the
+  composer, so the operator can type on. A status region announces the
+  panel ("Goal is open in the side panel."). When something else opens
+  it, for example a link, the focus moves to its title. Escape in the
+  panel, Escape in the composer with no open palette, or the close button
+  closes it. The focus then goes back to the composer.
+- A narrower window shows each view as a full-screen modal. The focus
+  moves into the modal and stays inside. Escape or the close button
+  closes it, and the focus goes back.
+- The side panel and the modal are one element (`ViewBox` in
+  `ChatViews.tsx`). A resize across 1000 px changes only its classes, its
+  role and its focus rules. The view stays mounted, so unsaved input
+  stays.
+- Escape on an inner popup (a toggletip, a menu) closes only that popup.
+  The popup marks the event as handled (`preventDefault`), and the panel
+  and the modal ignore a handled Escape. The toggletip listens in the
+  capture phase, so it sees Escape before the React handlers.
 - A view in the side panel takes its phone layout: `NarrowBox` makes
   `usePhoneLayout` true, and the panel body is a CSS container for the
-  `@container (max-width: 720px)` rules.
+  `@container (max-width: 720px)` rules. The Outputs, Triggers and
+  Knowledge views then show cards, not a wide table.
 - An **action** command runs at once: `/shadow`, `/enable` and, for a
   pipeline agent, `/review`. `/live`, `/disable` and `/compact` ask
   first. One status line shows the result.
@@ -740,8 +767,8 @@ The composer is one rounded box: the text on top, the toolbar under it.
 The toolbar has "/" (the command palette), the model chip, the context
 ring with its percentage, and the round send button.
 
-- Enter sends. Shift+Enter starts a new line (TASK-183). Ctrl+Enter
-  (Cmd+Enter on a Mac) also sends.
+- Enter sends. Shift+Enter or Alt+Enter starts a new line (TASK-183).
+  Ctrl+Enter (Cmd+Enter on a Mac) also sends.
 - Enter does not send while an input method (IME) composes a word. An
   IME is the system tool that builds characters from keys, for example
   for Japanese. Enter then picks the word.

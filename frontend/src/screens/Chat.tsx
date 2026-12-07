@@ -7,6 +7,7 @@ import { ChatViewPanel } from "./chat/ChatViews";
 import { useChatAction } from "./chat/useChatAction";
 import {
   SIDE_PANEL_QUERY,
+  VIEW_TITLE,
   type ChatView,
   type SlashCommand,
 } from "./chat/views";
@@ -18,7 +19,9 @@ import {
  * composer (TASK-161) open a view (`view`) or run an action. A view is
  * local to the operator: the chat sends nothing to the agent. A wide
  * window shows the view as a side panel next to the chat, a narrow one as
- * a full-screen modal (TASK-183).
+ * a full-screen modal (TASK-183). The side panel leaves the focus in the
+ * composer, so a status region announces it. Escape in the composer
+ * closes the side panel when no slash palette is open.
  */
 export function Chat({
   agentId,
@@ -56,13 +59,35 @@ export function Chat({
   ) : null;
   return (
     <div className={panel && docked ? "chat-layout docked" : "chat-layout"}>
-      <div className="chat">
+      <div
+        className="chat"
+        onKeyDown={(e) => {
+          // The palette marks its own Escape as handled.
+          if (
+            e.key !== "Escape" ||
+            e.defaultPrevented ||
+            !view ||
+            !docked ||
+            !(e.target instanceof Element) ||
+            !e.target.closest(".composer textarea")
+          )
+            return;
+          e.preventDefault();
+          onView(null);
+        }}
+      >
         {off ? (
           <p className="warning-box chat-off" role="status">
             The agent is off. Type <kbd>/enable</kbd> to turn it on.
           </p>
         ) : null}
         <div className="chat-status">{action.status}</div>
+        {/* Absolute (visually hidden), so the chat layout ignores it. */}
+        <span className="visually-hidden" role="status">
+          {view && docked
+            ? `${VIEW_TITLE[view]} is open in the side panel.`
+            : ""}
+        </span>
         {/* Wait for the agent: the kind picks the view. */}
         {!agent.data ? null : code ? (
           <Transcript

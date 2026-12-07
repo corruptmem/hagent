@@ -29,7 +29,7 @@ const TOUCH_QUERY = "(hover: none) and (pointer: coarse)";
  * working bar, not here. `disabled` (the agent is off) blocks Send but not the commands, so that
  * the operator can type /enable.
  *
- * Keys (TASK-183): Enter sends and Shift+Enter starts a new line. Enter
+ * Keys (TASK-183): Enter sends. Shift+Enter or Alt+Enter starts a new line. Enter
  * while an input method (IME) composes a word never sends. On a touch
  * device with no mouse, Enter starts a new line and the Send button
  * sends, as in common phone chat apps: the on-screen keyboard has no
@@ -205,7 +205,9 @@ export function ChatComposer({
               );
               return;
             }
-            if (open && (e.key === "Enter" || e.key === "Tab") && !e.shiftKey) {
+            // Alt+Enter starts a new line, as Shift+Enter does.
+            const newLine = e.shiftKey || e.altKey;
+            if (open && (e.key === "Enter" || e.key === "Tab") && !newLine) {
               e.preventDefault();
               const pick = found[at];
               if (pick) run(pick);
@@ -216,9 +218,24 @@ export function ChatComposer({
               setText("");
               return;
             }
-            if (e.key !== "Enter" || e.altKey) return;
-            const send = e.ctrlKey || e.metaKey || (!e.shiftKey && !touch);
-            if (!send) return;
+            if (e.key !== "Enter") return;
+            const send = e.ctrlKey || e.metaKey || (!newLine && !touch);
+            if (!send) {
+              // A browser adds no new line for Alt+Enter: add it here.
+              if (e.altKey && !e.shiftKey) {
+                e.preventDefault();
+                const box = e.currentTarget;
+                box.setRangeText(
+                  "\n",
+                  box.selectionStart,
+                  box.selectionEnd,
+                  "end",
+                );
+                setText(box.value);
+                setUnknown(null);
+              }
+              return;
+            }
             e.preventDefault();
             if (!blocked) submit(e);
           }}

@@ -73,14 +73,10 @@ export function ChatViewPanel({
     }
   })();
   const title = VIEW_TITLE[view];
-  return docked ? (
-    <SidePanel key={view} title={title} onClose={onClose}>
+  return (
+    <ViewBox key={view} title={title} docked={docked} onClose={onClose}>
       {body}
-    </SidePanel>
-  ) : (
-    <ViewModal key={view} title={title} onClose={onClose}>
-      {body}
-    </ViewModal>
+    </ViewBox>
   );
 }
 
@@ -103,73 +99,76 @@ function ViewHead({ title, onClose }: { title: string; onClose: () => void }) {
   );
 }
 
+/** True when the element is the text box of the chat composer. */
+function inComposer(element: Element | null): boolean {
+  return element?.closest(".composer textarea") != null;
+}
+
 /**
- * The side panel. It is not modal: the focus moves to its title when it
- * opens, and the Tab key can leave it. When it closes, the focus goes back
+ * The box of a view. It is one element of one type at all widths, so that
+ * a resize across the breakpoint keeps the view and its unsaved input
+ * (TASK-183). `docked` changes only its classes, its role and the focus
+ * rules:
+ *
+ * - Side panel (`docked`): not modal. When the composer opened the panel,
+ *   the focus stays in the composer, and the chat status announces the
+ *   panel. Else the focus moves to the panel title. The Tab key can leave
+ *   the panel.
+ * - Modal: the focus moves into the box and the Tab key stays inside.
+ *
+ * Both close on Escape, unless an inner popup (a toggletip, a menu)
+ * already handled that Escape. When the box closes, the focus goes back
  * to the element that had it before (the composer).
  */
-function SidePanel({
+function ViewBox({
   title,
+  docked,
   onClose,
   children,
 }: {
   title: string;
+  docked: boolean;
   onClose: () => void;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLElement>(null);
+  // Only the width at open picks the first focus: a later change of
+  // `docked` keeps it.
+  const dockedAtOpen = useRef(docked);
   useEffect(() => {
     const previous = document.activeElement;
-    ref.current?.querySelector<HTMLElement>("h2")?.focus();
+    if (dockedAtOpen.current && !inComposer(previous))
+      ref.current?.querySelector<HTMLElement>("h2")?.focus();
     return () => {
       if (previous instanceof HTMLElement && previous.isConnected)
         previous.focus();
     };
   }, []);
+  const modalKeys = useModalFocus(ref, onClose, !docked);
   return (
-    <aside
+    <section
       ref={ref}
-      className="chat-side"
+      className={docked ? "chat-side" : "view-modal"}
+      role={docked ? "complementary" : "dialog"}
+      aria-modal={docked ? undefined : "true"}
       aria-label={title}
+      tabIndex={-1}
       onKeyDown={(e: KeyboardEvent) => {
-        if (e.key === "Escape") {
+        if (!docked) {
+          modalKeys(e);
+          return;
+        }
+        if (e.key === "Escape" && !e.defaultPrevented) {
+          e.preventDefault();
           e.stopPropagation();
           onClose();
         }
       }}
     >
       <ViewHead title={title} onClose={onClose} />
-      <div className="chat-side-body">
-        <NarrowBox.Provider value>{children}</NarrowBox.Provider>
+      <div className={docked ? "chat-side-body" : "view-modal-body"}>
+        <NarrowBox.Provider value={docked}>{children}</NarrowBox.Provider>
       </div>
-    </aside>
-  );
-}
-
-/** The full-screen modal of a narrow window. It keeps the focus inside. */
-function ViewModal({
-  title,
-  onClose,
-  children,
-}: {
-  title: string;
-  onClose: () => void;
-  children: ReactNode;
-}) {
-  const ref = useRef<HTMLElement>(null);
-  const onKeyDown = useModalFocus(ref, onClose);
-  return (
-    <section
-      ref={ref}
-      className="view-modal"
-      role="dialog"
-      aria-modal="true"
-      aria-label={title}
-      tabIndex={-1}
-      onKeyDown={onKeyDown}
-    >
-      <ViewHead title={title} onClose={onClose} />
-      <div className="view-modal-body">{children}</div>
     </section>
   );
 }

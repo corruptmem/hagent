@@ -7,11 +7,17 @@ const FOCUSABLE =
  * The focus rules of a modal box. On mount the focus moves to the first
  * control in the box (or the box). On unmount it goes back to the element
  * that had it. The returned key handler closes on Escape and keeps the Tab
- * key inside the box.
+ * key inside the box. An Escape that an inner popup already handled
+ * (`defaultPrevented`) does not close the box.
+ *
+ * `enabled` false turns the rules off, for a box that is modal only at
+ * some widths (TASK-183). The rules start when it changes to true and stop
+ * when it changes to false.
  */
 export function useModalFocus(
   ref: RefObject<HTMLElement | null>,
   onClose: () => void,
+  enabled = true,
 ): (e: KeyboardEvent) => void {
   const close = useRef(onClose);
   useEffect(() => {
@@ -19,6 +25,7 @@ export function useModalFocus(
   });
 
   useEffect(() => {
+    if (!enabled) return;
     const previous = document.activeElement;
     const box = ref.current;
     const first = box?.querySelector<HTMLElement>(FOCUSABLE);
@@ -28,10 +35,13 @@ export function useModalFocus(
         previous.focus();
       }
     };
-  }, [ref]);
+  }, [ref, enabled]);
 
   return (e: KeyboardEvent) => {
+    if (!enabled) return;
     if (e.key === "Escape") {
+      if (e.defaultPrevented) return;
+      e.preventDefault();
       e.stopPropagation();
       close.current();
       return;
