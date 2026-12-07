@@ -155,19 +155,19 @@ def removed_steps(
 # a reset at each step would rewrite the prompt cache at each step. The
 # automatic reset then waits until the history passes ``ceiling``.
 RESET_SKIP_FRACTION = 0.6
-# The text that the notice adds (TASK-167): the reset keeps the prompt and
-# the chat messages of the current turn after the notice, and never the
-# first request of an earlier turn.
+# The text that the notice adds (TASK-167, TASK-197): the reset keeps the
+# prompt and the chat messages of the current turn before the notice, and
+# never the first request of an earlier turn.
 TURN_PROMPT_NOTE = (
-    " The prompt of the current turn and the chat messages of this turn"
-    " follow this notice."
+    " The reset kept the prompt of the current turn and the chat messages of"
+    " this turn: they are directly before this notice."
 )
 
 
 def turn_notice(facts: ResetNotice) -> str:
     """The text of the reset notice of a code turn: the harness text with
     no claim about the first request of the conversation, and a sentence
-    that says that the prompt of the current turn follows."""
+    that says that the prompt of the current turn is directly before it."""
     return default_reset_notice(replace(facts, kept_first_request=False)) + (
         TURN_PROMPT_NOTE
     )
@@ -236,7 +236,7 @@ class StepsResetCompaction(ResetCompaction[None]):
     - It gives the messages that it removes to ``steps`` (TASK-116), so
       the transcript still shows the steps of the turn.
     - It keeps each user prompt of the current run (the turn prompt and
-      the chat messages that the inbox adds) after the notice. The
+      the chat messages that the inbox adds) before the notice. The
       harness option ``keep_user_prompts`` keeps the prompts of every
       earlier turn too: a conversation of a code agent never ends, and
       its turn prompts hold up to 60,000 characters of events, so these
@@ -244,9 +244,16 @@ class StepsResetCompaction(ResetCompaction[None]):
       option to ``False`` and keeps only the prompts of the current run.
     - It removes the user prompts of the first request of the
       conversation. The harness keeps that request, but in a code agent
-      it is the prompt of an old turn. A first request of the current
-      run moves after the notice, so the order is the same in each turn:
-      notice, current prompts, kept messages.
+      it is the prompt of an old turn. The order is the same in each
+      turn: current prompts, notice, kept messages (TASK-197). The
+      notice is a system message. Pydantic AI puts the instructions after
+      the leading system messages of the history, so a notice at the
+      start would come before the instructions: each reset would then
+      change the start of the system prompt and rewrite the cache of the
+      instructions. The OpenRouter sticky routing key (a hash of the
+      first system message and the first other message) would change
+      too. The prompts first keep the instructions directly after the
+      tool definitions.
     - The notice request has the run ID of the turn, so the transcript
       shows the reset marker in the turn.
     - ``compact_context(focus)`` (``with_focus``) puts the focus after the
@@ -363,7 +370,7 @@ def _with_run_head(
     The harness keeps the first request of the conversation before the
     notice. Its other parts (for example a system prompt) stay. Its user
     prompts go: an old prompt is stale, and ``_keep_run_prompts`` adds a
-    prompt of the current run again after the notice."""
+    prompt of the current run again directly before the notice."""
     at = _notice_index(compacted)
     if at is None or run_id is None:
         return compacted
@@ -387,7 +394,7 @@ def _keep_run_prompts(
     run_id: str | None,
 ) -> list[ModelMessage]:
     """``compacted`` with the user prompts of the run ``run_id`` that it
-    lost, in one request after the reset notice."""
+    lost, in one request directly before the reset notice (TASK-197)."""
     if run_id is None:
         return compacted
     kept = {
@@ -408,7 +415,6 @@ def _keep_run_prompts(
     at = _notice_index(compacted)
     if at is None:
         return compacted
-    at += 1
     return [*compacted[:at], ModelRequest(parts=lost, run_id=run_id), *compacted[at:]]
 
 

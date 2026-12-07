@@ -2223,9 +2223,63 @@ holds the runner. The app binds it to the wake service at start.
     prompt of the first request of the conversation: the harness keeps
     that request, but in a code agent it is the prompt of an old turn, up
     to 15,000 tokens, and the model could take it for the current task.
-    The order after each reset is the same: the notice, the prompts of the
-    current run, the newest messages. The notice says that the prompt of
-    the current turn follows it.
+    The order after each reset is the same: the prompts of the current
+    run, the notice, the newest messages (TASK-197). The notice says that
+    the prompt of the current turn is directly before it.
+  - **Prompt cache prefix (TASK-197).** A request is **append-only** when
+    it sends the tool definitions, the system messages and each message of
+    the request before it with no change, and adds messages at the end
+    only. Each request of a turn, and the first request of the next turn
+    inside the cache window, must be append-only. Two rules need it:
+    - The provider reads a cache entry only for a prefix with the same
+      content up to a cache breakpoint.
+    - Opus 5.5 binds each thinking block to the tool definitions, the
+      system prompt and each message before it (the prefix check of
+      preserved thinking). A change before a block makes the block
+      invalid. The provider can then drop the block, and the cached prefix
+      changes from that block on.
+
+    The rules that keep a request append-only:
+    - Pydantic AI puts the instructions after the leading system messages
+      of the history. The reset notice is a system message. So the reset
+      puts the prompts of the current run before the notice: the history
+      starts with a user message, and the instructions stay directly after
+      the tool definitions. With the notice first, each reset changed the
+      start of the system prompt and rewrote the cache of the instructions
+      (live: the cached read fell to the tool definitions, about 17,400
+      tokens).
+    - The commit reminder is a lasting reminder (`scope="conversation"`).
+      A request-scoped reminder goes out on the OpenRouter route with its
+      own request only, so the next request loses an earlier message.
+    - A dynamic instruction that changes (the current hour, `AGENTS.md`)
+      goes to the end of the history as a new system message (Pydantic AI
+      `on_change="append"`). The first value stays in the system prompt.
+    - Each OpenRouter call of an agent sends the session
+      `hagent-<agent ID>` (`providers/service.py`, `session_settings`).
+      OpenRouter serves Opus 5.5 from more than one upstream provider.
+      Each upstream has its own cache, and a thinking block of one upstream
+      account is not usable on another. The session keeps the agent on one
+      upstream from its first request (sticky routing). Without it, the
+      sticky key is a hash of the first system message and the first other
+      message, and stickiness starts only after a cache hit. The session
+      does not stop a fallback to another upstream when the sticky one
+      fails.
+
+    These events change the prefix on purpose, and cost one cache write
+    from the change on:
+    - A reset (automatic, `compact_context` or cold): from the first
+      message after the prompts of the current run.
+    - `prune_tool_result`: from the pruned result.
+    - `search_tools`: it adds tool definitions, so the whole request.
+    - A new goal or goal status between turns: the goal is in the
+      instructions (the goal item of this list), so the whole request after the
+      tool definitions, and each thinking block before it becomes invalid.
+    - The harness `ReportStaleFiles` sends its notice with one request
+      only, and has no option for a lasting notice. The thinking block
+      after the notice becomes invalid; the cached prefix holds.
+
+    `tests/test_code_cache_prefix.py` checks the rules on the wire form of
+    the production OpenRouter model (`tests/helpers/wire.py`).
   - **Reset before a cold request (TASK-194).** A **cold request** is a
     model request that the provider does not serve from the prompt cache
     of the conversation. It pays a cache write for the whole history:
@@ -3690,7 +3744,7 @@ is invisible to it.
 | Small context | harness `WorkLog`, `ResetCompaction` and `ToolOutputLimits`, or Pydantic AI `NativeCompaction` (section 19.1, TASK-167). `app/tests/test_code_compaction.py` runs three long turns with each capability on, on both paths, and each request stays at the target. Before TASK-167, `TieredCompaction` with `ClearToolResults` and a summary tier missed its target (66,000 to 88,000 tokens after a compaction to 60,000) and busted the prompt cache on each clear. |
 | Prompt cache | Pydantic AI `Caching`, harness `WarnOnCacheBusts` |
 | Loops in a turn | harness `DetectLoops` (task-62.1) |
-| Guidance that fades in a long turn | harness `SystemReminders`, for "commit when done" |
+| Guidance that fades in a long turn | harness `SystemReminders`, for "commit when done", as a lasting reminder (TASK-197) |
 | Broken tool arguments | harness `RepairToolArguments` |
 | The capabilities of section 19.1 | Pydantic AI and the harness, one flag each |
 
@@ -3721,7 +3775,7 @@ turn from the flags. A pipeline agent ignores the table.
 | Cold cache reset (TASK-194) | yes | `capabilities.cold_cache_reset` | Before each model request of a turn that would miss the prompt cache (the cache window passed, or the turn runs on another model), the turn reset clears the history (section 11.3, "Reset before a cold request"). No model call. The notice gives the cause. |
 | Cache expiry compaction (TASK-99) | yes | `capabilities.cache_expiry_compaction` | Between turns, when no turn is due before the prompt cache expires, Pydantic AI `Agent.compact_history` (reason `cache_expiry`) compacts the conversation with the provider compaction, shortly before the expiry (section 11.3). Only when the cost model says that it costs less. The call goes through the meter (purpose `code_compaction`). |
 | harness `WorkLog` | always | none | TASK-167. Records each tool call of a turn with its full result when the tool returns, and each reply, in `.hagent/history/<run>/work-log.jsonl` (`code/work_log.py`). The tools `search_work_log` and `read_work_log` are in the eager set, because the notice of a reset asks for them. They read the log of the agent: all runs that the tree keeps. They read only that log and never reach HA or a knowledge store. The chat reads the original tool results from it. The store cuts one entry to 256 Ki characters. |
-| harness `ResetCompaction` | always | none | TASK-167. The automatic compaction at the effective limit on a model with no provider compaction, and the strategy of `compact_context`. It clears the history down to the first request, the user prompts of the current run and the newest 2 messages, and adds a notice that points the model at the work log and says that the prompt of the current turn follows. It removes the prompt of the first request of the conversation (an old turn). After a reset that left more than 0.6 of the effective limit, the automatic reset waits until the context passes the effective ceiling. No model call. `StepsResetCompaction` keeps the prompts of the current run only (the harness option would keep the prompt of each old turn, and these hold up to 60,000 characters of events) and gives the removed steps to the steps file (TASK-116). |
+| harness `ResetCompaction` | always | none | TASK-167. The automatic compaction at the effective limit on a model with no provider compaction, and the strategy of `compact_context`. It clears the history down to the first request, the user prompts of the current run and the newest 2 messages, and adds a notice that points the model at the work log and says that the prompt of the current turn is directly before it (TASK-197: the prompts of the current run come before the notice, so that the instructions stay at the start of the system prompt). It removes the prompt of the first request of the conversation (an old turn). After a reset that left more than 0.6 of the effective limit, the automatic reset waits until the context passes the effective ceiling. No model call. `StepsResetCompaction` keeps the prompts of the current run only (the harness option would keep the prompt of each old turn, and these hold up to 60,000 characters of events) and gives the removed steps to the steps file (TASK-116). |
 | harness `CompactOnRequest` | always | none | In the eager set (TASK-124), with `prune_tool_result`: the prompt asks for them. The tool `compact_context(focus)`: a reset, refused below 0.2 of the effective limit (section 11.3, "Context management", TASK-121). The reset puts the focus after its notice, and a later reset keeps it. |
 | harness `PruneToolResults` | always | none | The tool `prune_tool_result(tool_call_id, summary)`. |
 | harness `ClampOversizedMessages` | always | none | A standing guard. A part above 50,000 tokens keeps 2,000 characters at each end. It busts the prompt cache; a failed request is the other outcome. |

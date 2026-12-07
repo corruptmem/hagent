@@ -3,9 +3,11 @@ id: TASK-197
 title: >-
   Code turns: the cached prefix moves early in the history and re-sends ~200K
   tokens uncached
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-07 10:18'
+updated_date: '2026-12-07 10:50'
 labels:
   - bug
 dependencies: []
@@ -22,8 +24,30 @@ Live evidence 2026-12-07 01:35-10:15 UTC (hagent log, WarnOnCacheBusts): 98 Cach
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 Root cause(s) found with a reproduction: a realistic code turn with the full capability stack and a recording fake model; a diff of consecutive requests shows which part changes before the tail
-- [ ] #2 Fix: consecutive requests within a turn are prefix-stable except at deliberate resets and documented events
-- [ ] #3 Fix: the first request of a turn after a complete turn, inside the cache window, extends the cached prefix of the previous turn's last request
-- [ ] #4 A regression test asserts prefix stability across requests and across two turns
+- [x] #2 Fix: consecutive requests within a turn are prefix-stable except at deliberate resets and documented events
+- [x] #3 Fix: the first request of a turn after a complete turn, inside the cache window, extends the cached prefix of the previous turn's last request
+- [x] #4 A regression test asserts prefix stability across requests and across two turns
 - [ ] #5 Live: CacheBustWarning count drops; report the count over 6 h after deploy
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Build a reproduction: ConversationRunner rig with the production OpenRouter chat model (ProvidersEnv, fake provider with a callable reply hook), default capabilities, 1 h cache lifetime, medium effort. Record each wire body.
+2. Run cases: many tool calls, run_code with nested calls, inbox chat mid-turn, prune_tool_result, compact_context, automatic reset, second turn after a complete turn, turn after a failed or budget-stopped turn, reminders, loop warning, judge/verifier feedback, hour change, spill across turns.
+3. Diff consecutive requests (tools, system, messages without cache marks) and breakpoint reach. Report the first differing part per case.
+4. Fix each cause at the source; keep deliberate features and report their cost.
+5. Regression test: prefix stability across requests and across two turns.
+6. Changelog fragment, design doc update, report.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Reproduction: tests/helpers/wire.py runs ConversationRunner with the production OpenRouter chat model (ProvidersComponent.chat_model, Opus 5.5, 1h, medium effort), the file tools, spill store and refusal fallback on a fake provider API, and diffs the request bodies (breakpoint prefix and append-only).
+Found on the wire: (1) after each reset the notice was the first system message, before the instructions (StepsResetCompaction dropped the first request's prompt; Pydantic AI inserts instructions after leading system messages): each reset rewrote the instructions cache and changed the OpenRouter sticky key. Live match: the 6 busts that read 17,323/17,410 tokens at ~260K estimated tokens. Fix: prompts of the run before the notice. (2) The commit reminder was request-scoped: on the OpenRouter route it goes with one request only, so the next request lost an earlier message (breaks the Opus 5.5 preserved-thinking prefix check, not the breakpoint prefix). Fix: Reminder(scope='conversation'). (3) ReportStaleFiles has the same request-scoped notice and no option (harness limit, reported).
+Stable on the wire (no in-place change): many tool calls, parallel calls, run_code with nested calls, plan tools, file write/edit/read, run_command, memory writes, AGENTS.md edit, inbox chat mid-turn, hour change mid-turn and between turns (Pydantic AI appends the new value), DetectLoops warning, failed turn (next turn continues from the last complete snapshot), next turn after reset/compact_context.
+Deliberate: prune_tool_result (from the pruned result), search_tools (tool definitions change: whole request), goal change between turns (system message 1: whole request after the tools), resets.
+Live ~30K fixed-point busts (about 80 events): no in-app cause in the rig. Best explanation (docs, unverified live): OpenRouter serves requests of one conversation from different upstreams (Anthropic, Bedrock, Vertex): separate caches, and Opus 5.5 thinking blocks of one account are dropped on another, which moves the cached prefix to the first foreign block. Fix: OpenRouter session_id hagent-<agent ID> (sticky from the first request). Verification without code: provider_details.downstream_provider of each response in the snapshot and compacted-steps.jsonl of a busting turn.
+Validation: tests/test_code_cache_prefix.py (5 tests; 2 fail on the old code), test_code_reset updated; 892 tests of the touched areas passed (one unrelated timing flake in test_code_chat passed on rerun); ruff and mypy clean on touched files.
+<!-- SECTION:NOTES:END -->

@@ -3024,11 +3024,18 @@ class ConversationRunner:
             *([] if cache_compaction else _loop_checks()),
             SystemReminders(
                 reminders=[
+                    # A lasting reminder (TASK-197): it stays in the history
+                    # where it fired. A request-scoped one goes out with its
+                    # own request only on the OpenRouter route, so the next
+                    # request loses an earlier message, and the thinking
+                    # block of Opus 5.5 that followed it no longer matches
+                    # its prefix.
                     Reminder(
                         COMMIT_REMINDER,
                         interval=REMINDER_INTERVAL,
                         first_after=REMINDER_INTERVAL,
                         tag=None,
+                        scope="conversation",
                     )
                 ]
             ),

@@ -7,7 +7,8 @@ file and transcript functions:
 - B1: a reset in a turn that continues an earlier conversation shows in
   the chat as prompt, removed steps, marker, kept tail.
 - S2: the reset drops the first request of an old turn, and the notice
-  says that the prompt of the current turn follows.
+  says that the prompt of the current turn is directly before it
+  (TASK-197: the prompts come before the notice).
 - N2: a chat message that the inbox adds in the turn survives a reset.
 - S1: the focus of ``compact_context`` survives its reset and a later
   automatic reset.
@@ -182,7 +183,8 @@ async def test_a_reset_in_a_later_turn_shows_prompt_steps_marker_tail(
 ) -> None:
     """Review B1 and S2. The history comes from an earlier turn. The turn
     resets after some steps. The model sees no old prompt after the reset;
-    the notice says that the prompt of the current turn follows. The chat
+    the prompt comes directly before the notice, and the notice says so
+    (TASK-197). The chat
     shows the prompt first, then the removed steps, the reset marker and
     the kept tail."""
     script = _Script()
@@ -195,6 +197,15 @@ async def test_a_reset_in_a_later_turn_shows_prompt_steps_marker_tail(
     assert OLD_PROMPT not in text and TURN_PROMPT in text
     assert TURN_PROMPT_NOTE.strip() in text
     assert "original request" not in text
+    # The prompt is the first message of the history, so Pydantic AI puts
+    # the instructions before the notice (TASK-197).
+    # The function model gets the notice as a ``<system>`` user prompt in
+    # the same request, after the prompt.
+    first = after[0][0]
+    assert isinstance(first, ModelRequest)
+    prompt, notice = first.parts[0], first.parts[-1]
+    assert isinstance(prompt, UserPromptPart) and prompt.content == TURN_PROMPT
+    assert TURN_PROMPT_NOTE.strip() in str(getattr(notice, "content", ""))
 
     parts = _chat_parts(result.all_messages(), started, tmp_path)
     kinds = [p["kind"] for p in parts]
@@ -225,7 +236,8 @@ async def test_a_reset_in_a_first_turn_shows_the_same_order(tmp_path: Path) -> N
 async def test_a_chat_message_survives_a_reset(tmp_path: Path) -> None:
     """Review N2: the inbox adds a chat message in the turn. Each request
     after the reset still holds it and the turn prompt. The chat shows it
-    as a note after the marker."""
+    as a note before the marker: the reset keeps the prompts of the turn
+    before its notice (TASK-197)."""
     script = _Script(calls=5)
     agent, _log = _agent(tmp_path, script, _Inbox())
     started = datetime.now(UTC)
@@ -238,7 +250,7 @@ async def test_a_chat_message_survives_a_reset(tmp_path: Path) -> None:
     notes = [
         i for i, p in enumerate(parts) if p["kind"] == "note" and p["text"] == CHAT
     ]
-    assert notes and notes[0] > marker
+    assert notes and notes[0] < marker
 
 
 async def test_the_focus_survives_the_reset_and_a_later_one(tmp_path: Path) -> None:
