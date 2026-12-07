@@ -46,6 +46,14 @@ worker:
   the output, for example ``smart_search`` with ``rg``, needs this: the
   harness reads the exit status of ``rg`` from the last line of the
   stderr (TASK-206). Only ``Shell`` shows a command to the model.
+- A raw command has the output limit ``RAW_OUTPUT_KB`` (1 MiB on each
+  stream), not ``output_kb`` of the definition (64 KiB by default). The
+  file listing of ``smart_search`` is one ``rg --files`` run. Paths in
+  real trees have 30 to 70 bytes on average, so a tree at the default
+  entry limit (10,000) gives up to about 0.7 MiB. The model never sees
+  this output. A raw run that stops at a limit other than the wall time
+  raises ``WorkspaceError`` with the name of the limit, so the harness
+  fails the call and never reads cut output as a full listing.
 - ``hagent`` in ``BIN_DIR`` runs ``python -m hagent``: the scripts of
   ``/env/bin`` do not work in the sandbox.
 - ``/env`` is the current environment build, read-only. ``python`` and
@@ -73,13 +81,17 @@ import dataclasses
 import math
 import os
 import shlex
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from pydantic_ai.framing import register_tag, wrap
-from pydantic_ai.workspaces import CommandResult, WorkspaceTimeoutError
+from pydantic_ai.workspaces import (
+    CommandResult,
+    WorkspaceError,
+    WorkspaceTimeoutError,
+)
 
 from hagent_app.code.cli_channel import CHANNEL_ENV, open_channel
 from hagent_app.code.runtree import MAX_FILES, allow_group_search, allow_search
@@ -123,6 +135,10 @@ RG_CONFIG = f"{BIN_DIR}/ripgreprc"
 RG_THREADS = 2
 # The most changed paths that a note names.
 MAX_NOTED = 20
+
+# The output limit of a raw command, on each stream (KiB). See the module
+# docstring for the size.
+RAW_OUTPUT_KB = 1024
 # The data frame of the output of a command (the same tag as in
 # ``code/conversation.py``; a second registration returns the same tag).
 DATA = register_tag("hagent_data")
@@ -356,6 +372,21 @@ def _notes(data: Mapping[str, Any]) -> list[str]:
     return notes
 
 
+def raw_limit_error(limit: str, notes: Sequence[object]) -> WorkspaceError:
+    """The error of a raw run that stopped at ``limit``. Its output can be
+    cut, so the caller must not read it. The message names the limit. For
+    ``output``, it tells the model to search a smaller folder. For another
+    limit, it holds the sandbox note of the limit, if there is one."""
+    msg = f"the command stopped at the sandbox limit {limit}"
+    if limit == "output":
+        return WorkspaceError(
+            f"{msg}: its output passed {RAW_OUTPUT_KB} KiB. The file list of "
+            "the search is too large. Set `directory` to a smaller folder."
+        )
+    note = next((str(n) for n in notes if str(n).startswith(f"limit {limit}:")), None)
+    return WorkspaceError(msg if note is None else f"{msg} ({note})")
+
+
 @dataclass(frozen=True, slots=True)
 class TestRunParts:
     """The parts of the app that test runs use.
@@ -429,13 +460,16 @@ class TestRunner:
         env: Mapping[str, str] | None = None,
         stdin: bytes | None = None,
         channel: CallHandler | None = None,
+        output_kb: int | None = None,
     ) -> dict[str, Any]:
         """Run the bash code ``command`` in a new sandbox process in place on
         the working tree. Return the sandbox result with the notes. Raise
         ``TestRunError``.
 
         With ``channel``, the run inherits the control socket of a channel
-        whose calls go to ``channel`` (``code/cli_channel.py``)."""
+        whose calls go to ``channel`` (``code/cli_channel.py``). With
+        ``output_kb``, the run has this output limit, not the limit of the
+        definition."""
         sandbox = self._sandbox()
         repos = self.parts.repos()
         if repos is None:
@@ -461,6 +495,8 @@ class TestRunner:
         if timeout is not None:
             wall = max(1, min(limits.wall_seconds, math.ceil(timeout)))
             limits = dataclasses.replace(limits, wall_seconds=wall)
+        if output_kb is not None:
+            limits = dataclasses.replace(limits, output_kb=output_kb)
         quota, entries = self.parts.quota(definition)
         tree = await self._prepare_tree(repos, agent)
 
@@ -538,7 +574,9 @@ class TestRunner:
         output. With ``channel``, the stdout and the stderr are in
         ``hagent_data`` frames (``frame_streams``). With ``raw``, the
         stdout and the stderr are as the command wrote them: no frame and
-        no note, for a harness tool that reads the output."""
+        no note, for a harness tool that reads the output. A raw run has
+        the output limit ``RAW_OUTPUT_KB``. A raw run that stops at another
+        limit raises ``WorkspaceError`` (``raw_limit_error``)."""
         data = await self.run(
             agent,
             command,
@@ -546,13 +584,17 @@ class TestRunner:
             timeout=timeout,
             env=env,
             channel=channel,
+            output_kb=RAW_OUTPUT_KB if raw else None,
         )
         stdout = str(data.get("stdout", ""))
         stderr = str(data.get("stderr", ""))
         if raw:
-            if data.get("limit") == "wall_time":
+            limit = data.get("limit")
+            if limit == "wall_time":
                 msg = "the command passed its wall time"
                 raise WorkspaceTimeoutError(msg, stdout=stdout, stderr=stderr)
+            if limit:
+                raise raw_limit_error(str(limit), data.get("notes") or [])
             return CommandResult(
                 exit_code=int(data.get("exit_code", 1)), stdout=stdout, stderr=stderr
             )

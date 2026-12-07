@@ -319,9 +319,10 @@ from hagent_app.providers.reasoning import effort_applies
 from hagent_app.providers.retry import agent_model, retrying_like
 from hagent_app.repos import brain
 from hagent_app.skills_library import APP_SKILLS, library_source
-from hagent_app.tools.base import ToolContext, ToolResult
+from hagent_app.tools.base import ToolContext, ToolResult, ToolUnavailableError
 from hagent_app.tools.conversation_tools import SERVICES, TURN_TOOLS, TurnServices
 from hagent_app.tools.executor import CODE_TOOL_NAMES, RENAMED_TOOLS
+from hagent_app.tools.stores import StoreError
 from hagent_app.tools.tree_tools import TREE_TOOLS
 from hagent_app.turns.entries import update_entry
 
@@ -3344,7 +3345,9 @@ class ConversationRunner:
             ) -> CommandResult:
                 # A command of a harness tool (``smart_search``): raw output
                 # with no channel. A run that cannot start is a failed tool
-                # call, not a failed turn (TASK-206).
+                # call with the code of the error, not a failed turn
+                # (TASK-206). The executor maps the same errors for
+                # ``run_command``.
                 try:
                     return await test_runner.command(
                         agent,
@@ -3354,8 +3357,11 @@ class ConversationRunner:
                         env=env,
                         raw=True,
                     )
-                except TestRunError as err:
+                except (TestRunError, StoreError) as err:
                     msg = f"the command could not start ({err.code}): {err.message}"
+                    raise WorkspaceError(msg) from err
+                except ToolUnavailableError as err:
+                    msg = f"the command could not start (unavailable): {err}"
                     raise WorkspaceError(msg) from err
 
             async def shell_commands(

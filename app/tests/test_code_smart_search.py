@@ -34,9 +34,14 @@ from hagent_app.code.conversation import (
 )
 from hagent_app.code.history import history_store
 from hagent_app.code.repo_workspace import RepoCommands
-from hagent_app.code.test_runs import TestRunner, TestRunParts
+from hagent_app.code.test_runs import RAW_OUTPUT_KB, TestRunner, TestRunParts
 from hagent_app.repos.service import RepoService
-from hagent_app.sandbox.service import Sandbox, effective_limits
+from hagent_app.sandbox.service import (
+    Sandbox,
+    SandboxUnavailableError,
+    effective_limits,
+)
+from hagent_app.workspace.files import WorkspaceError as FilesError
 from helpers.code import PLAIN_CAPABILITIES, worker_runtime
 from helpers.sandbox import open_to_others
 from helpers.tools import Harness, harness
@@ -51,7 +56,7 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.models.function import AgentInfo
-from pydantic_ai.workspaces import CommandResult, Workspace
+from pydantic_ai.workspaces import CommandResult, Workspace, WorkspaceError
 from pydantic_ai_harness.smart_search._chunks import list_files
 from test_code_conversation import OPERATOR, FakeRuntime, Script, _chat, _text
 
@@ -118,7 +123,9 @@ class SearchRig:
     script: Script
     runner: ConversationRunner
     tests: TestRunner
+    sandbox: Sandbox
     turns: int = 0
+    reply: str | None = None
     seen: list[str] = field(default_factory=list)
 
     async def agent(self) -> Agent:
@@ -141,6 +148,7 @@ class SearchRig:
         self.turns += 1
         outcome = await self.runner(agent, _chat("search"), self.turns)
         assert outcome.ok, outcome.error
+        self.reply = outcome.reply
         chat = [
             messages for messages, info in self.script.requests if not info.output_tools
         ]
@@ -216,7 +224,7 @@ async def _search_rig(
                 files=FileToolParts(tests=lambda: tests),
             )
         )
-        yield SearchRig(h, repos, script, runner, tests)
+        yield SearchRig(h, repos, script, runner, tests, sandbox)
 
 
 @pytest.fixture
@@ -288,6 +296,63 @@ async def test_smart_search_past_the_run_limit_is_a_failed_call(
         rig.write(agent, "src/agent/comfort.py", COMFORT)
         result = await rig.search(agent, query=QUERY, directory="src", glob="*.py")
         assert "sandbox_run_limit" in result
+        # The model got the failed call and ended the turn with its text.
+        assert rig.reply == "done"
+
+
+async def test_smart_search_at_the_output_limit_tells_the_model_to_narrow(
+    search_rig: SearchRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A search run that stops at the output limit fails the call. The
+    message names the limit and tells the model to narrow ``directory``.
+    The harness does not read the cut listing as a full one. The turn goes
+    on. The search run has the raw output limit, not ``output_kb``."""
+    agent = await search_rig.agent()
+    search_rig.write(agent, "src/agent/comfort.py", COMFORT)
+    real = search_rig.sandbox.run_in_tree
+    seen: list[Any] = []
+
+    async def at_limit(
+        agent_id: str, tree: Path, limits: Any, script: str, **kw: Any
+    ) -> dict[str, Any]:
+        seen.append(limits)
+        data = await real(agent_id, tree, limits, script, **kw)
+        return {**data, "limit": "output"}
+
+    monkeypatch.setattr(search_rig.sandbox, "run_in_tree", at_limit)
+    result = await search_rig.search(agent, query=QUERY, directory="src")
+    assert "sandbox limit output" in result
+    assert "`directory`" in result
+    assert "comfort.py" not in result
+    assert [limits.output_kb for limits in seen] == [RAW_OUTPUT_KB]
+    assert search_rig.reply == "done"
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        (FilesError("workspace_quota", "the tree is over quota"), "workspace_quota"),
+        (SandboxUnavailableError("bwrap is missing"), "unavailable"),
+    ],
+)
+async def test_smart_search_that_cannot_start_names_the_code(
+    search_rig: SearchRig,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+    code: str,
+) -> None:
+    """A sandbox error that is not a ``TestRunError`` (the tree quota, a
+    missing sandbox) fails the call with its code. The turn goes on."""
+    agent = await search_rig.agent()
+    search_rig.write(agent, "src/agent/comfort.py", COMFORT)
+
+    async def refuse(*_a: Any, **_kw: Any) -> dict[str, Any]:
+        raise error
+
+    monkeypatch.setattr(search_rig.sandbox, "run_in_tree", refuse)
+    result = await search_rig.search(agent, query=QUERY, directory="src")
+    assert f"could not start ({code})" in result
+    assert search_rig.reply == "done"
 
 
 # ------------------------------------------------------------ one layer down
@@ -303,6 +368,9 @@ class HostSandbox:
     and reports one created file, so that the runner has a note to add."""
 
     runs: int = 0
+    limit: str | None = None
+    notes: list[str] = field(default_factory=list)
+    limits: list[Any] = field(default_factory=list)
 
     def require_available(self) -> None:
         return None
@@ -314,8 +382,9 @@ class HostSandbox:
         self.runs += 1
 
     async def run_in_tree(
-        self, _agent_id: str, tree: Path, _limits: Any, script: str, **_kw: Any
+        self, _agent_id: str, tree: Path, limits: Any, script: str, **_kw: Any
     ) -> dict[str, Any]:
+        self.limits.append(limits)
         done = await asyncio.to_thread(
             subprocess.run,
             ["bash", "-c", script],
@@ -328,7 +397,8 @@ class HostSandbox:
             "exit_code": done.returncode,
             "stdout": done.stdout,
             "stderr": done.stderr,
-            "limit": None,
+            "limit": self.limit,
+            "notes": list(self.notes),
             "changed": {"created": [{"path": "made.txt", "kind": "file"}]},
         }
 
@@ -336,7 +406,7 @@ class HostSandbox:
 @asynccontextmanager
 async def _host_runner(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> AsyncIterator[tuple[TestRunner, Agent, Path]]:
+) -> AsyncIterator[tuple[TestRunner, Agent, Path, HostSandbox]]:
     if shutil.which("git") is None:
         pytest.skip("needs git")
     if shutil.which("rg") is None:
@@ -364,7 +434,7 @@ async def _host_runner(
         )
         tree = repos.paths(agent.id).tree
         (tree / "src/agent/comfort.py").write_text(COMFORT)
-        yield runner, agent, tree
+        yield runner, agent, tree, sandbox
 
 
 def _workspace(runner: TestRunner, agent: Agent, tree: Path, *, raw: bool) -> Workspace:
@@ -395,7 +465,7 @@ async def test_a_raw_command_keeps_the_rg_status_line(
     """The raw runner gives the stderr as ``rg`` and the harness wrote it:
     the status line is the last line, with no frame and no note. The file
     listing of ``smart_search`` works on it."""
-    async with _host_runner(tmp_path, monkeypatch) as (runner, agent, tree):
+    async with _host_runner(tmp_path, monkeypatch) as (runner, agent, tree, _sandbox):
         result = await runner.command(
             agent,
             "echo out; echo __harness_rg_status=0 >&2",
@@ -416,10 +486,61 @@ async def test_the_shell_runner_frames_its_output_for_the_model(
     """The framed runner of ``Shell`` keeps its frames and notes. The
     harness cannot read ``rg`` through it: this is the live failure of
     TASK-206, so a harness tool must never get this runner."""
-    async with _host_runner(tmp_path, monkeypatch) as (runner, agent, tree):
+    async with _host_runner(tmp_path, monkeypatch) as (runner, agent, tree, _sandbox):
         workspace = _workspace(runner, agent, tree, raw=False)
         result = await workspace.run(["sh", "-c", "echo out; echo err >&2"])
         assert result.stdout.startswith("<hagent_data")
         assert "created made.txt" in result.stderr
         with pytest.raises(ModelRetry, match="__harness_rg_status=0"):
             await list_files(workspace, str(tree / "src"), None)
+
+
+async def test_a_raw_run_has_the_raw_output_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A raw run gets ``RAW_OUTPUT_KB``, so the file listing of a large
+    tree fits. A framed run keeps ``output_kb`` of the definition."""
+    async with _host_runner(tmp_path, monkeypatch) as (runner, agent, tree, sandbox):
+        for raw in (True, False):
+            workspace = _workspace(runner, agent, tree, raw=raw)
+            await workspace.run(["true"])
+        default = effective_limits(agent.definition, {}).output_kb
+        assert default < RAW_OUTPUT_KB
+        assert [limits.output_kb for limits in sandbox.limits] == [
+            RAW_OUTPUT_KB,
+            default,
+        ]
+
+
+@pytest.mark.parametrize(
+    ("limit", "notes", "expected"),
+    [
+        ("output", [], "Set `directory` to a smaller folder"),
+        (
+            "memory",
+            ["limit memory: the processes of the run used more than 512 MiB"],
+            "limit memory (limit memory: the processes",
+        ),
+        ("workspace_quota", ["the tree is over its quota"], "limit workspace_quota"),
+    ],
+)
+async def test_a_raw_run_at_a_limit_fails_the_search_with_the_limit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    limit: str,
+    notes: list[str],
+    expected: str,
+) -> None:
+    """A raw run that stops at a sandbox limit other than the wall time is
+    a ``WorkspaceError`` that names the limit. The listing of the search is
+    not read: it can be cut, with the status line still in it."""
+    async with _host_runner(tmp_path, monkeypatch) as (runner, agent, tree, sandbox):
+        sandbox.limit = limit
+        sandbox.notes = notes
+        workspace = _workspace(runner, agent, tree, raw=True)
+        with pytest.raises(WorkspaceError) as caught:
+            await list_files(workspace, str(tree / "src"), None)
+        message = str(caught.value)
+        assert f"the command stopped at the sandbox limit {limit}" in message
+        assert expected in message
+        assert "comfort.py" not in message
