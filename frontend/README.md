@@ -53,6 +53,26 @@ To test the build with the app, run `npm run build`. The app serves
   `index.html` is relative.
 - Load data with TanStack Query. The change-event WebSocket
   (`src/events.ts`) invalidates the queries.
+- The query defaults are in `src/queryDefaults.ts` (TASK-185). A query
+  stays fresh for 10 seconds, so a screen that opens again sends no
+  request. The cache keeps the data of a closed screen for 30 minutes, so
+  the screen opens with that data at once and loads again in the
+  background. The change events and a reconnect of the socket mark the
+  queries stale, so the cache never hides a change. A screen shows
+  "Loading" only when the cache has no data for it.
+- `src/lazyScreens.ts` loads each screen that is not on the first view as
+  its own chunk: the Code view, the pipeline screens, the report, the
+  trace, the rules, Settings, a knowledge store, a skill and the new-agent
+  form. The router imports these screens only from that file. The chat
+  and the agents list stay in the main bundle. While a chunk loads, the
+  screen place shows `PagePending`: no text and no motion. When the
+  browser is idle after the first view, `preloadScreens` loads every
+  chunk.
+- The browser keeps the kind of each agent that it saw
+  (`hagent.agent-kinds` in `localStorage`, `src/api/prefetch.ts`). The
+  kind of an agent never changes. A screen that picks its view by the
+  kind (the chat, the Code tab, the workspace) uses `useAgentKind`, so it
+  shows its view before the agent request ends.
 - The agent changes its own definition. The Definition tab
   (`src/screens/definition/`) is a read-only view. The operator changes
   only the on/off state and the operator instructions of a code agent.
@@ -160,6 +180,19 @@ To test the build with the app, run `npm run build`. The app serves
   as plain text, except a post, which shows as Markdown as a reply does.
   The `pins` change events reload the pin queries. The agents list shows
   the open pins of all agents (`PinnedList`) and a badge on each agent.
+- The chat of a code agent loads each page of turns in the **brief
+  form** (`parts=brief`, TASK-185, `docs/api.md`): the prompt, thinking
+  and tool texts are short. The closed steps bar needs only the kinds,
+  the statuses, the times and the end of a cut result (`result_end`).
+  When the operator opens the steps bar of a brief turn, `TurnSteps` loads
+  the turn with the texts of the full list once
+  (`transcriptFullTurnQuery`), and shows the brief parts until it is
+  there. A running turn polls the turn route, so it is never brief.
+- The chat route starts the request of the newest turns together with the
+  agent request when the kind of the agent is known (`prefetchChat`).
+  With no known kind it waits for the agent: a pipeline agent never reads
+  the conversation. While the first page loads, the chat shows the
+  outline of two turns (`TurnsSkeleton`), not the word "Loading".
 - The chat loads the newest timeline page (the **head page**) with a key
   below `inspect`, so the `invocations` change events update it. While a
   message is queued or running, the head page also polls every 2 seconds.
