@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 15:41'
-updated_date: '2026-12-07 15:52'
+updated_date: '2026-12-07 15:59'
 labels:
   - cache
 dependencies:
@@ -50,4 +50,9 @@ Implemented on branch pin-upstream.
 - provider_calls.upstream (migration 20261207154655) from provider_details.downstream_provider (streamed, unstreamed, failed stream); inspect provider_calls[].upstream; trace cost table shows 'via <upstream>'.
 - Not covered: OpenRouter decisions API (raw /alpha/decisions body, no openrouter_provider) and embeddings.
 - Tests: test_providers_upstream.py, wire test in test_code_cache_prefix.py, test_settings toggle, test_inspect upstream; test_migration_failed_cost now compares only the old columns.
+
+Round 2 (review fixes):
+- The decisions API (/api/alpha/decisions) stays unpinned. It is the Jev decision endpoint. It does not serve anthropic/* chat models, and the cache problem of TASK-197 does not apply to it.
+- Added tests for the upstream of a failed stream and of an unstreamed call.
+- docs/api.md and the help text now say that a change applies from the next turn of each agent, and that a turn in progress keeps the old routing.
 <!-- SECTION:NOTES:END -->

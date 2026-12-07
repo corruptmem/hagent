@@ -784,7 +784,7 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   },
   openrouter_anthropic_first_party: {
     label: "Send Claude models on OpenRouter to Anthropic only",
-    help: "On: each OpenRouter call of an anthropic/* model goes to the first-party Anthropic API, with no fallback to another upstream provider such as Amazon Bedrock or Google Vertex. Each upstream has its own prompt cache, so one upstream keeps the cache of an agent in one place. When Anthropic is not available, the call fails. Off: OpenRouter selects the upstream. The trace of each call shows the upstream. The default is on.",
+    help: "On: each OpenRouter call of an anthropic/* model goes to the first-party Anthropic API, with no fallback to another upstream provider such as Amazon Bedrock or Google Vertex. Each upstream has its own prompt cache, so one upstream keeps the cache of an agent in one place. When Anthropic is not available, the call fails. Off: OpenRouter selects the upstream. A change applies from the next turn of each agent, without a restart. A turn in progress keeps the old routing. The trace of each call shows the upstream. The default is on.",
   },
   decision_models: {
     label: "",

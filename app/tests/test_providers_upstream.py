@@ -11,6 +11,7 @@ that the production chat model sends (streamed).
 from __future__ import annotations
 
 import copy
+import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -19,6 +20,7 @@ from hagent_app.providers.service import routing_settings
 from helpers.fake_providers import Reply, fixture, route
 from helpers.providers_env import ProvidersEnv
 from pydantic_ai import Agent
+from pydantic_ai.exceptions import ModelAPIError
 
 StartEnv = Callable[..., Awaitable[ProvidersEnv]]
 
@@ -124,3 +126,44 @@ async def test_the_meter_records_the_upstream(providers_env: StartEnv) -> None:
         "Amazon Bedrock",
     )
     assert (openai["provider"], openai["upstream"]) == ("openai", None)
+
+
+async def test_an_unstreamed_call_records_the_upstream(
+    providers_env: StartEnv,
+) -> None:
+    env = await providers_env()
+    env.fake.reply(
+        route("openrouter", "/chat/completions"),
+        _openrouter_reply("Amazon Bedrock"),
+    )
+    metered = env.component.chat_model("openrouter", OPUS, agent_id="a1")
+    metered.stream = False
+    await Agent(metered).run("Colour?")
+    assert env.fake.seen[-1].body.get("stream") is not True
+    (row,) = await env.calls()
+    assert row["upstream"] == "Amazon Bedrock"
+
+
+async def test_a_failed_stream_records_the_upstream(providers_env: StartEnv) -> None:
+    """The first chunk names the upstream. Then the stream fails. The failed
+    row keeps the upstream of the first chunk (``_record_failed_stream``)."""
+    env = await providers_env()
+    first = json.loads(
+        fixture("chat-openrouter-stream")["response_text"]
+        .split("\n\n")[0]
+        .removeprefix("data: ")
+    )
+    first["model"] = OPUS
+    first["provider"] = "Amazon Bedrock"
+    error = {"error": {"code": 502, "message": "Upstream error"}}
+    text = f"data: {json.dumps(first)}\n\ndata: {json.dumps(error)}\n\n"
+    env.fake.reply(
+        route("openrouter", "/chat/completions"),
+        Reply(text=text, headers={"content-type": "text/event-stream"}),
+    )
+    metered = env.component.chat_model("openrouter", OPUS, agent_id="a1")
+    assert metered.stream
+    with pytest.raises(ModelAPIError):
+        await Agent(metered).run("Colour?")
+    (row,) = await env.calls()
+    assert (row["status"], row["upstream"]) == ("error", "Amazon Bedrock")
