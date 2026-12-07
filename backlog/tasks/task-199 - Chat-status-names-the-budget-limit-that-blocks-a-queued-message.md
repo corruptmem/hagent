@@ -1,0 +1,27 @@
+---
+id: TASK-199
+title: Chat status names the budget limit that blocks a queued message
+status: To Do
+assignee: []
+created_date: '2026-12-07 15:44'
+labels:
+  - ui
+dependencies: []
+priority: medium
+ordinal: 242000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+A chat message to an agent that a daily budget hold blocks shows 'waiting for a turn'. The operator cannot see that a budget blocks it. Seen live on 2026-12-07: a message stayed queued while the agent and the installation daily budgets were spent.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 While the agent budget hold blocks the turn, the chat status of a queued message reads 'Waiting for more agent budget'
+- [ ] #2 While the installation budget hold blocks the turn, it reads 'Waiting for more installation budget' (installation wins when both hold)
+- [ ] #3 The status shows how much the next call needs and the spent and limit of that budget, and links to the budget setting
+- [ ] #4 The status returns to the normal text when the hold clears
+- [ ] #5 Wording is plain human text, not internal terms such as 'hold' or 'held by budget'; frontend and API tests cover both cases
+<!-- AC:END -->
