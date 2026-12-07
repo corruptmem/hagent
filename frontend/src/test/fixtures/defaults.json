@@ -161,6 +161,7 @@
       "use_thread_executor": true,
       "native_compaction": true,
       "cache_expiry_compaction": true,
+      "cold_cache_reset": true,
       "memory": true,
       "advisor": true,
       "background_tools": true,

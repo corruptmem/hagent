@@ -49,7 +49,7 @@ from hagent_app.providers.cache import CacheTable
 from hagent_app.providers.chat import MeteredModel, RequestShape
 from hagent_app.providers.config import ConfigKeySource, ProvidersConfig
 from hagent_app.providers.meter import Meter
-from hagent_app.providers.prices import PriceTable
+from hagent_app.providers.prices import PriceTable, TokenUsage
 from hagent_app.repos import brain
 from helpers.code import PLAIN_CAPABILITIES
 from pydantic_ai.messages import (
@@ -88,7 +88,6 @@ def _luna_costs(context: int, writes: int = 100_000) -> Costs:
         entry=entry,
         context=context,
         turn_writes=writes,
-        target=TARGET,
     )
 
 
@@ -101,9 +100,15 @@ def test_the_cost_model_compacts_a_large_history_only() -> None:
     large = _luna_costs(45_000)
     assert large.compact < large.nothing
     assert decide(large, reads_cache=True)
-    # At the target the next turn compacts on a cold cache: more to save.
+    # TASK-194: a cold request resets with no model call, so at the target
+    # the option ``nothing`` is a cache write as below it.
     full = _luna_costs(TARGET)
-    assert full.nothing - full.compact > large.nothing - large.compact
+    write = PriceTable().cost(
+        *LUNA,
+        TokenUsage(input_tokens=TARGET, cache_write_tokens=TARGET),
+        CacheTable().resolve(*LUNA, None),
+    )
+    assert full.nothing == write.usd
 
 
 def test_the_summary_path_never_compacts_before_the_expiry() -> None:
@@ -135,7 +140,6 @@ def test_the_cost_model_prices_the_longest_lifetime_of_the_form() -> None:
         entry=table.entry("openai", "gpt-5.5"),
         context=45_000,
         turn_writes=1000,
-        target=TARGET,
     )
     assert only.longer is None
 

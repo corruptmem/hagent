@@ -14,9 +14,10 @@ This module holds the parts that do not run a model:
   of the next turn with the price table of the meter (``PriceTable.cost``):
 
   - ``nothing``: the cache expires. The first request of the next turn
-    writes the cache for the whole context. When the context is at the
-    compaction target, the next turn compacts first, and that compaction
-    reads the context at the uncached price.
+    writes the cache for the whole context. Since TASK-194 the next turn
+    resets first (``code/cold_reset.py``) and writes less, so this number
+    is high. No cold request pays a compaction any more, so the option has
+    no compaction part.
   - ``compact``: a compaction now reads the context at the cached price and
     writes a compaction item (output tokens). The next turn writes the cache
     for the compacted context (``COMPACTED_TOKENS``, an estimate of the
@@ -129,12 +130,11 @@ def costs(  # noqa: PLR0913 - one argument for each input of the model
     entry: CacheEntry | None,
     context: int,
     turn_writes: int,
-    target: int,
 ) -> Costs:
     """The costs of the three options (module docstring). ``context`` is
     the context of the newest response in tokens, ``turn_writes`` the cache
-    write tokens of the last turn, ``target`` the compaction target of a
-    turn. Raise ``PriceUnknownError`` for a model with no price."""
+    write tokens of the last turn. Raise ``PriceUnknownError`` for a model
+    with no price."""
     after = min(context, COMPACTED_TOKENS)
     cached = TokenUsage(input_tokens=context, cache_read_tokens=context)
     item = TokenUsage(output_tokens=ITEM_TOKENS)
@@ -144,16 +144,8 @@ def costs(  # noqa: PLR0913 - one argument for each input of the model
         + _cost(prices, provider, model, item, cache)
         + _cost(prices, provider, model, write_after, cache)
     )
-    if context >= target:
-        # The next turn compacts first, on a cold cache.
-        nothing = (
-            _cost(prices, provider, model, TokenUsage(input_tokens=context), cache)
-            + _cost(prices, provider, model, item, cache)
-            + _cost(prices, provider, model, write_after, cache)
-        )
-    else:
-        write_all = TokenUsage(input_tokens=context, cache_write_tokens=context)
-        nothing = _cost(prices, provider, model, write_all, cache)
+    write_all = TokenUsage(input_tokens=context, cache_write_tokens=context)
+    nothing = _cost(prices, provider, model, write_all, cache)
     longer = _longer(entry, cache)
     if longer is None:
         return Costs(nothing, compact)

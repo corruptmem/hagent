@@ -219,6 +219,7 @@ from hagent_app.code.capabilities import (
     turn_capabilities,
 )
 from hagent_app.code.cli_channel import cli_calls
+from hagent_app.code.cold_reset import ColdCacheReset, known_window
 from hagent_app.code.compaction_steps import (
     CompactionSteps,
     ResetState,
@@ -1453,6 +1454,20 @@ class _History:
     # True when the operator started a new conversation and no turn of it
     # left a complete snapshot yet (TASK-88).
     new: bool = False
+    # The chat model that the run of the snapshot recorded (``META_MODEL``),
+    # or ``None``: a change of model busts the prompt cache (TASK-194).
+    model: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _Cold:
+    """The input of the cold cache reset of a turn (TASK-194): the cache
+    window of the chat model, and whether the previous run used another
+    model."""
+
+    agent_id: str
+    window: timedelta
+    model_changed: bool
 
 
 def _loop_checks() -> list[AbstractCapability[None]]:
@@ -2086,7 +2101,7 @@ class ConversationRunner:
         due, expires = due_window(found.last_answer, lifetime_window(metered.cache))
         if not in_window(self.parts.now(), due, expires):
             return None
-        priced = await self._priced(agent.id, metered, found, self._limit(agent, model))
+        priced = await self._priced(agent.id, metered, found)
         native = agent.definition.capabilities.native_compaction
         reads_cache = native and supports_native_compaction(model)
         if priced is None or not decide(priced, reads_cache=reads_cache):
@@ -2109,11 +2124,10 @@ class ConversationRunner:
         return model
 
     async def _priced(
-        self, agent_id: str, metered: MeteredModel, found: _Expiry, limit: int
+        self, agent_id: str, metered: MeteredModel, found: _Expiry
     ) -> Costs | None:
         """The cost model of ``found`` with the prices of the chat model, or
-        ``None`` for a model with no price or no cache lifetime. ``limit``
-        is the effective limit of the turns (``_limit``)."""
+        ``None`` for a model with no price or no cache lifetime."""
         cache = metered.cache
         if cache is None:
             return None
@@ -2136,7 +2150,6 @@ class ConversationRunner:
                 entry=self.parts.cache_table().entry(provider, name),
                 context=found.context,
                 turn_writes=int(writes),
-                target=limit,
             )
         except PriceUnknownError:
             return None
@@ -2380,6 +2393,7 @@ class ConversationRunner:
             plan=plan,
             operator=operator,
             guard=guard,
+            previous_model=history.model,
         )
         error: str | None = None
         request_id: str | None = None
@@ -2911,6 +2925,7 @@ class ConversationRunner:
         cache_compaction: bool = False,
         operator: str | None = None,
         guard: GuardHooks | None = None,
+        previous_model: dict[str, Any] | None = None,
     ) -> ModelAgent[None, str]:
         definition = agent.definition
         metadata = {
@@ -2980,6 +2995,9 @@ class ConversationRunner:
                 ceiling=self._ceiling(agent, chat),
                 native=native,
                 steps=steps,
+                cold=None
+                if cache_compaction
+                else self._cold(agent, chat, previous_model),
                 gauge=None
                 if cache_compaction
                 else self._gauge(agent.id, turn_id, limit),
@@ -3398,6 +3416,7 @@ class ConversationRunner:
         native: bool,
         ceiling: int | None = None,
         steps: CompactionSteps | None = None,
+        cold: _Cold | None = None,
         gauge: ContextGauge | None = None,
     ) -> list[AbstractCapability[None]]:
         """The context management of a turn (``code/context.py``), for the
@@ -3405,6 +3424,9 @@ class ConversationRunner:
 
         - ``ClampOversizedMessages``: the standing guard against one
           runaway part.
+        - ``ColdCacheReset`` with ``cold`` (TASK-194): a reset before a
+          request that would miss the prompt cache. Before the automatic
+          compaction, so that a cold request resets with no model call.
         - The automatic compaction at ``limit``: at the provider for a model
           that compacts on demand (``native_compaction``), else
           ``ResetCompaction`` (TASK-167). The reset points the model at
@@ -3422,6 +3444,17 @@ class ConversationRunner:
         until the context passes ``ceiling``."""
         out: list[AbstractCapability[None]] = [clamp()]
         state = ResetState()
+        if cold is not None:
+            out.append(
+                ColdCacheReset(
+                    reset=self._reset(work_log, steps, state),
+                    window=cold.window,
+                    # The clock at each call: a test sets ``parts.now`` later.
+                    clock=lambda: self.parts.now(),  # noqa: PLW0108
+                    model_changed=cold.model_changed,
+                    label=cold.agent_id,
+                )
+            )
         if native and supports_native_compaction(model):
             out.extend(native_compaction(limit))
         else:
@@ -3445,6 +3478,26 @@ class ConversationRunner:
             out.append(ReportContextUsage(fallback_context_window=window))
             out.append(gauge)
         return out
+
+    def _cold(
+        self, agent: Agent, chat: Model, previous: dict[str, Any] | None
+    ) -> _Cold | None:
+        """The input of the cold cache reset of a turn (TASK-194), or
+        ``None``: the setting ``capabilities.cold_cache_reset`` is off, or
+        the chat model has no known cache lifetime. ``previous`` is the chat
+        model of the run that the turn continues."""
+        if not agent.definition.capabilities.cold_cache_reset:
+            return None
+        metered = _metered(chat)
+        window = None if metered is None else known_window(metered.cache)
+        if window is None:
+            return None
+        current = agent.definition.models.chat
+        changed = previous is not None and (
+            previous.get("provider"),
+            previous.get("model"),
+        ) != (current.provider, current.model)
+        return _Cold(agent.id, window, changed)
 
     def _reset(
         self,
@@ -3589,7 +3642,7 @@ class ConversationRunner:
             cursor = 0
         if start is not None and _turn_of(record) <= start:
             return _History([], cursor, new=True)
-        return _History(messages, cursor)
+        return _History(messages, cursor, model=_run_model(record.metadata))
 
     async def _newest_complete(
         self, agent_id: str, *, warn: bool = False

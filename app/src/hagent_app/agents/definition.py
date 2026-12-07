@@ -703,6 +703,7 @@ class Capabilities(_Model):
     use_thread_executor: bool = True
     native_compaction: bool = True
     cache_expiry_compaction: bool = True
+    cold_cache_reset: bool = True
     memory: bool = True
     advisor: bool = True
     background_tools: bool = True

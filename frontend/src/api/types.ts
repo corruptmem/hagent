@@ -418,6 +418,7 @@ export interface Capabilities {
   use_thread_executor: boolean;
   native_compaction: boolean;
   cache_expiry_compaction: boolean;
+  cold_cache_reset: boolean;
   memory: boolean;
   advisor: boolean;
   background_tools: boolean;

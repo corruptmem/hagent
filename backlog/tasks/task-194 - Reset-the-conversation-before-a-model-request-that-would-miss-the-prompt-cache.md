@@ -1,9 +1,11 @@
 ---
 id: TASK-194
 title: Reset the conversation before a model request that would miss the prompt cache
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-07 09:13'
+updated_date: '2026-12-07 09:30'
 labels:
   - feature
 dependencies: []
@@ -28,3 +30,20 @@ A code agent conversation that resumes after its prompt cache expired pays a ful
 - [ ] #7 Tests cover: expired cache resets for a chat turn and for a trigger turn, warm cache does not reset, model change resets, setting off does not reset, a request inside a turn after the window resets
 - [ ] #8 design-code-first.md and the changelog describe the rule in ASD-STE100 style
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. New capability ColdCacheReset (code/compaction_steps.py or own module): a before_model_request hook on each request of a turn. It finds the time of the last request that wrote or read the cache (refusal.last_answer_at of the history) and the cache window of the request model (refusal.cache_window). Cold when now >= last + window - margin (30 s, precompaction.LATEST). Model change: the previous run's META_MODEL (provider, model) differs from the turn model; checked on the first request of the run only.
+2. On a cold request it runs the turn's StepsResetCompaction as a strategy (no model call, same notice, kept messages, focus carry, steps file), with a cause sentence in the notice so the transcript shows it. Same span and reclaim record as the harness reset. Skips when nothing would be removed or nothing is new since the last reset.
+3. Wire it in ConversationRunner._compaction for turns only (not the cache expiry compaction run, not helper agents). Flag capabilities.cold_cache_reset (default on): definition, api.md, frontend types/help/fixture.
+4. precompaction.costs: drop the cold-cache compaction branch; nothing = a cache write of the reset shape. Keep the warm pre-expiry native compaction.
+5. Tests: chat and trigger turn after expiry reset, warm no reset, model change resets, flag off no reset, a request in a turn after the window resets; cost model test update.
+6. design-code-first.md 11.3 and 19.1, changes/TASK-194.md, report.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Built code/cold_reset.py (ColdCacheReset): a before_model_request check on each request of a turn; causes expired (last_answer_at + cache window - 30 s margin) and model_changed (META_MODEL provider/model of the previous run, first request of the run only). Runs the turn StepsResetCompaction as a strategy with a cause sentence in the notice. Not on the cache expiry compaction run; not for a model with no known cache lifetime. Flag capabilities.cold_cache_reset. precompaction.costs: cold-cache compaction branch and the target argument removed. Tests: app/tests/test_code_cold_reset.py (13).
+<!-- SECTION:NOTES:END -->

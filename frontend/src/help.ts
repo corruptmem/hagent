@@ -387,6 +387,10 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Compaction before the cache expires",
     help: "Code agents only. When no turn is due before the provider prompt cache of the conversation expires, the app compacts the conversation shortly before that time. The compaction reads the history at the cached price, so the next turn starts from a smaller history. The app compacts only when its cost model says that this costs less, and only with provider compaction. The call counts against the agent budget. The chat shows a note on the turn. On by default.",
   },
+  "capabilities.cold_cache_reset": {
+    label: "Reset before a cold request",
+    help: "Code agents only. Before a model request that would not read the prompt cache of the conversation, the app clears the history down to the current turn. This happens after the cache expired or when the turn runs on another model. The reset makes no model call, and the agent finds its earlier work in its work log. The chat shows the reset with its cause. On by default.",
+  },
   "capabilities.memory": {
     label: "Memory notebook",
     help: "Code agents only. Memory tools keep a notebook in knowledge/memory/ of the working tree. Each write goes through the tool executor. A short part of MEMORY.md goes into each turn. On by default.",
