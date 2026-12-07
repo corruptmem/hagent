@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.63
+
+- Providers: each OpenRouter call of an `anthropic/*` model now goes to the first-party Anthropic API only, with no fallback to another upstream provider. One upstream keeps the prompt cache of an agent in one place. When the Anthropic API is not available, the call fails. The setting "Send Claude models on OpenRouter to Anthropic only" (`openrouter_anthropic_first_party`, default on) turns this off. Other models and the OpenAI provider are unchanged.
+- Trace: each provider call now shows the upstream provider that OpenRouter named for it (`upstream` in the inspect API), for example "Anthropic" or "Amazon Bedrock".
+
 ## 0.5.62
 
 - Code agents: a reset now puts the prompts of the current turn before its notice. The instructions then stay at the start of the system prompt, and the next request reads them from the prompt cache. Before, each reset changed the start of the system prompt, and the next request read only the tool definitions from the cache.
