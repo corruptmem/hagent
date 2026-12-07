@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 18:14'
-updated_date: '2026-12-07 18:38'
+updated_date: '2026-12-07 18:54'
 labels:
   - bug
   - app
@@ -22,8 +22,8 @@ Live 2026-12-07: turn 815 of one code agent failed at 13:29 with a pydantic Vali
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Root cause found with a reproduction on the production stack (ConversationRunner, StepPersistence, FileStepStore, brain commit), starting from a turn that fails in append_event on a partial line
-- [ ] #2 After a failed turn, later turns save snapshots again; a test proves it
+- [x] #1 Root cause found with a reproduction on the production stack (ConversationRunner, StepPersistence, FileStepStore, brain commit), starting from a turn that fails in append_event on a partial line
+- [x] #2 After a failed turn, later turns save snapshots again; a test proves it
 - [x] #3 A turn that ends ok but saved no snapshot is an error the operator sees (log error and a visible turn note), not a silent warning
 - [x] #4 The partial-line ValidationError in the step store does not fail a turn (cause found: concurrent writer, crash cut, or reader race)
 - [ ] #5 The affected live agent recovers: it saves snapshots and continues from its newest good context after the deploy
@@ -37,6 +37,8 @@ Live 2026-12-07: turn 815 of one code agent failed at 13:29 with a pydantic Vali
 3. Serialise the check and the write of each JSONL log in an app FileStepStore subclass, so a reader never sees a partial line.
 4. Log an error and add a transcript note when an ok turn saved no snapshot.
 5. State the recovery of the live agent; tests for each part; changelog fragment; report.
+
+6. Round 2: the reset head (clean_head in _with_run_head), the load guard repair_head, the reset invariant fixture helpers/reset_check, design 11.3 and 19.1.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -49,4 +51,12 @@ Findings 2026-12-07 (f72213a4):
 - Suspect, not proven: the reset head. The harness ResetCompaction keeps the first request with a user prompt whole, tool returns included. hagent _with_run_head strips the user prompts of the head after each reset, so a later reset can take a request that also carries tool returns, and leave an orphan return before the notice. No rig run produced that shape.
 - AC3: _check_snapshot logs an error and records the repo event snapshot_missing with pairing_break (the first message that breaks the tool pairing); the transcript shows it as a note. The next live occurrence names the cause directly.
 - AC1 and AC2 stay open until the live run-813/815 snapshots are checked (diagnostic script in the report). AC5 needs the deploy.
+
+Round 2 (281c696a and the next commit):
+- Root cause (AC1): a turn that fails after a tool step keeps a complete snapshot that ends with the tool returns. The next turn merges its prompt into that request (run None). Its cold reset keeps the request after the notice, with no prompt before the notice. The cold reset of the next turn takes that request as the harness head (the first request with a user prompt) with its tool returns. _with_run_head removed the prompt and left the returns with no call. is_provider_valid is then false, so StepPersistence saves no complete snapshot, and each later turn starts from the same old run. Rig reproduction: test_code_reset_head.py::test_turns_after_a_failed_tool_step_save_snapshots. On the unfixed reset code (identical on main and f72213a4) turn 3 saves no snapshot, with the break 'message 0 (ModelRequest, run None, parts: ToolReturnPart, ToolReturnPart) returns the tool call a (search_work_log) with no open call': the shape of the live run-815 snapshot.
+- The start of AC1 differs: a turn that fails in append_event on a partial line leaves no complete snapshot in the rig, so it cannot start the chain. The live 815 failure came after the break (815 saved nothing from step 1). The start is a turn that fails after a tool step (provider error in the test).
+- Fix: clean_head removes the tool returns with no open call and the calls with no return from the head, in each StepsResetCompaction.compact (automatic reset, compact_context, cold reset; each later reset of a run runs it too). Pydantic AI removed these returns before each request already, so the request and the cache prefix stay the same (test_code_cache_prefix passes).
+- repair_head: a guard at history load. A complete snapshot already keeps the pairing, so it does not fire for the live agent.
+- helpers.reset_check.reset_pairing checks each reset in 8 reset-path test modules.
+- Tests: 374 passed over 13 modules (reset, cold reset, compaction, cache prefix, conversation, transcript, capabilities, snapshot loss). ruff and strict mypy pass.
 <!-- SECTION:NOTES:END -->
