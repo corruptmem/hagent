@@ -19,6 +19,7 @@ from hagent_app.code.cold_reset import (
     cold_cause,
     known_window,
 )
+from hagent_app.code.compaction_steps import TURN_PROMPT_NOTE
 from hagent_app.code.refusal import last_answer_at
 from hagent_app.code.transcript import build_parts
 from hagent_app.code.wakes import Wake
@@ -223,6 +224,32 @@ async def test_an_expired_cache_resets_before_the_first_request(
     assert _notices(history.messages) == [notice]
     [marker] = [p for p in build_parts(history.messages) if p["kind"] == "compaction"]
     assert (marker["source"], marker["text"]) == ("reset", notice)
+
+
+async def test_the_cold_reset_notice_agrees_with_the_prompt_position(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-197 review S1: a cold reset at the start of a turn keeps the
+    turn prompt in the newest messages, after the notice. The notice says
+    that the reset kept the prompt, and makes no claim about its position
+    that the request contradicts."""
+    _install(rig, monkeypatch)
+    agent = await rig.agent(capabilities=_on())
+    sent = await _two_turns(rig, agent, timedelta(hours=2))
+    [notice] = _notices(sent)
+    assert TURN_PROMPT_NOTE.strip() in notice
+    assert "before this notice" not in notice
+    assert "follow this notice" not in notice
+    # The prompt is in the request, after the notice.
+    texts = [
+        str(getattr(p, "content", ""))
+        for m in sent
+        if isinstance(m, ModelRequest)
+        for p in m.parts
+    ]
+    at_notice = next(i for i, t in enumerate(texts) if "work log" in t)
+    at_prompt = next(i for i, t in enumerate(texts) if "<hagent_chat>second<" in t)
+    assert at_prompt > at_notice
 
 
 async def test_a_warm_cache_does_not_reset(
