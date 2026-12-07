@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.65
+
+- Code agents: a background tool no longer fails a turn with "EOF while parsing a string". The step store wrote a line of `events.jsonl` or `tool_effects.jsonl` outside its lock. So a check from another thread could read half a line. Now one lock of the run covers each check, write and read of these logs, and each snapshot save.
+- Code agents: a turn that ends ok but saves no complete snapshot of the conversation is now an error. The app logs it and records the repository event `snapshot_missing`. The chat shows a note on the turn: the next turn continues from an older turn. The note gives the first message where the history breaks the pairing of tool calls and tool results. Before, such turns were silent, and the agent lost the context of each of them.
+- Code agents: an agent no longer stops saving its conversation after a failed turn and two resets before a cold request. A failed turn after a tool step leaves a snapshot that ends with tool results. The next turn merges its prompt into them. A later reset kept these tool results at the start of the history without their tool calls. Each later turn then saved no snapshot and started again from the same old turn. Now the reset removes these tool results, so an affected agent saves its conversation again after the update. The turns since the break left no snapshot, so the agent continues from its last saved turn. The work log still holds their tool calls.
+
 ## 0.5.64
 
 - Code agents: `smart_search` works again. Since 0.5.12, each call failed with "ripgrep failed: `__harness_rg_status=0`". Each command of the turn workspace put its output in a `hagent_data` frame. It also added the notes of the app after the error output. The harness reads the exit status of `rg` from the last line of the error output. So the harness read each search as a failure. Now the turn workspace gives the raw output of a command to a harness tool. Only `run_command` frames the output for the model. A search run has an output limit of 1 MiB, so a file listing of a large tree fits. A search that cannot start or that stops at a sandbox limit now fails only the call, not the whole turn. The error names the code or the limit, for example `sandbox_run_limit` or `workspace_quota`.
