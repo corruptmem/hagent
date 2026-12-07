@@ -1,9 +1,11 @@
 ---
 id: TASK-192
 title: 'App: memory leak of brain file bytes in the brain commit'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-07 02:33'
+updated_date: '2026-12-07 02:53'
 labels:
   - performance
   - app
@@ -25,3 +27,25 @@ The app process grows about 200 to 350 MB per hour (324 MB at 19:15, 1.2 GB RSS 
 - [ ] #2 Other unbounded growth in the tracemalloc report is checked and fixed or explained
 - [ ] #3 Live: app RSS stays flat (within 100 MB) over 6 hours of normal agent work
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Reproduce: run many brain commits on a realistic tree with tracemalloc and look for retained tree.py bytes.
+2. Find the live-only retainer: stall sampler frames, stored exceptions or log records, git timeouts, in-flight reads.
+3. Remove the retaining reference; cap the os.read buffer at the file size.
+4. Regression test: many brain commits under the live condition keep the traced tree.py bytes near zero.
+5. Check the other growth entries (step_persistence store, HA client JSON, traceback/linecache) and the glibc arena growth.
+6. Changelog fragment, report.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Findings (2026-12-07):
+- No retaining reference found. Local tests: 20 full brain commits, a cancel during hash-object, and a git timeout in _tree_with each leave no traced tree.py bytes alive, before and after gc.collect().
+- The 116 MB / 265 blocks in the live report match one full brain read of one agent in flight (a full commit read every brain file and held all bytes until the last hash-object). The conversation.py entries of the same report show a _commit_brain in progress (_save_brain -> _commit_brain -> _newest_complete). One snapshot cannot tell in-flight from retained; a second live report confirms it.
+- Fix 1: brain.files skips files that main holds with the same blob ID (mode 100644). A full commit now keeps and hashes only new and changed files. The byte bound still counts every file read. gone is computed from found plus same.
+- Fix 2: MALLOC_MMAP_THRESHOLD_=131072 in the s6 run script. Local test (3 concurrent agents, 50 runs x 5 files): exact-size reads of 200-900 KB in threads give 760 MB RSS with 0 B traced; with the fixed threshold 123 MB. MALLOC_ARENA_MAX=2 alone: 650 MB.
+- AC2: step_persistence and conversation.py entries are in-flight snapshot loads; ha/client JSON is the state cache (bounded by entities); traceback/linecache is bounded by source files; PartCache and work_log caches are bounded.
+<!-- SECTION:NOTES:END -->

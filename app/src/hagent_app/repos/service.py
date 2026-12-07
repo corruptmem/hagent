@@ -171,6 +171,33 @@ def _env_of(approved: dict[str, bytes]) -> EnvFiles:
     return EnvFiles(approved[PYPROJECT], approved[LOCK])
 
 
+async def _brain_of_main(git: Git) -> tuple[set[str], dict[str, str]]:
+    """The brain paths of ``main``, and the git object ID of each regular
+    file among them (mode 100644, the mode of each brain commit)."""
+    out = await git.run(
+        "ls-tree",
+        "-r",
+        "-z",
+        "--full-tree",
+        BRANCH_REF,
+        "--",
+        f":(literal){brain.BRAIN_DIR}",
+    )
+    tracked: set[str] = set()
+    known: dict[str, str] = {}
+    for item in out.split(b"\0"):
+        meta, sep, raw = item.partition(b"\t")
+        if not sep:
+            continue
+        path = raw.decode("utf-8", "surrogateescape")
+        tracked.add(path)
+        mode, _, rest = meta.partition(b" ")
+        kind, _, sha = rest.partition(b" ")
+        if mode == b"100644" and kind == b"blob" and sha:
+            known[path] = sha.decode()
+    return tracked, known
+
+
 def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -512,29 +539,20 @@ class RepoService:
         async with self._lock(agent_id):
             if await git.head() is None:
                 return None
-            read = await asyncio.to_thread(brain.files, paths.tree, runs)
+            tracked, known = await _brain_of_main(git)
+            # The read keeps only the bytes that main lacks (TASK-192): a
+            # full commit reads each brain file, and most of them do not
+            # change from one turn to the next.
+            read = await asyncio.to_thread(brain.files, paths.tree, runs, known)
             found = read.found
             if runs is not None:
                 sha = await git.commit_files(APP, message, found, removed=[])
                 if read.skipped:
                     await self._record_skipped(agent_id, read.skipped)
                 return sha
-            out = await git.run(
-                "ls-tree",
-                "-r",
-                "-z",
-                "--name-only",
-                "--full-tree",
-                BRANCH_REF,
-                "--",
-                f":(literal){brain.BRAIN_DIR}",
-            )
-            tracked = {
-                n.decode("utf-8", "surrogateescape") for n in out.split(b"\0") if n
-            }
             # A path that the read refused stays in main: only a path that
             # the tree no longer has leaves it.
-            gone = tracked - set(found)
+            gone = tracked - set(found) - read.same
             removed = sorted(
                 await asyncio.to_thread(
                     lambda: [p for p in gone if brain.missing(paths.tree, p)]
