@@ -1,9 +1,10 @@
 ---
 id: TASK-66.8.5
 title: Approval rules for the tree and shell tool groups
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-28 23:12'
+updated_date: '2026-12-07 16:33'
 labels:
   - code-first
 dependencies: []
@@ -28,3 +29,15 @@ The conversation of a code agent has the file tools (tree.*) and run_command (sh
 - [ ] #3 The management UI (frontend) can show and edit these rules
 - [ ] #4 The help text and docs/api.md describe the new groups
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Obsolete: TASK-159 removed approval rules (design 7.1). Nothing to build.
+<!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Closed as obsolete; TASK-159 removed approvals.
+<!-- SECTION:FINAL_SUMMARY:END -->
