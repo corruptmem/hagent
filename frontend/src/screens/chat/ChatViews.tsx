@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
+import { useEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
 import { agentQuery } from "../../api/queries";
-import { Icon } from "../../components/ui";
+import { Icon, NarrowBox, useModalFocus } from "../../components/ui";
 import { DefinitionView } from "../definition/DefinitionView";
 import { Permissions } from "../inspect/Permissions";
 import { Triggers } from "../inspect/Triggers";
@@ -9,27 +10,32 @@ import { Outputs } from "../outputs/Outputs";
 import { SkillsList } from "../skills/SkillsList";
 import { GoalTab } from "./GoalTab";
 import { PlanTab } from "./Plan";
-import { INLINE_VIEWS, VIEW_TITLE, type ChatView } from "./views";
+import { VIEW_TITLE, type ChatView } from "./views";
 
 // The views and the actions of the slash commands (TASK-161). A view is
 // local to the operator: the chat sends nothing to the agent.
 
-/** The open view: inline above the chat, or in a sheet for an editor. */
+/**
+ * The open view (TASK-183). `docked`: a side panel next to the chat, which
+ * stays usable. Else a full-screen modal. Both close on Escape and with
+ * the close button, and give the focus back when they close.
+ */
 export function ChatViewPanel({
   agentId,
   view,
+  docked,
   output = null,
   onOutput,
   onClose,
 }: {
   agentId: string;
   view: ChatView;
+  docked: boolean;
   /** The selected output of the outputs view (`?output=`). */
   output?: string | null;
   onOutput: (output: string | null) => void;
   onClose: () => void;
 }) {
-  const inline = INLINE_VIEWS.has(view);
   const agent = useQuery(agentQuery(agentId));
   const body = (() => {
     switch (view) {
@@ -66,52 +72,104 @@ export function ChatViewPanel({
         return <SkillsList />;
     }
   })();
-  const head = (
+  const title = VIEW_TITLE[view];
+  return docked ? (
+    <SidePanel key={view} title={title} onClose={onClose}>
+      {body}
+    </SidePanel>
+  ) : (
+    <ViewModal key={view} title={title} onClose={onClose}>
+      {body}
+    </ViewModal>
+  );
+}
+
+function ViewHead({ title, onClose }: { title: string; onClose: () => void }) {
+  return (
     <header className="view-head">
       <span className="view-slash" aria-hidden="true">
         /
       </span>
-      <h2>{VIEW_TITLE[view]}</h2>
-      <span className="meta">Only you see this.</span>
+      <h2 tabIndex={-1}>{title}</h2>
       <button
         type="button"
         className="ghost icon-only"
-        aria-label={`Close ${VIEW_TITLE[view]}`}
+        aria-label={`Close ${title}`}
         onClick={onClose}
       >
         <Icon name="cross" size={16} />
       </button>
     </header>
   );
-  if (inline)
-    return (
-      <section className="chat-view" aria-label={`/${view}`}>
-        {head}
-        <div className="chat-view-body">{body}</div>
-      </section>
-    );
+}
+
+/**
+ * The side panel. It is not modal: the focus moves to its title when it
+ * opens, and the Tab key can leave it. When it closes, the focus goes back
+ * to the element that had it before (the composer).
+ */
+function SidePanel({
+  title,
+  onClose,
+  children,
+}: {
+  title: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const previous = document.activeElement;
+    ref.current?.querySelector<HTMLElement>("h2")?.focus();
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected)
+        previous.focus();
+    };
+  }, []);
   return (
-    <div
-      className="sheet-scrim"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+    <aside
+      ref={ref}
+      className="chat-side"
+      aria-label={title}
+      onKeyDown={(e: KeyboardEvent) => {
+        if (e.key === "Escape") {
+          e.stopPropagation();
+          onClose();
+        }
       }}
     >
-      <section
-        className="sheet"
-        role="dialog"
-        aria-modal="true"
-        aria-label={VIEW_TITLE[view]}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") {
-            e.stopPropagation();
-            onClose();
-          }
-        }}
-      >
-        {head}
-        <div className="sheet-body">{body}</div>
-      </section>
-    </div>
+      <ViewHead title={title} onClose={onClose} />
+      <div className="chat-side-body">
+        <NarrowBox.Provider value>{children}</NarrowBox.Provider>
+      </div>
+    </aside>
+  );
+}
+
+/** The full-screen modal of a narrow window. It keeps the focus inside. */
+function ViewModal({
+  title,
+  onClose,
+  children,
+}: {
+  title: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLElement>(null);
+  const onKeyDown = useModalFocus(ref, onClose);
+  return (
+    <section
+      ref={ref}
+      className="view-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+      tabIndex={-1}
+      onKeyDown={onKeyDown}
+    >
+      <ViewHead title={title} onClose={onClose} />
+      <div className="view-modal-body">{children}</div>
+    </section>
   );
 }

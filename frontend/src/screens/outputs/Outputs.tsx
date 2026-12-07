@@ -9,10 +9,9 @@ import { NOTES } from "../../help";
 import {
   EmptyState,
   Loading,
-  PHONE_QUERY,
   StatusChip,
   TableWrap,
-  useMediaQuery,
+  usePhoneLayout,
 } from "../../components/ui";
 import { InvocationLink } from "../inspect/common";
 import { when } from "../inspect/format";
@@ -51,7 +50,7 @@ export function Outputs({
 }) {
   const agent = useQuery(agentQuery(agentId));
   const outputs = useQuery(outputStatesQuery(agentId));
-  const phone = useMediaQuery(PHONE_QUERY);
+  const phone = usePhoneLayout();
   const definition = agent.data?.definition;
   const code = definition?.kind === "code";
   const items = outputs.data?.items ?? [];

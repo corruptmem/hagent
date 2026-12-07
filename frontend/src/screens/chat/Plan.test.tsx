@@ -192,7 +192,7 @@ describe("/plan view", () => {
     renderApp(`/agents/${AGENT_ID}/chat?view=plan`);
     const plan = await screen.findByRole("region", { name: "Plan" });
     expect(within(plan).getByText("Check a week")).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "/plan" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Plan" })).toBeInTheDocument();
     expect(calls.some((c) => c.path.includes("/conversation/goal"))).toBe(
       false,
     );

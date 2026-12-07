@@ -566,10 +566,22 @@ command never goes to the agent.
 - Type "/" to open the palette. The palette groups the commands (Look,
   Configure, Mode, Context). The arrow keys move, Enter or Tab runs,
   Escape clears.
-- A **view** command opens a view. `/goal`, `/outputs` and `/triggers`
-  open inline above the chat. `/definition`, `/permissions`,
-  `/knowledge` and `/skills` open in a sheet. The route keeps the view in
+- A **view** command opens a view. The route keeps the view in
   `?view=`. The views use the screen components of the old tabs.
+- A **side panel** is a panel right of the chat. It does not cover the
+  chat: the operator can read, type and send while it is open (TASK-183).
+  A window of 1000 px or wider shows each view in a side panel
+  (`SIDE_PANEL_QUERY` in `src/screens/chat/views.ts`). The chat needs
+  about 560 px for its composer toolbar, and the panel needs at least
+  420 px. The panel is 42 % of the window, from 420 px to 720 px. When it
+  opens, the focus moves to its title. Escape or the close button closes
+  it, and the focus goes back to the composer.
+- A narrower window shows each view as a full-screen modal. The modal
+  keeps the focus inside. Escape or the close button closes it, and the
+  focus goes back.
+- A view in the side panel takes its phone layout: `NarrowBox` makes
+  `usePhoneLayout` true, and the panel body is a CSS container for the
+  `@container (max-width: 720px)` rules.
 - An **action** command runs at once: `/shadow`, `/enable` and, for a
   pipeline agent, `/review`. `/live`, `/disable` and `/compact` ask
   first. One status line shows the result.
@@ -696,8 +708,19 @@ and notes are not steps.
 
 The composer is one rounded box: the text on top, the toolbar under it.
 The toolbar has "/" (the command palette), the model chip, the context
-ring with its percentage, and the round send button. Ctrl+Enter
-(Cmd+Enter on a Mac) sends; the placeholder and the send tooltip say so.
+ring with its percentage, and the round send button.
+
+- Enter sends. Shift+Enter starts a new line (TASK-183). Ctrl+Enter
+  (Cmd+Enter on a Mac) also sends.
+- Enter does not send while an input method (IME) composes a word. An
+  IME is the system tool that builds characters from keys, for example
+  for Japanese. Enter then picks the word.
+- On a touch device with no mouse (`(hover: none) and (pointer: coarse)`),
+  Enter starts a new line and the send button sends. An on-screen
+  keyboard has no Shift+Enter, and phone chat apps use this rule.
+- Enter does nothing when the send button is off.
+- The send tooltip and the screen-reader help (`NOTES.chatComposer`,
+  `NOTES.chatComposerTouch`) say the rule of the device.
 
 ### Code view
 
