@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 02:33'
-updated_date: '2026-12-07 03:04'
+updated_date: '2026-12-07 09:31'
 labels:
   - performance
   - app
@@ -50,4 +50,10 @@ Findings (2026-12-07):
 - AC2: step_persistence and conversation.py entries are in-flight snapshot loads; ha/client JSON is the state cache (bounded by entities); traceback/linecache is bounded by source files; PartCache and work_log caches are bounded.
 
 Round 2 (review fixes): the file bound of brain.files counts the files in same too (B1, it was bypassed by the known-blob shortcut). The mmap threshold is a candidate measure, not a proven cause (S1): local probes with the shipped read path show flat RSS with and without it. New tests: file bound with same files, path in main with mode 100755 or 120000, batch commit with runs, SHA-256 repository. S2 (_newest_complete per commit) is a separate task.
+
+Live check after 0.5.60 (2026-12-07): app RSS 242 MB at 03:11, 382 MB at 04:12, then 365-367 MB from 04:18 to 04:30. Tracemalloc 04:13-04:30: Python allocations still live grew 2.5 MB. Largest growth: AgentDefinition validation in a worker thread (agents/store.py via definition.py) and decoded HA websocket messages (ha/client.py). Both grow by about 1-2 MB per hour, so they do not explain the RSS rise. AC3 (RSS flat over 6 h) stays open.
+
+06:31 UTC: app RSS 405 MB plus 7 MB swap (about 22 MB per hour since 04:30, against about 280 MB per hour before 0.5.60). No loop stall since 03:11; max lag 0.48 s. Host swap 1396/1888 MB, almost all outside the app.
+
+09:31 UTC (6 h 20 min after restart): app RSS 445 MB plus 4 MB swap. Growth rate: 22 MB/h (04:30-06:31), 12 MB/h (06:31-09:31). From 03:11: +207 MB, so AC3 (within 100 MB over 6 h) is not met strictly; after the first-hour warm-up (04:30 onwards) +82 MB over 5 h. No loop stall since 03:11, max lag 0.48 s. Next step if growth continues: a native heap report (malloc_info / smaps_rollup of the app) in diagnostics.
 <!-- SECTION:NOTES:END -->
