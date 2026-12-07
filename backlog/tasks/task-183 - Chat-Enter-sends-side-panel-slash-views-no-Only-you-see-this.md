@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 01:12'
-updated_date: '2026-12-07 01:33'
+updated_date: '2026-12-07 02:16'
 labels:
   - frontend
   - ui
@@ -42,4 +42,13 @@ Three chat UX changes. (1) In the chat composer, Enter sends the message and Shi
 
 <!-- SECTION:NOTES:BEGIN -->
 Implemented: Enter sends (Shift+Enter new line, IME guard, touch-only devices keep Enter as new line), side panel from 1000 px with phone layout inside (NarrowBox context + @container rules), full-screen modal below with focus trap (useModalFocus, shared with Dialog), note removed. npm run check passes (600 tests). Harness: 88 entries at 390/1024/1440, no overflow, no small targets, no missed taps.
+
+Fix round after review (commits df6cf18d, b592a9dc on ui-batch):
+- B1: ChatViews renders one ViewBox element at all widths. docked changes only classes, role (complementary or dialog), aria-modal and the focus trap (useModalFocus has an enabled flag). A resize across 1000 px keeps the view, its unsaved input and the focus. Test: edit in /definition survives 1440 -> 999 -> 1440 px, same element, focus kept.
+- S2: the toggletip handles Escape in a capture listener and calls preventDefault. The panel and the modal ignore a handled Escape. Tests at 1440 and 390 px.
+- S3: Triggers and KnowledgeList show cards (usePhoneLayout: phone or NarrowBox). Breakable puts <wbr> after '.' and '_' in entity IDs. Card links are 44 px at phone width.
+- S4: the side panel keeps the focus in the composer when the composer opened it. A visually hidden status region announces the panel. A link still moves the focus to the panel title. Escape in the composer with no palette closes the side panel. Tests.
+- N2: Alt+Enter adds a new line, as Shift+Enter does. Test.
+- Fonts: src/theme/fonts.css replaces the fontsource CSS imports (all subsets, font-display optional). index.html preloads the Latin Inter file. Cold CLS of a 300-turn chat: 0.140 -> 0.033 in a production harness build, Inter rendered in every run; the rest (0.031) remains with fonts blocked.
+- Merge note: main.tsx conflicts with branch loading (TASK-185). Keep its two new imports and replace the two @fontsource imports with ./theme/fonts.css.
 <!-- SECTION:NOTES:END -->

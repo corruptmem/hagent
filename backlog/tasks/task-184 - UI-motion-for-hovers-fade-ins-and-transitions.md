@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 01:12'
-updated_date: '2026-12-07 01:18'
+updated_date: '2026-12-07 02:16'
 labels:
   - frontend
   - ui
@@ -38,3 +38,9 @@ Add short, consistent motion to the management UI: hover and press feedback on b
 6. prefers-reduced-motion: tokens are 0 ms; new animations take their duration from the tokens; view of each in the harness.
 7. Tests for useFreshKeys; README and changelog fragment; harness screenshots and a Playwright check of document.getAnimations() and layout-shift on ?turns=300.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Fix round (commit df6cf18d on ui-batch): the dead .sheet and .sheet-scrim rules are gone. .chat-side slides in (hg-slide-in) and .view-modal fades in (hg-fade). README Motion section and changes/TASK-184.md name the side panel and the view modal, not the sheet. The Inter font swap (open question) is fixed under TASK-183: font-display optional, cold CLS 0.140 -> 0.033.
+<!-- SECTION:NOTES:END -->
