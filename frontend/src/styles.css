@@ -5097,7 +5097,7 @@ button.marker-pill:hover {
 .marker-pill .chevron,
 .turn-steps-toggle .chevron {
   display: inline-flex;
-  transition: transform var(--hg-duration-fast);
+  transition: transform var(--hg-duration-fast) var(--hg-easing);
 }
 
 .marker-pill[aria-expanded="true"] .chevron,

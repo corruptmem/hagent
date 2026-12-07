@@ -1,9 +1,11 @@
 ---
 id: TASK-184
 title: 'UI: motion for hovers, fade-ins and transitions'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-07 01:12'
+updated_date: '2026-12-07 01:18'
 labels:
   - frontend
   - ui
@@ -24,3 +26,15 @@ Add short, consistent motion to the management UI: hover and press feedback on b
 - [ ] #3 prefers-reduced-motion turns the motion off
 - [ ] #4 No layout shift and no extra render work in long chats; npm run check passes
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. New src/theme/motion.css (imported after styles.css): shared keyframes (enter, pop, reveal, screen fade) built on the existing --hg-duration-fast, --hg-duration and --hg-easing tokens; transitions for hover and press on buttons, links, rows and menu items (hover only under (hover: hover)); press scale on compact buttons only; individual translate/scale properties, never transform.
+2. Popovers, menus, dialogs, toggletips, explain bubbles and the sheet: fade and scale in on mount (keyframes, CSS only, no structure change).
+3. Chat entries: shared hook useFreshKeys (derive-state pattern, no refs in render). It marks only keys appended after the last known key: not on first load, not for older pages, not on a refetch, not for a batch over 3, not for a row that replaces a pending row. The key clears on animationend, so a virtual row that remounts on scroll does not replay. Use it in Thread (virtual list, animate opacity and translate only) and Transcript (rows and new reply texts inside a turn).
+4. Step groups: enter-only fade of the opened body and of new groups of a live turn. No height animation; collapse stays instant.
+5. Screen change: opacity-only fade of main on a path change (router onResolved), not on the first load and not on a search change.
+6. prefers-reduced-motion: tokens are 0 ms; new animations take their duration from the tokens; view of each in the harness.
+7. Tests for useFreshKeys; README and changelog fragment; harness screenshots and a Playwright check of document.getAnimations() and layout-shift on ?turns=300.
+<!-- SECTION:PLAN:END -->

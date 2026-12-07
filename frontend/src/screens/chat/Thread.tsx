@@ -19,6 +19,7 @@ import type { ChatEntry, ChatMessage, ChatTimelinePage } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { EmptyState, Loading } from "../../components/ui";
 import { useFillHeight } from "../../components/ui/useFillHeight";
+import { useFreshKeys } from "../../components/ui/useFreshKeys";
 import { useScrollFocus } from "../../components/ui/useScrollFocus";
 import { NOTES } from "../../help";
 import { EntryView } from "./Entries";
@@ -267,6 +268,9 @@ export function Thread({
     }
     return list;
   }, [entries, pendingText, atStart]);
+  // Only rows that arrive at the end after the first load animate.
+  const rowKeys = useMemo(() => rows.map((r) => r.key), [rows]);
+  const enter = useFreshKeys(rowKeys, head.isSuccess);
 
   // The virtualizer returns new values on each render, so the React
   // Compiler does not memoize this component. That is correct here.
@@ -435,9 +439,11 @@ export function Thread({
                 ref={virtualizer.measureElement}
                 role="listitem"
                 className={
-                  row.kind === "day" ? "chat-row chat-day-row" : "chat-row"
+                  (row.kind === "day" ? "chat-row chat-day-row" : "chat-row") +
+                  (enter.isFresh(row.key) ? " motion-enter" : "")
                 }
                 style={{ transform: `translateY(${String(item.start)}px)` }}
+                onAnimationEnd={enter.onEnd(row.key)}
               >
                 {row.kind === "pending" ? (
                   <PendingRow text={row.text} />
