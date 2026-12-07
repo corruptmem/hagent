@@ -197,6 +197,9 @@ describe("slash-command views", () => {
     await userEvent.type(text, "EDITED TEXT");
     resize(999);
     const dialog = screen.getByRole("dialog", { name: "Definition" });
+    // The focus stays in the text: the next key types, it presses no
+    // control.
+    expect(text).toHaveFocus();
     expect(screen.queryByRole("complementary")).toBeNull();
     // The same element: React did not mount the view again.
     expect(dialog).toBe(panel);
@@ -206,6 +209,7 @@ describe("slash-command views", () => {
     expect(screen.getByRole("complementary", { name: "Definition" })).toBe(
       panel,
     );
+    expect(text).toHaveFocus();
     expect(text).toHaveValue("EDITED TEXT");
   });
 

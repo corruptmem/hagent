@@ -359,9 +359,9 @@ no glass.
 
 The UI bundles two variable fonts from the npm packages
 `@fontsource-variable/inter` and `@fontsource-variable/jetbrains-mono`
-(TASK-162). `src/theme/fonts.css` declares their Latin and Latin Extended
-faces; other scripts use the system fonts. The CSS files of the packages
-are not imported. Vite copies the font files into the build, with relative
+(TASK-162). `src/theme/fonts.css` declares their faces, copied from the
+packages with one change (see below). The CSS files of the packages are
+not imported. Vite copies the font files into the build, with relative
 URLs, so that the fonts load through the HA Ingress path. Each font file
 covers one script (`unicode-range`), and the browser loads only the files
 that a page needs. `--hg-font-family` and `--hg-font-family-code` name the

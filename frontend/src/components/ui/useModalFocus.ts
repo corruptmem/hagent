@@ -12,7 +12,7 @@ const FOCUSABLE =
  *
  * `enabled` false turns the rules off, for a box that is modal only at
  * some widths (TASK-183). The rules start when it changes to true and stop
- * when it changes to false.
+ * when it changes to false. A change keeps a focus that is in the box.
  */
 export function useModalFocus(
   ref: RefObject<HTMLElement | null>,
@@ -28,9 +28,15 @@ export function useModalFocus(
     if (!enabled) return;
     const previous = document.activeElement;
     const box = ref.current;
-    const first = box?.querySelector<HTMLElement>(FOCUSABLE);
-    (first ?? box)?.focus();
+    // A box that turns modal while the focus is in it (a resize) keeps
+    // that focus, so the next key does not press the first control.
+    if (!box?.contains(previous)) {
+      const first = box?.querySelector<HTMLElement>(FOCUSABLE);
+      (first ?? box)?.focus();
+    }
     return () => {
+      // A box that stays mounted but stops being modal keeps the focus.
+      if (box?.isConnected && box.contains(document.activeElement)) return;
       if (previous instanceof HTMLElement && previous.isConnected) {
         previous.focus();
       }
