@@ -1,5 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
+import { codeKeys } from "./api/code";
 import { keys } from "./api/queries";
 import { guardedKey } from "./api/guarded";
 import { pinKeys } from "./api/pins";
@@ -143,10 +144,14 @@ export function useChangeEvents(): EventsStatus {
             void client.invalidateQueries({ queryKey: keys.inspect });
           // The app records the changes of the guarded paths in a turn
           // (TASK-109).
-          if (event.action === "turn_ended")
+          // A turn commits to the repository of the agent. The Code tab
+          // has no change event of its own (TASK-185).
+          if (event.action === "turn_ended") {
             void client.invalidateQueries({
               queryKey: guardedKey(event.id),
             });
+            void client.invalidateQueries({ queryKey: codeKeys.all(event.id) });
+          }
         } else if (event.topic === "pins") {
           // A code agent pinned or unpinned a chat message, or the operator
           // replied to a pin (TASK-158).

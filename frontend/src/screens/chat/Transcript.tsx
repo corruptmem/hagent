@@ -47,7 +47,7 @@ import {
 } from "../../components/ui";
 import type { Tone } from "../../components/ui/StatusChip";
 import { useFillHeight } from "../../components/ui/useFillHeight";
-import { useFreshKeys } from "../../components/ui/useFreshKeys";
+import { freshReady, useFreshKeys } from "../../components/ui/useFreshKeys";
 import { NOTES, PIN_TEXT, TURN_TEXT } from "../../help";
 import { toolName } from "../../toolNames";
 import { InvocationLink } from "../inspect/common";
@@ -83,10 +83,13 @@ import { stepModel } from "./stepGroups";
 export function Transcript({
   agentId,
   disabled,
+  agentLoading = false,
   onCommand,
 }: {
   agentId: string;
   disabled: boolean;
+  /** True while the agent state loads: Send waits (TASK-185). */
+  agentLoading?: boolean;
   onCommand: (command: SlashCommand) => void;
 }) {
   const client = useQueryClient();
@@ -231,7 +234,7 @@ export function Transcript({
   });
   const submit = (e: SyntheticEvent) => {
     e.preventDefault();
-    if (!text.trim() || send.isPending || disabled) return;
+    if (!text.trim() || send.isPending || disabled || agentLoading) return;
     send.mutate({ message: text, target: replyTo });
   };
 
@@ -266,7 +269,7 @@ export function Transcript({
       ...waiting.map(waitKey),
       ...(showSent ? ["sent"] : []),
     ],
-    head.isSuccess,
+    freshReady(head),
   );
   const enterProps = (key: string) =>
     enter.isFresh(key)
@@ -368,7 +371,7 @@ export function Transcript({
             ? "Reply to the pin"
             : `Message ${agentName}, or / for commands`
         }
-        pending={send.isPending}
+        pending={send.isPending || agentLoading}
         error={send.error ?? stop.error}
         onSubmit={submit}
         onCommand={onCommand}
@@ -576,7 +579,7 @@ function TurnsSkeleton() {
     <div className="turns-skeleton" role="status">
       <span className="visually-hidden">Loading the conversation…</span>
       {[0, 1].map((n) => (
-        <div key={n} className="turns-skeleton" aria-hidden="true">
+        <div key={n} className="turns-skeleton-row" aria-hidden="true">
           <span className="bone op" />
           <span className="bone" />
           <span className="bone short" />

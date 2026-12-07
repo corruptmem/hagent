@@ -19,7 +19,7 @@ import type { ChatEntry, ChatMessage, ChatTimelinePage } from "../../api/types";
 import { ErrorMessage } from "../../components/ErrorMessage";
 import { EmptyState, Loading } from "../../components/ui";
 import { useFillHeight } from "../../components/ui/useFillHeight";
-import { useFreshKeys } from "../../components/ui/useFreshKeys";
+import { freshReady, useFreshKeys } from "../../components/ui/useFreshKeys";
 import { useScrollFocus } from "../../components/ui/useScrollFocus";
 import { NOTES } from "../../help";
 import { EntryView } from "./Entries";
@@ -90,10 +90,13 @@ function lastChat(entries: ChatEntry[]): ChatMessage | undefined {
 export function Thread({
   agentId,
   disabled,
+  agentLoading = false,
   onCommand,
 }: {
   agentId: string;
   disabled: boolean;
+  /** True while the agent state loads: Send waits (TASK-185). */
+  agentLoading?: boolean;
   onCommand: (command: SlashCommand) => void;
 }) {
   const client = useQueryClient();
@@ -270,7 +273,7 @@ export function Thread({
   }, [entries, pendingText, atStart]);
   // Only rows that arrive at the end after the first load animate.
   const rowKeys = useMemo(() => rows.map((r) => r.key), [rows]);
-  const enter = useFreshKeys(rowKeys, head.isSuccess);
+  const enter = useFreshKeys(rowKeys, freshReady(head));
 
   // The virtualizer returns new values on each render, so the React
   // Compiler does not memoize this component. That is correct here.
@@ -366,7 +369,7 @@ export function Thread({
 
   const submit = (e: SyntheticEvent) => {
     e.preventDefault();
-    if (!text.trim() || send.isPending || disabled) return;
+    if (!text.trim() || send.isPending || disabled || agentLoading) return;
     // A send always goes to the bottom, where the pending message shows.
     stick.current = true;
     send.mutate(text);
@@ -484,7 +487,7 @@ export function Thread({
         setText={setText}
         kind="pipeline"
         disabled={disabled}
-        pending={send.isPending}
+        pending={send.isPending || agentLoading}
         error={send.error}
         onSubmit={submit}
         onCommand={onCommand}

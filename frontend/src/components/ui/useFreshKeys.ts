@@ -50,6 +50,24 @@ export function nextFresh(
   return { keys, fresh: fresh.size > 0 ? fresh : NONE };
 }
 
+/** The query fields that `freshReady` reads. */
+interface ListQuery {
+  isSuccess: boolean;
+  isFetching: boolean;
+  isFetchedAfterMount: boolean;
+}
+
+/**
+ * The `ready` value of `useFreshKeys` for a list from a query. A list from
+ * the cache is not ready while its background refetch runs, so the rows
+ * that the refetch adds (for example the turns that ended while the
+ * screen was closed) do not animate. A list from the cache with no
+ * refetch is ready at once.
+ */
+export function freshReady(query: ListQuery): boolean {
+  return query.isSuccess && (query.isFetchedAfterMount || !query.isFetching);
+}
+
 /**
  * The rows of a list that are new since the list was ready, for an enter
  * animation (TASK-184). A row with a fresh key gets the enter class; its

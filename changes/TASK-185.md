@@ -13,3 +13,11 @@
   load of the UI is smaller.
 - App: the conversation route reads the cost, the models, the notes and the
   posts of a turn in one database call, in place of four.
+- UI: the knowledge, skills, definition, triggers and outputs views also load
+  as separate parts. While a part loads, the side panel or the view modal
+  shows its title and an empty body.
+- UI: after an app update, an open tab that asks for an old screen part
+  reloads the page once, in place of an error.
+- UI: the Code tab of a code agent loads again when a turn ends. A request
+  that fails with a client error (for example a deleted agent) shows the
+  error at once, with no retry.

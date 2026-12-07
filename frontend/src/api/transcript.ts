@@ -448,6 +448,13 @@ export const transcriptKeys = {
     ["conversation-part", id, turn, index, version] as const,
 };
 
+/**
+ * The cache time of a whole part and of a full turn (ms). Each can hold up
+ * to 1,000,000 characters, so a closed step does not keep it for the
+ * 30 minutes of the default (`src/queryDefaults.ts`, TASK-185).
+ */
+export const LARGE_GC_MS = 2 * 60_000;
+
 /** The poll interval while a turn runs or a message waits (ms). */
 export const POLL_MS = 2500;
 
@@ -512,6 +519,7 @@ export const transcriptFullTurnQuery = (id: string, turn: TranscriptTurn) =>
     ),
     queryFn: () => transcriptApi.turn(id, turn.id),
     staleTime: turn.status === "running" ? 0 : Infinity,
+    gcTime: LARGE_GC_MS,
   });
 
 /**
@@ -607,4 +615,5 @@ export const transcriptPartQuery = (
     ),
     queryFn: () => transcriptApi.part(id, turn.id, part.index),
     staleTime: turn.status === "running" ? 0 : Infinity,
+    gcTime: LARGE_GC_MS,
   });

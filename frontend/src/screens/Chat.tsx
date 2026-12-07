@@ -39,6 +39,9 @@ export function Chat({
 }) {
   const agent = useQuery(agentQuery(agentId));
   const off = agent.data ? !agent.data.enabled : false;
+  // Send waits for the agent state: an off agent must not take a message
+  // in the round trip before the warning shows (TASK-185).
+  const agentLoading = !agent.data;
   // A known kind shows the view before the agent request ends (TASK-185).
   const { kind } = useAgentKind(agentId);
   const code = kind === "code";
@@ -97,6 +100,7 @@ export function Chat({
             key={agentId}
             agentId={agentId}
             disabled={off}
+            agentLoading={agentLoading}
             onCommand={onCommand}
           />
         ) : (
@@ -104,6 +108,7 @@ export function Chat({
             key={agentId}
             agentId={agentId}
             disabled={off}
+            agentLoading={agentLoading}
             onCommand={onCommand}
           />
         )}

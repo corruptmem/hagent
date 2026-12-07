@@ -1,7 +1,8 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
 import {
   transcriptFullTurnQuery,
+  transcriptKeys,
   type TranscriptPart,
   type TranscriptTurn,
   type TurnModel,
@@ -202,15 +203,33 @@ function useStepsTurn(
   turn: TranscriptTurn,
   open: boolean,
 ): TranscriptTurn {
+  const client = useQueryClient();
   const full = useQuery({
     ...transcriptFullTurnQuery(agentId, turn),
     enabled: open && turn.parts_brief === true,
+    // A turn that ended while the chat polled it is already in the cache
+    // in the full form. The open steps then keep their texts when the
+    // brief head turn replaces the polled turn.
+    initialData: () => {
+      const polled = client.getQueryData<TranscriptTurn>(
+        transcriptKeys.turn(agentId, turn.id),
+      );
+      return polled &&
+        polled.parts_brief !== true &&
+        polled.status === turn.status &&
+        polled.ended_at === turn.ended_at
+        ? polled
+        : undefined;
+    },
   });
   const data = full.data;
+  // Only the parts come from the full turn. The full turn does not load
+  // again, so the head page stays the source of the cost, the models, the
+  // context and the posts.
   return turn.parts_brief === true &&
     data?.id === turn.id &&
     data.status === turn.status
-    ? data
+    ? { ...turn, parts: data.parts, parts_brief: false }
     : turn;
 }
 

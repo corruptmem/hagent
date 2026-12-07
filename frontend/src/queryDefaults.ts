@@ -1,4 +1,5 @@
 import type { DefaultOptions } from "@tanstack/react-query";
+import { ApiError } from "./api/client";
 
 /**
  * The defaults of the queries of the app (TASK-185).
@@ -11,11 +12,26 @@ import type { DefaultOptions } from "@tanstack/react-query";
  *   The screen then opens with that data at once, and loads again in the
  *   background, in place of "Loading…".
  * - No refetch on window focus: the change events do that work.
+ * - `retry`: a client error (4xx, for example a deleted agent) does not
+ *   change on a retry, so it shows at once (408 and 429 retry). Other errors retry 3 times,
+ *   the library default.
  */
+/** A 4xx answer other than a timeout (408) or a rate limit (429). */
+function clientError(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 408 &&
+    error.status !== 429
+  );
+}
+
 export const QUERY_DEFAULTS: DefaultOptions = {
   queries: {
     refetchOnWindowFocus: false,
     staleTime: 10_000,
     gcTime: 30 * 60_000,
+    retry: (failures, error) => failures < 3 && !clientError(error),
   },
 };

@@ -16,11 +16,10 @@ import { PipelineOnly } from "./screens/PipelineOnly";
 import { api } from "./api/client";
 import { prefetchChat, useAgentKind } from "./api/prefetch";
 import { Loading, PagePending } from "./components/ui";
-import { KnowledgeList } from "./screens/knowledge/KnowledgeList";
-import { SkillsList } from "./screens/skills/SkillsList";
 import { isInvocationId } from "./api/invocationId";
 import {
   CodeView,
+  KnowledgeList,
   NewAgent,
   Pipeline,
   Report,
@@ -28,6 +27,7 @@ import {
   Rules,
   Settings,
   SkillView,
+  SkillsList,
   StoreView,
   Trace,
   Versions,

@@ -1,19 +1,35 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
+import {
+  Suspense,
+  useEffect,
+  useRef,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import { agentQuery } from "../../api/queries";
-import { Icon, NarrowBox, useModalFocus } from "../../components/ui";
-import { DefinitionView } from "../definition/DefinitionView";
+import {
+  Icon,
+  NarrowBox,
+  PagePending,
+  useModalFocus,
+} from "../../components/ui";
+import {
+  DefinitionView,
+  KnowledgeList,
+  Outputs,
+  SkillsList,
+  Triggers,
+} from "../../lazyScreens";
 import { Permissions } from "../inspect/Permissions";
-import { Triggers } from "../inspect/Triggers";
-import { KnowledgeList } from "../knowledge/KnowledgeList";
-import { Outputs } from "../outputs/Outputs";
-import { SkillsList } from "../skills/SkillsList";
 import { GoalTab } from "./GoalTab";
 import { PlanTab } from "./Plan";
 import { VIEW_TITLE, type ChatView } from "./views";
 
 // The views and the actions of the slash commands (TASK-161). A view is
-// local to the operator: the chat sends nothing to the agent.
+// local to the operator: the chat sends nothing to the agent. The heavy
+// views load as their own chunks (`src/lazyScreens.ts`, TASK-185). While a
+// chunk loads, the box shows its head and an empty body (`PagePending`),
+// so the box does not change its size.
 
 /**
  * The open view (TASK-183). `docked`: a side panel next to the chat, which
@@ -167,7 +183,9 @@ function ViewBox({
     >
       <ViewHead title={title} onClose={onClose} />
       <div className={docked ? "chat-side-body" : "view-modal-body"}>
-        <NarrowBox.Provider value={docked}>{children}</NarrowBox.Provider>
+        <NarrowBox.Provider value={docked}>
+          <Suspense fallback={<PagePending />}>{children}</Suspense>
+        </NarrowBox.Provider>
       </div>
     </section>
   );

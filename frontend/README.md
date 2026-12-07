@@ -59,7 +59,12 @@ To test the build with the app, run `npm run build`. The app serves
   the screen opens with that data at once and loads again in the
   background. The change events and a reconnect of the socket mark the
   queries stale, so the cache never hides a change. A screen shows
-  "Loading" only when the cache has no data for it.
+  "Loading" only when the cache has no data for it. A whole part and a
+  full turn (`transcriptPartQuery`, `transcriptFullTurnQuery`) stay only
+  2 minutes in the cache (`LARGE_GC_MS`): each can be large. A query does
+  not retry a 4xx answer (except 408 and 429), because a retry gives the
+  same answer. The end of a turn marks the Code tab queries of the agent
+  stale (`codeKeys`): a turn commits to the repository.
 - `src/lazyScreens.ts` loads each screen that is not on the first view as
   its own chunk: the Code view, the pipeline screens, the report, the
   trace, the rules, Settings, a knowledge store, a skill and the new-agent
@@ -67,10 +72,15 @@ To test the build with the app, run `npm run build`. The app serves
   and the agents list stay in the main bundle. While a chunk loads, the
   screen place shows `PagePending`: no text and no motion. When the
   browser is idle after the first view, `preloadScreens` loads every
-  chunk.
+  chunk. After an app update, an open tab asks for the old chunk names
+  and gets 404. So a screen whose chunk fails to load reloads the page
+  once (`src/chunkReload.ts`). A flag in `sessionStorage` stops a second
+  reload: then the screen shows the error.
 - The browser keeps the kind of each agent that it saw
   (`hagent.agent-kinds` in `localStorage`, `src/api/prefetch.ts`). The
-  kind of an agent never changes. A screen that picks its view by the
+  kind of an agent never changes, but the stored kind can outlive the
+  agent. So a 404 of the agent removes the stored kind, and a cached
+  agents list without the agent wins over the stored kind. A screen that picks its view by the
   kind (the chat, the Code tab, the workspace) uses `useAgentKind`, so it
   shows its view before the agent request ends.
 - The agent changes its own definition. The Definition tab
@@ -187,7 +197,12 @@ To test the build with the app, run `npm run build`. The app serves
   When the operator opens the steps bar of a brief turn, `TurnSteps` loads
   the turn with the texts of the full list once
   (`transcriptFullTurnQuery`), and shows the brief parts until it is
-  there. A running turn polls the turn route, so it is never brief.
+  there. Only the parts come from the full turn: the head page stays the
+  source of the cost, the models and the posts. A running turn shows the
+  polled turn, which is not brief. Until the first poll returns, the
+  running turn comes from the brief head page. A turn that ends while
+  the chat polls it is in the cache in the full form, so the open steps
+  keep their texts at the end of the turn.
 - The chat route starts the request of the newest turns together with the
   agent request when the kind of the agent is known (`prefetchChat`).
   With no known kind it waits for the agent: a pipeline agent never reads
@@ -457,6 +472,8 @@ shrink then.
   than three rows at once and a row that replaces a pending row do not
   animate. The row loses its class at the end of its animation, so a
   virtual row that mounts again after a scroll does not animate again.
+  A list from the cache becomes ready only after its background refetch
+  (`freshReady`), so the rows that the refetch adds do not animate.
 - When the path changes, the page under the top bar fades in
   (`src/theme/motion.ts`). A change of the search only does not fade.
 

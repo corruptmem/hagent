@@ -1235,8 +1235,14 @@ button.explain-button {
 .turns-skeleton {
   display: flex;
   flex-direction: column;
-  gap: var(--hg-space-4);
+  gap: var(--hg-space-6);
   padding: var(--hg-space-4) 0;
+}
+
+.turns-skeleton-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hg-space-4);
 }
 
 .turns-skeleton .bone {

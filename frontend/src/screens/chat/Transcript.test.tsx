@@ -7,6 +7,7 @@ import type { Query } from "@tanstack/react-query";
 import {
   live,
   partVersion,
+  transcriptKeys,
   samePart,
   transcriptHeadQuery,
   transcriptTurnQuery,
@@ -14,6 +15,7 @@ import {
   type TranscriptPart,
   type TranscriptTurn,
 } from "../../api/transcript";
+import { KINDS_KEY } from "../../api/prefetch";
 import { AGENT_ID, fakeApi, makeAgent, type Call } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
 import { chatTime } from "../inspect/format";
@@ -1087,5 +1089,190 @@ describe("brief pages (TASK-185)", () => {
     expect(order.indexOf(`${BASE}/conversation`)).toBeLessThan(
       order.indexOf(BASE),
     );
+  });
+});
+
+describe("after the merge with the chat layout (TASK-185)", () => {
+  /** Hold the agent request until `release` runs. */
+  function holdAgent() {
+    const inner = globalThis.fetch;
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      return url.pathname === BASE && (init?.method ?? "GET") === "GET"
+        ? gate.then(() => inner(input, init))
+        : inner(input, init);
+    });
+    return () => {
+      release();
+    };
+  }
+
+  it("shows the turns before the agent request ends when the kind is stored, and blocks Send until then", async () => {
+    window.localStorage.setItem(
+      KINDS_KEY,
+      JSON.stringify({ [AGENT_ID]: "code" }),
+    );
+    transcriptApi(codeAgent());
+    const release = holdAgent();
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    // The page of turns shows while the agent request still waits.
+    expect(await screen.findByText("Fix the heating rule")).toBeVisible();
+    const box = screen.getByPlaceholderText(/^Message /);
+    await userEvent.type(box, "hello");
+    // Send waits for the agent state (the agent can be off).
+    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+    release();
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
+    });
+  });
+
+  it("shows the transcript outline before the agent request ends when the kind is stored", async () => {
+    window.localStorage.setItem(
+      KINDS_KEY,
+      JSON.stringify({ [AGENT_ID]: "code" }),
+    );
+    transcriptApi(codeAgent());
+    const inner = globalThis.fetch;
+    // Hold the conversation too, so the outline stays.
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      return url.pathname === BASE || url.pathname === `${BASE}/conversation`
+        ? new Promise<Response>(() => undefined)
+        : inner(input, init);
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    expect(
+      await screen.findByText("Loading the conversation…"),
+    ).toBeInTheDocument();
+  });
+
+  it("does not show a deleted agent from its stored kind, and forgets the kind", async () => {
+    const gone = "c".repeat(32);
+    window.localStorage.setItem(KINDS_KEY, JSON.stringify({ [gone]: "code" }));
+    fakeApi();
+    renderApp(`/agents/${gone}/chat`);
+    await waitFor(() => {
+      expect(window.localStorage.getItem(KINDS_KEY)).toBe("{}");
+    });
+    expect(
+      screen.queryByPlaceholderText(/^Message |agent is off/),
+    ).not.toBeInTheDocument();
+  });
+
+  it("does not animate the turns that a background refetch adds to a cached page", async () => {
+    const state = { conversation: page() };
+    fakeApi((call) => {
+      const path = call.path.split("?")[0];
+      if (call.method === "GET" && path === BASE)
+        return { status: 200, body: codeAgent() };
+      if (call.method === "GET" && path === `${BASE}/conversation`)
+        return { status: 200, body: state.conversation };
+      return undefined;
+    });
+    const { router, queryClient } = renderApp(`/agents/${AGENT_ID}/chat`);
+    await screen.findByText("Fix the heating rule");
+    await router.navigate({ to: "/settings" });
+    await waitFor(() => {
+      expect(screen.queryByText("Fix the heating rule")).toBeNull();
+    });
+    // Two turns end while the chat is closed. The cached page goes stale.
+    const later = (id: number, text: string) =>
+      turn({
+        id,
+        run_id: `code-${AGENT_ID}-${String(id)}`,
+        sources: [
+          {
+            kind: "chat",
+            text,
+            at: "2026-11-29T10:05:00+00:00",
+            invocation_id: String(id).repeat(32).slice(0, 32),
+          },
+        ],
+      });
+    state.conversation = page({
+      turns: [turn(), later(8, "Second message"), later(9, "Third message")],
+    });
+    await queryClient.invalidateQueries({ refetchType: "none" });
+    await router.navigate({
+      to: "/agents/$agentId/chat",
+      params: { agentId: AGENT_ID },
+    });
+    const third = await screen.findByText("Third message");
+    expect(third.closest("li.motion-enter")).toBeNull();
+    expect(
+      screen.getByText("Second message").closest("li.motion-enter"),
+    ).toBeNull();
+    // A turn that arrives later, with the chat open, still animates.
+    state.conversation = page({
+      turns: [
+        turn(),
+        later(8, "Second message"),
+        later(9, "Third message"),
+        later(10, "Live message"),
+      ],
+    });
+    await queryClient.invalidateQueries({
+      queryKey: transcriptKeys.head(AGENT_ID),
+    });
+    const live = await screen.findByText("Live message");
+    expect(live.closest("li.motion-enter")).not.toBeNull();
+  });
+
+  it("keeps the head page as the source of the cost when the steps are open", async () => {
+    const brief = turn({ parts_brief: true });
+    const state = { conversation: page({ turns: [brief] }) };
+    fakeApi((call) => {
+      const path = call.path.split("?")[0];
+      if (call.method === "GET" && path === BASE)
+        return { status: 200, body: codeAgent() };
+      if (call.method === "GET" && path === `${BASE}/conversation`)
+        return { status: 200, body: state.conversation };
+      if (call.method === "GET" && path === `${BASE}/conversation/turns/7`)
+        return { status: 200, body: turn({ parts_brief: false }) };
+      return undefined;
+    });
+    const { queryClient } = renderApp(`/agents/${AGENT_ID}/chat`);
+    const steps = await screen.findByRole("region", { name: "Steps" });
+    await userEvent.click(
+      within(steps).getByRole("button", { name: /Worked/ }),
+    );
+    expect(within(steps).getByText("$0.12")).toBeInTheDocument();
+    // The meter adds a late provider call: the head page gets the new cost.
+    state.conversation = page({
+      turns: [
+        turn({
+          parts_brief: true,
+          cost: {
+            cost_usd: 0.5,
+            model_calls: 3,
+            input_tokens: 1500,
+            output_tokens: 90,
+          },
+        }),
+      ],
+    });
+    await queryClient.invalidateQueries({
+      queryKey: transcriptKeys.head(AGENT_ID),
+    });
+    expect(await within(steps).findByText("$0.50")).toBeInTheDocument();
+  });
+
+  it("opens the steps of a turn that ended while polled with no new request", async () => {
+    const brief = turn({ parts_brief: true });
+    const { calls } = transcriptApi(codeAgent(), page({ turns: [brief] }));
+    const { queryClient } = renderApp(`/agents/${AGENT_ID}/chat`);
+    // The poll of the running turn left the ended turn in the cache.
+    queryClient.setQueryData(transcriptKeys.turn(AGENT_ID, 7), turn());
+    const steps = await screen.findByRole("region", { name: "Steps" });
+    await userEvent.click(
+      within(steps).getByRole("button", { name: /Worked/ }),
+    );
+    expect(await within(steps).findByText(/Read/)).toBeInTheDocument();
+    expect(paths(calls)).not.toContain(`${BASE}/conversation/turns/7`);
   });
 });

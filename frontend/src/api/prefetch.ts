@@ -4,6 +4,7 @@ import {
   type QueryClient,
 } from "@tanstack/react-query";
 import { useEffect } from "react";
+import { ApiError } from "./client";
 import type { AgentKind } from "./types";
 import { agentQuery, agentsQuery } from "./queries";
 import { transcriptHeadQuery } from "./transcript";
@@ -26,9 +27,18 @@ function storedKinds(): Record<string, AgentKind> {
   }
 }
 
+function saveKinds(kinds: Record<string, AgentKind>): void {
+  try {
+    window.localStorage.setItem(KINDS_KEY, JSON.stringify(kinds));
+  } catch {
+    // The kind is only a hint for the prefetch.
+  }
+}
+
 /**
  * Keep the kind of an agent for the next start of the UI. The kind of an
- * agent never changes. A storage error is ignored.
+ * agent never changes, but the stored kind can outlive the agent: see
+ * `forgetKind`. A storage error is ignored.
  */
 export function rememberKind(agentId: string, kind: AgentKind): void {
   const kinds = storedKinds();
@@ -38,23 +48,36 @@ export function rememberKind(agentId: string, kind: AgentKind): void {
   for (const old of ids.slice(0, Math.max(0, ids.length - MAX_KINDS)))
     // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
     delete kinds[old];
-  try {
-    window.localStorage.setItem(KINDS_KEY, JSON.stringify(kinds));
-  } catch {
-    // The kind is only a hint for the prefetch.
-  }
+  saveKinds(kinds);
 }
 
-/** The kind of an agent from the query cache or the stored kinds. */
+/** Remove the stored kind of an agent that no longer exists. */
+export function forgetKind(agentId: string): void {
+  const kinds = storedKinds();
+  if (!(agentId in kinds)) return;
+  // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
+  delete kinds[agentId];
+  saveKinds(kinds);
+}
+
+/**
+ * The kind of an agent from the query cache or the stored kinds. A cached
+ * agents list that does not hold the agent wins over the stored kind: the
+ * agent was deleted.
+ */
 export function knownKind(
   client: QueryClient,
   agentId: string,
 ): AgentKind | undefined {
   const agent = client.getQueryData(agentQuery(agentId).queryKey);
-  const listed = client
-    .getQueryData(agentsQuery().queryKey)
-    ?.find((a) => a.id === agentId);
-  return agent?.definition.kind ?? listed?.kind ?? storedKinds()[agentId];
+  if (agent) return agent.definition.kind;
+  const list = client.getQueryData(agentsQuery().queryKey);
+  if (list) return list.find((a) => a.id === agentId)?.kind;
+  return storedKinds()[agentId];
+}
+
+function isGone(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 404;
 }
 
 /** The screen shows the error of its own query. */
@@ -69,22 +92,33 @@ function ignore(): void {
  * round trips in series. With a known kind, both requests start
  * together. With no known kind, the conversation request waits for the
  * agent: a pipeline agent never reads the conversation.
+ *
+ * The router runs the loader again on each change of the search (for
+ * example `?view=`). With `staleTime: "static"` the query fetches only
+ * when the cache holds no data, so these runs send no request. The screen refetches stale data
+ * itself when it mounts.
  */
 export function prefetchChat(client: QueryClient, agentId: string): void {
   const kind = knownKind(client, agentId);
   if (kind === "code") {
-    client.query(transcriptHeadQuery(agentId)).catch(ignore);
+    client
+      .query({ ...transcriptHeadQuery(agentId), staleTime: "static" })
+      .catch(ignore);
     return;
   }
   if (kind !== undefined) return;
   client
-    .query(agentQuery(agentId))
+    .query({ ...agentQuery(agentId), staleTime: "static" })
     .then((agent) => {
       rememberKind(agentId, agent.definition.kind);
       if (agent.definition.kind === "code")
-        client.query(transcriptHeadQuery(agentId)).catch(ignore);
+        client
+          .query({ ...transcriptHeadQuery(agentId), staleTime: "static" })
+          .catch(ignore);
     })
-    .catch(ignore);
+    .catch((error: unknown) => {
+      if (isGone(error)) forgetKind(agentId);
+    });
 }
 
 /**
@@ -100,11 +134,14 @@ export function useAgentKind(agentId: string): {
   const client = useQueryClient();
   const agent = useQuery(agentQuery(agentId));
   const kind = agent.data?.definition.kind;
+  const gone = isGone(agent.error);
   useEffect(() => {
     if (kind) rememberKind(agentId, kind);
-  }, [agentId, kind]);
+    else if (gone) forgetKind(agentId);
+  }, [agentId, kind, gone]);
   return {
-    kind: kind ?? knownKind(client, agentId),
+    // A deleted agent has no view: the shell shows the error.
+    kind: gone ? undefined : (kind ?? knownKind(client, agentId)),
     settled: !agent.isPending,
   };
 }
