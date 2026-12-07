@@ -4,6 +4,7 @@ title: 'Brain commit: find the run to keep without loading the full history'
 status: To Do
 assignee: []
 created_date: '2026-12-07 03:01'
+updated_date: '2026-12-07 16:01'
 labels:
   - performance
   - app
@@ -23,3 +24,11 @@ ConversationRunner._commit_brain calls _newest_complete (code/conversation.py ~1
 - [ ] #1 The brain commit finds the run to keep from run records or metadata, without parsing message histories
 - [ ] #2 Behaviour of the prune is unchanged; tests cover failed newest runs
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Folded into TASK-200 (brain storage redesign).
+
+Status note: not done; TASK-200 AC4 covers it. Close with TASK-200.
+<!-- SECTION:NOTES:END -->
