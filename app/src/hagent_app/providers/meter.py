@@ -92,6 +92,7 @@ from hagent_app.providers.config import KeySource, ProvidersConfig, redact
 from hagent_app.providers.errors import (
     BudgetExceededError,
     PriceUnknownError,
+    payment_required,
     provider_refused,
     provider_request_id,
 )
@@ -292,6 +293,9 @@ class Meter:
         self._agent_budgets: dict[str, float] = dict(config.agent_budgets_usd)
         # Gives budget.daily_usd of an agent definition, or None (task-20).
         self.budget_lookup: BudgetLookup | None = None
+        # Runs with the provider of a call that failed with HTTP 402
+        # (TASK-186): the credit watcher then reads the balance soon.
+        self.on_payment_required: Callable[[str], None] | None = None
 
     # Budgets
 
@@ -688,6 +692,8 @@ class Meter:
             error = redact(f"{type(err).__name__}: {err}", self._keys)
             request_id = provider_request_id(err)
             call.refused = provider_refused(err)
+            if self.on_payment_required is not None and payment_required(err):
+                self.on_payment_required(spec.provider)
             # Shield the record, so a cancelled call still frees its
             # reservation. An anyio scope, because an anyio deadline
             # (``request_timeout``) cancels each await again until its scope

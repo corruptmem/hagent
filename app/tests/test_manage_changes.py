@@ -1078,7 +1078,10 @@ async def test_agent_cannot_change_the_backstop_settings(running: Running) -> No
         "installation_daily_budget_usd": 100.0,
         "sandbox_limits": None,
         "allowed_models": ["openai/*"],
+        # TASK-186: the low credit warning stays with the operator.
+        "low_credit_threshold_usd": 0.0,
     }
+    before = running.settings.low_credit_threshold_usd()
     for name, value in changes.items():
         result = await running.call(
             admin, "manage.change_settings", {"changes": {name: value}}
@@ -1087,6 +1090,7 @@ async def test_agent_cannot_change_the_backstop_settings(running: Running) -> No
         with pytest.raises(SettingsPersonOnlyError):
             await service.update({name: value}, Actor("agent", admin.id))
     assert await running.changes() == []
+    assert running.settings.low_credit_threshold_usd() == before
     with pytest.raises(SettingsPersonOnlyError):
         await service.reset(["allowed_models"], actor=Actor("agent", admin.id))
     await service.update({"allowed_models": ["openai/*"]}, Actor("person", "p"))

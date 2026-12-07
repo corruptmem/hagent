@@ -115,6 +115,7 @@ DEFAULT_JOB_MODELS: dict[str, dict[str, str] | str] = {
 SETTING_NAMES = (
     "installation_daily_budget_usd",
     "agent_daily_budget_usd",
+    "low_credit_threshold_usd",
     "price_overrides",
     "genai_prices_auto_update",
     "decision_models",
@@ -153,6 +154,8 @@ OPERATOR_ONLY_SETTINGS = frozenset(
         "library_skills_default",
         # TASK-158: the targets of the pin notices.
         "pin_notify",
+        # TASK-186: an agent must not turn off the low credit warning.
+        "low_credit_threshold_usd",
     }
 )
 
@@ -261,6 +264,8 @@ class SettingsPatch(_Strict):
 
     installation_daily_budget_usd: Usd | None = None
     agent_daily_budget_usd: Usd | None = None
+    # TASK-186: the low credit warning of OpenRouter, in USD; 0 is off.
+    low_credit_threshold_usd: Usd | None = None
     price_overrides: dict[str, PriceOverride] | None = None
     genai_prices_auto_update: bool | None = None
     decision_models: list[DecisionModelEntry] | None = Field(

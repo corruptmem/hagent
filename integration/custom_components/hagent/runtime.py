@@ -74,6 +74,12 @@ sends. It keeps HA in step with the app:
   field ``attributes``, a flat object. The output entity shows it as its
   extra state attributes. An app before revision 9 sends no field: the
   entity then has no extra attributes.
+- Credit balance (link revision 12, TASK-186): the ``hello`` field and
+  the message ``credit`` hold the low state of the OpenRouter credit
+  balance. ``low`` true raises one repair issue for the installation
+  (severity warning). ``low`` false removes it, for example after a
+  top-up. ``low`` null (no read yet) and a ``hello`` without the field
+  change no issue.
 - State writes (TASK-179): a dispatcher signal is an HA event inside one
   process that the runtime sends to its entities. The signal
   ``signal_agents`` tells the platforms to add the entities of new agents,
@@ -103,6 +109,7 @@ from homeassistant.util import slugify
 
 from .const import (
     COMMAND_TIMEOUT,
+    CREDIT,
     DEVICE_MODEL,
     DOMAIN,
     EVENT_RESULT,
@@ -111,6 +118,7 @@ from .const import (
     ISSUE_APPROVAL_DELIVERY,
     ISSUE_BLOCKED,
     ISSUE_INSTALLATION_BUDGET,
+    ISSUE_LOW_CREDIT,
     MANUFACTURER,
     MAX_DELIVERY_PROBLEMS,
     MAX_PROBLEM_CHARS,
@@ -256,6 +264,11 @@ def delivery_issue_id(entry_id: str) -> str:
     return f"{ISSUE_APPROVAL_DELIVERY}_{entry_id}"
 
 
+def credit_issue_id(entry_id: str) -> str:
+    """The ID of the repair issue of a low credit balance (TASK-186)."""
+    return f"{ISSUE_LOW_CREDIT}_{entry_id}"
+
+
 def issue_prefixes(entry_id: str) -> tuple[str, ...]:
     """The ID prefixes of all repair issues of a config entry."""
     return (
@@ -263,6 +276,7 @@ def issue_prefixes(entry_id: str) -> tuple[str, ...]:
         budget_issue_id(entry_id, ""),
         installation_issue_id(entry_id),
         delivery_issue_id(entry_id),
+        credit_issue_id(entry_id),
     )
 
 
@@ -441,6 +455,9 @@ class HagentRuntime:
         problems = hello.get(ISSUE_APPROVAL_DELIVERY)
         if isinstance(problems, list):
             self._sync_delivery_issue(problems)
+        credit = hello.get(CREDIT)
+        if isinstance(credit, Mapping):
+            self._sync_credit_issue(credit)
         async_dispatcher_send(self.hass, signal_agents(self.entry.entry_id))
         for agent_id in agents:
             self._signal_agent(agent_id)
@@ -449,8 +466,8 @@ class HagentRuntime:
 
     @callback
     def on_message(self, msg: Mapping[str, Any]) -> None:
-        """Handle an ``agent``, ``agent_removed``, ``result`` or
-        ``approval_delivery`` message."""
+        """Handle an ``agent``, ``agent_removed``, ``result``,
+        ``approval_delivery`` or ``credit`` message."""
         kind = msg.get("type")
         if kind == "agent":
             agent = dict(msg["agent"])
@@ -483,6 +500,8 @@ class HagentRuntime:
             self.hass.bus.async_fire(EVENT_RESULT, dict(msg.get("result") or {}))
         elif kind == ISSUE_APPROVAL_DELIVERY and isinstance(msg.get("problems"), list):
             self._sync_delivery_issue(msg["problems"])
+        elif kind == CREDIT and isinstance(msg.get(CREDIT), Mapping):
+            self._sync_credit_issue(msg[CREDIT])
 
     def _keep_outputs(self, old: Agent | None, new: dict[str, Any]) -> None:
         """Keep the last output list if an app of revision 2 left it out,
@@ -645,6 +664,32 @@ class HagentRuntime:
             translation_placeholders={
                 "count": str(len(problems)),
                 "problems": problem_lines(problems),
+            },
+        )
+
+    def _sync_credit_issue(self, credit: Mapping[str, Any]) -> None:
+        """Raise the repair issue of a low credit balance while the app
+        reports ``low`` true, and remove it on ``low`` false, for example
+        after a top-up (TASK-186). Another value (``null``: the app has not
+        read the balance yet) changes no issue."""
+        ident = credit_issue_id(self.entry.entry_id)
+        low = credit.get("low")
+        if low is False:
+            ir.async_delete_issue(self.hass, DOMAIN, ident)
+            return
+        if low is not True:
+            return
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            ident,
+            is_fixable=False,
+            is_persistent=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key=ISSUE_LOW_CREDIT,
+            translation_placeholders={
+                "balance": _usd(credit.get("balance_usd")),
+                "threshold": _usd(credit.get("threshold_usd")),
             },
         )
 

@@ -151,5 +151,9 @@ class UsageApi:
         return json_response(data)
 
     async def all_today(self, _request: web.Request) -> web.Response:
-        """GET: the budget of each agent and of the installation today."""
-        return json_response(await self._providers.meter.budgets_today())
+        """GET: the budget of each agent and of the installation today, and
+        the OpenRouter credit balance (TASK-186)."""
+        data = await self._providers.meter.budgets_today()
+        credits = self._providers.credits
+        data["credit"] = None if credits is None else credits.status()
+        return json_response(data)

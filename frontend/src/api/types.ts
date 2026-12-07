@@ -905,6 +905,7 @@ export interface PinNotifySettings {
 export interface SettingValues {
   installation_daily_budget_usd: number | null;
   agent_daily_budget_usd: number | null;
+  low_credit_threshold_usd: number | null;
   price_overrides: Record<string, PriceOverride> | null;
   genai_prices_auto_update: boolean | null;
   decision_models: ModelRef[] | null;

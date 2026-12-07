@@ -756,6 +756,7 @@ export function skillDetail(id: string): SkillDetail | undefined {
 const SETTING_DEFAULTS: SettingValues = {
   installation_daily_budget_usd: 5,
   agent_daily_budget_usd: 1,
+  low_credit_threshold_usd: 5,
   price_overrides: {},
   genai_prices_auto_update: true,
   decision_models: [],

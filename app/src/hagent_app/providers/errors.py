@@ -226,3 +226,55 @@ def retry_after(err: ModelAPIError | ProviderHTTPError) -> float | None:
     if isinstance(value, int | float) and value > 0:
         return float(value)
     return None
+
+
+# The ``metadata.reason`` of an OpenRouter HTTP 402 that refuses a request
+# only for the cost of the other open requests (TASK-186). The balance can
+# cover the request after those requests end.
+IN_FLIGHT_REASON = "in_flight_budget_exhausted"
+
+
+def quota_reason(err: BaseException) -> str | None:
+    """The ``metadata.reason`` of the HTTP 402 error ``err``, or ``None``.
+
+    Pydantic AI keeps the error object of the response as the ``body``: a
+    mapping with ``metadata``, or a mapping that holds it as ``error``. An
+    error inside an open stream keeps only the message, so it has no
+    reason.
+    """
+    if not isinstance(err, ModelHTTPError) or err.status_code != _HTTP_PAYMENT_REQUIRED:
+        return None
+    body: Any = err.body
+    if isinstance(body, dict) and isinstance(body.get("error"), dict):
+        body = body["error"]
+    metadata = body.get("metadata") if isinstance(body, dict) else None
+    reason = metadata.get("reason") if isinstance(metadata, dict) else None
+    return _clean(reason)
+
+
+def in_flight_exhausted(err: BaseException) -> bool:
+    """True when ``err`` is an HTTP 402 that refuses the request only for
+    the cost of the other open requests (``IN_FLIGHT_REASON``). A retry
+    after those requests end can succeed."""
+    return quota_reason(err) == IN_FLIGHT_REASON
+
+
+def error_label(err: BaseException) -> str:
+    """The class name of ``err``, with the reason of an HTTP 402 when the
+    provider sent one, for example ``ModelQuotaExceededError
+    (in_flight_budget_exhausted)``. A turn error starts with it, so the
+    reason stays when the app cuts a long error."""
+    reason = quota_reason(err)
+    name = type(err).__name__
+    return name if reason is None else f"{name} ({reason})"
+
+
+def payment_required(err: BaseException) -> bool:
+    """True when ``err`` is an HTTP 402 or a spent provider quota."""
+    if isinstance(err, ModelQuotaExceededError):
+        return True
+    if isinstance(err, ModelHTTPError):
+        return err.status_code == _HTTP_PAYMENT_REQUIRED
+    if isinstance(err, ProviderHTTPError):
+        return err.status == _HTTP_PAYMENT_REQUIRED
+    return False

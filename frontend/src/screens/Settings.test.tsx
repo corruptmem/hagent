@@ -21,6 +21,7 @@ function makeSettings(
   const empty = {
     installation_daily_budget_usd: null,
     agent_daily_budget_usd: null,
+    low_credit_threshold_usd: null,
     price_overrides: null,
     genai_prices_auto_update: null,
     decision_models: null,
@@ -53,6 +54,7 @@ function makeSettings(
       ...empty,
       installation_daily_budget_usd: 5,
       agent_daily_budget_usd: 0.5,
+      low_credit_threshold_usd: 5,
       price_overrides: {},
       genai_prices_auto_update: false,
       decision_models: [],
@@ -420,8 +422,32 @@ describe("settings", () => {
         body: {
           installation_daily_budget_usd: 2.5,
           agent_daily_budget_usd: null,
+          low_credit_threshold_usd: null,
         },
       });
+    });
+  });
+
+  it("fetches the credit line again after a save", async () => {
+    const api = settingsApi((call) =>
+      call.method === "PATCH" ? ok(makeSettings()) : undefined,
+    );
+    const usageReads = () =>
+      api.calls.filter(
+        (c) => c.method === "GET" && c.path === "/api/usage/today",
+      ).length;
+    await openSettings();
+    await waitFor(() => {
+      expect(usageReads()).toBeGreaterThan(0);
+    });
+    const before = usageReads();
+    await userEvent.type(
+      screen.getByLabelText("Low credit warning (USD)"),
+      "50",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Save budgets" }));
+    await waitFor(() => {
+      expect(usageReads()).toBeGreaterThan(before);
     });
   });
 

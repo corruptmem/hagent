@@ -18,6 +18,7 @@ from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.http.users import SUPERVISOR_ADDRESS, USER_HEADER
 from hagent_app.providers.allowed_models import DEFAULT_ALLOWED_MODELS, unknown_message
 from hagent_app.providers.config import PROVIDERS, Provider
+from hagent_app.providers.credits import DEFAULT_LOW_CREDIT_THRESHOLD_USD
 from hagent_app.providers.decisions import DEFAULT_DECISION_MODELS
 from hagent_app.settings.keys import KeyFormatError, check_key, hint
 from hagent_app.settings.model import (
@@ -110,6 +111,7 @@ def settings_view(component: SettingsComponent) -> dict[str, Any]:
         "defaults": {
             "installation_daily_budget_usd": base.installation_daily_budget_usd,
             "agent_daily_budget_usd": base.agent_daily_budget_usd,
+            "low_credit_threshold_usd": DEFAULT_LOW_CREDIT_THRESHOLD_USD,
             "price_overrides": dict(base.price_overrides),
             "genai_prices_auto_update": base.genai_prices_auto_update,
             "decision_models": [dict(m) for m in base.decision_models],

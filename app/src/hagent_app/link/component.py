@@ -56,6 +56,7 @@ from hagent_app.link import durations as duration_rows
 from hagent_app.link.config import LinkConfig
 from hagent_app.link.protocol import (
     APPROVAL_DELIVERY,
+    CREDIT,
     INVALID_MESSAGE,
     LAST_INVOCATION,
     LAST_TURN,
@@ -75,6 +76,7 @@ from hagent_app.link.protocol import (
     UNKNOWN_COMMAND,
     LinkError,
     agent_snapshot,
+    credit_state,
     error_response,
     last_result_data,
     parse_input,
@@ -193,6 +195,8 @@ class LinkComponent:
         self._events = events
         # The open pins of code agents (TASK-158): ``PinsComponent``.
         self.pins: PinSource | None = None
+        # The OpenRouter credit balance (TASK-186): ``CreditWatcher.status``.
+        self.credit: Callable[[], dict[str, Any] | None] | None = None
         # The spent daily budgets of an agent (TASK-131).
         self._budgets = budgets
         # The declared inputs of code agents (TASK-83): ``InputsComponent``.
@@ -547,6 +551,9 @@ class LinkComponent:
         # delivery repair issue of an integration of revision 7 or later
         # (TASK-138).
         hello[APPROVAL_DELIVERY] = []
+        # TASK-186: the credit balance. A low balance raises one repair
+        # issue in an integration of revision 12 or later.
+        hello[CREDIT] = self._credit_state()
         for agent_id, size in _fit_hello(hello):
             self._note_withheld(agent_id, withheld=True, size=size)
         return hello
@@ -752,6 +759,19 @@ class LinkComponent:
         )
 
     # --------------------------------------------------------------- events
+
+    def _credit_state(self) -> dict[str, Any]:
+        status = None
+        if self.credit is not None:
+            try:
+                status = self.credit()
+            except Exception:
+                _LOG.exception("cannot read the credit balance")
+        return credit_state(status)
+
+    def credit_changed(self) -> None:
+        """Send the credit balance: its low state changed (TASK-186)."""
+        self._broadcast({"type": CREDIT, CREDIT: self._credit_state()})
 
     def _broadcast(self, message: dict[str, Any]) -> None:
         for conn in list(self._connections):

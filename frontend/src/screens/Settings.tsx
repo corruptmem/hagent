@@ -67,6 +67,8 @@ import {
   TableWrap,
 } from "../components/ui";
 import { formatDate } from "../components/dateTime";
+import { budgetsKey, budgetsTodayQuery } from "../api/usage";
+import { StatusChip } from "../components/ui/StatusChip";
 
 /** The help module entry of a settings field. */
 function text(path: string) {
@@ -179,12 +181,13 @@ export function Settings() {
 }
 
 function budgetKey(data: SettingsResponse): string {
-  return `${data.settings.installation_daily_budget_usd}-${data.settings.agent_daily_budget_usd}`;
+  return `${data.settings.installation_daily_budget_usd}-${data.settings.agent_daily_budget_usd}-${data.settings.low_credit_threshold_usd}`;
 }
 
 const SETTING_NAMES: readonly SettingName[] = [
   "installation_daily_budget_usd",
   "agent_daily_budget_usd",
+  "low_credit_threshold_usd",
   "price_overrides",
   "genai_prices_auto_update",
   "decision_models",
@@ -341,8 +344,7 @@ function SettingsDefaults({
       );
     },
     onSuccess: async (result) => {
-      client.setQueryData(keys.settings, result);
-      await client.invalidateQueries({ queryKey: keys.settingsHistory });
+      await settingsSaved(client, result);
     },
   });
   return (
@@ -363,14 +365,25 @@ function SettingsDefaults({
   );
 }
 
+/** Put a saved settings response in the query cache. Fetch the history
+ * and the budgets again: the budgets hold the credit line, and its "low"
+ * state follows the threshold and the OpenRouter key. */
+async function settingsSaved(
+  client: ReturnType<typeof useQueryClient>,
+  result: SettingsResponse,
+) {
+  client.setQueryData(keys.settings, result);
+  await client.invalidateQueries({ queryKey: keys.settingsHistory });
+  await client.invalidateQueries({ queryKey: budgetsKey });
+}
+
 /** Save a settings change and put the response in the query cache. */
 function usePatch() {
   const client = useQueryClient();
   return useMutation({
     mutationFn: (changes: Partial<SettingValues>) => api.patchSettings(changes),
     onSuccess: async (data) => {
-      client.setQueryData(keys.settings, data);
-      await client.invalidateQueries({ queryKey: keys.settingsHistory });
+      await settingsSaved(client, data);
     },
   });
 }
@@ -434,6 +447,8 @@ function ApiKey({
   const onSuccess = (result: SettingsResponse) => {
     client.setQueryData(keys.settings, result);
     setValue("");
+    // The credit line depends on the OpenRouter key.
+    void client.invalidateQueries({ queryKey: budgetsKey });
   };
   const save = useMutation({
     mutationFn: () => api.setKey(provider, value.trim()),
@@ -764,12 +779,19 @@ function Budgets({ data }: { data: SettingsResponse }) {
   const [agent, setAgent] = useState(
     numberText(data.settings.agent_daily_budget_usd),
   );
+  const [lowCredit, setLowCredit] = useState(
+    numberText(data.settings.low_credit_threshold_usd),
+  );
   const toValue = (text: string) => (text.trim() ? Number(text) : null);
   return (
     <FormSection
       legend={SECTION.budgets.title}
       help={SECTION.budgets.intro}
-      paths={["installation_daily_budget_usd", "agent_daily_budget_usd"]}
+      paths={[
+        "installation_daily_budget_usd",
+        "agent_daily_budget_usd",
+        "low_credit_threshold_usd",
+      ]}
     >
       <div className="row">
         <Field
@@ -806,7 +828,25 @@ function Budgets({ data }: { data: SettingsResponse }) {
             }}
           />
         </Field>
+        <Field
+          path="low_credit_threshold_usd"
+          {...fieldProps(text("low_credit_threshold_usd"))}
+        >
+          <input
+            id="low_credit_threshold_usd"
+            aria-describedby={helpId("low_credit_threshold_usd")}
+            type="number"
+            min={0}
+            step="0.01"
+            placeholder={String(data.defaults.low_credit_threshold_usd)}
+            value={lowCredit}
+            onChange={(e) => {
+              setLowCredit(e.target.value);
+            }}
+          />
+        </Field>
       </div>
+      <CreditBalance />
       <SettingsError error={patch.error} />
       <button
         type="button"
@@ -817,12 +857,31 @@ function Budgets({ data }: { data: SettingsResponse }) {
           patch.mutate({
             installation_daily_budget_usd: toValue(installation),
             agent_daily_budget_usd: toValue(agent),
+            low_credit_threshold_usd: toValue(lowCredit),
           });
         }}
       >
         Save budgets
       </button>
     </FormSection>
+  );
+}
+
+/** The OpenRouter credit balance (TASK-186). Nothing without a key. */
+function CreditBalance() {
+  const budgets = useQuery(budgetsTodayQuery());
+  const credit = budgets.data?.credit;
+  if (!credit) return null;
+  const text =
+    credit.balance_usd === null
+      ? "not read yet"
+      : `${credit.balance_usd.toFixed(2)} USD`;
+  return (
+    <p className="muted" role="status">
+      OpenRouter credit: {text}{" "}
+      {credit.low ? <StatusChip tone="warning">low</StatusChip> : null}
+      {credit.error ? ` (last read failed: ${credit.error})` : ""}
+    </p>
   );
 }
 
@@ -1983,8 +2042,7 @@ function ResetAllDialog({
       return result;
     },
     onSuccess: async (result) => {
-      client.setQueryData(keys.settings, result);
-      await client.invalidateQueries({ queryKey: keys.settingsHistory });
+      await settingsSaved(client, result);
       await client.invalidateQueries({ queryKey: keys.knowledge });
       onClose();
     },
@@ -2193,8 +2251,7 @@ function UndoDialog({
   const restore = useMutation({
     mutationFn: () => api.restoreSettings(entry.id, "before"),
     onSuccess: async (result) => {
-      client.setQueryData(keys.settings, result);
-      await client.invalidateQueries({ queryKey: keys.settingsHistory });
+      await settingsSaved(client, result);
       onClose();
     },
   });

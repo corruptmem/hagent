@@ -9,6 +9,7 @@
   "installation_daily_budget_usd",
   "job_models",
   "library_skills_default",
+  "low_credit_threshold_usd",
   "max_workers",
   "pin_notify",
   "price_overrides",

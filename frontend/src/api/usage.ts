@@ -45,11 +45,23 @@ export const usageTodayQuery = (agentId: string) =>
 // The budget of each agent today (TASK-182, docs/api.md "Budgets of all
 // agents today"): the agent list shows a bar for each agent.
 
+/** The OpenRouter credit balance (TASK-186); null without a key. */
+export interface CreditStatus {
+  balance_usd: number | null;
+  total_usd: number | null;
+  used_usd: number | null;
+  checked_at: string | null;
+  threshold_usd: number;
+  low: boolean;
+  error: string | null;
+}
+
 export interface BudgetsToday {
   day: string;
   resets_at: string;
   installation: BudgetUse;
   agents: (BudgetUse & { agent_id: string })[];
+  credit: CreditStatus | null;
 }
 
 /** Below "inspect", as `usageKey`, but not a prefix of it. */
