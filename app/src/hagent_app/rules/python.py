@@ -96,14 +96,14 @@ def rule_limits(base: EffectiveLimits, action: PythonAction) -> EffectiveLimits:
         memory = min(memory, own.memory_mb)
     if own is not None and own.output_kb is not None:
         output = min(output, own.output_kb)
-    processes = max(1, min(base.processes, base.run_memory_mb // memory))
+    # The task limit no longer follows memory times processes (TASK-187):
+    # the launcher bounds the private memory of the run instead.
     return replace(
         base,
         wall_seconds=min(base.wall_seconds, wall),
         cpu_seconds=min(base.cpu_seconds, cpu),
         memory_mb=memory,
         output_kb=output,
-        processes=processes,
     )
 
 

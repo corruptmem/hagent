@@ -956,7 +956,7 @@ const SANDBOX_LIMITS: readonly [keyof SandboxLimits, number, number][] = [
   ["cpu_seconds", 1, 600],
   ["wall_seconds", 1, 600],
   ["memory_mb", 256, 8192],
-  ["processes", 1, 64],
+  ["processes", 1, 1024],
   ["run_memory_mb", 256, 32768],
   ["output_kb", 1, 1024],
   ["runs_per_turn", 1, 20],

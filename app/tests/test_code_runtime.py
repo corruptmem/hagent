@@ -51,7 +51,7 @@ from hagent_app.sandbox.launcher import (
     launch_argv,
 )
 from hagent_app.sandbox.seccomp import seccomp_filter, userns_prefix
-from hagent_app.sandbox.service import SandboxUids
+from hagent_app.sandbox.service import SandboxUids, effective_limits
 from helpers.code import Rig, make_rig
 from helpers.wait import wait_until
 
@@ -903,9 +903,10 @@ async def test_the_worker_gets_only_the_allocator_and_thread_variables(
     assert {k: env[k] for k in WORKER_ENV} == {
         "MALLOC_ARENA_MAX": "2",
         "ARROW_DEFAULT_MEMORY_POOL": "system",
-        "POLARS_MAX_THREADS": "2",
-        "RAYON_NUM_THREADS": "2",
     }
+    # The thread caps come from SANDBOX_ENV (TASK-187).
+    assert env["POLARS_MAX_THREADS"] == env["RAYON_NUM_THREADS"] == "2"
+    assert env["MKL_NUM_THREADS"] == env["NUMEXPR_NUM_THREADS"] == "1"
 
 
 def _worker_config(tmp_path: Path) -> WorkerConfig:
@@ -969,6 +970,11 @@ def test_the_launch_argv_of_a_worker_and_of_a_one_off_run(tmp_path: Path) -> Non
     # day. A one-off run keeps processes + 2.
     assert f"--as={4096 * MIB}" in worker
     assert "--nproc=35" in worker
+    # TASK-187: the live worker holds room for one command of a turn.
+    roomy = Worker(
+        runtime, dataclasses.replace(_worker_config(tmp_path), command_room=130)
+    ).argv(7, 8, "11,12")
+    assert "--nproc=165" in roomy
     assert f"--nproc={Limits().processes + 2}" in one_off
     assert "--cpu=86400:86401" in worker
     assert worker[worker.index("--bind") + 1 : worker.index("--bind") + 3] == [
@@ -1281,7 +1287,7 @@ def handle(inv):
     event = threading.Event()
     started = 0
     try:
-        for _ in range(100):
+        for _ in range(400):
             threading.Thread(target=event.wait, daemon=True).start()
             started += 1
     except RuntimeError as err:
@@ -1299,8 +1305,10 @@ def handle(inv):
     assert log["nice"] == 10
     assert log["sched"] == os.SCHED_OTHER
     # 32 threads plus 2 for bwrap and 1 for the RLIMIT_FSIZE helper; the
-    # main thread is one of the 32.
-    assert log["nproc"] == [35, 35]
+    # main thread is one of the 32. TASK-187: plus room for one command of
+    # a turn on the same UID (sandbox.processes plus 2 for its bwrap).
+    room = effective_limits(first.definition, rig.settings).processes + 2
+    assert log["nproc"] == [35 + room, 35 + room]
     assert log["as"] == [4096 * MIB, 4096 * MIB]
     assert "thread_error" in log
     assert log["threads"] < 33

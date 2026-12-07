@@ -3,9 +3,11 @@ id: TASK-187
 title: >-
   Sandbox: name the limit a run hit, cap tool thread pools, share headroom
   across runs
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-07 01:48'
+updated_date: '2026-12-07 01:55'
 labels:
   - sandbox
   - code-agents
@@ -27,3 +29,15 @@ Code agents saw 'fork: retry: Resource temporarily unavailable', BlockingIOError
 - [ ] #4 Threads no longer reduce the process limit through the memory rule, or the rule and the docs explain the count clearly; docs/api.md and the design match
 - [ ] #5 Tests cover each limit note, the thread caps and two concurrent runs
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Notes: new sandbox/notes.py with limit_note(): one constant template per limit (processes, memory, cpu_time, wall_time, file_size, output, killed), with the setting names and values and the observed peak where known. _result, _tree_result and test_runs._notes use it; the generic 'stopped at the limit' note goes.
+2. Hints: add the incident texts (rg 'failed to spawn thread', OpenBLAS pthread_create, Python can't start new thread). The processes hint also applies to a run with exit 0.
+3. Observed use and memory: the launcher samples the process tree of the chain (/proc, every 0.5 s): peak tasks and peak private resident memory (RssAnon). run_memory_mb becomes the resident memory bound of one run: the launcher stops the run with limit memory above it.
+4. Memory rule: effective_limits no longer lowers processes by run_memory_mb // memory_mb. New defaults: processes 128 (range 1 to 1024); memory_mb 1024 and run_memory_mb 4096 stay.
+5. Thread caps: SANDBOX_ENV caps OMP, OpenBLAS, MKL, numexpr, vecLib (1), rayon, polars, tokio (2). The caller env wins in test runs. The test-run prelude writes a ripgrep config with --threads=2 and sets RIPGREP_CONFIG_PATH as a default.
+6. Shared headroom: one lock per outer UID key for every one-off run (workspace, scratch, tree, one-off worker), with a note when a run waited over 1 s. A command reserves the full allowance of the worker (max of the UID tasks at start and worker.processes + 3). The live worker gets room for one command (sandbox.processes + 2) on its own limit.
+7. Tests for notes, hints, env, prelude, limit arithmetic, lock wait. Docs: design.md 19.1, design-code-first, api.md, DOCS.md, help.ts. Changelog fragment, report.
+<!-- SECTION:PLAN:END -->

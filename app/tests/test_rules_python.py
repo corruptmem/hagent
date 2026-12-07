@@ -194,7 +194,8 @@ def test_rule_limits_only_lower_the_sandbox_limits() -> None:
     low = PythonAction.model_validate(
         {"type": "python", "script": "x", "limits": {"memory_mb": 2048}}
     )
-    assert rule_limits(_limits(memory_mb=4096), low).processes == 2
+    # TASK-187: a lower memory per process no longer changes the task limit.
+    assert rule_limits(_limits(memory_mb=4096), low).processes == 4
 
 
 def test_the_input_document_has_a_size_cap() -> None:

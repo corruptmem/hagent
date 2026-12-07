@@ -16,28 +16,37 @@ import json
 import os
 import socket
 import stat
+import subprocess
 import sys
 import time
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from hagent_app.agents.definition import AgentDefinition
+from hagent_app.code.test_runs import RG_CONFIG, env_of_test_runs, script_of_test_run
 from hagent_app.sandbox import seccomp
 from hagent_app.sandbox.checks import NETWORK_CHECKS, check_code, isolation_report
 from hagent_app.sandbox.launcher import (
     CODE_DIR,
+    REPO_MOUNT,
     SANDBOX_ENV,
     Limits,
+    RunResult,
     Runtime,
     SandboxStartError,
+    _hint_from,
     bwrap_argv,
     command_for,
+    hint_in,
     launch_argv,
     run,
     strip_keyring_line,
+    tree_use,
 )
+from hagent_app.sandbox.notes import NOTED_LIMITS, NoteValues, limit_note
 from hagent_app.sandbox.seccomp import (
     SeccompUnavailableError,
     seccomp_filter,
@@ -1071,19 +1080,27 @@ def test_the_settings_value_is_a_ceiling_for_the_definition() -> None:
     assert limits.cpu_seconds == 20
     assert limits.wall_seconds == 10
     with pytest.raises(ValidationError):
-        AgentDefinition.from_json(json.dumps(definition(sandbox={"processes": 1024})))
+        AgentDefinition.from_json(json.dumps(definition(sandbox={"processes": 1025})))
 
 
-def test_memory_times_processes_fits_the_run_memory() -> None:
-    # Review-36 M1: memory_mb is per process; run_memory_mb bounds a run.
+def test_the_run_memory_no_longer_lowers_the_process_limit() -> None:
+    # TASK-187: RLIMIT_NPROC counts threads, and the threads of a process
+    # share one address space. So memory times processes no longer bounds
+    # the process limit; the launcher bounds the private memory of a run
+    # with run_memory_mb. memory_mb per process is at most run_memory_mb.
     plain = AgentDefinition.from_json(json.dumps(definition()))
     limits = effective_limits(plain, {})
-    assert limits.memory_mb * limits.processes <= limits.run_memory_mb
-    assert (limits.memory_mb, limits.processes, limits.run_memory_mb) == (1024, 4, 4096)
+    assert (limits.memory_mb, limits.processes, limits.run_memory_mb) == (
+        1024,
+        128,
+        4096,
+    )
     big = effective_limits(plain, {"memory_mb": 4096, "run_memory_mb": 4096})
-    assert big.processes == 1
-    small = effective_limits(plain, {"memory_mb": 512})
-    assert small.processes == 8
+    assert big.processes == 128
+    stopgap = effective_limits(plain, {"processes": 16, "run_memory_mb": 16384})
+    assert (stopgap.processes, stopgap.run_memory_mb) == (16, 16384)
+    small_run = effective_limits(plain, {"memory_mb": 2048, "run_memory_mb": 1024})
+    assert small_run.run_memory_mb == 2048
 
 
 def test_the_sandbox_group_is_off_and_needs_the_workspace() -> None:
@@ -1134,3 +1151,263 @@ def test_changes_list_created_modified_and_deleted(tmp_path: Path) -> None:
     assert result["modified"] == [{"path": "a.txt", "kind": "file", "size": 2}]
     assert result["deleted"] == [{"path": "b.txt", "kind": "file"}]
     assert result["truncated"] is False
+
+
+# ------------------------------------------------------------ TASK-187
+
+
+def _values(**changes: Any) -> NoteValues:
+    values: dict[str, Any] = {
+        "processes": 128,
+        "memory_mb": 1024,
+        "run_memory_mb": 4096,
+        "cpu_seconds": 30,
+        "wall_seconds": 60,
+        "output_kb": 32,
+        "file_bytes": 64 * 1024 * 1024,
+    }
+    values.update(changes)
+    return NoteValues(**values)
+
+
+def test_each_limit_has_a_note_with_its_setting_and_value() -> None:
+    values = _values(peak_tasks=130, peak_rss_bytes=5000 * 1024 * 1024)
+    expected = {
+        "processes": ("sandbox.processes", "128 tasks", "the most tasks seen: 128"),
+        "memory": ("sandbox.run_memory_mb", "4096 MiB", "5000 MiB"),
+        "file_size": ("file size limit", "64 MiB"),
+        "cpu_time": ("sandbox.cpu_seconds", "30 s"),
+        "wall_time": ("sandbox.wall_seconds", "60 s"),
+        "output": ("sandbox.output_kb", "32 KiB"),
+        "killed": ("SIGKILL", "30 s", "out-of-memory killer"),
+    }
+    assert set(expected) == NOTED_LIMITS
+    for name, parts in expected.items():
+        note = limit_note(name, None, values)
+        assert note is not None
+        assert note.startswith(f"limit {name}: "), note
+        assert "(from the error text)" not in note
+        for part in parts:
+            assert part in note, (name, note)
+    # The quota limits have their own notes in the service.
+    assert limit_note("workspace_quota", None, values) is None
+    assert limit_note(None, None, values) is None
+
+
+def test_a_hint_note_says_it_comes_from_the_error_text() -> None:
+    values = _values(reserved_tasks=35)
+    processes = limit_note(None, "processes", values)
+    assert processes is not None
+    assert processes.startswith("limit processes (from the error text): ")
+    assert "plus room for 35 tasks of other processes of this agent" in processes
+    assert "Run fewer commands" in processes
+    memory = limit_note(None, "memory", values)
+    assert memory is not None
+    assert "address space limit of 1024 MiB (sandbox.memory_mb)" in memory
+    assert limit_note(None, "file_size", values) is not None
+
+
+def test_a_note_has_constant_wording() -> None:
+    # The same values give the same text: the prompt cache stays stable.
+    first = [limit_note(n, None, _values()) for n in sorted(NOTED_LIMITS)]
+    again = [limit_note(n, None, _values()) for n in sorted(NOTED_LIMITS)]
+    assert first == again
+    assert all(n is not None and len(n) < 400 for n in first)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        b"bash: fork: retry: Resource temporarily unavailable\n",
+        b"BlockingIOError: [Errno 11] Resource temporarily unavailable\n",
+        b"thread 'main' panicked at crates/core/main.rs:72:5:\n"
+        b"failed to spawn thread: Os { code: 11, kind: WouldBlock, "
+        b'message: "Resource temporarily unavailable" }\n',
+        b"OpenBLAS blas_thread_init: pthread_create failed for thread 1 of 6\n",
+        b"RuntimeError: can't start new thread\n",
+    ],
+)
+def test_the_texts_of_a_full_task_limit_are_process_hints(text: bytes) -> None:
+    assert hint_in(text) == "processes"
+
+
+def test_a_process_hint_also_counts_for_a_run_with_exit_code_0() -> None:
+    # A shell or a test runner goes on after a failed fork.
+    assert _hint_from(0, b"bash: fork: retry: Resource temporarily unavailable") == (
+        "processes"
+    )
+    # The memory text counts only for a failed run.
+    assert _hint_from(0, b"MemoryError") is None
+    assert _hint_from(1, b"MemoryError") == "memory"
+
+
+def test_the_tree_use_counts_the_tasks_and_memory_below_a_process() -> None:
+    tasks, rss = tree_use(os.getpid())
+    assert tasks >= 1
+    assert rss > 0
+    child = subprocess.Popen(["sleep", "5"])  # noqa: S607 - a test helper
+    try:
+        more, _ = tree_use(os.getpid())
+        assert more >= tasks + 1
+    finally:
+        child.kill()
+        child.wait()
+    assert tree_use(2**22 + 7) == (0, 0)
+
+
+def test_the_sandbox_caps_common_thread_pools() -> None:
+    for name in (
+        "OMP_NUM_THREADS",
+        "OPENBLAS_NUM_THREADS",
+        "MKL_NUM_THREADS",
+        "NUMEXPR_NUM_THREADS",
+        "RAYON_NUM_THREADS",
+        "POLARS_MAX_THREADS",
+    ):
+        assert int(SANDBOX_ENV[name]) <= 2, name
+    # A variable of the caller wins (bwrap gets SANDBOX_ENV | extra_env).
+    argv = bwrap_argv(
+        Runtime(rootfs=Path("/srv/root")),
+        Limits(),
+        command_for("bash"),
+        workspace=Path("/srv/ws"),
+        code_fd=5,
+        code_name="main.sh",
+        seccomp_fd=None,
+        extra_env={"OMP_NUM_THREADS": "6"},
+    )
+    index = argv.index("OMP_NUM_THREADS")
+    assert argv[index + 1] == "6"
+    assert argv.count("OMP_NUM_THREADS") == 1
+
+
+def test_a_test_run_caps_rg_and_lets_the_call_override_the_caps() -> None:
+    env = env_of_test_runs({"RAYON_NUM_THREADS": "8"})
+    assert env["RIPGREP_CONFIG_PATH"] == RG_CONFIG
+    assert env["RAYON_NUM_THREADS"] == "8"
+    assert "POLARS_MAX_THREADS" not in env  # SANDBOX_ENV gives it
+    off = env_of_test_runs({"RIPGREP_CONFIG_PATH": ""})
+    assert off["RIPGREP_CONFIG_PATH"] == ""
+    script = script_of_test_run("rg x", "/usr/bin/python3")
+    assert f"printf -- '--threads=2\\n' > {RG_CONFIG}" in script
+
+
+async def test_a_test_run_prelude_writes_the_rg_config(
+    runtime: Runtime, tmp_path: Path, db: Database
+) -> None:
+    sandbox = await sandbox_for(runtime, tmp_path / "data", db)
+    # The test root file system has no /repo mount point: the run mounts
+    # the scratch folder at /workspace, and the prelude goes there.
+    script = script_of_test_run(
+        'cat "$RIPGREP_CONFIG_PATH"; echo "omp=$OMP_NUM_THREADS"',
+        "/usr/bin/python3",
+    ).replace(f"cd {REPO_MOUNT}", "cd /workspace")
+    data = await sandbox.run_scratch(
+        AGENT_A, limits(), "bash", script, extra_env=env_of_test_runs()
+    )
+    assert data["exit_code"] == 0, data
+    assert data["stdout"] == "--threads=2\nomp=1\n"
+
+
+async def test_a_run_has_a_note_for_the_limit_it_hit(
+    runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
+) -> None:
+    sandbox = await sandbox_for(runtime, tmp_path / "data", db)
+    workspace = workspaces.get(AGENT_A)
+    cpu = await sandbox.run(
+        workspace, limits(cpu_seconds=1), "bash", "while :; do :; done"
+    )
+    assert any(n.startswith("limit cpu_time: ") for n in cpu["notes"]), cpu
+    wall = await sandbox.run(workspace, limits(wall_seconds=1), "bash", "sleep 30")
+    assert any("wall time of 1 s" in n for n in wall["notes"]), wall
+    output = await sandbox.run(workspace, limits(output_kb=1), "bash", "yes; sleep 30")
+    assert [n for n in output["notes"] if n.startswith("limit output")] == [
+        limit_note("output", None, _values(output_kb=1, cpu_seconds=10))
+    ]
+    memory = await sandbox.run(
+        workspace, limits(memory_mb=256), "python", "x = bytearray(1 << 30)"
+    )
+    assert any(
+        n.startswith("limit memory (from the error text): ") for n in memory["notes"]
+    ), memory
+    fine = await sandbox.run(workspace, limits(), "bash", "echo ok")
+    assert not any(n.startswith("limit ") for n in fine["notes"]), fine
+
+
+async def test_the_run_memory_stops_a_run_above_it(
+    runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
+) -> None:
+    # TASK-187: run_memory_mb bounds the private memory of all processes of
+    # a run; it no longer lowers the process limit.
+    sandbox = await sandbox_for(runtime, tmp_path / "data", db)
+    data = await sandbox.run(
+        workspaces.get(AGENT_A),
+        limits(memory_mb=1024, run_memory_mb=256),
+        "python",
+        "import time\nx = b'a' * (400 << 20)\ntime.sleep(10)",
+    )
+    assert data["limit"] == "memory", data
+    assert data["seconds"] < 8
+    note = next(n for n in data["notes"] if n.startswith("limit memory: "))
+    assert "more than 256 MiB" in note
+    assert "sandbox.run_memory_mb" in note
+
+
+async def test_runs_of_one_agent_take_turns(
+    runtime: Runtime, tmp_path: Path, workspaces: Workspaces, db: Database
+) -> None:
+    # TASK-187: two scratch runs of one agent share one outer UID, so the
+    # second waits and says so. A run of another agent does not wait, and a
+    # rule run does not wait for a workspace run (design section 10.8).
+    sandbox = await sandbox_for(runtime, tmp_path / "data", db)
+    slow = asyncio.ensure_future(
+        sandbox.run_scratch(AGENT_A, limits(), "bash", "sleep 2.5")
+    )
+    long_run = asyncio.ensure_future(
+        sandbox.run(workspaces.get(AGENT_A), limits(), "bash", "sleep 2.5")
+    )
+    await asyncio.sleep(0.3)
+    started = time.monotonic()
+    other = await sandbox.run_scratch(AGENT_B, limits(), "bash", "true")
+    assert time.monotonic() - started < 2
+    assert not any("waited" in n for n in other["notes"])
+    same = await sandbox.run_scratch(AGENT_A, limits(), "bash", "true")
+    assert slow.done()
+    [note] = [n for n in same["notes"] if "waited" in n]
+    assert note.startswith("this run waited ")
+    assert "share one task limit" in note
+    assert (await slow)["exit_code"] == 0
+    assert (await long_run)["exit_code"] == 0
+
+
+async def test_commands_of_one_agent_take_turns_with_a_note(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # TASK-187: two commands in the working tree of one agent never overlap.
+    from hagent_app.sandbox import service  # noqa: PLC0415 - test only
+
+    active: list[int] = []
+    most: list[int] = [0]
+
+    async def launch(*_args: Any, **_kwargs: Any) -> RunResult:
+        active.append(1)
+        most[0] = max(most[0], len(active))
+        await asyncio.sleep(1.3)
+        active.pop()
+        return RunResult(0, b"", b"", 0, 0, 1.3)
+
+    monkeypatch.setattr(service, "run", launch)
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    sandbox = Sandbox(None, tmp_path / "data", Runtime(drop_user=False))
+    sandbox._status = SimpleNamespace(available=True, reason=None)  # type: ignore[assignment]
+
+    async def command() -> dict[str, Any]:
+        return await sandbox.run_in_tree(
+            AGENT_A, tree, limits(), "true", quota_bytes=1 << 20, max_entries=100
+        )
+
+    first, second = await asyncio.gather(command(), command())
+    assert most[0] == 1
+    waited = [n for d in (first, second) for n in d["notes"] if "waited" in n]
+    assert len(waited) == 1

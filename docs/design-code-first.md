@@ -1087,9 +1087,8 @@ A long-lived worker changes these parts of the current sandbox:
   One-off sandbox runs do not get this rule.
 - **Memory.** RLIMIT_AS limits the address space of one process. With
   one process, it limits the whole worker. The worker gets the memory
-  per run (default 4096 MiB) as its address space limit. The rule of
-  `docs/design.md` section 19.1 still holds: memory per process times
-  processes fits in the memory per run. The bound is for each worker.
+  per run (default 4096 MiB) as its address space limit. The bound is for
+  each worker.
   The total bound is `max_workers` times this limit.
 - **Child processes.** Code in the worker cannot start a child process.
   `subprocess`, `multiprocessing` and the joblib loky back end (used by
@@ -1101,7 +1100,9 @@ A long-lived worker changes these parts of the current sandbox:
   processes. An allocation between two polls can then pass the limit.
 - **Process limit.** RLIMIT_NPROC then counts the threads of the worker,
   plus 2 for bwrap and 1 for the helper that lowers RLIMIT_FSIZE (it runs
-  as the outer UID of the worker). At most one helper runs at a time.
+  as the outer UID of the worker). The live worker also holds room for
+  one command of a turn on its UID (section 9.5, TASK-187). At most one
+  helper runs at a time.
   The guard does not wait for it. Libraries size their thread pools
   from the CPU count. On 6 CPUs, a worker with polars used 25 threads without the
   variables of section 10.2, and 13 threads with them. With the current
@@ -1248,11 +1249,21 @@ was the alternative. It does not work in place, for these reasons:
   this UID. A command adds no new access.
 
 RLIMIT_NPROC counts every task of a real UID, also the threads of a live
-worker. A command therefore gets the process limit of the definition plus
-the count of tasks of the UID at its start (`tasks_of`, from `/proc`).
-The command always has its own processes, and the total of the UID stays
-bounded. While a command uses its processes, a busy worker can fail to
-start a new thread. The worker recovers when the command ends. The PID
+worker. The kernel checks the count against the limit of the task that
+forks. So each side holds room for the other (TASK-187):
+
+- A command gets the process limit of the definition plus room for the
+  worker. The room is the full allowance of the worker
+  (`worker.processes` + 3), or the count of tasks of the UID at the start
+  of the command (`tasks_of`, from `/proc`), whichever is larger. The
+  command keeps its own processes when the worker grows.
+- The live worker gets its own allowance plus room for one command
+  (`sandbox.processes` + 2 for bwrap).
+- The commands of one agent take turns (`Sandbox.uid_lock`). A command
+  that waited more than 1 s gets a note.
+
+The total of the UID stays bounded by the two allowances. When the worker
+is small, a command can use part of the room of the worker. The PID
 namespace of the command ends each of its processes when the command ends
 or passes its wall time. The operator accepts this: a fork flood in a
 command is unlikely, so the app builds no cgroup for it.
@@ -1389,7 +1400,9 @@ tool call of an agent turn, through the current tool executor:
   `LANG`, `TZ`, the Python flags of the current sandbox, and the
   allocator and thread variables below.
 
-The worker and test runs get these allocator and thread variables:
+The worker and test runs get these allocator variables. Each sandbox run
+gets the thread variables (`THREAD_ENV`, TASK-187). A variable of the
+command or of the call wins over a thread variable:
 
 | Variable | Value | Effect in task-66.1 |
 |---|---|---|
@@ -1397,6 +1410,15 @@ The worker and test runs get these allocator and thread variables:
 | `ARROW_DEFAULT_MEMORY_POOL` | `system` | The pyarrow allocator reserved about 1 GiB of address space at the first pandas job. With the variable, VmSize after that job went from 1555 MiB to 531 MiB. |
 | `POLARS_MAX_THREADS` | `2` | The polars pool no longer follows the CPU count. |
 | `RAYON_NUM_THREADS` | `2` | Caps other Rust thread pools. The spike did not test it. |
+| `TOKIO_WORKER_THREADS` | `2` | Caps the tokio pools of Rust programs (TASK-187). |
+| `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS`, `MKL_NUM_THREADS`, `VECLIB_MAXIMUM_THREADS`, `NUMEXPR_NUM_THREADS`, `NUMEXPR_MAX_THREADS` | `1` | The BLAS and numexpr pools no longer follow the CPU count (TASK-187). |
+
+A test run also caps ripgrep. ripgrep has no thread variable and starts
+one thread for each CPU. The prelude of a test run writes
+`/tmp/hagent-bin/ripgreprc` with `--threads=2`, and
+`RIPGREP_CONFIG_PATH` names it. `rg -j N` wins over the file, and an empty
+`RIPGREP_CONFIG_PATH` turns the file off. Only test runs set the variable:
+a missing file makes rg fail.
 
 ### 10.3 Library
 

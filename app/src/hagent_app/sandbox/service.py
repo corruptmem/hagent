@@ -26,6 +26,16 @@ around the launcher:
   the removed paths.
 - **Lock**: the workspace lock is held for the whole run. So a tool write
   and a run never overlap, and two runs of one workspace never overlap.
+- **UID lock** (TASK-187): RLIMIT_NPROC counts every task of an outer UID.
+  So the one-off runs of one outer UID (workspace runs, commands in a
+  working tree, one-off workers) take turns: each run gets its full
+  process limit. Scratch runs take turns among themselves only
+  (``SCRATCH_LOCK``): a rule run must not wait for a long workspace run
+  (design section 10.8). A run that waited more than
+  ``WAIT_NOTE_SECONDS`` gets a note.
+- **Limit notes** (TASK-187): a run that hit a limit gets a note that names
+  the limit, its setting and value, and the observed use
+  (``sandbox/notes.py``).
 - **Probe**: at start, the service runs one tiny command. The result tells
   the UI and the tool whether the sandbox works on this system.
 - **Scratch runs**: a rule script (design section 10.8) runs in a new empty
@@ -46,7 +56,7 @@ import stat
 import time
 import uuid
 from collections import OrderedDict
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -65,6 +75,7 @@ from hagent_app.sandbox.launcher import (
     check_workspace,
     run,
 )
+from hagent_app.sandbox.notes import NoteValues, limit_note, wait_note
 from hagent_app.sandbox.seccomp import SeccompUnavailableError
 from hagent_app.settings.model import (
     DEFAULT_SANDBOX_LIMITS,
@@ -126,6 +137,10 @@ WALK_EVERY = 5
 # The least address space of one process: Python with numpy, pandas and
 # scipy needs about 200 MiB.
 MIN_PROCESS_MEMORY_MB = 256
+# A run that waited longer than this for the UID lock gets a note.
+WAIT_NOTE_SECONDS = 1.0
+# The prefix of the UID lock keys of scratch runs.
+SCRATCH_LOCK = "scratch:"
 
 
 class SandboxUnavailableError(ToolUnavailableError):
@@ -187,8 +202,13 @@ def effective_limits(
     """The limits of a run for a definition.
 
     The ``sandbox_limits`` setting, or else the built-in default, is a
-    ceiling. A definition value can only lower it. Then the process limit
-    goes down until memory times processes fits in ``run_memory_mb``.
+    ceiling. A definition value can only lower it. ``run_memory_mb`` is at
+    least ``memory_mb``.
+
+    The process limit no longer goes down until memory times processes
+    fits in ``run_memory_mb`` (TASK-187): RLIMIT_NPROC counts threads, and
+    the threads of a process share one address space. The launcher bounds
+    the private memory of a run with ``run_memory_mb`` instead.
     """
     own = definition.sandbox.model_dump()
     values: dict[str, int] = {}
@@ -201,10 +221,47 @@ def effective_limits(
     memory = max(values["memory_mb"], MIN_PROCESS_MEMORY_MB)
     values["memory_mb"] = memory
     values["run_memory_mb"] = max(values["run_memory_mb"], memory)
-    values["processes"] = max(
-        1, min(values["processes"], values["run_memory_mb"] // memory)
-    )
+    values["processes"] = max(1, values["processes"])
     return EffectiveLimits(**values)
+
+
+def note_values(
+    limits: EffectiveLimits,
+    result: RunResult,
+    *,
+    file_bytes: int,
+    reserved_tasks: int = 0,
+) -> NoteValues:
+    """The values of the limit notes of one run."""
+    return NoteValues(
+        processes=limits.processes,
+        memory_mb=limits.memory_mb,
+        run_memory_mb=limits.run_memory_mb,
+        cpu_seconds=limits.cpu_seconds,
+        wall_seconds=limits.wall_seconds,
+        output_kb=limits.output_kb,
+        file_bytes=file_bytes,
+        reserved_tasks=reserved_tasks,
+        peak_tasks=result.peak_tasks,
+        peak_rss_bytes=result.peak_rss_bytes,
+    )
+
+
+def limit_notes(result: RunResult, values: NoteValues) -> list[str]:
+    """The limit notes of a run: the limit or the hint, and the output limit
+    when the output was cut by another stop."""
+    notes: list[str] = []
+    note = limit_note(result.limit, result.limit_hint, values)
+    if note is not None:
+        notes.append(note)
+    cut = result.stdout_bytes > len(result.stdout) or result.stderr_bytes > len(
+        result.stderr
+    )
+    if cut and result.limit != "output":
+        output = limit_note("output", None, values)
+        if output is not None:
+            notes.append(output)
+    return notes
 
 
 # ------------------------------------------------------------ file walks
@@ -608,8 +665,7 @@ class Sandbox:
             str(self.runtime.rootfs),
         )
         self._runs: OrderedDict[str, int] = OrderedDict()
-        self._scratch_locks: dict[str, asyncio.Lock] = {}
-        self._tree_locks: dict[str, asyncio.Lock] = {}
+        self._uid_locks: dict[str, asyncio.Lock] = {}
 
     def _mode(self) -> str:
         return "isolated_uid" if self.runtime.as_root else "same_uid"
@@ -754,6 +810,7 @@ class Sandbox:
         workspace_mount: str = WORKSPACE_MOUNT,
         extra_env: Mapping[str, str] | None = None,
         inherit_fds: tuple[int, ...] = (),
+        lock_key: str | None = None,
     ) -> dict[str, Any]:
         """One run in ``workspace``. The callers check and count it.
 
@@ -764,8 +821,46 @@ class Sandbox:
         ``interpreter``, ``workspace_mount`` and ``extra_env`` go to the
         launcher (``launcher.run``). ``fill`` writes the first files of the
         folder in a thread, before the walk and before the folder goes to the
-        outer UID.
+        outer UID. ``lock_key`` names the UID lock; the default is the key
+        of the outer UID.
         """
+        key = uid_key or workspace.agent_id
+        async with self.uid_lock(lock_key or key) as waited:
+            data = await self._run_locked(
+                workspace,
+                limits,
+                language,
+                code,
+                stdin,
+                ro_binds=ro_binds,
+                interpreter=interpreter,
+                uid_key=uid_key,
+                fill=fill,
+                workspace_mount=workspace_mount,
+                extra_env=extra_env,
+                inherit_fds=inherit_fds,
+            )
+        if waited > WAIT_NOTE_SECONDS:
+            data["notes"].append(wait_note(waited))
+        return data
+
+    async def _run_locked(  # noqa: PLR0913, PLR0915 - one linear run sequence
+        self,
+        workspace: AgentWorkspace,
+        limits: EffectiveLimits,
+        language: Language,
+        code: str,
+        stdin: bytes | None = None,
+        *,
+        ro_binds: tuple[tuple[Path, str], ...] = (),
+        interpreter: str | None = None,
+        uid_key: str | None = None,
+        fill: Callable[[Path], None] | None = None,
+        workspace_mount: str = WORKSPACE_MOUNT,
+        extra_env: Mapping[str, str] | None = None,
+        inherit_fds: tuple[int, ...] = (),
+    ) -> dict[str, Any]:
+        """``_run`` under the UID lock."""
         root = workspace.root
         async with workspace.lock:
             workspace.workspace  # noqa: B018 - creates the folder
@@ -851,6 +946,7 @@ class Sandbox:
                 workspace_mount=workspace_mount,
                 extra_env=extra_env,
                 inherit_fds=inherit_fds,
+                run_memory_bytes=limits.run_memory_mb * MIB,
             )
             after, complete = await asyncio.to_thread(
                 snapshot, root, 2 * max_entries + 1
@@ -863,7 +959,10 @@ class Sandbox:
                 # Clear the mode bits that the code set (bounded walk).
                 await asyncio.to_thread(give_to, root, uid)
         workspace.changed()
-        data = self._result(workspace, result, before, final, complete=final_complete)
+        values = note_values(limits, result, file_bytes=launch.file_bytes)
+        data = self._result(
+            workspace, result, before, final, complete=final_complete, values=values
+        )
         # The changes of the run itself, before the eviction.
         data["changed"] = changes(before, after, complete=complete)
         if evicted:
@@ -993,15 +1092,23 @@ class Sandbox:
         _unlock(parent, name)
         return _remove_entry(parent, name)
 
-    def _scratch_lock(self, agent_id: str) -> asyncio.Lock:
-        """One scratch run at a time for each agent.
+    @contextlib.asynccontextmanager
+    async def uid_lock(self, key: str) -> AsyncIterator[float]:
+        """Hold the lock of the outer UID of the ``sandbox_uids`` key ``key``.
+        Yield the seconds that the caller waited for it.
 
-        The runs of one agent share the process limit of its outer UID.
+        RLIMIT_NPROC counts every task of a UID. So two runs of one UID at
+        the same time would share one process limit, and one run could
+        starve the other (TASK-187). With the lock, the one-off runs of one
+        UID take turns. The live worker of a code agent is not a one-off
+        run: a command reserves room for it (``run_in_tree``).
         """
-        lock = self._scratch_locks.get(agent_id)
+        lock = self._uid_locks.get(key)
         if lock is None:
-            lock = self._scratch_locks[agent_id] = asyncio.Lock()
-        return lock
+            lock = self._uid_locks[key] = asyncio.Lock()
+        started = time.monotonic()
+        async with lock:
+            yield time.monotonic() - started
 
     async def run_scratch(  # noqa: PLR0913 - one argument for each launch part
         self,
@@ -1039,8 +1146,9 @@ class Sandbox:
         (``launcher.run``). The import check of an agent environment uses
         them (design-code-first 8.3).
 
-        The agent workspace is not visible. The run does not hold the
-        workspace lock and does not count as a run of the invocation. The
+        The agent workspace is not visible. The run holds the scratch lock
+        of its outer UID (``SCRATCH_LOCK``), not the lock of the agent
+        workspace, and does not count as a run of the invocation. The
         folder goes away after the run, also when the run fails. Every
         other part of a run (UID, limits, quota watch, disk guard) is the
         same as in ``run``.
@@ -1057,32 +1165,25 @@ class Sandbox:
             # A scratch folder is new and goes away after the run.
             eviction="off",
         )
-        async with self._scratch_lock(agent_id):
-            try:
-                return await self._run(
-                    workspace,
-                    limits,
-                    language,
-                    code,
-                    stdin,
-                    ro_binds=ro_binds,
-                    interpreter=interpreter,
-                    uid_key=uid_key,
-                    fill=fill,
-                    workspace_mount=workspace_mount,
-                    extra_env=extra_env,
-                    inherit_fds=inherit_fds,
-                )
-            finally:
-                # Shielded: a cancelled run still removes its folder.
-                await asyncio.shield(self._remove_scratch(folder))
-
-    def _tree_lock(self, agent_id: str) -> asyncio.Lock:
-        """One command at a time in the working tree of each agent."""
-        lock = self._tree_locks.get(agent_id)
-        if lock is None:
-            lock = self._tree_locks[agent_id] = asyncio.Lock()
-        return lock
+        try:
+            return await self._run(
+                workspace,
+                limits,
+                language,
+                code,
+                stdin,
+                ro_binds=ro_binds,
+                interpreter=interpreter,
+                uid_key=uid_key or agent_id,
+                lock_key=SCRATCH_LOCK + (uid_key or agent_id),
+                fill=fill,
+                workspace_mount=workspace_mount,
+                extra_env=extra_env,
+                inherit_fds=inherit_fds,
+            )
+        finally:
+            # Shielded: a cancelled run still removes its folder.
+            await asyncio.shield(self._remove_scratch(folder))
 
     async def run_in_tree(  # noqa: PLR0913 - one argument for each launch part
         self,
@@ -1099,6 +1200,7 @@ class Sandbox:
         workspace_mount: str = WORKSPACE_MOUNT,
         extra_env: Mapping[str, str] | None = None,
         inherit_fds: tuple[int, ...] = (),
+        reserve_tasks: int = 0,
     ) -> dict[str, Any]:
         """Run bash ``code`` in place on the working tree of a code agent
         (design-code-first 9.5, TASK-87). Return the run result.
@@ -1110,22 +1212,24 @@ class Sandbox:
         - The run has the outer UID of the worker of the agent, as the
           worker has the same tree. RLIMIT_NPROC counts each task of that
           UID, also the threads of a live worker. So the process limit of
-          the run is its own limit plus the tasks that the UID has at the
-          start: the command always gets its own processes, and the total
-          of the UID stays bounded.
+          the run is its own limit plus room for the other tasks of the UID:
+          the tasks at the start or ``reserve_tasks`` (the full allowance
+          of the worker), whichever is larger. The command gets its own
+          processes also when the worker grows during the command, and the
+          total of the UID stays bounded (TASK-187).
         - The app never changes the owner or the mode of a tree file here:
           the live worker can write the tree at the same time.
         - The tree quota (``quota_bytes``, ``max_entries``, the brain folder
           left out, as for the worker) and the free disk space apply before
           and during the run. Nothing is evicted.
-        - One run at a time for each agent. The run does not count as a run
-          of the invocation: the caller counts it.
+        - One run at a time for each outer UID (``uid_lock``). The run does
+          not count as a run of the invocation: the caller counts it.
 
         The result has ``changed``: the entries that the run created,
         modified and deleted, from a bounded walk without the brain folder.
         """
         self.require_available()
-        async with self._tree_lock(agent_id):
+        async with self.uid_lock(agent_id) as waited:
             uid = UID_BASE
             if self.runtime.as_root:
                 if self._uids is None:
@@ -1142,7 +1246,7 @@ class Sandbox:
             min_free = self.min_free_disk_bytes()
             shared = 0
             if self.runtime.as_root:
-                shared = await asyncio.to_thread(tasks_of, uid)
+                shared = max(await asyncio.to_thread(tasks_of, uid), reserve_tasks)
             launch = Limits(
                 cpu_seconds=limits.cpu_seconds,
                 wall_seconds=float(limits.wall_seconds),
@@ -1184,10 +1288,11 @@ class Sandbox:
                 extra_env=extra_env,
                 inherit_fds=inherit_fds,
                 file_binds=tuple(binds),
+                run_memory_bytes=limits.run_memory_mb * MIB,
             )
             after, complete = await asyncio.to_thread(snapshot, tree, walk, app_folders)
             used, count = await asyncio.to_thread(usage, tree, max_entries, app_folders)
-        return self._tree_result(
+        data = self._tree_result(
             result,
             changes(before, after, complete=complete),
             used=used,
@@ -1195,6 +1300,17 @@ class Sandbox:
             quota_bytes=quota_bytes,
             max_entries=max_entries,
         )
+        data["notes"].extend(
+            limit_notes(
+                result,
+                note_values(
+                    limits, result, file_bytes=launch.file_bytes, reserved_tasks=shared
+                ),
+            )
+        )
+        if waited > WAIT_NOTE_SECONDS:
+            data["notes"].append(wait_note(waited))
+        return data
 
     async def _tree_room(
         self,
@@ -1260,13 +1376,6 @@ class Sandbox:
             notes.append(
                 "the data folder ran low on free space, so the command stopped."
             )
-        if result.stdout_bytes > len(result.stdout) or result.stderr_bytes > len(
-            result.stderr
-        ):
-            notes.append(
-                "the output passed the output limit, so the command stopped; "
-                "write large output to a file"
-            )
         return {
             "exit_code": result.exit_code,
             "stdout": _text(result.stdout),
@@ -1323,7 +1432,7 @@ class Sandbox:
             "person to raise the quota.",
         )
 
-    def _result(
+    def _result(  # noqa: PLR0913 - one argument for each part of the result
         self,
         workspace: AgentWorkspace,
         result: RunResult,
@@ -1331,6 +1440,7 @@ class Sandbox:
         after: Mapping[str, _Entry],
         *,
         complete: bool,
+        values: NoteValues,
     ) -> dict[str, Any]:
         used = sum(e.quota for e in after.values()) + root_size(workspace.root)
         over = used > workspace.quota_bytes
@@ -1359,13 +1469,7 @@ class Sandbox:
                 "The files stay. New runs and tool writes fail until you "
                 "delete files with workspace.delete."
             )
-        if result.stdout_bytes > len(result.stdout) or result.stderr_bytes > len(
-            result.stderr
-        ):
-            notes.append(
-                "the output passed the output limit, so the run stopped; write "
-                "large output to a workspace file"
-            )
+        notes.extend(limit_notes(result, values))
         return {
             "exit_code": result.exit_code,
             "stdout": _text(result.stdout),

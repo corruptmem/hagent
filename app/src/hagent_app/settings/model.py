@@ -59,7 +59,11 @@ DEFAULT_SANDBOX_LIMITS: dict[str, int] = {
     "cpu_seconds": 30,
     "wall_seconds": 60,
     "memory_mb": 1024,
-    "processes": 8,
+    # Runaway guards only (TASK-187): RLIMIT_NPROC counts threads, and a
+    # test runner or rg on 6 CPUs starts dozens of them.
+    "processes": 128,
+    # The private memory of all processes of one run (the launcher samples
+    # it), and the address space of a worker.
     "run_memory_mb": 4096,
     "output_kb": 32,
     "runs_per_turn": 1000,

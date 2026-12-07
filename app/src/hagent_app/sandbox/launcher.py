@@ -106,11 +106,28 @@ _DRAIN_SECONDS = 5.0
 # How long a cancelled run waits for the killed chain to end.
 _CANCEL_WAIT_SECONDS = 2.0
 _CHUNK = 65536
+# How often the launcher samples the process tree of a run (``tree_use``).
+SAMPLE_SECONDS = 0.5
 
 # The environment of the sandboxed code. HOME is the private /tmp, not the
 # workspace, so that Python finds no user site folder and no start-up file
 # in the workspace. PYTHONSAFEPATH keeps the current folder out of
 # sys.path for every Python that the code starts.
+# The thread pools of common libraries (TASK-187). Without these variables
+# a library starts one thread for each CPU of the host, and RLIMIT_NPROC
+# counts each thread. The code can set other values: a variable of the
+# caller (``extra_env``) or of the command itself wins.
+THREAD_ENV: dict[str, str] = {
+    "OMP_NUM_THREADS": "1",
+    "OPENBLAS_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+    "VECLIB_MAXIMUM_THREADS": "1",
+    "NUMEXPR_NUM_THREADS": "1",
+    "NUMEXPR_MAX_THREADS": "1",
+    "RAYON_NUM_THREADS": "2",
+    "POLARS_MAX_THREADS": "2",
+    "TOKIO_WORKER_THREADS": "2",
+}
 SANDBOX_ENV: dict[str, str] = {
     "PATH": SANDBOX_PATH,
     "HOME": "/tmp",  # noqa: S108 - a private tmpfs inside the sandbox
@@ -119,18 +136,15 @@ SANDBOX_ENV: dict[str, str] = {
     "PYTHONNOUSERSITE": "1",
     "PYTHONSAFEPATH": "1",
     "PYTHONDONTWRITEBYTECODE": "1",
-    "OPENBLAS_NUM_THREADS": "1",
-    "OMP_NUM_THREADS": "1",
     "MPLBACKEND": "Agg",
+    **THREAD_ENV,
 }
-# The allocator and thread variables of the worker and of test runs
-# (design-code-first 10.2, spike task-66.1). They keep the address space
-# and the thread count of numpy, pandas, polars and pyarrow small.
+# The allocator variables of the worker and of test runs (design-code-first
+# 10.2, spike task-66.1). They keep the address space of numpy, pandas,
+# polars and pyarrow small. ``THREAD_ENV`` caps their threads.
 WORKER_ENV: dict[str, str] = {
     "MALLOC_ARENA_MAX": "2",
     "ARROW_DEFAULT_MEMORY_POOL": "system",
-    "POLARS_MAX_THREADS": "2",
-    "RAYON_NUM_THREADS": "2",
 }
 
 # Exit codes of bwrap for a sandboxed command that a signal stopped.
@@ -138,18 +152,19 @@ _SIGNAL_BASE = 128
 # Error text that names a limit. rlimits for memory, processes and file
 # size make a system call fail; they do not stop the process. So the
 # launcher finds them in the error output of a failed run.
+_PROCESS_TEXT = re.compile(
+    rb"fork: (retry: )?Resource temporarily unavailable|BlockingIOError"
+    # A thread pool that cannot start a thread (spike task-66.1: the tokio
+    # pool of polars; TASK-187: the Rust panic of rg, the thread pool of
+    # OpenBLAS and the threading module of Python).
+    rb"|can't spawn .* thread|failed to spawn thread"
+    rb"|can't start new thread|pthread_create failed"
+    rb"|Resource temporarily unavailable \(os error 11\)"
+    rb"|code: 11, kind: WouldBlock"
+)
 _HINTS: tuple[tuple[LimitName, re.Pattern[bytes]], ...] = (
     ("memory", re.compile(rb"MemoryError|Cannot allocate memory|out of memory")),
-    (
-        "processes",
-        re.compile(
-            rb"fork: (retry: )?Resource temporarily unavailable|BlockingIOError"
-            # A thread pool that cannot start a thread (spike task-66.1:
-            # the tokio pool of polars).
-            rb"|can't spawn .* thread"
-            rb"|Resource temporarily unavailable \(os error 11\)"
-        ),
-    ),
+    ("processes", _PROCESS_TEXT),
     ("file_size", re.compile(rb"File too large|EFBIG")),
 )
 
@@ -224,6 +239,11 @@ class RunResult:
     limit: LimitName | None = None
     limit_hint: LimitName | None = None
     notes: list[str] = field(default_factory=list)
+    # The peak use of the process tree of the run, from samples about every
+    # ``SAMPLE_SECONDS``; ``None`` when no sample ran (a short run). The
+    # tasks include the two processes of bwrap.
+    peak_tasks: int | None = None
+    peak_rss_bytes: int | None = None
 
 
 def command_for(language: Language, interpreter: str | None = None) -> list[str]:
@@ -497,8 +517,85 @@ def hint_in(stderr: bytes) -> LimitName | None:
 
 
 def _hint_from(code: int, stderr: bytes) -> LimitName | None:
-    """A limit that the error text of a failed run suggests."""
-    return hint_in(stderr) if code != 0 else None
+    """A limit that the error text of a run suggests.
+
+    The memory and file size texts count only for a failed run. The process
+    texts are specific, and a shell or a test runner often goes on after a
+    failed fork, so they count also for a run with exit code 0 (TASK-187).
+    """
+    if code != 0:
+        return hint_in(stderr)
+    return "processes" if _PROCESS_TEXT.search(stderr) else None
+
+
+@dataclass(slots=True)
+class TreeUse:
+    """The peak use of the process tree of one run (``tree_use``)."""
+
+    tasks: int = 0
+    rss_bytes: int = 0
+    samples: int = 0
+
+    def add(self, tasks: int, rss_bytes: int) -> None:
+        """Count one sample."""
+        self.tasks = max(self.tasks, tasks)
+        self.rss_bytes = max(self.rss_bytes, rss_bytes)
+        self.samples += 1
+
+
+def _status_of(name: str) -> tuple[int, int, int] | None:
+    """The parent PID, the thread count and RssAnon (bytes) of a process."""
+    try:
+        with Path(f"/proc/{name}/status").open("rb") as handle:
+            text = handle.read(4096)
+    except OSError:
+        return None
+    ppid = threads = rss = 0
+    for line in text.splitlines():
+        if line.startswith(b"PPid:"):
+            ppid = int(line.split()[1])
+        elif line.startswith(b"Threads:"):
+            threads = int(line.split()[1])
+        elif line.startswith(b"RssAnon:"):
+            rss = int(line.split()[1]) * 1024
+    return ppid, threads, rss
+
+
+def tree_use(root_pid: int) -> tuple[int, int]:
+    """The tasks (processes and threads) and the private resident memory
+    (RssAnon, in bytes) of ``root_pid`` and of each process below it.
+
+    One scan of ``/proc``. RssAnon leaves out the shared pages of programs
+    and libraries, so sixteen Python processes do not count their shared
+    pages sixteen times. A process that ends during the scan does not
+    count. Without ``/proc`` it returns (0, 0).
+    """
+    try:
+        names = [n for n in os.listdir("/proc") if n.isdigit()]  # noqa: PTH208 - names only
+    except OSError:
+        return 0, 0
+    info: dict[int, tuple[int, int, int]] = {}
+    children: dict[int, list[int]] = {}
+    for name in names:
+        found = _status_of(name)
+        if found is None:
+            continue
+        pid = int(name)
+        info[pid] = found
+        children.setdefault(found[0], []).append(pid)
+    tasks = rss = 0
+    pending = [root_pid]
+    seen: set[int] = set()
+    while pending:
+        pid = pending.pop()
+        if pid in seen:
+            continue
+        seen.add(pid)
+        if pid in info:
+            tasks += max(info[pid][1], 1)
+            rss += info[pid][2]
+        pending.extend(children.get(pid, ()))
+    return tasks, rss
 
 
 async def _feed(pipe: asyncio.StreamWriter, data: bytes) -> None:
@@ -532,6 +629,7 @@ async def run(  # noqa: PLR0912, PLR0913, PLR0915 - one linear launch sequence
     extra_env: Mapping[str, str] | None = None,
     inherit_fds: tuple[int, ...] = (),
     file_binds: tuple[tuple[Path, str], ...] = (),
+    run_memory_bytes: int | None = None,
 ) -> RunResult:
     """Run ``code`` in the sandbox and wait for it, at most the wall time.
 
@@ -556,6 +654,12 @@ async def run(  # noqa: PLR0912, PLR0913, PLR0915 - one linear launch sequence
     ``watch`` runs about every ``watch_seconds`` while the code runs. If it
     returns a limit name, the launcher stops the run with that limit. The
     sandbox service uses it for the workspace quota.
+
+    About every ``SAMPLE_SECONDS`` the launcher samples the process tree of
+    the run (``tree_use``). The result holds the peaks. With
+    ``run_memory_bytes``, a sample above it stops the run with the limit
+    ``memory`` (TASK-187). A short allocation between two samples is not
+    seen: the OOM score of the chain (``choom``) is the last guard.
     """
     filter_bytes = seccomp_filter() if runtime.seccomp else None
     command = command_for(language, interpreter)
@@ -630,6 +734,8 @@ async def run(  # noqa: PLR0912, PLR0913, PLR0915 - one linear launch sequence
         else asyncio.ensure_future(_feed(proc.stdin, stdin))
     )
     deadline = started + limits.wall_seconds
+    use = TreeUse()
+    next_sample = started + SAMPLE_SECONDS
     try:
         while True:
             left = deadline - time.monotonic()
@@ -638,11 +744,18 @@ async def run(  # noqa: PLR0912, PLR0913, PLR0915 - one linear launch sequence
                 break
             try:
                 await asyncio.wait_for(
-                    asyncio.shield(proc.wait()), min(left, watch_seconds)
+                    asyncio.shield(proc.wait()),
+                    min(left, watch_seconds, SAMPLE_SECONDS),
                 )
                 break
             except TimeoutError:
                 pass
+            if time.monotonic() >= next_sample and not stopped:
+                next_sample = time.monotonic() + SAMPLE_SECONDS
+                use.add(*await asyncio.to_thread(tree_use, proc.pid))
+                if run_memory_bytes is not None and use.rss_bytes > run_memory_bytes:
+                    stop("memory")
+                    break
             if watch is not None and not stopped:
                 reason = await watch()
                 if reason is not None:
@@ -696,4 +809,6 @@ async def run(  # noqa: PLR0912, PLR0913, PLR0915 - one linear launch sequence
         limit=limit,
         limit_hint=hint,
         notes=notes,
+        peak_tasks=use.tasks if use.samples else None,
+        peak_rss_bytes=use.rss_bytes if use.samples else None,
     )

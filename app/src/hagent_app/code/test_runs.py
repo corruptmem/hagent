@@ -50,6 +50,14 @@ worker:
 - The limits are the sandbox limits of the definition. The wall time of a
   run is at most the wall time of the definition. Each run counts toward
   ``runs_per_turn`` of the turn.
+- The thread pools of common libraries are small (``THREAD_ENV`` of the
+  launcher), and ``rg`` uses 2 threads (``RG_CONFIG``, TASK-187). A
+  variable of the call or of the command wins, and ``rg -j N`` wins over
+  the config file.
+- A command reserves the full process allowance of the live worker
+  (``worker_tasks``), and the commands of one agent take turns
+  (``Sandbox.uid_lock``). A run that hit a limit gets a note that names
+  the limit (``sandbox/notes.py``).
 """
 
 from __future__ import annotations
@@ -69,6 +77,7 @@ from pydantic_ai.workspaces import CommandResult, WorkspaceTimeoutError
 
 from hagent_app.code.cli_channel import CHANNEL_ENV, open_channel
 from hagent_app.code.runtree import MAX_FILES, allow_group_search, allow_search
+from hagent_app.code.worker import worker_tasks
 from hagent_app.repos.accepted import AcceptedView, read_accepted
 from hagent_app.repos.brain import BRAIN_DIR, BrainError, is_brain_path
 from hagent_app.repos.render import PROTECTED_PATHS
@@ -80,6 +89,7 @@ from hagent_app.sandbox.launcher import (
     SANDBOX_PYTHON,
     WORKER_ENV,
 )
+from hagent_app.sandbox.notes import NOTED_LIMITS
 from hagent_app.sandbox.service import SandboxUnavailableError
 
 if TYPE_CHECKING:
@@ -98,6 +108,12 @@ MAX_FILE_BYTES = 4 * 1024 * 1024
 # The folder of the ``python`` links in the private /tmp of the run.
 BIN_DIR = "/tmp/hagent-bin"  # noqa: S108 - a private tmpfs inside the sandbox
 ENV_SITE = f"{ENV_MOUNT}/lib/python3.14/site-packages"
+# The ripgrep config of a test run (TASK-187). ripgrep has no variable for
+# its thread count and starts one thread for each CPU of the host. The
+# prelude writes this file; a missing file would make rg fail, so only test
+# runs set ``RIPGREP_CONFIG_PATH``.
+RG_CONFIG = f"{BIN_DIR}/ripgreprc"
+RG_THREADS = 2
 # The most changed paths that a note names.
 MAX_NOTED = 20
 # The data frame of the output of a command (the same tag as in
@@ -149,6 +165,8 @@ def env_of_test_runs(extra: Mapping[str, str] | None = None) -> dict[str, str]:
     for name, value in CACHE_ENV.items():
         # A default: a command can set its own cache folder.
         env.setdefault(name, value)
+    # A default: an empty value turns the config file off.
+    env.setdefault("RIPGREP_CONFIG_PATH", RG_CONFIG)
     return env
 
 
@@ -173,7 +191,8 @@ def script_of_test_run(command: str, interpreter: str) -> str:
         f"mkdir -p {BIN_DIR} && ln -sf {python} {BIN_DIR}/python "
         f"&& ln -sf {python} {BIN_DIR}/python3 "
         f"&& printf '%s' {hagent} > {BIN_DIR}/hagent "
-        f"&& chmod 755 {BIN_DIR}/hagent || exit 125\n"
+        f"&& chmod 755 {BIN_DIR}/hagent "
+        f"&& printf -- '--threads={RG_THREADS}\\n' > {RG_CONFIG} || exit 125\n"
         f"cd {REPO_MOUNT} || exit 125\n"
         f"{command}\n"
     )
@@ -318,7 +337,8 @@ def _notes(data: Mapping[str, Any]) -> list[str]:
             "next reload point."
         )
     limit = data.get("limit")
-    if limit:
+    if limit and limit not in NOTED_LIMITS:
+        # The sandbox notes name the other limits with their values.
         notes.append(f"the run stopped at the limit {limit}")
     if limit in {"workspace_quota", "workspace_entries"}:
         notes.append(
@@ -453,6 +473,7 @@ class TestRunner:
                 workspace_mount=REPO_MOUNT,
                 extra_env=env_of_test_runs(extra),
                 inherit_fds=fds,
+                reserve_tasks=worker_tasks(definition.worker.processes),
             )
 
         if channel is None:

@@ -88,6 +88,7 @@ from hagent_app.code.channel import (
 )
 from hagent_app.code.runtree import RunTree
 from hagent_app.sandbox.launcher import (
+    BWRAP_PROCESSES,
     CHAIN_PATH,
     CODE_DIR,
     CODE_MOUNT,
@@ -208,6 +209,18 @@ class WorkerConfig:
     # the worker seccomp rule (no child process), so the process CPU clock
     # still counts all its CPU time.
     one_off: bool = False
+    # The tasks of a command of a turn on the same outer UID (TASK-187):
+    # ``sandbox.processes`` plus 2 for bwrap. RLIMIT_NPROC counts every task
+    # of the UID, so the process limit of the worker holds this room too.
+    # Without it, a command with many threads would starve the worker.
+    command_room: int = 0
+
+
+def worker_tasks(processes: int) -> int:
+    """The process limit of a worker with ``worker.processes`` threads,
+    as the launcher sets it: one slot for the RLIMIT_FSIZE helper and two
+    for bwrap. A command of a turn reserves this room (TASK-187)."""
+    return processes + FSIZE_HELPER_PROCESSES + BWRAP_PROCESSES
 
 
 @dataclass(slots=True)
@@ -462,8 +475,9 @@ class Worker:
             memory_bytes=cfg.memory_mb * MIB,
             # One more slot for the RLIMIT_FSIZE helper: it runs as the
             # outer UID of the worker, so RLIMIT_NPROC counts it too. The
-            # launcher adds 2 for bwrap: processes + 3 in total.
-            processes=cfg.processes + FSIZE_HELPER_PROCESSES,
+            # launcher adds 2 for bwrap: processes + 3 in total, plus the
+            # room of one command of a turn (``command_room``).
+            processes=cfg.processes + FSIZE_HELPER_PROCESSES + cfg.command_room,
             file_bytes=min(FILE_LIMIT, max(cfg.quota_bytes, 0)),
             output_bytes=cfg.output_bytes,
         )

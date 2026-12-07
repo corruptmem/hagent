@@ -568,15 +568,17 @@ class SandboxLimits(_Model):
     ``settings/model.py``), is a ceiling: a definition value can only lower
     it. Each ``None`` in the definition uses the ceiling.
 
-    ``memory_mb`` is the address space of each process. ``run_memory_mb``
-    bounds memory times processes for one run: the runtime lowers the
-    process limit until the product fits.
+    ``memory_mb`` is the address space of each process. ``processes`` is
+    the most tasks of a run: RLIMIT_NPROC counts each thread as a task.
+    ``run_memory_mb`` bounds the private memory of all processes of one
+    run: the launcher samples it and stops the run above it (TASK-187). It
+    no longer lowers the process limit.
     """
 
     cpu_seconds: int | None = Field(default=None, ge=1, le=600)
     wall_seconds: int | None = Field(default=None, ge=1, le=600)
     memory_mb: int | None = Field(default=None, ge=256, le=8192)
-    processes: int | None = Field(default=None, ge=1, le=64)
+    processes: int | None = Field(default=None, ge=1, le=1024)
     run_memory_mb: int | None = Field(default=None, ge=256, le=32_768)
     output_kb: int | None = Field(default=None, ge=1, le=1024)
     runs_per_turn: int | None = Field(default=None, ge=1, le=10_000)

@@ -90,7 +90,7 @@ from hagent_app.repos.brain import BRAIN_DIR, BrainError
 from hagent_app.repos.git import GitError
 from hagent_app.repos.render import PROTECTED_PATHS
 from hagent_app.repos.service import RepoService, SyncReport
-from hagent_app.sandbox.launcher import MIB, SANDBOX_PYTHON, Runtime
+from hagent_app.sandbox.launcher import BWRAP_PROCESSES, MIB, SANDBOX_PYTHON, Runtime
 from hagent_app.sandbox.service import UID_BASE, effective_limits
 
 if TYPE_CHECKING:
@@ -864,6 +864,9 @@ class CodeRuntime:
             life_invocations=own.life_invocations,
             interpreter=parts.interpreter,
             start_seconds=parts.start_seconds,
+            # Room for one command of a turn on the same outer UID: the
+            # commands of one agent take turns (``Sandbox.uid_lock``).
+            command_room=limits.processes + BWRAP_PROCESSES,
         )
 
     async def _make_run_tree(
