@@ -32,6 +32,7 @@ from hagent_app.rules.python import (
     ScriptDeclined,
     parse_output,
     rule_limits,
+    rule_uid_key,
     script_input,
 )
 from hagent_app.rules.spec import PythonAction, RuleSpec
@@ -194,7 +195,8 @@ def test_rule_limits_only_lower_the_sandbox_limits() -> None:
     low = PythonAction.model_validate(
         {"type": "python", "script": "x", "limits": {"memory_mb": 2048}}
     )
-    assert rule_limits(_limits(memory_mb=4096), low).processes == 2
+    # TASK-187: a lower memory per process no longer changes the task limit.
+    assert rule_limits(_limits(memory_mb=4096), low).processes == 4
 
 
 def test_the_input_document_has_a_size_cap() -> None:
@@ -323,6 +325,9 @@ async def test_output_feeds_writes_that_are_checked_again(fake: Env) -> None:
     outcome = await fake.invoke(agent)
     assert outcome.reason == "rule_error"
     assert fake.h.ha.commands_of("call_service") == []
+    # Review S4 (TASK-187): a rule run has its own outer UID, so it never
+    # shares the process limit of a workspace run of the agent.
+    assert fake.h.sandbox.uid_keys[-1] == rule_uid_key(agent.id)
     entry = (await fake.h.audit.entries(agent.id))[0]
     assert entry.decision == "denied"
     assert entry.reason_code == "out_of_scope"

@@ -1659,14 +1659,15 @@ of 16 MiB and 100 entries, and goes away after the run. The reasons:
   nothing.
 - A rule run does not wait for the workspace lock. A long `sandbox.run` of
   an agent turn cannot hold up the fast path.
-- The same UID keeps the isolation of section 19.1: bwrap binds only the
-  scratch folder, so the script cannot reach the workspace. The cost: a
-  rule run and a `sandbox.run` of the same agent share the process limit
-  (RLIMIT_NPROC counts each process of a UID). A run can then fail with a
-  `processes` hint, and the rule declines.
+- A rule run has its own outer UID (the `sandbox_uids` key
+  `<agent ID>/rule`, TASK-187). RLIMIT_NPROC counts each task of a UID.
+  So a rule run and a `sandbox.run` of the same agent do not share a
+  process limit, and a fork loop in a `sandbox.run` cannot make a rule
+  decline. bwrap binds only the scratch folder, so the script cannot
+  reach the workspace (section 19.1).
 
-Only one scratch run of an agent runs at a time, so two rule runs of one
-agent never compete for its process limit. A run that the app cancels (for
+Only one rule run of an agent runs at a time (the UID lock of section
+19.1), so two rule runs of one agent never compete for its process limit. A run that the app cancels (for
 example at the time budget of a backtest) waits up to 2 s for the killed
 processes before the app removes its folder. The app tries the removal
 twice. A timer removes scratch folders older than one hour every 15
@@ -3978,11 +3979,35 @@ tested the design below in a container with the Supervisor settings.
   not have.
 - Limits: the `sandbox_limits` setting, else the built-in defaults, is a
   ceiling, and a definition value (`sandbox`) can only lower it. Defaults:
-  CPU 30 s per process, wall 60 s, memory 1024 MiB per process, 8
-  processes, 4096 MiB per run, 32 KiB output per stream, 10 runs per turn.
-  The app lowers the process limit until memory per process times
-  processes fits in the memory per run. RLIMIT_AS limits each process;
-  without cgroups this product is the only bound of a run. `/tmp` is a
+  CPU 30 s per process, wall 60 s, memory 1024 MiB per process, 48
+  tasks, 2048 MiB per run, 32 KiB output per stream, 1000 runs per turn.
+  These limits catch runaway code. They are not quotas, so the defaults
+  are far above normal use. A task is a process or a thread: RLIMIT_NPROC
+  counts both. A test runner or `rg` on a host with 6 CPUs starts dozens
+  of threads, so 8 tasks were too few (TASK-187). RLIMIT_AS limits each
+  process.
+- Memory per run (TASK-187): the memory per run bounds the private memory
+  of all processes of a run. Private memory is RssAnon plus VmSwap: the
+  anonymous pages in RAM and in swap. A sampler thread scans the process
+  tree every 0.1 s and kills the run above the bound (`memory`). The
+  thread does not wait for the event loop of the app, so a stalled app
+  does not stall the bound. Swap does not hide memory from the bound. A
+  fast allocation can pass the bound by a few hundred MiB between two
+  samples; the OOM score of the chain is the last guard. The default of
+  2048 MiB is about one third of a host with 6 GB of RAM.
+- Kernel bound of a run: the kernel still bounds the address space of a
+  run with tasks times memory per process (48 x 1024 MiB with the
+  defaults). This product is finite, but it is not a RAM bound: the
+  sampler is the RAM bound. So the default task limit stays at 48 and not
+  higher. 48 tasks hold `rg` with 2 threads, a test runner with a few
+  workers, and bash. Until TASK-187 the app lowered the process limit
+  until memory per process times processes fitted in the memory per run.
+  The threads of one process share one address space, so that rule cut
+  the task limit to 4. A rule of the form "tasks times memory per process
+  at most K times memory per run" has the same fault: with the defaults
+  and K = 4 it gives 8 tasks. The memory of several runs at the same time
+  has no host bound yet (TASK-189).
+- The thread pools of common libraries are small (`THREAD_ENV`). `/tmp` is a
   64 MiB tmpfs, and each process has at most 64 open files. `/dev` is
   read-only, because the `/dev` tmpfs of bwrap has no size limit. The
   seccomp filter refuses `memfd_create` and `memfd_secret`: memory files
@@ -3994,7 +4019,26 @@ tested the design below in a container with the Supervisor settings.
   limit is one second above the soft limit, so SIGXCPU names the CPU limit.
   Memory, process and file-size limits make a system call fail; the result
   gives them as `limit_hint` from the error text, because the code can
-  write that text itself. More output than the limit stops the run.
+  write that text itself. The texts of a failed spawn (`fork: retry:`,
+  "failed to spawn thread", `pthread_create failed`, "can't start new
+  thread") also count for a run with exit code 0, because a shell or a
+  test runner goes on after a failed fork. The general EAGAIN texts
+  (`BlockingIOError`, "os error 11", `WouldBlock`) count only for a failed
+  run: non-blocking I/O writes them too. More output than the limit stops
+  the run.
+- Limit notes (TASK-187): a run that hit a limit gets one note in `notes`.
+  The note names the limit, the setting and its value, the peak use that
+  the launcher saw, and what the code can change. The wording is constant
+  for each limit, so the prompt cache stays stable. A note from
+  `limit_hint` says "from the error text" and "probably".
+- One run at a time for each outer UID (TASK-187): RLIMIT_NPROC counts
+  every task of a UID, so two runs of one UID would share one limit. The
+  workspace runs, the scratch runs, the commands of a code agent and the
+  one-off workers of one UID take turns. A rule run has its own UID, so
+  it never waits for a long `sandbox.run` (section 10.8). A run waits at
+  most its wall time for its turn. Then it fails with `sandbox_busy`, so
+  a queue of runs cannot hold a call for many wall times. A run that
+  waited more than 1 s gets a note.
 - Priority and keys: the chain runs the code with `nice` 19 and
   `SCHED_IDLE`. These lower the priority of the code against the app
   inside the app container. nice and SCHED_IDLE cannot raise the share

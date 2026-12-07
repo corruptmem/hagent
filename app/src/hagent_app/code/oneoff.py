@@ -49,7 +49,10 @@ from hagent_app.code.worker import Worker, WorkerConfig, WorkerStartError
 from hagent_app.repos.accepted import AcceptedUnavailableError
 from hagent_app.repos.render import PROTECTED_PATHS
 from hagent_app.sandbox.launcher import SANDBOX_PYTHON
+from hagent_app.sandbox.notes import wait_note
 from hagent_app.sandbox.service import (
+    WAIT_NOTE_SECONDS,
+    SandboxBusyError,
     SandboxUnavailableError,
     allow_search,
     effective_limits,
@@ -216,17 +219,29 @@ class OneOffRunner:
                 one_off=True,
                 interpreter=self.parts.interpreter,
             )
-            return await self._invoke(
-                agent,
-                sandbox,
-                config,
-                invocation_id,
-                invocation,
-                calls,
-                kind,
-                result_schema,
-                folders,
-            )
+            # The one-off workers of one agent share the outer UID of its
+            # test runs, so they take turns (TASK-187). A run waits at most
+            # its wall time for the turn.
+            try:
+                async with sandbox.uid_lock(
+                    uid_key_of_test_runs(agent.id), limits.wall_seconds
+                ) as waited:
+                    data = await self._invoke(
+                        agent,
+                        sandbox,
+                        config,
+                        invocation_id,
+                        invocation,
+                        calls,
+                        kind,
+                        result_schema,
+                        folders,
+                    )
+            except SandboxBusyError as err:
+                raise OneOffError(err.code, err.message) from err
+            if waited > WAIT_NOTE_SECONDS:
+                data.setdefault("notes", []).append(wait_note(waited))
+            return data
         finally:
             await asyncio.shield(self._remove(sandbox, folders))
 

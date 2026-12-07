@@ -40,6 +40,10 @@ The next invocation then starts a new worker. The limit names:
   stops the start with ``workspace_quota`` or ``workspace_entries``.
 - ``file_size``, ``memory_limit``, ``processes``: the worker died, and its
   exit status or error text names the limit.
+- ``processes`` also: the guard saw more than ``worker.processes`` threads
+  in the worker (TASK-187). The kernel limit of the worker also holds the
+  room of one command (``command_room``), so the guard keeps the worker in
+  its own allowance.
 - ``frame_size``, ``frame_invalid``, ``protocol``, ``reply_buffer``: the
   channel.
 
@@ -88,6 +92,7 @@ from hagent_app.code.channel import (
 )
 from hagent_app.code.runtree import RunTree
 from hagent_app.sandbox.launcher import (
+    BWRAP_PROCESSES,
     CHAIN_PATH,
     CODE_DIR,
     CODE_MOUNT,
@@ -103,6 +108,7 @@ from hagent_app.sandbox.launcher import (
     hint_in,
     launch_argv,
     strip_keyring_line,
+    thread_count,
 )
 from hagent_app.sandbox.seccomp import seccomp_filter
 from hagent_app.sandbox.service import free_disk, usage
@@ -208,6 +214,20 @@ class WorkerConfig:
     # the worker seccomp rule (no child process), so the process CPU clock
     # still counts all its CPU time.
     one_off: bool = False
+    # The tasks of a command of a turn on the same outer UID (TASK-187):
+    # ``sandbox.processes`` plus 2 for bwrap. RLIMIT_NPROC counts every task
+    # of the UID, so the process limit of the worker holds this room too.
+    # Without it, a command with many threads would starve the worker. The
+    # guard stops a worker with more than ``processes`` threads, so the
+    # worker cannot use this room itself.
+    command_room: int = 0
+
+
+def worker_tasks(processes: int) -> int:
+    """The process limit of a worker with ``worker.processes`` threads,
+    as the launcher sets it: one slot for the RLIMIT_FSIZE helper and two
+    for bwrap. A command of a turn reserves this room (TASK-187)."""
+    return processes + FSIZE_HELPER_PROCESSES + BWRAP_PROCESSES
 
 
 @dataclass(slots=True)
@@ -462,8 +482,9 @@ class Worker:
             memory_bytes=cfg.memory_mb * MIB,
             # One more slot for the RLIMIT_FSIZE helper: it runs as the
             # outer UID of the worker, so RLIMIT_NPROC counts it too. The
-            # launcher adds 2 for bwrap: processes + 3 in total.
-            processes=cfg.processes + FSIZE_HELPER_PROCESSES,
+            # launcher adds 2 for bwrap: processes + 3 in total, plus the
+            # room of one command of a turn (``command_room``).
+            processes=cfg.processes + FSIZE_HELPER_PROCESSES + cfg.command_room,
             file_bytes=min(FILE_LIMIT, max(cfg.quota_bytes, 0)),
             output_bytes=cfg.output_bytes,
         )
@@ -963,6 +984,12 @@ class Worker:
                 elif self._idle_cpu0 is not None and now - self._idle_cpu0 > idle_limit:
                     self._stop_soon("idle_cpu")
                     return
+            threads = thread_count(pid) if pid else None
+            if threads is not None and threads > cfg.processes:
+                # The kernel limit also holds the room of a command
+                # (``command_room``): the worker must not take it.
+                self._stop_soon("processes")
+                return
             if ticks % WALK_EVERY:
                 continue
             total, count = await asyncio.to_thread(

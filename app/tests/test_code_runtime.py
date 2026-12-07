@@ -51,7 +51,7 @@ from hagent_app.sandbox.launcher import (
     launch_argv,
 )
 from hagent_app.sandbox.seccomp import seccomp_filter, userns_prefix
-from hagent_app.sandbox.service import SandboxUids
+from hagent_app.sandbox.service import SandboxUids, effective_limits
 from helpers.code import Rig, make_rig
 from helpers.wait import wait_until
 
@@ -332,6 +332,31 @@ def handle(inv):
     assert worker is not None
     await asyncio.wait_for(worker.wait_gone(), 15)
     assert worker.stop_reason == "idle_cpu"
+
+
+async def test_the_guard_stops_a_worker_with_too_many_threads(rig: Rig) -> None:
+    # Review S2 (TASK-187): the kernel limit of the worker also holds room
+    # for one command of a turn. The guard keeps the worker in its own
+    # allowance of worker.processes threads.
+    agent = await rig.add_agent(worker={"processes": 8})
+    rig.handler(
+        agent,
+        code("""
+import threading, time
+def handle(inv):
+    event = threading.Event()
+    for _ in range(int(inv["data"]["threads"])):
+        threading.Thread(target=event.wait, daemon=True).start()
+    time.sleep(1)
+    event.set()
+    return {"log": "done"}
+"""),
+    )
+    ok = await rig.invoke(agent, "a", data={"threads": 2})
+    assert ok.ok, ok.record
+    stopped = await rig.invoke(agent, "b", data={"threads": 20})
+    assert not stopped.ok
+    assert stopped.record.limit_name == "processes", stopped.record
 
 
 async def test_the_quota_guard_runs_between_invocations(rig: Rig) -> None:
@@ -903,9 +928,10 @@ async def test_the_worker_gets_only_the_allocator_and_thread_variables(
     assert {k: env[k] for k in WORKER_ENV} == {
         "MALLOC_ARENA_MAX": "2",
         "ARROW_DEFAULT_MEMORY_POOL": "system",
-        "POLARS_MAX_THREADS": "2",
-        "RAYON_NUM_THREADS": "2",
     }
+    # The thread caps come from SANDBOX_ENV (TASK-187).
+    assert env["POLARS_MAX_THREADS"] == env["RAYON_NUM_THREADS"] == "2"
+    assert env["MKL_NUM_THREADS"] == env["NUMEXPR_NUM_THREADS"] == "1"
 
 
 def _worker_config(tmp_path: Path) -> WorkerConfig:
@@ -969,6 +995,11 @@ def test_the_launch_argv_of_a_worker_and_of_a_one_off_run(tmp_path: Path) -> Non
     # day. A one-off run keeps processes + 2.
     assert f"--as={4096 * MIB}" in worker
     assert "--nproc=35" in worker
+    # TASK-187: the live worker holds room for one command of a turn.
+    roomy = Worker(
+        runtime, dataclasses.replace(_worker_config(tmp_path), command_room=130)
+    ).argv(7, 8, "11,12")
+    assert "--nproc=165" in roomy
     assert f"--nproc={Limits().processes + 2}" in one_off
     assert "--cpu=86400:86401" in worker
     assert worker[worker.index("--bind") + 1 : worker.index("--bind") + 3] == [
@@ -1268,7 +1299,7 @@ async def test_as_root_the_worker_runs_as_the_agent_uid(rig: Rig) -> None:
     rig.handler(
         first,
         code("""
-import os, resource, threading
+import os, resource
 def handle(inv):
     out = {
         "uid": os.getuid(),
@@ -1278,16 +1309,6 @@ def handle(inv):
         "nproc": list(resource.getrlimit(resource.RLIMIT_NPROC)),
         "as": list(resource.getrlimit(resource.RLIMIT_AS)),
     }
-    event = threading.Event()
-    started = 0
-    try:
-        for _ in range(100):
-            threading.Thread(target=event.wait, daemon=True).start()
-            started += 1
-    except RuntimeError as err:
-        out["thread_error"] = str(err)
-    event.set()
-    out["threads"] = started
     return {"log": out}
 """),
     )
@@ -1299,11 +1320,14 @@ def handle(inv):
     assert log["nice"] == 10
     assert log["sched"] == os.SCHED_OTHER
     # 32 threads plus 2 for bwrap and 1 for the RLIMIT_FSIZE helper; the
-    # main thread is one of the 32.
-    assert log["nproc"] == [35, 35]
-    assert log["as"] == [4096 * MIB, 4096 * MIB]
-    assert "thread_error" in log
-    assert log["threads"] < 33
+    # main thread is one of the 32. TASK-187: plus room for one command of
+    # a turn on the same UID (sandbox.processes plus 2 for its bwrap). The
+    # guard, not the kernel, stops a worker with more than 32 threads
+    # (test_the_guard_stops_a_worker_with_too_many_threads).
+    limits = effective_limits(first.definition, rig.settings)
+    room = limits.processes + 2
+    assert log["nproc"] == [35 + room, 35 + room]
+    assert log["as"] == [limits.run_memory_mb * MIB] * 2
     worker = rig.runtime.worker(first.id)
     assert worker is not None
     uid = await SandboxUids(rig.db).uid_for(first.id)

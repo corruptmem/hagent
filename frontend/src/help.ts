@@ -281,11 +281,11 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "sandbox.processes": {
     label: "Processes",
-    help: "The most processes and threads of the code at a time, 1 to 64. The app lowers this value until memory per process times processes fits in the memory per run (with the defaults: 4096 / 1024 = 4). The two processes of the sandbox program do not count. A fork after the limit fails. The value of the settings is a ceiling: a value here can only lower it. Empty: the default sandbox limit of the settings.",
+    help: "The most tasks of the code at a time, 1 to 1,024. A task is a process or a thread: the kernel counts both. The two processes of the sandbox program do not count. A fork or a new thread after the limit fails, and the result notes the limit processes. The limit catches runaway code, so keep it far above normal use: a test runner or rg starts dozens of threads. The value of the settings is a ceiling: a value here can only lower it. Empty: the default sandbox limit of the settings.",
   },
   "sandbox.run_memory_mb": {
     label: "Memory per run (MiB)",
-    help: "The most memory of all processes of one run together, 256 to 32,768. The app lowers the process limit until memory per process times processes fits. Choose a value for the memory of your host. The value of the settings is a ceiling: a value here can only lower it. Empty: the default sandbox limit of the settings.",
+    help: "The most private memory (in RAM and in swap) of all processes of one run together, 256 to 32,768. The app checks the processes every 0.1 s and stops the run above this value. It does not lower the process limit. For a code agent it is also the address space of the worker. Choose a value for the memory of your host. The value of the settings is a ceiling: a value here can only lower it. Empty: the default sandbox limit of the settings.",
   },
   "sandbox.output_kb": {
     label: "Output (KiB)",
@@ -297,7 +297,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "worker.processes": {
     label: "Worker threads",
-    help: "Code agents only. The most threads of the warm worker, 1 to 64. The kernel counts each thread toward the process limit; bwrap adds two and the file size helper one. The worker cannot start a child process. The default is 32.",
+    help: "Code agents only. The most threads of the warm worker, 1 to 64. The kernel counts each thread toward the process limit; bwrap adds two and the file size helper one. Above this count the app stops the worker. The worker cannot start a child process. The default is 32.",
   },
   "worker.idle_cpu_seconds": {
     label: "Worker CPU between invocations (s)",
@@ -684,11 +684,11 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
   },
   "sandbox_limits.processes": {
     label: "Default processes",
-    help: "The most processes and threads of the code at a time, 1 to 64. The app lowers this value until memory per process times processes fits in the memory per run (with the defaults: 4096 / 1024 = 4). The two processes of the sandbox program do not count. A fork after the limit fails. It is also the ceiling for the value in an agent definition. Empty: 8.",
+    help: "The most tasks of the code at a time, 1 to 1,024. A task is a process or a thread: the kernel counts both. The two processes of the sandbox program do not count. A fork or a new thread after the limit fails, and the result notes the limit processes. The limit catches runaway code, so keep it far above normal use: a test runner or rg starts dozens of threads. The kernel also bounds the address space of a run with this value times the memory per process, so do not raise it without need. It is also the ceiling for the value in an agent definition. Empty: 48.",
   },
   "sandbox_limits.run_memory_mb": {
     label: "Default memory per run (MiB)",
-    help: "The most memory of all processes of one run together, 256 to 32,768. The app lowers the process limit until memory per process times processes fits. Choose a value for the memory of your host. It is also the ceiling for the value in an agent definition. Empty: 4,096.",
+    help: "The most private memory (in RAM and in swap) of all processes of one run together, 256 to 32,768. The app checks the processes every 0.1 s and stops the run above this value. It does not lower the process limit. For a code agent it is also the address space of the worker. Choose a value for the memory of your host. It is also the ceiling for the value in an agent definition. Empty: 2,048.",
   },
   "sandbox_limits.output_kb": {
     label: "Default output (KiB)",

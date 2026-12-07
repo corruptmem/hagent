@@ -45,6 +45,7 @@ import re
 import signal
 import stat
 import tempfile
+import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
@@ -106,11 +107,32 @@ _DRAIN_SECONDS = 5.0
 # How long a cancelled run waits for the killed chain to end.
 _CANCEL_WAIT_SECONDS = 2.0
 _CHUNK = 65536
+# How often the sampler thread of a run samples its process tree
+# (``tree_use``, TASK-187). One scan of /proc in the app container costs a
+# few milliseconds.
+SAMPLE_SECONDS = 0.1
+# How long the launcher waits for the sampler thread to end.
+_SAMPLER_JOIN_SECONDS = 1.0
 
 # The environment of the sandboxed code. HOME is the private /tmp, not the
 # workspace, so that Python finds no user site folder and no start-up file
 # in the workspace. PYTHONSAFEPATH keeps the current folder out of
 # sys.path for every Python that the code starts.
+# The thread pools of common libraries (TASK-187). Without these variables
+# a library starts one thread for each CPU of the host, and RLIMIT_NPROC
+# counts each thread. The code can set other values: a variable of the
+# caller (``extra_env``) or of the command itself wins.
+THREAD_ENV: dict[str, str] = {
+    "OMP_NUM_THREADS": "1",
+    "OPENBLAS_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+    "VECLIB_MAXIMUM_THREADS": "1",
+    "NUMEXPR_NUM_THREADS": "1",
+    "NUMEXPR_MAX_THREADS": "1",
+    "RAYON_NUM_THREADS": "2",
+    "POLARS_MAX_THREADS": "2",
+    "TOKIO_WORKER_THREADS": "2",
+}
 SANDBOX_ENV: dict[str, str] = {
     "PATH": SANDBOX_PATH,
     "HOME": "/tmp",  # noqa: S108 - a private tmpfs inside the sandbox
@@ -119,18 +141,15 @@ SANDBOX_ENV: dict[str, str] = {
     "PYTHONNOUSERSITE": "1",
     "PYTHONSAFEPATH": "1",
     "PYTHONDONTWRITEBYTECODE": "1",
-    "OPENBLAS_NUM_THREADS": "1",
-    "OMP_NUM_THREADS": "1",
     "MPLBACKEND": "Agg",
+    **THREAD_ENV,
 }
-# The allocator and thread variables of the worker and of test runs
-# (design-code-first 10.2, spike task-66.1). They keep the address space
-# and the thread count of numpy, pandas, polars and pyarrow small.
+# The allocator variables of the worker and of test runs (design-code-first
+# 10.2, spike task-66.1). They keep the address space of numpy, pandas,
+# polars and pyarrow small. ``THREAD_ENV`` caps their threads.
 WORKER_ENV: dict[str, str] = {
     "MALLOC_ARENA_MAX": "2",
     "ARROW_DEFAULT_MEMORY_POOL": "system",
-    "POLARS_MAX_THREADS": "2",
-    "RAYON_NUM_THREADS": "2",
 }
 
 # Exit codes of bwrap for a sandboxed command that a signal stopped.
@@ -138,18 +157,25 @@ _SIGNAL_BASE = 128
 # Error text that names a limit. rlimits for memory, processes and file
 # size make a system call fail; they do not stop the process. So the
 # launcher finds them in the error output of a failed run.
+# The texts of a failed fork or thread start. Only a spawn writes them
+# (spike task-66.1: the tokio pool of polars; TASK-187: bash, the Rust panic
+# of rg, the thread pool of OpenBLAS and the threading module of Python).
+_SPAWN_TEXT = re.compile(
+    rb"fork: (retry: )?Resource temporarily unavailable"
+    rb"|can't spawn .* thread|failed to spawn thread"
+    rb"|can't start new thread|pthread_create failed"
+)
+# The texts of EAGAIN. A failed spawn writes them, but non-blocking I/O
+# writes them too (an asyncio warning, a Rust ``WouldBlock``). So they count
+# only for a failed run.
+_PROCESS_TEXT = re.compile(
+    _SPAWN_TEXT.pattern + rb"|BlockingIOError"
+    rb"|Resource temporarily unavailable \(os error 11\)"
+    rb"|code: 11, kind: WouldBlock"
+)
 _HINTS: tuple[tuple[LimitName, re.Pattern[bytes]], ...] = (
     ("memory", re.compile(rb"MemoryError|Cannot allocate memory|out of memory")),
-    (
-        "processes",
-        re.compile(
-            rb"fork: (retry: )?Resource temporarily unavailable|BlockingIOError"
-            # A thread pool that cannot start a thread (spike task-66.1:
-            # the tokio pool of polars).
-            rb"|can't spawn .* thread"
-            rb"|Resource temporarily unavailable \(os error 11\)"
-        ),
-    ),
+    ("processes", _PROCESS_TEXT),
     ("file_size", re.compile(rb"File too large|EFBIG")),
 )
 
@@ -165,7 +191,7 @@ class Limits:
     cpu_seconds: int = 30
     wall_seconds: float = 60.0
     memory_bytes: int = 1024 * MIB
-    processes: int = 8
+    processes: int = 48
     file_bytes: int = 64 * MIB
     output_bytes: int = 32 * 1024
     open_files: int = OPEN_FILES
@@ -224,6 +250,12 @@ class RunResult:
     limit: LimitName | None = None
     limit_hint: LimitName | None = None
     notes: list[str] = field(default_factory=list)
+    # The peak use of the process tree of the run, from samples about every
+    # ``SAMPLE_SECONDS``; ``None`` when no sample ran (a short run). The
+    # tasks include the two processes of bwrap. The memory is the private
+    # memory in RAM and in swap (RssAnon + VmSwap).
+    peak_tasks: int | None = None
+    peak_rss_bytes: int | None = None
 
 
 def command_for(language: Language, interpreter: str | None = None) -> list[str]:
@@ -497,8 +529,151 @@ def hint_in(stderr: bytes) -> LimitName | None:
 
 
 def _hint_from(code: int, stderr: bytes) -> LimitName | None:
-    """A limit that the error text of a failed run suggests."""
-    return hint_in(stderr) if code != 0 else None
+    """A limit that the error text of a run suggests.
+
+    The texts count for a failed run. A shell or a test runner often goes
+    on after a failed fork, so the texts of a spawn (``_SPAWN_TEXT``) count
+    also for a run with exit code 0 (TASK-187). The general EAGAIN texts do
+    not: non-blocking I/O writes them in a run that works.
+    """
+    if code != 0:
+        return hint_in(stderr)
+    return "processes" if _SPAWN_TEXT.search(stderr) else None
+
+
+@dataclass(slots=True)
+class TreeUse:
+    """The peak use of the process tree of one run (``tree_use``)."""
+
+    tasks: int = 0
+    rss_bytes: int = 0
+    samples: int = 0
+
+    def add(self, tasks: int, rss_bytes: int) -> None:
+        """Count one sample."""
+        self.tasks = max(self.tasks, tasks)
+        self.rss_bytes = max(self.rss_bytes, rss_bytes)
+        self.samples += 1
+
+
+def parse_status(text: bytes) -> tuple[int, int, int]:
+    """The parent PID, the thread count and the private memory (bytes) in
+    the text of ``/proc/<pid>/status``.
+
+    The private memory is RssAnon plus VmSwap: the anonymous pages in RAM
+    and in swap. When the kernel swaps a run out, its RssAnon goes down,
+    but its VmSwap goes up by the same amount, so the sum stays (TASK-187).
+    """
+    ppid = threads = memory = 0
+    for line in text.splitlines():
+        if line.startswith(b"PPid:"):
+            ppid = int(line.split()[1])
+        elif line.startswith(b"Threads:"):
+            threads = int(line.split()[1])
+        elif line.startswith((b"RssAnon:", b"VmSwap:")):
+            memory += int(line.split()[1]) * 1024
+    return ppid, threads, memory
+
+
+def _status_of(name: str) -> tuple[int, int, int] | None:
+    """``parse_status`` of the process ``name``, or ``None`` when it is gone."""
+    try:
+        with Path(f"/proc/{name}/status").open("rb") as handle:
+            text = handle.read(4096)
+    except OSError:
+        return None
+    return parse_status(text)
+
+
+def thread_count(pid: int) -> int | None:
+    """The thread count of the process ``pid``, or ``None`` when it is gone."""
+    found = _status_of(str(pid))
+    return None if found is None else found[1]
+
+
+def tree_use(root_pid: int) -> tuple[int, int]:
+    """The tasks (processes and threads) and the private memory (RssAnon +
+    VmSwap, in bytes) of ``root_pid`` and of each process below it.
+
+    One scan of ``/proc``. RssAnon leaves out the shared pages of programs
+    and libraries, so sixteen Python processes do not count their shared
+    pages sixteen times. A process that ends during the scan does not
+    count. Without ``/proc`` it returns (0, 0).
+    """
+    try:
+        names = [n for n in os.listdir("/proc") if n.isdigit()]  # noqa: PTH208 - names only
+    except OSError:
+        return 0, 0
+    info: dict[int, tuple[int, int, int]] = {}
+    children: dict[int, list[int]] = {}
+    for name in names:
+        found = _status_of(name)
+        if found is None:
+            continue
+        pid = int(name)
+        info[pid] = found
+        children.setdefault(found[0], []).append(pid)
+    tasks = rss = 0
+    pending = [root_pid]
+    seen: set[int] = set()
+    while pending:
+        pid = pending.pop()
+        if pid in seen:
+            continue
+        seen.add(pid)
+        if pid in info:
+            tasks += max(info[pid][1], 1)
+            rss += info[pid][2]
+        pending.extend(children.get(pid, ()))
+    return tasks, rss
+
+
+class _Sampler:
+    """The sampler thread of one run (TASK-187).
+
+    The thread samples the process tree of the run every ``SAMPLE_SECONDS``
+    and keeps the peaks. Above ``limit_bytes`` of private memory it kills
+    the process group of the chain itself and sets ``over``. It does not
+    need the event loop of the app: when the app is in swap and its loop
+    stalls, the thread still samples and stops the run.
+    """
+
+    def __init__(
+        self, pid: int, limit_bytes: int | None, alive: Callable[[], bool]
+    ) -> None:
+        self.use = TreeUse()
+        self.over = False
+        self._pid = pid
+        self._limit = limit_bytes
+        self._alive = alive
+        self._done = threading.Event()
+        self._thread = threading.Thread(
+            target=self._loop, name=f"hagent-sampler-{pid}", daemon=True
+        )
+
+    def start(self) -> None:
+        """Start the thread."""
+        self._thread.start()
+
+    def _loop(self) -> None:
+        while not self._done.wait(SAMPLE_SECONDS):
+            tasks, memory = tree_use(self._pid)
+            if self._done.is_set():
+                return
+            self.use.add(tasks, memory)
+            if self._limit is not None and memory > self._limit:
+                self.over = True
+                # Only while the chain lives: the PID of an ended chain can
+                # belong to another process group later.
+                if self._alive():
+                    with contextlib.suppress(ProcessLookupError, PermissionError):
+                        os.killpg(self._pid, signal.SIGKILL)
+                return
+
+    def close(self) -> None:
+        """Stop the thread and wait for it (at most one scan)."""
+        self._done.set()
+        self._thread.join(_SAMPLER_JOIN_SECONDS)
 
 
 async def _feed(pipe: asyncio.StreamWriter, data: bytes) -> None:
@@ -532,6 +707,7 @@ async def run(  # noqa: PLR0912, PLR0913, PLR0915 - one linear launch sequence
     extra_env: Mapping[str, str] | None = None,
     inherit_fds: tuple[int, ...] = (),
     file_binds: tuple[tuple[Path, str], ...] = (),
+    run_memory_bytes: int | None = None,
 ) -> RunResult:
     """Run ``code`` in the sandbox and wait for it, at most the wall time.
 
@@ -556,6 +732,14 @@ async def run(  # noqa: PLR0912, PLR0913, PLR0915 - one linear launch sequence
     ``watch`` runs about every ``watch_seconds`` while the code runs. If it
     returns a limit name, the launcher stops the run with that limit. The
     sandbox service uses it for the workspace quota.
+
+    A sampler thread samples the process tree of the run every
+    ``SAMPLE_SECONDS`` (``tree_use``, ``_Sampler``). The result holds the
+    peaks. With ``run_memory_bytes``, a sample above it stops the run with
+    the limit ``memory`` (TASK-187). The thread does not wait for the event
+    loop. A fast allocation between two samples can pass the bound by a
+    few hundred MiB: the OOM score of the chain (``choom``) is the last
+    guard.
     """
     filter_bytes = seccomp_filter() if runtime.seccomp else None
     command = command_for(language, interpreter)
@@ -630,6 +814,8 @@ async def run(  # noqa: PLR0912, PLR0913, PLR0915 - one linear launch sequence
         else asyncio.ensure_future(_feed(proc.stdin, stdin))
     )
     deadline = started + limits.wall_seconds
+    sampler = _Sampler(proc.pid, run_memory_bytes, lambda: proc.returncode is None)
+    sampler.start()
     try:
         while True:
             left = deadline - time.monotonic()
@@ -643,6 +829,8 @@ async def run(  # noqa: PLR0912, PLR0913, PLR0915 - one linear launch sequence
                 break
             except TimeoutError:
                 pass
+            if sampler.over:
+                break
             if watch is not None and not stopped:
                 reason = await watch()
                 if reason is not None:
@@ -671,8 +859,14 @@ async def run(  # noqa: PLR0912, PLR0913, PLR0915 - one linear launch sequence
             await asyncio.wait_for(asyncio.shield(proc.wait()), _CANCEL_WAIT_SECONDS)
         raise
     finally:
+        sampler.close()
         if writer is not None and not writer.done():
             writer.cancel()
+    if sampler.over and not stopped:
+        # The sampler thread killed the chain: the run stopped at the memory
+        # bound, not at a SIGKILL of the kernel.
+        stopped.append("memory")
+    use = sampler.use
     seconds = time.monotonic() - started
     code_exit = proc.returncode if proc.returncode is not None else -1
     if code_exit < 0:
@@ -696,4 +890,6 @@ async def run(  # noqa: PLR0912, PLR0913, PLR0915 - one linear launch sequence
         limit=limit,
         limit_hint=hint,
         notes=notes,
+        peak_tasks=use.tasks if use.samples else None,
+        peak_rss_bytes=use.rss_bytes if use.samples else None,
     )

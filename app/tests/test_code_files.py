@@ -70,6 +70,7 @@ from hagent_app.code.test_runs import (
     uid_key_of_test_runs,
 )
 from hagent_app.code.tree_workspace import MAX_READ_BYTES, PROVIDER, ROOT
+from hagent_app.code.worker import worker_tasks
 from hagent_app.repos.render import ENV_PATHS
 from hagent_app.repos.service import RepoService
 from hagent_app.sandbox import service as sandbox_service
@@ -830,8 +831,9 @@ async def test_a_command_runs_in_place_as_the_worker_uid(
     """TASK-87: a command asks for the UID of the worker (the agent ID), not
     for the UID of ``<agent>/test``. The tree itself is the writable bind,
     and the brain folder gets a read-only bind over it. The process limit
-    adds the tasks that the UID has at the start. The launch is a spy here;
-    the root test below runs it for real."""
+    adds room for the other tasks of the UID: the full allowance of the
+    worker, or the tasks at the start when they are more (TASK-187). The
+    launch is a spy here; the root test below runs it for real."""
     if shutil.which("git") is None:
         pytest.skip("needs git")
     seen: list[dict[str, Any]] = []
@@ -872,8 +874,16 @@ async def test_a_command_runs_in_place_as_the_worker_uid(
         assert call["workspace_mount"] == "/repo"
         assert call["file_binds"] == ((tree / ".hagent", "/repo/.hagent"),)
         limits = effective_limits(agent.definition, {})
-        assert call["limits"].processes == limits.processes + 5
+        room = worker_tasks(agent.definition.worker.processes)
+        assert room > 5
+        assert call["limits"].processes == limits.processes + room
         assert sandbox.runs_in("turn-1") == 1
+        # More tasks at the start than the allowance of the worker: the
+        # worker guard stops such a worker, so the room stays the allowance
+        # (TASK-187, review S2). The UID holds at most the two allowances.
+        monkeypatch.setattr(sandbox_service, "tasks_of", lambda _uid: room + 7)
+        await runner.run(agent, "true", invocation_id="turn-1")
+        assert seen[-1]["limits"].processes == limits.processes + room
 
 
 async def test_parallel_commands_keep_the_run_limit(

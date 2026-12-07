@@ -737,8 +737,11 @@ bwrap --unshare-user --unshare-pid --unshare-ipc --unshare-uts --unshare-net
 /workspace --chdir /workspace --clearenv --setenv PATH
 /usr/local/bin:/usr/bin:/bin --setenv HOME /tmp --setenv TMPDIR /tmp
 --setenv LANG C.UTF-8 --setenv PYTHONNOUSERSITE 1 --setenv PYTHONSAFEPATH 1
---setenv PYTHONDONTWRITEBYTECODE 1 --setenv OPENBLAS_NUM_THREADS 1 --setenv
-OMP_NUM_THREADS 1 --setenv MPLBACKEND Agg -- /usr/bin/python3 -I
+--setenv PYTHONDONTWRITEBYTECODE 1 --setenv MPLBACKEND Agg --setenv
+OMP_NUM_THREADS 1 --setenv OPENBLAS_NUM_THREADS 1 --setenv MKL_NUM_THREADS 1
+--setenv VECLIB_MAXIMUM_THREADS 1 --setenv NUMEXPR_NUM_THREADS 1 --setenv
+NUMEXPR_MAX_THREADS 1 --setenv RAYON_NUM_THREADS 2 --setenv
+POLARS_MAX_THREADS 2 --setenv TOKIO_WORKER_THREADS 2 -- /usr/bin/python3 -I
 /tmp/.hagent/main.py
 """.split()  # noqa: SIM905 - one line for each list item is 79 lines
 
@@ -754,7 +757,8 @@ def test_the_default_sandbox_argv_has_no_env_bind(tmp_path: Path) -> None:
         code_name="main.py",
         seccomp_fd=None,
     )
-    # The argv of the task base (impl2), item for item.
+    # The argv of the task base (impl2), item for item, with the thread
+    # caps of TASK-187.
     assert plain == DEFAULT_ARGV
     runtime = Runtime(rootfs=tmp_path)
     with_env = bwrap_argv(

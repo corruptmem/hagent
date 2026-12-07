@@ -568,15 +568,17 @@ class SandboxLimits(_Model):
     ``settings/model.py``), is a ceiling: a definition value can only lower
     it. Each ``None`` in the definition uses the ceiling.
 
-    ``memory_mb`` is the address space of each process. ``run_memory_mb``
-    bounds memory times processes for one run: the runtime lowers the
-    process limit until the product fits.
+    ``memory_mb`` is the address space of each process. ``processes`` is
+    the most tasks of a run: RLIMIT_NPROC counts each thread as a task.
+    ``run_memory_mb`` bounds the private memory of all processes of one
+    run: the launcher samples it and stops the run above it (TASK-187). It
+    no longer lowers the process limit.
     """
 
     cpu_seconds: int | None = Field(default=None, ge=1, le=600)
     wall_seconds: int | None = Field(default=None, ge=1, le=600)
     memory_mb: int | None = Field(default=None, ge=256, le=8192)
-    processes: int | None = Field(default=None, ge=1, le=64)
+    processes: int | None = Field(default=None, ge=1, le=1024)
     run_memory_mb: int | None = Field(default=None, ge=256, le=32_768)
     output_kb: int | None = Field(default=None, ge=1, le=1024)
     runs_per_turn: int | None = Field(default=None, ge=1, le=10_000)
@@ -592,7 +594,9 @@ class WorkerLimits(_Model):
     ``run_memory_mb`` is its address space limit.
 
     - ``processes``: the most threads of the worker. The kernel counts each
-      thread toward the process limit. bwrap adds two.
+      thread toward the process limit. bwrap adds two. The guard of the
+      app stops a worker with more threads (TASK-187): the kernel limit of
+      the worker also holds room for one command of a turn.
     - ``idle_cpu_seconds``: the most CPU time of the worker while no
       invocation runs, for each idle period.
     - ``idle_minutes``: a worker with no invocation for this time stops.

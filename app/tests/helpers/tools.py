@@ -310,6 +310,8 @@ class FakeSandbox:
         self.calls: list[tuple[Any, ...]] = []
         self.available = True
         self.counts: dict[str | None, int] = {}
+        # The ``uid_key`` of each scratch run (TASK-187).
+        self.uid_keys: list[str | None] = []
         # The result of each scratch run (rule scripts, task-38).
         self.scratch_result: dict[str, Any] = {
             "exit_code": 0,
@@ -345,7 +347,7 @@ class FakeSandbox:
         self.counts[invocation_id] = self.counts.get(invocation_id, 0) + 1
         return {"exit_code": 0, "stdout": "", "stderr": ""}
 
-    async def run_scratch(
+    async def run_scratch(  # noqa: PLR0913 - the signature of Sandbox.run_scratch
         self,
         agent_id: str,
         limits: EffectiveLimits,
@@ -353,8 +355,10 @@ class FakeSandbox:
         code: str,
         *,
         stdin: bytes | None = None,
+        uid_key: str | None = None,
     ) -> dict[str, Any]:
         self.require_available()
+        self.uid_keys.append(uid_key)
         self.calls.append(("sandbox.run_scratch", agent_id, language, code, stdin))
         return dict(self.scratch_result)
 
