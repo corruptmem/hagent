@@ -477,6 +477,9 @@ class ProvidersComponent:
             # request (TASK-76). The read timeout is on the SDK client.
             "request_timeout": self._config.chat_request_timeout_seconds,
             **session_settings(provider, agent_id, model),
+            **routing_settings(
+                provider, model, enabled=self._config.openrouter_anthropic_first_party
+            ),
         }
         inner = build_chat_model(
             provider,
@@ -528,6 +531,37 @@ def session_settings(
     if provider != "openrouter" or not agent_id:
         return {}
     return {"extra_body": {"session_id": f"hagent-{agent_id}-{model}"}}
+
+
+# TASK-198: the OpenRouter slug of the first-party Anthropic API.
+ANTHROPIC_SLUG = "anthropic"
+
+
+def routing_settings(
+    provider: Provider, model: str, *, enabled: bool
+) -> dict[str, Any]:
+    """The OpenRouter upstream routing of a chat model (TASK-198).
+
+    OpenRouter serves an ``anthropic/*`` model from more than one upstream
+    provider (for example the first-party Anthropic API, Amazon Bedrock and
+    Google Vertex). Each upstream has its own prompt cache. Live data showed
+    cache losses between two calls with the same session on the same
+    upstream. With ``enabled``, each call of an ``anthropic/*`` model on
+    OpenRouter goes to the first-party Anthropic upstream only, with no
+    fallback: a failure of that upstream fails the call.
+
+    The value is the Pydantic AI setting ``openrouter_provider``, which
+    Pydantic AI sends as ``provider`` in the request body, next to the
+    ``extra_body`` of ``session_settings``. It is a setting of the model.
+    Pydantic AI merges the settings of the model, the agent and the run
+    shallowly, so an ``openrouter_provider`` of an agent or of a run
+    replaces this value whole. Other models and other providers get
+    nothing."""
+    if not enabled or provider != "openrouter" or not model.startswith("anthropic/"):
+        return {}
+    return {
+        "openrouter_provider": {"order": [ANTHROPIC_SLUG], "allow_fallbacks": False}
+    }
 
 
 def chat_read_timeout(config: ProvidersConfig) -> float:

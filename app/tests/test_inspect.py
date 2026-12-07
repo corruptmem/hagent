@@ -657,10 +657,10 @@ async def test_the_trace_route_takes_a_conversation_turn_id(
         "INSERT INTO provider_calls (started_at, finished_at, budget_day,"
         " agent_id, provider, call_type, model, status, error, input_tokens,"
         " cache_read_tokens, output_tokens, cost_pusd, cost_source,"
-        " invocation_id, purpose, stream_stats) VALUES"
+        " invocation_id, purpose, stream_stats, upstream) VALUES"
         " ('2026-12-01T10:00:00+00:00',"
         " '2026-12-01T10:05:00+00:00', ?, ?, 'openai', 'chat', 'm', 'error',"
-        " 'TimeoutError: ', 0, 0, 0, 0, 'none', ?, 'code_turn', ?)",
+        " 'TimeoutError: ', 0, 0, 0, 0, 'none', ?, 'code_turn', ?, 'Anthropic')",
         local_now().date().isoformat(),
         agent.id,
         ident,
@@ -700,6 +700,9 @@ async def test_the_trace_route_takes_a_conversation_turn_id(
     # TASK-110: the stream statistics of each call; null on an old row.
     assert failed["stream"] == STREAM_STATS
     assert ok["stream"] is None
+    # TASK-198: the upstream of an OpenRouter call; null on an old row.
+    assert failed["upstream"] == "Anthropic"
+    assert ok["upstream"] is None
     assert body["cost"]["total_usd"] == pytest.approx(0.02)
 
 

@@ -166,6 +166,7 @@ export function Settings() {
               key={JSON.stringify([
                 settings.data.settings.default_cache_lifetime,
                 settings.data.settings.cache_lifetime_overrides,
+                settings.data.settings.openrouter_anthropic_first_party,
               ])}
               data={settings.data}
             />
@@ -190,6 +191,7 @@ const SETTING_NAMES: readonly SettingName[] = [
   "low_credit_threshold_usd",
   "price_overrides",
   "genai_prices_auto_update",
+  "openrouter_anthropic_first_party",
   "decision_models",
   "review_prompt",
   "summary_instructions",
@@ -2373,11 +2375,19 @@ function PromptCache({ data }: { data: SettingsResponse }) {
   const [tableOpen, setTableOpen] = useState(false);
   const lifetimes = table.data?.lifetimes ?? [];
   const value = data.settings.default_cache_lifetime ?? "";
+  const firstParty =
+    data.settings.openrouter_anthropic_first_party ??
+    data.defaults.openrouter_anthropic_first_party ??
+    true;
   return (
     <FormSection
       legend={SECTION.cache.title}
       help={SECTION.cache.intro}
-      paths={["default_cache_lifetime", "cache_lifetime_overrides"]}
+      paths={[
+        "default_cache_lifetime",
+        "cache_lifetime_overrides",
+        "openrouter_anthropic_first_party",
+      ]}
     >
       <Field
         path="default_cache_lifetime"
@@ -2449,6 +2459,16 @@ function PromptCache({ data }: { data: SettingsResponse }) {
           {parseError}
         </div>
       ) : null}
+      <Checkbox
+        path="openrouter_anthropic_first_party"
+        label={text("openrouter_anthropic_first_party").label}
+        help={helpContent(text("openrouter_anthropic_first_party"))}
+        value={firstParty}
+        disabled={patch.isPending}
+        onChange={(checked) => {
+          patch.mutate({ openrouter_anthropic_first_party: checked });
+        }}
+      />
       <SettingsError error={patch.error} />
       {table.data ? (
         <details

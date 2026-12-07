@@ -257,6 +257,9 @@ class MeteredCall:
     estimate: TokenUsage | None = None
     # The provider refused the request (``errors.provider_refused``).
     refused: bool = False
+    # The upstream provider that served an OpenRouter call, as OpenRouter
+    # names it (``chat.upstream_of``, TASK-198), or None.
+    upstream: str | None = None
 
     def complete(
         self, usage: TokenUsage, provider_cost_usd: Decimal | float | None = None
@@ -819,6 +822,7 @@ class Meter:
             int(spec.reasoning_effort_sent),
             request_id,
             None if call.stream is None else json.dumps(call.stream),
+            call.upstream,
         )
         reservation_id = call.reservation.id
 
@@ -840,9 +844,9 @@ _INSERT_CALL = (
     " reserved_pusd, invocation_id, reasoning_tokens, purpose, input_rate_pusd,"
     " cache_read_rate_pusd, cache_write_rate_pusd, output_rate_pusd,"
     " cache_lifetime, cache_lifetime_sent, reasoning_effort, reasoning_effort_sent,"
-    " request_id, stream_stats)"
+    " request_id, stream_stats, upstream)"
     " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
-    " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
 
 

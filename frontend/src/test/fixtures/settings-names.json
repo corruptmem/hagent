@@ -11,6 +11,7 @@
   "library_skills_default",
   "low_credit_threshold_usd",
   "max_workers",
+  "openrouter_anthropic_first_party",
   "pin_notify",
   "price_overrides",
   "refusal_fallback_model",

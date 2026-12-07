@@ -423,6 +423,18 @@ def reported_cost(response: ModelResponse) -> Decimal | None:
     return None
 
 
+def upstream_of(response: ModelResponse) -> str | None:
+    """The upstream provider that served an OpenRouter response (TASK-198).
+
+    OpenRouter names it in the ``provider`` field of the chat completion
+    and of each stream chunk, as a display name (for example
+    ``"Anthropic"`` or ``"Amazon Bedrock"``), not as a routing slug.
+    Pydantic AI gives it as ``provider_details["downstream_provider"]``.
+    Other providers give ``None``."""
+    value = (response.provider_details or {}).get("downstream_provider")
+    return value if isinstance(value, str) and value else None
+
+
 @dataclass(frozen=True, slots=True)
 class RequestShape:
     """One chat request as the meter sees it (TASK-164). ``instructions``
@@ -670,6 +682,7 @@ class MeteredModel(WrapperModel):
                 messages, model_settings, model_request_parameters
             )
             call.complete(token_usage(response.usage), reported_cost(response))
+            call.upstream = upstream_of(response)
         return response
 
     async def _request_streamed(
@@ -715,6 +728,7 @@ class MeteredModel(WrapperModel):
                     # Record what the stream used, also when the caller stops
                     # early: the provider bills the tokens that it sent.
                     response = stream.get()
+                    call.upstream = upstream_of(response)
                     if response.usage.input_tokens == 0:
                         # The stream stopped before its usage event.
                         call.usage_unknown()
@@ -888,6 +902,7 @@ def _record_failed_stream(
     call: MeteredCall, response: ModelResponse, err: BaseException
 ) -> None:
     """Record a stream that ended with ``err`` (module docstring)."""
+    call.upstream = upstream_of(response)
     if response.usage.input_tokens:
         call.complete(token_usage(response.usage), reported_cost(response))
     elif (

@@ -92,6 +92,10 @@ class ProvidersConfig:
     - ``genai_prices_auto_update``: let genai-prices fetch its newest price
       data from GitHub once an hour. On by default (TASK-156), so that the
       model catalogue lists a new OpenAI model without a release.
+    - ``openrouter_anthropic_first_party``: send each OpenRouter call of an
+      ``anthropic/*`` model to the first-party Anthropic upstream only, with
+      no fallback to another upstream (TASK-198, ``service.routing_settings``).
+      On by default.
     - ``default_cache_lifetime``: the prompt cache lifetime of chat models
       for agents whose definition sets none (``cache.py``). It applies only
       to models that support it. ``None`` uses the provider default.
@@ -99,8 +103,9 @@ class ProvidersConfig:
       ``"<provider>:<model>"``. They add to or replace the built-in entries.
 
     The settings store (task-20) replaces the budgets, the price overrides,
-    the decision models, ``genai_prices_auto_update`` and the cache lifetime
-    settings with the values that the user sets in the management UI.
+    the decision models, ``genai_prices_auto_update``,
+    ``openrouter_anthropic_first_party`` and the cache lifetime settings with
+    the values that the user sets in the management UI.
     """
 
     openai_api_key: str = field(default="", repr=False)
@@ -118,6 +123,7 @@ class ProvidersConfig:
     drift_warn_ratio: float = 0.05
     refresh_openrouter_prices: bool = True
     genai_prices_auto_update: bool = True
+    openrouter_anthropic_first_party: bool = True
     default_cache_lifetime: str | None = None
     cache_lifetime_overrides: Mapping[str, Mapping[str, Any]] = field(
         default_factory=dict

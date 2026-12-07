@@ -759,6 +759,7 @@ const SETTING_DEFAULTS: SettingValues = {
   low_credit_threshold_usd: 5,
   price_overrides: {},
   genai_prices_auto_update: true,
+  openrouter_anthropic_first_party: true,
   decision_models: [],
   review_prompt:
     "Review the last day. Improve the rules where the agent answered the same question many times.",

@@ -2268,6 +2268,21 @@ holds the runner. The app binds it to the wake service at start.
       message, and stickiness starts only after a cache hit. The session
       does not stop a fallback to another upstream when the sticky one
       fails.
+    - Each OpenRouter call of an `anthropic/*` model goes to the
+      first-party Anthropic upstream only, with no fallback (TASK-198,
+      `providers/service.py`, `routing_settings`). Live data showed a cache
+      loss between two calls with the same session on the same upstream
+      ("Claude Platform on AWS"). One upstream keeps the observation
+      simple. The routing is the Pydantic AI model setting
+      `openrouter_provider`: `order` `["anthropic"]`, `allow_fallbacks`
+      `false`. It applies to every model of the app on this route: the
+      chat model, the helpers, the judges and the jobs. An
+      `openrouter_provider` of an agent or a run replaces it whole, because
+      Pydantic AI merges the settings shallowly. When the Anthropic
+      upstream fails, the call fails, and the retry policy of the turn
+      applies. The setting `openrouter_anthropic_first_party` (default on)
+      turns the routing off. The meter records the upstream of each call
+      (`provider_calls.upstream`), and the trace shows it.
 
     These events change the prefix on purpose, and cost one cache write
     from the change on:

@@ -329,6 +329,7 @@ class SettingsComponent:
             "agent_daily_budget_usd",
             "price_overrides",
             "genai_prices_auto_update",
+            "openrouter_anthropic_first_party",
             "decision_models",
             "default_cache_lifetime",
             "cache_lifetime_overrides",

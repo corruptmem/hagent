@@ -290,6 +290,9 @@ export function TraceCost({
                 <CallTime call={c} />
                 <td>
                   {c.provider}/{c.model}
+                  {c.upstream ? (
+                    <div className="muted">via {c.upstream}</div>
+                  ) : null}
                 </td>
                 {TYPES.map(({ type, field }) => (
                   <TypeCell

@@ -909,6 +909,8 @@ export interface SettingValues {
   low_credit_threshold_usd: number | null;
   price_overrides: Record<string, PriceOverride> | null;
   genai_prices_auto_update: boolean | null;
+  /** Send OpenRouter calls of anthropic/* models to Anthropic only (TASK-198). */
+  openrouter_anthropic_first_party: boolean | null;
   decision_models: ModelRef[] | null;
   review_prompt: string | null;
   summary_instructions: string | null;
@@ -1329,6 +1331,8 @@ export interface ProviderCall extends BilledTokens {
   request_id?: string | null;
   /** The stream statistics of the call (TASK-110); null on old rows. */
   stream?: StreamStats | null;
+  /** The upstream provider that OpenRouter named (TASK-198), or null. */
+  upstream?: string | null;
   /** Cache-read tokens as a share of input tokens; null without input. */
   cache_hit_ratio: number | null;
   /** The cache lifetime of the call; null when not known (TASK-29). */

@@ -125,6 +125,7 @@ SETTING_NAMES = (
     "low_credit_threshold_usd",
     "price_overrides",
     "genai_prices_auto_update",
+    "openrouter_anthropic_first_party",
     "decision_models",
     "default_cache_lifetime",
     "cache_lifetime_overrides",
@@ -275,6 +276,9 @@ class SettingsPatch(_Strict):
     low_credit_threshold_usd: Usd | None = None
     price_overrides: dict[str, PriceOverride] | None = None
     genai_prices_auto_update: bool | None = None
+    # TASK-198: send the OpenRouter calls of anthropic/* models to the
+    # first-party Anthropic upstream only.
+    openrouter_anthropic_first_party: bool | None = None
     decision_models: list[DecisionModelEntry] | None = Field(
         default=None, max_length=100
     )

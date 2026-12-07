@@ -782,6 +782,10 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     label: "Update the genai-prices data from GitHub once an hour",
     help: "On: the app downloads the newest price data of the genai-prices project from GitHub each hour. Off: the app uses the genai-prices data that came with it. In both cases, the daily OpenRouter price list and your overrides also apply. The model list of the app also comes from this data, so with this off a new OpenAI model is known only after an app update. The default is on.",
   },
+  openrouter_anthropic_first_party: {
+    label: "Send Claude models on OpenRouter to Anthropic only",
+    help: "On: each OpenRouter call of an anthropic/* model goes to the first-party Anthropic API, with no fallback to another upstream provider such as Amazon Bedrock or Google Vertex. Each upstream has its own prompt cache, so one upstream keeps the cache of an agent in one place. When Anthropic is not available, the call fails. Off: OpenRouter selects the upstream. The trace of each call shows the upstream. The default is on.",
+  },
   decision_models: {
     label: "",
     name: "Decision models",

@@ -239,6 +239,25 @@ async def test_each_openrouter_request_names_the_session(wr: WireRig) -> None:
         assert body["session_id"] == f"hagent-{agent.id}-{body['model']}"
 
 
+async def test_each_anthropic_request_goes_to_anthropic_only(wr: WireRig) -> None:
+    """TASK-198: each request of an ``anthropic/*`` model on OpenRouter,
+    of the chat model and of the side jobs, asks for the first-party
+    Anthropic upstream with no fallback."""
+    agent = await wr.agent()
+    outcome, _ = await wr.turn(agent, [answer("done")])
+    assert outcome.ok, outcome.error
+    bodies = [*wr.script.bodies, *wr.script.side]
+    assert bodies
+    for body in bodies:
+        if body["model"].startswith("anthropic/"):
+            assert body["provider"] == {
+                "order": ["anthropic"],
+                "allow_fallbacks": False,
+            }
+        else:
+            assert "provider" not in body
+
+
 def test_only_openrouter_gets_a_session() -> None:
     assert session_settings("openrouter", "a1", OPUS) == {
         "extra_body": {"session_id": f"hagent-a1-{OPUS}"}

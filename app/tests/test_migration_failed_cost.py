@@ -46,9 +46,13 @@ def test_old_rows_stay_and_new_sources_are_allowed(tmp_path: Path) -> None:
     _insert(conn, "reserved", 700)
     with pytest.raises(sqlite3.IntegrityError):
         _insert(conn, "estimated", 1)
-    before = [tuple(r) for r in conn.execute("SELECT * FROM provider_calls")]
+    cursor = conn.execute("SELECT * FROM provider_calls")
+    before = [tuple(r) for r in cursor]
+    # Later migrations can add columns (TASK-198): compare the old ones.
+    columns = ", ".join(d[0] for d in cursor.description)
     migrate(conn, default_source())
-    after = [tuple(r) for r in conn.execute("SELECT * FROM provider_calls")]
+    select = f"SELECT {columns} FROM provider_calls"  # noqa: S608 - known names
+    after = [tuple(r) for r in conn.execute(select)]
     assert after == before
     _insert(conn, "estimated", 10)
     _insert(conn, "refused", 0)
