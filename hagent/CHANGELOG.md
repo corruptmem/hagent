@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.62
+
+- Code agents: a reset now puts the prompts of the current turn before its notice. The instructions then stay at the start of the system prompt, and the next request reads them from the prompt cache. Before, each reset changed the start of the system prompt, and the next request read only the tool definitions from the cache.
+- Code agents: the commit reminder now stays in the history where it fired. Before, it went out with one request only on the OpenRouter route. The next request then changed an earlier message, and the thinking block of Opus 5.5 after the reminder became invalid.
+- Providers: each OpenRouter call of an agent now sends the session `hagent-<agent ID>-<model>`. OpenRouter then keeps the calls of the agent on each model on one upstream provider (sticky routing) from the first request. Each upstream has its own prompt cache, and a thinking block of one upstream is not usable on another.
+
 ## 0.5.61
 
 - Code agents: before a model request that would not read the prompt cache of the conversation, the app now resets the conversation. A request is cold when the cache window of the model passed since the last request, with a margin of 30 seconds. A request is cold also when the turn runs on another provider or model than the previous turn. The check runs before each request of a turn, so a request after a long wait inside a turn counts too. The reset is the reset of the turn: no model call, the same notice, the newest messages and the focus stay, and the agent finds the earlier work in its work log. The notice starts with the cause, and the chat shows it. A model with no known cache lifetime never resets. The setting `capabilities.cold_cache_reset` (default on) turns it off.
