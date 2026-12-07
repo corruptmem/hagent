@@ -127,6 +127,7 @@ from hagent_app.code.conversation import (
 )
 from hagent_app.code.declarations import APPLY_FAILED
 from hagent_app.code.history import (
+    SNAPSHOT_MISSING,
     conversation_id,
     conversation_start,
     history_store,
@@ -859,23 +860,35 @@ def goal_write_text(detail: Mapping[str, Any]) -> str:
     )
 
 
+def snapshot_missing_text(detail: Mapping[str, Any]) -> str:
+    """The text of the note of one ``snapshot_missing`` event (TASK-207)."""
+    return (
+        "This turn saved no snapshot of the conversation. The next turn "
+        "continues from an older turn and does not see the work of this "
+        f"turn. Cause: {detail.get('reason', 'unknown')}."
+    )
+
+
 _NOTE_TEXTS: Mapping[str, Callable[[Mapping[str, Any]], str]] = {
     REFUSAL_EVENT: refusal_text,
     CACHE_EVENT: cache_text,
     goal_file.WRITE_FAILED_EVENT: goal_write_text,
+    SNAPSHOT_MISSING: snapshot_missing_text,
 }
 
 
 def refusal_notes(
     conn: sqlite3.Connection, agent_id: str, turn_id: int
 ) -> list[dict[str, Any]]:
-    """The note parts of the ``refusal_recovery``, ``cache_compaction`` and
-    ``goal_write_failed`` events of one turn, in their order."""
+    """The note parts of the ``refusal_recovery``, ``cache_compaction``,
+    ``goal_write_failed`` and ``snapshot_missing`` events of one turn, in
+    their order."""
+    marks = ", ".join("?" for _ in _NOTE_TEXTS)
     rows = conn.execute(
-        "SELECT kind, detail FROM code_repo_events WHERE agent_id = ? "
-        "AND kind IN (?, ?, ?) AND json_valid(detail) "
+        "SELECT kind, detail FROM code_repo_events WHERE agent_id = ? "  # noqa: S608 - fixed marks
+        f"AND kind IN ({marks}) AND json_valid(detail) "
         "AND json_extract(detail, '$.turn_id') = ? ORDER BY id",
-        (agent_id, REFUSAL_EVENT, CACHE_EVENT, goal_file.WRITE_FAILED_EVENT, turn_id),
+        (agent_id, *_NOTE_TEXTS, turn_id),
     ).fetchall()
     notes: list[dict[str, Any]] = []
     for kind, raw in rows:

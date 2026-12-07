@@ -250,9 +250,11 @@ from hagent_app.code.guard import GuardConfig
 from hagent_app.code.guard_service import GuardChecker, GuardCheckError, GuardHooks
 from hagent_app.code.history import (
     REFUSAL_PREFIX,
+    SNAPSHOT_MISSING,
     conversation_id,
     conversation_start,
     is_refusal,
+    pairing_break,
 )
 from hagent_app.code.memory_store import TreeMemoryStore
 from hagent_app.code.message_model import (
@@ -2486,6 +2488,7 @@ class ConversationRunner:
         if plan is not None:
             await self._save_plan(agent.id, tree, plan)
         await self._drop_unused_run(agent.id, tree, rid, used=ok or tools.calls > 0)
+        await self._check_snapshot(agent.id, store, turn_id, rid, captured, ok=ok)
         # A provider or budget stop (TASK-169, review B1): the waker puts the
         # reasons back only when the run left no complete snapshot.
         snapshot = (held or unavailable is not None) and await self._left_snapshot(
@@ -2513,6 +2516,50 @@ class ConversationRunner:
             unavailable=unavailable is not None,
             retry_after=None if unavailable is None else retry_after(unavailable),
             snapshot=snapshot,
+        )
+
+    async def _check_snapshot(  # noqa: PLR0913 - the parts of the turn
+        self,
+        agent_id: str,
+        store: StepStore,
+        turn_id: int,
+        rid: str,
+        messages: Sequence[ModelMessage],
+        *,
+        ok: bool,
+    ) -> None:
+        """Make a turn that ended ``ok`` but saved no complete snapshot
+        visible (TASK-207). A failed turn has its own error. The next turn
+        then continues from an older run and loses the context of this
+        turn. The app logs an error and records the
+        repository event ``snapshot_missing``: the transcript shows it as a
+        note of the turn. The event gives the first point where the history
+        of the run breaks the tool pairing (``pairing_break``), the usual
+        cause. A failed read is only logged."""
+        if not ok:
+            return
+        try:
+            found = await store.latest_snapshot(run_id=rid)
+        except Exception:
+            _LOG.exception(
+                "code agent %s: cannot read the snapshot of %s", agent_id, rid
+            )
+            return
+        if found is not None:
+            return
+        reason = pairing_break(messages) or "the history keeps the tool pairing"
+        _LOG.error(
+            "code agent %s: the turn %s ended ok but saved no complete "
+            "snapshot; the next turn continues from an older run (%s)",
+            agent_id,
+            turn_id,
+            reason,
+        )
+        await self._repo_event(
+            agent_id,
+            SNAPSHOT_MISSING,
+            f"{brain.HISTORY_DIR}/{rid}",
+            {"turn_id": turn_id, "run_id": rid, "reason": reason},
         )
 
     async def _left_snapshot(self, agent_id: str, rid: str) -> bool:

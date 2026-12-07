@@ -1,9 +1,11 @@
 ---
 id: TASK-207
 title: Code agent stops saving conversation snapshots after a failed turn
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-07 18:14'
+updated_date: '2026-12-07 18:19'
 labels:
   - bug
   - app
@@ -26,3 +28,13 @@ Live 2026-12-07: turn 815 of one code agent failed at 13:29 with a pydantic Vali
 - [ ] #4 The partial-line ValidationError in the step store does not fail a turn (cause found: concurrent writer, crash cut, or reader race)
 - [ ] #5 The affected live agent recovers: it saves snapshots and continues from its newest good context after the deploy
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Reproduce on the production rig: background run_command, a model_request_started append that fails on a partial line, then more turns; find the first message that makes is_provider_valid false.
+2. Fix the root cause at the source.
+3. Serialise the check and the write of each JSONL log in an app FileStepStore subclass, so a reader never sees a partial line.
+4. Log an error and add a transcript note when an ok turn saved no snapshot.
+5. State the recovery of the live agent; tests for each part; changelog fragment; report.
+<!-- SECTION:PLAN:END -->
