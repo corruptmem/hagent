@@ -60,7 +60,8 @@ To test the build with the app, run `npm run build`. The app serves
   background. The change events and a reconnect of the socket mark the
   queries stale, so the cache never hides a change. A screen shows
   "Loading" only when the cache has no data for it. A whole part and a
-  full turn (`transcriptPartQuery`, `transcriptFullTurnQuery`) stay only
+  full turn (`transcriptPartQuery`, `transcriptFullTurnQuery`,
+  `transcriptTurnQuery`) stay only
   2 minutes in the cache (`LARGE_GC_MS`): each can be large. A query does
   not retry a 4xx answer (except 408 and 429), because a retry gives the
   same answer. The end of a turn marks the Code tab queries of the agent

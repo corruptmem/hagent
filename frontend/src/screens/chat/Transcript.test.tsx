@@ -16,6 +16,7 @@ import {
   type TranscriptTurn,
 } from "../../api/transcript";
 import { KINDS_KEY } from "../../api/prefetch";
+import { QUERY_DEFAULTS } from "../../queryDefaults";
 import { AGENT_ID, fakeApi, makeAgent, type Call } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
 import { chatTime } from "../inspect/format";
@@ -1155,6 +1156,15 @@ describe("after the merge with the chat layout (TASK-185)", () => {
     const gone = "c".repeat(32);
     window.localStorage.setItem(KINDS_KEY, JSON.stringify({ [gone]: "code" }));
     fakeApi();
+    // Hold the agents list, so that only the 404 of the agent can hide the
+    // stored kind.
+    const inner = globalThis.fetch;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      return url.pathname === "/api/agents"
+        ? new Promise<Response>(() => undefined)
+        : inner(input, init);
+    });
     renderApp(`/agents/${gone}/chat`);
     await waitFor(() => {
       expect(window.localStorage.getItem(KINDS_KEY)).toBe("{}");
@@ -1274,5 +1284,39 @@ describe("after the merge with the chat layout (TASK-185)", () => {
     );
     expect(await within(steps).findByText(/Read/)).toBeInTheDocument();
     expect(paths(calls)).not.toContain(`${BASE}/conversation/turns/7`);
+  });
+
+  it("sends no head request when the operator opens /goal and /plan over a stale page", async () => {
+    const { calls } = transcriptApi(codeAgent());
+    const { router, queryClient } = renderApp(`/agents/${AGENT_ID}/chat`);
+    // The defaults of the app (staleTime 10 s), with no retry.
+    queryClient.setDefaultOptions({
+      queries: { ...QUERY_DEFAULTS.queries, retry: false },
+    });
+    await screen.findByText("Fix the heating rule");
+    const heads = () =>
+      paths(calls).filter((p) => p === `${BASE}/conversation`).length;
+    const before = heads();
+    // The page is stale, as while a turn runs (the head does not poll).
+    await queryClient.invalidateQueries({
+      queryKey: transcriptKeys.head(AGENT_ID),
+      refetchType: "none",
+    });
+    for (const view of ["goal", "plan"] as const) {
+      await router.navigate({
+        to: "/agents/$agentId/chat",
+        params: { agentId: AGENT_ID },
+        search: { view },
+      });
+      await screen.findByRole("heading", {
+        name: view === "goal" ? "Goal" : "Plan",
+      });
+    }
+    await router.navigate({
+      to: "/agents/$agentId/chat",
+      params: { agentId: AGENT_ID },
+      search: {},
+    });
+    expect(heads()).toBe(before);
   });
 });

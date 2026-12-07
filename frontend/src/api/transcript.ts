@@ -499,6 +499,7 @@ export const transcriptTurnQuery = (id: string, turn: number) =>
   queryOptions({
     queryKey: transcriptKeys.turn(id, turn),
     queryFn: () => transcriptApi.turn(id, turn),
+    gcTime: LARGE_GC_MS,
     refetchInterval: (query: Query<TranscriptTurn>) =>
       query.state.data == null || query.state.data.status === "running"
         ? POLL_MS
