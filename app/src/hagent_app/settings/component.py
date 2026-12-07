@@ -30,6 +30,7 @@ from hagent_app.agents.prompts import PromptName
 from hagent_app.pins.notify import PinTargets
 from hagent_app.providers.allowed_models import DEFAULT_ALLOWED_MODELS, model_allowed
 from hagent_app.providers.config import ProvidersConfig
+from hagent_app.providers.credits import DEFAULT_LOW_CREDIT_THRESHOLD_USD
 from hagent_app.settings.api import SettingsApi
 from hagent_app.settings.keys import SettingsKeySource
 from hagent_app.settings.model import (
@@ -218,6 +219,16 @@ class SettingsComponent:
             return DEFAULT_MAX_WORKERS
         value = self._service.stored("max_workers")
         return value if isinstance(value, int) else DEFAULT_MAX_WORKERS
+
+    def low_credit_threshold_usd(self) -> float:
+        """The ``low_credit_threshold_usd`` setting (TASK-186), else the
+        default (also before start). 0 turns the warning off."""
+        if self._service is None:
+            return DEFAULT_LOW_CREDIT_THRESHOLD_USD
+        value = self._service.stored("low_credit_threshold_usd")
+        if isinstance(value, int | float) and not isinstance(value, bool):
+            return float(value)
+        return DEFAULT_LOW_CREDIT_THRESHOLD_USD
 
     def repo_git_warning_mb(self) -> int:
         """The ``repo_git_warning_mb`` setting, else the default (also before

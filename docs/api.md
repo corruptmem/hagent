@@ -5132,6 +5132,7 @@ The app never writes a key to the log.
   "settings": {
     "installation_daily_budget_usd": 5.0,
     "agent_daily_budget_usd": null,
+    "low_credit_threshold_usd": null,
     "price_overrides": null,
     "genai_prices_auto_update": null,
     "decision_models": null,
@@ -5158,6 +5159,7 @@ The app never writes a key to the log.
   "defaults": {
     "installation_daily_budget_usd": 5.0,
     "agent_daily_budget_usd": 0.5,
+    "low_credit_threshold_usd": 5.0,
     "price_overrides": {},
     "genai_prices_auto_update": true,
     "decision_models": [],
@@ -5216,6 +5218,7 @@ The settings:
 |---|---|
 | `installation_daily_budget_usd` | The daily budget of the installation in USD, 0 to 10000. |
 | `agent_daily_budget_usd` | The default daily budget of an agent in USD, 0 to 10000. It applies to an agent whose definition has `budget.daily_usd` set to `null`, and it is the budget of a new agent in `GET api/agents/defaults`. |
+| `low_credit_threshold_usd` | TASK-186. The credit balance of the OpenRouter account below which HA shows the repair issue `low_credit`, in USD, 0 to 10000. 0 turns the warning off. The default is 5. See "Budgets of all agents today" and `docs/link.md`, "Credit balance". |
 | `price_overrides` | Prices in USD per million tokens, keyed by `"<price provider>:<model>"`, for example `"openai:gpt-6"`. Each value has `input`, and can have `output`, `cache_read`, `cache_write` and `cache_write_lifetimes`. `cache_write_lifetimes` maps a cache lifetime to its cache-write rate, for example `{"12h": 5.0}`. An override wins over the other price sources. |
 | `genai_prices_auto_update` | `true` lets genai-prices fetch its newest price data from GitHub once an hour. The model catalogue then lists a new OpenAI model without an app release. The default is `true`. |
 | `decision_models` | Extra decision models, as `{"provider": ..., "model": ...}` objects. They extend `built_in_decision_models`. |
@@ -6626,7 +6629,10 @@ this one request.
  "installation": {"spent_usd": 53.21, "reserved_usd": 0.12,
                   "budget_usd": 120.0},
  "agents": [{"agent_id": "<32 hex>", "spent_usd": 26.7,
-             "reserved_usd": 0.0, "budget_usd": 50.0}]}
+             "reserved_usd": 0.0, "budget_usd": 50.0}],
+ "credit": {"balance_usd": 42.5, "total_usd": 100.0, "used_usd": 57.5,
+            "checked_at": "2026-12-05T11:45:00+00:00",
+            "threshold_usd": 5.0, "low": false, "error": null}}
 ```
 
 - `agents` has one entry for each agent that is not deleted. Sub-agents
@@ -6637,6 +6643,15 @@ this one request.
 - `day`, `resets_at` and `installation` are as in "Use of an agent today".
 - The route gives no calls and no tokens. Use the route of one agent for
   them.
+- `credit` (TASK-186) is the credit balance of the OpenRouter account:
+  `total_usd` (`total_credits` of OpenRouter) minus `used_usd`
+  (`total_usage`). It is `null` when no OpenRouter key is set. The app
+  reads the balance every 15 minutes, and soon after a model call fails
+  with HTTP 402. The balance fields and `checked_at` are `null` before the
+  first good read. A failed read keeps the last good read and sets `error`
+  to the error class and the HTTP status. `low` is true while the balance
+  is below `threshold_usd` (the setting `low_credit_threshold_usd`). HA
+  then shows a repair issue.
 
 ### Cost
 

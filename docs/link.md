@@ -1,7 +1,7 @@
 # hagent integration link
 
 This document is the contract between the hagent app and the hagent
-integration. It describes the link protocol, version 1, revision 11.
+integration. It describes the link protocol, version 1, revision 12.
 Design sections 6, 9.2, 9.3, 11 and 15 set the behaviour that the link
 carries.
 
@@ -70,8 +70,9 @@ secret in one of two ways:
 After the upgrade, the app sends one `hello` message:
 
 ```json
-{"type": "hello", "protocol": 1, "revision": 11, "installation_id": "<ID>",
- "agents": [<agent snapshot>, ...], "approval_delivery": ["<problem>", ...]}
+{"type": "hello", "protocol": 1, "revision": 12, "installation_id": "<ID>",
+ "agents": [<agent snapshot>, ...], "approval_delivery": ["<problem>", ...],
+ "credit": {"low": false, "balance_usd": 42.5, "threshold_usd": 5.0}}
 ```
 
 - `protocol` is the protocol version. The integration closes the link if
@@ -89,6 +90,8 @@ After the upgrade, the app sends one `hello` message:
 - `approval_delivery` (revision 7) lists the approval delivery problems
   (see "Approval delivery"). Since TASK-159 the app always sends an empty
   list.
+- `credit` (revision 12) is the state of the OpenRouter credit balance
+  (see "Credit balance").
 
 The `hello` list is complete. The integration removes the device of each
 agent that is not in the list. This step also removes an agent that the
@@ -450,7 +453,7 @@ TASK-159 removed the approvals. The app now sends an empty
 `approval_delivery` list in each `hello` and sends no `approval_delivery`
 message. The empty list clears the repair issue of an older release. The
 integration keeps its handling, so an older app still works with it. The
-protocol revision stays 11. The rest of this section describes revision 7.
+protocol revision stayed 11. The rest of this section describes revision 7.
 
 An **approval delivery problem** (TASK-138) was a reason why an approval
 notification or a notice did not reach an approver. Examples: the approver
@@ -463,6 +466,25 @@ The app sends the list in the `hello` and in an `approval_delivery`
 message each time it changes. An empty list means that the last send or
 check reached each approver.
 
+## Credit balance
+
+Revision 12 (TASK-186). The **credit balance** is the amount that the
+OpenRouter account of the app can still spend. The app reads it every 15
+minutes, and soon after a model call fails with HTTP 402. It reads it only
+when an OpenRouter key is set.
+
+The `credit` object has these fields:
+
+| Field | Meaning |
+|---|---|
+| `low` | True while the balance is below the threshold (the setting `low_credit_threshold_usd`). False without an OpenRouter key, before the first good read, and when the threshold is 0. |
+| `balance_usd` | The balance in USD, or `null` when it is unknown. |
+| `threshold_usd` | The threshold in USD, or `null` without an OpenRouter key. |
+
+The app sends the object in the `hello` and in a `credit` message each
+time `low` changes. A failed read keeps the last good balance, so one
+failure does not change `low`.
+
 ## Messages from the app
 
 | Type | When | Fields |
@@ -471,6 +493,7 @@ check reached each approver.
 | `agent` | An agent is created or changed, an invocation starts or ends, a managed output or a declared input of the agent changes, or the periodic refresh runs (every 300 seconds by default). Revision 10: one more message can follow the end of an invocation, at most 10 seconds later, with fresh durations (see below). | `agent`: the agent snapshot. |
 | `agent_removed` | The user deleted the agent. | `agent_id`. |
 | `approval_delivery` | Revision 7. The approval delivery problems changed. | `problems`: the list of problems (see "Approval delivery"). |
+| `credit` | Revision 12. The low state of the credit balance changed. | `credit`: the credit object (see "Credit balance"). |
 | `result` | Each invocation ends, also one that no command waits for. | `delivered`, `result`. |
 | `response` | The answer to one command. | See "Responses". |
 
@@ -686,6 +709,12 @@ Error codes of the link:
   that reaches no approver fails). The issue lists each problem as code
   text, not as Markdown. An empty list and the removal of the config entry
   remove it. A `hello` without the field changes no issue.
+- Credit balance (revision 12, TASK-186). A `credit` object with `low`
+  true (in the `hello` or a `credit` message) raises one HA repair issue
+  for the installation (`low_credit`, severity warning). The issue names
+  the balance and the threshold. A `credit` object with `low` false (for
+  example after a top-up) and the removal of the config entry remove it.
+  A `hello` without the field changes no issue.
 
 ## HA features
 
@@ -790,3 +819,4 @@ knows. A new protocol number therefore stops every older integration.
 | 9 | Output attributes: the output field `attributes` (TASK-152). |
 | 10 | Run durations: the snapshot fields `last_invocation` and `last_turn`, and at most one read of the durations for each agent in each 10 seconds (TASK-153). |
 | 11 | Open pins of code agents: the snapshot field `pins` (TASK-158). |
+| 12 | Credit balance: the `hello` field and the message `credit`, and the repair issue `low_credit` (TASK-186). |

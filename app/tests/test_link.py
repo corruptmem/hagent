@@ -897,14 +897,14 @@ async def test_assist_is_refused_for_an_agent_without_assist(env: Env) -> None:
 ROOM_SPEC = {"key": "room", "name": "Room", "platform": "sensor"}
 
 
-async def test_hello_keeps_protocol_1_and_adds_revision_11(env: Env) -> None:
+async def test_hello_keeps_protocol_1_and_adds_revision_12(env: Env) -> None:
     """An integration of revision 1 checks ``protocol == 1`` only, and
     ignores the new fields: it still connects."""
     agent = await env.agent(name="Heating")
     await env.outputs.create(agent.id, "output", ROOM_SPEC)
     ws = await env.connect()
     hello = await receive_type(ws, "hello")
-    assert (hello["protocol"], hello["revision"]) == (1, 11)
+    assert (hello["protocol"], hello["revision"]) == (1, 12)
     [snapshot] = hello["agents"]
     [output] = snapshot["outputs"]
     assert (output["key"], output["platform"], output["value"]) == (
@@ -1146,6 +1146,42 @@ async def test_the_hello_clears_the_approval_delivery_issue(env: Env) -> None:
     ws = await env.connect()
     hello = await receive_type(ws, "hello")
     assert hello["approval_delivery"] == []
+    await ws.close()
+
+
+async def test_the_hello_and_a_message_send_the_credit_balance(env: Env) -> None:
+    """TASK-186 (revision 12): each ``hello`` holds the credit balance, and
+    a change of its low state sends the message ``credit``. The
+    integration raises one repair issue while ``low`` is true."""
+    status: dict[str, Any] | None = None
+    env.link.credit = lambda: status
+    ws = await env.connect()
+    hello = await receive_type(ws, "hello")
+    # No OpenRouter key: never low.
+    assert hello["credit"] == {
+        "low": False,
+        "balance_usd": None,
+        "threshold_usd": None,
+    }
+    status = {"low": True, "balance_usd": 2.5, "threshold_usd": 5.0, "error": None}
+    env.link.credit_changed()
+    message = await receive_type(ws, "credit")
+    assert message["credit"] == {
+        "low": True,
+        "balance_usd": 2.5,
+        "threshold_usd": 5.0,
+    }
+    await ws.close()
+
+
+async def test_a_failed_credit_read_sends_no_low_state(env: Env) -> None:
+    def broken() -> dict[str, Any] | None:
+        raise RuntimeError
+
+    env.link.credit = broken
+    ws = await env.connect()
+    hello = await receive_type(ws, "hello")
+    assert hello["credit"]["low"] is False
     await ws.close()
 
 

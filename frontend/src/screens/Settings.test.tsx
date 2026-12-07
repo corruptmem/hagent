@@ -21,6 +21,7 @@ function makeSettings(
   const empty = {
     installation_daily_budget_usd: null,
     agent_daily_budget_usd: null,
+    low_credit_threshold_usd: null,
     price_overrides: null,
     genai_prices_auto_update: null,
     decision_models: null,
@@ -53,6 +54,7 @@ function makeSettings(
       ...empty,
       installation_daily_budget_usd: 5,
       agent_daily_budget_usd: 0.5,
+      low_credit_threshold_usd: 5,
       price_overrides: {},
       genai_prices_auto_update: false,
       decision_models: [],
@@ -420,6 +422,7 @@ describe("settings", () => {
         body: {
           installation_daily_budget_usd: 2.5,
           agent_daily_budget_usd: null,
+          low_credit_threshold_usd: null,
         },
       });
     });

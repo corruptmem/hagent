@@ -14,6 +14,7 @@ const ok = (body: unknown) => ({ status: 200, body });
 const EMPTY: SettingValues = {
   installation_daily_budget_usd: null,
   agent_daily_budget_usd: null,
+  low_credit_threshold_usd: null,
   price_overrides: null,
   genai_prices_auto_update: null,
   decision_models: null,
@@ -40,6 +41,8 @@ const EMPTY: SettingValues = {
 const DEFAULTS: SettingValues = {
   installation_daily_budget_usd: 5,
   agent_daily_budget_usd: 0.5,
+  // Not 5: the help text of the installation budget shows "Default: 5.".
+  low_credit_threshold_usd: 7,
   price_overrides: {},
   genai_prices_auto_update: false,
   decision_models: [],

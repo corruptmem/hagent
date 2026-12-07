@@ -603,6 +603,8 @@ class RouterComponent:
                 attempts=self._config.retry_attempts,
                 base_delay=self._config.retry_base_delay,
                 max_delay=self._config.retry_max_delay,
+                in_flight_attempts=self._config.retry_in_flight_attempts,
+                in_flight_max_delay=self._config.retry_in_flight_max_delay,
             )
         self._ctx = ctx
         self._reader = AgentReader(ctx.db)

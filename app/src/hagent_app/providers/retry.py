@@ -18,6 +18,15 @@ An agent run that the app builds retries with the Pydantic AI capability
   backoff with jitter. It does not retry when the wait is longer than
   ``max_delay`` or ends after the deadline.
 
+An OpenRouter HTTP 402 with the reason ``in_flight_budget_exhausted``
+(TASK-186) refuses a request only for the cost of the other open requests.
+A second ``RetryOnModelErrors`` (``in_flight_retries``) retries only this
+error, with its own attempts (``in_flight_attempts``) and its own longest
+wait (``in_flight_max_delay``). It waits for the ``Retry-After`` of the
+error, or else for a backoff from ``IN_FLIGHT_BASE_DELAY``. The
+``request_timeout`` deadline of the first attempt limits the total wait.
+Every other HTTP 402 stays final.
+
 ``RetryingModel`` retries at the model. Use it only for a model that a
 Pydantic AI or harness capability gives to an agent of its own (for example
 ``Advisor``, ``SmartSearch`` or ``SummarizingCompaction``). The app cannot
@@ -59,7 +68,12 @@ from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.tools import RunContext
 
-from hagent_app.providers.errors import ProviderHTTPError
+from hagent_app.providers.errors import (
+    ProviderHTTPError,
+    in_flight_exhausted,
+    quota_reason,
+    retry_after,
+)
 
 _LOG = logging.getLogger(__name__)
 
@@ -67,6 +81,9 @@ Sleep = Callable[[float], Awaitable[None]]
 
 _HTTP_TOO_MANY = 429
 _HTTP_SERVER = 500
+# The first wait before a retry of an in-flight 402 without ``Retry-After``,
+# in seconds. Each later wait doubles, up to ``in_flight_max_delay``.
+IN_FLIGHT_BASE_DELAY = 5.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,22 +93,46 @@ class RetryPolicy:
     - ``attempts``: the maximum number of attempts, the first included.
     - ``base_delay``: the wait before the second attempt, in seconds. Each
       later wait doubles, up to ``max_delay``.
+    - ``in_flight_attempts``: the maximum number of attempts, the first
+      included, of a request that an in-flight 402 refuses (TASK-186).
+    - ``in_flight_max_delay``: the longest wait before a retry of an
+      in-flight 402, in seconds. An error that asks for a longer wait
+      (``Retry-After``) is not retried.
+
+    The limits only stop a runaway. The defaults let a request wait about
+    six minutes for the other requests to end.
     """
 
     attempts: int = 3
     base_delay: float = 1.0
     max_delay: float = 20.0
+    in_flight_attempts: int = 8
+    in_flight_max_delay: float = 120.0
 
     def delay(self, attempt: int) -> float:
         """The wait after failed attempt number ``attempt`` (1-based)."""
         return float(min(self.max_delay, self.base_delay * 2 ** (attempt - 1)))
+
+    def in_flight_delay(self, attempt: int, err: BaseException) -> float | None:
+        """The wait after failed attempt number ``attempt`` (1-based) for
+        the in-flight 402 ``err``, or ``None`` when no retry follows: the
+        attempts are spent, or ``Retry-After`` asks for more than
+        ``in_flight_max_delay``."""
+        if attempt >= self.in_flight_attempts:
+            return None
+        asked = retry_after(err) if isinstance(err, ModelAPIError) else None
+        if asked is not None:
+            return asked if asked <= self.in_flight_max_delay else None
+        backoff = IN_FLIGHT_BASE_DELAY * 2 ** (attempt - 1)
+        return float(min(self.in_flight_max_delay, backoff))
 
 
 def retryable(err: BaseException) -> bool:
     """True for a connection error, a timeout, a rate limit or a server error.
 
     A spent budget, a missing key, an unknown price, a spent provider quota
-    and a rejected request are not retryable.
+    and a rejected request are not retryable. An in-flight 402 has its own
+    retry (``in_flight_retries``).
     """
     if isinstance(err, ProviderHTTPError):
         return err.retryable
@@ -134,11 +175,45 @@ class ModelRetries(RetryOnModelErrors[Any]):
             )
         except RetryModelRequest:
             _LOG.warning(
-                "model request failed (at most %d attempts), retry: %s",
+                "model request failed (at most %d attempts), retry: %s%s",
                 self.max_attempts,
                 type(error).__name__,
+                _reason_text(error),
             )
             raise
+
+
+class InFlightRetries(ModelRetries):
+    """``ModelRetries`` for an in-flight 402 only. It logs a warning with
+    the reason when it gives the error up (TASK-186)."""
+
+    async def on_model_request_error(
+        self,
+        ctx: RunContext[Any],
+        *,
+        request_context: ModelRequestContext,
+        error: Exception,
+    ) -> ModelResponse:
+        try:
+            return await super().on_model_request_error(
+                ctx, request_context=request_context, error=error
+            )
+        except RetryModelRequest:
+            raise
+        except Exception as err:
+            if err is error and in_flight_exhausted(error):
+                _LOG.warning(
+                    "model request failed, no more retries: %s%s",
+                    type(error).__name__,
+                    _reason_text(error),
+                )
+            raise
+
+
+def _reason_text(err: BaseException) -> str:
+    """The reason of an HTTP 402 for a log line, or an empty string."""
+    reason = quota_reason(err)
+    return "" if reason is None else f" ({reason})"
 
 
 def model_retries(policy: RetryPolicy) -> ModelRetries:
@@ -148,6 +223,22 @@ def model_retries(policy: RetryPolicy) -> ModelRetries:
         max_attempts=policy.attempts,
         initial_delay=policy.base_delay,
         max_delay=policy.max_delay,
+    )
+
+
+def in_flight_retries(policy: RetryPolicy) -> InFlightRetries:
+    """The retry capability of an agent run for an in-flight 402 only
+    (TASK-186), with the in-flight limits of ``policy``.
+
+    Each ``RetryOnModelErrors`` counts every attempt at the model in a
+    step, so the attempts of ``model_retries`` count here too. A capability
+    that does not retry an error gives it to the next one.
+    """
+    return InFlightRetries(
+        retry_on=in_flight_exhausted,
+        max_attempts=policy.in_flight_attempts,
+        initial_delay=IN_FLIGHT_BASE_DELAY,
+        max_delay=policy.in_flight_max_delay,
     )
 
 
@@ -171,20 +262,38 @@ class RetryingModel(WrapperModel):
         self.policy = policy or RetryPolicy()
         self._sleep = sleep
 
-    def _may_retry(self, err: Exception, attempt: int) -> bool:
-        return attempt < self.policy.attempts and _retry_on(err)
+    def _delay(self, err: Exception, attempt: int) -> float | None:
+        """The wait before the next attempt, or ``None`` when no retry
+        follows. An in-flight 402 waits for its ``Retry-After``."""
+        if in_flight_exhausted(err):
+            return self.policy.in_flight_delay(attempt, err)
+        if attempt < self.policy.attempts and _retry_on(err):
+            return self.policy.delay(attempt)
+        return None
 
-    async def _wait(self, attempt: int, err: Exception, what: str) -> None:
-        delay = self.policy.delay(attempt)
+    async def _retry(self, attempt: int, err: Exception, what: str) -> bool:
+        """Wait and give True when ``err`` gets another attempt."""
+        delay = self._delay(err, attempt)
+        if delay is None:
+            if in_flight_exhausted(err):
+                _LOG.warning(
+                    "%s (attempt %d), no more retries: %s%s",
+                    what,
+                    attempt,
+                    type(err).__name__,
+                    _reason_text(err),
+                )
+            return False
         _LOG.warning(
-            "%s (attempt %d of %d), retry in %.1f s: %s",
+            "%s (attempt %d), retry in %.1f s: %s%s",
             what,
             attempt,
-            self.policy.attempts,
             delay,
             type(err).__name__,
+            _reason_text(err),
         )
         await self._sleep(delay)
+        return True
 
     async def request(
         self,
@@ -199,9 +308,8 @@ class RetryingModel(WrapperModel):
                     messages, model_settings, model_request_parameters
                 )
             except Exception as err:
-                if not self._may_retry(err, attempt):
+                if not await self._retry(attempt, err, "model request failed"):
                     raise
-                await self._wait(attempt, err, "model request failed")
                 attempt += 1
 
     @asynccontextmanager
@@ -232,9 +340,8 @@ class RetryingModel(WrapperModel):
                     )
                 )
             except Exception as err:
-                if not self._may_retry(err, attempt):
+                if not await self._retry(attempt, err, "model stream failed to open"):
                     raise
-                await self._wait(attempt, err, "model stream failed to open")
                 attempt += 1
                 continue
             async with stack:
@@ -245,11 +352,13 @@ class RetryingModel(WrapperModel):
 def agent_model(model: Model) -> tuple[Model, list[AbstractCapability[Any]]]:
     """The model and the retry capabilities of an agent that the app builds.
 
-    For a ``RetryingModel``: the model that it wraps and ``model_retries``
-    with its policy. For another model: the model and no capability.
+    For a ``RetryingModel``: the model that it wraps, and ``model_retries``
+    and ``in_flight_retries`` with its policy. For another model: the model
+    and no capability.
     """
     if isinstance(model, RetryingModel):
-        return model.wrapped, [model_retries(model.policy)]
+        policy = model.policy
+        return model.wrapped, [model_retries(policy), in_flight_retries(policy)]
     return model, []
 
 

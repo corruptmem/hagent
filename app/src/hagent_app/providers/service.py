@@ -48,6 +48,10 @@ from hagent_app.providers.config import (
     Provider,
     ProvidersConfig,
 )
+from hagent_app.providers.credits import (
+    DEFAULT_LOW_CREDIT_THRESHOLD_USD,
+    CreditWatcher,
+)
 from hagent_app.providers.decisions import (
     DecisionAdapter,
     DecisionModel,
@@ -120,6 +124,10 @@ class ProvidersComponent:
         self._refresh_delay = refresh_delay
         self._client: httpx2.AsyncClient | None = None
         self._refresher: ModelListRefresher | None = None
+        # The OpenRouter credit balance (TASK-186). Set at start.
+        self.credits: CreditWatcher | None = None
+        # Runs when the low state of the credit balance changes (the link).
+        self.on_credit_change: Callable[[], None] | None = None
         self._config: ProvidersConfig | None = None
         self._meter: Meter | None = None
         self._decisions: DecisionAdapter | None = None
@@ -194,8 +202,38 @@ class ProvidersComponent:
             )
             self._refresher.start()
         self._set_auto_update(config.genai_prices_auto_update)
+        self._start_credits(config)
         if settings is not None:
             self._unsubscribe = settings.subscribe(self._on_settings)
+
+    def _start_credits(self, config: ProvidersConfig) -> None:
+        """Start the credit watcher of OpenRouter (TASK-186)."""
+        assert self._client is not None  # noqa: S101 - set by start
+        assert self._keys is not None  # noqa: S101
+        assert self._meter is not None  # noqa: S101
+        settings = self._settings
+        watcher = CreditWatcher(
+            self._client,
+            config.base_url("openrouter"),
+            self._keys,
+            settings.low_credit_threshold_usd
+            if settings is not None
+            else lambda: DEFAULT_LOW_CREDIT_THRESHOLD_USD,
+            clock=self._clock,
+            first_delay=self._refresh_delay,
+        )
+        watcher.on_change = self._credit_changed
+        self._meter.on_payment_required = self._payment_required
+        self.credits = watcher
+        watcher.start()
+
+    def _payment_required(self, provider: str) -> None:
+        if provider == "openrouter" and self.credits is not None:
+            self.credits.kick()
+
+    def _credit_changed(self) -> None:
+        if self.on_credit_change is not None:
+            self.on_credit_change()
 
     def _on_settings(self, _names: frozenset[str]) -> None:
         """Apply the stored settings to the budgets, prices and models."""
@@ -209,6 +247,8 @@ class ProvidersComponent:
         self.decision_models = decision_models(config)
         self._set_cache(config)
         self._set_auto_update(config.genai_prices_auto_update)
+        if self.credits is not None:
+            self.credits.recheck()
 
     def _set_cache(self, config: ProvidersConfig) -> None:
         """Apply the cache lifetime settings."""
@@ -239,6 +279,9 @@ class ProvidersComponent:
             self._unsubscribe()
             self._unsubscribe = None
         self._set_auto_update(False)
+        if self.credits is not None:
+            await self.credits.stop()
+            self.credits = None
         if self._refresher is not None:
             await self._refresher.stop()
             self._refresher = None

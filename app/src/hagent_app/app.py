@@ -426,6 +426,12 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     )
     http.add_routes(link.routes())
     outputs.link_state = link.output_state
+    # TASK-186: the low credit balance of OpenRouter goes to HA as a repair
+    # issue.
+    link.credit = lambda: (
+        providers.credits.status() if providers.credits is not None else None
+    )
+    providers.on_credit_change = link.credit_changed
 
     def output_entity(unique_id: str) -> str | None:
         # The HA entity of a managed output, from the last registry snapshot

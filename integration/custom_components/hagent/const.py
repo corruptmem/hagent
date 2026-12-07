@@ -78,6 +78,13 @@ ISSUE_APPROVAL_DELIVERY: Final = "approval_delivery"
 # The most problems and characters of one problem that the issue shows.
 MAX_DELIVERY_PROBLEMS: Final = 20
 MAX_PROBLEM_CHARS: Final = 500
+# The link revision that added the credit balance (TASK-186): the ``hello``
+# field and the message ``credit``. ``low`` raises one repair issue (the
+# translation key and the issue ID prefix ``low_credit``). An app before it
+# sends no field: the issue then does not change.
+CREDIT_REVISION: Final = 12
+CREDIT: Final = "credit"
+ISSUE_LOW_CREDIT: Final = "low_credit"
 # The model text of a managed device that sets none.
 DEVICE_MODEL: Final = "Agent device"
 # The translation keys and the issue ID prefixes of the repair issues of a

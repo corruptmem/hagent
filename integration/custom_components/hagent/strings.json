@@ -116,6 +116,10 @@
     "approval_delivery": {
       "title": "hagent approval notifications do not reach an approver",
       "description": "hagent could not send an approval notification or a notice to each approver. Problems ({count}):\n\n{problems}\n\nA notify service that matches two or more mobile_app devices means two phone registrations with the same device name, for example an old phone that is still in HA. HA then sends to one of them only, and hagent cannot see which one, so it sends nothing. Remove the Mobile App entry of the old phone in Settings > Devices & services, or give one phone a new device name in the Companion app. A new name on the device page of HA does not change the notify service. You can also name the notify services of an approver in the approval settings of the hagent app. The issue clears when the next check or send reaches each approver. hagent checks again every 5 minutes while the problem stays."
+    },
+    "low_credit": {
+      "title": "The OpenRouter credit balance of hagent is low",
+      "description": "The OpenRouter account of hagent has {balance} USD of credit. The warning threshold is {threshold} USD. When the credit is spent, OpenRouter refuses the model calls of each agent. Add credit to the OpenRouter account. The issue clears when hagent reads a balance at or above the threshold. hagent reads the balance every 15 minutes. You can change the threshold in the hagent settings (low_credit_threshold_usd). The value 0 turns the warning off."
     }
   }
 }

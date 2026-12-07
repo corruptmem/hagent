@@ -710,4 +710,19 @@ async def test_the_budgets_of_all_agents_with_no_agents(
     env = await providers_env(installation_daily_budget_usd=5.0)
     data = await _all_usage(env)
     assert data["agents"] == []
+
+
+async def test_the_budgets_route_gives_the_credit_balance(
+    providers_env: StartEnv,
+) -> None:
+    """TASK-186: ``credit`` is the OpenRouter balance of the credit watcher.
+    Before the first read it is unknown, and never low."""
+    env = await providers_env(installation_daily_budget_usd=5.0)
+    watcher = env.component.credits
+    assert watcher is not None
+    data = await _all_usage(env)
+    assert data["credit"] == watcher.status()
+    if data["credit"] is not None:
+        assert data["credit"]["balance_usd"] is None
+        assert data["credit"]["low"] is False
     assert data["installation"]["budget_usd"] == 5.0

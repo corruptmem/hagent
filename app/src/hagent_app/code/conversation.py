@@ -307,6 +307,7 @@ from hagent_app.providers.errors import (
     PriceUnknownError,
     ProviderError,
     ProviderHTTPError,
+    error_label,
     provider_request_id,
     provider_unavailable,
     retry_after,
@@ -1140,7 +1141,7 @@ def error_text(err: BaseException) -> str:
     """The error of a failed turn. A content refusal of the provider fails
     each try of the same conversation, so its error starts with
     ``REFUSAL_PREFIX`` (TASK-88)."""
-    text = f"{type(err).__name__}: {err}"
+    text = f"{error_label(err)}: {err}"
     return f"{REFUSAL_PREFIX}{text}" if is_refusal(err) else text
 
 

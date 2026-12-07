@@ -48,6 +48,20 @@ hagent has no approvals since TASK-159. An old repair issue
 "hagent approval notifications do not reach an approver" clears when the
 app connects to HA.
 
+## Low credit warning
+
+The **credit balance** is the amount that the OpenRouter account of the
+app can still spend. When an OpenRouter key is set, the app reads the
+balance every 15 minutes. Below the threshold, HA shows the repair issue
+"The OpenRouter credit balance of hagent is low". The issue clears after a
+top-up, at the next read. Set the threshold on the Settings page, in the
+Budgets section (**Low credit warning**). The default is 5 USD. The value
+0 turns the warning off.
+
+OpenRouter can refuse a model call with HTTP 402 while other calls of the
+app still run and hold credit. The app then waits and tries the call
+again, up to 8 attempts. Any other HTTP 402 fails the call at once.
+
 ## Options
 
 The Settings page is the preferred place for each value. A value on the

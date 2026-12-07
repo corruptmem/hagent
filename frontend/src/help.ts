@@ -718,6 +718,10 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     label: "Workspace entry limit",
     help: "The maximum number of files and folders in one agent workspace, 100 to 1,000,000. A write that would pass the limit fails and writes nothing. The limit also keeps the size check of each write fast. Empty: 10,000.",
   },
+  low_credit_threshold_usd: {
+    label: "Low credit warning (USD)",
+    help: "HA shows a repair issue when the credit balance of the OpenRouter account is below this amount. The app reads the balance every 15 minutes. The issue clears after a top-up. 0 turns the warning off. Empty: 5 USD.",
+  },
   agent_daily_budget_usd: {
     label: "Default agent budget (USD per day)",
     help: "The daily budget of each agent whose definition sets no budget. Empty: the value of the app options.",

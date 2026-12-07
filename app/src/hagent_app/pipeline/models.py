@@ -72,7 +72,11 @@ from hagent_app.providers.allowed_models import (
     ModelNotAllowedError,
     ModelUnknownError,
 )
-from hagent_app.providers.errors import BudgetExceededError, ProviderError
+from hagent_app.providers.errors import (
+    BudgetExceededError,
+    ProviderError,
+    error_label,
+)
 from hagent_app.providers.meter import current_purpose
 from hagent_app.providers.retry import agent_model
 
@@ -643,7 +647,7 @@ def _call_error(  # noqa: PLR0911 - one mapping
         # A guardrail of the core refused the call (task-51.4).
         return ModelCallError("guardrail", f"{err.code}: {err.message}")
     if isinstance(err, (ProviderError, ModelAPIError)):
-        return ModelCallError("provider_error", f"{type(err).__name__}: {err}")
+        return ModelCallError("provider_error", f"{error_label(err)}: {err}")
     if isinstance(err, UnexpectedModelBehavior):
         return ModelCallError("invalid_output", str(err))
     _LOG.error("a model call failed", exc_info=err)

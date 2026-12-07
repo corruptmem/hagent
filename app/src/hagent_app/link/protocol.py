@@ -34,9 +34,32 @@ from hagent_app.turns.models import Attachment
 # revision 11 adds the open pins ``pins`` of a code agent. TASK-159 removed
 # the approvals: the app sends an empty approval delivery list in each
 # ``hello``, so that an integration clears its delivery repair issue; the
-# revision stays).
+# revision stays); TASK-186: revision 12 adds the credit balance ``credit``
+# in the ``hello`` and the message ``credit``.
 PROTOCOL_VERSION = 1
-PROTOCOL_REVISION = 11
+PROTOCOL_REVISION = 12
+# The ``hello`` field and the message type of the credit balance of the
+# OpenRouter account (revision 12, TASK-186).
+CREDIT = "credit"
+
+
+def credit_state(status: dict[str, Any] | None) -> dict[str, Any]:
+    """The ``credit`` object of the ``hello`` and the ``credit`` message.
+
+    ``low`` is true while the balance is below the threshold. The
+    integration then shows one repair issue. ``balance_usd`` and
+    ``threshold_usd`` are for the issue text. ``status`` is
+    ``CreditWatcher.status()``, or ``None`` without an OpenRouter key.
+    """
+    if status is None:
+        return {"low": False, "balance_usd": None, "threshold_usd": None}
+    return {
+        "low": bool(status.get("low")),
+        "balance_usd": status.get("balance_usd"),
+        "threshold_usd": status.get("threshold_usd"),
+    }
+
+
 # The snapshot field of the open pins of a code agent (revision 11).
 PINS = "pins"
 # The snapshot fields of the run durations (revision 10, TASK-153).

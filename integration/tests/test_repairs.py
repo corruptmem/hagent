@@ -1,7 +1,8 @@
 """Tests of the repair issue of a blocked code agent (link revision 3,
 TASK-66.8.1), of the repair issues of spent budgets (link revision 5,
 TASK-131), and of the repair issue of the approval delivery (link revision
-7, TASK-138).
+7, TASK-138), and of the repair issue of a low credit balance (link
+revision 12, TASK-186).
 
 A fake app sends agent snapshots with the field ``blocked``. The tests check
 that a non-empty list raises one HA repair issue, that an empty list, an
@@ -20,6 +21,7 @@ from custom_components.hagent.const import (
     ISSUE_APPROVAL_DELIVERY,
     ISSUE_BLOCKED,
     ISSUE_INSTALLATION_BUDGET,
+    ISSUE_LOW_CREDIT,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import issue_registry as ir
@@ -305,3 +307,60 @@ async def test_the_issue_shows_at_most_20_problems(
     lines = (issue.translation_placeholders or {})["problems"].split("\n")
     assert len(lines) == 21
     assert lines[-1] == "- 5 more"
+
+
+LOW = {"low": True, "balance_usd": 3.456, "threshold_usd": 5.0}
+
+
+async def test_a_low_credit_balance_raises_one_issue(
+    hass: HomeAssistant, fake_app: FakeApp
+) -> None:
+    """TASK-186: the message ``credit`` with ``low`` raises one issue for
+    the installation; a state that is not low (a top-up) removes it."""
+    fake_app.revision = 12
+    entry = await setup_entry(hass, fake_app)
+    await wait_for(hass, lambda: bool(fake_app.sockets))
+    assert not issues(hass)
+    await fake_app.push({"type": "credit", "credit": LOW})
+    await wait_for(hass, lambda: len(issues(hass)) == 1)
+    [issue] = issues(hass)
+    assert issue.issue_id == f"{ISSUE_LOW_CREDIT}_{entry.entry_id}"
+    assert issue.translation_key == ISSUE_LOW_CREDIT
+    assert issue.severity == ir.IssueSeverity.WARNING
+    assert issue.is_fixable is False
+    assert issue.translation_placeholders == {"balance": "3.46", "threshold": "5.00"}
+    await fake_app.push(
+        {
+            "type": "credit",
+            "credit": {"low": False, "balance_usd": 25.0, "threshold_usd": 5.0},
+        }
+    )
+    await wait_for(hass, lambda: not issues(hass))
+
+
+async def test_a_hello_sets_the_low_credit_issue(
+    hass: HomeAssistant, fake_app: FakeApp
+) -> None:
+    fake_app.revision = 12
+    fake_app.hello_extra = {"credit": LOW}
+    entry = await setup_entry(hass, fake_app)
+    await wait_for(hass, lambda: len(issues(hass)) == 1)
+    # A hello without the field (an older app) keeps the issue.
+    fake_app.hello_extra = {"credit": None}
+    connects = fake_app.connects
+    await fake_app.drop()
+    await wait_for(hass, lambda: fake_app.connects > connects)
+    await hass.async_block_till_done()
+    assert len(issues(hass)) == 1
+    # A hello with a balance that is not low removes it.
+    fake_app.hello_extra = {"credit": {"low": False}}
+    connects = fake_app.connects
+    await fake_app.drop()
+    await wait_for(hass, lambda: fake_app.connects > connects)
+    await wait_for(hass, lambda: not issues(hass))
+    # The removal of the entry removes a raised issue.
+    await fake_app.push({"type": "credit", "credit": LOW})
+    await wait_for(hass, lambda: len(issues(hass)) == 1)
+    assert await hass.config_entries.async_remove(entry.entry_id)
+    await hass.async_block_till_done()
+    assert not issues(hass)
