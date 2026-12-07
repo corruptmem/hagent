@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.61
+
+- Code agents: before a model request that would not read the prompt cache of the conversation, the app now resets the conversation. A request is cold when the cache window of the model passed since the last request, with a margin of 30 seconds. A request is cold also when the turn runs on another provider or model than the previous turn. The check runs before each request of a turn, so a request after a long wait inside a turn counts too. The reset is the reset of the turn: no model call, the same notice, the newest messages and the focus stay, and the agent finds the earlier work in its work log. The notice starts with the cause, and the chat shows it. A model with no known cache lifetime never resets. The setting `capabilities.cold_cache_reset` (default on) turns it off.
+- Code agents: with the cold cache reset on, the cost model of the compaction before the cache expires no longer prices a compaction on a cold cache. The option "nothing" is then a cache write of the whole context at each size. With the setting off, the cost model is unchanged. The warm compaction before the expiry (provider compaction) stays.
+
 ## 0.5.60
 
 - Chat: Enter now sends the message, and Shift+Enter or Alt+Enter starts a new line. Ctrl+Enter (Cmd+Enter on a Mac) still sends. Enter does not send while an input method composes a word. On a phone or a tablet with no mouse, Enter starts a new line and the send button sends.
