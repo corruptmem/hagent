@@ -1216,9 +1216,85 @@ export { PIN_QUESTION };
 
 const TURN_PAGE = 12;
 
+/**
+ * `?heavy=N` (TASK-185): each turn of a page gets N tool calls, each with
+ * a thinking text, and each text at the cut size of the page (2000
+ * characters). The page then has the size of a live page of a busy agent:
+ * about 120 KB of JSON for each turn.
+ */
+const HEAVY =
+  typeof location === "undefined"
+    ? 0
+    : Number(new URLSearchParams(location.search).get("heavy") ?? 0);
+
+function padded(text: string, size: number): string {
+  return text.length >= size
+    ? text.slice(0, size)
+    : (text + "\n" + "x".repeat(size)).slice(0, size);
+}
+
+function heavyTurn(turn: TranscriptTurn): TranscriptTurn {
+  const calls = turn.parts.filter((p) => p.kind === "tool_call");
+  if (calls.length === 0) return turn;
+  const first = turn.parts.filter(
+    (p) => p.kind === "prompt" || p.kind === "thinking",
+  );
+  const last = turn.parts.filter((p) => p.kind === "text");
+  const out: TranscriptPart[] = first.map((p) =>
+    p.kind === "prompt" ? { ...p, text: padded(p.text, 2000) } : p,
+  );
+  for (let i = 0; i < HEAVY; i += 1) {
+    const call = calls[i % calls.length];
+    if (call?.kind !== "tool_call") continue;
+    out.push({
+      kind: "thinking",
+      index: out.length,
+      hidden: false,
+      text: padded(pick(random, THINKING), 2000),
+      model: CHAT_MODEL,
+    });
+    out.push({
+      ...call,
+      index: out.length,
+      tool_call_id: `${call.tool_call_id}_${String(i)}`,
+      arguments: padded(call.arguments, 2000),
+      arguments_cut: true,
+      arguments_size: 6000,
+      result: call.result == null ? null : padded(call.result, 2000),
+      result_cut: true,
+      result_size: 9000,
+    });
+  }
+  for (const p of last) out.push({ ...p, index: out.length });
+  return { ...turn, parts: out };
+}
+
+/** The brief form of a part (`parts=brief`, docs/api.md, TASK-185). */
+function briefPart(part: TranscriptPart): TranscriptPart {
+  if (part.kind === "text" || part.kind === "note") return part;
+  const out: Record<string, unknown> = { ...part };
+  for (const field of ["text", "arguments", "result"]) {
+    const value = out[field];
+    if (typeof value !== "string" || value.length <= 200) continue;
+    out[field] = value.slice(0, 200);
+    out[`${field}_cut`] = true;
+    out[`${field}_size`] = Math.max(
+      value.length,
+      Number(out[`${field}_size`] ?? 0),
+    );
+    if (field === "result") out.result_end = value.slice(-200);
+  }
+  return out as unknown as TranscriptPart;
+}
+
+function briefTurn(turn: TranscriptTurn): TranscriptTurn {
+  return { ...turn, parts: turn.parts.map(briefPart), parts_brief: true };
+}
+
 export function conversation(
   agent: string,
   before: number | null,
+  brief = false,
 ): Conversation {
   const all = CONVERSATIONS[agent] ?? [];
   const upto =
@@ -1230,7 +1306,9 @@ export function conversation(
     agent_id: agent,
     running: page.some((t) => t.status === "running"),
     pending_chat: [],
-    turns: page,
+    turns: page
+      .map((t) => (HEAVY > 0 ? heavyTurn(t) : t))
+      .map((t) => (brief ? briefTurn(t) : t)),
     next_before: start > 0 ? (page[0]?.id ?? null) : null,
     conversation_start: null,
     new_conversation_hint: false,
@@ -1241,7 +1319,8 @@ export function conversationTurn(
   agent: string,
   id: number,
 ): TranscriptTurn | undefined {
-  return CONVERSATIONS[agent]?.find((t) => t.id === id);
+  const turn = CONVERSATIONS[agent]?.find((t) => t.id === id);
+  return turn && HEAVY > 0 ? heavyTurn(turn) : turn;
 }
 
 /** `GET api/agents/{id}/conversation/goal`: a goal for the heating agent. */

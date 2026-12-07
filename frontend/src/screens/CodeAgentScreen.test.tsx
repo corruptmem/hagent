@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { Agent } from "../api/types";
 import { AGENT_ID, fakeApi, makeAgent } from "../test/fakeApi";
 import { renderApp } from "../test/render";
+import { KINDS_KEY } from "../api/prefetch";
 
 // The agent screen of a code agent without the retired pipeline features
 // (TASK-66.13.2, design-code-first section 18). Pipeline agents keep the
@@ -104,6 +105,9 @@ describe("code agent screen: tabs", () => {
     expect(within(palette).queryByText("/review")).toBeNull();
     expect(within(palette).getByText("/compact")).toBeInTheDocument();
     view.unmount();
+    // The same ID is now a pipeline agent: a real agent never changes its
+    // kind, so forget the kind that the browser stored (TASK-185).
+    window.localStorage.removeItem(KINDS_KEY);
     withAgent(makeAgent());
     renderApp(`/agents/${AGENT_ID}/chat`);
     await userEvent.type(await screen.findByLabelText("Message"), "/");

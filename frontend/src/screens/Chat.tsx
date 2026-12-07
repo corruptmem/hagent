@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { useAgentKind } from "../api/prefetch";
 import { agentQuery } from "../api/queries";
 import { Thread } from "./chat/Thread";
 import { Transcript } from "./chat/Transcript";
@@ -28,7 +29,9 @@ export function Chat({
 }) {
   const agent = useQuery(agentQuery(agentId));
   const off = agent.data ? !agent.data.enabled : false;
-  const code = agent.data?.definition.kind === "code";
+  // A known kind shows the view before the agent request ends (TASK-185).
+  const { kind } = useAgentKind(agentId);
+  const code = kind === "code";
   const action = useChatAction(agentId);
   const onCommand = (command: SlashCommand) => {
     if (command.view) onView(command.view);
@@ -53,8 +56,8 @@ export function Chat({
         />
       ) : null}
       <div className="chat-status">{action.status}</div>
-      {/* Wait for the agent: the kind picks the view. */}
-      {!agent.data ? null : code ? (
+      {/* Wait for the kind: it picks the view. */}
+      {!kind ? null : code ? (
         <Transcript
           key={agentId}
           agentId={agentId}

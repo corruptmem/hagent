@@ -1,8 +1,10 @@
+import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
-import type {
-  TranscriptPart,
-  TranscriptTurn,
-  TurnModel,
+import {
+  transcriptFullTurnQuery,
+  type TranscriptPart,
+  type TranscriptTurn,
+  type TurnModel,
 } from "../../api/transcript";
 import { Markdown } from "../../components/Markdown";
 import { Icon, type IconName } from "../../components/ui";
@@ -190,13 +192,37 @@ function NoteRow({ note }: { note: StepNote }) {
   );
 }
 
+/**
+ * The turn with the texts of the full list while its steps are open. A
+ * page in the brief form (TASK-185) has short step texts: the open steps
+ * load the turn once, and show the brief parts until it is there.
+ */
+function useStepsTurn(
+  agentId: string,
+  turn: TranscriptTurn,
+  open: boolean,
+): TranscriptTurn {
+  const full = useQuery({
+    ...transcriptFullTurnQuery(agentId, turn),
+    enabled: open && turn.parts_brief === true,
+  });
+  const data = full.data;
+  return turn.parts_brief === true &&
+    data?.id === turn.id &&
+    data.status === turn.status
+    ? data
+    : turn;
+}
+
 export function TurnSteps({
-  turn,
+  agentId,
+  turn: shown,
   renderPart,
   onStop,
   stopping = false,
   stopped = null,
 }: {
+  agentId: string;
   turn: TranscriptTurn;
   /** The per-call view of one step, with its arguments and result. */
   renderPart: (part: TranscriptPart) => ReactNode;
@@ -206,9 +232,10 @@ export function TurnSteps({
   /** The chip of a stopped or failed turn, or null. */
   stopped?: string | null;
 }) {
-  const live = turn.status === "running";
+  const live = shown.status === "running";
   const now = useNow(live);
   const [open, setOpen] = useState(false);
+  const turn = useStepsTurn(agentId, shown, open);
   const summary = stepGroups(turn.parts, now);
   const prompt = turn.parts.find((p) => p.kind === "prompt");
   const models = turn.models ?? [];

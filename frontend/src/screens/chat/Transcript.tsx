@@ -654,6 +654,7 @@ function TurnView({
           ) : null}
           {turn.error ? <RequestId id={turn.request_id} /> : null}
           <TurnSteps
+            agentId={agentId}
             turn={turn}
             renderPart={renderPart}
             onStop={onStop}

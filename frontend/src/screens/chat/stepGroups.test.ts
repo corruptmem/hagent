@@ -211,6 +211,30 @@ describe("step groups", () => {
     expect(failureNotice("ok")).toBeNull();
   });
 
+  it("reads the exit code from the end of a cut result (TASK-185)", () => {
+    const parts = [
+      call(0, "run_command", {
+        ...args({ command: "make big" }),
+        result: "line\n".repeat(400),
+        result_cut: true,
+        result_size: 9000,
+        result_end: "line\nline\n[exit code: 2]",
+      }),
+      call(1, "run_command", {
+        ...args({ command: "make small" }),
+        result: "line\n".repeat(400),
+        result_cut: true,
+        result_size: 9000,
+        result_end: "line\n[exit code: 0]",
+      }),
+    ];
+    const { groups, failed } = stepGroups(parts);
+    expect(failed).toBe(1);
+    expect(groups[0]?.details.map((d) => d.text)).toEqual([
+      "make big  (exit 2)",
+    ]);
+  });
+
   it("sums the added and removed lines of each edited file", () => {
     const parts = [
       call(0, "edit_file", {
