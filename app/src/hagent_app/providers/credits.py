@@ -3,9 +3,10 @@
 The credit balance is the amount that the OpenRouter account can still
 spend: ``total_credits`` minus ``total_usage`` of ``GET /api/v1/credits``.
 The endpoint needs the API key. The watcher reads it only when an
-OpenRouter key is set. OpenRouter documents that this endpoint needs a
-management key: an inference key gets HTTP 403, and the balance then stays
-unknown (open question of TASK-186).
+OpenRouter key is set. The read works with the inference key of the app
+(checked on 2026-12-07). OpenRouter documents a management key for this
+endpoint, so a change on the OpenRouter side can give HTTP 403. The
+balance then stays unknown, and the read error names the HTTP status.
 
 The watcher reads the balance every ``CHECK_INTERVAL`` seconds. It also
 reads it soon after a provider call fails with an HTTP 402 (``kick``), but
@@ -22,7 +23,9 @@ headers.
 
 ``on_change`` runs after each read that changes the low state
 (``low_state``: true, false, or unknown), so that the link can raise or
-clear the HA repair issue. An unknown state changes no issue.
+clear the HA repair issue. An unknown state changes no issue. While the
+balance is low, ``on_change`` also runs when the balance (to the cent) or
+the threshold changes, so that the issue shows the current values.
 """
 
 from __future__ import annotations
@@ -122,6 +125,9 @@ class CreditWatcher:
         # The low state that ``on_change`` last reported: None while the
         # balance is unknown.
         self._low: bool | None = None
+        # The balance and the threshold that ``on_change`` last reported
+        # while the balance was low.
+        self._shown: tuple[float, float] | None = None
 
     # ------------------------------------------------------------ state
 
@@ -166,11 +172,21 @@ class CreditWatcher:
     def recheck(self) -> None:
         """Run ``on_change`` when the low state changed. The first good read
         always reports its state, so that it clears an issue of a balance
-        that a top-up raised while the app was down."""
+        that a top-up raised while the app was down. While the balance is
+        low, run it also when the balance or the threshold changed."""
         low = self.low_state
-        if low != self._low:
+        shown = self._low_values() if low else None
+        if low != self._low or shown != self._shown:
             self._low = low
+            self._shown = shown
             self._changed()
+
+    def _low_values(self) -> tuple[float, float] | None:
+        """The balance (to the cent) and the threshold that the repair issue
+        shows."""
+        if self.balance is None:
+            return None
+        return round(self.balance.balance_usd, 2), self.threshold_usd
 
     def _changed(self) -> None:
         if self.on_change is None:
@@ -199,8 +215,10 @@ class CreditWatcher:
     async def _loop(self) -> None:
         await asyncio.sleep(self._first_delay)
         while True:
-            await self.check_safely()
+            # Clear before the read, so that a kick during the read gives
+            # one more read soon.
             self._kicked.clear()
+            await self.check_safely()
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self._kicked.wait(), self._interval)
             if self._kicked.is_set() and self._last_read is not None:
@@ -258,7 +276,6 @@ def _error_text(err: Exception) -> str:
         status = err.response.status_code
         text = f"{type(err).__name__}: HTTP {status}"
         if status == _HTTP_FORBIDDEN:
-            # OpenRouter gives the credits only to a management key.
-            text += " (the credits endpoint needs an OpenRouter management key)"
+            text += " (OpenRouter refused the key for the credits endpoint)"
         return text
     return type(err).__name__

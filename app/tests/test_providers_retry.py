@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import inspect
+from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
@@ -21,13 +23,14 @@ from hagent_app.providers.retry import (
     RetryPolicy,
     agent_model,
     in_flight_retries,
+    jittered,
     model_retries,
     retryable,
     retrying_like,
 )
 from hagent_app.router.config import RouterConfig
 from pydantic_ai import Agent
-from pydantic_ai.capabilities import retry_on_model_errors
+from pydantic_ai.capabilities import RetryOnModelErrors, retry_on_model_errors
 from pydantic_ai.exceptions import (
     ModelHTTPError,
     ModelQuotaExceededError,
@@ -244,7 +247,38 @@ async def test_capability_retries_an_in_flight_402_after_retry_after(
     agent = Agent(model, capabilities=capabilities)
     assert (await agent.run("hi")).output == "ok"
     assert len(script.settings) == 3
-    assert graph_sleeps == [3.0, 7.0]
+    first, second = graph_sleeps
+    # Up to half of the Retry-After is added as jitter.
+    assert 3.0 <= first <= 4.5
+    assert 7.0 <= second <= 10.5
+
+
+async def test_capability_spreads_the_retry_after_of_two_runs(
+    graph_sleeps: list[float],
+) -> None:
+    """S2 of the TASK-186 review: two runs that get the same Retry-After
+    at the same moment do not retry at the same moment."""
+    for _ in range(2):
+        script = Script(quota_error(retry_after="3"))
+        agent = Agent(script.model(), capabilities=[in_flight_retries(NO_WAIT)])
+        assert (await agent.run("hi")).output == "ok"
+    first, second = graph_sleeps
+    assert first != second
+    assert all(3.0 <= wait <= 4.5 for wait in graph_sleeps)
+
+
+def test_the_jitter_override_matches_pydantic_ai() -> None:
+    """``InFlightRetries`` overrides the private ``_delay`` of Pydantic AI.
+    An upgrade that changes its signature must fail here."""
+    signature = inspect.signature(RetryOnModelErrors._delay)
+    assert list(signature.parameters) == ["self", "ctx", "retry_after"]
+    assert InFlightRetries._delay is not RetryOnModelErrors._delay
+
+
+def test_jittered_stays_within_the_max_delay() -> None:
+    assert jittered(4.0, 120.0, 0.0) == 4.0
+    assert jittered(4.0, 120.0, 0.5) == 5.0
+    assert jittered(100.0, 120.0, 0.9) == 120.0
 
 
 async def test_capability_backs_off_without_retry_after(
@@ -269,7 +303,8 @@ async def test_capability_gives_up_an_in_flight_402_after_its_attempts(
     with pytest.raises(ModelQuotaExceededError):
         await Agent(model, capabilities=capabilities).run("hi")
     assert len(script.settings) == 4
-    assert graph_sleeps == [3.0, 3.0, 3.0]
+    assert len(graph_sleeps) == 3
+    assert all(3.0 <= wait <= 4.5 for wait in graph_sleeps)
     assert "no more retries" in caplog.text
     assert "in_flight_budget_exhausted" in caplog.text
 
@@ -316,9 +351,26 @@ async def test_retrying_model_retries_an_in_flight_402() -> None:
         sleeps.append(delay)
 
     script = Script(quota_error(), quota_error(retry_after=None))
-    model = RetryingModel(script.model(), NO_WAIT, sleep=sleep)
+    model = RetryingModel(script.model(), NO_WAIT, sleep=sleep, jitter=lambda: 0.0)
     assert (await Agent(model).run("hi")).output == "ok"
     assert sleeps == [3.0, 2 * IN_FLIGHT_BASE_DELAY]
+
+
+async def test_retrying_model_adds_jitter_to_an_in_flight_wait() -> None:
+    """Up to half on top of Retry-After, up to half off the backoff."""
+    sleeps: list[float] = []
+
+    async def sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    script = Script(quota_error(), quota_error(retry_after=None))
+    model = RetryingModel(script.model(), NO_WAIT, sleep=sleep, jitter=lambda: 0.5)
+    assert (await Agent(model).run("hi")).output == "ok"
+    assert sleeps == [3.75, 0.75 * 2 * IN_FLIGHT_BASE_DELAY]
+    # retrying_like keeps the jitter.
+    copy = retrying_like(model, script.model())
+    assert isinstance(copy, RetryingModel)
+    assert copy._jitter is model._jitter
 
 
 async def test_retrying_model_gives_up_an_in_flight_402() -> None:
@@ -329,7 +381,7 @@ async def test_retrying_model_gives_up_an_in_flight_402() -> None:
 
     policy = RetryPolicy(in_flight_attempts=2)
     script = Script(quota_error(), quota_error(), quota_error())
-    model = RetryingModel(script.model(), policy, sleep=sleep)
+    model = RetryingModel(script.model(), policy, sleep=sleep, jitter=lambda: 0.0)
     with pytest.raises(ModelQuotaExceededError):
         await Agent(model).run("hi")
     assert sleeps == [3.0]
@@ -363,3 +415,30 @@ def test_the_turn_error_names_the_reason() -> None:
     assert str(call_error).startswith(
         "provider_error: ModelQuotaExceededError (in_flight_budget_exhausted): "
     )
+
+
+async def test_capability_retries_an_in_flight_402_when_a_stream_opens(
+    graph_sleeps: list[float],
+) -> None:
+    """N7 of the TASK-186 review: code agent chat runs stream. A 402 that
+    ends the stream before its first output gets the in-flight retry."""
+    errors = [quota_error()]
+    opened: list[int] = []
+
+    async def stream(
+        messages: list[ModelMessage], info: AgentInfo
+    ) -> AsyncIterator[str]:
+        opened.append(1)
+        if errors:
+            raise errors.pop(0)
+        yield "ok"
+
+    model, capabilities = agent_model(
+        RetryingModel(FunctionModel(stream_function=stream, model_name="chat"), NO_WAIT)
+    )
+    agent = Agent(model, capabilities=capabilities)
+    async with agent.run_stream("hi") as result:
+        assert await result.get_output() == "ok"
+    assert len(opened) == 2
+    assert len(graph_sleeps) == 1
+    assert 3.0 <= graph_sleeps[0] <= 4.5

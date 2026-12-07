@@ -44,6 +44,7 @@ from hagent_app.link import (
 )
 from hagent_app.link import component as link_component
 from hagent_app.link.config import LinkConfig
+from hagent_app.link.protocol import PROTOCOL_REVISION
 from hagent_app.outputs import OutputsComponent
 from hagent_app.router import InvocationRequest, RouterComponent
 from hagent_app.tools.stores import StoreError
@@ -735,6 +736,9 @@ async def test_app_messages_match_the_shared_fixture(env: Env) -> None:
     """The integration tests replay ``docs/link-messages.json``. The app must
     send messages with the same keys."""
     fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    # TASK-186: the fixture names the revision that the app sends.
+    assert fixture["hello"]["revision"] == PROTOCOL_REVISION
+    assert f"revision {PROTOCOL_REVISION} " in fixture["_comment"]
     agent = await env.agent(name="Heating")
     ws = await env.connect()
     hello = await receive_type(ws, "hello")

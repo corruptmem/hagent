@@ -23,9 +23,12 @@ An OpenRouter HTTP 402 with the reason ``in_flight_budget_exhausted``
 A second ``RetryOnModelErrors`` (``in_flight_retries``) retries only this
 error, with its own attempts (``in_flight_attempts``) and its own longest
 wait (``in_flight_max_delay``). It waits for the ``Retry-After`` of the
-error, or else for a backoff from ``IN_FLIGHT_BASE_DELAY``. The
-``request_timeout`` deadline of the first attempt limits the total wait.
-Every other HTTP 402 stays final.
+error plus a random part of up to half of it (``jittered``), or else for
+a backoff from ``IN_FLIGHT_BASE_DELAY``. The random part spreads the
+retries of agents that got the error at the same moment, so that they do
+not all retry at the same moment again. The ``request_timeout`` deadline
+of the first attempt limits the total wait. Every other HTTP 402 stays
+final.
 
 ``RetryingModel`` retries at the model. Use it only for a model that a
 Pydantic AI or harness capability gives to an agent of its own (for example
@@ -39,6 +42,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
@@ -85,6 +89,20 @@ _HTTP_SERVER = 500
 # in seconds. Each later wait doubles, up to ``in_flight_max_delay``.
 IN_FLIGHT_BASE_DELAY = 5.0
 
+Jitter = Callable[[], float]
+
+
+def _random_jitter() -> float:
+    """A number in ``[0, 1)``. It only spreads waits, so it needs no
+    cryptographic source."""
+    return random.random()  # noqa: S311
+
+
+def jittered(asked: float, max_delay: float, jitter: float) -> float:
+    """The wait for a ``Retry-After`` of ``asked`` seconds: ``asked`` plus
+    up to half of it (``jitter`` in ``[0, 1)``), at most ``max_delay``."""
+    return min(max_delay, asked * (1 + jitter / 2))
+
 
 @dataclass(frozen=True, slots=True)
 class RetryPolicy:
@@ -113,18 +131,24 @@ class RetryPolicy:
         """The wait after failed attempt number ``attempt`` (1-based)."""
         return float(min(self.max_delay, self.base_delay * 2 ** (attempt - 1)))
 
-    def in_flight_delay(self, attempt: int, err: BaseException) -> float | None:
+    def in_flight_delay(
+        self, attempt: int, err: BaseException, jitter: Jitter = _random_jitter
+    ) -> float | None:
         """The wait after failed attempt number ``attempt`` (1-based) for
         the in-flight 402 ``err``, or ``None`` when no retry follows: the
         attempts are spent, or ``Retry-After`` asks for more than
-        ``in_flight_max_delay``."""
+        ``in_flight_max_delay``. Both waits have a random part, as in
+        ``in_flight_retries``: up to half on top of ``Retry-After``, and up
+        to half off the backoff."""
         if attempt >= self.in_flight_attempts:
             return None
         asked = retry_after(err) if isinstance(err, ModelAPIError) else None
         if asked is not None:
-            return asked if asked <= self.in_flight_max_delay else None
+            if asked > self.in_flight_max_delay:
+                return None
+            return jittered(max(asked, 0.0), self.in_flight_max_delay, jitter())
         backoff = IN_FLIGHT_BASE_DELAY * 2 ** (attempt - 1)
-        return float(min(self.in_flight_max_delay, backoff))
+        return float(min(self.in_flight_max_delay, backoff) * (1 - jitter() / 2))
 
 
 def retryable(err: BaseException) -> bool:
@@ -185,7 +209,19 @@ class ModelRetries(RetryOnModelErrors[Any]):
 
 class InFlightRetries(ModelRetries):
     """``ModelRetries`` for an in-flight 402 only. It logs a warning with
-    the reason when it gives the error up (TASK-186)."""
+    the reason when it gives the error up (TASK-186).
+
+    ``RetryOnModelErrors`` waits exactly for ``retry_after``. This class
+    adds a random part of up to half of it (``jittered``). It overrides the
+    private ``_delay`` of Pydantic AI. ``test_providers_retry`` pins the
+    signature and the effect, so that an upgrade that changes it fails a
+    test.
+    """
+
+    def _delay(self, ctx: RunContext[Any], retry_after: float | None) -> float | None:
+        if retry_after is not None and 0 < retry_after <= self.max_delay:
+            retry_after = jittered(retry_after, self.max_delay, _random_jitter())
+        return super()._delay(ctx, retry_after)
 
     async def on_model_request_error(
         self,
@@ -257,16 +293,18 @@ class RetryingModel(WrapperModel):
         policy: RetryPolicy | None = None,
         *,
         sleep: Sleep = asyncio.sleep,
+        jitter: Jitter = _random_jitter,
     ) -> None:
         super().__init__(wrapped)
         self.policy = policy or RetryPolicy()
         self._sleep = sleep
+        self._jitter = jitter
 
     def _delay(self, err: Exception, attempt: int) -> float | None:
         """The wait before the next attempt, or ``None`` when no retry
         follows. An in-flight 402 waits for its ``Retry-After``."""
         if in_flight_exhausted(err):
-            return self.policy.in_flight_delay(attempt, err)
+            return self.policy.in_flight_delay(attempt, err, self._jitter)
         if attempt < self.policy.attempts and _retry_on(err):
             return self.policy.delay(attempt)
         return None
@@ -365,5 +403,7 @@ def agent_model(model: Model) -> tuple[Model, list[AbstractCapability[Any]]]:
 def retrying_like(template: Model, model: Model) -> Model:
     """``model`` with the retries of ``template``, if ``template`` retries."""
     if isinstance(template, RetryingModel):
-        return RetryingModel(model, template.policy, sleep=template._sleep)
+        return RetryingModel(
+            model, template.policy, sleep=template._sleep, jitter=template._jitter
+        )
     return model

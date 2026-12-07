@@ -154,6 +154,8 @@ OPERATOR_ONLY_SETTINGS = frozenset(
         "library_skills_default",
         # TASK-158: the targets of the pin notices.
         "pin_notify",
+        # TASK-186: an agent must not turn off the low credit warning.
+        "low_credit_threshold_usd",
     }
 )
 

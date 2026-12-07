@@ -5218,7 +5218,7 @@ The settings:
 |---|---|
 | `installation_daily_budget_usd` | The daily budget of the installation in USD, 0 to 10000. |
 | `agent_daily_budget_usd` | The default daily budget of an agent in USD, 0 to 10000. It applies to an agent whose definition has `budget.daily_usd` set to `null`, and it is the budget of a new agent in `GET api/agents/defaults`. |
-| `low_credit_threshold_usd` | TASK-186. The credit balance of the OpenRouter account below which HA shows the repair issue `low_credit`, in USD, 0 to 10000. 0 turns the warning off. The default is 5. See "Budgets of all agents today" and `docs/link.md`, "Credit balance". |
+| `low_credit_threshold_usd` | TASK-186. The credit balance of the OpenRouter account below which HA shows the repair issue `low_credit`, in USD, 0 to 10000. 0 turns the warning off. The default is 5. Only the operator changes it, so that an agent cannot turn off the warning. See "Budgets of all agents today" and `docs/link.md`, "Credit balance". |
 | `price_overrides` | Prices in USD per million tokens, keyed by `"<price provider>:<model>"`, for example `"openai:gpt-6"`. Each value has `input`, and can have `output`, `cache_read`, `cache_write` and `cache_write_lifetimes`. `cache_write_lifetimes` maps a cache lifetime to its cache-write rate, for example `{"12h": 5.0}`. An override wins over the other price sources. |
 | `genai_prices_auto_update` | `true` lets genai-prices fetch its newest price data from GitHub once an hour. The model catalogue then lists a new OpenAI model without an app release. The default is `true`. |
 | `decision_models` | Extra decision models, as `{"provider": ..., "model": ...}` objects. They extend `built_in_decision_models`. |
@@ -5250,7 +5250,9 @@ Only the operator changes the backstop settings (TASK-109):
 TASK-159 removed the settings `approvals` and `guard_judge_model`. Only the
 operator changes `pin_notify` (TASK-158) and
 `library_skills_default` (TASK-115) too: it is not a backstop, but it
-sets the skills of each new agent. The settings service refuses a change by an agent actor,
+sets the skills of each new agent. Only the operator changes
+`low_credit_threshold_usd` (TASK-186), so that an agent cannot turn off
+the low credit warning. The settings service refuses a change by an agent actor,
 and `manage.change_settings` refuses it with `operator_only_setting`.
 
 ### Change settings

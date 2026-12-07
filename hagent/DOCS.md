@@ -56,7 +56,8 @@ balance every 15 minutes. Below the threshold, HA shows the repair issue
 "The OpenRouter credit balance of hagent is low". The issue clears after a
 top-up, at the next read. Set the threshold on the Settings page, in the
 Budgets section (**Low credit warning**). The default is 5 USD. The value
-0 turns the warning off.
+0 turns the warning off. Only the operator changes the threshold. An agent
+cannot change it.
 
 OpenRouter can refuse a model call with HTTP 402 while other calls of the
 app still run and hold credit. The app then waits and tries the call

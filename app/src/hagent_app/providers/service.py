@@ -76,6 +76,9 @@ if TYPE_CHECKING:
     from hagent_app.settings import SettingsComponent
 
 _LOG = logging.getLogger(__name__)
+# The settings change names of the API keys start with this text
+# (``settings/service.py``).
+_KEY_SETTING_PREFIX = "api_key."
 
 
 class NotStartedError(RuntimeError):
@@ -235,7 +238,7 @@ class ProvidersComponent:
         if self.on_credit_change is not None:
             self.on_credit_change()
 
-    def _on_settings(self, _names: frozenset[str]) -> None:
+    def _on_settings(self, names: frozenset[str]) -> None:
         """Apply the stored settings to the budgets, prices and models."""
         if self._settings is None or self._base is None or self._meter is None:
             return
@@ -247,8 +250,16 @@ class ProvidersComponent:
         self.decision_models = decision_models(config)
         self._set_cache(config)
         self._set_auto_update(config.genai_prices_auto_update)
-        if self.credits is not None:
-            self.credits.recheck()
+        self._credits_on_settings(names)
+
+    def _credits_on_settings(self, names: frozenset[str]) -> None:
+        """Check the low credit state again with the new threshold. A change
+        of an API key reads the balance soon, not after 15 minutes."""
+        if self.credits is None:
+            return
+        self.credits.recheck()
+        if any(name.startswith(_KEY_SETTING_PREFIX) for name in names):
+            self.credits.kick()
 
     def _set_cache(self, config: ProvidersConfig) -> None:
         """Apply the cache lifetime settings."""

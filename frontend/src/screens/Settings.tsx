@@ -67,7 +67,7 @@ import {
   TableWrap,
 } from "../components/ui";
 import { formatDate } from "../components/dateTime";
-import { budgetsTodayQuery } from "../api/usage";
+import { budgetsKey, budgetsTodayQuery } from "../api/usage";
 import { StatusChip } from "../components/ui/StatusChip";
 
 /** The help module entry of a settings field. */
@@ -344,8 +344,7 @@ function SettingsDefaults({
       );
     },
     onSuccess: async (result) => {
-      client.setQueryData(keys.settings, result);
-      await client.invalidateQueries({ queryKey: keys.settingsHistory });
+      await settingsSaved(client, result);
     },
   });
   return (
@@ -366,14 +365,25 @@ function SettingsDefaults({
   );
 }
 
+/** Put a saved settings response in the query cache. Fetch the history
+ * and the budgets again: the budgets hold the credit line, and its "low"
+ * state follows the threshold and the OpenRouter key. */
+async function settingsSaved(
+  client: ReturnType<typeof useQueryClient>,
+  result: SettingsResponse,
+) {
+  client.setQueryData(keys.settings, result);
+  await client.invalidateQueries({ queryKey: keys.settingsHistory });
+  await client.invalidateQueries({ queryKey: budgetsKey });
+}
+
 /** Save a settings change and put the response in the query cache. */
 function usePatch() {
   const client = useQueryClient();
   return useMutation({
     mutationFn: (changes: Partial<SettingValues>) => api.patchSettings(changes),
     onSuccess: async (data) => {
-      client.setQueryData(keys.settings, data);
-      await client.invalidateQueries({ queryKey: keys.settingsHistory });
+      await settingsSaved(client, data);
     },
   });
 }
@@ -437,6 +447,8 @@ function ApiKey({
   const onSuccess = (result: SettingsResponse) => {
     client.setQueryData(keys.settings, result);
     setValue("");
+    // The credit line depends on the OpenRouter key.
+    void client.invalidateQueries({ queryKey: budgetsKey });
   };
   const save = useMutation({
     mutationFn: () => api.setKey(provider, value.trim()),
@@ -2030,8 +2042,7 @@ function ResetAllDialog({
       return result;
     },
     onSuccess: async (result) => {
-      client.setQueryData(keys.settings, result);
-      await client.invalidateQueries({ queryKey: keys.settingsHistory });
+      await settingsSaved(client, result);
       await client.invalidateQueries({ queryKey: keys.knowledge });
       onClose();
     },
@@ -2240,8 +2251,7 @@ function UndoDialog({
   const restore = useMutation({
     mutationFn: () => api.restoreSettings(entry.id, "before"),
     onSuccess: async (result) => {
-      client.setQueryData(keys.settings, result);
-      await client.invalidateQueries({ queryKey: keys.settingsHistory });
+      await settingsSaved(client, result);
       onClose();
     },
   });

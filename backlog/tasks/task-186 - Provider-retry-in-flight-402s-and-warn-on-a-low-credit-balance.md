@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 01:16'
-updated_date: '2026-12-07 01:44'
+updated_date: '2026-12-07 01:58'
 labels:
   - providers
   - reliability
@@ -52,4 +52,6 @@ Implemented on branch credit-402.
 - Not done: rules decision requests (rules/stage.py) keep their own retry loop and do not retry the in-flight 402.
 
 Follow-up commit: the credit low state is three-valued (true, false, null before the first read), so an app restart keeps an open low_credit issue; the first good read always reports. A 403 from /credits names the management key, and a repeated failure logs once. Open: OpenRouter documents that GET /api/v1/credits needs a management key; an inference key gets 403, so the warning stays off until the lead decides on a key.
+
+Review round 2 (fixes B1, S1-S4, N1-N7): low_credit_threshold_usd is operator-only (OPERATOR_ONLY_SETTINGS); an agent cannot turn the warning off. The credits read works with the inference key (lead checked on 2026-12-07), so Q1 is closed with no new key setting; the earlier note about a management key and a 403 is wrong. A 403 now gives a neutral hint. The in-flight Retry-After wait has jitter (up to half on top) in InFlightRetries (private _delay override, pinned by a test) and in RetryingModel. docs/link-messages.json names revision 12, and test_link checks it against PROTOCOL_REVISION. The changelog fragment names no router options. The watcher clears a kick before a read, sends a credit update when the balance or the threshold changes while low, and reads soon after an API key change. A settings save fetches the credit line again. New test for an in-flight 402 at stream open.
 <!-- SECTION:NOTES:END -->

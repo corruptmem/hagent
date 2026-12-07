@@ -428,6 +428,29 @@ describe("settings", () => {
     });
   });
 
+  it("fetches the credit line again after a save", async () => {
+    const api = settingsApi((call) =>
+      call.method === "PATCH" ? ok(makeSettings()) : undefined,
+    );
+    const usageReads = () =>
+      api.calls.filter(
+        (c) => c.method === "GET" && c.path === "/api/usage/today",
+      ).length;
+    await openSettings();
+    await waitFor(() => {
+      expect(usageReads()).toBeGreaterThan(0);
+    });
+    const before = usageReads();
+    await userEvent.type(
+      screen.getByLabelText("Low credit warning (USD)"),
+      "50",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Save budgets" }));
+    await waitFor(() => {
+      expect(usageReads()).toBeGreaterThan(before);
+    });
+  });
+
   it("saves price overrides, the auto-update and decision models", async () => {
     const api = settingsApi((call) =>
       call.method === "PATCH" ? ok(makeSettings()) : undefined,
