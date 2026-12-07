@@ -176,6 +176,12 @@ MAX_TURNS = 30
 MAX_PART_CHARS = 2000
 MAX_REPLY_CHARS = 16_000
 MAX_FULL_CHARS = 1_000_000
+# The most characters of one step text in the brief form of a page
+# (TASK-185): the chat loads the turn or the part on request.
+MAX_BRIEF_CHARS = 200
+# The characters of the end of a cut tool result (``result_end``): a shell
+# command writes its exit code there.
+RESULT_END_CHARS = 200
 # The most characters of one wake text (a traceback, an attention text).
 MAX_WAKE_CHARS = 4000
 # The most agent.toml update events of one turn.
@@ -587,7 +593,8 @@ def add_running(
 
 def cut(part: Mapping[str, Any], limit: int) -> dict[str, Any]:
     """A copy of ``part`` with each text field cut at ``limit`` characters,
-    and its ``<field>_cut`` and ``<field>_size``."""
+    and its ``<field>_cut`` and ``<field>_size``. A cut tool result also
+    has ``result_end``: its last ``RESULT_END_CHARS`` characters."""
     out = dict(part)
     for name in TEXT_FIELDS:
         value = out.get(name)
@@ -596,15 +603,30 @@ def cut(part: Mapping[str, Any], limit: int) -> dict[str, Any]:
         out[f"{name}_size"] = len(value)
         out[f"{name}_cut"] = len(value) > limit
         out[name] = value[:limit]
+        if name == "result" and len(value) > limit:
+            out["result_end"] = value[-RESULT_END_CHARS:]
     return out
 
 
-def listed(parts: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+def _limit(part: Mapping[str, Any], *, brief: bool) -> int:
+    """The most characters of each text of ``part`` in a list. The brief
+    form keeps the final text, the notes and the progress texts as the
+    full list does: the chat shows them in the steps bar."""
+    if part.get("final"):
+        return MAX_REPLY_CHARS
+    if not brief or part.get("kind") in {"text", "note"}:
+        return MAX_PART_CHARS
+    return MAX_BRIEF_CHARS
+
+
+def listed(
+    parts: Iterable[Mapping[str, Any]], *, brief: bool = False
+) -> list[dict[str, Any]]:
     """The parts as a list shows them: the final text up to
-    ``MAX_REPLY_CHARS``, each other text up to ``MAX_PART_CHARS``."""
-    return [
-        cut(p, MAX_REPLY_CHARS if p.get("final") else MAX_PART_CHARS) for p in parts
-    ]
+    ``MAX_REPLY_CHARS``, each other text up to ``MAX_PART_CHARS``. With
+    ``brief`` (TASK-185), the prompt, thinking, tool and compaction texts
+    only up to ``MAX_BRIEF_CHARS``."""
+    return [cut(p, _limit(p, brief=brief)) for p in parts]
 
 
 # ------------------------------------------------------------ the wake
@@ -1384,9 +1406,12 @@ class TranscriptReader:
         """``value`` with each secret replaced."""
         return redact(value, self._forms)
 
-    async def turn(self, row: dict[str, Any], *, full: bool = False) -> dict[str, Any]:
+    async def turn(
+        self, row: dict[str, Any], *, full: bool = False, brief: bool = False
+    ) -> dict[str, Any]:
         """The API form of one turn. With ``full``, the parts keep their
-        full texts (for ``part``). Each text is redacted before a cut."""
+        full texts (for ``part``). With ``brief``, the step texts are short
+        (see ``listed``). Each text is redacted before a cut."""
         read = await self.history(row)
         row = redact(row, self._forms)
         sources = wake_sources(row.pop("wake"))
@@ -1394,14 +1419,27 @@ class TranscriptReader:
         if update is not None:
             sources.insert(0, redact(update, self._forms))
         ident = run_id(self._agent_id, int(row["id"]))
-        cost = await self._db.run(lambda c: turn_cost(c, ident))
-        models = await self._db.run(lambda c: turn_models(c, ident))
         turn_id = int(row["id"])
-        notes = await self._db.run(lambda c: refusal_notes(c, self._agent_id, turn_id))
-        # The chat messages that the agent posted in the turn (TASK-158).
-        posts = await self._db.run(
-            lambda c: pin_store.posts_of_turns(c, self._agent_id, [turn_id])
-        )
+        agent_id = self._agent_id
+
+        def rows_of(
+            conn: sqlite3.Connection,
+        ) -> tuple[
+            dict[str, Any] | None,
+            list[dict[str, Any]],
+            list[dict[str, Any]],
+            dict[int, list[dict[str, Any]]],
+        ]:
+            # One database call for the rows of the turn (TASK-185). The
+            # chat messages that the agent posted in the turn (TASK-158).
+            return (
+                turn_cost(conn, ident),
+                turn_models(conn, ident),
+                refusal_notes(conn, agent_id, turn_id),
+                pin_store.posts_of_turns(conn, agent_id, [turn_id]),
+            )
+
+        cost, models, notes, posts = await self._db.run(rows_of)
         parts = list(read.parts)
         for note in notes:
             parts.append({**note, "index": len(parts)})
@@ -1417,7 +1455,9 @@ class TranscriptReader:
             "sources": sources,
             "history": read.state,
             "start_lost": read.start_lost,
-            "parts": parts if full else listed(parts),
+            "parts": parts if full else listed(parts, brief=brief),
+            # True when the step texts are short (TASK-185).
+            "parts_brief": brief and not full,
             "reply": reply,
             "reply_size": size,
             "reply_cut": size is not None and size > MAX_REPLY_CHARS,
@@ -1742,6 +1782,9 @@ class TranscriptApi:
         reader, agent_id = await self._reader(request)
         before = _int(request, "before", 1, 2**63 - 1)
         limit = _int(request, "limit", 1, MAX_TURNS) or DEFAULT_TURNS
+        form = request.query.get("parts", "")
+        if form not in {"", "brief"}:
+            raise ApiError(400, "invalid_query", "parts must be brief")
         db = self._db()
         assert db is not None  # noqa: S101 - checked in _reader
 
@@ -1753,7 +1796,7 @@ class TranscriptApi:
             return rows, more, pending, start, refusal_hint(conn, agent_id), posts
 
         rows, more, pending, start, hint, posts = await db.run(read)
-        turns = [await reader.turn(row) for row in rows]
+        turns = [await reader.turn(row, brief=form == "brief") for row in rows]
         waker = self._waker()
         return await self._json(
             {

@@ -21,7 +21,8 @@ const MAX_WIDTH = 320;
  * An explanation that a person opens in place (a toggletip). The button
  * shows "?" and has the name "About <term>". A press shows the text below
  * the button, and a status region announces it to a screen reader. Escape,
- * a second press or a press outside closes it.
+ * a second press or a press outside closes it. Escape closes only the
+ * toggletip, not a panel or a dialog around it.
  *
  * The bubble has a fixed position, so that a scroll container (TableWrap)
  * does not cut it and the page does not scroll sideways. It stays inside
@@ -67,8 +68,12 @@ export function Toggletip({
     const close = () => {
       setOpen(false);
     };
+    // A capture listener runs before the React handlers. It marks the
+    // Escape as handled (`preventDefault`), so that a side panel or a
+    // modal around the toggletip stays open (TASK-183).
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        e.preventDefault();
         setOpen(false);
         button.current?.focus();
       }
@@ -76,12 +81,12 @@ export function Toggletip({
     const onPointer = (e: PointerEvent) => {
       if (root.current && !root.current.contains(e.target as Node)) close();
     };
-    document.addEventListener("keydown", onKey);
+    document.addEventListener("keydown", onKey, true);
     document.addEventListener("pointerdown", onPointer);
     window.addEventListener("scroll", close, true);
     window.addEventListener("resize", close);
     return () => {
-      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("keydown", onKey, true);
       document.removeEventListener("pointerdown", onPointer);
       window.removeEventListener("scroll", close, true);
       window.removeEventListener("resize", close);

@@ -2,6 +2,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { keys } from "../../api/queries";
+import { PHONE_QUERY } from "../../components/ui";
 import type {
   Item,
   ItemContent,
@@ -259,6 +260,28 @@ describe("knowledge list", () => {
     );
     expect(priv).toHaveTextContent("private");
     expect(priv).toHaveTextContent("main file");
+  });
+
+  it("shows each store as a card at phone width", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === PHONE_QUERY,
+      media: query,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    }));
+    knowledgeApi();
+    renderApp("/knowledge");
+    const list = await screen.findByRole("list", { name: "Stores" });
+    expect(screen.queryByRole("table")).toBeNull();
+    const card = within(list).getByRole("article", { name: "heating" });
+    expect(within(card).getByRole("link", { name: "heating" })).toHaveAttribute(
+      "href",
+      `/knowledge/${SHARED_ID}`,
+    );
+    expect(
+      within(card).getByRole("link", { name: "Test agent" }),
+    ).toHaveAttribute("href", `/agents/${AGENT_ID}`);
+    expect(card).toHaveTextContent("Attached to");
   });
 
   it("loads the stores again after a knowledge or agents event", async () => {

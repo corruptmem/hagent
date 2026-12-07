@@ -53,6 +53,37 @@ To test the build with the app, run `npm run build`. The app serves
   `index.html` is relative.
 - Load data with TanStack Query. The change-event WebSocket
   (`src/events.ts`) invalidates the queries.
+- The query defaults are in `src/queryDefaults.ts` (TASK-185). A query
+  stays fresh for 10 seconds, so a screen that opens again sends no
+  request. The cache keeps the data of a closed screen for 30 minutes, so
+  the screen opens with that data at once and loads again in the
+  background. The change events and a reconnect of the socket mark the
+  queries stale, so the cache never hides a change. A screen shows
+  "Loading" only when the cache has no data for it. A whole part and a
+  full turn (`transcriptPartQuery`, `transcriptFullTurnQuery`,
+  `transcriptTurnQuery`) stay only
+  2 minutes in the cache (`LARGE_GC_MS`): each can be large. A query does
+  not retry a 4xx answer (except 408 and 429), because a retry gives the
+  same answer. The end of a turn marks the Code tab queries of the agent
+  stale (`codeKeys`): a turn commits to the repository.
+- `src/lazyScreens.ts` loads each screen that is not on the first view as
+  its own chunk: the Code view, the pipeline screens, the report, the
+  trace, the rules, Settings, a knowledge store, a skill and the new-agent
+  form. The router imports these screens only from that file. The chat
+  and the agents list stay in the main bundle. While a chunk loads, the
+  screen place shows `PagePending`: no text and no motion. When the
+  browser is idle after the first view, `preloadScreens` loads every
+  chunk. After an app update, an open tab asks for the old chunk names
+  and gets 404. So a screen whose chunk fails to load reloads the page
+  once (`src/chunkReload.ts`). A flag in `sessionStorage` stops a second
+  reload: then the screen shows the error.
+- The browser keeps the kind of each agent that it saw
+  (`hagent.agent-kinds` in `localStorage`, `src/api/prefetch.ts`). The
+  kind of an agent never changes, but the stored kind can outlive the
+  agent. So a 404 of the agent removes the stored kind, and a cached
+  agents list without the agent wins over the stored kind. A screen that picks its view by the
+  kind (the chat, the Code tab, the workspace) uses `useAgentKind`, so it
+  shows its view before the agent request ends.
 - The agent changes its own definition. The Definition tab
   (`src/screens/definition/`) is a read-only view. The operator changes
   only the on/off state and the operator instructions of a code agent.
@@ -160,6 +191,27 @@ To test the build with the app, run `npm run build`. The app serves
   as plain text, except a post, which shows as Markdown as a reply does.
   The `pins` change events reload the pin queries. The agents list shows
   the open pins of all agents (`PinnedList`) and a badge on each agent.
+- The chat of a code agent loads each page of turns in the **brief
+  form** (`parts=brief`, TASK-185, `docs/api.md`): the prompt, thinking
+  and tool texts are short. The closed steps bar needs only the kinds,
+  the statuses, the times and the end of a cut result (`result_end`).
+  When the operator opens the steps bar of a brief turn, `TurnSteps` loads
+  the turn with the texts of the full list once
+  (`transcriptFullTurnQuery`), and shows the brief parts until it is
+  there. Only the parts come from the full turn: the head page stays the
+  source of the cost, the models and the posts. A running turn shows the
+  polled turn, which is not brief. Until the first poll returns, the
+  running turn comes from the brief head page. A turn that ends while
+  the chat polls it is in the cache in the full form, so the open steps
+  keep their texts at the end of the turn.
+- The chat route starts the request of the newest turns together with the
+  agent request when the kind of the agent is known (`prefetchChat`).
+  With no known kind it waits for the agent: a pipeline agent never reads
+  the conversation. While the first page loads, the chat shows the
+  outline of two turns (`TurnsSkeleton`), not the word "Loading". The
+  outline is inside the scroll box, so the box does not move when the
+  turns replace it (no layout shift). Until the agent request ends, Send
+  waits (`agentLoading`): the agent can be off.
 - The chat loads the newest timeline page (the **head page**) with a key
   below `inspect`, so the `invocations` change events update it. While a
   message is queued or running, the head page also polls every 2 seconds.
@@ -314,9 +366,12 @@ the HA frontend, but it follows the light or dark mode of HA.
 
 | File                         | Content                                                                                                                   |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `src/theme/fonts.css`        | The faces of the bundled fonts (see the paragraph on fonts above).                                                        |
 | `src/theme/tokens.css`       | The design tokens (`--hg-*`): literal values for the light scheme (`:root`) and the dark scheme (`[data-scheme="dark"]`). |
 | `src/theme/haTheme.ts`       | Selects the scheme. `main.tsx` calls `startTheme(window)` before the first render.                                        |
 | `src/styles.css`             | The component styles. They take colour, type, spacing, radius, elevation and motion only from `--hg-*` tokens.            |
+| `src/theme/motion.css`       | The motion: hover and press feedback and the enter animations (see "Motion"). It loads after `styles.css`.                |
+| `src/theme/motion.ts`        | The screen fade after a change of the path.                                                                               |
 | `src/components/ui/`         | The shared components. Import them from `src/components/ui` (`index.ts`).                                                 |
 | `src/theme/contrast.test.ts` | Checks the WCAG 2.2 AA contrast of the token pairs in both schemes.                                                       |
 | `harness/`                   | The screenshot harness: the UI against a fake API with synthetic data (see `harness/README.md`).                          |
@@ -356,11 +411,23 @@ no glass.
 
 The UI bundles two variable fonts from the npm packages
 `@fontsource-variable/inter` and `@fontsource-variable/jetbrains-mono`
-(TASK-162). Vite copies the font files into the build, with relative
+(TASK-162). `src/theme/fonts.css` declares their faces, copied from the
+packages with one change (see below). The CSS files of the packages are
+not imported. Vite copies the font files into the build, with relative
 URLs, so that the fonts load through the HA Ingress path. Each font file
 covers one script (`unicode-range`), and the browser loads only the files
 that a page needs. `--hg-font-family` and `--hg-font-family-code` name the
 bundled font first and then the system fonts.
+
+The faces use `font-display: optional` (TASK-183). The browser waits
+about 100 ms for a font. When the font comes later, the page keeps the
+system font until the next load. So the text never changes its font
+after the first paint, and a long chat does not move. `index.html`
+preloads the Latin Inter file, so that it is ready in time. With the
+package rules (`swap`), a chat of 300 turns moved by a cumulative layout
+shift (CLS) of 0.14 on its first load. With the new rules it is 0.03, and
+that rest does not come from the font. CLS is the browser measure of
+unexpected layout movement.
 
 ### Tokens
 
@@ -376,12 +443,45 @@ bundled font first and then the system fonts.
 | Spacing   | `--hg-space-1` to `--hg-space-6` (4, 8, 12, 16, 24, 32 px)                                                                                      |
 | Radius    | `--hg-radius-s` (4), `-m` (6), `-card` (10), `-dialog` (14), `-pill`                                                                            |
 | Elevation | `--hg-card-border`, `--hg-elevation-card`, `--hg-elevation-menu`, `--hg-elevation-dialog`                                                       |
-| Motion    | `--hg-duration-fast`, `--hg-duration`, `--hg-easing`. `prefers-reduced-motion` sets each duration to 0.                                         |
+| Motion    | `--hg-duration-fast`, `--hg-duration`, `--hg-easing`. `prefers-reduced-motion` sets each duration to 0. See "Motion".                           |
 | Size      | `--hg-control-height` (36), `--hg-control-height-s` (28), `--hg-nav-width`, `--hg-content-max-width`, `--hg-form-max-width`                     |
 
 A new text colour needs a pair in `contrast.test.ts`. The test fails when
 a pair is below 4.5:1 (text) or 3:1 (a control, a chart bar, the focus
 ring).
+
+### Motion
+
+Motion is short and quiet (TASK-184). Each transition and animation
+takes its time from `--hg-duration-fast` (120 ms) or `--hg-duration`
+(200 ms) and its curve from `--hg-easing`. `prefers-reduced-motion` sets
+both durations to 0 ms, so the motion stops. A pressed button does not
+shrink then.
+
+- An animation changes only opacity and the `translate` and `scale`
+  properties. It never sets `transform`, because a virtual chat row keeps
+  its position in its inline transform. No animation changes the layout.
+- Buttons, links, rows and menu items change colour with a transition. A
+  compact button shrinks to 97 % while it is pressed. A row-wide button,
+  a menu item and a text link do not shrink.
+- A popover, a menu, the slash palette, a toggletip and a dialog fade in
+  when they open. The side panel of a slash-command view slides in from
+  the right, and the full-screen modal of a view fades in. They mount on
+  open, so a keyframe is enough.
+- An open step bar, the calls of an open step group and the content of an
+  open `details` element fade in. The close is immediate.
+- A **fresh row** is a chat row that arrives at the end of the list after
+  the first load. Only a fresh row fades in (`useFreshKeys` in
+  `src/components/ui/`). The first load, an older page, a refetch, more
+  than three rows at once and a row that replaces a pending row do not
+  animate. The row loses its class at the end of its animation, so a
+  virtual row that mounts again after a scroll does not animate again.
+  A list from the cache becomes ready only after its background refetch
+  (`freshReady`), so the rows that the refetch adds do not animate.
+- When the path changes, the page under the top bar fades in
+  (`src/theme/motion.ts`). A change of the search only does not fade.
+  While a screen chunk loads (`PagePending`), the fade waits for the
+  screen.
 
 ### Components
 
@@ -566,10 +666,35 @@ command never goes to the agent.
 - Type "/" to open the palette. The palette groups the commands (Look,
   Configure, Mode, Context). The arrow keys move, Enter or Tab runs,
   Escape clears.
-- A **view** command opens a view. `/goal`, `/outputs` and `/triggers`
-  open inline above the chat. `/definition`, `/permissions`,
-  `/knowledge` and `/skills` open in a sheet. The route keeps the view in
+- A **view** command opens a view. The route keeps the view in
   `?view=`. The views use the screen components of the old tabs.
+- A **side panel** is a panel right of the chat. It does not cover the
+  chat: the operator can read, type and send while it is open (TASK-183).
+  A window of 1000 px or wider shows each view in a side panel
+  (`SIDE_PANEL_QUERY` in `src/screens/chat/views.ts`). The chat needs
+  about 560 px for its composer toolbar, and the panel needs at least
+  420 px. The panel is 42 % of the window, from 420 px to 720 px.
+- When the composer opens the side panel, the focus stays in the
+  composer, so the operator can type on. A status region announces the
+  panel ("Goal is open in the side panel."). When something else opens
+  it, for example a link, the focus moves to its title. Escape in the
+  panel, Escape in the composer with no open palette, or the close button
+  closes it. The focus then goes back to the composer.
+- A narrower window shows each view as a full-screen modal. The focus
+  moves into the modal and stays inside. Escape or the close button
+  closes it, and the focus goes back.
+- The side panel and the modal are one element (`ViewBox` in
+  `ChatViews.tsx`). A resize across 1000 px changes only its classes, its
+  role and its focus rules. The view stays mounted, so unsaved input
+  stays.
+- Escape on an inner popup (a toggletip, a menu) closes only that popup.
+  The popup marks the event as handled (`preventDefault`), and the panel
+  and the modal ignore a handled Escape. The toggletip listens in the
+  capture phase, so it sees Escape before the React handlers.
+- A view in the side panel takes its phone layout: `NarrowBox` makes
+  `usePhoneLayout` true, and the panel body is a CSS container for the
+  `@container (max-width: 720px)` rules. The Outputs, Triggers and
+  Knowledge views then show cards, not a wide table.
 - An **action** command runs at once: `/shadow`, `/enable` and, for a
   pipeline agent, `/review`. `/live`, `/disable` and `/compact` ask
   first. One status line shows the result.
@@ -696,8 +821,19 @@ and notes are not steps.
 
 The composer is one rounded box: the text on top, the toolbar under it.
 The toolbar has "/" (the command palette), the model chip, the context
-ring with its percentage, and the round send button. Ctrl+Enter
-(Cmd+Enter on a Mac) sends; the placeholder and the send tooltip say so.
+ring with its percentage, and the round send button.
+
+- Enter sends. Shift+Enter or Alt+Enter starts a new line (TASK-183).
+  Ctrl+Enter (Cmd+Enter on a Mac) also sends.
+- Enter does not send while an input method (IME) composes a word. An
+  IME is the system tool that builds characters from keys, for example
+  for Japanese. Enter then picks the word.
+- On a touch device with no mouse (`(hover: none) and (pointer: coarse)`),
+  Enter starts a new line and the send button sends. An on-screen
+  keyboard has no Shift+Enter, and phone chat apps use this rule.
+- Enter does nothing when the send button is off.
+- The send tooltip and the screen-reader help (`NOTES.chatComposer`,
+  `NOTES.chatComposerTouch`) say the rule of the device.
 
 ### Code view
 

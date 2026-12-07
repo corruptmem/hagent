@@ -50,7 +50,13 @@ export function PlanTab({ agentId }: { agentId: string }) {
  */
 export function PlanPanel({ agentId }: { agentId: string }) {
   const [archived, setArchived] = useState(false);
-  const head = useQuery(transcriptHeadQuery(agentId));
+  // Only the version of the newest turn. The chat under the view keeps
+  // the head page fresh (its poll and the code_wakes events), so the open
+  // of the view sends no head request (TASK-185).
+  const head = useQuery({
+    ...transcriptHeadQuery(agentId),
+    refetchOnMount: false,
+  });
   const newest = head.data?.turns.at(-1);
   const query = useQuery({
     ...transcriptPlanQuery(agentId, turnVersion(newest), archived),

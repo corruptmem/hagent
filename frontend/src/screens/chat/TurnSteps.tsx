@@ -1,8 +1,11 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
-import type {
-  TranscriptPart,
-  TranscriptTurn,
-  TurnModel,
+import {
+  transcriptFullTurnQuery,
+  transcriptKeys,
+  type TranscriptPart,
+  type TranscriptTurn,
+  type TurnModel,
 } from "../../api/transcript";
 import { Markdown } from "../../components/Markdown";
 import { Icon, type IconName } from "../../components/ui";
@@ -190,13 +193,55 @@ function NoteRow({ note }: { note: StepNote }) {
   );
 }
 
+/**
+ * The turn with the texts of the full list while its steps are open. A
+ * page in the brief form (TASK-185) has short step texts: the open steps
+ * load the turn once, and show the brief parts until it is there.
+ */
+function useStepsTurn(
+  agentId: string,
+  turn: TranscriptTurn,
+  open: boolean,
+): TranscriptTurn {
+  const client = useQueryClient();
+  const full = useQuery({
+    ...transcriptFullTurnQuery(agentId, turn),
+    enabled: open && turn.parts_brief === true,
+    // A turn that ended while the chat polled it is already in the cache
+    // in the full form. The open steps then keep their texts when the
+    // brief head turn replaces the polled turn.
+    initialData: () => {
+      const polled = client.getQueryData<TranscriptTurn>(
+        transcriptKeys.turn(agentId, turn.id),
+      );
+      return polled &&
+        polled.parts_brief !== true &&
+        polled.status === turn.status &&
+        polled.ended_at === turn.ended_at
+        ? polled
+        : undefined;
+    },
+  });
+  const data = full.data;
+  // Only the parts come from the full turn. The full turn does not load
+  // again, so the head page stays the source of the cost, the models, the
+  // context and the posts.
+  return turn.parts_brief === true &&
+    data?.id === turn.id &&
+    data.status === turn.status
+    ? { ...turn, parts: data.parts, parts_brief: false }
+    : turn;
+}
+
 export function TurnSteps({
-  turn,
+  agentId,
+  turn: shown,
   renderPart,
   onStop,
   stopping = false,
   stopped = null,
 }: {
+  agentId: string;
   turn: TranscriptTurn;
   /** The per-call view of one step, with its arguments and result. */
   renderPart: (part: TranscriptPart) => ReactNode;
@@ -206,9 +251,10 @@ export function TurnSteps({
   /** The chip of a stopped or failed turn, or null. */
   stopped?: string | null;
 }) {
-  const live = turn.status === "running";
+  const live = shown.status === "running";
   const now = useNow(live);
   const [open, setOpen] = useState(false);
+  const turn = useStepsTurn(agentId, shown, open);
   const summary = stepGroups(turn.parts, now);
   const prompt = turn.parts.find((p) => p.kind === "prompt");
   const models = turn.models ?? [];

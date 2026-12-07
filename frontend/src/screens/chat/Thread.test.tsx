@@ -293,17 +293,17 @@ describe("Chat thread with a long history", () => {
     expect(timelineCalls(calls).at(-1)?.path).toBe(`${CHAT}/timeline`);
   });
 
-  it("sends with Ctrl+Enter, shows the pending message and goes to the bottom", async () => {
+  it("sends with Enter, shows the pending message and goes to the bottom", async () => {
     const { calls } = historyApi(200);
     renderApp(`/agents/${AGENT_ID}/chat`);
     expect(await screen.findByText("Reply 199")).toBeInTheDocument();
     scrollTo(500);
     const box = screen.getByLabelText("Message");
-    await userEvent.type(box, "First line{Enter}Second line");
-    // Enter alone starts a new line and does not send.
+    await userEvent.type(box, "First line{Shift>}{Enter}{/Shift}Second line");
+    // Shift+Enter starts a new line and does not send.
     expect(calls.some((c) => c.method === "POST")).toBe(false);
     expect(box).toHaveValue("First line\nSecond line");
-    await userEvent.keyboard("{Control>}{Enter}{/Control}");
+    await userEvent.keyboard("{Enter}");
     await waitFor(() => {
       expect(
         calls.find((c) => c.method === "POST" && c.path === `${CHAT}/messages`)

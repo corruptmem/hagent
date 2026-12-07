@@ -47,6 +47,7 @@ import {
 } from "../../components/ui";
 import type { Tone } from "../../components/ui/StatusChip";
 import { useFillHeight } from "../../components/ui/useFillHeight";
+import { freshReady, useFreshKeys } from "../../components/ui/useFreshKeys";
 import { NOTES, PIN_TEXT, TURN_TEXT } from "../../help";
 import { toolName } from "../../toolNames";
 import { InvocationLink } from "../inspect/common";
@@ -82,10 +83,13 @@ import { stepModel } from "./stepGroups";
 export function Transcript({
   agentId,
   disabled,
+  agentLoading = false,
   onCommand,
 }: {
   agentId: string;
   disabled: boolean;
+  /** True while the agent state loads: Send waits (TASK-185). */
+  agentLoading?: boolean;
   onCommand: (command: SlashCommand) => void;
 }) {
   const client = useQueryClient();
@@ -230,7 +234,7 @@ export function Transcript({
   });
   const submit = (e: SyntheticEvent) => {
     e.preventDefault();
-    if (!text.trim() || send.isPending || disabled) return;
+    if (!text.trim() || send.isPending || disabled || agentLoading) return;
     send.mutate({ message: text, target: replyTo });
   };
 
@@ -252,6 +256,26 @@ export function Transcript({
     atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 48;
   };
 
+  // The rows below the turns: the sent messages that wait for a turn.
+  const waiting = pending.filter(
+    (p) => !turns.some((t) => hasChat(t, p.invocation_id)),
+  );
+  const showSent = send.isPending || (sent != null && !waits);
+  // Only rows that arrive at the end after the first load animate
+  // (TASK-184). A turn that replaces a waiting bubble stays still.
+  const enter = useFreshKeys(
+    [
+      ...rows.map(rowKey),
+      ...waiting.map(waitKey),
+      ...(showSent ? ["sent"] : []),
+    ],
+    freshReady(head),
+  );
+  const enterProps = (key: string) =>
+    enter.isFresh(key)
+      ? { className: "motion-enter", onAnimationEnd: enter.onEnd(key) }
+      : {};
+
   const empty =
     head.data &&
     rows.length === 0 &&
@@ -265,7 +289,6 @@ export function Transcript({
       aria-label="Chat"
       style={height ? { height } : undefined}
     >
-      {head.isPending ? <Loading /> : null}
       <ErrorMessage error={head.error ?? older.error} />
       {empty ? <EmptyState>No messages yet.</EmptyState> : null}
       <PinProvider value={pinContext}>
@@ -290,14 +313,17 @@ export function Transcript({
               </span>
             ) : null}
           </div>
+          {/* Inside the scroll box: the box keeps its place and its size
+              when the turns replace the outline (no layout shift). */}
+          {head.isPending ? <TurnsSkeleton /> : null}
           <ol className="transcript-turns" aria-label="Conversation turns">
             {rows.map((row) =>
               row.kind === "post" ? (
-                <li key={row.post.message_id}>
+                <li key={row.post.message_id} {...enterProps(rowKey(row))}>
                   <PostView post={row.post} agentName={agentName} />
                 </li>
               ) : (
-                <li key={row.turn.id}>
+                <li key={row.turn.id} {...enterProps(rowKey(row))}>
                   <TurnView
                     ctx={ctx}
                     turn={row.turn}
@@ -318,15 +344,13 @@ export function Transcript({
                 </li>
               ),
             )}
-            {pending
-              .filter((p) => !turns.some((t) => hasChat(t, p.invocation_id)))
-              .map((p) => (
-                <li key={p.invocation_id ?? p.at ?? p.text}>
-                  <PendingBubble message={p} />
-                </li>
-              ))}
-            {send.isPending || (sent && !waits) ? (
-              <li>
+            {waiting.map((p) => (
+              <li key={waitKey(p)} {...enterProps(waitKey(p))}>
+                <PendingBubble message={p} />
+              </li>
+            ))}
+            {showSent ? (
+              <li {...enterProps("sent")}>
                 <SentBubble
                   text={
                     send.isPending ? send.variables.message : (sent?.text ?? "")
@@ -349,6 +373,7 @@ export function Transcript({
             ? "Reply to the pin"
             : `Message ${agentName}, or / for commands`
         }
+        agentLoading={agentLoading}
         pending={send.isPending}
         error={send.error ?? stop.error}
         onSubmit={submit}
@@ -404,6 +429,16 @@ export function Transcript({
 
 type Row =
   { kind: "turn"; turn: TranscriptTurn } | { kind: "post"; post: TurnPost };
+
+function rowKey(row: Row): string {
+  return row.kind === "post"
+    ? `post:${row.post.message_id}`
+    : `turn:${String(row.turn.id)}`;
+}
+
+function waitKey(p: PendingChat): string {
+  return `wait:${p.invocation_id ?? p.at ?? p.text}`;
+}
 
 /**
  * The turns and the posts with no turn in time order: each post goes
@@ -541,6 +576,22 @@ interface TurnContext {
   commitHours: number | null;
 }
 
+/** The outline of two turns while the first page loads (TASK-185). */
+function TurnsSkeleton() {
+  return (
+    <div className="turns-skeleton" role="status">
+      <span className="visually-hidden">Loading the conversation…</span>
+      {[0, 1].map((n) => (
+        <div key={n} className="turns-skeleton-row" aria-hidden="true">
+          <span className="bone op" />
+          <span className="bone" />
+          <span className="bone short" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /**
  * One conversation turn (TASK-161, design board Refined-Chat): the
  * messages of the operator, the marker of what started the turn, the
@@ -581,6 +632,19 @@ function TurnView({
     commitHours: ctx.commitHours,
   };
   const stopped = stopText(turn.status, turn.error);
+  // A reply text that arrives after the turn showed fades in (TASK-184).
+  const posts = turn.posts ?? [];
+  const showReply = !final && Boolean(turn.reply);
+  const enter = useFreshKeys(
+    [
+      ...texts.map((p) => `text:${String(p.index)}`),
+      ...posts.map((p) => `post:${p.message_id}`),
+      ...(showReply ? ["reply"] : []),
+    ],
+    true,
+  );
+  const replyClass = (key: string) =>
+    enter.isFresh(key) ? "chat-reply motion-enter" : "chat-reply";
   const renderPart = (part: TranscriptPart) => (
     <>
       <PartView agentId={agentId} turn={turn} part={part} />
@@ -618,19 +682,29 @@ function TurnView({
             </p>
           ) : null}
           {texts.map((part) => (
-            <div key={part.index} className="chat-reply">
+            <div
+              key={part.index}
+              className={replyClass(`text:${String(part.index)}`)}
+              onAnimationEnd={enter.onEnd(`text:${String(part.index)}`)}
+            >
               {renderPart(part)}
             </div>
           ))}
-          {(turn.posts ?? []).map((post) => (
+          {posts.map((post) => (
             <PinnedMessage key={post.message_id} messageId={post.message_id}>
-              <div className="chat-reply chat-post">
+              <div
+                className={`${replyClass(`post:${post.message_id}`)} chat-post`}
+                onAnimationEnd={enter.onEnd(`post:${post.message_id}`)}
+              >
                 <Markdown text={post.text} />
               </div>
             </PinnedMessage>
           ))}
-          {!final && turn.reply ? (
-            <div className="chat-reply">
+          {showReply && turn.reply ? (
+            <div
+              className={replyClass("reply")}
+              onAnimationEnd={enter.onEnd("reply")}
+            >
               <Markdown text={turn.reply} />
               {turn.reply_cut ? (
                 <p className="meta">
@@ -654,6 +728,7 @@ function TurnView({
           ) : null}
           {turn.error ? <RequestId id={turn.request_id} /> : null}
           <TurnSteps
+            agentId={agentId}
             turn={turn}
             renderPart={renderPart}
             onStop={onStop}

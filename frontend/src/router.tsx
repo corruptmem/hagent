@@ -1,4 +1,4 @@
-import { useQuery, type QueryClient } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
 import {
   Navigate,
   createRootRouteWithContext,
@@ -10,25 +10,29 @@ import {
 import { PageHeader } from "./components/ui";
 import { AgentShell, Shell } from "./screens/Shell";
 import { AgentsList } from "./screens/AgentsList";
-import { NewAgent } from "./screens/definition/NewAgent";
 import { Chat } from "./screens/Chat";
-import { Workspace } from "./screens/Workspace";
-import { CodeView, type CodeSection } from "./screens/CodeView";
+import type { CodeSection } from "./screens/CodeView";
 import { PipelineOnly } from "./screens/PipelineOnly";
 import { api } from "./api/client";
-import { agentQuery } from "./api/queries";
-import { Loading } from "./components/ui";
-import { Versions } from "./screens/Versions";
-import { Pipeline } from "./screens/Pipeline";
-import { Settings } from "./screens/Settings";
-import { KnowledgeList } from "./screens/knowledge/KnowledgeList";
-import { StoreView } from "./screens/knowledge/StoreView";
-import { SkillView } from "./screens/skills/SkillView";
-import { SkillsList } from "./screens/skills/SkillsList";
-import { Trace } from "./screens/inspect/Trace";
-import { RuleView, Rules } from "./screens/inspect/Rules";
+import { prefetchChat, useAgentKind } from "./api/prefetch";
+import { Loading, PagePending } from "./components/ui";
 import { isInvocationId } from "./api/invocationId";
-import { Report } from "./screens/report/Report";
+import {
+  CodeView,
+  KnowledgeList,
+  NewAgent,
+  Pipeline,
+  Report,
+  RuleView,
+  Rules,
+  Settings,
+  SkillView,
+  SkillsList,
+  StoreView,
+  Trace,
+  Versions,
+  Workspace,
+} from "./lazyScreens";
 import { chatSearch, type ChatView } from "./screens/chat/views";
 
 interface RouterContext {
@@ -151,6 +155,11 @@ const agentChatRoute = createRoute({
   getParentRoute: () => agentRoute,
   path: "/chat",
   validateSearch: chatSearch,
+  // Start the conversation request with the agent request (TASK-185).
+  // The loader does not wait for it.
+  loader: ({ context, params }) => {
+    prefetchChat(context.queryClient, params.agentId);
+  },
   component: function AgentChatPage() {
     const { agentId } = agentChatRoute.useParams();
     const { view, output } = agentChatRoute.useSearch();
@@ -195,11 +204,11 @@ const agentWorkspaceRoute = createRoute({
     const { agentId } = agentWorkspaceRoute.useParams();
     const search = agentWorkspaceRoute.useSearch();
     const navigate = agentWorkspaceRoute.useNavigate();
-    const agent = useQuery(agentQuery(agentId));
+    const { kind, settled } = useAgentKind(agentId);
     // A code agent has no analysis workspace: its repository replaces it
     // (TASK-66.13.1). Wait for the kind, so that no workspace request runs.
-    if (agent.isPending) return <Loading />;
-    if (agent.data?.definition.kind === "code") {
+    if (!kind && !settled) return <Loading />;
+    if (kind === "code") {
       return (
         <Navigate to="/agents/$agentId/code" params={{ agentId }} replace />
       );
@@ -261,10 +270,10 @@ const agentCodeRoute = createRoute({
     const { agentId } = agentCodeRoute.useParams();
     const search = agentCodeRoute.useSearch();
     const navigate = agentCodeRoute.useNavigate();
-    const agent = useQuery(agentQuery(agentId));
+    const { kind, settled } = useAgentKind(agentId);
     // A pipeline agent has no repository: its Code tab is its pipeline.
-    if (agent.isPending) return <Loading />;
-    if (agent.data && agent.data.definition.kind !== "code")
+    if (!kind && !settled) return <Loading />;
+    if (kind && kind !== "code")
       return (
         <PipelineOnly>
           <Pipeline agentId={agentId} />
@@ -526,6 +535,8 @@ export function makeRouter(
     basepath: basepath || "/",
     context: { queryClient },
     defaultPreload: false,
+    // A screen chunk that still loads (src/lazyScreens.ts, TASK-185).
+    defaultPendingComponent: PagePending,
     ...(history ? { history } : {}),
   });
 }

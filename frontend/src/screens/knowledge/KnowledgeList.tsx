@@ -16,6 +16,7 @@ import {
   PageHeader,
   StatusChip,
   TableWrap,
+  usePhoneLayout,
 } from "../../components/ui";
 
 /** The agents that attach a store, as links. */
@@ -39,9 +40,14 @@ export function AttachedAgents({ store }: { store: Store }) {
   );
 }
 
-/** The store list: each store with its size and its agents, and a create form. */
+/**
+ * The store list: each store with its size and its agents, and a create
+ * form. A phone and the side panel of the chat show a card for each store,
+ * not the wide table (TASK-183).
+ */
 export function KnowledgeList() {
   const stores = useQuery(storesQuery());
+  const phone = usePhoneLayout();
   const [creating, setCreating] = useState(false);
 
   return (
@@ -70,6 +76,14 @@ export function KnowledgeList() {
         <Loading />
       ) : stores.isError ? null : stores.data.length === 0 ? (
         <EmptyState>No stores yet.</EmptyState>
+      ) : phone ? (
+        <ul className="data-cards" aria-label="Stores">
+          {stores.data.map((store) => (
+            <li key={store.id}>
+              <StoreCard store={store} />
+            </li>
+          ))}
+        </ul>
       ) : (
         <TableWrap>
           <table className="data">
@@ -87,20 +101,7 @@ export function KnowledgeList() {
               {stores.data.map((store) => (
                 <tr key={store.id}>
                   <td>
-                    <Link
-                      to="/knowledge/$storeId"
-                      params={{ storeId: store.id }}
-                    >
-                      {store.name}
-                    </Link>
-                    {store.builtin ? (
-                      <StatusChip tone="info" title={BUILTIN.store}>
-                        {BUILTIN.mark}
-                      </StatusChip>
-                    ) : null}
-                    {store.private ? (
-                      <StatusChip tone="info">private</StatusChip>
-                    ) : null}
+                    <StoreName store={store} />
                   </td>
                   <td>{store.description}</td>
                   <td>
@@ -118,6 +119,59 @@ export function KnowledgeList() {
         </TableWrap>
       )}
     </section>
+  );
+}
+
+/** The name of a store as a link, with its marks. */
+function StoreName({ store }: { store: Store }) {
+  return (
+    <>
+      <Link to="/knowledge/$storeId" params={{ storeId: store.id }}>
+        {store.name}
+      </Link>
+      {store.builtin ? (
+        <StatusChip tone="info" title={BUILTIN.store}>
+          {BUILTIN.mark}
+        </StatusChip>
+      ) : null}
+      {store.private ? <StatusChip tone="info">private</StatusChip> : null}
+    </>
+  );
+}
+
+/** One store as a card, for a phone and the side panel. */
+function StoreCard({ store }: { store: Store }) {
+  return (
+    <article className="data-card" aria-label={store.name}>
+      <div className="data-card-head">
+        <StoreName store={store} />
+      </div>
+      {store.description ? (
+        <p className="data-card-main">{store.description}</p>
+      ) : null}
+      <dl className="data-card-facts">
+        <div>
+          <dt>Size</dt>
+          <dd>
+            {formatBytes(store.size)} of {formatBytes(store.size_limit)}
+          </dd>
+        </div>
+        <div>
+          <dt>Files</dt>
+          <dd>{store.files}</dd>
+        </div>
+        <div>
+          <dt>Documents</dt>
+          <dd>{store.documents}</dd>
+        </div>
+        <div>
+          <dt>Attached to</dt>
+          <dd>
+            <AttachedAgents store={store} />
+          </dd>
+        </div>
+      </dl>
+    </article>
   );
 }
 

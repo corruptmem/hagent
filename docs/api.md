@@ -1602,7 +1602,7 @@ ID that Pydantic AI writes on each message of one run.
 
 | Route | Result |
 |---|---|
-| `GET api/agents/{id}/conversation?before=<turn ID>&limit=<n>` | One page of turns, oldest first. Without `before`, the page ends at the newest turn. With `before`, it ends at the turn before that one. `limit` is 1 to 30, default 10. |
+| `GET api/agents/{id}/conversation?before=<turn ID>&limit=<n>&parts=brief` | One page of turns, oldest first. Without `before`, the page ends at the newest turn. With `before`, it ends at the turn before that one. `limit` is 1 to 30, default 10. `parts=brief` gives the **brief form** of the parts (TASK-185, see below). |
 | `GET api/agents/{id}/conversation/turns/{turn_id}` | One turn, in the form of `turns` below. |
 | `GET api/agents/{id}/conversation/turns/{turn_id}/parts/{index}` | One part with each text up to 1,000,000 characters: `{"turn_id", "part"}`. |
 | `GET api/agents/{id}/conversation/goal` | The goal of the agent (TASK-100). See "The goal" below. |
@@ -1632,7 +1632,7 @@ The page:
       "model": "provider-model-a",
       "models": [{"purpose": "code_turn", "model": "chat-model-a",
                   "calls": 2, "cost_usd": 0.012}],
-      "history": "ok", "start_lost": false,
+      "history": "ok", "start_lost": false, "parts_brief": false,
       "context": {"used_tokens": 190000, "limit_tokens": 260000,
                   "fraction": 0.7308, "resolved": true},
       "sources": [{"kind": "chat", "text": "...", "at": "...",
@@ -1835,7 +1835,18 @@ the turn.
 `background_result` part follows), `running` (the call started and did not
 end) or `no_result`. A page cuts each text at 2000 characters, the final
 text at 16,000. Each cut field `<field>` has `<field>_cut` and
-`<field>_size`.
+`<field>_size`. A cut `result` also has `result_end`: the last 200
+characters of the result (TASK-185). A shell command writes its exit code
+there.
+
+The **brief form** (`parts=brief`, TASK-185) is a page for the first view
+of the chat. It cuts the texts of the parts `prompt`, `thinking`,
+`tool_call`, `background_result`, `compaction` and `other` at 200
+characters. The final text, the other `text` parts and the `note` parts
+keep the limits above. Each turn has `parts_brief`: true in the brief
+form, else false. The chat loads the turn (`GET .../turns/{turn_id}`) or
+one part when the operator opens the steps. A page of 10 busy turns is
+about 25 percent of the size of the full page.
 
 A running turn shows the steps that the step store saved. The store saves
 after each step, so a poll of `GET .../turns/{turn_id}` every few seconds

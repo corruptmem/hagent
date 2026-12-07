@@ -311,6 +311,32 @@
   }
 }
 
+/* The same in the narrow side panel of the chat views (TASK-183). */
+@container (max-width: 720px) {
+  .action-line {
+    grid-template-columns: minmax(0, 1fr) max-content;
+  }
+
+  .action-time {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .action-line > .badge {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .action-name {
+    grid-column: 1 / -1;
+    font-weight: 600;
+  }
+
+  .action-target {
+    grid-column: 1 / -1;
+  }
+}
+
 /* One group of outputs for each HA device (TASK-137). */
 .output-group h3 {
   margin: 1rem 0 0.5rem;

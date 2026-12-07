@@ -305,13 +305,15 @@ after "/". A command never goes to the agent. It replaces a tab of the
 earlier UI.
 
 - `/goal`, `/plan`, `/outputs` and `/triggers` show the goal, the plan,
-  the managed outputs and the triggers of the agent in the chat. `/goal`
+  the managed outputs and the triggers of the agent. `/goal`
   shows only the goal: its text, done criteria, status, verdicts and
   blocker. `/plan` shows the plan steps, their status and their waits. The
   plan exists with the goal capability off (TASK-166). `/plan` also counts
   the archived plan steps and shows them on request (TASK-170).
 - `/definition`, `/permissions`, `/knowledge` and `/skills` open their
-  editor in a sheet.
+  editor.
+- A wide window shows a view in a side panel next to the chat. The chat
+  stays usable. A narrow window shows the view as a full-screen modal.
 - `/shadow`, `/live`, `/enable`, `/disable` and `/compact` run at once.
   `/live`, `/disable` and `/compact` ask first. A pipeline agent also has
   `/review`.

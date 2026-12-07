@@ -34,7 +34,13 @@ const STATUS_NOTE: Partial<Record<GoalStatus, string>> = {
  * version of the newest turn loads the goal again when a turn ends.
  */
 export function GoalPanel({ agentId }: { agentId: string }) {
-  const head = useQuery(transcriptHeadQuery(agentId));
+  // Only the version of the newest turn. The chat under the view keeps
+  // the head page fresh (its poll and the code_wakes events), so the open
+  // of the view sends no head request (TASK-185).
+  const head = useQuery({
+    ...transcriptHeadQuery(agentId),
+    refetchOnMount: false,
+  });
   const newest = head.data?.turns.at(-1);
   const query = useQuery({
     ...transcriptGoalQuery(agentId, turnVersion(newest)),

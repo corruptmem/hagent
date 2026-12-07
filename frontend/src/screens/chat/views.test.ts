@@ -4,7 +4,6 @@ import {
   COMMANDS,
   chatSearch,
   exactCommand,
-  INLINE_VIEWS,
   matchCommands,
   VIEW_TITLE,
 } from "./views";
@@ -14,7 +13,6 @@ describe("goal and plan commands", () => {
     expect(exactCommand("/plan", "code")?.view).toBe("plan");
     expect(exactCommand("/goal", "code")?.view).toBe("goal");
     expect(VIEW_TITLE.plan).toBe("Plan");
-    expect(INLINE_VIEWS.has("plan")).toBe(true);
     expect(chatSearch({ view: "plan" })).toEqual({ view: "plan" });
   });
 

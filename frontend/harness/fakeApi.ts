@@ -203,6 +203,7 @@ const GET: Route[] = [
         conversation(
           m[1] ?? "",
           q.has("before") ? Number(q.get("before")) : null,
+          q.get("parts") === "brief",
         ),
       ),
   ],

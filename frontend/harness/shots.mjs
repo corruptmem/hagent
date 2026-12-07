@@ -179,7 +179,9 @@ function auditPage({ hits }) {
   if (hits) {
     const bar = document.querySelector(".sidebar .nav-links");
     // An open sheet or dialog covers the page: only its controls count.
-    const sheet = document.querySelector(".trace-panel.full, .dialog-scrim");
+    const sheet = document.querySelector(
+      ".trace-panel.full, .dialog-scrim, .view-modal",
+    );
     const owns = (el, label, hit) =>
       hit === el || el.contains(hit) || (label?.contains(hit) ?? false);
     for (const el of controls) {

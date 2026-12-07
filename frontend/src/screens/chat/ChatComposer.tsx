@@ -7,7 +7,7 @@ import {
   type SyntheticEvent,
 } from "react";
 import { ErrorMessage } from "../../components/ErrorMessage";
-import { Icon } from "../../components/ui";
+import { Icon, useMediaQuery } from "../../components/ui";
 import { NOTES } from "../../help";
 import {
   exactCommand,
@@ -17,11 +17,23 @@ import {
 } from "./views";
 
 /**
+ * A touch device with no mouse or trackpad: a phone or a tablet with no
+ * keyboard case.
+ */
+const TOUCH_QUERY = "(hover: none) and (pointer: coarse)";
+
+/**
  * The sticky composer of the chat (TASK-161). A text that starts with "/"
  * opens the slash palette. A command never goes to the agent. `tools`
  * holds the model chip. The Stop button of a running turn is in its
  * working bar, not here. `disabled` (the agent is off) blocks Send but not the commands, so that
  * the operator can type /enable.
+ *
+ * Keys (TASK-183): Enter sends. Shift+Enter or Alt+Enter starts a new line. Enter
+ * while an input method (IME) composes a word never sends. On a touch
+ * device with no mouse, Enter starts a new line and the Send button
+ * sends, as in common phone chat apps: the on-screen keyboard has no
+ * Shift+Enter. Ctrl+Enter (Cmd+Enter) sends everywhere.
  */
 export function ChatComposer({
   boxRef,
@@ -29,6 +41,7 @@ export function ChatComposer({
   setText,
   kind,
   disabled,
+  agentLoading = false,
   pending,
   error,
   onSubmit,
@@ -44,6 +57,8 @@ export function ChatComposer({
   /** The agent kind: it picks the commands. */
   kind: string | undefined;
   disabled: boolean;
+  /** True while the agent state loads: Send waits, with no busy mark. */
+  agentLoading?: boolean;
   pending: boolean;
   error: Error | null;
   onSubmit: (e: SyntheticEvent) => void;
@@ -57,6 +72,7 @@ export function ChatComposer({
   placeholder?: string;
 }) {
   const listId = useId();
+  const touch = useMediaQuery(TOUCH_QUERY);
   const [active, setActive] = useState(0);
   // A "/word" that names no command of this agent.
   const [unknown, setUnknown] = useState<string | null>(null);
@@ -64,6 +80,8 @@ export function ChatComposer({
   const found = slash ? matchCommands(text, kind) : [];
   const open = found.length > 0;
   const at = Math.min(active, Math.max(found.length - 1, 0));
+  const blocked =
+    (disabled && !slashWord(text)) || !text.trim() || pending || agentLoading;
 
   useLayoutEffect(() => {
     const box = boxRef.current;
@@ -178,6 +196,11 @@ export function ChatComposer({
             setUnknown(null);
           }}
           onKeyDown={(e) => {
+            // An input method composes a word: its Enter picks the word.
+            // Safari ends the composition before that keydown, so only
+            // keyCode 229 tells.
+            // eslint-disable-next-line @typescript-eslint/no-deprecated
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
             if (open && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
               e.preventDefault();
               const n = found.length;
@@ -186,7 +209,9 @@ export function ChatComposer({
               );
               return;
             }
-            if (open && (e.key === "Enter" || e.key === "Tab") && !e.shiftKey) {
+            // Alt+Enter starts a new line, as Shift+Enter does.
+            const newLine = e.shiftKey || e.altKey;
+            if (open && (e.key === "Enter" || e.key === "Tab") && !newLine) {
               e.preventDefault();
               const pick = found[at];
               if (pick) run(pick);
@@ -197,7 +222,26 @@ export function ChatComposer({
               setText("");
               return;
             }
-            if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) submit(e);
+            if (e.key !== "Enter") return;
+            const send = e.ctrlKey || e.metaKey || (!newLine && !touch);
+            if (!send) {
+              // A browser adds no new line for Alt+Enter: add it here.
+              if (e.altKey && !e.shiftKey) {
+                e.preventDefault();
+                const box = e.currentTarget;
+                box.setRangeText(
+                  "\n",
+                  box.selectionStart,
+                  box.selectionEnd,
+                  "end",
+                );
+                setText(box.value);
+                setUnknown(null);
+              }
+              return;
+            }
+            e.preventDefault();
+            if (!blocked) submit(e);
           }}
         />
         <div className="composer-row">
@@ -222,8 +266,8 @@ export function ChatComposer({
             type="submit"
             className="primary composer-send"
             aria-label="Send"
-            title="Send (Ctrl+Enter)"
-            disabled={(disabled && !slashWord(text)) || !text.trim() || pending}
+            title={touch ? "Send" : "Send (Enter)"}
+            disabled={blocked}
             aria-busy={pending}
           >
             <Icon name="send" size={16} />
@@ -231,7 +275,7 @@ export function ChatComposer({
         </div>
       </div>
       <small className="visually-hidden" id="chat-text-help">
-        {NOTES.chatComposer}
+        {touch ? NOTES.chatComposerTouch : NOTES.chatComposer}
       </small>
     </form>
   );

@@ -393,7 +393,7 @@ describe("turn markers and the trigger card", () => {
       within(card).getByRole("button", { name: "Edit in /triggers" }),
     );
     expect(
-      await screen.findByRole("region", { name: "/triggers" }),
+      await screen.findByRole("dialog", { name: "Triggers" }),
     ).toBeVisible();
   });
 

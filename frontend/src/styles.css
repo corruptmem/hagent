@@ -1230,6 +1230,38 @@ button.explain-button {
   padding: 0;
 }
 
+/* The place of the chat turns while the first page loads (TASK-185): a
+   static outline of two turns, with no text and no motion. */
+.turns-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hg-space-6);
+  padding: var(--hg-space-4) 0;
+}
+
+.turns-skeleton-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hg-space-4);
+}
+
+.turns-skeleton .bone {
+  height: 14px;
+  border-radius: 7px;
+  background: var(--hg-color-neutral-tint);
+}
+
+.turns-skeleton .bone.op {
+  align-self: flex-end;
+  width: 40%;
+  height: 36px;
+  border-radius: 12px;
+}
+
+.turns-skeleton .bone.short {
+  width: 55%;
+}
+
 .spinner {
   flex: none;
   width: 20px;
@@ -1459,6 +1491,88 @@ fieldset .empty-state,
   border-radius: var(--hg-radius-card);
   background: var(--hg-color-surface);
   box-shadow: var(--hg-elevation-card);
+}
+
+/* The cards that replace a wide table on a phone and in the side panel of
+   the chat views (TASK-183): Triggers and Knowledge. Outputs has its own
+   cards (outputs.css). */
+.data-cards {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--hg-space-2);
+}
+
+.data-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--hg-color-border);
+  border-radius: 8px;
+  background: var(--hg-color-surface);
+}
+
+.data-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hg-space-2);
+  overflow-wrap: break-word;
+  min-width: 0;
+}
+
+.data-card-head > :first-child {
+  margin-right: auto;
+}
+
+.data-card-tags {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+}
+
+.data-card-main {
+  margin: 0;
+  overflow-wrap: break-word;
+  min-width: 0;
+}
+
+.data-card-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  gap: 2px 12px;
+  margin: 0;
+  font-size: 0.875rem;
+}
+
+.data-card-facts > div {
+  display: contents;
+}
+
+.data-card-facts dt {
+  color: var(--hg-color-text-muted);
+}
+
+.data-card-facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+
+/* At phone width a link in a card is a touch target of 44 px (TASK-106). */
+@media (max-width: 720px) {
+  .data-card a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
 }
 
 table.data {
@@ -4674,21 +4788,33 @@ main.main-chat .chat-thread {
   background: var(--hg-color-primary-tint);
 }
 
-/* A slash-command view: inline in the chat, or in a sheet. */
+/* A slash-command view (TASK-183): a side panel next to the chat in a
+ * wide window (SIDE_PANEL_QUERY in screens/chat/views.ts, 1000 px), a
+ * full-screen modal in a narrow one. The head stays at the top while the
+ * view scrolls, so the close button is always there. */
 .view-head {
+  position: sticky;
+  /* Above the raised controls of a view (Show raw: 2). */
+  z-index: 5;
+  top: 0;
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-bottom: var(--hg-space-2);
+  margin: 0 calc(-1 * var(--hg-space-4)) var(--hg-space-2);
+  padding: var(--hg-space-2) var(--hg-space-4);
+  border-bottom: 1px solid var(--hg-color-divider);
+  background: var(--hg-color-bg);
 }
 
 .view-head h2 {
+  flex: 1;
   margin: 0;
   font-size: var(--hg-font-size-l);
 }
 
-.view-head .meta {
-  flex: 1;
+/* The script moves the focus to the title; it is no control. */
+.view-head h2:focus {
+  outline: none;
 }
 
 .view-slash {
@@ -4696,32 +4822,47 @@ main.main-chat .chat-thread {
   font-family: var(--hg-font-family-code);
 }
 
-.chat-view {
-  max-height: 50vh;
-  margin: var(--hg-space-3) 0;
-  padding: var(--hg-space-3);
-  overflow-y: auto;
-  border: 1px solid var(--hg-color-border);
-  border-radius: 14px;
-  background: var(--hg-color-surface);
+.chat-layout.docked {
+  display: flex;
+  align-items: flex-start;
 }
 
-.sheet-scrim {
+.chat-layout.docked > .chat {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.chat-side {
+  position: sticky;
+  top: var(--hg-topbar-height);
+  flex: 0 0 clamp(420px, 42vw, 720px);
+  height: calc(100vh - var(--hg-topbar-height));
+  height: calc(100dvh - var(--hg-topbar-height));
+  padding: 0 var(--hg-space-4) var(--hg-space-4);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-left: 1px solid var(--hg-color-divider);
+  background: var(--hg-color-bg);
+}
+
+/* The views in the panel take their phone layout (@container rules). */
+.chat-side-body {
+  container-type: inline-size;
+}
+
+.view-modal {
   position: fixed;
   z-index: 30;
   inset: 0;
-  display: flex;
-  justify-content: flex-end;
-  background: var(--hg-scrim);
+  padding: 0 var(--hg-space-4)
+    calc(var(--hg-space-4) + env(safe-area-inset-bottom));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--hg-color-bg);
 }
 
-.sheet {
-  width: min(760px, 100vw);
-  height: 100%;
-  padding: var(--hg-space-4);
-  overflow-y: auto;
-  background: var(--hg-color-bg);
-  box-shadow: var(--hg-elevation-dialog);
+.view-modal > .view-head {
+  padding-top: calc(var(--hg-space-2) + env(safe-area-inset-top));
 }
 
 /* The segmented control of the report and the theme setting. */
@@ -5070,7 +5211,7 @@ button.marker-pill:hover {
 .marker-pill .chevron,
 .turn-steps-toggle .chevron {
   display: inline-flex;
-  transition: transform var(--hg-duration-fast);
+  transition: transform var(--hg-duration-fast) var(--hg-easing);
 }
 
 .marker-pill[aria-expanded="true"] .chevron,

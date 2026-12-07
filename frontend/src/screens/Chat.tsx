@@ -1,17 +1,28 @@
 import { useQuery } from "@tanstack/react-query";
+import { useAgentKind } from "../api/prefetch";
 import { agentQuery } from "../api/queries";
+import { useMediaQuery } from "../components/ui";
 import { Thread } from "./chat/Thread";
 import { Transcript } from "./chat/Transcript";
 import { ChatViewPanel } from "./chat/ChatViews";
 import { useChatAction } from "./chat/useChatAction";
-import type { ChatView, SlashCommand } from "./chat/views";
+import {
+  SIDE_PANEL_QUERY,
+  VIEW_TITLE,
+  type ChatView,
+  type SlashCommand,
+} from "./chat/views";
 
 /**
  * The chat with one agent (docs/api.md, "Chat"). Each agent has one chat.
  * A code agent shows its conversation turns (`Transcript`, TASK-72), a
  * pipeline agent its timeline (`Thread`). The slash commands of the
  * composer (TASK-161) open a view (`view`) or run an action. A view is
- * local to the operator: the chat sends nothing to the agent.
+ * local to the operator: the chat sends nothing to the agent. A wide
+ * window shows the view as a side panel next to the chat, a narrow one as
+ * a full-screen modal (TASK-183). The side panel leaves the focus in the
+ * composer, so a status region announces it. Escape in the composer
+ * closes the side panel when no slash palette is open.
  */
 export function Chat({
   agentId,
@@ -28,47 +39,81 @@ export function Chat({
 }) {
   const agent = useQuery(agentQuery(agentId));
   const off = agent.data ? !agent.data.enabled : false;
-  const code = agent.data?.definition.kind === "code";
+  // Send waits for the agent state: an off agent must not take a message
+  // in the round trip before the warning shows (TASK-185).
+  const agentLoading = !agent.data;
+  // A known kind shows the view before the agent request ends (TASK-185).
+  const { kind } = useAgentKind(agentId);
+  const code = kind === "code";
   const action = useChatAction(agentId);
+  const docked = useMediaQuery(SIDE_PANEL_QUERY);
   const onCommand = (command: SlashCommand) => {
     if (command.view) onView(command.view);
     else if (command.action) action.start(command.action);
   };
+  const panel = view ? (
+    <ChatViewPanel
+      agentId={agentId}
+      view={view}
+      docked={docked}
+      output={output}
+      onOutput={onOutput}
+      onClose={() => {
+        onView(null);
+      }}
+    />
+  ) : null;
   return (
-    <div className="chat">
-      {off ? (
-        <p className="warning-box chat-off" role="status">
-          The agent is off. Type <kbd>/enable</kbd> to turn it on.
-        </p>
-      ) : null}
-      {view ? (
-        <ChatViewPanel
-          agentId={agentId}
-          view={view}
-          output={output}
-          onOutput={onOutput}
-          onClose={() => {
-            onView(null);
-          }}
-        />
-      ) : null}
-      <div className="chat-status">{action.status}</div>
-      {/* Wait for the agent: the kind picks the view. */}
-      {!agent.data ? null : code ? (
-        <Transcript
-          key={agentId}
-          agentId={agentId}
-          disabled={off}
-          onCommand={onCommand}
-        />
-      ) : (
-        <Thread
-          key={agentId}
-          agentId={agentId}
-          disabled={off}
-          onCommand={onCommand}
-        />
-      )}
+    <div className={panel && docked ? "chat-layout docked" : "chat-layout"}>
+      <div
+        className="chat"
+        onKeyDown={(e) => {
+          // The palette marks its own Escape as handled.
+          if (
+            e.key !== "Escape" ||
+            e.defaultPrevented ||
+            !view ||
+            !docked ||
+            !(e.target instanceof Element) ||
+            !e.target.closest(".composer textarea")
+          )
+            return;
+          e.preventDefault();
+          onView(null);
+        }}
+      >
+        {off ? (
+          <p className="warning-box chat-off" role="status">
+            The agent is off. Type <kbd>/enable</kbd> to turn it on.
+          </p>
+        ) : null}
+        <div className="chat-status">{action.status}</div>
+        {/* Absolute (visually hidden), so the chat layout ignores it. */}
+        <span className="visually-hidden" role="status">
+          {view && docked
+            ? `${VIEW_TITLE[view]} is open in the side panel.`
+            : ""}
+        </span>
+        {/* Wait for the kind: it picks the view. */}
+        {!kind ? null : code ? (
+          <Transcript
+            key={agentId}
+            agentId={agentId}
+            disabled={off}
+            agentLoading={agentLoading}
+            onCommand={onCommand}
+          />
+        ) : (
+          <Thread
+            key={agentId}
+            agentId={agentId}
+            disabled={off}
+            agentLoading={agentLoading}
+            onCommand={onCommand}
+          />
+        )}
+      </div>
+      {panel}
     </div>
   );
 }

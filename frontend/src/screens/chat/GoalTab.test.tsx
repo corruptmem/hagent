@@ -73,7 +73,7 @@ describe("Goal tab", () => {
       within(criteria).getByText(/The heating stays on/),
     ).toBeInTheDocument();
     expect(within(goal).queryByRole("list", { name: "Plan steps" })).toBeNull();
-    expect(screen.getByRole("region", { name: "/goal" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Goal" })).toBeInTheDocument();
   });
 
   it("shows an empty state when the agent has no goal yet", async () => {

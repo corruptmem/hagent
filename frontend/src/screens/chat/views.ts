@@ -119,13 +119,14 @@ export const COMMANDS: SlashCommand[] = [
   },
 ];
 
-/** The views that open inline in the chat; the others open in a sheet. */
-export const INLINE_VIEWS: ReadonlySet<ChatView> = new Set([
-  "goal",
-  "plan",
-  "outputs",
-  "triggers",
-]);
+/**
+ * The window width from which a view opens as a side panel next to the
+ * chat (TASK-183). The chat needs about 560 px for its composer toolbar,
+ * the panel at least 420 px, and the panel border and the chat padding
+ * take the rest. Below this width a view opens as a full-screen modal.
+ * styles.css uses the same width (`.chat-side`).
+ */
+export const SIDE_PANEL_QUERY = "(min-width: 1000px)";
 
 export const VIEW_TITLE: Record<ChatView, string> = {
   goal: "Goal",

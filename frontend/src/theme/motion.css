@@ -1,0 +1,182 @@
+/*
+ * Motion (TASK-184): hover and press feedback, and short enter animations.
+ *
+ * Rules:
+ * - Each transition and animation takes its time from the motion tokens
+ *   (--hg-duration-fast, --hg-duration, --hg-easing). prefers-reduced-motion
+ *   sets the durations to 0 ms (tokens.css), so the motion stops.
+ * - An animation changes only opacity and the individual `translate` and
+ *   `scale` properties. It never sets `transform`: a virtual chat row
+ *   holds its position in its inline transform. No animation changes the
+ *   layout, so nothing moves the rows around it.
+ * - Only an element that is new animates. An element that mounts on open
+ *   (a popover, a menu, an open group) animates. A chat row animates only
+ *   with the `motion-enter` class, which `useFreshKeys` sets on a row that
+ *   arrived after the first load.
+ */
+
+@keyframes hg-enter {
+  from {
+    opacity: 0;
+    translate: 0 6px;
+  }
+}
+
+@keyframes hg-pop {
+  from {
+    opacity: 0;
+    scale: 0.97;
+  }
+}
+
+@keyframes hg-reveal {
+  from {
+    opacity: 0;
+    translate: 0 -4px;
+  }
+}
+
+@keyframes hg-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes hg-slide-in {
+  from {
+    opacity: 0;
+    translate: 24px 0;
+  }
+}
+
+/* ------------------------------------------------------------ Hover */
+
+/* Buttons: the colours, the shadow and the press scale move together. */
+button,
+.button {
+  transition-duration: var(--hg-duration-fast);
+  transition-property: background-color, border-color, color, box-shadow, scale;
+  transition-timing-function: var(--hg-easing);
+}
+
+/* Links, rows and menu items: the colours move. Zero specificity, so a
+ * rule with its own transition keeps it. */
+:where(
+  a,
+  summary,
+  .menu-item,
+  .slash-item,
+  table.data tbody tr,
+  .activity-row
+) {
+  transition-duration: var(--hg-duration-fast);
+  transition-property: background-color, color, text-decoration-color;
+  transition-timing-function: var(--hg-easing);
+}
+
+/* ------------------------------------------------------------ Press */
+
+/* A compact button shrinks a little while it is pressed. A row-wide
+ * button, a menu item and a text link do not: on a wide box the scale
+ * shows as a jump. */
+button:active:not(
+    :disabled,
+    .link,
+    .menu-item,
+    .slash-item,
+    .step-group-row,
+    .turn-steps-toggle,
+    .marker-pill,
+    .reply-line,
+    .pinned-bar-title,
+    .pin-reply-what,
+    .activity-bar
+  ),
+.button:active {
+  scale: 0.97;
+}
+
+/* A pressed row or menu item gets the stronger hover tint. */
+.menu-item:active,
+.slash-item:active,
+table.data tbody tr:active {
+  background-color: var(--hg-color-primary-tint-strong);
+}
+
+/* ------------------------------------------------------- Popovers */
+
+/* A popover, a menu, a toggletip and a dialog fade and grow in when they
+ * open. Each one mounts on open, so a keyframe is enough. */
+.menu-popover {
+  transform-origin: top left;
+  animation: hg-pop var(--hg-duration-fast) var(--hg-easing) backwards;
+}
+
+/* The slash palette opens above the message box. */
+.slash-palette {
+  transform-origin: bottom left;
+  animation: hg-pop var(--hg-duration-fast) var(--hg-easing) backwards;
+}
+
+/* The status popover opens above the composer. */
+.status-pop {
+  transform-origin: bottom right;
+  animation: hg-pop var(--hg-duration-fast) var(--hg-easing) backwards;
+}
+
+.explain-bubble {
+  animation: hg-fade var(--hg-duration-fast) var(--hg-easing) backwards;
+}
+
+.dialog-scrim {
+  animation: hg-fade var(--hg-duration) var(--hg-easing) backwards;
+}
+
+.dialog {
+  animation: hg-pop var(--hg-duration) var(--hg-easing) backwards;
+}
+
+/* The views of the slash commands (TASK-183): the side panel slides in
+   from the right, the full-screen modal fades in. Both change only
+   opacity and translate, so the chat next to the panel does not move. */
+.chat-side {
+  animation: hg-slide-in var(--hg-duration) var(--hg-easing) backwards;
+}
+
+.view-modal {
+  animation: hg-fade var(--hg-duration) var(--hg-easing) backwards;
+}
+
+/* ------------------------------------------------------------- Chat */
+
+/* A new chat row (see useFreshKeys) and a new reply text in a turn. */
+.motion-enter {
+  animation: hg-enter var(--hg-duration) var(--hg-easing) backwards;
+}
+
+/* ------------------------------------------------------ Disclosures */
+
+/* An open step bar, the calls of an open group, and a group that a
+ * running turn adds while the bar is open. The body mounts on open. The
+ * close is immediate: an exit animation would keep the closed content in
+ * the layout. */
+.turn-steps-body,
+.step-calls,
+.turn-steps.live .step-group {
+  animation: hg-reveal var(--hg-duration-fast) var(--hg-easing) backwards;
+}
+
+/* The content of a details element fades in when it opens. The selector
+ * matches only while the element is open, so a closed one costs nothing. */
+details[open] > summary ~ * {
+  animation: hg-reveal var(--hg-duration-fast) var(--hg-easing) backwards;
+}
+
+/* ---------------------------------------------------- Reduced motion */
+
+@media (prefers-reduced-motion: reduce) {
+  button:active,
+  .button:active {
+    scale: none;
+  }
+}
