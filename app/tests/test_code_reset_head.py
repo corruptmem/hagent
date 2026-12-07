@@ -36,12 +36,12 @@ from hagent_app.code.conversation import run_id
 from hagent_app.code.history import repair_head
 from helpers.reset_check import OK, reset_pairing
 from pydantic_ai.messages import (
+    InstructionDeltaPart,
     ModelMessage,
     ModelRequest,
     ModelResponse,
     OperatorSource,
     OperatorText,
-    SystemPromptPart,
     ToolCallPart,
     ToolReturnPart,
     UserPromptPart,
@@ -82,9 +82,12 @@ async def _saved(rig: Rig, agent: Any, turn: int) -> bool:
 
 
 async def test_turns_after_a_failed_tool_step_save_snapshots(
-    rig: Rig, monkeypatch: pytest.MonkeyPatch, reset_pairing: list[str]
+    rig: Rig,
+    monkeypatch: pytest.MonkeyPatch,
+    reset_pairing: list[str],
 ) -> None:
-    """AC1, AC2: the live sequence. Turn 1 fails after a tool step, turn 2
+    """AC1, AC2: the live sequence. Turn 1 fails after a tool step (the
+    provider fails at the next model request). Turn 2
     continues from its tool returns, and turns 3 and 4 reset the history
     before their first request. Each later turn saves a complete snapshot
     and continues from the turn before it."""
@@ -129,7 +132,7 @@ def _orphans() -> ModelRequest:
         parts=[
             ToolReturnPart("logs__errors", "[]", tool_call_id="a"),
             ToolReturnPart("logs__invocations", "[]", tool_call_id="b"),
-            SystemPromptPart("an instruction change"),
+            InstructionDeltaPart(id=None, content="an instruction change"),
         ]
     )
 
@@ -137,8 +140,8 @@ def _orphans() -> ModelRequest:
 def _live_shape() -> list[ModelMessage]:
     return [
         _orphans(),
-        ModelRequest(parts=[UserPromptPart("MESSAGE_2")], run_id="r1"),
         _notice(),
+        ModelRequest(parts=[UserPromptPart("MESSAGE_2")], run_id="r1"),
         ModelResponse(
             parts=[ToolCallPart("read_file", {}, tool_call_id="c")], run_id="r1"
         ),
@@ -160,7 +163,7 @@ def test_the_repair_removes_the_orphan_parts_of_the_head_only() -> None:
     assert cause is not None
     assert "message 0 (ModelRequest, run None" in cause
     assert "a (logs__errors) with no open call" in cause
-    assert [type(p).__name__ for p in repaired[0].parts] == ["SystemPromptPart"]
+    assert [type(p).__name__ for p in repaired[0].parts] == ["InstructionDeltaPart"]
     assert repaired[1:] == broken[1:]
     # A good history stays the same object list.
     assert repair_head(repaired) == (repaired, None)
@@ -185,7 +188,12 @@ async def test_a_turn_repairs_a_stored_head_and_saves_snapshots_again(
 ) -> None:
     """Task item 3: a stored snapshot with the live head. The next turn
     removes the orphan returns, logs it once, saves a complete snapshot,
-    and keeps the rest of the history."""
+    and keeps the rest of the history.
+
+    ``StepPersistence`` saves a complete snapshot only of a history that
+    keeps the tool pairing, so the live store holds no such snapshot: the
+    live break came from the reset in each turn. The test writes the
+    snapshot directly to prove the guard."""
     agent = await rig.agent()
     assert (await rig.turn(agent, _chat("first"))).ok
     store = rig.runner.store(agent.id)

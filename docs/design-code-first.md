@@ -2240,8 +2240,9 @@ holds the runner. The app binds it to the wake service at start.
     When a turn loads a snapshot whose head (the messages before the first
     notice) breaks the tool pairing, the app removes the parts with no
     pair from the head before the turn (`repair_head`), and logs a
-    warning once for the turn. A break after the head stays: it has
-    another cause. A turn that ends ok with no complete snapshot logs an
+    warning once for the turn. This is a guard only: a complete snapshot
+    already keeps the tool pairing, so `StepPersistence` never stores such
+    a head. A break after the head stays: it has another cause. A turn that ends ok with no complete snapshot logs an
     error, and the chat shows the note `snapshot_missing` with the first
     break (TASK-207).
     The order after each reset is the same: the prompts of the current
