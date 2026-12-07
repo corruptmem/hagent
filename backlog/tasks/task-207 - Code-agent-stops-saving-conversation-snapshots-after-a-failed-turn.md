@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 18:14'
-updated_date: '2026-12-07 18:54'
+updated_date: '2026-12-07 19:07'
 labels:
   - bug
   - app
@@ -39,6 +39,8 @@ Live 2026-12-07: turn 815 of one code agent failed at 13:29 with a pydantic Vali
 5. State the recovery of the live agent; tests for each part; changelog fragment; report.
 
 6. Round 2: the reset head (clean_head in _with_run_head), the load guard repair_head, the reset invariant fixture helpers/reset_check, design 11.3 and 19.1.
+
+Round 3 (review findings): S1 check the in-memory run history with is_provider_valid; the store check reads only snapshot file names and the state field (no message validation). S2 race test through the public async store API, plus a check that each overridden private method exists on FileStepStore. S3 remove repair_head and its field, log helper, tests and doc sentences. N1-N6: clean_head docstring, note cause text, stale fixture name, fixture in conftest for test_code_* modules, design 11.3 wrap and split, clean_head before the run_id check.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -59,4 +61,11 @@ Round 2 (281c696a and the next commit):
 - repair_head: a guard at history load. A complete snapshot already keeps the pairing, so it does not fire for the live agent.
 - helpers.reset_check.reset_pairing checks each reset in 8 reset-path test modules.
 - Tests: 374 passed over 13 modules (reset, cold reset, compaction, cache prefix, conversation, transcript, capabilities, snapshot loss). ruff and strict mypy pass.
+
+Round 3 (4cfd8f9f):
+- S1: _check_snapshot checks the in-memory run history with is_provider_valid first; a break gives pairing_break as the cause with no store read. If the history keeps the pairing, LockedFileStepStore.complete_snapshot_saved reads only the snapshot file names and the state from the first 4 KiB of each file (the harness writes state before messages); another layout falls back to a JSON parse, never to message validation. The cause with no break reads 'unknown (the history keeps the tool pairing)'.
+- S2: test_the_public_store_api_takes_the_lock (append_event vs append_event / list_events, record_tool_effect vs get_tool_effect, through the async API from two tasks; the unlocked cases fail with 'EOF while parsing') and test_each_overridden_method_exists_in_the_harness.
+- S3: repair_head, _History.repaired, _log_repair, their tests and the design 11.3 guard sentences removed. The live-head test now checks clean_head.
+- N1 clean_head docstring; N2 note cause; N3 module docstring; N4 the reset_pairing fixture is in conftest.py for each test_code_* module (helpers.reset_check.check_resets); N5 design 11.3 split; N6 _with_run_head runs clean_head when run_id is None.
+- Tests: all test_code_* modules and test_changelog: 1672 passed, 7 skipped (root or template only). ruff and strict mypy pass.
 <!-- SECTION:NOTES:END -->
