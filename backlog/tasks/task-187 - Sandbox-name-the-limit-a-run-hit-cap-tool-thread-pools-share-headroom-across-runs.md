@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 01:48'
-updated_date: '2026-12-07 02:14'
+updated_date: '2026-12-07 02:45'
 labels:
   - sandbox
   - code-agents
@@ -46,4 +46,15 @@ Code agents saw 'fork: retry: Resource temporarily unavailable', BlockingIOError
 
 <!-- SECTION:NOTES:BEGIN -->
 Implemented in ac26ef05. Notes: sandbox/notes.py (constant wording per limit). Hints: rg panic, OpenBLAS, Python thread texts, process hint also on exit 0. Launcher samples the process tree (tasks, RssAnon) every 0.5 s; run_memory_mb is now the private memory bound of a run and no longer lowers processes; default processes 128, range 1 to 1024. THREAD_ENV for every run; test runs cap rg via a config file in /tmp. Sandbox.uid_lock: workspace runs, commands and one-off workers of one UID take turns, with a wait note; scratch runs keep a separate lock namespace (rule fast path). Commands reserve the worker allowance; the worker holds room for one command. Tests: touched files pass (836 passed, 10 skipped: root-only or template env). Frontend npm run check passes. Not moved to Done: the lead reviews.
+
+Round 2 (review fixes, commit df607218):
+- B1: the launcher counts RssAnon + VmSwap. A sampler thread samples each run every 0.1 s and kills the chain itself, off the event loop. Defaults: processes 48, run_memory_mb 2048. The kernel bound of a run stays processes x memory_mb of address space (48 GiB); no K rule, because K = 4 gives 8 tasks again. The host guard is TASK-189.
+- S1: on exit 0 only the spawn texts give a process hint. Hint notes say probably.
+- S2: the worker guard stops a worker above worker.processes threads. A command reserves exactly the worker allowance.
+- S3: rg config text corrected (a missing file gives a warning, not a failure).
+- S4: rule runs use the outer UID key <agent>/rule. SCRATCH_LOCK is gone.
+- S5: a run waits at most its wall time for the UID lock, then fails with sandbox_busy.
+- S6: a code agent has no analysis workspace, so sandbox.run refuses it (unavailable) before a run. A test pins it.
+- Nits: Limits.processes 48, UID locks pruned, a memory stop is not reported as killed.
+- The worker address space follows run_memory_mb, so the default worker goes from 4096 to 2048 MiB.
 <!-- SECTION:NOTES:END -->
