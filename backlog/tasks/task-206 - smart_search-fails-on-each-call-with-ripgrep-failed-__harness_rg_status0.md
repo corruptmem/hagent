@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 17:27'
-updated_date: '2026-12-07 17:40'
+updated_date: '2026-12-07 17:53'
 labels:
   - bug
   - tools
@@ -43,4 +43,6 @@ Live tool statistics (2026-12-07): all 76 smart_search calls of code agents sinc
 
 <!-- SECTION:NOTES:BEGIN -->
 Reproduced with app/tests/test_code_smart_search.py on the unfixed code: smart_search returned 'ripgrep failed: <hagent_data source="stderr">__harness_rg_status=0 </hagent_data>', the live string. Cause: fa31d5fd (2026-12-01, release 0.5.12) framed the output of each turn-workspace command. Fixed with a raw runner for the run workspace and a framed workspace for Shell only. search_files and find_files run on RepoFiles (no run method), and grep_tool_result reads the LocalFileOverflowStore: neither uses the rg status path.
+
+Round 2 (2cbb946b): a raw run at a sandbox limit other than wall_time raises WorkspaceError with the limit name; at the output limit the message asks for a smaller directory. Raw runs have an output limit of 1 MiB (RAW_OUTPUT_KB): measured paths average 30 to 70 bytes, so 10,000 entries need up to about 0.7 MiB. The turn workspace maps StoreError and ToolUnavailableError to WorkspaceError with the code.
 <!-- SECTION:NOTES:END -->
