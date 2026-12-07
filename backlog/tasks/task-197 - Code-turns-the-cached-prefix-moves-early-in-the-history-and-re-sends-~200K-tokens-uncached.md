@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 10:18'
-updated_date: '2026-12-07 10:50'
+updated_date: '2026-12-07 15:10'
 labels:
   - bug
 dependencies: []
@@ -50,4 +50,6 @@ Stable on the wire (no in-place change): many tool calls, parallel calls, run_co
 Deliberate: prune_tool_result (from the pruned result), search_tools (tool definitions change: whole request), goal change between turns (system message 1: whole request after the tools), resets.
 Live ~30K fixed-point busts (about 80 events): no in-app cause in the rig. Best explanation (docs, unverified live): OpenRouter serves requests of one conversation from different upstreams (Anthropic, Bedrock, Vertex): separate caches, and Opus 5.5 thinking blocks of one account are dropped on another, which moves the cached prefix to the first foreign block. Fix: OpenRouter session_id hagent-<agent ID> (sticky from the first request). Verification without code: provider_details.downstream_provider of each response in the snapshot and compacted-steps.jsonl of a busting turn.
 Validation: tests/test_code_cache_prefix.py (5 tests; 2 fail on the old code), test_code_reset updated; 892 tests of the touched areas passed (one unrelated timing flake in test_code_chat passed on rerun); ruff and mypy clean on touched files.
+
+Live 2026-12-07 after 0.5.62 (11:10-15:09 UTC): 28 CacheBustWarnings in 545 OpenRouter calls (5.1%), about 2.04M tokens re-sent. 0.5.60 (06:27-09:50): 26 in 311 (8.4%). 0.5.61: 2 in 185 (1.1%). No session_id errors. The fixed read point stays (34,318 / 34,7xx / 17,410). 14:22-14:29: 14 consecutive requests read exactly 34,318 while the prefix grew, so content after that point changes on each request (upstream switching would give some hits). Next: log per-message hashes of consecutive requests at a bust to find the changing part. Separate bug: turn 815 of the heating agent failed at 13:29:47 with ValidationError, a partial JSON line in the event log during the idempotency-key check.
 <!-- SECTION:NOTES:END -->
