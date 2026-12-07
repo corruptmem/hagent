@@ -2243,7 +2243,11 @@ holds the runner. The app binds it to the wake service at start.
       the last request of the conversation that wrote or read the cache:
       the request of the newest response in the history (`last_answer_at`,
       as for TASK-90 and TASK-99). After a cache expiry compaction, that
-      is the compaction request.
+      is the compaction response: no request precedes it.
+    - A failed or cancelled turn leaves no complete snapshot, so its
+      requests are not in the history. The reference time is then earlier
+      than the real last request. The error goes towards an extra reset,
+      never towards a missed reset.
     - Cause `expired`: the cache window of the chat model
       (`models.cache_lifetime`, else the provider default) passed since
       the reference time. A request counts as cold 30 seconds before the
@@ -2260,32 +2264,44 @@ holds the runner. The app binds it to the wake service at start.
       shows the notice as the compaction marker, so the operator sees the
       cause. The reset gets the span and the usage correction of the
       automatic reset, and the notice number counts it with the other
-      resets. The app logs each cold reset.
+      resets. The span has the strategy name of the automatic reset
+      (`ResetCompaction`), so a trace query on that name counts the cold
+      resets too. The span attribute `hagent.cold_cache_reset.cause` gives
+      the cause. The app logs each cold reset.
     - No reset when the history holds no response (a new conversation, a
       helper agent, a sub-agent), when the reset would remove nothing,
       or when the history has no new response since the newest reset. The
       cache expiry compaction run gets no check: it starts inside the
       window by design.
     - Not covered: a model with no known cache lifetime (no cache, the
-      lifetime `none`, or a lifetime with no known length): the app cannot tell a cold
-      request, so it never resets there. A change of the reasoning effort
-      only: OpenAI keeps the cache, and the app does not know the rule of
-      each provider. The switch to the refusal fallback model inside a
-      request (`WarmFallback`): it happens after the check. A change of the
-      instructions or the tool definitions: the app keeps no fingerprint
-      of the previous request. A provider that drops a cache early (for
-      example under load). A retry wait above the margin (an OpenRouter
-      in-flight wait can last 120 seconds).
-    - A trigger with the period of the cache lifetime (for example an
-      hourly check-in with a 1 hour cache) fires at fixed times. The gap
-      between two turns is the period, less the time from the fire to the
-      last request of the previous turn, plus the time from the next fire
-      to its first request. When the previous turn ended less than about
-      30 seconds after its first request, the gap reaches the margin or
-      the window, and the next turn resets. Then the cache is cold or
-      expires within seconds, so the reset is correct. A turn with a few
-      tool calls ends later and keeps the cache warm. A period that is
-      shorter than the lifetime by a few minutes always reads the cache.
+      lifetime `none`, or a lifetime with no known length). The app cannot
+      tell a cold request, so it never resets there. A change of the
+      reasoning effort only: OpenAI keeps the cache, and the app does not
+      know the rule of each provider. The switch to the refusal fallback
+      model inside a request (`WarmFallback`): it happens after the check.
+      The refusal fallback window: `WarmFallback` keeps the fallback model
+      for its own window, but the check uses the window of the chat model.
+      When the chat window is shorter, the check resets while the fallback
+      cache is still warm. The reset is not necessary, and it breaks the
+      warm fallback cache. When the chat window is longer, the request
+      goes back to the chat model inside its window, with no reset. The
+      chat model never cached the turns of the fallback, so that request
+      misses part of the cache. A change of the instructions or the tool
+      definitions: the app keeps no fingerprint of the previous request.
+      A provider that drops a cache early (for example under load). A
+      retry wait above the margin (an OpenRouter in-flight wait can last
+      120 seconds).
+    - A trigger with the period of the cache lifetime fires at fixed
+      times. An example is an hourly check-in with a 1 hour cache. The gap
+      between two turns starts with the period. Subtract the time from the
+      fire to the last request of the previous turn. Add the time from the
+      next fire to its first request. Sometimes the previous turn ends
+      less than about 30 seconds after its first request. Then the gap
+      reaches the margin or the window, and the next turn resets. The
+      cache is cold or expires within seconds, so the reset is correct. A
+      turn with a few tool calls ends later and keeps the cache warm. A
+      period that is shorter than the lifetime by a few minutes always
+      reads the cache.
     - The setting `capabilities.cold_cache_reset` (default on) turns it
       off.
   - After a reset that left more than 0.6 of the effective limit
@@ -2520,13 +2536,16 @@ holds the runner. The app binds it to the wake service at start.
     compacted context of 20,000 tokens), and the longest cache lifetime of
     the request form (a cached read, but a dearer write for each cache
     write of a turn). The app compacts only when the compaction reads the
-    conversation cache and costs less than nothing. Since TASK-194 a cold
-    request resets first, with no model call, so no option pays a
-    compaction on a cold cache. The option nothing is then higher than
-    the real cost: the next turn writes the cache for the reset shape,
-    not for the whole context. The app keeps the higher number, so the
-    warm compaction still runs (open question for the operator). Only the provider
-    compaction (`NativeCompaction`, OpenAI Responses) reads that cache.
+    conversation cache and costs less than nothing. With the cold cache
+    reset on (TASK-194), a cold request resets first, with no model call.
+    The option nothing is then higher than the real cost: the next turn
+    writes the cache for the reset shape, not for the whole context. The
+    app keeps the full write, so the warm compaction still runs. With the
+    cold cache reset off, or with no known cache lifetime, the next turn
+    does not reset. At the effective limit of the turns, it compacts on a
+    cold cache, and the option nothing prices that compaction. Only the
+    provider compaction (`NativeCompaction`, OpenAI Responses) reads that
+    cache.
     The summary path sends a new prompt to the model of the job
     `compaction`, so its
     timing saves nothing, and the app never runs it before the expiry. The

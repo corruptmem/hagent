@@ -8,6 +8,7 @@ clock moves the time: no test sleeps or calls a provider.
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -19,6 +20,7 @@ from hagent_app.code.cold_reset import (
     known_window,
 )
 from hagent_app.code.refusal import last_answer_at
+from hagent_app.code.transcript import build_parts
 from hagent_app.code.wakes import Wake
 from hagent_app.providers.cache import CacheUse
 from pydantic_ai.messages import (
@@ -197,15 +199,21 @@ async def _two_turns(
 
 @pytest.mark.parametrize("reason", ["chat", "trigger"])
 async def test_an_expired_cache_resets_before_the_first_request(
-    rig: Rig, monkeypatch: pytest.MonkeyPatch, reason: str
+    rig: Rig,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    reason: str,
 ) -> None:
     """AC1, AC2, AC4: a chat turn and a trigger turn after the expiry reset
     before their first request. The notice gives the cause, and the old
-    prompt is gone."""
+    prompt is gone. The app logs the reset, and the transcript shows it."""
     _install(rig, monkeypatch)
     agent = await rig.agent(capabilities=_on())
     second = _chat("second") if reason == "chat" else _scheduled()
+    caplog.set_level(logging.INFO, logger="hagent_app.code.cold_reset")
     sent = await _two_turns(rig, agent, timedelta(hours=2), second)
+    [logged] = [r.getMessage() for r in caplog.records if "cold cache" in r.message]
+    assert f"code agent {agent.id}: cold cache reset (expired)" in logged
     [notice] = _notices(sent)
     assert notice.startswith(CAUSE_TEXT["expired"])
     assert "work log" in notice
@@ -213,6 +221,8 @@ async def test_an_expired_cache_resets_before_the_first_request(
     # The snapshot keeps the notice, so the transcript shows the cause.
     history = await rig.runner.history(agent.id)
     assert _notices(history.messages) == [notice]
+    [marker] = [p for p in build_parts(history.messages) if p["kind"] == "compaction"]
+    assert (marker["source"], marker["text"]) == ("reset", notice)
 
 
 async def test_a_warm_cache_does_not_reset(
@@ -249,11 +259,19 @@ async def test_a_model_change_resets(rig: Rig, monkeypatch: pytest.MonkeyPatch) 
     _install(rig, monkeypatch)
     agent = await rig.agent(capabilities=_on())
     choice = {"provider": "openai", "model": "big-model", "reasoning_effort": "high"}
-    sent = await _two_turns(
-        rig, agent, timedelta(seconds=0), _chat("second", model=choice)
-    )
+    await _first_turn(rig, agent)
+    # The second turn calls one tool: two requests.
+    rig.script.reply = _tool_then_done
+    start = len(rig.script.requests)
+    outcome = await rig.turn(agent, _chat("second", model=choice))
+    assert outcome.ok, outcome.error
+    assert len(rig.script.requests) - start == 2
+    sent, then = _first_request(rig, start), _first_request(rig, start + 1)
     [notice] = _notices(sent)
     assert notice.startswith(CAUSE_TEXT["model_changed"])
+    # The second request has the same single notice: no second reset.
+    assert _notices(then) == [notice]
+    rig.script.reply = lambda _m, _i: _text("done")
     # A third turn on the same model reads the cache of that model.
     start = len(rig.script.requests)
     outcome = await rig.turn(agent, _chat("third", model=choice))
@@ -324,9 +342,39 @@ async def test_a_turn_after_the_cache_expiry_compaction_does_not_reset(
     assert outcome.ok, outcome.error
     sent = _first_request(rig, start)
     assert _notices(sent) == []
-    assert any(
+    assert _compacted(sent)
+
+
+async def test_a_reset_after_the_compaction_with_nothing_to_remove_is_skipped(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review S3: after the cache expiry compaction (TASK-99), the cache
+    expires too. The history is the compaction response and the new prompt.
+    The reset would remove the compaction item and nothing else, so the turn
+    does not reset and keeps the item."""
+    _install(rig, monkeypatch)
+    agent = await rig.agent(
+        capabilities=_on(native_compaction=True, cache_expiry_compaction=True)
+    )
+    await _first_turn(rig, agent)
+    await _after(rig, agent, timedelta(minutes=28))
+    plan = await rig.runner.cache_plan(agent)
+    assert plan is not None
+    assert await rig.runner.compact_before_expiry(agent, plan) == "compacted"
+    await _after(rig, agent, timedelta(hours=2))
+    start = len(rig.script.requests)
+    outcome = await rig.turn(agent, _chat("second"))
+    assert outcome.ok, outcome.error
+    sent = _first_request(rig, start)
+    assert _notices(sent) == []
+    assert _compacted(sent)
+
+
+def _compacted(messages: list[ModelMessage]) -> bool:
+    """Whether ``messages`` hold a compaction item (TASK-99)."""
+    return any(
         isinstance(p, CompactionPart)
-        for m in sent
+        for m in messages
         if isinstance(m, ModelResponse)
         for p in m.parts
     )

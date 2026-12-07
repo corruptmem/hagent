@@ -2101,7 +2101,14 @@ class ConversationRunner:
         due, expires = due_window(found.last_answer, lifetime_window(metered.cache))
         if not in_window(self.parts.now(), due, expires):
             return None
-        priced = await self._priced(agent.id, metered, found)
+        # With no cold cache reset (TASK-194), the next turn at the target
+        # compacts on a cold cache: the cost model prices that compaction.
+        target = (
+            self._limit(agent, model)
+            if self._cold(agent, model, found.model) is None
+            else None
+        )
+        priced = await self._priced(agent.id, metered, found, target)
         native = agent.definition.capabilities.native_compaction
         reads_cache = native and supports_native_compaction(model)
         if priced is None or not decide(priced, reads_cache=reads_cache):
@@ -2124,10 +2131,16 @@ class ConversationRunner:
         return model
 
     async def _priced(
-        self, agent_id: str, metered: MeteredModel, found: _Expiry
+        self,
+        agent_id: str,
+        metered: MeteredModel,
+        found: _Expiry,
+        target: int | None,
     ) -> Costs | None:
         """The cost model of ``found`` with the prices of the chat model, or
-        ``None`` for a model with no price or no cache lifetime."""
+        ``None`` for a model with no price or no cache lifetime. ``target``
+        is the effective limit of the turns (``_limit``) when the next turn
+        gets no cold cache reset, else ``None`` (``precompaction.costs``)."""
         cache = metered.cache
         if cache is None:
             return None
@@ -2150,6 +2163,7 @@ class ConversationRunner:
                 entry=self.parts.cache_table().entry(provider, name),
                 context=found.context,
                 turn_writes=int(writes),
+                target=target,
             )
         except PriceUnknownError:
             return None

@@ -389,7 +389,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "capabilities.cold_cache_reset": {
     label: "Reset before a cold request",
-    help: "Code agents only. Before a model request that would not read the prompt cache of the conversation, the app clears the history down to the current turn. This happens after the cache expired or when the turn runs on another model. The reset makes no model call, and the agent finds its earlier work in its work log. The chat shows the reset with its cause. On by default.",
+    help: "Code agents only. Before a model request that would not read the prompt cache of the conversation, the app clears the older history. This happens after the cache expired or when the turn runs on another model. The reset makes no model call, and the agent finds its earlier work in its work log. The chat shows the reset with its cause. On by default.",
   },
   "capabilities.memory": {
     label: "Memory notebook",

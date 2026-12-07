@@ -26,6 +26,7 @@ from hagent_app.code.context import AUTO_COMPACTION_FRACTION, FALLBACK_CONTEXT_W
 from hagent_app.code.conversation import (
     _SHAPE_EXCLUDED,
     _SHAPE_FIELDS,
+    ConversationRunner,
     _TurnShapes,
     run_id,
 )
@@ -76,7 +77,9 @@ TARGET = int(FALLBACK_CONTEXT_WINDOW * AUTO_COMPACTION_FRACTION)
 # ------------------------------------------------------------ cost model
 
 
-def _luna_costs(context: int, writes: int = 100_000) -> Costs:
+def _luna_costs(
+    context: int, writes: int = 100_000, target: int | None = None
+) -> Costs:
     table = CacheTable()
     entry = table.entry(*LUNA)
     use = table.resolve(*LUNA, None)
@@ -88,6 +91,7 @@ def _luna_costs(context: int, writes: int = 100_000) -> Costs:
         entry=entry,
         context=context,
         turn_writes=writes,
+        target=target,
     )
 
 
@@ -100,15 +104,26 @@ def test_the_cost_model_compacts_a_large_history_only() -> None:
     large = _luna_costs(45_000)
     assert large.compact < large.nothing
     assert decide(large, reads_cache=True)
-    # TASK-194: a cold request resets with no model call, so at the target
-    # the option ``nothing`` is a cache write as below it.
-    full = _luna_costs(TARGET)
-    write = PriceTable().cost(
-        *LUNA,
-        TokenUsage(input_tokens=TARGET, cache_write_tokens=TARGET),
-        CacheTable().resolve(*LUNA, None),
+    # With no cold cache reset, at the target the next turn compacts on a
+    # cold cache: more to save.
+    full = _luna_costs(TARGET, target=TARGET)
+    assert full.nothing - full.compact > large.nothing - large.compact
+    # With the cold cache reset (TASK-194, no target), a cold request resets
+    # with no model call: ``nothing`` is the full cache write.
+    assert _luna_costs(TARGET).nothing == _write_all(TARGET)
+
+
+def _write_all(context: int) -> Decimal:
+    """The price of a cache write of ``context`` tokens on luna."""
+    return (
+        PriceTable()
+        .cost(
+            *LUNA,
+            TokenUsage(input_tokens=context, cache_write_tokens=context),
+            CacheTable().resolve(*LUNA, None),
+        )
+        .usd
     )
-    assert full.nothing == write.usd
 
 
 def test_the_summary_path_never_compacts_before_the_expiry() -> None:
@@ -533,6 +548,34 @@ async def test_the_setting_turns_the_compaction_off(
     assert (await rig.turn(agent)).ok
     await _clock_at(rig, agent, timedelta(minutes=28))
     assert await rig.runner.cache_plan(agent) is None
+
+
+@pytest.mark.parametrize("cold", [True, False])
+async def test_the_plan_prices_a_cold_compaction_only_with_no_cold_reset(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, cold: bool
+) -> None:
+    """TASK-194 review S1: with the cold cache reset on, the next turn
+    resets on a cold cache, so ``nothing`` is the full cache write. With
+    the setting off, a context at the target makes the next turn compact on
+    a cold cache, and the plan prices that compaction."""
+    _install(rig, monkeypatch)
+    # A target below the context of the fake provider (CONTEXT).
+    limit = CONTEXT - 5000
+    monkeypatch.setattr(ConversationRunner, "_limit", lambda *_a: limit)
+    agent = await rig.agent(
+        capabilities=_caps(cache_expiry_compaction=True, cold_cache_reset=cold)
+    )
+    assert (await rig.turn(agent)).ok
+    await _clock_at(rig, agent, timedelta(minutes=28))
+    plan = await rig.runner.cache_plan(agent)
+    assert plan is not None
+    assert plan.context >= limit
+    if cold:
+        assert plan.costs.nothing == _write_all(plan.context)
+    else:
+        expected = _luna_costs(plan.context, target=limit).nothing
+        assert plan.costs.nothing == expected
+        assert expected > _write_all(plan.context)
 
 
 async def test_a_model_without_provider_compaction_gets_no_plan(

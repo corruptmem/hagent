@@ -33,7 +33,8 @@ It does not reset:
 The reset is the reset of the turn: the same notice, the same kept
 messages, the focus carry and the steps file. The notice starts with one
 sentence that gives the cause, so the transcript shows it. The reset gets
-the same span and the same usage correction as the automatic reset.
+the same span (strategy ``ResetCompaction``) and the same usage correction
+as the automatic reset. The span attribute ``SPAN_CAUSE`` gives the cause.
 """
 
 from __future__ import annotations
@@ -52,6 +53,7 @@ from pydantic_ai_harness.compaction._shared import (
     estimate_token_count,
     find_safe_cutoff,
     record_compaction_reclaim,
+    record_span_attributes,
 )
 
 from hagent_app.code.compaction_steps import turn_notice
@@ -82,6 +84,10 @@ _LOG = logging.getLogger(__name__)
 MARGIN = timedelta(seconds=30)
 
 Cause = Literal["expired", "model_changed"]
+
+# The span attribute of a cold reset that gives the cause. The span has the
+# strategy name of the automatic reset (``ResetCompaction``).
+SPAN_CAUSE = "hagent.cold_cache_reset.cause"
 
 # The sentence that starts the notice of a cold reset, for each cause.
 CAUSE_TEXT: dict[Cause, str] = {
@@ -178,11 +184,18 @@ class ColdCacheReset(AbstractCapability[None]):
             return request_context
         strategy = replace(self.reset, notice=cause_notice(cause))
         request_ctx = context_for_request(ctx, request_context)
+
+        async def compact() -> list[ModelMessage]:
+            record_span_attributes({SPAN_CAUSE: cause})
+            return await strategy.compact(messages, request_ctx)
+
+        # The strategy name of the automatic reset, so that a trace query on
+        # it counts the cold resets too. The span attribute gives the cause.
         compacted = await compact_with_span(
             request_ctx,
-            strategy="ColdCacheReset",
+            strategy="ResetCompaction",
             messages=messages,
-            compact=lambda: strategy.compact(messages, request_ctx),
+            compact=compact,
             tokenizer=strategy.tokenizer,
         )
         if compacted is messages:
@@ -207,6 +220,7 @@ class ColdCacheReset(AbstractCapability[None]):
 __all__ = [
     "CAUSE_TEXT",
     "MARGIN",
+    "SPAN_CAUSE",
     "Cause",
     "ColdCacheReset",
     "cause_notice",

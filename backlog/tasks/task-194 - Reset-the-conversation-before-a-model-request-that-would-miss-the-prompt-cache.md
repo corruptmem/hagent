@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 09:13'
-updated_date: '2026-12-07 09:30'
+updated_date: '2026-12-07 09:44'
 labels:
   - feature
 dependencies: []
@@ -46,4 +46,6 @@ A code agent conversation that resumes after its prompt cache expired pays a ful
 
 <!-- SECTION:NOTES:BEGIN -->
 Built code/cold_reset.py (ColdCacheReset): a before_model_request check on each request of a turn; causes expired (last_answer_at + cache window - 30 s margin) and model_changed (META_MODEL provider/model of the previous run, first request of the run only). Runs the turn StepsResetCompaction as a strategy with a cause sentence in the notice. Not on the cache expiry compaction run; not for a model with no known cache lifetime. Flag capabilities.cold_cache_reset. precompaction.costs: cold-cache compaction branch and the target argument removed. Tests: app/tests/test_code_cold_reset.py (13).
+
+Review round 2: the cost model of TASK-99 keeps the cold-compaction branch (argument target) only when the turn gets no cold reset (setting off, or no known cache lifetime). With the cold reset on, the option nothing stays the full cache write (open question 1 settled). The cold reset span uses the strategy name ResetCompaction and the attribute hagent.cold_cache_reset.cause. New tests: cost model with and without the cold reset, one reset per model change in a turn with two requests, no reset after the cache expiry compaction with nothing to remove, log line and transcript marker. Reasoning effort on Anthropic models (review N4) is a separate task.
 <!-- SECTION:NOTES:END -->
