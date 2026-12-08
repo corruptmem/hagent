@@ -4,6 +4,7 @@ title: Pipeline turn compaction target is unreachable and warns on each request
 status: To Do
 assignee: []
 created_date: '2026-12-02 15:48'
+updated_date: '2026-12-08 16:56'
 labels:
   - compaction
 dependencies: []
@@ -23,3 +24,9 @@ Live evidence 2026-12-02: the app log shows 670 TieredCompaction warnings in 2 h
 - [ ] #1 The cause of the unreachable target is found and recorded
 - [ ] #2 A pipeline turn with a long history does not log a warning on each request (test)
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-08 backlog review: archived. No pipeline agent runs on the installation since the heating switch, and TASK-82 plans the retirement of pipeline agents.
+<!-- SECTION:NOTES:END -->

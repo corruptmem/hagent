@@ -4,6 +4,7 @@ title: Bound change and package request intake per agent
 status: To Do
 assignee: []
 created_date: '2026-12-01 10:07'
+updated_date: '2026-12-08 16:55'
 labels:
   - code-first
   - safety
@@ -24,3 +25,9 @@ Follow-ups from the TASK-66.9 reviews. N2: the intake stores each changed reques
 - [ ] #2 The restart recovery runs before the intake connects, or skips requests started after app start
 - [ ] #3 _decide changes a row only from the expected status and sends the decision and notice only when it did
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-08 backlog review: archived. TASK-159 removed change requests and package requests, so the intake that this task bounds no longer exists.
+<!-- SECTION:NOTES:END -->

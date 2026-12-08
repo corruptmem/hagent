@@ -4,11 +4,10 @@ title: Migrate the heating controller agent to a code agent
 status: To Do
 assignee: []
 created_date: '2026-11-28 04:40'
-updated_date: '2026-11-30 15:23'
+updated_date: '2026-12-08 16:56'
 labels:
   - code-first
 dependencies:
-  - TASK-66.12
   - TASK-66.11
 documentation:
   - docs/design-code-first.md
@@ -31,3 +30,9 @@ Port the live heating controller pipeline agent to a new code agent and switch o
 - [ ] #3 The old agent stays off, not deleted, for 14 days after the switch
 - [ ] #4 No personal names, entity IDs or home details enter this repository
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-08 backlog review: archived. The heating controller runs live as a code agent, and no pipeline agent is left on the installation. The switch happened outside this task, so its criteria were not tracked here.
+<!-- SECTION:NOTES:END -->

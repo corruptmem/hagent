@@ -4,12 +4,11 @@ title: 'Brain storage: delta log per step, no app-authored brain commits'
 status: To Do
 assignee: []
 created_date: '2026-12-07 16:00'
-updated_date: '2026-12-07 16:01'
+updated_date: '2026-12-08 16:56'
 labels:
   - performance
   - app
-dependencies:
-  - TASK-193
+dependencies: []
 priority: high
 ordinal: 243000
 ---

@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 02:33'
-updated_date: '2026-12-07 09:31'
+updated_date: '2026-12-08 16:57'
 labels:
   - performance
   - app
@@ -56,4 +56,6 @@ Live check after 0.5.60 (2026-12-07): app RSS 242 MB at 03:11, 382 MB at 04:12, 
 06:31 UTC: app RSS 405 MB plus 7 MB swap (about 22 MB per hour since 04:30, against about 280 MB per hour before 0.5.60). No loop stall since 03:11; max lag 0.48 s. Host swap 1396/1888 MB, almost all outside the app.
 
 09:31 UTC (6 h 20 min after restart): app RSS 445 MB plus 4 MB swap. Growth rate: 22 MB/h (04:30-06:31), 12 MB/h (06:31-09:31). From 03:11: +207 MB, so AC3 (within 100 MB over 6 h) is not met strictly; after the first-hour warm-up (04:30 onwards) +82 MB over 5 h. No loop stall since 03:11, max lag 0.48 s. Next step if growth continues: a native heap report (malloc_info / smaps_rollup of the app) in diagnostics.
+
+2026-12-08 backlog review: AC3 not met: after 21.7 h on 0.5.65 the main process has RSS 623 MB plus 229 MB swap (start about 240 MB). The container uses 1.65 GB (anon 731 MB, file 757 MB).
 <!-- SECTION:NOTES:END -->

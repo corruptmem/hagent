@@ -1,11 +1,11 @@
 ---
 id: TASK-206
 title: 'smart_search fails on each call with ''ripgrep failed: __harness_rg_status=0'''
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-07 17:27'
-updated_date: '2026-12-07 17:53'
+updated_date: '2026-12-08 16:55'
 labels:
   - bug
   - tools
@@ -25,7 +25,7 @@ Live tool statistics (2026-12-07): all 76 smart_search calls of code agents sinc
 - [ ] #1 smart_search returns ranked results for a natural-language query on a real repository tree through the production sandbox backend (RepoWorkspace / run path), with a test that fails on the current code
 - [ ] #2 No match, a bad directory and a ripgrep error each give a clear result, not a false failure
 - [ ] #3 Other harness tools that use the same rg/status path (search_files, grep_tool_result, find_files) are checked for the same bug
-- [ ] #4 Live check after deploy: smart_search calls of code agents succeed
+- [x] #4 Live check after deploy: smart_search calls of code agents succeed
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -45,4 +45,12 @@ Live tool statistics (2026-12-07): all 76 smart_search calls of code agents sinc
 Reproduced with app/tests/test_code_smart_search.py on the unfixed code: smart_search returned 'ripgrep failed: <hagent_data source="stderr">__harness_rg_status=0 </hagent_data>', the live string. Cause: fa31d5fd (2026-12-01, release 0.5.12) framed the output of each turn-workspace command. Fixed with a raw runner for the run workspace and a framed workspace for Shell only. search_files and find_files run on RepoFiles (no run method), and grep_tool_result reads the LocalFileOverflowStore: neither uses the rg status path.
 
 Round 2 (2cbb946b): a raw run at a sandbox limit other than wall_time raises WorkspaceError with the limit name; at the output limit the message asks for a smaller directory. Raw runs have an output limit of 1 MiB (RAW_OUTPUT_KB): measured paths average 30 to 70 bytes, so 10,000 entries need up to about 0.7 MiB. The turn workspace maps StoreError and ToolUnavailableError to WorkspaceError with the code.
+
+2026-12-08 backlog review: live check on 0.5.65: 63 code turns since 2026-12-07 19:15 UTC made 4 smart_search calls. All 4 returned results; none had 'ripgrep failed'.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Fixed the framed output of the turn workspace that broke the ripgrep status of smart_search. Verified by test_code_smart_search.py and by 4 successful live smart_search calls after the deploy.
+<!-- SECTION:FINAL_SUMMARY:END -->

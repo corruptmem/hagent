@@ -4,6 +4,7 @@ title: 'App: find and fix event-loop stalls of seconds'
 status: To Do
 assignee: []
 created_date: '2026-12-07 02:03'
+updated_date: '2026-12-08 16:57'
 labels:
   - performance
   - app
@@ -24,3 +25,9 @@ The app main loop stalls for seconds (2 s on 2026-12-07 01:09, 13.6 s on 2026-12
 - [ ] #3 Under a realistic load test no loop stall is above 250 ms; the watchdog shows no stall above 2 s for 24 h live
 - [ ] #4 Tests cover the change
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-08 backlog review: 21.7 h on 0.5.65 with no stall above 2 s; max lag 0.94 s. AC3 (no stall above 250 ms under load) is not proven.
+<!-- SECTION:NOTES:END -->

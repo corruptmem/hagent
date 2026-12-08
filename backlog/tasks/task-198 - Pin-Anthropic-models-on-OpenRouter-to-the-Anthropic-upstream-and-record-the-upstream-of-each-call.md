@@ -3,11 +3,11 @@ id: TASK-198
 title: >-
   Pin Anthropic models on OpenRouter to the Anthropic upstream and record the
   upstream of each call
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-07 15:41'
-updated_date: '2026-12-07 15:59'
+updated_date: '2026-12-08 16:55'
 labels:
   - cache
 dependencies:
@@ -24,11 +24,11 @@ Live trace of TASK-197 (turn 821 of a code agent, 2026-12-07): two consecutive c
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 OpenRouter calls of anthropic/* models send provider routing order [anthropic] with allow_fallbacks false, through the Pydantic AI setting openrouter_provider
-- [ ] #2 Other models and other providers get no routing change
-- [ ] #3 A setting turns the pin off without a release
-- [ ] #4 Each provider call records the upstream provider name that OpenRouter returns, and the inspect API shows it
-- [ ] #5 Tests cover the request body and the recorded upstream; docs and changelog updated
+- [x] #1 OpenRouter calls of anthropic/* models send provider routing order [anthropic] with allow_fallbacks false, through the Pydantic AI setting openrouter_provider
+- [x] #2 Other models and other providers get no routing change
+- [x] #3 A setting turns the pin off without a release
+- [x] #4 Each provider call records the upstream provider name that OpenRouter returns, and the inspect API shows it
+- [x] #5 Tests cover the request body and the recorded upstream; docs and changelog updated
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -55,4 +55,12 @@ Round 2 (review fixes):
 - The decisions API (/api/alpha/decisions) stays unpinned. It is the Jev decision endpoint. It does not serve anthropic/* chat models, and the cache problem of TASK-197 does not apply to it.
 - Added tests for the upstream of a failed stream and of an unstreamed call.
 - docs/api.md and the help text now say that a change applies from the next turn of each agent, and that a turn in progress keeps the old routing.
+
+2026-12-08 backlog review: live check: 775 of 775 Opus code_turn calls since 2026-12-07 17:00 UTC have upstream 'Anthropic' in the inspect API. Tests (test_providers_upstream.py, the wire test in test_code_cache_prefix.py, test_settings, test_inspect) passed in the merge check; release 0.5.63 carries the change and the changelog entry.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+OpenRouter calls of anthropic/* models go to the Anthropic upstream only (setting openrouter_anthropic_first_party), and each provider call records its upstream. Verified live: all 775 Opus turn calls since the deploy show upstream Anthropic.
+<!-- SECTION:FINAL_SUMMARY:END -->

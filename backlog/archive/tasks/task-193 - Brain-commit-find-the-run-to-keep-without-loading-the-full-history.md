@@ -4,7 +4,7 @@ title: 'Brain commit: find the run to keep without loading the full history'
 status: To Do
 assignee: []
 created_date: '2026-12-07 03:01'
-updated_date: '2026-12-07 16:01'
+updated_date: '2026-12-08 16:56'
 labels:
   - performance
   - app
@@ -31,4 +31,6 @@ ConversationRunner._commit_brain calls _newest_complete (code/conversation.py ~1
 Folded into TASK-200 (brain storage redesign).
 
 Status note: not done; TASK-200 AC4 covers it. Close with TASK-200.
+
+2026-12-08 backlog review: archived as a duplicate. TASK-200 AC4 covers it.
 <!-- SECTION:NOTES:END -->

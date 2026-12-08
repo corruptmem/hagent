@@ -4,7 +4,7 @@ title: Shared skill repository
 status: To Do
 assignee: []
 created_date: '2026-11-28 04:39'
-updated_date: '2026-12-02 12:21'
+updated_date: '2026-12-08 16:55'
 labels:
   - code-first
 dependencies:
@@ -35,4 +35,6 @@ Move shared skills into one shared git repository that each code agent reads rea
 
 <!-- SECTION:NOTES:BEGIN -->
 TASK-115 (2026-12-02) replaces the operator-edited shared repository with a skill library that ships with the app (skills-library/), served read-only to code agents through a third harness Skills source, with a per-agent selection (definition field library_skills) and a default set (setting library_skills_default). ADR: docs/decisions/2026-12-02-ship-the-skill-library-with-the-app.md. A private skill of the same name wins (AC #4 covered by the TASK-115 turn test). The export of the old pipeline shared skills (AC #2) is not done; pipeline agents keep reading shared skills as today. The lead decides whether to close this task or keep it for the export.
+
+2026-12-08 backlog review: archived. TASK-115 replaced the shared skill repository with the skill library that ships with the app.
 <!-- SECTION:NOTES:END -->

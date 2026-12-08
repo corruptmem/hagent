@@ -4,9 +4,10 @@ title: Integration sends approval notifications to the exact phone
 status: To Do
 assignee: []
 created_date: '2026-12-03 01:28'
+updated_date: '2026-12-08 16:56'
 labels: []
 dependencies: []
-priority: medium
+priority: low
 type: feature
 ordinal: 183000
 ---
@@ -22,3 +23,9 @@ Follow-up from TASK-138. The app sends approval notifications through notify.mob
 - [ ] #1 Approvals reach each phone of the approver by HA user, also when two phones share a name
 - [ ] #2 No webhook ID or token leaves HA Core; tests on both HA Core versions
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-08 backlog review: TASK-159 removed approvals. The phone path now carries only pin notices. Two phones with the same name are refused safely, so this is low priority.
+<!-- SECTION:NOTES:END -->

@@ -4,7 +4,7 @@ title: Repository index and search
 status: To Do
 assignee: []
 created_date: '2026-11-28 04:39'
-updated_date: '2026-11-28 20:13'
+updated_date: '2026-12-08 16:56'
 labels:
   - code-first
 dependencies:
@@ -32,3 +32,9 @@ Index the text files of each code agent repository in the existing hybrid search
 - [ ] #5 A test with a hostile symlink and a hard link in the tree proves that the app reads no file outside the tree (design section 5.4) (indexer)
 - [ ] #6 The conversation tool search of a code agent goes through the tool executor, and a test proves that an out-of-scope call never reaches another agent's tree, records or turns (moved from TASK-66.8 AC8)
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-08 backlog review: archived. The harness search tools (smart_search, search_files, find_files) search the repository tree, and search_conversation_history searches turns. A separate embedding index of the tree is not needed.
+<!-- SECTION:NOTES:END -->

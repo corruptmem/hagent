@@ -4,6 +4,7 @@ title: Management UI for code agents
 status: To Do
 assignee: []
 created_date: '2026-11-28 04:39'
+updated_date: '2026-12-08 16:56'
 labels:
   - code-first
 dependencies:
@@ -30,3 +31,9 @@ Show code agents in the management UI: create a code agent, the repository (file
 - [ ] #3 The operator can clear a fix-attempt block for one fingerprint
 - [ ] #4 The UI shows the commit and dirty flag of each invocation
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-08 backlog review: archived. TASK-159 removed the pending requests and their approve/edit/reject actions (AC2). Its subtasks are done, and later UI tasks (TASK-161, TASK-183 to TASK-185) built the code agent screens.
+<!-- SECTION:NOTES:END -->

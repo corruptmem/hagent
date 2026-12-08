@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 10:18'
-updated_date: '2026-12-07 15:12'
+updated_date: '2026-12-08 16:57'
 labels:
   - bug
 dependencies: []
@@ -54,4 +54,6 @@ Validation: tests/test_code_cache_prefix.py (5 tests; 2 fail on the old code), t
 Live 2026-12-07 after 0.5.62 (11:10-15:09 UTC): 28 CacheBustWarnings in 545 OpenRouter calls (5.1%), about 2.04M tokens re-sent. 0.5.60 (06:27-09:50): 26 in 311 (8.4%). 0.5.61: 2 in 185 (1.1%). No session_id errors. The fixed read point stays (34,318 / 34,7xx / 17,410). 14:22-14:29: 14 consecutive requests read exactly 34,318 while the prefix grew, so content after that point changes on each request (upstream switching would give some hits). Next: log per-message hashes of consecutive requests at a bust to find the changing part. Separate bug: turn 815 of the heating agent failed at 13:29:47 with ValidationError, a partial JSON line in the event log during the idempotency-key check.
 
 Correction from the provider calls of Climate Fusion turn 821 (14:14-14:30, $25.98, 162 calls): the misses fit two or more upstream caches, not an in-place change. Calls 63-73: each miss reads exactly the prefix that a non-adjacent earlier call established (69 reads 115,389 = call 64 input 111,484 + its output; 71 reads 173,836 = call 68; 73 reads 210,590 = call 70), and the calls in between hit each other. Calls 111-113 read 34,318, then call 114 reads 108,811 = call 113's prefix. An in-place change cannot give these hits. So the session_id in 0.5.62 does not keep the upstream. The inspect data has no upstream name (OpenRouter returns it in the response, hagent does not record it). Only the newest request snapshot of a turn is kept, so the request bodies cannot be diffed after the fact. Also seen: two automatic resets within 71 s (calls 62 and 74), the history grew about 18K tokens per request in between.
+
+2026-12-08 backlog review: cache busts continue with the Anthropic pin (TASK-198). Since 2026-12-07 17:00 UTC: 60 busts in 922 follow-on calls; about 4.9M tokens rewritten (about 37 of 82 USD). On a big miss the read falls back to a fixed prefix (34,320 or 39,591 tokens). Calls alternate between 59 and 60 uncached tail tokens; the 59-token calls miss. Suspect: breakpoint placement with tool-result collapse and the 20-block lookback, or a mid-turn note that changes an earlier block.
 <!-- SECTION:NOTES:END -->
