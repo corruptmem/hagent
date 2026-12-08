@@ -4,7 +4,7 @@ title: Harness interface and registry; move the code and pipeline runtimes behin
 status: In Progress
 assignee: []
 created_date: '2026-12-08 18:05'
-updated_date: '2026-12-08 20:35'
+updated_date: '2026-12-08 20:57'
 labels:
   - harness
   - app
@@ -49,4 +49,6 @@ Define the harness interface (describe, validate definition, provision, start, s
 
 <!-- SECTION:NOTES:BEGIN -->
 Harness package app/src/hagent_app/harness: descriptors + features (leaf), runtime protocol Harness/HarnessRun, per-router HarnessRuntimes. Router hands each invocation to the harness of its agent; CodeHarness in code/harness.py; the pipeline path stays in the router as _run_pipeline until TASK-208.2. All surface kind checks now ask features; code-harness components ask CODE.owns. Kind field: str validated against the registry, same literal_error and same JSON schema. Fake third harness test: tests/test_harness_fake.py. design.md 6.3 added. Left: pipeline path move (TASK-208.2), descriptor API for the frontend (TASK-208.3), conversation wake delivery behind the interface.
+
+Review (r208): approve. Lead fixed S1 (unbound harness kind refuses with harness_unavailable, test) and S3 (tests/test_no_kind_checks.py). Follow-ups recorded on TASK-208.2, 208.3 and 210.3.
 <!-- SECTION:NOTES:END -->
