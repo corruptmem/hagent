@@ -1,15 +1,16 @@
 ---
 id: TASK-192
 title: 'App: memory leak of brain file bytes in the brain commit'
-status: To Do
+status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 02:33'
-updated_date: '2026-12-08 17:21'
+updated_date: '2026-12-08 17:28'
 labels:
   - performance
   - app
   - bug
+  - observing
 dependencies: []
 priority: high
 ordinal: 235000
@@ -60,4 +61,6 @@ Live check after 0.5.60 (2026-12-07): app RSS 242 MB at 03:11, 382 MB at 04:12, 
 2026-12-08 backlog review: AC3 not met: after 21.7 h on 0.5.65 the main process has RSS 623 MB plus 229 MB swap (start about 240 MB). The container uses 1.65 GB (anon 731 MB, file 757 MB).
 
 2026-12-08 backlog review: back to To Do: the shipped fixes did not stop the growth (see the note above), so the task needs more work, not only observation.
+
+2026-12-08 backlog review: correction: In Progress, label observing. The next step waits for more live memory data (RSS, swap and tracemalloc growth over time) before more work.
 <!-- SECTION:NOTES:END -->

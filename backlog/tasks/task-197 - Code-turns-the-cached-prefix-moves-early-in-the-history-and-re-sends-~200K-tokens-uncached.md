@@ -3,13 +3,14 @@ id: TASK-197
 title: >-
   Code turns: the cached prefix moves early in the history and re-sends ~200K
   tokens uncached
-status: To Do
+status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-07 10:18'
-updated_date: '2026-12-08 17:21'
+updated_date: '2026-12-08 17:28'
 labels:
   - bug
+  - observing
 dependencies: []
 priority: high
 ordinal: 240000
@@ -58,4 +59,6 @@ Correction from the provider calls of Climate Fusion turn 821 (14:14-14:30, $25.
 2026-12-08 backlog review: cache busts continue with the Anthropic pin (TASK-198). Since 2026-12-07 17:00 UTC: 60 busts in 922 follow-on calls; about 4.9M tokens rewritten (about 37 of 82 USD). On a big miss the read falls back to a fixed prefix (34,320 or 39,591 tokens). Calls alternate between 59 and 60 uncached tail tokens; the 59-token calls miss. Suspect: breakpoint placement with tool-result collapse and the 20-block lookback, or a mid-turn note that changes an earlier block.
 
 2026-12-08 backlog review: back to To Do: the shipped fixes and the Anthropic pin did not stop the busts (see the note above), so the task needs more work, not only observation.
+
+2026-12-08 backlog review: correction: In Progress, label observing. The next step waits for more live call data (cache reads and writes per call) to pin down the remaining busts before more work.
 <!-- SECTION:NOTES:END -->

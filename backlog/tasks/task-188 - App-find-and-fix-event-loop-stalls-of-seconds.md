@@ -1,13 +1,14 @@
 ---
 id: TASK-188
 title: 'App: find and fix event-loop stalls of seconds'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-07 02:03'
-updated_date: '2026-12-08 16:57'
+updated_date: '2026-12-08 17:28'
 labels:
   - performance
   - app
+  - observing
 dependencies: []
 ordinal: 231000
 ---
@@ -30,4 +31,6 @@ The app main loop stalls for seconds (2 s on 2026-12-07 01:09, 13.6 s on 2026-12
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-08 backlog review: 21.7 h on 0.5.65 with no stall above 2 s; max lag 0.94 s. AC3 (no stall above 250 ms under load) is not proven.
+
+2026-12-08 backlog review: In Progress, label observing. The watchdog (TASK-180) records the stack of each stall above 2 s. AC1 waits for a recorded long stall.
 <!-- SECTION:NOTES:END -->
