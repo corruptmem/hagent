@@ -4,7 +4,7 @@ title: Long code turns cost grows with the square of the step count
 status: Done
 assignee: []
 created_date: '2026-12-01 22:03'
-updated_date: '2026-12-01 23:40'
+updated_date: '2026-12-08 13:40'
 labels: []
 dependencies: []
 priority: medium
@@ -24,6 +24,12 @@ TASK-95 found that test_code_memory::test_a_long_turn_fits_in_the_default_tool_c
 - [ ] #2 A fix or configuration makes the per-step cost independent of turn length, or an upstream issue is filed with a minimal reproduction
 - [ ] #3 A test bounds the cost of a long turn
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-08: deleted the unmerged branch task-97. Its partial fix (commit 83192a01, private harness overrides, about 10 % faster) stays rejected.
+<!-- SECTION:NOTES:END -->
 
 ## Final Summary
 

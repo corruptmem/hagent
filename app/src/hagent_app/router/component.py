@@ -300,7 +300,8 @@ class CodeRunner(Protocol):
         on_taken: Callable[[], None] | None = None,
     ) -> CodeChatLike:
         """Wait for the reply of the turn. Call ``on_held`` each time the
-        budget holds the message in the pending wake, and ``on_taken`` each
+        budget or a provider wait (TASK-169) holds the message in the
+        pending wake, and ``on_taken`` each
         time a turn takes the held message (TASK-151)."""
         ...
 
@@ -1285,9 +1286,10 @@ class RouterComponent:
 
     def _release(self, job: _Job) -> None:
         """Free the lane of a running chat message of a code agent that the
-        budget holds (TASK-151). The message keeps its place in the pending
-        wake of the agent, so the next message starts after it in the same
-        order. A flagged message can then start an operator turn. The job
+        budget or a provider wait holds (TASK-151, TASK-169). The message
+        keeps its place in the pending wake of the agent, so the next
+        message starts after it in the same order. In a budget hold, a
+        flagged message can then start an operator turn. The job
         stays in ``running``, so a stop or a cancel still finds it."""
         if job.released or self._stopping:
             return

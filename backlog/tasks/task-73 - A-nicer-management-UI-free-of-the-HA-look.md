@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-30 00:10'
-updated_date: '2026-11-30 09:13'
+updated_date: '2026-12-08 13:40'
 labels:
   - frontend
 dependencies: []
@@ -111,6 +111,8 @@ Problems found in the before capture:
 - Open: the agent tab row still scrolls sideways at 390 px. It shows the active tab.
 
 Screenshots before and after (164 each, light/dark, 390/1440 px) are kept outside the repo in the operator's worktree folder task-73-screens. mise run check on impl2 passed (462 frontend tests) and smoke-app passed for 0.5.7.
+
+2026-12-08: deleted the screenshot folder task-73-screens. Later UI tasks replaced these screens.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

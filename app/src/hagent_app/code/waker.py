@@ -177,7 +177,9 @@ conversation turn only for them:
   joins any turn that starts with it. A held message keeps its place
   in the pending wake, so the held messages run in their order when the
   budget is free. A later flagged message reaches the waker and starts an
-  operator turn.
+  operator turn. A provider wait (``PROVIDER_HELD``) starts no operator
+  turn: no turn starts before ``retry_at``. The later messages join the
+  next turn after ``retry_at``.
 
 With the setting ``code_agents`` off, each intake and each timer does
 nothing, and ``blocked`` returns nothing. ``blocked`` lists the

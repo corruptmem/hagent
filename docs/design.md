@@ -1241,14 +1241,16 @@ wake of the agent (TASK-151). The pending wake is the list of reasons for
 the next turn of a code agent. A held message stays `running` in the
 router, but it frees the chat queue. The next message then reaches the
 pending wake after it, so the held messages keep their order. A later
-message with the operator flag can start an operator turn (section 17).
-When a turn takes a held message, the message holds the chat queue again.
+message with the operator flag can start an operator turn (section 17)
+during a budget hold. During a provider wait, no turn starts before the
+time of the next try, also no operator turn. When a turn takes a held
+message, the message holds the chat queue again.
 A message that arrives after the budget is free, but before the turn of
 the held messages starts (at most one tick), can join that turn, as a
 message joins any turn that starts with it. A held message without the
 operator flag never refuses a flagged message: the chat queue bounds the
 held messages of each kind separately. The chat shows a held message as waiting
-for the budget.
+for the budget or for the provider.
 
 Changes to rules, triggers and the definition take effect between
 invocations, never during one. An invocation uses the versions that were
