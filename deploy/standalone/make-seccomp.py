@@ -22,13 +22,14 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 SOURCE = Path("/usr/share/containers/seccomp.json")
 TARGET = Path("/etc/hagent/seccomp.json")
 NAMES = ("sethostname",)
 
 
-def allow(profile: dict) -> dict:
+def allow(profile: dict[str, Any]) -> dict[str, Any]:
     """Remove NAMES from each rule and add one rule that allows them."""
     rules = []
     for rule in profile["syscalls"]:

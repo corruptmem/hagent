@@ -113,11 +113,18 @@ def test_the_app_removes_the_token_from_its_environment(
     out = io.StringIO()
     handler = logging.StreamHandler(out)
     root.addHandler(handler)
+    # _main changes the root level and wraps the formatter of each root
+    # handler. Restore both, so that later tests see the old logging.
+    level = root.level
+    formatters = [(h, h.formatter) for h in root.handlers]
     try:
         asyncio.run(app_main._main())
         logging.getLogger("hagent_app.test").warning("token %s", TOKEN)
     finally:
         root.removeHandler(handler)
+        root.setLevel(level)
+        for each, formatter in formatters:
+            each.setFormatter(formatter)
     assert seen["token"] == TOKEN
     environ = seen["environ"]
     assert isinstance(environ, dict)

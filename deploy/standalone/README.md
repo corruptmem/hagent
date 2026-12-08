@@ -52,8 +52,12 @@ The guide uses rootful Podman with a Quadlet unit, not Docker:
   restart cannot stop the app.
 - A Quadlet file is a short systemd unit. `journalctl -u hagent` shows the
   app log, and systemd restarts the app after a failure.
-- Debian 13 ships Podman 5.4 in its own archive. Docker needs a third-party
-  package source.
+- Debian 13 ships Podman 5.4 in its main archive.
+
+Podman has one cost. Its default seccomp profile refuses a system call that
+the code sandbox needs, so step 2 makes a profile for the app. The default
+profile of Docker allows that call. Debian 13 also ships Docker
+(`docker.io`), and Docker does not need this step.
 
 The app runs as root in the container, the same as in an app install. The
 code sandbox gives each agent its own UID from 200000 up. A rootless
