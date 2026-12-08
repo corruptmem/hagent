@@ -4,6 +4,7 @@ title: 'UI: harness descriptors drive the agent tabs and definition fields'
 status: To Do
 assignee: []
 created_date: '2026-12-08 18:06'
+updated_date: '2026-12-08 20:56'
 labels:
   - harness
   - frontend
@@ -28,3 +29,9 @@ Add an API route that lists the harness descriptors (kind, label, definition fie
 - [ ] #2 The code and pipeline agent screens look and work as before (frontend tests unchanged)
 - [ ] #3 docs/api.md documents the descriptor route
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+From the 208.1 review: replace the four definition-field features (operator_instructions, shadow_mode, library_skills, job_models) with a definition_fields set on the descriptor; serve the definition JSON schema with the descriptors (the kind enum is computed once at import); reword definition errors that name 'code agents' (agents/definition.py, agents/store.py).
+<!-- SECTION:NOTES:END -->

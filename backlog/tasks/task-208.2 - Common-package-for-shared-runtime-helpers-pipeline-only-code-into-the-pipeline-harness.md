@@ -6,6 +6,7 @@ title: >-
 status: To Do
 assignee: []
 created_date: '2026-12-08 18:06'
+updated_date: '2026-12-08 20:56'
 labels:
   - harness
   - app
@@ -30,3 +31,9 @@ Move the helpers that code agents take from turns/ (tool call records, model fac
 - [ ] #2 The pipeline-only packages live under the pipeline harness; the full suite passes unchanged
 - [ ] #3 A test fails when a harness package imports another harness package
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+From the 208.1 review: move HA_WAIT_SECONDS out of router.component (code/harness.py imports it inside a function to avoid a cycle); the pipeline run (_run_pipeline) still lives in the router.
+<!-- SECTION:NOTES:END -->

@@ -4,6 +4,7 @@ title: Harness interface and registry; move the code and pipeline runtimes behin
 status: To Do
 assignee: []
 created_date: '2026-12-08 18:05'
+updated_date: '2026-12-08 20:56'
 labels:
   - harness
   - app
@@ -29,3 +30,9 @@ Define the harness interface (describe, validate definition, provision, start, s
 - [ ] #3 A test registers a fake third harness and runs an agent of it through the surface (wake, chat, stop) with no surface change
 - [ ] #4 docs/design.md describes the surface and the harness interface
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Review (r208): approve. Lead fixed S1 (unbound harness kind refuses with harness_unavailable, test) and S3 (tests/test_no_kind_checks.py). Follow-ups recorded on TASK-208.2, 208.3 and 210.3.
+<!-- SECTION:NOTES:END -->
