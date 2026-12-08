@@ -68,6 +68,7 @@ from hagent_app.code.repo_workspace import (
 )
 from hagent_app.code.test_runs import TestRunError
 from hagent_app.code.tree_workspace import ROOT, check_file, tree_path
+from hagent_app.harness.descriptor import Feature, has
 from hagent_app.repos.brain import refuses_agent_write_parts
 from hagent_app.tools.base import (
     Args,
@@ -187,7 +188,7 @@ class _HarnessTool(Tool):
     harness_name: ClassVar[str]
 
     def available(self, definition: AgentDefinition) -> bool:
-        return definition.kind == "code"
+        return has(definition, Feature.REPOSITORY)
 
     async def shadow_action(
         self, ctx: ToolContext, env: ToolEnv, prepared: Prepared

@@ -32,6 +32,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 from hagent_app.agents.service import AgentReader
+from hagent_app.harness.descriptor import Feature, has
 from hagent_app.repos.api import RepoApi
 from hagent_app.repos.service import ROOT_DIR, RepoService
 from hagent_app.sandbox.service import SandboxUids
@@ -101,7 +102,7 @@ class ReposComponent:
             self._unsubscribe = self._events.subscribe(self._on_change)
         agents = await AgentReader(ctx.db).list_agents()
         for agent in agents:
-            if agent.definition.kind == "code":
+            if has(agent.definition, Feature.REPOSITORY):
                 self._schedule(agent.id)
         self.start_timer()
 
@@ -177,7 +178,7 @@ class ReposComponent:
         limit = self._git_warning_mb() * MIB
         done: list[str] = []
         for agent in await AgentReader(service.database).list_agents():
-            if agent.definition.kind != "code":
+            if not has(agent.definition, Feature.REPOSITORY):
                 continue
             try:
                 if await self._maintain_one(service, agent.id, now, quiet=quiet):

@@ -50,6 +50,7 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from hagent_app.agents.store import find_agent
+from hagent_app.harness.descriptor import Feature, has
 from hagent_app.http.errors import ApiError, json_response
 from hagent_app.outputs import history, store
 from hagent_app.outputs.overview import LinkState
@@ -727,7 +728,7 @@ class OutputsComponent:
                 raise StoreError("agent_not_found", "the agent is gone")
             rows = store.list_for(conn, agent_id)
             required: Mapping[str, int] = {}
-            if agent.definition.kind == "code":
+            if has(agent.definition, Feature.DECLARATIONS):
                 last = get_last_valid(conn, agent_id)
                 if last is not None:
                     required = last.required_outputs

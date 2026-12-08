@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from hagent_app.agents import Agent
+from hagent_app.harness.descriptor import Feature, has
 from hagent_app.router.models import InvocationRequest, InvocationResult
 from hagent_app.turns.models import Attachment
 
@@ -321,7 +322,7 @@ def agent_snapshot(  # noqa: PLR0913
         snapshot["outputs"] = list(outputs)
         if devices is not None:
             snapshot["devices"] = [dict(d) for d in devices]
-    if definition.kind == "code":
+    if has(definition, Feature.CONVERSATION):
         snapshot["blocked"] = list(blocked)
     if inputs is not None:
         snapshot["inputs"] = list(inputs)
@@ -329,7 +330,7 @@ def agent_snapshot(  # noqa: PLR0913
         snapshot["budgets"] = [dict(b) for b in budgets]
     for key, value in (durations or {}).items():
         snapshot[key] = None if value is None else dict(value)
-    if pins is not None and definition.kind == "code":
+    if pins is not None and has(definition, Feature.PINS):
         snapshot[PINS] = dict(pins)
     return snapshot
 

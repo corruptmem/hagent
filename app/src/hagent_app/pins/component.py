@@ -34,6 +34,7 @@ from aiohttp import web
 
 from hagent_app.agents import Agent, AgentReader
 from hagent_app.code import turn_rows
+from hagent_app.harness.descriptor import Feature, has
 from hagent_app.http.errors import ApiError
 from hagent_app.pins import store
 from hagent_app.pins.notify import HaPinNotifier, PinNotice, PinNotifier, PinTargets
@@ -193,7 +194,7 @@ class PinsComponent:
         if self._reader is None:
             raise ApiError(503, "not_ready", "the pins do not run yet")
         agent = await self._reader.get(agent_id)
-        if agent is None or agent.definition.kind != "code":
+        if agent is None or not has(agent.definition, Feature.PINS):
             raise ApiError(404, "agent_not_found", "no code agent with this ID")
         return agent
 

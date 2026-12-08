@@ -65,6 +65,7 @@ from pydantic_ai.framing import register_tag, wrap
 
 from hagent_app.code.contract import invocation_data, invocation_kind
 from hagent_app.code.oneoff import OneOffError
+from hagent_app.harness.descriptor import Feature, has
 from hagent_app.inputs.component import current_values
 from hagent_app.repos import agent_git
 from hagent_app.repos.agent_git import AgentGitError
@@ -227,7 +228,7 @@ class _TurnTool(Tool):
     frame_output: ClassVar[bool] = True
 
     def available(self, definition: AgentDefinition) -> bool:
-        return definition.kind == "code"
+        return has(definition, Feature.CONVERSATION)
 
     async def shadow_action(
         self, ctx: ToolContext, env: ToolEnv, prepared: Prepared

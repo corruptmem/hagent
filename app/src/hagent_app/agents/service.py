@@ -27,6 +27,7 @@ from hagent_app.agents.models import (
     ResetKeep,
     StoreChoice,
 )
+from hagent_app.harness.descriptor import Feature, has
 from hagent_app.http.events import ChangeEvents
 from hagent_app.skills_library import known_names
 from hagent_app.storage import Database
@@ -169,7 +170,7 @@ class AgentService:
 
     def _require_kind(self, definition: AgentDefinition) -> None:
         """Raise ``CodeAgentsOffError`` for a new code agent with the flag off."""
-        if definition.kind == "code" and not (
+        if has(definition, Feature.OPT_IN) and not (
             self._code_agents is not None and self._code_agents()
         ):
             msg = "the setting code_agents is off, so the app makes no code agents"
@@ -240,7 +241,10 @@ class AgentService:
         """A new or reset code agent with no ``library_skills`` gets the
         installation default set (TASK-115), without the names that the
         library does not have. An empty list stays empty."""
-        if definition.kind != "code" or definition.library_skills is not None:
+        if (
+            not has(definition, Feature.LIBRARY_SKILLS)
+            or definition.library_skills is not None
+        ):
             return definition
         names = self._library_default() if self._library_default else ()
         # A stored default set can name a skill that a later release

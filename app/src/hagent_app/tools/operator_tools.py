@@ -22,6 +22,7 @@ from typing import Any
 from pydantic import Field, JsonValue
 
 from hagent_app.agents.definition import AgentDefinition
+from hagent_app.harness.descriptor import Feature, has
 from hagent_app.tools.base import Args, Prepared, Tool, ToolContext, ToolEnv
 from hagent_app.tools.scope import ScopeDeniedError
 
@@ -63,7 +64,7 @@ class _Retired(Tool):
     message = ""
 
     def available(self, definition: AgentDefinition) -> bool:
-        return definition.kind == "code"
+        return has(definition, Feature.CLIENT_LIBRARY)
 
     async def authorize(self, ctx: ToolContext, env: ToolEnv, args: Args) -> Prepared:
         raise ScopeDeniedError("tool_removed", self.message)

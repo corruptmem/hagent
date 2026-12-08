@@ -50,6 +50,7 @@ from aiohttp import WSMsgType, web
 from hagent_app.agents import Agent, AgentReader, AgentSwitch
 from hagent_app.agents.models import AgentNotFoundError
 from hagent_app.config import SUPERVISOR_WS_URL
+from hagent_app.harness.descriptor import Feature, has
 from hagent_app.http.errors import ApiError, json_response
 from hagent_app.http.events import ChangeEvent, ChangeEvents
 from hagent_app.link import durations as duration_rows
@@ -459,7 +460,7 @@ class LinkComponent:
         agent = await self._agents().get(command.agent_id)
         if agent is None:
             raise LinkError("agent_not_found", "no agent has this ID")
-        if self._inputs is None or agent.definition.kind != "code":
+        if self._inputs is None or not has(agent.definition, Feature.DECLARATIONS):
             raise LinkError("unknown_input", "the agent has no declared inputs")
         try:
             change = await self._inputs.set_value(
@@ -601,7 +602,7 @@ class LinkComponent:
         inputs: they are the input of a person, not a write of the agent."""
         if self._inputs is None:
             return None
-        if agent.definition.kind != "code":
+        if not has(agent.definition, Feature.DECLARATIONS):
             return []
         try:
             return await self._inputs.link_inputs(agent.id)
@@ -668,7 +669,7 @@ class LinkComponent:
         cached = self._durations.get(agent.id)
         if cached is not None and now - cached[0] < self._config.agent_update_seconds:
             return dict(cached[1])
-        code = agent.definition.kind == "code"
+        code = has(agent.definition, Feature.CONVERSATION)
         readers: list[tuple[str, Callable[[sqlite3.Connection], Any]]] = [
             (
                 LAST_INVOCATION,
@@ -693,7 +694,7 @@ class LinkComponent:
     async def _pins_of(self, agent: Agent) -> dict[str, Any] | None:
         """The open pins of a code agent (revision 11, TASK-158), or
         ``None``: the field then stays out of the snapshot."""
-        if self.pins is None or agent.definition.kind != "code":
+        if self.pins is None or not has(agent.definition, Feature.PINS):
             return None
         try:
             return await self.pins(agent.id)
@@ -702,7 +703,7 @@ class LinkComponent:
             return None
 
     async def _blocked_of(self, agent: Agent) -> tuple[str, ...]:
-        if self._blocked is None or agent.definition.kind != "code":
+        if self._blocked is None or not has(agent.definition, Feature.CONVERSATION):
             return ()
         try:
             return await self._blocked(agent.id)

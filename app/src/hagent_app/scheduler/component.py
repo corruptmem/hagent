@@ -61,6 +61,7 @@ from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
 from hagent_app.agents import Agent, AgentReader
+from hagent_app.harness.descriptor import Feature, has
 from hagent_app.http.events import ChangeEvent, ChangeEvents
 from hagent_app.own_writes import Classified, OwnWriteTracker
 from hagent_app.pipeline.author import change_author
@@ -867,7 +868,7 @@ class SchedulerComponent:
         if not _to_conversation(item):
             request = _schedule_request(item, source, due, count)
             await self._submit(request, item.id, source, due, count)
-        elif agent.definition.kind == "code":
+        elif has(agent.definition, Feature.CONVERSATION):
             await self._wake(agent, item, trigger_block(item, due, count), due, count)
         else:
             request = _review_request(item, due, count, None)
@@ -1651,7 +1652,7 @@ class SchedulerComponent:
         }
         now = self._clock()
         debounce = self._debounce(agent.id, item.spec)
-        if agent.definition.kind == "code":
+        if has(agent.definition, Feature.CONVERSATION):
             block = trigger_block(item, now, debounce=debounce) | changes
             status, code = await self._wake(agent, item, block, now, 1)
             if status == "submitted":

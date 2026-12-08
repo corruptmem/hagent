@@ -88,6 +88,8 @@ CONVERSATION_SOURCES = frozenset({"assist", "chat"})
 
 # Stable error codes of a result with status ``error`` or ``cancelled``.
 AGENT_NOT_FOUND = "agent_not_found"
+# No harness runtime runs the kind of the agent on this install.
+HARNESS_UNAVAILABLE = "harness_unavailable"
 AGENT_OFF = "agent_off"
 # The agent is a code agent, and the code runtime does not run: the
 # setting code_agents is off.

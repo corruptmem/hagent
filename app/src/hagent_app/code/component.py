@@ -76,6 +76,7 @@ from hagent_app.code.waker import (
     WakeParts,
     Waker,
 )
+from hagent_app.harness.kinds import CODE
 from hagent_app.outputs.store import new_context_id
 from hagent_app.providers.cache import CacheTable
 from hagent_app.providers.chat import current_shapes
@@ -827,7 +828,7 @@ class CodeComponent:
         if runner is None or repos is None or not self._code_agents():
             return
         for agent in await AgentReader(ctx.db).list_agents():
-            if agent.definition.kind != "code":
+            if not CODE.owns(agent.definition):
                 continue
             if not repos.paths(agent.id).git_dir.exists():
                 continue
@@ -844,7 +845,7 @@ class CodeComponent:
         if repos is None:
             return
         for agent in await AgentReader(ctx.db).list_agents():
-            if agent.definition.kind == "code":
+            if CODE.owns(agent.definition):
                 base = repos.paths(agent.id).base
                 with contextlib.suppress(OSError):
                     await asyncio.to_thread(remove_others, base, set())

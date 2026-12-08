@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from pydantic import AfterValidator, Field
 
+from hagent_app.harness.descriptor import Feature, has
 from hagent_app.tools.base import ToolUnavailableError
 from hagent_app.tools.scope import ScopeDeniedError
 from hagent_app.workspace.files import AgentWorkspace, WorkspaceError, check_path
@@ -117,7 +118,7 @@ async def check_output(
     """
     if path is None:
         return
-    if ctx.definition.kind == "code":
+    if not has(ctx.definition, Feature.ANALYSIS_WORKSPACE):
         raise ScopeDeniedError(OUTPUT_FILE_RETIRED, OUTPUT_FILE_RETIRED_MESSAGE)
     if formats:
         output_format(path, formats)
@@ -130,7 +131,7 @@ def workspace_of(ctx: ToolContext, env: ToolEnv) -> AgentWorkspace:
 
     A code agent has no analysis workspace (design-code-first section 18).
     """
-    if ctx.definition.kind == "code":
+    if not has(ctx.definition, Feature.ANALYSIS_WORKSPACE):
         raise ToolUnavailableError(OUTPUT_FILE_RETIRED_MESSAGE)
     if env.workspaces is None:
         msg = "the workspace is not available yet"

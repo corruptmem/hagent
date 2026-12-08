@@ -67,6 +67,7 @@ from typing import TYPE_CHECKING, Any
 from hagent_app.agents.service import AgentReader
 from hagent_app.envs.files import EnvFiles
 from hagent_app.envs.store import EnvStore
+from hagent_app.harness.descriptor import Feature, has
 from hagent_app.repos import accepted, brain
 from hagent_app.repos.git import APP, BRANCH_REF, OPERATOR, Git, GitError
 from hagent_app.repos.render import (
@@ -590,7 +591,7 @@ class RepoService:
         """
         async with self._lock(agent_id):
             agent = await self._reader.get(agent_id)
-            if agent is None or agent.definition.kind != "code":
+            if agent is None or not has(agent.definition, Feature.REPOSITORY):
                 return None
             paths = self.paths(agent_id)
             git = self._git(paths)

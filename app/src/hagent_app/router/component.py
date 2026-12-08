@@ -45,7 +45,6 @@ from hagent_app.agents.bounds import ancestor_errors
 from hagent_app.agents.models import AgentNotFoundError, DefinitionInvalidError
 from hagent_app.agents.prompts import PromptSettings, effective_prompt
 from hagent_app.agents.service import DefinitionCheck
-from hagent_app.code.contract import invocation_kind
 from hagent_app.code.wakes import merge_trigger
 from hagent_app.guardrails.runtime import (
     InvocationGuard,
@@ -56,6 +55,13 @@ from hagent_app.guardrails.runtime import (
     under,
 )
 from hagent_app.ha.state_cache import OUTAGE_CAUSES
+from hagent_app.harness.interface import (
+    BaseHarness,
+    Harness,
+    HarnessRun,
+    HarnessRuntimes,
+)
+from hagent_app.harness.kinds import PIPELINE
 from hagent_app.http.errors import ApiError
 from hagent_app.peers.rules import link_refusal, sender_refusal
 from hagent_app.providers.meter import (
@@ -85,13 +91,12 @@ from hagent_app.router.models import (
     BUSY,
     CANCELLED,
     CHAT_SOURCE,
-    CODE_RUNTIME_MISSING,
-    CODE_SOURCE_UNSUPPORTED,
     EXCEEDS_PARENT,
     FALLBACK_ERROR,
     FOLLOW_UP_FAILED,
     FORK_LIMIT,
     FORK_SOURCE,
+    HARNESS_UNAVAILABLE,
     NO_LAST_RESULT,
     NO_RULE_SOURCES,
     NOT_RUNNING,
@@ -125,6 +130,7 @@ from hagent_app.turns.models import (
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
+    from hagent_app.code.harness import CodeRunner, CodeTestLike
     from hagent_app.config import Config
     from hagent_app.ha import State
     from hagent_app.ha.state_cache import OutageView
@@ -281,99 +287,6 @@ class _History(Protocol):
     async def get(self, turn_id: str) -> TurnRecord | None: ...
 
 
-class CodeRunner(Protocol):
-    """The code runtime as the router sees it (task-66.4)."""
-
-    def enabled(self) -> bool: ...
-
-    async def invoke(
-        self, agent: Agent, invocation_id: str, request: InvocationRequest
-    ) -> CodeOutcomeLike: ...
-
-    async def chat(
-        self,
-        agent: Agent,
-        invocation_id: str,
-        request: InvocationRequest,
-        *,
-        on_held: Callable[[], None] | None = None,
-        on_taken: Callable[[], None] | None = None,
-    ) -> CodeChatLike:
-        """Wait for the reply of the turn. Call ``on_held`` each time the
-        budget or a provider wait (TASK-169) holds the message in the
-        pending wake, and ``on_taken`` each
-        time a turn takes the held message (TASK-151)."""
-        ...
-
-    async def drop_chat(self, agent_id: str, invocation_id: str) -> None: ...
-
-    async def test(
-        self,
-        agent: Agent,
-        invocation_id: str,
-        request: InvocationRequest,
-        states: StateView | None = None,
-    ) -> CodeTestLike: ...
-
-
-class CodeChatLike(Protocol):
-    """The reply of a conversation turn to one chat message
-    (``hagent_app.code.waker.ChatReply``, TASK-68)."""
-
-    @property
-    def ok(self) -> bool: ...
-
-    @property
-    def text(self) -> str | None: ...
-
-    @property
-    def error(self) -> str | None: ...
-
-    @property
-    def code(self) -> str | None: ...
-
-
-class CodeTestLike(Protocol):
-    """The outcome of a test run of a code agent
-    (``hagent_app.code.test_invocation.CodeTestRun``, TASK-68)."""
-
-    @property
-    def ok(self) -> bool: ...
-
-    @property
-    def response(self) -> Any: ...
-
-    @property
-    def outcome(self) -> dict[str, Any]: ...
-
-    @property
-    def planned(self) -> list[dict[str, Any]]: ...
-
-    @property
-    def denied(self) -> list[dict[str, Any]]: ...
-
-    @property
-    def calls(self) -> list[dict[str, Any]]: ...
-
-    def error(self) -> str: ...
-
-
-class CodeOutcomeLike(Protocol):
-    """The outcome of one code invocation (``hagent_app.code.CodeOutcome``)."""
-
-    @property
-    def ok(self) -> bool: ...
-
-    @property
-    def response(self) -> Any: ...
-
-    @property
-    def reason(self) -> FallbackReason | None: ...
-
-    @property
-    def error(self) -> str | None: ...
-
-
 class TurnsLike(Protocol):
     """What the router needs from ``TurnsComponent``."""
 
@@ -429,10 +342,88 @@ class _Job:
     fork_body: ForkBody | None = None
     # The test run of a code agent (TASK-68).
     code_test: CodeTestLike | None = None
+    # The guard of the ancestors that ``_admit`` found, for the fallback
+    # turn of a sub-agent (task-51.5).
+    parent_guard_run: InvocationGuard | None = None
     # A chat message of a code agent that the budget holds in the pending
     # wake (TASK-151). It stays running, but it does not hold its lane. It
     # holds the lane again when a turn takes it (``_take_lane``).
     released: bool = False
+
+
+@dataclass(eq=False, slots=True)
+class _JobRun:
+    """One admitted job as the router hands it to a harness (TASK-208.1)."""
+
+    router: RouterComponent
+    job: _Job
+
+    @property
+    def invocation_id(self) -> str:
+        return self.job.id
+
+    @property
+    def agent(self) -> Agent:
+        agent = self.job.agent
+        assert agent is not None  # noqa: S101 - set in _admit
+        return agent
+
+    @property
+    def request(self) -> InvocationRequest:
+        return self.job.request
+
+    @property
+    def dry_run(self) -> bool:
+        return self.job.dry_run
+
+    @property
+    def fork(self) -> bool:
+        return self.job.fork
+
+    @property
+    def states(self) -> StateView | None:
+        return self.job.states
+
+    async def finish(self, status: str, **fields: Any) -> InvocationResult:
+        router = self.router
+        return await router._finish(router._result(self.job, status, **fields))
+
+    async def fallback(
+        self, reason: FallbackReason, *, error: str | None = None
+    ) -> InvocationResult:
+        return await self.router._fallback(self.job, reason, error=error)
+
+    async def refuse(self, code: str, message: str) -> InvocationResult:
+        router = self.router
+        return await router._finish(router._refusal(self.job, code, message))
+
+    async def wait_for_ha(self) -> bool:
+        return await self.router._wait_for_ha(self.job)
+
+    def release(self) -> None:
+        self.router._release(self.job)
+
+    def take_lane(self) -> None:
+        self.router._take_lane(self.job)
+
+    def keep_test(self, test: Any) -> None:
+        self.job.code_test = test
+
+
+class PipelineHarness(BaseHarness):
+    """The pipeline harness (ADR 2026-11-22). Its run is the handler
+    stage and the fallback turn of the router (``_run_pipeline``) until
+    TASK-208.2 moves them into the pipeline harness."""
+
+    descriptor = PIPELINE
+
+    def __init__(
+        self, run: Callable[[HarnessRun], Awaitable[InvocationResult]]
+    ) -> None:
+        self._run = run
+
+    async def run(self, run: HarnessRun) -> InvocationResult:
+        return await self._run(run)
 
 
 @dataclass(eq=False, slots=True)
@@ -574,10 +565,17 @@ class RouterComponent:
         # can answer the review after a change of instructions. Set by the
         # app (``TurnHistory.clear_review``), or None.
         self.clear_review: Callable[[str, int], Awaitable[None]] | None = None
+        # The harness runtimes by kind (TASK-208.1). The router hands each
+        # invocation to the harness of its agent and never checks the kind.
+        self.harnesses = HarnessRuntimes()
+        self.harnesses.bind(PipelineHarness(self._run_pipeline))
         # The code runtime of code agents (task-66.4), or None. With the
         # setting code_agents off it is not enabled, and the router refuses
         # each invocation of a code agent as before.
-        self.code: CodeRunner | None = None
+        self._code: CodeRunner | None = None
+        from hagent_app.code.harness import CodeHarness  # noqa: PLC0415 - cycle
+
+        self.harnesses.bind(CodeHarness(lambda: self._code))
         self._ctx: AppContext | None = None
         self._reader: AgentReader | None = None
         self._config = RouterConfig()
@@ -593,6 +591,15 @@ class RouterComponent:
         self.agent_events: ChangeEvents | None = None
         self._unsubscribe: Callable[[], None] | None = None
         self._stopping = False
+
+    @property
+    def code(self) -> CodeRunner | None:
+        """The code runtime that the code harness uses, or ``None``."""
+        return self._code
+
+    @code.setter
+    def code(self, value: CodeRunner | None) -> None:
+        self._code = value
 
     # ------------------------------------------------------------ lifecycle
 
@@ -1418,10 +1425,16 @@ class RouterComponent:
             self._cancel_children(job.id)
             if job.request.source == "parent":
                 self._cancel_forks_of(job.id)
-            if job.cancel_reason == "app_stopped" and _code_chat(job):
-                # The message waits in the pending wake of the code agent
-                # (TASK-68). The row stays running, so the next start
-                # resumes it (``_recover``) and the reply reaches it.
+            harness = self._harness_of(job)
+            if (
+                job.cancel_reason == "app_stopped"
+                and harness is not None
+                and harness.keeps_on_stop(_JobRun(self, job))
+            ):
+                # The harness keeps the invocation (TASK-68: a chat message
+                # waits in the pending wake of a code agent). The row stays
+                # running, so the next start resumes it (``_recover``) and
+                # the reply reaches it.
                 if not job.future.done():
                     job.future.set_result(
                         self._refusal(job, NOT_RUNNING, "the app stops; it runs later")
@@ -1430,12 +1443,10 @@ class RouterComponent:
             if job.cancel_reason == "app_stopped":
                 result = await asyncio.shield(self._fallback(job, "app_stopped"))
             else:
-                if _code_chat(job) and self.code is not None:
-                    # The operator stops waiting: no later turn acts on the
-                    # message (TASK-68).
-                    await asyncio.shield(
-                        self.code.drop_chat(job.request.agent_id, job.id)
-                    )
+                if harness is not None:
+                    # The operator stops waiting: the harness drops the work
+                    # (TASK-68).
+                    await asyncio.shield(harness.cancelled(_JobRun(self, job)))
                 result = await asyncio.shield(self._cancelled(job))
         except Exception as err:
             _LOG.exception("invocation %s failed", job.id)
@@ -1455,12 +1466,11 @@ class RouterComponent:
         if agent is None:
             return None, (AGENT_NOT_FOUND, "the agent does not exist"), None
         job.parent_agent_id = agent.parent_agent_id
-        if agent.definition.kind == "code":
-            # A code agent never runs as a pipeline agent, also not in a test
-            # invocation. It runs on the code runtime when code_agents is on.
-            code_refusal = self._code_refusal(job)
-            if code_refusal is not None:
-                return agent, code_refusal, None
+        # The harness of the agent can refuse the invocation first
+        # (TASK-208.1).
+        harness_refusal = self._harness_refusal(agent, job)
+        if harness_refusal is not None:
+            return agent, harness_refusal, None
         # The agent and its definition can change while the job waits.
         refusal = None if job.dry_run else _agent_refusal(agent, job.request)
         if refusal is not None:
@@ -1478,66 +1488,6 @@ class RouterComponent:
         # current cores of its ancestors, and its calls pass their guards.
         refusal, parent_guard = await self._sub_agent_guard(agent, job)
         return agent, refusal, parent_guard
-
-    def _code_refusal(self, job: _Job) -> tuple[str, str] | None:
-        """The refusal of an invocation of a code agent, or ``None``."""
-        code = self.code
-        if code is None or not code.enabled():
-            msg = "code agents do not run: the setting code_agents is off"
-            return CODE_RUNTIME_MISSING, msg
-        source = job.request.source
-        if job.dry_run or source == CHAT_SOURCE:
-            # A test runs on a one-off worker, and a chat message goes to
-            # the conversation of the agent (TASK-68).
-            return None
-        if invocation_kind(source) is None:
-            msg = f"code agents do not run {source} invocations in this version"
-            return CODE_SOURCE_UNSUPPORTED, msg
-        return None
-
-    async def _run_other(
-        self, job: _Job, agent: Agent, parent_guard: InvocationGuard | None
-    ) -> InvocationResult:
-        """Run a fork body (task-58) or an invocation of a code agent."""
-        if job.fork_body is not None:
-            return await self._run_fork_body(job, agent, parent_guard)
-        return await self._run_code(job, agent)
-
-    async def _run_code(self, job: _Job, agent: Agent) -> InvocationResult:
-        """Run the invocation on the worker of the code agent. A test runs
-        on a one-off worker and a chat message in a conversation turn: they
-        never reach the warm worker."""
-        code = self.code
-        assert code is not None  # noqa: S101 - checked in _admit
-        if job.dry_run:
-            return await self._test_code(job, agent, code)
-        if job.request.source == CHAT_SOURCE:
-            return await self._chat_code(job, agent, code)
-        if not await self._wait_for_ha(job):
-            return await self._fallback(
-                job,
-                "ha_unavailable",
-                error=(
-                    f"HA was not reachable for {HA_WAIT_SECONDS:g} s; the "
-                    "handler did not run"
-                ),
-            )
-        try:
-            outcome = await code.invoke(agent, job.id, job.request)
-        except asyncio.CancelledError:
-            raise
-        except Exception as err:
-            _LOG.exception("the code runtime failed for invocation %s", job.id)
-            return await self._fallback(
-                job, "runtime_unavailable", error=f"{type(err).__name__}: {err}"
-            )
-        if outcome.ok:
-            return await self._finish(
-                self._result(job, "ok", path="code", result=outcome.response)
-            )
-        return await self._fallback(
-            job, outcome.reason or "code_failed", error=outcome.error
-        )
 
     async def _wait_for_ha(self, job: _Job) -> bool:
         """Wait for the end of an HA outage before a handler that reads HA
@@ -1645,76 +1595,7 @@ class RouterComponent:
                 ),
             )
 
-    async def _test_code(
-        self, job: _Job, agent: Agent, code: CodeRunner
-    ) -> InvocationResult:
-        """Run a test invocation of a code agent as a dry run (TASK-68)."""
-        from hagent_app.code.oneoff import OneOffError  # noqa: PLC0415 - cycle
-
-        try:
-            run = await code.test(agent, job.id, job.request, job.states)
-        except asyncio.CancelledError:
-            raise
-        except OneOffError as err:
-            return await self._finish(
-                self._result(
-                    job, "error", path="code", error_code=err.code, error=err.message
-                )
-            )
-        except Exception as err:
-            _LOG.exception("the test run of invocation %s failed", job.id)
-            return await self._fallback(
-                job, "runtime_unavailable", error=f"{type(err).__name__}: {err}"
-            )
-        job.code_test = run
-        if run.ok:
-            return await self._finish(
-                self._result(job, "ok", path="code", result=run.response)
-            )
-        reason: FallbackReason = (
-            "invalid_result"
-            if run.outcome.get("status") == "invalid"
-            else "code_failed"
-        )
-        return await self._fallback(job, reason, error=run.error())
-
-    async def _chat_code(
-        self, job: _Job, agent: Agent, code: CodeRunner
-    ) -> InvocationResult:
-        """Send a chat message to the conversation of a code agent and wait
-        for the reply of its turn (TASK-68)."""
-        from hagent_app.code.waker import ChatRefusedError  # noqa: PLC0415 - cycle
-
-        try:
-            reply = await code.chat(
-                agent,
-                job.id,
-                job.request,
-                on_held=lambda: self._release(job),
-                on_taken=lambda: self._take_lane(job),
-            )
-        except asyncio.CancelledError:
-            raise
-        except ChatRefusedError as err:
-            return await self._finish(self._refusal(job, err.code, err.message))
-        # The path ``conversation`` (TASK-71): a conversation turn answered
-        # the message. The turn rows hold the cost (``code/turn_rows.py``).
-        if reply.ok:
-            return await self._finish(
-                self._result(job, "ok", path="conversation", result=reply.text)
-            )
-        return await self._finish(
-            self._result(
-                job,
-                "error",
-                path="conversation",
-                error_code=reply.code or "turn_failed",
-                error=reply.error or "the conversation turn failed",
-            )
-        )
-
     async def _execute(self, job: _Job) -> InvocationResult:
-        request = job.request
         agent, refusal, parent_guard = await self._admit(job)
         if agent is None or refusal is not None:
             assert refusal is not None  # noqa: S101 - set with a missing agent
@@ -1723,8 +1604,20 @@ class RouterComponent:
         # model tools of the fallback share its call counter.
         start_invocation(agent.id, agent.definition, parent=parent_guard)
         await self._db().run(lambda c: store.mark_running(c, job.id, agent.version))
-        if job.fork_body is not None or agent.definition.kind == "code":
-            return await self._run_other(job, agent, parent_guard)
+        if job.fork_body is not None:
+            return await self._run_fork_body(job, agent, parent_guard)
+        job.parent_guard_run = parent_guard
+        return await self.harnesses.of(agent).run(_JobRun(self, job))
+
+    async def _run_pipeline(self, run: HarnessRun) -> InvocationResult:
+        """Run an invocation of a pipeline agent: the handler stage, then
+        the fallback turn. The pipeline harness calls it (TASK-208.1).
+        TASK-208.2 moves it into the pipeline harness."""
+        assert isinstance(run, _JobRun)  # noqa: S101 - the router made it
+        job = run.job
+        agent = run.agent
+        request = job.request
+        parent_guard = job.parent_guard_run
         inputs, input_times = await self._inputs(agent, job.samples)
 
         outcome: RuleOutcome | None = None
@@ -2149,7 +2042,7 @@ class RouterComponent:
                 row.status == "running"
                 and not row.dry_run
                 and row.request.source == CHAT_SOURCE
-                and await self._is_code_agent(reader, row.request.agent_id)
+                and await self._resumes(reader, row.request)
             )
             if (row.status == "running" and not resume) or row.dry_run or fork:
                 version = (
@@ -2211,10 +2104,30 @@ class RouterComponent:
 
     # ------------------------------------------------------------ helpers
 
-    @staticmethod
-    async def _is_code_agent(reader: AgentReader, agent_id: str) -> bool:
-        agent = await reader.get(agent_id)
-        return agent is not None and agent.definition.kind == "code"
+    async def _resumes(self, reader: AgentReader, request: InvocationRequest) -> bool:
+        """True if the harness of the agent resumes the running invocation
+        ``request`` after a restart."""
+        agent = await reader.get(request.agent_id)
+        if agent is None:
+            return False
+        harness = self.harnesses.find(agent)
+        return harness is not None and harness.resumes(request)
+
+    def _harness_refusal(self, agent: Agent, job: _Job) -> tuple[str, str] | None:
+        """The refusal of the harness of ``agent``. An install that binds no
+        runtime for the kind refuses with ``harness_unavailable``."""
+        harness = self.harnesses.find(agent)
+        if harness is None:
+            kind = agent.definition.kind
+            return (
+                HARNESS_UNAVAILABLE,
+                f"no harness runs agents of the kind {kind!r} on this install",
+            )
+        return harness.refusal(agent, job.request, dry_run=job.dry_run)
+
+    def _harness_of(self, job: _Job) -> Harness | None:
+        """The harness of the admitted agent of ``job``, or ``None``."""
+        return None if job.agent is None else self.harnesses.find(job.agent)
 
     def _db(self) -> Database:
         if self._ctx is None:
@@ -2227,18 +2140,6 @@ class RouterComponent:
             msg = "the router is not running"
             raise RouterNotRunningError(msg)
         return self._reader
-
-
-def _code_chat(job: _Job) -> bool:
-    """True for a chat message of a code agent (TASK-68)."""
-    agent = job.agent
-    return (
-        agent is not None
-        and agent.definition.kind == "code"
-        and job.request.source == CHAT_SOURCE
-        and not job.dry_run
-        and not job.fork
-    )
 
 
 async def fallback_result(

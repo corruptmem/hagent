@@ -193,6 +193,91 @@ For the first version, the user installs both parts by hand. The user adds
 the app from a local app folder, and copies the integration into the HA
 `custom_components` folder.
 
+### 6.3 Surface and harnesses
+
+ADR 2026-12-08 "Host several agent harnesses behind one surface" makes the
+app a surface with harnesses behind one interface (TASK-208).
+
+- A **harness** is the code that runs one agent kind. It decides how an
+  agent starts, gets work, thinks, acts and stops. The app has two
+  harnesses: `pipeline` (ADR 2026-11-22) and `code` (ADR 2026-11-28).
+- The **surface** is the part of the app that each harness uses. It owns
+  the agent registry, the router, the provider calls, the meter, the
+  budget, the HA link, the runtime scope check, the tool audit, the
+  own-write tracking, the triggers and the operator UI.
+- The **harness interface** is the Python protocol between the surface and
+  a harness. The package `hagent_app/harness/` holds it.
+
+**Rule.** The surface never compares the kind of an agent with a kind
+name. It asks the harness of the agent. Only the components of one harness
+ask whether an agent is of their own kind (`CODE.owns`).
+
+**Descriptor.** A harness descriptor is the static data of a harness: the
+kind name, a title and a set of features. A feature names one thing that
+the surface may do for an agent of the harness. Examples: `repository`
+(the agent has a git repository), `worker` (the agent code runs on a
+worker), `conversation` (a chat message goes into one persistent
+conversation, and a held chat message survives a restart), `pins`,
+`private_store`, `shadow_mode` and `parallel`. The module
+`harness/descriptor.py` lists each feature. The descriptor registry holds
+the descriptors by kind. The module `harness/kinds.py` registers the two
+built-in descriptors.
+
+The registry has no app imports. So the agent definition reads it: the
+field `kind` accepts the kind of each registered harness, and the
+definition checks ask features. Example: `mode = "shadow"` needs the
+feature `shadow_mode`. The error texts and the JSON schema of the
+definition are the same as before the change.
+
+**Runtime protocol.** The router is the part of the surface that runs
+invocations. It holds one runtime registry (`router.harnesses`). It binds
+one `Harness` object for each kind. For each invocation, the router:
+
+1. reads the agent and asks its harness for a refusal (`refusal`);
+2. runs the surface checks: agent off, peer link, sub-agent bounds;
+3. starts the invocation guard and marks the row running;
+4. hands the invocation to the harness (`run`), with a `HarnessRun`.
+
+`HarnessRun` is the surface side of one invocation. The harness ends the
+invocation only through it: `finish`, `fallback` or `refuse`. It can also
+wait for the end of an HA outage (`wait_for_ha`), and free or hold the
+lane (`release`, `take_lane`). The harness never writes the invocation
+row, the result or the trace itself.
+
+A stop reaches the harness in two ways:
+
+- The operator cancels an invocation. The router calls `cancelled`, and
+  the harness drops the work.
+- The app stops. The router asks `keeps_on_stop`. If the harness keeps
+  the invocation, its row stays running. At the next start, the router
+  asks `resumes` and runs it again.
+
+| ADR operation | Where it is |
+|---|---|
+| describe | the descriptor |
+| validate a definition | the features, which the definition checks read |
+| deliver a wake or a chat message | `run` |
+| stop | `cancelled` and `keeps_on_stop` |
+| status after a restart | `resumes` |
+| provision, start, agent status, list versions, revert, remove | each harness keeps them in its own components |
+
+The last row has no surface caller yet. The interface gets these
+operations when a surface component calls them, for example the machine
+harness (ADR 2026-12-08 "Add a sandbox harness with a minimal outer
+shell").
+
+**Safety.** The safety model stays in the surface. Each tool call and
+model call of a harness goes through the scope check, the budget, the
+meter, the tool audit and the own-write tracking. A harness gets no path
+around them.
+
+**Current state.** The code harness (`code/harness.py`) holds the
+refusal, the run, the stop and the resume of code agents. The pipeline
+harness calls the handler stage and the fallback turn, which stay in the
+router until TASK-208.2 moves them into the pipeline package. A test
+(`tests/test_harness_fake.py`) registers a fake third harness and runs an
+agent of it through the surface: wake, chat and stop.
+
 ## 7. Ownership of data
 
 The app keeps three kinds of data apart. This separation makes scope

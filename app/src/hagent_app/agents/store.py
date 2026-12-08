@@ -42,6 +42,7 @@ from hagent_app.agents.models import (
     VersionNotFoundError,
 )
 from hagent_app.agents.pipeline import EMPTY_PIPELINE, PipelineConfig
+from hagent_app.harness.descriptor import Feature, has
 from hagent_app.json_schema import SchemaRefusedError, safe_validator
 from hagent_app.storage import transaction
 
@@ -537,9 +538,9 @@ def create_agent(  # noqa: PLR0913 - keyword-only options
     (``agents/bounds.py``), else ``DefinitionInvalidError``.
     """
     agent_id, now = _new_id(), _now()
-    store_id: str | None = None if definition.kind == "code" else _new_id()
+    store_id: str | None = _new_id() if has(definition, Feature.PRIVATE_STORE) else None
     _check_result_schema(definition)
-    if parent_agent_id is not None and definition.kind == "code":
+    if parent_agent_id is not None and not has(definition, Feature.SUB_AGENT):
         # Design-code-first section 18: no sub-agents for code agents.
         msg = "a sub-agent cannot be a code agent"
         raise DefinitionInvalidError(
@@ -967,7 +968,7 @@ def retire_code_private_stores(conn: sqlite3.Connection) -> list[RetiredStore]:
         agents = list_agents(conn)
         for agent in agents:
             store = agent.private_store
-            if agent.definition.kind != "code" or store is None:
+            if has(agent.definition, Feature.PRIVATE_STORE) or store is None:
                 continue
             others = any(
                 a.id != agent.id
