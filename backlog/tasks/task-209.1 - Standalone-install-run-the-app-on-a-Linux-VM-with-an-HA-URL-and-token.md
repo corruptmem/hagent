@@ -1,9 +1,11 @@
 ---
 id: TASK-209.1
 title: 'Standalone install: run the app on a Linux VM with an HA URL and token'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-08 18:06'
+updated_date: '2026-12-08 20:47'
 labels:
   - deployment
 dependencies: []
@@ -27,3 +29,22 @@ Run the app container image under a service manager on a Debian VM, with HAGENT_
 - [ ] #2 The token never appears in logs, the API or a sandbox; a test covers the log redaction
 - [ ] #3 An install guide for the standalone install exists (docs), with update and restart steps
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Code: keep /data in the container; scrub HAGENT_HA_TOKEN and SUPERVISOR_TOKEN from os.environ after load_config; redact the token in log output (handler level); log when Supervisor discovery is skipped; sandbox self-check covers HAGENT_HA_TOKEN and the HA host of HAGENT_HA_URL.
+2. Tests: log redaction (message, argument, traceback, child logger); token absent from bwrap argv, worker and test-run launch env, uv and git env.
+3. Packaging in deploy/standalone/: rootful Podman Quadlet unit, env file template (mode 600), options.json example, AppArmor profile load, build from scripts/package-app.sh output.
+4. Install on the test VM from the branch; checks: HA connection, app restart, WebSocket drop and reconnect, token absent from journal and API.
+5. Docs: operator install guide (ASD-STE100), linked from README; changelog fragment.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Code: logredact.py (handler-level redaction of the HA token, scrub of HAGENT_HA_TOKEN and SUPERVISOR_TOKEN from os.environ after load_config); log line when Supervisor discovery is skipped; sandbox self-check targets HAGENT_HA_URL and HAGENT_HA_TOKEN. Tests: app/tests/test_token_safety.py.
+Packaging: deploy/standalone/ (rootful Podman 5.4 Quadlet unit, env template, options example, build.sh, make-seccomp.py, README guide). Podman's default seccomp refuses sethostname without CAP_SYS_ADMIN, so bwrap failed; make-seccomp.py allows only that call.
+VM (Debian 13): image built from the branch; app connects to HA; restart keeps installation ID, link secret and zero agents; 100 s forward-hook drop of HA port 8123: disconnect after the 15 s PONG timeout, reconnect 11 s after the rule went away; sandbox self-check all pass; token count 0 in journal, ps, systemctl status and 17 API routes.
+Open: AC #1 manual link (operator step) and the HA restart case (tested a WebSocket drop instead).
+<!-- SECTION:NOTES:END -->

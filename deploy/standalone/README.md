@@ -1,0 +1,315 @@
+# Standalone install on a Linux VM
+
+This guide installs hagent as a **standalone install**: the app runs on a
+Linux host or VM, not under the HA Supervisor. The ADR
+[Run hagent on a dedicated VM next to HA](../../docs/decisions/2026-12-08-run-hagent-on-a-dedicated-vm-next-to-ha.md)
+gives the reasons.
+
+## Terms
+
+| Term | Meaning |
+|---|---|
+| App install | hagent as an HA app (add-on) under the HA Supervisor. |
+| Standalone install | hagent on a Linux host, from the same container image, under systemd. |
+| Host | The Linux VM or machine of the standalone install. |
+| Podman | The container engine of the host. It runs the app container. |
+| Quadlet | The Podman part that makes a systemd service from a `.container` file. |
+| Long-lived token | An HA access token that does not expire. HA makes it for one HA user. |
+| Link secret | The shared secret of the integration link (`docs/link.md`). The app makes it at the first start. |
+
+## What changes from an app install
+
+The Supervisor gives an app install some features. A standalone install
+has a replacement or does without each one:
+
+| Supervisor feature | Standalone install |
+|---|---|
+| `SUPERVISOR_TOKEN` | The long-lived token of an HA user, in `HAGENT_HA_TOKEN`. |
+| The HA proxy `ws://supervisor/core/websocket` | The HA URL in `HAGENT_HA_URL`. |
+| Integration discovery | Not available. You add the integration by hand. The app logs "no Supervisor discovery". |
+| Ingress (UI through the HA login) | Not available yet (TASK-209.2). The app accepts UI and API requests only from the addresses in `ingress.allowed_addresses`. The UI has no login of its own. |
+| The HA user of a UI request (`X-Remote-User-Id`) | Not available. Per-user settings and pins use no user. |
+| Options from the app configuration page | You write `/var/lib/hagent/options.json` by hand. |
+| `TZ` from the HA time zone | You set `TZ` in the env file. |
+| The AppArmor profile | You load `hagent/apparmor.txt` on the host. |
+| The Docker seccomp profile | Podman has a different default. `make-seccomp.py` makes a profile for the code sandbox. |
+| HA backups of the app data | Not available. Back up the host (TASK-209.3). |
+
+## Requirements
+
+- A Debian 13 host on amd64 (x86-64). The guide uses Debian 13 with
+  Podman 5.4. Other systemd hosts with Podman 5 also work.
+- 4 vCPU, 8 GB RAM and 64 GB disk at the start.
+- The host reaches HA on the local network.
+- AppArmor is on (the Debian default).
+- A user with `sudo` on the host.
+
+## Why Podman
+
+The guide uses rootful Podman with a Quadlet unit, not Docker:
+
+- systemd runs the container directly. Podman has no daemon, so a daemon
+  restart cannot stop the app.
+- A Quadlet file is a short systemd unit. `journalctl -u hagent` shows the
+  app log, and systemd restarts the app after a failure.
+- Debian 13 ships Podman 5.4 in its main archive.
+
+Podman has one cost. Its default seccomp profile refuses a system call that
+the code sandbox needs, so step 2 makes a profile for the app. The default
+profile of Docker allows that call. Debian 13 also ships Docker
+(`docker.io`), and Docker does not need this step.
+
+The app runs as root in the container, the same as in an app install. The
+code sandbox gives each agent its own UID from 200000 up. A rootless
+container has too few UIDs for that, so the unit is rootful.
+
+## 1. Make the HA user and the token
+
+Do these steps in the HA UI as an administrator.
+
+1. Open Settings > People > Users. Select "Add user".
+2. Set the name to `hagent`. Turn on "Can only log in from the local
+   network". Turn on "Administrator". The app needs administrator access to
+   HA, the same as the Supervisor token of an app install.
+3. Log out. Log in as the `hagent` user.
+4. Open the user profile > Security. Under "Long-lived access tokens",
+   select "Create token". Set the name to `hagent standalone`.
+5. Copy the token. HA shows it one time only. Keep it in a password
+   manager until step 4.
+6. Log out. Log in as your own user again.
+
+The token has full administrator access. Do not put it in a chat, a ticket,
+a command line or a file in the repository.
+
+## 2. Prepare the host
+
+1. Install the packages:
+
+   ```sh
+   sudo apt-get update
+   sudo apt-get install -y podman git apparmor apparmor-utils python3
+   ```
+
+2. Get the repository:
+
+   ```sh
+   sudo git clone https://github.com/corruptmem/hagent.git /opt/hagent-src
+   ```
+
+4. Load the AppArmor profile of the app. The profile lets only bwrap (the
+   code sandbox) make a user namespace and mount:
+
+   ```sh
+   sudo install -m 644 /opt/hagent-src/hagent/apparmor.txt /etc/apparmor.d/hagent
+   sudo apparmor_parser -r /etc/apparmor.d/hagent
+   sudo aa-status | grep hagent
+   ```
+
+   The last command shows `hagent` and `hagent//bwrap`.
+
+4. Make the seccomp profile of the app. A seccomp profile is the list of
+   system calls that a container may make. The Podman default refuses
+   `sethostname` to a container without CAP_SYS_ADMIN. bwrap sets the host
+   name of its own namespace, so the code sandbox cannot start with the
+   Podman default. The script copies the Podman default and allows only
+   this call. `make-seccomp.py` gives the reasons in full.
+
+   ```sh
+   sudo install -d -m 700 -o root -g root /etc/hagent
+   sudo python3 /opt/hagent-src/deploy/standalone/make-seccomp.py
+   ```
+
+   The script writes `/etc/hagent/seccomp.json`. Run it again after a
+   Podman update.
+
+## 3. Build the image
+
+```sh
+cd /opt/hagent-src
+sudo deploy/standalone/build.sh
+```
+
+The script runs `scripts/package-app.sh` and then `podman build`. It tags
+the image `localhost/hagent:<version>` and `localhost/hagent:latest`. The
+first build takes about 10 minutes.
+
+The base image comes from `BUILD_FROM` in `hagent/Dockerfile` (the HA
+Debian base image). The script keeps that default. To use another base
+image, set `BUILD_FROM` before the script:
+`sudo BUILD_FROM=<image> deploy/standalone/build.sh`.
+
+## 4. Configure the app
+
+1. Make the data directory:
+
+   ```sh
+   sudo install -d -m 700 -o root -g root /var/lib/hagent
+   ```
+
+2. Make the env file. Copy the template and set the values:
+
+   ```sh
+   sudo install -m 600 -o root -g root \
+     /opt/hagent-src/deploy/standalone/hagent.env.example /etc/hagent/hagent.env
+   sudo nano /etc/hagent/hagent.env
+   ```
+
+   - `HAGENT_HA_URL`: the HA WebSocket URL, for example
+     `ws://192.0.2.5:8123/api/websocket`. Use the IP address of HA, or a
+     host name that the DNS server of your LAN resolves. A `.local` name
+     (mDNS) does not work in the container. To check a name after the
+     start: `sudo podman exec hagent getent hosts <name>`.
+   - `HAGENT_HA_TOKEN`: the token of step 1. Paste it in the editor. Do not
+     use `echo`, because the shell history then keeps it.
+   - `TZ`: the time zone of the home, the same as in HA.
+
+   Make sure that the file has mode 600: `sudo stat -c %a /etc/hagent/hagent.env`.
+
+3. Make the options file. Copy the example and set the values:
+
+   ```sh
+   sudo install -m 600 -o root -g root \
+     /opt/hagent-src/deploy/standalone/options.json.example /var/lib/hagent/options.json
+   sudo nano /var/lib/hagent/options.json
+   ```
+
+   - `ingress.allowed_addresses`: the addresses of the computers that may
+     open the UI and the API. List single computers, not a network. The UI
+     has no login before TASK-209.2. An empty list refuses every UI and API
+     request. The integration link does not use this list. It uses the link
+     secret.
+   - `link.host`: the host name or address of the host, as HA reaches it.
+     HA uses it to reach the app. `/api/integration` shows the value.
+   - `providers`: the provider API keys. The options of the app install
+     (`hagent/config.yaml`, `schema`) give every key.
+
+4. Install the unit:
+
+   ```sh
+   sudo install -m 644 /opt/hagent-src/deploy/standalone/hagent.container \
+     /etc/containers/systemd/hagent.container
+   ```
+
+5. Publish the app port on the LAN address of the host only. Replace
+   `<LAN address>` with the address of the host on the local network:
+
+   ```sh
+   sudo install -d /etc/containers/systemd/hagent.container.d
+   printf '[Container]\nPublishPort=<LAN address>:8099:8099\n' \
+     | sudo tee /etc/containers/systemd/hagent.container.d/publish.conf
+   ```
+
+   Do not publish the port on `0.0.0.0`. Do not open the port to the
+   internet.
+
+## 5. Start the app
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl start hagent
+```
+
+The Quadlet unit has an `[Install]` section, so systemd starts the app at
+each boot. `systemctl enable` is not necessary for a Quadlet unit.
+
+Make sure that the app connected to HA:
+
+```sh
+sudo journalctl -u hagent -n 50 --no-pager | grep -E "connected to HA|no Supervisor"
+```
+
+The log shows `connected to HA <version>` and
+`no Supervisor discovery; add the integration by hand`.
+
+## 6. Link the integration by hand
+
+The Supervisor discovery is not available, so HA does not offer the
+integration. You add it by hand.
+
+1. Install the integration on HA, if it is not installed. The main
+   [README](../../README.md) gives the steps.
+2. Get the link secret on the host:
+
+   ```sh
+   sudo cat /var/lib/hagent/link_secret
+   ```
+
+   An allowed computer can also open `http://<LAN address>:8099/api/integration`.
+   The response holds the host, the port and the secret.
+3. In HA, open Settings > Devices & services > Add integration. Select
+   `hagent`.
+4. Set Host to the LAN address or host name of the host. Set Port to
+   `8099`. Set Secret to the link secret. Submit.
+5. HA shows the new `hagent` entry. The app log shows a link connection.
+
+Each install has its own installation ID, so HA can hold one entry for an
+app install and one for a standalone install at the same time. Do not let
+two installs run the same agent: they then write the same HA entities.
+
+## 7. Update
+
+1. Stop the app and copy the data folder. An older image cannot open a
+   migrated database, so the copy is the way back:
+
+   ```sh
+   sudo systemctl stop hagent
+   sudo cp -a /var/lib/hagent /var/lib/hagent.bak
+   ```
+
+   Keep the old image tag until the new version runs.
+2. Get the new version:
+
+   ```sh
+   cd /opt/hagent-src
+   sudo git pull
+   ```
+
+3. Build the image again: `sudo deploy/standalone/build.sh`.
+3. Load the AppArmor profile again, if it changed:
+   `sudo apparmor_parser -r /etc/apparmor.d/hagent` after a new
+   `install` of `hagent/apparmor.txt`.
+5. Install the unit again, if `deploy/standalone/hagent.container`
+   changed, then run `sudo systemctl daemon-reload`.
+6. Start the app: `sudo systemctl start hagent`.
+7. Remove old images: `sudo podman image prune -f`.
+
+Read `hagent/CHANGELOG.md` before an update. The app migrates its
+database at the start. An older image cannot open a migrated database.
+
+## 8. Restart, stop and logs
+
+| Action | Command |
+|---|---|
+| Restart | `sudo systemctl restart hagent` |
+| Stop | `sudo systemctl stop hagent` |
+| Status | `sudo systemctl status hagent` |
+| Follow the log | `sudo journalctl -u hagent -f` |
+| The log since the last boot | `sudo journalctl -u hagent -b` |
+| Check the code sandbox | `sudo podman exec hagent python -m hagent_app.sandbox` |
+
+The app stops in 20 s after SIGTERM. The unit gives the container 40 s.
+
+## 9. Keep the token safe
+
+- The token is in `/etc/hagent/hagent.env` (mode 600, owner root) and in
+  the container configuration. Only root can read them.
+  Podman reads it with `--env-file`, so `ps` and `systemctl status` do not
+  show it.
+- The app removes the token from the log output. It replaces the token
+  with `[redacted]`.
+- The app removes the token variables from its own environment after the
+  start. Sandbox runs, environment builds and git commands do not get it.
+- Do not run `podman inspect hagent` or `podman exec hagent env` where
+  other people can see the output. They show the environment of the
+  container.
+- To change the token: make a new token in HA (step 1), set it in the env
+  file, restart the app, then delete the old token in HA.
+
+To check that the log does not hold the token, count the matches. The
+command shows only a number:
+
+```sh
+sudo bash -c 'journalctl -u hagent | grep -cFf <(sed -n "s/^HAGENT_HA_TOKEN=//p" /etc/hagent/hagent.env)'
+```
+
+The result is `0`.

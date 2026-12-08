@@ -18,6 +18,7 @@ import time
 
 from hagent_app.app import STOP_SECONDS, App
 from hagent_app.config import ConfigError, load_config
+from hagent_app.logredact import redact_logs, scrub_environment
 from hagent_app.storage.modes import set_umask
 
 _LOG = logging.getLogger("hagent_app")
@@ -64,6 +65,9 @@ _WATCHDOG = _Watchdog()
 
 async def _main() -> None:
     config = load_config()
+    # The HA token never reaches the log or a child process.
+    redact_logs([config.ha_token])
+    scrub_environment(os.environ)
     logging.getLogger().setLevel(config.log_level)
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()

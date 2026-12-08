@@ -1,0 +1,13 @@
+{
+  "log_level": "info",
+  "ingress": {
+    "allowed_addresses": ["192.0.2.10"]
+  },
+  "link": {
+    "host": "hagent.example.lan"
+  },
+  "providers": {
+    "openrouter_api_key": "",
+    "genai_prices_auto_update": true
+  }
+}

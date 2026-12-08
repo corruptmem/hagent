@@ -1,0 +1,45 @@
+# The systemd unit of a standalone hagent install (Podman Quadlet).
+#
+# Install: copy this file to /etc/containers/systemd/hagent.container and
+# run "systemctl daemon-reload". The Quadlet generator of Podman then makes
+# the service hagent.service. README.md in this folder gives every step.
+#
+# The unit publishes no port. A drop-in file on the host
+# (/etc/containers/systemd/hagent.container.d/publish.conf) publishes the
+# app port on the LAN address of the host only. The address of a host does
+# not belong in the repository.
+
+[Unit]
+Description=hagent (standalone install)
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+# build.sh in this folder builds the image on the host. Podman never pulls
+# it from a registry.
+Image=localhost/hagent:latest
+Pull=never
+ContainerName=hagent
+# The HA URL, the HA token and the time zone. Mode 600, owner root.
+EnvironmentFile=/etc/hagent/hagent.env
+# The data directory of the host. The app keeps all its data in /data, the
+# same path as in an app install.
+Volume=/var/lib/hagent:/data
+# The AppArmor profile of the app (hagent/apparmor.txt). It lets only
+# bwrap (the code sandbox) make a user namespace and mount.
+PodmanArgs=--security-opt=apparmor=hagent
+# The seccomp profile of the app: the Podman default, but bwrap may set the
+# host name of its own UTS namespace (make-seccomp.py in this folder).
+PodmanArgs=--security-opt=seccomp=/etc/hagent/seccomp.json
+# The app stops in 20 s after SIGTERM. The s6 finish script can take 15 s
+# more. The same bound as "timeout" in hagent/config.yaml.
+StopTimeout=40
+
+[Service]
+Restart=always
+RestartSec=10
+TimeoutStartSec=300
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target
