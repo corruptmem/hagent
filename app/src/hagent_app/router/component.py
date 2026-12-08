@@ -96,6 +96,7 @@ from hagent_app.router.models import (
     FOLLOW_UP_FAILED,
     FORK_LIMIT,
     FORK_SOURCE,
+    HARNESS_UNAVAILABLE,
     NO_LAST_RESULT,
     NO_RULE_SOURCES,
     NOT_RUNNING,
@@ -1467,9 +1468,7 @@ class RouterComponent:
         job.parent_agent_id = agent.parent_agent_id
         # The harness of the agent can refuse the invocation first
         # (TASK-208.1).
-        harness_refusal = self.harnesses.of(agent).refusal(
-            agent, job.request, dry_run=job.dry_run
-        )
+        harness_refusal = self._harness_refusal(agent, job)
         if harness_refusal is not None:
             return agent, harness_refusal, None
         # The agent and its definition can change while the job waits.
@@ -2109,11 +2108,26 @@ class RouterComponent:
         """True if the harness of the agent resumes the running invocation
         ``request`` after a restart."""
         agent = await reader.get(request.agent_id)
-        return agent is not None and self.harnesses.of(agent).resumes(request)
+        if agent is None:
+            return False
+        harness = self.harnesses.find(agent)
+        return harness is not None and harness.resumes(request)
+
+    def _harness_refusal(self, agent: Agent, job: _Job) -> tuple[str, str] | None:
+        """The refusal of the harness of ``agent``. An install that binds no
+        runtime for the kind refuses with ``harness_unavailable``."""
+        harness = self.harnesses.find(agent)
+        if harness is None:
+            kind = agent.definition.kind
+            return (
+                HARNESS_UNAVAILABLE,
+                f"no harness runs agents of the kind {kind!r} on this install",
+            )
+        return harness.refusal(agent, job.request, dry_run=job.dry_run)
 
     def _harness_of(self, job: _Job) -> Harness | None:
         """The harness of the admitted agent of ``job``, or ``None``."""
-        return None if job.agent is None else self.harnesses.of(job.agent)
+        return None if job.agent is None else self.harnesses.find(job.agent)
 
     def _db(self) -> Database:
         if self._ctx is None:

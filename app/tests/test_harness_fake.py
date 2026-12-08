@@ -20,7 +20,7 @@ from hagent_app.config import Config
 from hagent_app.harness.descriptor import DESCRIPTORS, Feature, HarnessDescriptor
 from hagent_app.harness.interface import BaseHarness, HarnessRun
 from hagent_app.router import InvocationRequest, InvocationResult, RouterComponent
-from hagent_app.router.models import CHAT_SOURCE
+from hagent_app.router.models import CHAT_SOURCE, HARNESS_UNAVAILABLE
 from hagent_app.turns import TurnInput, TurnResult
 from hagent_app.turns.models import TurnRecord
 from helpers.tools import Harness, harness
@@ -153,3 +153,14 @@ async def test_an_app_stop_ends_a_fake_run_with_the_fallback(env: Env) -> None:
     result = await handle.result()
     assert result.path == "fallback"
     assert result.fallback_reason == "app_stopped"
+
+
+async def test_an_unbound_harness_kind_refuses_the_invocation(env: Env) -> None:
+    # The descriptor is registered, but this install binds no runtime for
+    # it (review TASK-208.1 S1): the router refuses and does not raise.
+    agent = await env.h.agent(kind="fake")
+    env.router.harnesses.unbind(FAKE.kind)
+    result = await env.router.invoke(InvocationRequest(agent.id, "schedule"))
+    assert result.status == "error"
+    assert result.error_code == HARNESS_UNAVAILABLE
+    assert env.fake.runs == []

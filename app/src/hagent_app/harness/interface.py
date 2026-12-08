@@ -187,6 +187,11 @@ class HarnessRuntimes:
         """The harness of ``agent``."""
         return self.get(agent.definition.kind)
 
+    def find(self, agent: Agent) -> Harness | None:
+        """The harness of ``agent``, or ``None`` if no runtime is bound
+        for its kind on this install."""
+        return self._by_kind.get(agent.definition.kind)
+
     def kinds(self) -> Mapping[str, Harness]:
         """The bound harnesses, by kind."""
         return dict(self._by_kind)
