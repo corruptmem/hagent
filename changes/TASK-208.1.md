@@ -1,0 +1,1 @@
+- App: the app is now a surface with agent harnesses behind one interface (ADR 2026-12-08). The router hands each invocation to the harness of its agent, and the surface components ask the harness for a feature instead of the agent kind. The pipeline and code agents behave as before.

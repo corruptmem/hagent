@@ -1,9 +1,10 @@
 ---
 id: TASK-208.1
 title: Harness interface and registry; move the code and pipeline runtimes behind it
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-08 18:05'
+updated_date: '2026-12-08 20:35'
 labels:
   - harness
   - app
@@ -29,3 +30,23 @@ Define the harness interface (describe, validate definition, provision, start, s
 - [ ] #3 A test registers a fake third harness and runs an agent of it through the surface (wake, chat, stop) with no surface change
 - [ ] #4 docs/design.md describes the surface and the harness interface
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Leaf module hagent_app/harness: descriptors (kind + capability flags) and a module registry; pipeline and code register at import.
+2. Harness Protocol (runtime side) seeded from the router CodeRunner plus a refusal hook; app.py binds runtime harnesses to the registry.
+3. AgentDefinition.kind: str validated against the registry, same error type and JSON schema enum.
+4. Definition validators and agents service/store ask capability flags, not the kind.
+5. Router: dispatch through the harness of the agent; the pipeline path stays in the router as a method that the pipeline harness calls (TASK-208.2 moves it).
+6. Waker and the code-harness components use a harness-owned predicate.
+7. Fake third harness test: create, wake, chat, stop through the surface.
+8. Convert remaining sites as time allows; list the rest in a new subtask.
+9. design.md section, changelog fragment, report.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Harness package app/src/hagent_app/harness: descriptors + features (leaf), runtime protocol Harness/HarnessRun, per-router HarnessRuntimes. Router hands each invocation to the harness of its agent; CodeHarness in code/harness.py; the pipeline path stays in the router as _run_pipeline until TASK-208.2. All surface kind checks now ask features; code-harness components ask CODE.owns. Kind field: str validated against the registry, same literal_error and same JSON schema. Fake third harness test: tests/test_harness_fake.py. design.md 6.3 added. Left: pipeline path move (TASK-208.2), descriptor API for the frontend (TASK-208.3), conversation wake delivery behind the interface.
+<!-- SECTION:NOTES:END -->
