@@ -28,6 +28,9 @@ Volume=/var/lib/hagent:/data
 # The AppArmor profile of the app (hagent/apparmor.txt). It lets only
 # bwrap (the code sandbox) make a user namespace and mount.
 PodmanArgs=--security-opt=apparmor=hagent
+# The seccomp profile of the app: the Podman default, but bwrap may set the
+# host name of its own UTS namespace (make-seccomp.py in this folder).
+PodmanArgs=--security-opt=seccomp=/etc/hagent/seccomp.json
 # The app stops in 20 s after SIGTERM. The s6 finish script can take 15 s
 # more. The same bound as "timeout" in hagent/config.yaml.
 StopTimeout=40

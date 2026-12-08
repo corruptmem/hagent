@@ -19,6 +19,10 @@ hagent has two parts:
 Requirements: HA OS or HA Supervised on amd64 (x86-64). The app image
 targets amd64 only.
 
+The steps below install the app under the HA Supervisor (the app install).
+To run the app on a separate Linux VM (the standalone install), read
+[deploy/standalone/README.md](deploy/standalone/README.md).
+
 ### 1. Install the integration
 
 1. Copy the folder `integration/custom_components/hagent` to
