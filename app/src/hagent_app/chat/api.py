@@ -15,6 +15,7 @@ from aiohttp import web
 
 from hagent_app import json_text
 from hagent_app.chat import model_choice, queries
+from hagent_app.harness.descriptor import Feature, has
 from hagent_app.http.errors import ApiError, json_response, read_json
 
 if TYPE_CHECKING:
@@ -74,7 +75,7 @@ class ChatApi:
             page = await self._component.db().run(run)
         except queries.CursorError as err:
             raise ApiError(400, "invalid_query", str(err)) from err
-        if agent.definition.kind == "code":
+        if has(agent.definition, Feature.CONVERSATION):
             self._code_states(page["entries"])
         return self._json(
             {"agent_id": agent_id, "agent_enabled": agent.enabled, **page}

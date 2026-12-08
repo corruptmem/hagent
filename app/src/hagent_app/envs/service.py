@@ -35,6 +35,7 @@ from hagent_app.envs.packages import (
     set_requirements,
 )
 from hagent_app.envs.store import CLIENT_UPDATED, EnvStore
+from hagent_app.harness.descriptor import Feature, has
 
 if TYPE_CHECKING:
     from hagent_app.envs.builder import BuildResult, EnvBuilder
@@ -121,7 +122,7 @@ class EnvService:
             raise BuildError("off", "the setting code_agents is off")
         async with self._one:
             agent = await self._reader.get(agent_id)
-            if agent is None or agent.definition.kind != "code":
+            if agent is None or not has(agent.definition, Feature.WORKER):
                 raise BuildError("files", "the agent is not a code agent")
             files = await self.store.ensure(agent_id)
             try:
@@ -190,7 +191,7 @@ class EnvService:
             if not self._enabled():
                 return "off"
             agent = await self._reader.get(agent_id)
-            if agent is None or agent.definition.kind != "code":
+            if agent is None or not has(agent.definition, Feature.WORKER):
                 return "not_code"
             files = await self.store.ensure(agent_id)
             text = files.lock.decode()
@@ -270,7 +271,7 @@ class EnvService:
             if not self._enabled():
                 return "off"
             agent = await self._reader.get(agent_id)
-            if agent is None or agent.definition.kind != "code":
+            if agent is None or not has(agent.definition, Feature.WORKER):
                 return "not_code"
             files = await self.store.ensure(agent_id)
             record = await self.store.get(agent_id)

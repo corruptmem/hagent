@@ -140,6 +140,7 @@ from hagent_app.code.precompaction import META_CACHE, RUN_SUFFIX
 from hagent_app.code.refusal import EVENT as REFUSAL_EVENT
 from hagent_app.code.wake_store import load as load_wake
 from hagent_app.code.work_log import OriginalKey, original_results
+from hagent_app.harness.kinds import CODE
 from hagent_app.http.errors import ApiError, json_response
 from hagent_app.pins import store as pin_store
 from hagent_app.providers.prices import from_pusd
@@ -1608,7 +1609,7 @@ class TranscriptApi:
         found = await db.run(lambda c: find_agent(c, agent_id))
         if found is None:
             raise ApiError(404, "agent_not_found", f"no agent with ID {agent_id!r}")
-        if found.definition.kind != "code":
+        if not CODE.owns(found.definition):
             raise ApiError(409, "not_code_agent", "the agent is not a code agent")
         root = brain.history_root(repos.paths(agent_id).tree)
         real = await asyncio.to_thread(_real_folders, root)

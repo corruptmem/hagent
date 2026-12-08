@@ -43,6 +43,7 @@ from pydantic import (
 )
 
 from hagent_app.agents.definition import Cron, KnowledgeAttachment
+from hagent_app.harness.descriptor import Feature, has
 from hagent_app.outputs.spec import DeviceSpec, OutputSpec
 from hagent_app.tools.base import (
     Args,
@@ -1037,7 +1038,10 @@ class SelfCreate(Tool):
         self, ctx: ToolContext, env: ToolEnv, args: SelfCreateArgs
     ) -> Prepared:
         require_current_kind(args.kind)
-        if ctx.agent.definition.kind == "code" and args.kind in _DECLARED_KINDS:
+        if (
+            has(ctx.agent.definition, Feature.DECLARATIONS)
+            and args.kind in _DECLARED_KINDS
+        ):
             # agent.toml owns these items: the next reload deletes an item
             # that the file does not declare (design-code-first 6).
             raise ScopeDeniedError(

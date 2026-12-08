@@ -80,6 +80,12 @@ class HarnessDescriptor:
         """True if the harness has ``feature``."""
         return feature in self.features
 
+    def owns(self, item: HasKind) -> bool:
+        """True if ``item`` is of the kind of this harness. Only the
+        components of the harness itself ask this; the surface asks for a
+        feature."""
+        return item.kind == self.kind
+
 
 class HasKind(Protocol):
     """An object with the kind of an agent, such as ``AgentDefinition``."""

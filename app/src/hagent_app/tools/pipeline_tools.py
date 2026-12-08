@@ -29,6 +29,7 @@ from pydantic import ConfigDict, Field, JsonValue, StringConstraints, model_vali
 
 from hagent_app.agents.definition import AgentDefinition, DecisionModelRef, ModelRef
 from hagent_app.guardrails.runtime import GuardrailError, guarded
+from hagent_app.harness.descriptor import Feature, has
 from hagent_app.pipeline.models import ModelCallError
 from hagent_app.pipeline.store import MAX_REASON
 from hagent_app.providers.allowed_models import (
@@ -540,7 +541,7 @@ class LlmAsk(SelfAskModel):
     group = "llm"
 
     def available(self, definition: AgentDefinition) -> bool:
-        return definition.kind == "code"
+        return has(definition, Feature.CLIENT_LIBRARY)
 
 
 class LlmDecide(SelfDecide):
@@ -565,7 +566,7 @@ class LlmDecide(SelfDecide):
     )
 
     def available(self, definition: AgentDefinition) -> bool:
-        return definition.kind == "code"
+        return has(definition, Feature.CLIENT_LIBRARY)
 
 
 REMOVED_MESSAGE = (
@@ -679,7 +680,7 @@ class LlmListModels(SelfListModels):
     group = "llm"
 
     def available(self, definition: AgentDefinition) -> bool:
-        return definition.kind == "code"
+        return has(definition, Feature.CLIENT_LIBRARY)
 
 
 PIPELINE_TOOLS: tuple[Tool, ...] = (

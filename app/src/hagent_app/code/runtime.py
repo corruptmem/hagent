@@ -84,6 +84,7 @@ from hagent_app.code.worker import (
     WorkerConfig,
     WorkerStartError,
 )
+from hagent_app.harness.kinds import CODE
 from hagent_app.providers.chat import current_shapes
 from hagent_app.providers.meter import current_operator
 from hagent_app.repos.brain import BRAIN_DIR, BrainError
@@ -1004,7 +1005,7 @@ class CodeRuntime:
             agent = await self._reader.get(agent_id)
             if (
                 agent is None
-                or agent.definition.kind != "code"
+                or not CODE.owns(agent.definition)
                 or not agent.enabled
                 or not self.enabled()
             ):
@@ -1122,7 +1123,7 @@ class CodeRuntime:
             agent = await self._reader.get(agent_id)
             if (
                 agent is None
-                or agent.definition.kind != "code"
+                or not CODE.owns(agent.definition)
                 or not agent.enabled
                 or self.parts.build(agent_id) is None
             ):

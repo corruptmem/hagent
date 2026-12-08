@@ -24,6 +24,7 @@ from hagent_app.agents.service import AgentReader
 from hagent_app.envs.builder import CACHE_DIR, ENVS_DIR, EnvBuilder
 from hagent_app.envs.check import SandboxImportCheck
 from hagent_app.envs.service import EnvService
+from hagent_app.harness.descriptor import Feature, has
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -109,7 +110,7 @@ class EnvsComponent:
         agents = [
             agent.id
             for agent in await AgentReader(self._ctx.db).list_agents()
-            if agent.definition.kind == "code"
+            if has(agent.definition, Feature.WORKER)
         ]
         if not self._cleaned:
             self._cleaned = True

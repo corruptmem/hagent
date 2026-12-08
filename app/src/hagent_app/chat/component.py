@@ -27,6 +27,7 @@ from hagent_app.chat import queries
 from hagent_app.chat.api import ChatApi
 from hagent_app.chat.model_choice import Choice, ModelChoiceCheck
 from hagent_app.code.message_model import MODEL_KEY
+from hagent_app.harness.descriptor import Feature, has
 from hagent_app.http.errors import ApiError
 from hagent_app.providers.errors import BudgetExceededError
 from hagent_app.providers.meter import OperatorTurn, current_operator
@@ -155,7 +156,7 @@ class ChatComponent:
             stored = self.model_check(
                 choice,
                 (chat.provider, chat.model),
-                code=agent.definition.kind == "code",
+                code=has(agent.definition, Feature.CONVERSATION),
             )
             if stored is not None:
                 caller[MODEL_KEY] = stored
@@ -172,7 +173,7 @@ class ChatComponent:
         handle = await self._submit(lambda: self._router.submit(request))
         await self._raise_refusal(handle)
         body: dict[str, Any] = {"invocation_id": str(handle.invocation_id)}
-        if agent.definition.kind == "code":
+        if has(agent.definition, Feature.CONVERSATION):
             body["turn"] = await self._code_turn(handle)
         return body
 

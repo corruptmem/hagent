@@ -211,6 +211,7 @@ from hagent_app.code.message_model import (
 )
 from hagent_app.code.wake_store import FingerprintRow
 from hagent_app.code.wakes import DAY, Failure, Wake, WarningEntry, admit
+from hagent_app.harness.kinds import CODE
 from hagent_app.providers.errors import provider_request_id
 from hagent_app.providers.meter import (
     DueHold,
@@ -1192,7 +1193,7 @@ class Waker:
 
     async def _limits(self, agent_id: str) -> tuple[Agent, TurnLimits] | None:
         agent = await self._reader.get(agent_id)
-        if agent is None or agent.definition.kind != "code":
+        if agent is None or not CODE.owns(agent.definition):
             return None
         return agent, agent.definition.turns
 
@@ -2213,7 +2214,7 @@ class Waker:
         return [
             a
             for a in await self._reader.list_agents()
-            if a.definition.kind == "code" and a.enabled
+            if CODE.owns(a.definition) and a.enabled
         ]
 
     async def tick(self) -> None:

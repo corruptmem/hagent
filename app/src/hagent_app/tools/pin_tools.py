@@ -31,6 +31,7 @@ from typing import Annotated, Any
 from pydantic import Field, StringConstraints
 
 from hagent_app.agents.definition import AgentDefinition
+from hagent_app.harness.descriptor import Feature, has
 from hagent_app.pins.store import MAX_POST_CHARS, MAX_TITLE_CHARS
 from hagent_app.tools.base import (
     Args,
@@ -67,7 +68,7 @@ class _PinTool(Tool):
     audited = True
 
     def available(self, definition: AgentDefinition) -> bool:
-        return definition.kind == "code"
+        return has(definition, Feature.PINS)
 
     async def shadow_action(
         self, ctx: ToolContext, env: ToolEnv, prepared: Prepared

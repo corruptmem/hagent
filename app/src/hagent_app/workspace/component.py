@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, NoReturn
 from aiohttp import web
 
 from hagent_app.agents import Agent, AgentReader
+from hagent_app.harness.descriptor import Feature, has
 from hagent_app.http.errors import ApiError, json_response
 from hagent_app.http.events import ChangeEvent, ChangeEvents
 from hagent_app.settings.model import (
@@ -380,7 +381,7 @@ class WorkspacesComponent:
         agent = await self._agent(request)
         workspace = self.workspaces.for_agent(agent)
         count = await workspace.clear()
-        if agent.definition.kind != "code":
+        if has(agent.definition, Feature.ANALYSIS_WORKSPACE):
             return json_response({"cleared": True, "entries": count})
         # A code agent has no analysis workspace (design-code-first 18), so
         # the folder itself goes too.

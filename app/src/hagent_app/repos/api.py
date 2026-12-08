@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from hagent_app.agents.store import find_agent
+from hagent_app.harness.descriptor import Feature, has
 from hagent_app.http.errors import ApiError, json_response
 from hagent_app.repos import viewer
 from hagent_app.repos.git import GitError
@@ -109,7 +110,7 @@ class RepoApi:
         found = await db.run(lambda c: find_agent(c, agent_id))
         if found is None:
             raise ApiError(404, "agent_not_found", f"no agent with ID {agent_id!r}")
-        if found.definition.kind != "code":
+        if not has(found.definition, Feature.REPOSITORY):
             raise ApiError(409, "not_code_agent", "the agent is not a code agent")
         paths = service.paths(agent_id)
         exists = await asyncio.to_thread(
