@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import ipaddress
 import json
 import os
 import socket
@@ -98,10 +99,22 @@ def ha_target(env: Mapping[str, str]) -> dict[str, Any]:
     host = parts.hostname
     port = parts.port or (443 if parts.scheme in {"wss", "https"} else 80)
     try:
-        address = socket.gethostbyname(host)
-    except OSError:
+        address = str(socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)[0][4][0])
+    except OSError, IndexError:
         address = host
-    return {"secret": secret, "tcp_host": address, "tcp_port": port, "dns_name": host}
+    # A numeric host resolves without DNS, so the DNS check needs a name.
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        dns_name = host
+    else:
+        dns_name = "example.com"
+    return {
+        "secret": secret,
+        "tcp_host": address,
+        "tcp_port": port,
+        "dns_name": dns_name,
+    }
 
 
 class _ProbeUid:

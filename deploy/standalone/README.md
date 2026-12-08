@@ -87,7 +87,7 @@ a command line or a file in the repository.
 
    ```sh
    sudo apt-get update
-   sudo apt-get install -y podman git apparmor apparmor-utils
+   sudo apt-get install -y podman git apparmor apparmor-utils python3
    ```
 
 2. Get the repository:
@@ -96,7 +96,7 @@ a command line or a file in the repository.
    sudo git clone https://github.com/corruptmem/hagent.git /opt/hagent-src
    ```
 
-3. Load the AppArmor profile of the app. The profile lets only bwrap (the
+4. Load the AppArmor profile of the app. The profile lets only bwrap (the
    code sandbox) make a user namespace and mount:
 
    ```sh
@@ -155,7 +155,10 @@ image, set `BUILD_FROM` before the script:
    ```
 
    - `HAGENT_HA_URL`: the HA WebSocket URL, for example
-     `ws://homeassistant.local:8123/api/websocket`.
+     `ws://192.0.2.5:8123/api/websocket`. Use the IP address of HA, or a
+     host name that the DNS server of your LAN resolves. A `.local` name
+     (mDNS) does not work in the container. To check a name after the
+     start: `sudo podman exec hagent getent hosts <name>`.
    - `HAGENT_HA_TOKEN`: the token of step 1. Paste it in the editor. Do not
      use `echo`, because the shell history then keeps it.
    - `TZ`: the time zone of the home, the same as in HA.
@@ -176,7 +179,7 @@ image, set `BUILD_FROM` before the script:
      request. The integration link does not use this list. It uses the link
      secret.
    - `link.host`: the host name or address of the host, as HA reaches it.
-     The set-up information of the app shows it.
+     HA uses it to reach the app. `/api/integration` shows the value.
    - `providers`: the provider API keys. The options of the app install
      (`hagent/config.yaml`, `schema`) give every key.
 
@@ -245,21 +248,30 @@ two installs run the same agent: they then write the same HA entities.
 
 ## 7. Update
 
-1. Get the new version:
+1. Stop the app and copy the data folder. An older image cannot open a
+   migrated database, so the copy is the way back:
+
+   ```sh
+   sudo systemctl stop hagent
+   sudo cp -a /var/lib/hagent /var/lib/hagent.bak
+   ```
+
+   Keep the old image tag until the new version runs.
+2. Get the new version:
 
    ```sh
    cd /opt/hagent-src
    sudo git pull
    ```
 
-2. Build the image again: `sudo deploy/standalone/build.sh`.
+3. Build the image again: `sudo deploy/standalone/build.sh`.
 3. Load the AppArmor profile again, if it changed:
    `sudo apparmor_parser -r /etc/apparmor.d/hagent` after a new
    `install` of `hagent/apparmor.txt`.
-4. Install the unit again, if `deploy/standalone/hagent.container`
+5. Install the unit again, if `deploy/standalone/hagent.container`
    changed, then run `sudo systemctl daemon-reload`.
-5. Restart the app: `sudo systemctl restart hagent`.
-6. Remove old images: `sudo podman image prune -f`.
+6. Start the app: `sudo systemctl start hagent`.
+7. Remove old images: `sudo podman image prune -f`.
 
 Read `hagent/CHANGELOG.md` before an update. The app migrates its
 database at the start. An older image cannot open a migrated database.
@@ -279,7 +291,8 @@ The app stops in 20 s after SIGTERM. The unit gives the container 40 s.
 
 ## 9. Keep the token safe
 
-- The token is only in `/etc/hagent/hagent.env` (mode 600, owner root).
+- The token is in `/etc/hagent/hagent.env` (mode 600, owner root) and in
+  the container configuration. Only root can read them.
   Podman reads it with `--env-file`, so `ps` and `systemctl status` do not
   show it.
 - The app removes the token from the log output. It replaces the token

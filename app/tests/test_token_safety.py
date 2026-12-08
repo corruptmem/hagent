@@ -180,8 +180,17 @@ def test_the_sandbox_check_targets_the_standalone_ha() -> None:
         "secret": TOKEN,
         "tcp_host": "127.0.0.1",
         "tcp_port": 8123,
-        "dns_name": "127.0.0.1",
+        "dns_name": "example.com",
     }
+
+
+def test_the_sandbox_check_resolves_a_named_ha_host() -> None:
+    target = ha_target(
+        {"HAGENT_HA_URL": "ws://localhost:8123/api/websocket", "HAGENT_HA_TOKEN": TOKEN}
+    )
+    assert target["dns_name"] == "localhost"
+    assert target["tcp_host"] in {"127.0.0.1", "::1"}
+    assert target["tcp_port"] == 8123
 
 
 def test_the_sandbox_check_targets_the_supervisor_in_an_app() -> None:

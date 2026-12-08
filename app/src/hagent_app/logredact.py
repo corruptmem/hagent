@@ -11,6 +11,10 @@ That token has the same power as the Supervisor token of an app install.
 - ``scrub_environment`` removes the token variables from the process
   environment after ``load_config`` read them. A child process that the
   app starts with the inherited environment then does not get the token.
+
+Limits: output that does not go through the logging handlers (for example
+``sys.excepthook`` or ``warnings`` on stderr) is not redacted, and only
+the full token is matched. No code puts the token in such output today.
 """
 
 from __future__ import annotations
