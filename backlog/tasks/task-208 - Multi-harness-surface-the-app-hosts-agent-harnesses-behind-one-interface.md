@@ -1,9 +1,10 @@
 ---
 id: TASK-208
 title: 'Multi-harness surface: the app hosts agent harnesses behind one interface'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-08 18:05'
+updated_date: '2026-12-08 21:02'
 labels:
   - harness
   - architecture

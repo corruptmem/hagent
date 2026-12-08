@@ -1,10 +1,10 @@
 ---
 id: TASK-208.1
 title: Harness interface and registry; move the code and pipeline runtimes behind it
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-08 18:05'
-updated_date: '2026-12-08 20:57'
+updated_date: '2026-12-08 21:02'
 labels:
   - harness
   - app
@@ -25,10 +25,10 @@ Define the harness interface (describe, validate definition, provision, start, s
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A harness registry returns the harness of an agent; the surface calls it and never checks the kind
-- [ ] #2 The code and pipeline harnesses implement the interface with no behaviour change; the full suite passes unchanged
-- [ ] #3 A test registers a fake third harness and runs an agent of it through the surface (wake, chat, stop) with no surface change
-- [ ] #4 docs/design.md describes the surface and the harness interface
+- [x] #1 A harness registry returns the harness of an agent; the surface calls it and never checks the kind
+- [x] #2 The code and pipeline harnesses implement the interface with no behaviour change; the full suite passes unchanged
+- [x] #3 A test registers a fake third harness and runs an agent of it through the surface (wake, chat, stop) with no surface change
+- [x] #4 docs/design.md describes the surface and the harness interface
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -52,3 +52,9 @@ Harness package app/src/hagent_app/harness: descriptors + features (leaf), runti
 
 Review (r208): approve. Lead fixed S1 (unbound harness kind refuses with harness_unavailable, test) and S3 (tests/test_no_kind_checks.py). Follow-ups recorded on TASK-208.2, 208.3 and 210.3.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The app has a harness interface (harness/interface.py) and a descriptor registry with features. The router hands each invocation to the harness of its agent; the code harness (code/harness.py) holds the old code paths. 59 of 62 back-end kind checks became feature checks; 3 non-dispatch sites remain. A fake third harness runs through the surface (tests/test_harness_fake.py). Review fixes: an unbound kind refuses with harness_unavailable; tests/test_no_kind_checks.py blocks new kind checks. Full check on main: 5114 passed. design.md 6.3 describes the surface and the interface.
+<!-- SECTION:FINAL_SUMMARY:END -->
