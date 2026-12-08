@@ -32,3 +32,6 @@ An Architecture Decision Record (ADR) captures an important architecture decisio
 - [Ship the skill library with the app, with a selection for each agent](2026-12-02-ship-the-skill-library-with-the-app.md) (2026-12-02)
 - [Remove approvals, change requests and the guard judge](2026-12-05-remove-approvals-change-requests-and-the-guard-judge.md) (2026-12-05)
 - [Replace the minimum wake-up with triggers](2026-12-05-replace-the-minimum-wake-up-with-triggers.md) (2026-12-05)
+- [Host several agent harnesses behind one surface](2026-12-08-host-several-agent-harnesses-behind-one-surface.md) (2026-12-08)
+- [Run hagent on a dedicated VM next to HA](2026-12-08-run-hagent-on-a-dedicated-vm-next-to-ha.md) (2026-12-08)
+- [Add a sandbox harness with a minimal outer shell](2026-12-08-add-a-sandbox-harness-with-a-minimal-outer-shell.md) (2026-12-08)

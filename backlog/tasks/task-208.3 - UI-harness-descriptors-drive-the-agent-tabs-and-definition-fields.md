@@ -1,0 +1,30 @@
+---
+id: TASK-208.3
+title: 'UI: harness descriptors drive the agent tabs and definition fields'
+status: To Do
+assignee: []
+created_date: '2026-12-08 18:06'
+labels:
+  - harness
+  - frontend
+dependencies:
+  - TASK-208.1
+documentation:
+  - docs/decisions/2026-12-08-host-several-agent-harnesses-behind-one-surface.md
+parent_task_id: TASK-208
+type: task
+ordinal: 254000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Add an API route that lists the harness descriptors (kind, label, definition fields, tabs, capabilities). The frontend builds the agent screens, the New agent flow and the definition editor from them. Today the frontend checks the kind in about 21 places in 14 files. Read frontend/README.md first.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 The frontend has no kind checks outside the components of one harness
+- [ ] #2 The code and pipeline agent screens look and work as before (frontend tests unchanged)
+- [ ] #3 docs/api.md documents the descriptor route
+<!-- AC:END -->
