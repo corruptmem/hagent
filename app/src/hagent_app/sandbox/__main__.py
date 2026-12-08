@@ -15,9 +15,12 @@ import argparse
 import asyncio
 import json
 import os
+import socket
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from hagent_app.sandbox.checks import check_code, isolation_report
 from hagent_app.sandbox.launcher import ROOTFS, SANDBOX_PYTHON, Limits, Runtime, run
@@ -73,6 +76,34 @@ PYTHON314_EXPECTED = {
 }
 
 
+def ha_target(env: Mapping[str, str]) -> dict[str, Any]:
+    """The HA endpoint and the token that the sandboxed code must not reach.
+
+    An app install reaches HA through the Supervisor (``172.30.32.2``, name
+    ``supervisor``) with ``SUPERVISOR_TOKEN``. A standalone install reaches
+    HA at ``HAGENT_HA_URL`` with ``HAGENT_HA_TOKEN``. The check resolves the
+    host name here, outside the sandbox, so the TCP check tries the real
+    address.
+    """
+    secret = env.get("HAGENT_HA_TOKEN") or env.get("SUPERVISOR_TOKEN", "")
+    url = env.get("HAGENT_HA_URL", "")
+    parts = urlsplit(url) if url else None
+    if parts is None or not parts.hostname:
+        return {
+            "secret": secret,
+            "tcp_host": "172.30.32.2",
+            "tcp_port": 80,
+            "dns_name": "supervisor",
+        }
+    host = parts.hostname
+    port = parts.port or (443 if parts.scheme in {"wss", "https"} else 80)
+    try:
+        address = socket.gethostbyname(host)
+    except OSError:
+        address = host
+    return {"secret": secret, "tcp_host": address, "tcp_port": port, "dns_name": host}
+
+
 class _ProbeUid:
     """The probe UID for the scratch check: no workspace uses it."""
 
@@ -91,10 +122,7 @@ async def report(data_dir: Path, rootfs: Path) -> dict[str, Any]:
     folder = data_dir / PROBE_DIR
     code = check_code(
         absent=[str(data_dir), "/opt/hagent", "/run/s6", "/data/options.json"],
-        secret=os.environ.get("SUPERVISOR_TOKEN", ""),
-        tcp_host="172.30.32.2",
-        tcp_port=80,
-        dns_name="supervisor",
+        **ha_target(os.environ),
     )
     out["checks"] = await isolation_report(runtime, folder, UID_BASE, code)
     science = await run(

@@ -258,6 +258,13 @@ class LinkComponent:
             self._tasks.append(
                 asyncio.create_task(self._discovery(), name="link-discovery")
             )
+        else:
+            # A standalone install has no Supervisor. The operator adds the
+            # integration by hand with the host, the port and the secret.
+            _LOG.info(
+                "no Supervisor discovery; add the integration by hand (port %s)",
+                ctx.config.port,
+            )
 
     async def stop(self) -> None:
         """Close every connection and stop the background tasks."""
