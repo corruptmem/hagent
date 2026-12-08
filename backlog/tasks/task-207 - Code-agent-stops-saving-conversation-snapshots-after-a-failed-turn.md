@@ -1,11 +1,11 @@
 ---
 id: TASK-207
 title: Code agent stops saving conversation snapshots after a failed turn
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-07 18:14'
-updated_date: '2026-12-07 19:07'
+updated_date: '2026-12-08 00:18'
 labels:
   - bug
   - app
@@ -26,7 +26,7 @@ Live 2026-12-07: turn 815 of one code agent failed at 13:29 with a pydantic Vali
 - [x] #2 After a failed turn, later turns save snapshots again; a test proves it
 - [x] #3 A turn that ends ok but saved no snapshot is an error the operator sees (log error and a visible turn note), not a silent warning
 - [x] #4 The partial-line ValidationError in the step store does not fail a turn (cause found: concurrent writer, crash cut, or reader race)
-- [ ] #5 The affected live agent recovers: it saves snapshots and continues from its newest good context after the deploy
+- [x] #5 The affected live agent recovers: it saves snapshots and continues from its newest good context after the deploy
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -68,4 +68,12 @@ Round 3 (4cfd8f9f):
 - S3: repair_head, _History.repaired, _log_repair, their tests and the design 11.3 guard sentences removed. The live-head test now checks clean_head.
 - N1 clean_head docstring; N2 note cause; N3 module docstring; N4 the reset_pairing fixture is in conftest.py for each test_code_* module (helpers.reset_check.check_resets); N5 design 11.3 split; N6 _with_run_head runs clean_head when run_id is None.
 - Tests: all test_code_* modules and test_changelog: 1672 passed, 7 skipped (root or template only). ruff and strict mypy pass.
+
+Live check on 0.5.65 (deployed 2026-12-07 19:13 UTC): the Heating Agent's first turn (19:58) continued from the old run-813 history (28 messages) and cold-reset it. Later turns continued from new histories (23 messages at 21:01, 15 at 22:01, 13 at 23:01), so each turn saved a snapshot. The log has no 'saved no complete snapshot' or snapshot_missing entries after the deploy.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Fixed the loss of conversation snapshots after a cold reset: clean_head drops orphan tool returns from the reset head, a run lock serialises the step store writes, and a turn that saves no snapshot is now a visible error. Verified with the full check (5,107 app tests) and on the live Heating Agent after the 0.5.65 deploy.
+<!-- SECTION:FINAL_SUMMARY:END -->
