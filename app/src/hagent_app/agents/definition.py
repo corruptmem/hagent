@@ -21,15 +21,20 @@ from typing import Annotated, Any, Literal, Self
 from pydantic import (
     AfterValidator,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     JsonValue,
     StringConstraints,
+    WithJsonSchema,
     model_validator,
 )
 from pydantic.json_schema import SkipJsonSchema
+from pydantic_core import PydanticCustomError
 
 from hagent_app.agents.prompts import MAX_PROMPT_CHARS
+from hagent_app.harness.descriptor import DESCRIPTORS, Feature
+from hagent_app.harness.kinds import DEFAULT_KIND
 from hagent_app.providers.cache import CacheLifetime
 from hagent_app.providers.reasoning import ReasoningEffort
 
@@ -1002,9 +1007,35 @@ Instructions = Annotated[str, StringConstraints(min_length=1, max_length=100_000
 OperatorInstructions = Annotated[
     str, StringConstraints(min_length=1, max_length=100_000), AfterValidator(_not_blank)
 ]
-# The kinds of agent (design-code-first section 17). ``pipeline`` is the
-# current kind. ``code`` is a code-first agent with its own repository.
-type AgentKind = Literal["pipeline", "code"]
+
+
+def _expected(kinds: tuple[str, ...]) -> str:
+    """The kinds as the literal error of Pydantic names them."""
+    names = [repr(k) for k in kinds]
+    if len(names) < 2:  # noqa: PLR2004 - one name or none
+        return "".join(names)
+    return f"{', '.join(names[:-1])} or {names[-1]}"
+
+
+def _known_kind(value: Any) -> Any:
+    """Accept the kind of a registered harness (TASK-208.1). The error is
+    the literal error of the former ``Literal`` type."""
+    if isinstance(value, str) and value in DESCRIPTORS:
+        return value
+    expected = _expected(DESCRIPTORS.kinds())
+    raise PydanticCustomError(
+        "literal_error", "Input should be {expected}", {"expected": expected}
+    )
+
+
+# The kinds of agent (design-code-first section 17): the kinds of the
+# registered harnesses (ADR 2026-12-08, ``hagent_app.harness``). The JSON
+# schema names the built-in kinds.
+type AgentKind = Annotated[
+    str,
+    BeforeValidator(_known_kind),
+    WithJsonSchema({"enum": list(DESCRIPTORS.kinds()), "type": "string"}),
+]
 # The modes of a code agent (design-code-first section 16). ``live`` carries
 # out each write. ``shadow`` runs the code on real invocations and records
 # each write, but carries out none.
@@ -1028,7 +1059,7 @@ class AgentDefinition(_Model):
     """
 
     name: Name
-    kind: AgentKind = "pipeline"
+    kind: AgentKind = DEFAULT_KIND
     mode: AgentMode = "live"
     instructions: Instructions
     operator_instructions: OperatorInstructions | None = None
@@ -1089,7 +1120,7 @@ class AgentDefinition(_Model):
     @model_validator(mode="after")
     def _check_library(self) -> Self:
         names = self.library_skills or ()
-        if names and self.kind != "code":
+        if names and not DESCRIPTORS.has(self, Feature.LIBRARY_SKILLS):
             msg = "library_skills is only for agents of the kind 'code'"
             raise ValueError(msg)
         if len(set(names)) != len(names):
@@ -1101,10 +1132,12 @@ class AgentDefinition(_Model):
     def _check_models(self) -> Self:
         """The job models are for code agents, the summary model is for
         pipeline agents (TASK-143)."""
-        if self.models.jobs.items() and self.kind != "code":
+        if self.models.jobs.items() and not DESCRIPTORS.has(self, Feature.JOB_MODELS):
             msg = "models.jobs is only for agents of the kind 'code'"
             raise ValueError(msg)
-        if self.models.summary is not None and self.kind == "code":
+        if self.models.summary is not None and DESCRIPTORS.has(
+            self, Feature.JOB_MODELS
+        ):
             msg = (
                 "models.summary is only for pipeline agents: a code agent "
                 "sets a model for each job in models.jobs"
@@ -1114,13 +1147,17 @@ class AgentDefinition(_Model):
 
     @model_validator(mode="after")
     def _check(self) -> Self:
-        if self.operator_instructions is not None and self.kind != "code":
+        if self.operator_instructions is not None and not DESCRIPTORS.has(
+            self, Feature.OPERATOR_INSTRUCTIONS
+        ):
             msg = "operator_instructions is only for agents of the kind 'code'"
             raise ValueError(msg)
-        if self.mode == "shadow" and self.kind != "code":
+        if self.mode == "shadow" and not DESCRIPTORS.has(self, Feature.SHADOW_MODE):
             msg = "mode 'shadow' is only for agents of the kind 'code'"
             raise ValueError(msg)
-        if self.concurrency.mode == "parallel" and self.kind == "code":
+        if self.concurrency.mode == "parallel" and not DESCRIPTORS.has(
+            self, Feature.PARALLEL
+        ):
             # One worker runs one invocation at a time (design-code-first
             # 9.2).
             msg = "concurrency 'parallel' is not available for code agents"
