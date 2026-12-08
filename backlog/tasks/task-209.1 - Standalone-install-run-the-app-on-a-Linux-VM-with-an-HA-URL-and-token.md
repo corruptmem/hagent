@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-08 18:06'
-updated_date: '2026-12-08 20:47'
+updated_date: '2026-12-08 21:14'
 labels:
   - deployment
 dependencies: []
@@ -47,4 +47,6 @@ Code: logredact.py (handler-level redaction of the HA token, scrub of HAGENT_HA_
 Packaging: deploy/standalone/ (rootful Podman 5.4 Quadlet unit, env template, options example, build.sh, make-seccomp.py, README guide). Podman's default seccomp refuses sethostname without CAP_SYS_ADMIN, so bwrap failed; make-seccomp.py allows only that call.
 VM (Debian 13): image built from the branch; app connects to HA; restart keeps installation ID, link secret and zero agents; 100 s forward-hook drop of HA port 8123: disconnect after the 15 s PONG timeout, reconnect 11 s after the rule went away; sandbox self-check all pass; token count 0 in journal, ps, systemctl status and 17 API routes.
 Open: AC #1 manual link (operator step) and the HA restart case (tested a WebSocket drop instead).
+
+Review (r209): approve. Lead fixed S1-S3, N1, N4-N6. Merged into main; full check passed. Open for AC #1: the manual integration link and a live HA restart (both need the operator's OK).
 <!-- SECTION:NOTES:END -->
