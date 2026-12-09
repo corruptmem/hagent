@@ -406,6 +406,8 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         router.harnesses,
         default_budget=machine_settings.agent_daily_budget_usd,
         allowed_models=machine_settings.allowed_models,
+        providers=providers,
+        tools=tools,
     )
     rules.forks = pipeline_harness.forks
     sub_agents.peers.use_router(router)

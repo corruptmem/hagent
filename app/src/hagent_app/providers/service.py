@@ -73,6 +73,7 @@ from hagent_app.providers.reasoning import (
     reasoning_settings,
 )
 from hagent_app.providers.refresh import FIRST_CHECK_DELAY, ModelListRefresher
+from hagent_app.providers.relay import ModelRelay
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -476,6 +477,36 @@ class ProvidersComponent:
         """``check_allowed`` for a decision model."""
         self.check_allowed(provider, model, agent_id, decision=True)
 
+    def relay(self) -> ModelRelay:
+        """The model relay of the machine channel (``relay.py``). It reads
+        the options, the keys and the meter of this component at each call."""
+        if self._keys is None or self._client is None:
+            raise NotStartedError(self.name)
+        settings = self._settings
+
+        def allowed(kind: str) -> tuple[str, ...]:
+            if settings is None:
+                return ("*",)
+            return tuple(settings.harness(kind).allowed_models())
+
+        def config() -> ProvidersConfig:
+            if self._config is None:
+                raise NotStartedError(self.name)
+            return self._config
+
+        return ModelRelay(
+            checks=self,
+            meter=self.meter,
+            keys=self._keys,
+            client=self._client,
+            config=config,
+            catalogue=self.catalogue,
+            allowed=allowed,
+            pins=lambda provider, agent_id, model: openrouter_pins(
+                provider, agent_id, model, config()
+            ),
+        )
+
     def chat_model(
         self,
         provider: Provider,
@@ -600,6 +631,25 @@ def session_settings(
     if provider != "openrouter" or not agent_id:
         return {}
     return {"extra_body": {"session_id": f"hagent-{agent_id}-{model}"}}
+
+
+def openrouter_pins(
+    provider: str, agent_id: str, model: str, config: ProvidersConfig
+) -> dict[str, Any]:
+    """The body fields of a relayed OpenRouter call (design-machine section
+    5.1): the session of ``session_settings`` and the upstream route of
+    ``routing_settings``, as the request body names them."""
+    if provider != "openrouter":
+        return {}
+    pins: dict[str, Any] = dict(
+        session_settings("openrouter", agent_id, model).get("extra_body", {})
+    )
+    route = routing_settings(
+        "openrouter", model, enabled=config.openrouter_anthropic_first_party
+    ).get("openrouter_provider")
+    if route is not None:
+        pins["provider"] = route
+    return pins
 
 
 # TASK-198: the OpenRouter slug of the first-party Anthropic API.

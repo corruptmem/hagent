@@ -6622,7 +6622,8 @@ conversation turn of a code agent has the differences in the list below.
   compaction. For a streamed call, also a failed one:
   - `events` is the count of stream events (Pydantic AI events, not SSE
     chunks) that the call received. 0 means that the stream never gave
-    output.
+    output. For a model call of a machine (purpose `machine`), the
+    channel counts the SSE events with a `data:` line (TASK-210.4).
   - `first_event_s` and `last_event_s` are the seconds from the call start
     to the first and the last event, or `null`.
   - `silent_s` is the seconds from the last event (or from the call start)
@@ -6799,7 +6800,8 @@ has `shadow`: `true` for a would-be write of shadow mode (status
 
 - `status` is `pending`, `ok`, `error`, `denied` or `dry_run`.
 - `origin` is `code` for a call from the code of a code agent through the
-  client library, else `null`.
+  client library, `machine` for an HA call from a machine through its
+  channel, else `null`.
 - `previous` is the previous version of the item of an `admin` change.
   `previous_note` says why `previous` is empty, if it is.
 
