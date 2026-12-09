@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-08 18:06'
-updated_date: '2026-12-09 10:36'
+updated_date: '2026-12-09 10:51'
 labels:
   - machine
   - frontend
@@ -65,4 +65,6 @@ Builder result (TASK-210.5, branch machine-ui, commits e04f51cd 7745b5f3 bb0c07e
 - Disk-full fix: the port device makes backup.yaml larger; on a full volume Incus can give 'saving config file for the container failed' with no cause. disk_full matches it now.
 Evidence: tests/test_machine_chat.py, test_machine_views.py, test_migration_machine_chat.py, test_machine_shell.py; cross-cutting set 518 passed (one json_response finding fixed, then green); frontend check 673 passed; Chrome check of a hostile view (all reads and fetches blocked); VM: test_machine_incus 16/16 three runs in a row, install UI 200 and link connections 1 before and after, no test machines left. Screenshots in the scratchpad shots-210.5.
 Left: TASK-210.10 (pins over /ui/pins, interrupts as pins with resume, stored view HTML, declared view CSP, busy retry with backoff, conversation refactor behind the harness interface, Settings 'check again').
+
+Review round: removing a machine agent now closes its sandbox listener, so the next agent can take the free port (commit above; test_a_deleted_agent_frees_its_sandbox_origin fails without the fix). Evidence limits: the committed AC #2 tests check the proxy page text, its headers, the token and the routes. The behaviour in a browser (hostile view blocked) comes from a Chrome script that is not committed (scratchpad shots-210.5/serve.py and check.mjs). The VM run covered only the AG-UI path: the origin listener, the view routes and the Origin check did not run in a real deploy, because the VM does not publish the origin port range. Machine tabs are not built: the Code tab of a machine agent opens the definition view. That item is now in TASK-210.10.
 <!-- SECTION:NOTES:END -->

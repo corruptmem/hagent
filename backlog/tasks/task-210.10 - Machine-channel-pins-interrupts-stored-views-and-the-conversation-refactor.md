@@ -4,6 +4,7 @@ title: 'Machine channel: pins, interrupts, stored views and the conversation ref
 status: To Do
 assignee: []
 created_date: '2026-12-09 10:24'
+updated_date: '2026-12-09 10:51'
 labels:
   - machine
   - frontend
@@ -29,4 +30,5 @@ Follow-up of TASK-210.5. TASK-210.5 delivered chat over AG-UI, agent-started run
 - [ ] #5 A chat message to a busy machine (machine_busy) waits and retries with a backoff instead of failing at once (test)
 - [ ] #6 The scheduler, the chat API and the link reach the conversation feature only through the harness interface. test_harness_reach covers it
 - [ ] #7 Settings has a 'check again' action for the availability check of a harness
+- [ ] #8 A machine agent has its own tabs below the Code tab (for example ports and machine state). Today the Code tab of a machine agent opens the definition view, because the machine descriptor has no tabs
 <!-- AC:END -->
