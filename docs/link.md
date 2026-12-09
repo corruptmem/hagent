@@ -120,7 +120,7 @@ user deleted while the link was down.
 | `last_invocation` | Revision 10. The duration of the last finished invocation of the agent, or `null` before the first one (see "Run durations"). The app leaves the field out when it cannot read it. |
 | `last_turn` | Revision 10. Code agents only. The duration of the last finished conversation turn of the agent, or `null` before the first one (see "Run durations"). The app leaves the field out when it cannot read it. A pipeline agent has no `last_turn`. |
 | `pins` | Revision 11. Code agents only. The open pins of the agent: `{"open": <count>, "titles": [...]}`, the titles oldest first (see "Open pins"). The app leaves the field out when it cannot read it. A pipeline agent has no `pins`. |
-| `blocked` | Revision 3. Code agents only. The blocked fingerprints of the agent: the failure classes that three issues turns did not fix (TASK-82.4, `docs/api.md`, "Wake reasons of a code agent"). The agent still works on them. An empty list when none is blocked. A pipeline agent has no `blocked`. |
+| `blocked` | Revision 3. Code agents only. The blocked fingerprints of the agent: the failure classes that three issues turns did not fix (TASK-82.4, `docs/api.md`, "Wake reasons of a code agent"). The reserved fingerprint `churn:issues_turns` stands for fingerprint churn: three issues turns with a reload that did not reduce the failures (TASK-202). The agent still works on them. An empty list when none is blocked. A pipeline agent has no `blocked`. |
 
 The app sets `status` in this order:
 

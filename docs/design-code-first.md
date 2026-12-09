@@ -3460,6 +3460,19 @@ wake service, and `code/wakes.py` holds the merge and the rate policy:
   non-empty list. The issue shows the count of blocked fingerprints, not
   their text: agent code controls that text, and HA shows the issue as
   Markdown. `POST api/agents/{id}/wakes/unblock` clears a repair issue.
+- Fingerprint churn (TASK-202). Agent code can change its failure
+  fingerprint after each reload. Then no fingerprint reaches its own
+  repair count. So the app also checks the issues turns of the agent as a
+  whole. At the start of each issues turn, it reads the issues turns of
+  the last 24 hours, newest first. A pair of turns counts when the older
+  turn reloaded the code, and the newer turn has at least as many failure
+  fingerprints and at least one new fingerprint. A newer turn with only
+  old fingerprints is the case of the repair count above. After 3 such
+  pairs in a row, the app raises the repair issue for the agent: the
+  reserved fingerprint `churn:issues_turns` gets a repair issue, in the
+  same `blocked` list. It is a notification only. Each later issues turn
+  keeps it. It clears after 24 hours with no issues turn, or when the
+  operator clears it.
 - A turn that fails, or that an app stop interrupts, puts its request
   decisions and chat messages back into the pending wake: they come only
   once. The next timer check retries them, not the end of the failed
