@@ -1,4 +1,4 @@
-"""The helpers that more than one harness uses (TASK-208.2).
+"""The helpers that the surface and the harnesses share (TASK-208.2).
 
 The surface and each harness may import this package. It imports no
 harness package. ``reviews`` holds the review convention of invocations,

@@ -285,8 +285,8 @@ kind:
   `pipeline/rules/` (the handlers) and `pipeline/backtest/` (backtests,
   trials and shadow runs) hold the rest of the pipeline code (TASK-208.2).
 
-The **common package** `hagent_app/common/` holds the helpers that more
-than one harness uses: the review convention, the attachments, the
+The **common package** `hagent_app/common/` holds the helpers that the
+surface and the harnesses share: the review convention, the attachments, the
 conversation key, the update entry and the chat model factory. The
 surface and each harness can import it.
 
@@ -296,6 +296,8 @@ harness imports the surface and the common package only. A test
 packages and fails on a cross import.
 
 **Current state.** Some surface packages still import parts of the
+harnesses. Outputs, pins, environments, inspection and diagnostics import
+parts of the code harness. Other surface packages import parts of the
 pipeline harness: for example the pipeline tools, the forks and the test
 invocation of the router, the chat and the inspect reader. A test
 (`tests/test_harness_fake.py`) registers a fake third harness and runs an
